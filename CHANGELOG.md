@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.11.28] - 2026-11-28
+
 ### Security
 - Trading vault, auto unlock under the macOS desktop app: the key that opens
   the stored vault password (`unlock.key`) is no longer a file in your home
