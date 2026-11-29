@@ -196,6 +196,8 @@ function FilesBrowser({
   // The folder a reveal or a breadcrumb showed, and the row that just answered one.
   const [current, setCurrent] = useState<string | null>(null)
   const [flash, setFlash] = useState<{ path: string; at: number } | null>(null)
+  // The file whose preview is on screen, else null.
+  const [drawn, setDrawn] = useState<string | null>(null)
   const scrollTo = useRef<string | null>(null)
   const focusTo = useRef<FocusRequest | null>(null)
 
@@ -349,6 +351,14 @@ function FilesBrowser({
     mode: view.mode,
     selectedIsFile: files.selectedIsFile,
   })
+  // A reveal on its way may replace the selected file: one not drawn yet
+  // waits for it rather than be read for nothing. A preview already on
+  // screen stays (its read is done, and a PDF keeps its pages and scroll);
+  // the reveal replaces it, or not, once it lands.
+  const previewing = !content && showViewer ? view.selected : null
+  const waiting = previewing !== null && files.revealPending && drawn !== previewing
+  const onScreen = waiting ? null : previewing
+  if (drawn !== onScreen) setDrawn(onScreen)
 
   if (content) {
     return (
@@ -414,8 +424,8 @@ function FilesBrowser({
           />
         </section>
       ) : null}
-      {showViewer && view.selected && files.revealPending ? (
-        // The selection is about to change: the file it replaces is not read.
+      {waiting ? (
+        // The selection may be about to change: the file it replaces is not read.
         <section className="files-preview">
           <Wait label={t('files.loading')} />
         </section>

@@ -290,6 +290,28 @@ describe('useFilesView', () => {
     expect(result.current.revealPending).toBe(false)
   })
 
+  it('says nothing is on its way to replace the file for a listed folder or the file itself', async () => {
+    const { wrapper } = wrapperFor(filesRpc(LISTINGS))
+    const pending: boolean[] = []
+    const { result, rerender } = renderHook(
+      (p: { reveal: FilesReveal | null }) => {
+        const files = useFilesView(filesViewKey('s1', 'main'), 'main', p.reveal)
+        pending.push(files.revealPending)
+        return files
+      },
+      { wrapper, initialProps: { reveal: null } },
+    )
+    await waitFor(() => expect(result.current.rootPhase).toBe('ready'))
+    act(() => result.current.openFile({ path: 'README.md' }))
+    pending.length = 0
+    // The root lists `report` as a folder: it opens beside the file.
+    rerender({ reveal: { path: 'report', nonce: 1 } })
+    rerender({ reveal: { path: '', nonce: 2 } })
+    rerender({ reveal: { path: 'README.md', nonce: 3 } })
+    expect(pending).not.toContain(true)
+    expect(result.current.view.selected).toBe('README.md')
+  })
+
   it('never replays a handled request in a view mounted again', async () => {
     const rpc = filesRpc(LISTINGS)
     const reveal = { path: 'report/q3', nonce: 1 }

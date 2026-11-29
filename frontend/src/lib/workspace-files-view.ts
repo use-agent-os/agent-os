@@ -234,8 +234,10 @@ export interface FilesViewController {
   /** A path is selected and it is not known to be a folder: there is a file to preview. */
   selectedIsFile: boolean
   /**
-   * A reveal is on its way (its folder is being listed): the selection is
-   * about to change, so a view need not draw (and read) the one it replaces.
+   * A reveal is on its way (its folder is being listed) and may replace the
+   * selected file, so a view need not draw (and read) the one it replaces.
+   * False for a reveal that will not: the file already selected, the root,
+   * or a path its folder's listing already names a folder.
    */
   revealPending: boolean
   /** Open a folder, or close it and every folder beneath it. */
@@ -358,7 +360,17 @@ export function useFilesView(
     !(root.data?.entries ?? []).some((e) => e.name.toLowerCase().includes(needle)) &&
     view.expanded.length === 0
 
-  const revealPending = reveal !== null && !handledReveals.has(reveal)
+  // A folder opens in the tree and leaves the selection as it is.
+  const revealsFolder =
+    reveal !== null &&
+    (reveal.path === '' ||
+      parentListing.data?.entries.find((e) => e.name === baseName(reveal.path))?.type ===
+        'directory')
+  const revealPending =
+    reveal !== null &&
+    !handledReveals.has(reveal) &&
+    reveal.path !== view.selected &&
+    !revealsFolder
 
   return {
     view,

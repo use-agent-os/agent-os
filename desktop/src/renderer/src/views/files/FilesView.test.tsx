@@ -705,6 +705,51 @@ describe('reveal', () => {
     expect(reads).toEqual(['report/q3.md'])
   })
 
+  it('leaves the file on screen alone while a folder is revealed beside it', async () => {
+    paneWidth = 760
+    const user = userEvent.setup()
+    const view = mount()
+    await user.click(await row('paper.pdf'))
+    const pdf = await screen.findByTestId('pdf')
+    const tickets = calls('workspace.files.download').length
+    // A folder whose parent is listed: known to be a folder before it is shown.
+    view.update({ reveal: { path: 'src', nonce: 1 } })
+    expect(screen.getByTestId('pdf')).toBe(pdf)
+    await waitFor(() => expect(screen.getByRole('treeitem', { name: 'src' })).toHaveFocus())
+    expect(screen.getByTestId('pdf')).toBe(pdf)
+    expect(calls('workspace.files.download')).toHaveLength(tickets)
+  })
+
+  it('leaves the file on screen alone while the folder of a reveal is still being listed', async () => {
+    paneWidth = 760
+    const user = userEvent.setup()
+    const view = mount()
+    await user.click(await row('paper.pdf'))
+    const pdf = await screen.findByTestId('pdf')
+    const tickets = calls('workspace.files.download').length
+    const list = replies.get('workspace.files.list')!
+    let answer!: () => void
+    replies.set('workspace.files.list', (params) =>
+      params.path === 'src'
+        ? new Promise((resolve) => {
+            answer = () => resolve(list(params))
+          })
+        : list(params),
+    )
+    // Until `src` answers, `src/lib` may be a file or a folder.
+    view.update({ reveal: { path: 'src/lib', nonce: 1 } })
+    await waitFor(() => expect(answer).toBeDefined())
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200))
+    })
+    expect(screen.getByTestId('pdf')).toBe(pdf)
+    expect(screen.queryByText('Loading')).toBeNull()
+    await act(async () => answer())
+    await waitFor(() => expect(screen.getByRole('treeitem', { name: 'lib' })).toHaveFocus())
+    expect(screen.getByTestId('pdf')).toBe(pdf)
+    expect(calls('workspace.files.download')).toHaveLength(tickets)
+  })
+
   it('does not replay a handled reveal after a round trip through another session', async () => {
     const user = userEvent.setup()
     const view = mount()
