@@ -1,4 +1,4 @@
-import { LoaderCircle, TriangleAlert } from 'lucide-react'
+import { TriangleAlert } from 'lucide-react'
 import {
   getDocument,
   GlobalWorkerOptions,
@@ -9,6 +9,7 @@ import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
+import { StateScreen, Wait } from '~/views/workspace/parts'
 import { fill } from './text'
 
 // The parser runs in a worker bundled with the app (script-src 'self'): a
@@ -88,19 +89,16 @@ export default function PdfView({ url }: { url: string }) {
 
   if (state.status === 'failed') {
     return (
-      <div className="files-state" role="alert">
-        <TriangleAlert className="size-9 text-dim" strokeWidth={1.25} aria-hidden />
-        <p className="files-state__title">{t('files.error.failed.title')}</p>
-        <p className="files-state__body">{t('files.pdf.failed')}</p>
-      </div>
+      <StateScreen
+        icon={TriangleAlert}
+        tone="danger"
+        title={t('files.error.failed.title')}
+        body={t('files.pdf.failed')}
+      />
     )
   }
   if (state.status === 'loading') {
-    return (
-      <div className="files-state" role="status" aria-label={t('files.loading')}>
-        <LoaderCircle className="size-5 animate-spin text-dim" strokeWidth={1.75} aria-hidden />
-      </div>
-    )
+    return <Wait label={t('files.loading')} />
   }
 
   const total = state.doc.numPages

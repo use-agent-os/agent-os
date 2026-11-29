@@ -1,118 +1,83 @@
-/* Files — Finder's column posture: the workspace outline on the left, the
-   selected file on the right. Colour comes only from the palette tokens.
+/* Files tab — the session agent's workspace, read-only.
+
+   Finder's column posture: the outline on the left, the selected file on
+   the right; one of them at a time when the tab is under 640 px. The tab is
+   `.files`, the only child of its `.wsp-pane` (a container named
+   `wsp-pane`); every width rule queries that container or the preview's
+   own, never the window. State screens, notes, waits and the segmented
+   control are the panel's shared parts (workspace-panel.css).
 
    Every box that holds file-supplied text (names, paths, lines of code, table
    cells) has a width it cannot exceed and a rule for what happens past it:
    ellipsis for one-liners, a scrollbar of its own for code and tables, wrap
    for prose. Nothing a file contains can widen the panel. */
 
-/* ── Panel over the window ───────────────────────────────────────────────── */
-
-.files-panel__overlay {
-  position: fixed;
-  inset: 0;
-  z-index: var(--z-modal);
-  display: flex;
-  align-items: stretch;
-  justify-content: center;
-  padding: 44px 28px 28px;
-  background: color-mix(in srgb, var(--background) 45%, transparent);
-  backdrop-filter: blur(6px) saturate(0.9);
-}
-.files-panel {
-  display: flex;
-  width: 100%;
-  min-width: 0;
-  min-height: 0;
-  flex-direction: column;
-  border-radius: var(--radius-dialog);
-  background: color-mix(in srgb, var(--popover) 96%, transparent);
-  box-shadow:
-    0 0 0 0.5px var(--border),
-    inset 0 1px 0 color-mix(in srgb, var(--foreground) 5%, transparent),
-    0 30px 80px rgba(0, 0, 0, 0.45),
-    0 4px 14px rgba(0, 0, 0, 0.2);
-  outline: none;
-  overflow: hidden;
-  /* The two-pane / one-pane switch follows the panel's own width, not the
-     screen's: the sidebar and the window both change it. */
-  container-type: inline-size;
-  container-name: files-panel;
-}
-.files-panel__head {
-  display: flex;
-  flex-shrink: 0;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 16px 16px 10px 22px;
-}
-.files-panel__head h1 {
-  font-size: 16px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  line-height: 1.25;
-}
-.files-panel__head p {
-  margin-top: 1px;
-  overflow: hidden;
-  font-size: 12px;
-  color: var(--muted-foreground);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .files {
   display: grid;
-  grid-template-columns: minmax(220px, 288px) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   min-height: 0;
   flex: 1;
-  border-top: 1px solid var(--hairline);
 }
 
-/* ── Centered states (empty, loading, failed, offline) ───────────────────── */
+/* ── One pane or two ──────────────────────────────────────────────────────── */
 
-.files-state {
-  display: flex;
-  min-height: 100%;
-  flex: 1;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 32px;
-  text-align: center;
-  color: var(--muted-foreground);
+/* Under 640 px of tab: one pane, picked by the view's mode (`tree` | `file`). */
+.files[data-mode='tree'] > .files-preview,
+.files[data-mode='file'] > .files-tree {
+  display: none;
 }
-.files-state__title {
-  margin-top: 4px;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--foreground);
-}
-.files-state__body {
-  max-width: 340px;
-  margin-bottom: 6px;
-  font-size: 13px;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
+@container wsp-pane (width >= 640px) {
+  .files {
+    grid-template-columns: clamp(220px, 34%, 288px) minmax(0, 1fr);
+  }
+  .files[data-mode] > .files-tree,
+  .files[data-mode] > .files-preview {
+    display: flex;
+  }
+  .files-tree {
+    border-right: 1px solid var(--hairline);
+  }
+  .files-head__back {
+    display: none;
+  }
 }
 
-/* ── Tree column ─────────────────────────────────────────────────────────── */
+/* ── Tree column ──────────────────────────────────────────────────────────── */
 
 .files-tree {
   display: flex;
   min-width: 0;
   min-height: 0;
   flex-direction: column;
-  border-right: 1px solid var(--hairline);
 }
 .files-tree__head {
   display: flex;
   flex-shrink: 0;
   align-items: center;
-  gap: 4px;
-  padding: 10px 10px 8px 12px;
+  gap: 2px;
+  height: 40px;
+  padding: 0 5px 0 8px;
+}
+.files-tree__head .mac-search {
+  min-width: 0;
+  flex: 1;
+}
+.files-tree__head .mac-search > svg {
+  flex-shrink: 0;
+}
+.files-tree__clear {
+  display: inline-grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin-right: -3px;
+  border-radius: var(--radius-pill);
+  color: var(--wsp-faint);
+}
+.files-tree__clear:hover {
+  color: var(--foreground);
 }
 .files-tree__scroll {
   display: flex;
@@ -122,8 +87,13 @@
   gap: 1px;
   overflow-x: hidden;
   overflow-y: auto;
-  padding: 0 8px 16px;
+  padding: 0 6px 14px;
+  overscroll-behavior: contain;
+  /* A focused row is never flush under the head. */
+  scroll-padding-block: 4px;
 }
+
+/* 26 px rows, 6 px radius, 14 px a level. Depth arrives as --depth. */
 .files-row {
   display: flex;
   width: 100%;
@@ -133,6 +103,7 @@
   gap: 6px;
   height: 26px;
   padding-right: 8px;
+  padding-left: calc(6px + var(--depth, 0) * 14px);
   border-radius: var(--radius-control);
   font-size: 12.5px;
   text-align: left;
@@ -149,9 +120,17 @@
 .files-row[aria-selected='true'] .files-row__icon {
   color: var(--primary);
 }
+/* A folder shown by a reveal has no preview to select: it wears the hover
+   tone at rest until something else is revealed or opened. */
+.files-row[data-current='true'] {
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+}
 .files-row[aria-disabled='true'] {
   cursor: default;
-  color: var(--dim);
+  color: var(--wsp-faint);
+}
+.files-row[aria-disabled='true'] .files-row__icon {
+  color: var(--wsp-faint);
 }
 .files-row[aria-disabled='true']:hover {
   background: transparent;
@@ -164,7 +143,7 @@
   width: 12px;
   height: 12px;
   flex-shrink: 0;
-  color: var(--dim);
+  color: var(--wsp-faint);
   transition: transform 120ms ease-out;
 }
 .files-row__chevron[data-open='true'] {
@@ -186,6 +165,43 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* When the file last changed, in the sidebar's own short form ("now", "4m",
+   "2h", "3d"). A file written within the last minute says so in the signal
+   colour: this is the one place the tree shows the agent at work. */
+.files-row__age,
+.files-row__why {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--wsp-faint);
+}
+/* On a tinted row the quietest ink is too quiet: it steps up one tier. */
+.files-row:hover :is(.files-row__age, .files-row__why),
+.files-row[aria-selected='true'] .files-row__age,
+.files-row[data-current='true'] .files-row__age {
+  color: var(--muted-foreground);
+}
+.files-row[aria-disabled='true']:hover .files-row__why {
+  color: var(--wsp-faint);
+}
+.files-row__age[data-fresh='true'],
+.files-row:hover .files-row__age[data-fresh='true'],
+.files-row[aria-selected='true'] .files-row__age[data-fresh='true'] {
+  font-weight: 600;
+  color: var(--primary);
+}
+/* The row a reveal lands on answers once, then rests as selected. */
+.files-row[data-revealed='true'] {
+  animation: files-reveal 900ms ease-out;
+}
+@keyframes files-reveal {
+  from {
+    background: color-mix(in srgb, var(--primary) 34%, transparent);
+  }
+}
+
+/* A line that belongs to a folder: loading, truncated, failed, nothing in it. */
 .files-tree__hint {
   display: flex;
   flex-shrink: 0;
@@ -193,47 +209,34 @@
   gap: 6px;
   min-height: 24px;
   padding-right: 8px;
+  padding-left: calc(24px + var(--depth, 0) * 14px);
   font-size: 11.5px;
-  color: var(--dim);
+  color: var(--wsp-faint);
   overflow-wrap: anywhere;
 }
 .files-tree__hint[data-tone='danger'] {
   color: var(--danger);
 }
-.files-tree__note {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 18px 10px;
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: var(--muted-foreground);
-  overflow-wrap: anywhere;
+.files-tree__hint .wsp-link {
+  margin-left: -2px;
 }
-.files-tree__note-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--foreground);
+.files-tree__hint > svg {
+  flex-shrink: 0;
 }
-.files-link {
-  align-self: flex-start;
-  border-radius: var(--radius-compact);
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--primary);
+.files-spin {
+  animation: files-spin 0.9s linear infinite;
 }
-.files-link:hover {
-  text-decoration: underline;
+@keyframes files-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
-.files-link:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-}
+
 .files-skeleton {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 10px 8px;
+  gap: 16px;
+  padding: 8px 8px;
 }
 .files-skeleton span {
   height: 10px;
@@ -246,107 +249,165 @@
     opacity: 0.45;
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  .files-skeleton span {
-    animation: none;
-  }
-  .files-row__chevron {
-    transition: none;
-  }
-}
 
-/* ── Preview column ──────────────────────────────────────────────────────── */
+/* ── Preview column ───────────────────────────────────────────────────────── */
 
 .files-preview {
   display: flex;
   min-width: 0;
   min-height: 0;
   flex-direction: column;
+  container: files-preview / inline-size;
 }
-.files-back {
-  display: none;
+
+/* Header. Narrow: where the file is on one row, what it is and what can be
+   done with it on the next. Wide (a preview at least 560 px): the two lines
+   stack on the left and the actions sit beside them. */
+.files-head {
+  display: grid;
   flex-shrink: 0;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-rows: 34px 32px;
+  grid-template-areas:
+    'back crumbs crumbs'
+    'meta meta   actions';
   align-items: center;
-  gap: 4px;
-  align-self: flex-start;
-  height: 28px;
-  margin: 6px 0 0 12px;
-  padding: 0 8px 0 4px;
-  border-radius: var(--radius-control);
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--primary);
-}
-.files-back:hover {
-  background: color-mix(in srgb, var(--foreground) 6%, transparent);
-}
-.files-back:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: -2px;
-}
-.files-preview__head {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 52px;
-  padding: 8px 12px 8px 20px;
+  column-gap: 2px;
+  padding: 3px 6px 3px 6px;
   border-bottom: 1px solid var(--hairline);
 }
-.files-preview__title {
+.files-head__back {
+  grid-area: back;
+}
+.files-crumbs {
+  grid-area: crumbs;
+}
+.files-head__meta {
+  grid-area: meta;
   min-width: 0;
-  flex: 1;
-}
-.files-preview__title h2,
-.files-preview__title p {
+  padding-left: 10px;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.files-preview__title h2 {
-  font-size: 13.5px;
-  font-weight: 600;
-  line-height: 1.3;
-}
-.files-preview__title p {
-  margin-top: 1px;
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
   color: var(--muted-foreground);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.files-preview__actions {
+.files-head__actions {
   display: flex;
+  grid-area: actions;
   flex-shrink: 0;
   align-items: center;
   gap: 2px;
 }
-.files-seg {
-  display: inline-flex;
+.files-head__actions .wsp-seg {
   margin-right: 6px;
-  padding: 2px;
-  border-radius: var(--radius-control);
-  background: color-mix(in srgb, var(--foreground) 7%, transparent);
 }
-.files-seg button {
-  height: 22px;
-  padding: 0 10px;
-  border-radius: calc(var(--radius-control) - 2px);
-  font-size: 11.5px;
-  font-weight: 500;
-  white-space: nowrap;
+@container files-preview (width >= 560px) {
+  .files-head {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: 24px 18px;
+    grid-template-areas:
+      'crumbs actions'
+      'meta   actions';
+    column-gap: 12px;
+    padding: 7px 10px 7px 12px;
+  }
+  .files-head__meta {
+    padding-left: 6px;
+  }
+}
+
+/* Breadcrumbs: the workspace root as a glyph, the folders, then the file.
+   Folders give way first, each with its own ellipsis; the file's name is
+   the last to. */
+.files-crumbs {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  font-size: 12px;
   color: var(--muted-foreground);
 }
-.files-seg button[aria-checked='true'] {
-  background: var(--popover);
-  color: var(--foreground);
-  box-shadow:
-    0 0 0 0.5px var(--border),
-    0 1px 2px rgba(0, 0, 0, 0.18);
+.files-crumbs ol {
+  display: flex;
+  min-width: 0;
+  align-items: center;
 }
-.files-seg button:focus-visible {
+.files-crumbs li {
+  display: flex;
+  min-width: 0;
+  flex: 0 4 auto;
+  align-items: center;
+}
+.files-crumbs li:first-child,
+.files-crumbs li:last-child {
+  flex-shrink: 0;
+}
+.files-crumbs li:last-child {
+  flex-shrink: 1;
+}
+.files-crumbs li + li::before {
+  content: '';
+  flex-shrink: 0;
+  width: 10px;
+  height: 10px;
+  margin: 0 -1px;
+  background: var(--wsp-faint);
+  -webkit-mask: var(--files-chevron) center / contain no-repeat;
+  mask: var(--files-chevron) center / contain no-repeat;
+  --files-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 18 6-6-6-6'/%3E%3C/svg%3E");
+}
+.files-crumb {
+  display: block;
+  min-width: 22px;
+  height: 24px;
+  padding: 0 5px;
+  overflow: hidden;
+  border-radius: var(--radius-compact);
+  line-height: 24px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+button.files-crumb:hover {
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--foreground) 7%, transparent);
+}
+button.files-crumb:focus-visible {
   outline: 2px solid var(--ring);
-  outline-offset: 1px;
+  outline-offset: -2px;
+}
+.files-crumb[data-root] {
+  display: grid;
+  width: 24px;
+  padding: 0;
+  place-items: center;
+}
+/* One pane: Back already leads to the tree, so the root glyph steps aside
+   and the trail starts at the first folder. */
+.files-crumbs li:first-child {
+  display: none;
+}
+.files-crumbs li:nth-child(2)::before {
+  display: none;
+}
+@container wsp-pane (width >= 640px) {
+  .files-crumbs li:first-child {
+    display: flex;
+  }
+  .files-crumbs li:nth-child(2)::before {
+    display: block;
+  }
+}
+.files-crumb[aria-current='page'] {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--foreground);
+  user-select: text;
+}
+
+.files-preview__body:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
 .files-preview__body {
   display: flex;
@@ -355,14 +416,14 @@
   flex: 1;
   flex-direction: column;
   overflow: auto;
-  /* Scrolled content never drags the page behind the sheet. */
+  /* Scrolled content never drags the conversation behind the panel. */
   overscroll-behavior: contain;
 }
 
 /* Plain text wraps: there is no syntax to keep aligned. */
 .files-text {
   margin: 0;
-  padding: 16px 20px 28px;
+  padding: 14px 16px 24px;
   font-family: var(--font-mono);
   font-size: 12.5px;
   line-height: 1.6;
@@ -371,15 +432,45 @@
   color: var(--foreground);
   tab-size: 4;
 }
-/* Code keeps its lines and scrolls sideways inside the preview body. */
+
+/* Code keeps its lines and scrolls sideways inside the preview body, behind
+   a gutter of line numbers that stays put. The gutter is one text node
+   ("1\n2\n3…"), so a long file costs one element, not one per line. */
 .files-code {
+  display: flex;
   width: max-content;
   min-width: 100%;
-  margin: 0;
-  padding: 16px 20px 28px;
+  /* As tall as the pane even for a short file: the gutter's rule runs to
+     the bottom instead of stopping under the last line. */
+  flex: 1 0 auto;
+  align-items: stretch;
   font-family: var(--font-mono);
   font-size: 12.5px;
-  line-height: 1.6;
+  line-height: 20px;
+}
+.files-code__gutter {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  flex-shrink: 0;
+  min-width: 40px;
+  margin: 0;
+  padding: 12px 8px 24px 10px;
+  background: var(--wsp-bg, var(--surface));
+  box-shadow: 1px 0 0 var(--hairline);
+  font: inherit;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 20px;
+  text-align: right;
+  white-space: pre;
+  color: var(--wsp-faint);
+  user-select: none;
+}
+.files-code__src {
+  margin: 0;
+  padding: 12px 20px 24px 12px;
+  font: inherit;
   white-space: pre;
   tab-size: 4;
 }
@@ -395,7 +486,7 @@
   font-family: var(--font-mono);
 }
 
-/* ── Rendered Markdown ───────────────────────────────────────────────────── */
+/* ── Rendered Markdown (narrower insets for a narrow tab) ───────── */
 
 .files-md {
   width: 100%;
@@ -406,6 +497,11 @@
   line-height: 1.65;
   color: var(--foreground);
   overflow-wrap: anywhere;
+}
+@container files-preview (width < 560px) {
+  .files-md {
+    padding: 16px 16px 32px;
+  }
 }
 .files-md > :first-child {
   margin-top: 0;
@@ -467,6 +563,11 @@
 .files-md a[href]:hover {
   text-decoration-color: currentColor;
 }
+.files-md a[href]:focus-visible {
+  border-radius: 2px;
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
 .files-md :not(pre) > code {
   padding: 0.1em 0.35em;
   border-radius: var(--radius-xs);
@@ -479,7 +580,7 @@
   padding: 12px 14px;
   overflow-x: auto;
   border-radius: var(--radius);
-  background: var(--surface);
+  background: var(--background);
   box-shadow: 0 0 0 1px var(--hairline);
   font-family: var(--font-mono);
   font-size: 12.5px;
@@ -499,8 +600,6 @@
   border-radius: var(--radius);
   box-shadow: 0 0 0 1px var(--hairline);
 }
-/* As wide as its content needs, at least the column: a table too wide for
-   the pane scrolls in its wrapper instead of crushing its cells. */
 .files-md table {
   width: max-content;
   min-width: 100%;
@@ -517,6 +616,7 @@
 }
 .files-md :is(th, td)[align='right'] {
   text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 .files-md :is(th, td)[align='center'] {
   text-align: center;
@@ -539,7 +639,7 @@
   color: var(--muted-foreground);
 }
 
-/* ── Images and PDFs ─────────────────────────────────────────────────────── */
+/* ── Images and PDFs ───────────────────────────────────────────────── */
 
 .files-image {
   display: flex;
@@ -547,7 +647,8 @@
   flex: 1;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  padding: 16px;
+  background: var(--background);
 }
 .files-image img {
   max-width: 100%;
@@ -566,10 +667,12 @@
   display: flex;
   width: 100%;
   min-width: 0;
+  min-height: 100%;
   flex-direction: column;
   align-items: center;
   gap: 14px;
-  padding: 14px 20px 28px;
+  padding: 12px 16px 28px;
+  background: var(--background);
 }
 .files-pdf__count {
   font-size: 11.5px;
@@ -592,10 +695,8 @@
   height: 100%;
 }
 
-/* ── Light theme: highlight.js tokens ────────────────────────────────────── */
+/* ── Light theme: highlight.js tokens ──────────────────────────────── */
 
-/* The stylesheet highlight.js ships is github-dark; on the light theme its
-   colours wash out. Same palette swap the chat's code blocks use. */
 :root[data-theme='light'] .files-preview :is(.hljs-doctag, .hljs-keyword, .hljs-template-tag),
 :root[data-theme='light'] .files-preview :is(.hljs-template-variable, .hljs-type),
 :root[data-theme='light'] .files-preview .hljs-meta .hljs-keyword,
@@ -644,35 +745,13 @@
   color: #b31d28;
 }
 
-/* ── Narrow panel: one pane at a time ────────────────────────────────────── */
-
-@container files-panel (max-width: 680px) {
-  .files {
-    grid-template-columns: minmax(0, 1fr);
+@media (prefers-reduced-motion: reduce) {
+  .files-skeleton span,
+  .files-spin,
+  .files-row[data-revealed='true'] {
+    animation: none;
   }
-  .files-tree {
-    border-right: 0;
-  }
-  .files[data-pane='tree'] .files-preview,
-  .files[data-pane='preview'] .files-tree {
-    display: none;
-  }
-  .files-back {
-    display: inline-flex;
-  }
-  .files-preview__head {
-    padding-left: 16px;
-  }
-  .files-md {
-    padding: 16px 16px 32px;
-  }
-  .files-text,
-  .files-code {
-    padding: 14px 16px 24px;
-  }
-}
-@media (max-width: 620px) {
-  .files-panel__overlay {
-    padding: 40px 10px 10px;
+  .files-row__chevron {
+    transition: none;
   }
 }

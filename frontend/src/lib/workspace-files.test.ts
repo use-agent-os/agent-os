@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   ancestors,
+  baseName,
   failureKind,
   filterEntries,
   formatBytes,
@@ -55,7 +56,97 @@ describe('workspace files on the wire', () => {
   })
 })
 
+// Cases the desktop app's own copy of these functions tested before it was
+// folded into this module.
+describe('workspace files on the wire, edge cases', () => {
+  it('drops entries whose path leaves the folder or that carry no name', () => {
+    const raw = { name: 'a.md', type: 'file', openable: true }
+    expect(normalizeEntry({ ...raw, path: '/etc/a.md' }, 'docs')).toBeNull()
+    expect(normalizeEntry({ ...raw, name: '', path: 'docs/' }, 'docs')).toBeNull()
+    expect(normalizeEntry({ name: 'a', path: 'a', type: 'symlink' }, '')?.openable).toBe(false)
+    expect(
+      normalizeEntry(
+        {
+          name: 'a.md',
+          path: 'docs/a.md',
+          type: 'file',
+          kind: 'markdown',
+          size: 3,
+          openable: true,
+        },
+        'docs',
+      ),
+    ).toMatchObject({ kind: 'markdown', size: 3, openable: true })
+  })
+
+  it('tolerates a malformed listing and keeps the reported total', () => {
+    expect(normalizeListing(null, '')).toEqual({
+      path: '',
+      entries: [],
+      truncated: false,
+      total: 0,
+      exists: true,
+    })
+    expect(
+      normalizeListing(
+        { entries: [{ name: 'a', path: 'a', type: 'directory', openable: true }], total: 9 },
+        '',
+      ).total,
+    ).toBe(9)
+  })
+
+  it('never treats a missing flag as previewable', () => {
+    expect(normalizeRead({ content: 'x', kind: 'nonsense' }, 'a/b.txt')).toMatchObject({
+      previewable: false,
+      kind: 'other',
+      name: 'b.txt',
+      content: 'x',
+    })
+  })
+
+  it('refuses every ticket URL that is not the gateway route', () => {
+    for (const url of [
+      '//evil.example/api/v1/artifacts/download/c/t',
+      '/api/v1/artifacts/download/c/t?next=https://evil.example',
+      '',
+    ]) {
+      expect(normalizeTicket({ url })).toBeNull()
+    }
+  })
+
+  it('maps every refusal kind', () => {
+    expect(failureKind({ details: { code: 'workspace.unsafe' } })).toBe('unsafe')
+    expect(failureKind({ details: { code: 'workspace.not_found' } })).toBe('not_found')
+    expect(failureKind({ details: { code: 'workspace.too_large' } })).toBe('too_large')
+    expect(failureKind({ details: { code: 'workspace.invalid_path' } })).toBe('unsupported')
+    expect(failureKind(null)).toBe('failed')
+  })
+})
+
 describe('workspace file helpers', () => {
+  it('names a file', () => {
+    expect(baseName('a/b/c.md')).toBe('c.md')
+    expect(baseName('c.md')).toBe('c.md')
+    expect(ancestors('c.md')).toEqual([])
+  })
+
+  it('matches names case-insensitively', () => {
+    const entries = [
+      { name: 'memory', path: 'memory', type: 'directory', openable: true },
+      { name: 'MEMORY.md', path: 'MEMORY.md', type: 'file', openable: true },
+      { name: 'notes.txt', path: 'notes.txt', type: 'file', openable: true },
+    ] as FileEntry[]
+    expect(filterEntries(entries, 'mem', new Set()).map((e) => e.path)).toEqual([
+      'memory',
+      'MEMORY.md',
+    ])
+  })
+
+  it('formats sizes at the edges', () => {
+    expect(formatBytes(1023)).toBe('1023 B')
+    expect(formatBytes(-1)).toBe('')
+  })
+
   it('walks paths', () => {
     expect(parentPath('a/b/c.md')).toBe('a/b')
     expect(parentPath('c.md')).toBe('')
