@@ -10,6 +10,7 @@ import {
   EMPTY_VIEW,
   filesPanes,
   filesViewKey,
+  revealHandled,
   resetFilesForTests,
   showPathPatch,
   toggleFolder,
@@ -248,6 +249,29 @@ describe('useFilesView', () => {
     rerender({ agentId: 'main', reveal: { path: 'report/q3', nonce: 2 } })
     await waitFor(() => expect(result.current.view.expanded).toEqual(['report', 'report/q3']))
     expect(onFolderShown).toHaveBeenCalledTimes(2)
+  })
+
+  it('never replays a handled request in a view mounted again', async () => {
+    const rpc = filesRpc(LISTINGS)
+    const reveal = { path: 'report/q3', nonce: 1 }
+    const first = setupView(rpc, 'main', reveal)
+    await waitFor(() => expect(first.onFolderShown).toHaveBeenCalledWith('report/q3'))
+    expect(revealHandled(reveal)).toBe(true)
+    first.unmount()
+
+    const again = setupView(rpc, 'main', reveal)
+    await waitFor(() => expect(again.result.current.rootPhase).toBe('ready'))
+    expect(again.onFolderShown).not.toHaveBeenCalled()
+  })
+
+  it('takes a request with a nonce it has seen when it is for another view', async () => {
+    const { result, rerender, onFolderShown } = setupView(filesRpc(LISTINGS))
+    await waitFor(() => expect(result.current.rootPhase).toBe('ready'))
+    rerender({ agentId: 'main', reveal: { path: 'report/q3', nonce: 1 } })
+    await waitFor(() => expect(onFolderShown).toHaveBeenCalledTimes(1))
+    // Another agent's view in the same mount: its first request may carry nonce 1 too.
+    rerender({ agentId: 'research', reveal: { path: 'report/q3', nonce: 1 } })
+    await waitFor(() => expect(onFolderShown).toHaveBeenCalledTimes(2))
   })
 
   it('collapses a folder with its descendants', async () => {

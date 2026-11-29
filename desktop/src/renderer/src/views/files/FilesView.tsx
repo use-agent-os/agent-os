@@ -3,6 +3,7 @@ import { FILES_TOOL_METHODS, toolAvailable, useGatewayMethods } from '@/lib/gate
 import {
   filesPanes,
   filesViewKey,
+  revealHandled,
   SPLIT_MIN_WIDTH,
   useFilesView,
   type FilesReveal,
@@ -95,6 +96,10 @@ export function FilesView({ sessionKey, agentId, active, reveal }: FilesViewProp
     request(reveal.path, viewKey)
   }, [reveal, viewKey, request])
   const openLink = useCallback((path: string) => request(path, viewKey), [request, viewKey])
+  // The request lasts until a view shows it; a view mounted again later (this
+  // session after another, the gateway back) is not handed it a second time.
+  const live =
+    pending && pending.viewKey === viewKey && !revealHandled(pending.reveal) ? pending.reveal : null
 
   if (gatewayState !== 'running') {
     return (
@@ -126,7 +131,7 @@ export function FilesView({ sessionKey, agentId, active, reveal }: FilesViewProp
       viewKey={viewKey}
       agentId={agentId}
       active={active}
-      reveal={pending?.viewKey === viewKey ? pending.reveal : null}
+      reveal={live}
       onOpenLink={openLink}
     />
   )

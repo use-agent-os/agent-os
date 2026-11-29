@@ -447,6 +447,48 @@ describe('reveal', () => {
     expect(await row('q3.md')).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Q3' })).toBeNull()
   })
+
+  it('does not replay a handled reveal after a round trip through another session', async () => {
+    const user = userEvent.setup()
+    const view = mount()
+    await row('notes.md')
+    // The store hands a reveal once; the panel clears it when the session changes.
+    view.update({ reveal: { path: 'report/q3.md', nonce: 1 } })
+    expect(await screen.findByRole('heading', { name: 'Q3' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Back to files' }))
+    await user.click(await row('notes.md'))
+    await screen.findByRole('heading', { name: 'Notes' })
+
+    view.update({ sessionKey: 'agent:main:s2', reveal: null })
+    await row('notes.md')
+    view.update({ sessionKey: 'agent:main:s1', reveal: null })
+    await screen.findByRole('heading', { name: 'Notes' })
+    // Give a replay every chance to land: the parent listing is cached.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    expect(screen.queryByRole('heading', { name: 'Q3' })).toBeNull()
+    expect(screen.getByRole('heading', { name: 'Notes' })).toBeInTheDocument()
+  })
+
+  it('does not replay a handled reveal when the tab comes back after the gateway was away', async () => {
+    const user = userEvent.setup()
+    const view = mount()
+    await row('notes.md')
+    view.update({ reveal: { path: 'report/q3.md', nonce: 1 } })
+    expect(await screen.findByRole('heading', { name: 'Q3' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Back to files' }))
+    await user.click(await row('notes.md'))
+    await screen.findByRole('heading', { name: 'Notes' })
+
+    act(() => useGateway.setState({ status: { ...STOPPED_GATEWAY, state: 'stopped' } }))
+    act(() => useGateway.setState({ status: { ...STOPPED_GATEWAY, state: 'running' } }))
+    await screen.findByRole('heading', { name: 'Notes' })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    expect(screen.queryByRole('heading', { name: 'Q3' })).toBeNull()
+  })
 })
 
 describe('previews', () => {

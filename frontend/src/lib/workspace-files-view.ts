@@ -173,6 +173,18 @@ export interface FilesReveal {
   nonce: number
 }
 
+/**
+ * Requests already turned into a view change, by identity. A view mounted
+ * again (another session and back, the gateway away and back) must not
+ * replay a request over what the user did since.
+ */
+const handledReveals = new WeakSet<FilesReveal>()
+
+/** Whether a view has already shown this request. */
+export function revealHandled(reveal: FilesReveal): boolean {
+  return handledReveals.has(reveal)
+}
+
 /** What the root listing says, in the order a view checks it. */
 export type FilesRootPhase =
   /** The first listing is loading. */
@@ -275,20 +287,27 @@ export function useFilesView(
   // says whether it is a folder to open or a file to show.
   const revealParent = reveal ? parentPath(reveal.path) : ''
   const parentListing = useListing(agentId, revealParent, reveal !== null)
-  const handled = useRef<number | null>(null)
+  // Once per nonce within a view (a caller may hand the same request in a new
+  // object), and once per request object across mounts.
+  const handled = useRef<{ viewKey: string; nonce: number } | null>(null)
   useEffect(() => {
-    if (!reveal || handled.current === reveal.nonce) return
+    if (!reveal || handledReveals.has(reveal)) return
+    if (handled.current?.viewKey === viewKey && handled.current.nonce === reveal.nonce) return
+    const done = () => {
+      handled.current = { viewKey, nonce: reveal.nonce }
+      handledReveals.add(reveal)
+    }
     if (reveal.path === '') {
-      handled.current = reveal.nonce
+      done()
       showPath('', 'directory')
       return
     }
     if (parentListing.isPending) return
-    handled.current = reveal.nonce
+    done()
     const name = baseName(reveal.path)
     const entry = parentListing.data?.entries.find((e) => e.name === name)
     showPath(reveal.path, entry?.type === 'directory' ? 'directory' : 'file')
-  }, [reveal, parentListing.isPending, parentListing.data, showPath])
+  }, [reveal, viewKey, parentListing.isPending, parentListing.data, showPath])
 
   const selectedEntry = useMemo(() => {
     if (!view.selected) return undefined
