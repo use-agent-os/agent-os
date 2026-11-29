@@ -69,7 +69,7 @@ describe('browser phase', () => {
     expect(browserPhase(input({ advertised: false }))).toBe('outdated')
     expect(browserPhase(input({ statusPending: true, status: null }))).toBe('loading')
     expect(browserPhase(input({ statusError: { code: 'METHOD_NOT_FOUND' } }))).toBe('outdated')
-    expect(browserPhase(input({ statusError: new Error('boom') }))).toBe('error')
+    expect(browserPhase(input({ status: null, statusError: new Error('boom') }))).toBe('error')
     expect(browserPhase(input({ status: { enabled: false, installed: false } }))).toBe('disabled')
     expect(browserPhase(input({ status: { installed: false } }))).toBe('not_installed')
     expect(browserPhase(input({ status: { attachConfirmed: false } }))).toBe('attach_unconfirmed')
@@ -94,6 +94,26 @@ describe('browser phase', () => {
       expect(RUNNING_PHASES.has(phase)).toBe(true)
     }
     expect(RUNNING_PHASES.has('not_running')).toBe(false)
+  })
+
+  it('keeps a page on screen through a failed status re-read while the browser was running', () => {
+    const boom = new Error('timed out')
+    // The last status says running and a page is shown: the page stays.
+    expect(browserPhase(input({ statusError: boom }))).toBe('frame')
+    expect(browserPhase(input({ statusError: boom, snapshotError: boom }))).toBe('frame')
+    expect(browserPhase(input({ statusError: boom, snapshot: { url: 'about:blank' } }))).toBe(
+      'blank',
+    )
+    expect(
+      browserPhase(input({ statusError: boom, snapshot: { image: null, withheld: 'private' } })),
+    ).toBe('withheld')
+    // No usable status, or nothing on screen to keep: the error screen.
+    expect(browserPhase(input({ status: null, statusError: boom }))).toBe('error')
+    expect(browserPhase(input({ status: { running: false }, statusError: boom }))).toBe('error')
+    expect(browserPhase(input({ statusError: boom, snapshot: null }))).toBe('error')
+    expect(browserPhase(input({ statusError: boom, snapshot: { running: false } }))).toBe('error')
+    // An engine that lost the method is still too old.
+    expect(browserPhase(input({ statusError: { code: 'METHOD_NOT_FOUND' } }))).toBe('outdated')
   })
 
   it('watches only an active view of a bound session on a visible page', () => {
@@ -281,6 +301,47 @@ describe('useBrowserView', () => {
       await vi.advanceTimersByTimeAsync(SNAPSHOT_INTERVAL_MS * 3)
     })
     expect(rpc.callsTo('browser.snapshot').length).toBe(after + 3)
+  })
+
+  it('keeps the page, not updating, when the status re-read after a failed picture fails too', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let hung = false
+    const rpc = new FakeRpc()
+      .handle('browser.status', () => {
+        if (hung) throw new Error('status timed out')
+        return STATUS
+      })
+      .handle('browser.snapshot', () => {
+        if (hung) throw new Error('snapshot timed out')
+        return SNAP
+      })
+    const { result } = setup(rpc, { sessionKey: KEY, active: true })
+    await waitFor(() => expect(result.current.phase).toBe('frame'))
+    const statusReads = rpc.callsTo('browser.status').length
+
+    // The engine hangs on a navigation: the picture fails, then its status re-read.
+    hung = true
+    const before = rpc.callsTo('browser.snapshot').length
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    expect(rpc.callsTo('browser.status').length).toBeGreaterThan(statusReads)
+    expect(result.current.statusError).toBe('status timed out')
+    expect(result.current.phase).toBe('frame')
+    expect(result.current.frameSrc).toBe('data:image/jpeg;base64,AAAA')
+    expect(result.current.refreshError).toBe('snapshot timed out')
+    // Still trying, at the backed-off pace (every 2 s would be 30 reads).
+    const tries = rpc.callsTo('browser.snapshot').length - before
+    expect(tries).toBeGreaterThan(1)
+    expect(tries).toBeLessThanOrEqual(8)
+
+    // The engine answers again: the next picture lands and the page is live.
+    hung = false
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SNAPSHOT_BACKOFF_MAX_MS)
+    })
+    await waitFor(() => expect(result.current.refreshError).toBeNull())
+    expect(result.current.phase).toBe('frame')
   })
 
   it('keeps a failing picture’s backoff while the view is away a moment, and drops it with the query', async () => {

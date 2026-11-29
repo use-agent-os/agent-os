@@ -485,6 +485,37 @@ describe('BrowserView when the browser goes away under a page', () => {
   })
 })
 
+describe('BrowserView when the engine stops answering under a page', () => {
+  it('keeps the picture, not updating, when the status re-read fails too', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    mount()
+    await picture()
+    let hung = true
+    replies.set('browser.status', () => {
+      if (hung) throw new Error('timed out after 45 s')
+      return STATUS
+    })
+    replies.set('browser.snapshot', () => {
+      if (hung) throw new Error('timed out after 45 s')
+      return SNAPSHOT
+    })
+    const statusReads = calls('browser.status').length
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000)
+    })
+    expect(calls('browser.status').length).toBeGreaterThan(statusReads)
+    expect(screen.queryByText('Could not reach the browser')).toBeNull()
+    expect(screen.getByRole('img')).toBeInTheDocument()
+    expect(within(footer()).getByRole('status')).toHaveTextContent('Not updating')
+    hung = false
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000)
+    })
+    await waitFor(() => expect(within(footer()).getByRole('status')).toHaveTextContent('Live'))
+    vi.useRealTimers()
+  })
+})
+
 describe('BrowserView watch rule', () => {
   it('makes no request while the tab is not active, and starts when it is', async () => {
     const { rerender } = mount({ active: false })

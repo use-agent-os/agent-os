@@ -67,7 +67,11 @@ export type BrowserPhase =
   | 'outdated'
   /** The first status read is in flight (or waiting to be watched). */
   | 'loading'
-  /** The status read failed: `statusError` holds the message; offer `retryStatus`. */
+  /**
+   * The status read failed and there is no usable status: `statusError` holds
+   * the message; offer `retryStatus`. A re-read that fails under a page on
+   * screen of a browser last known to run keeps that page instead.
+   */
   | 'error'
   /** The browser tool is turned off in the config. */
   | 'disabled'
@@ -111,14 +115,22 @@ export function browserPhase(input: BrowserPhaseInput): BrowserPhase {
   if (input.sessionKey === null) return 'no_session'
   if (!input.advertised) return 'outdated'
   const { status, snapshot } = input
-  if (status.error) return browserFailure(status.error) === 'outdated' ? 'outdated' : 'error'
+  const current = snapshot.data?.running ? snapshot.data : undefined
+  if (status.error) {
+    if (browserFailure(status.error) === 'outdated') return 'outdated'
+    // A failed re-read (a picture failed, or the engine hung on a page) does
+    // not throw away a page on screen while the last status read says the
+    // browser runs: the page stays, marked not updating by its own failed
+    // read, and the reads go on at their backed-off pace. The error screen is
+    // for no usable status at all.
+    if (!(status.data?.running && current)) return 'error'
+  }
   if (status.isPending || !status.data) return 'loading'
   const info = status.data
   if (!info.enabled) return 'disabled'
   if (!info.installed) return 'not_installed'
   if (!info.attachConfirmed) return 'attach_unconfirmed'
   if (!info.running) return 'not_running'
-  const current = snapshot.data?.running ? snapshot.data : undefined
   if (current && (!current.url || current.url === 'about:blank')) return 'blank'
   if (current?.image) return 'frame'
   if (current?.withheld) return 'withheld'
