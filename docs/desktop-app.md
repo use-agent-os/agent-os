@@ -194,8 +194,10 @@ picture you watch while the agent clicks and types.
   gets narrower than 560 px: when the window is too narrow for both, at the
   desk (Trading mode), on a Flows or project page, or when you press
   **Expand over the window**, the panel is shown as a sheet over the window
-  instead. **Dock beside the chat** puts it back. Escape closes the sheet;
-  beside the chat, Escape returns to the composer and leaves the panel open.
+  instead. **Dock beside the chat** puts it back, and so does Escape when
+  you were the one who expanded it. A sheet that is there for lack of room
+  closes on Escape; beside the chat, Escape returns to the composer and
+  leaves the panel open.
 - **How to open it.** The panel button at the right end of the chat's session
   actions, **Files** and **Browser** in the sidebar, ⌘\ (the panel on its
   last tab), ⌘⇧E (Files) and ⌘⇧B (Browser). Pressing a tab's key while that
@@ -205,7 +207,8 @@ picture you watch while the agent clicks and types.
   files has a line under it: **Open in Files** and one chip per file (up to
   five), there whether the row is open or closed. A chip opens that file, or
   that folder, in Files. A path outside the workspace, or a hidden one, only
-  says so. A row of the browser tool has **Open in Browser**.
+  says so, and a row whose tool failed has no chips. When the agent used its
+  browser, the last browser row of that reply has **Open in Browser**.
 - **Which agent.** The panel follows the conversation on screen, including a
   new one not sent yet, and that conversation's agent: a chat with the
   `research` agent shows `research`'s workspace and that chat's browser. The

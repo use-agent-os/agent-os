@@ -24,9 +24,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   not installed, waiting for attach consent or not running says what to do
   next. Needs a gateway from 2026.11.27 on.
 - Desktop: finished tool rows that read or wrote workspace files carry
-  **Open in Files** with one chip per file, and browser rows **Open in
-  Browser**, on a line under the row that shows while the row is closed. A
-  path outside the workspace, or a hidden one, says so instead.
+  **Open in Files** with one chip per file, on a line under the row that
+  shows while the row is closed, and the last browser row of a reply carries
+  **Open in Browser**. A path outside the workspace, or a hidden one, says
+  so instead.
+- Desktop: Files and Browser say when the app has lost its connection to the
+  gateway, and come back by themselves when it returns.
 
 ### Changed
 - Desktop Files moved from a dialog over the window into the workspace
@@ -35,6 +38,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   file, and offers Download.
 - Desktop: opening Scheduled jobs, Skills or Settings closes the workspace
   panel only while it is a sheet; beside the chat it stays open.
+- Desktop: a dialog that closes after the control that opened it is gone
+  hands the keyboard to the composer instead of leaving it nowhere, and Tab
+  can no longer leave a dialog from an element reached with the arrow keys.
+- Web console Browser tab: a hidden tab no longer asks the gateway for the
+  browser's status, a browser that becomes unavailable while a page is
+  showing is noticed (the tab reads the status again when a picture fails,
+  and slows down while pictures keep failing), and a request still running
+  when you switch session keeps its busy state and its error with the
+  session it belongs to.
+- Web console Files tab: a folder the gateway refuses no longer stays listed
+  under a filter.
 
 ## [2026.11.28] - 2026-11-28
 
