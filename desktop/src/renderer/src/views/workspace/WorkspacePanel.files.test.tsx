@@ -77,7 +77,9 @@ describe('workspace panel sheet with the Files tab', () => {
     await user.keyboard('{ArrowDown}')
     const second = screen.getByRole('treeitem', { name: 'b.txt' })
     expect(second).toHaveFocus()
-    expect(second).toHaveAttribute('tabindex', '-1')
+    // The focused row is the tree's one stop.
+    expect(second).toHaveAttribute('tabindex', '0')
+    expect(first).toHaveAttribute('tabindex', '-1')
 
     await user.tab()
     expect(sheet).toContainElement(document.activeElement as HTMLElement)
