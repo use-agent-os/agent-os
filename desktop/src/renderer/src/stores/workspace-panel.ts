@@ -127,19 +127,47 @@ export function panelIsSheet(): boolean {
 
 /** The toaster's distance from the window's edges (sonner's own default). */
 export const TOAST_EDGE = 24
+/** sonner's own toast width. */
+export const TOAST_WIDTH = 356
+/** The side panel's gutter at the window's right and bottom edges (`.wsp-col` padding). */
+const PANEL_GUTTER = 12
+/** The card's border. */
+const PANEL_BORDER = 1
+/** The footer band along the card's bottom (`.bv-foot`: Live, View only, Fit · 100 %). */
+const PANEL_FOOTER = 30
+/** The room a toast keeps from the card's edges and from the footer band. */
+const TOAST_INSET = 12
+
+/** Where toasts go while the panel is beside the chat. */
+export interface ToastPlacement {
+  /** From the window's bottom edge, px. */
+  bottom: number
+  /** The toast's width, px. */
+  width: number
+}
 
 /**
- * How far from the window's right edge toasts sit. Beside the chat the panel
- * takes the window's right edge, and a toast there would land on the panel's
- * footer: toasts go to the chat column's bottom-right instead, offset by the
- * width the panel shows. Closed or a sheet: undefined, toasts where they are.
+ * Where toasts sit while the panel is beside the chat. They stay at the
+ * window's right edge, where they always are, which is on the panel's card:
+ * lifted just clear of its bottom gutter and footer band (so Live, View only
+ * and the page size stay usable), and never wider than the card leaves room
+ * for, so a toast at 340 px does not reach into the chat column and cover
+ * the composer. Closed or a sheet: undefined, toasts where they always are.
  */
-export function toastRightOffset(
+export function toastPlacement(
   s: Pick<WorkspacePanelState, 'open' | 'dockFrame' | 'width' | 'expanded'>,
-): number | undefined {
+): ToastPlacement | undefined {
   if (!s.open) return undefined
   const layout = selectLayout(s)
-  return layout.presentation === 'side' ? TOAST_EDGE + layout.width : undefined
+  if (layout.presentation !== 'side') return undefined
+  // The card's left edge is the column's width from the window's right edge.
+  // The toast's right edge is TOAST_EDGE from it (TOAST_INSET inside the
+  // card); its left edge keeps TOAST_INSET from the card's left.
+  const room = layout.width - TOAST_EDGE - TOAST_INSET
+  return {
+    bottom: PANEL_GUTTER + PANEL_BORDER + PANEL_FOOTER + TOAST_INSET,
+    width: Math.min(TOAST_WIDTH, room),
+  }
 }
 
 /**
