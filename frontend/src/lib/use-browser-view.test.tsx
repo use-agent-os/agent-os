@@ -346,6 +346,82 @@ describe('useBrowserView', () => {
     await waitFor(() => expect(result.current.phase).toBe('not_running'))
   })
 
+  it('keeps a start pending for its own session across a session switch', async () => {
+    const other = 'agent:main:desktop:other'
+    const release: Record<string, () => void> = {}
+    const rpc = browserRpc({ running: false }).handle(
+      'browser.start',
+      (p: Record<string, unknown>) =>
+        new Promise((resolve) => {
+          release[String(p.sessionKey)] = () => resolve({ ...STATUS, running: true })
+        }),
+    )
+    const { result, rerender } = setup(rpc, { sessionKey: KEY, active: true })
+    await waitFor(() => expect(result.current.phase).toBe('not_running'))
+    act(() => result.current.start())
+    await waitFor(() => expect(result.current.starting).toBe(true))
+
+    rerender({ sessionKey: other, active: true })
+    await waitFor(() => expect(result.current.phase).toBe('not_running'))
+    expect(result.current.starting).toBe(false)
+    act(() => result.current.start())
+    await waitFor(() => expect(result.current.starting).toBe(true))
+
+    // Back on the first session while both starts are still in flight.
+    rerender({ sessionKey: KEY, active: true })
+    expect(result.current.starting).toBe(true)
+    await act(async () => {
+      release[other]?.()
+      await Promise.resolve()
+    })
+    expect(result.current.starting).toBe(true)
+    await act(async () => {
+      release[KEY]?.()
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(result.current.starting).toBe(false))
+  })
+
+  it('keeps one session’s failed action when another session’s request fails later', async () => {
+    const other = 'agent:main:desktop:other'
+    const fail: Record<string, () => void> = {}
+    const rpc = browserRpc().handle(
+      'browser.navigate',
+      (p: Record<string, unknown>) =>
+        new Promise((_resolve, reject) => {
+          fail[String(p.sessionKey)] = () => reject(new Error(`failed for ${String(p.sessionKey)}`))
+        }),
+    )
+    const { result, rerender } = setup(rpc, { sessionKey: KEY, active: true })
+    await waitFor(() => expect(result.current.phase).toBe('frame'))
+    act(() => {
+      result.current.navigate('https://a.example')
+    })
+    await waitFor(() => expect(result.current.actionPending).toBe(true))
+
+    rerender({ sessionKey: other, active: true })
+    await waitFor(() => expect(result.current.phase).toBe('frame'))
+    expect(result.current.actionPending).toBe(false)
+    act(() => {
+      result.current.navigate('https://b.example')
+    })
+    await waitFor(() => expect(fail[other]).toBeDefined())
+    await act(async () => {
+      fail[other]?.()
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(result.current.actionError?.message).toBe(`failed for ${other}`))
+
+    // The first session's request fails afterwards: this session's error stays.
+    await act(async () => {
+      fail[KEY]?.()
+      await Promise.resolve()
+    })
+    expect(result.current.actionError?.message).toBe(`failed for ${other}`)
+    rerender({ sessionKey: KEY, active: true })
+    await waitFor(() => expect(result.current.actionError?.message).toBe(`failed for ${KEY}`))
+  })
+
   it('never shows one session’s page for another', async () => {
     const rpc = new FakeRpc()
       .handle('browser.status', (p: Record<string, unknown>) => ({

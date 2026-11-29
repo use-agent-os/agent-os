@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useState } from 'react'
 import { useRpc } from '@/app/providers'
 import {
@@ -208,6 +208,20 @@ interface Scoped<T> {
   value: T
 }
 
+/** Values kept per session, so two sessions' requests in flight never share a slot. */
+type BySession<T> = Readonly<Record<string, T>>
+
+const slotOf = (sessionKey: string | null): string => sessionKey ?? ''
+
+function withoutSlot<T>(map: BySession<T>, slot: string): BySession<T> {
+  if (!(slot in map)) return map
+  return Object.fromEntries(Object.entries(map).filter(([key]) => key !== slot))
+}
+
+/** The mutation key of one session's actions or starts; pending ones are counted by it. */
+const mutationKeyOf = (sessionKey: string | null, part: 'act' | 'start') =>
+  ['browser-view', part, sessionKey] as const
+
 interface ActionVars {
   sessionKey: string | null
   method: string
@@ -285,31 +299,40 @@ export function useBrowserView({
   )
 
   // Everything below is the bound session's own: an action, an error or a
-  // draft address of one session never shows under another.
-  const [failedAction, setFailedAction] = useState<Scoped<BrowserActionError> | null>(null)
+  // draft address of one session never shows under another. A request can
+  // outlive the binding (the user switches session while it is in flight), so
+  // errors are kept per session and "pending" is counted from the mutation
+  // cache by session rather than read off the last call made here.
+  const [actionErrors, setActionErrors] = useState<BySession<BrowserActionError>>({})
   const act = useMutation({
+    mutationKey: mutationKeyOf(sessionKey, 'act'),
     mutationFn: async (vars: ActionVars) =>
       rpc.call<unknown>(vars.method, { sessionKey: vars.sessionKey, ...vars.params }),
-    onMutate: () => setFailedAction(null),
+    onMutate: (vars) => setActionErrors((all) => withoutSlot(all, slotOf(vars.sessionKey))),
     onSuccess: (_data, vars) =>
       void queryClient.invalidateQueries({ queryKey: browserViewKey(vars.sessionKey, 'snapshot') }),
     onError: (error, vars) =>
-      setFailedAction({
-        sessionKey: vars.sessionKey,
-        value: { kind: browserFailure(error), message: errorMessage(error) },
-      }),
+      setActionErrors((all) => ({
+        ...all,
+        [slotOf(vars.sessionKey)]: { kind: browserFailure(error), message: errorMessage(error) },
+      })),
   })
+  const [startErrors, setStartErrors] = useState<BySession<string>>({})
   const startMutation = useMutation({
+    mutationKey: mutationKeyOf(sessionKey, 'start'),
     mutationFn: async (key: string | null) =>
       normalizeStatus(await rpc.call<unknown>(START_METHOD, { sessionKey: key })),
+    onMutate: (key) => setStartErrors((all) => withoutSlot(all, slotOf(key))),
     onSuccess: (next, key) => {
       queryClient.setQueryData(browserViewKey(key, 'status'), next)
       void queryClient.invalidateQueries({ queryKey: browserViewKey(key, 'snapshot') })
     },
+    onError: (error, key) =>
+      setStartErrors((all) => ({ ...all, [slotOf(key)]: errorMessage(error) })),
   })
-  const startMine = startMutation.variables === sessionKey
-  const actMine = act.variables?.sessionKey === sessionKey
-  const actionError = failedAction?.sessionKey === sessionKey ? failedAction.value : null
+  const actionPending = useIsMutating({ mutationKey: mutationKeyOf(sessionKey, 'act') }) > 0
+  const starting = useIsMutating({ mutationKey: mutationKeyOf(sessionKey, 'start') }) > 0
+  const actionError = actionErrors[slotOf(sessionKey)] ?? null
   const runAction = (method: string, params: Record<string, unknown>) =>
     act.mutate({ sessionKey, method, params })
 
@@ -374,9 +397,9 @@ export function useBrowserView({
     statusError: status.isError ? errorMessage(status.error) : null,
     refreshError: snapshot.isError ? errorMessage(snapshot.error) : null,
     actionError,
-    startError: startMine && startMutation.isError ? errorMessage(startMutation.error) : null,
-    starting: startMine && startMutation.isPending,
-    actionPending: actMine && act.isPending,
+    startError: startErrors[slotOf(sessionKey)] ?? null,
+    starting,
+    actionPending,
     refreshing: snapshot.isFetching,
     statusFetching: status.isFetching,
     address,
