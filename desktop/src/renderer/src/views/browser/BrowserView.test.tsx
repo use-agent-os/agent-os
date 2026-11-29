@@ -797,6 +797,60 @@ describe('BrowserView tab strip', () => {
     vi.unstubAllGlobals()
   })
 
+  it('puts the stop and handed focus on the selected tab after the agent changes it', async () => {
+    const many = (active: number, count = 6) => ({
+      ...SNAPSHOT,
+      tabs: Array.from({ length: count }, (_, i) =>
+        tab(`t${i + 1}`, `Tab ${i + 1}`, `https://example.com/${i}`, i === active),
+      ),
+      activeTabId: `t${active + 1}`,
+    })
+    let shown = many(0)
+    replies.set('browser.snapshot', () => shown)
+    replies.set('browser.navigate', () => {
+      throw refusal('browser.blocked')
+    })
+    const view = mount()
+    await picture()
+    const stops = () =>
+      screen
+        .getAllByRole('tab')
+        .filter((el) => el.tabIndex === 0)
+        .map((el) => el.textContent)
+    // The user picks a middle tab with the arrows and Space.
+    act(() => screen.getByRole('tab', { name: 'Tab 1' }).focus())
+    await userEvent.keyboard('{ArrowRight}{ArrowRight}')
+    shown = many(2)
+    await userEvent.keyboard(' ')
+    await waitFor(() =>
+      expect(screen.getByRole('tab', { name: 'Tab 3' })).toHaveAttribute('aria-selected', 'true'),
+    )
+    // Focus still in the strip when the agent opens a tab: the focused tab
+    // keeps the one stop, nothing moves under the user.
+    shown = many(6, 7)
+    view.rerender({ active: false })
+    view.rerender({ active: true })
+    await waitFor(() =>
+      expect(screen.getByRole('tab', { name: 'Tab 7' })).toHaveAttribute('aria-selected', 'true'),
+    )
+    expect(screen.getByRole('tab', { name: 'Tab 3' })).toHaveFocus()
+    expect(stops()).toEqual(['Tab 3'])
+    // Once focus leaves the strip, its stop is the selected tab.
+    const field = screen.getByRole('textbox', { name: 'Address' })
+    await userEvent.click(field)
+    expect(stops()).toEqual(['Tab 7'])
+    // A banner dismissed with Enter hands focus to the selected tab.
+    await userEvent.clear(field)
+    await userEvent.type(field, 'example.org{Enter}')
+    const banner = (await screen.findByRole('alert')).closest('.wsp-banner') as HTMLElement
+    act(() => within(banner).getByRole('button', { name: 'Dismiss' }).focus())
+    await userEvent.keyboard('{Enter}')
+    expect(document.querySelector('.wsp-banner')).toBeNull()
+    expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'Tab 7' }))
+    expect(document.activeElement).toHaveAttribute('aria-selected', 'true')
+    expect(stops()).toEqual(['Tab 7'])
+  })
+
   it('says more tabs are open when the list is cut short', async () => {
     replies.set('browser.snapshot', () => ({ ...three, truncated: true }))
     mount()

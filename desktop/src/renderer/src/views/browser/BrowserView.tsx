@@ -160,7 +160,8 @@ function SessionBrowser({ sessionKey, active }: { sessionKey: string; active: bo
  */
 export function focusNeighbor(root: HTMLElement): HTMLElement | null {
   const stage = root.querySelector<HTMLElement>('.bv-stage[tabindex="0"]')
-  const tab = root.querySelector<HTMLElement>('.bv-tab[tabindex="0"]')
+  // The selected tab itself, not whichever tab holds the strip's stop.
+  const tab = root.querySelector<HTMLElement>('.bv-tab[aria-selected="true"]')
   const address = root.querySelector<HTMLElement>('.bv-address input')
   const first = root.querySelector<HTMLElement>(
     'button:not([disabled]), input:not([disabled]), [tabindex="0"]',
@@ -631,7 +632,9 @@ function RunningBrowser({ view }: { view: BrowserViewState }) {
 /**
  * The agent's tabs, from two up. One tab stop: arrow keys, Home and End move
  * focus; Enter or Space selects (selecting calls the gateway, so it does not
- * follow focus).
+ * follow focus). The stop is the focused tab while focus is in the strip;
+ * once focus leaves, it is the selected tab again, so a selection the agent
+ * changed meanwhile is where Tab lands.
  */
 function TabStrip({
   snapshot,
@@ -676,7 +679,16 @@ function TabStrip({
 
   return (
     <div className="bv-tabs">
-      <div className="bv-tabs__list" role="tablist" aria-label={t('browser.tabs')} ref={list}>
+      <div
+        className="bv-tabs__list"
+        role="tablist"
+        aria-label={t('browser.tabs')}
+        ref={list}
+        onBlur={(event) => {
+          const next = event.relatedTarget
+          if (!(next instanceof Node && event.currentTarget.contains(next))) setFocusId(null)
+        }}
+      >
         {tabs.map((tab, index) => {
           const selected = tab.tabId === activeId
           const title = tab.title || t('browser.tab.untitled')
