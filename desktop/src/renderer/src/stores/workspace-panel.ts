@@ -125,6 +125,23 @@ export function panelIsSheet(): boolean {
   return s.open && selectLayout(s).presentation === 'sheet'
 }
 
+/** The toaster's distance from the window's edges (sonner's own default). */
+export const TOAST_EDGE = 24
+
+/**
+ * How far from the window's right edge toasts sit. Beside the chat the panel
+ * takes the window's right edge, and a toast there would land on the panel's
+ * footer: toasts go to the chat column's bottom-right instead, offset by the
+ * width the panel shows. Closed or a sheet: undefined, toasts where they are.
+ */
+export function toastRightOffset(
+  s: Pick<WorkspacePanelState, 'open' | 'dockFrame' | 'width' | 'expanded'>,
+): number | undefined {
+  if (!s.open) return undefined
+  const layout = selectLayout(s)
+  return layout.presentation === 'side' ? TOAST_EDGE + layout.width : undefined
+}
+
 /**
  * The one-sheet rule from the other side: Jobs, Skills and Settings call
  * this as they open. A sheet-presented panel closes; one beside the chat
