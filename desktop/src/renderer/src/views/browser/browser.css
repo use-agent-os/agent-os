@@ -301,9 +301,13 @@
   inset: 0;
   display: flex;
 }
-/* A state shown inside the stage (blank, withheld, picture failed). */
+/* A state shown inside the stage (blank, withheld, picture failed), centred
+   in the well: the stage lays a picture top-centre, but a state is not a
+   page, and the shared state screen centres itself only if it is let to
+   fill the stage's height. */
 .bv-stage[data-state] {
   display: flex;
+  align-items: stretch;
   padding: 0;
 }
 
