@@ -660,10 +660,19 @@ function TabStrip({
     const el = list.current
     return el ? watchFade(el) : undefined
   }, [])
-  // The selected tab is in view whenever the selection or the list changes.
+  // The selected tab is in view whenever the selection or the list changes,
   useLayoutEffect(() => {
     if (list.current) revealSelected(list.current)
   }, [shape])
+  // and whenever the strip's own size does (docked from a wide sheet into
+  // the side panel, the panel or the window resized).
+  useEffect(() => {
+    const el = list.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const sized = new ResizeObserver(() => revealSelected(el))
+    sized.observe(el)
+    return () => sized.disconnect()
+  }, [])
 
   return (
     <div className="bv-tabs">

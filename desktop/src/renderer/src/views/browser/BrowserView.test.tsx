@@ -749,6 +749,54 @@ describe('BrowserView tab strip', () => {
     vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockRestore()
   })
 
+  it('keeps the selected tab in view when the strip itself narrows', async () => {
+    const resized = new Set<ResizeObserverCallback>()
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(private cb: ResizeObserverCallback) {}
+        observe() {
+          resized.add(this.cb)
+        }
+        disconnect() {
+          resized.delete(this.cb)
+        }
+        unobserve() {}
+      },
+    )
+    replies.set('browser.snapshot', () => ({
+      ...SNAPSHOT,
+      tabs: Array.from({ length: 20 }, (_, i) =>
+        tab(`t${i + 1}`, `Tab ${i}`, `https://example.com/${i}`, i === 12),
+      ),
+      activeTabId: 't13',
+    }))
+    // 100 px tabs in a strip as wide as a sheet, then as the side panel.
+    let width = 1500
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      const list = this.closest('.bv-tabs__list') as HTMLElement | null
+      if (this.classList.contains('bv-tabs__list')) return { left: 0, right: width } as DOMRect
+      if (!list || !this.classList.contains('bv-tab')) return { left: 0, right: 0 } as DOMRect
+      const index = [...list.children].indexOf(this)
+      const left = index * 100 - list.scrollLeft
+      return { left, right: left + 100 } as DOMRect
+    })
+    mount()
+    await picture()
+    const list = document.querySelector('.bv-tabs__list') as HTMLElement
+    expect(list.scrollLeft).toBe(0)
+    // Docked: the same snapshot, a narrower strip.
+    width = 300
+    act(() => {
+      for (const cb of resized) cb([], {} as ResizeObserver)
+    })
+    expect(list.scrollLeft).toBe(1300 - 300 + 18)
+    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockRestore()
+    vi.unstubAllGlobals()
+  })
+
   it('says more tabs are open when the list is cut short', async () => {
     replies.set('browser.snapshot', () => ({ ...three, truncated: true }))
     mount()
