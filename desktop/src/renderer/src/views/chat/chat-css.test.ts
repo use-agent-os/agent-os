@@ -994,3 +994,77 @@ describe('desktop ask and plan card skin covers the shared renderer', () => {
     expect(rule('.chat-ask-answered')).toMatch(/display: flex;[\s\S]*gap: \d+px;/)
   })
 })
+
+// The tool-row actions (transcript/tools.ts) are drawn only by the desktop:
+// one line under a finished row, outside its <details>, with one chip per
+// path. Every class the renderer emits for it needs a rule here.
+describe('desktop tool-row actions skin covers the shared renderer', () => {
+  const renderer = readFileSync(
+    resolve(__dirname, '../../../../../../frontend/src/views/chat/transcript/tools.ts'),
+    'utf8',
+  )
+  const emitted = new Set(
+    [
+      ...renderer.matchAll(
+        /(?<![\w-])chat-tool-(?:actions|open)(?:(?:-{1,2}|__)[a-z0-9]+)*(?![\w-])/g,
+      ),
+    ].map((m) => m[0]),
+  )
+  const drawn = (cls: string): boolean => {
+    const hook = new RegExp(`\\.${cls}(?![\\w-])`)
+    return selectors.some((sel) => hook.test(sel))
+  }
+  const block = (selector: string): string | undefined => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    return css.match(new RegExp(`^${escaped} \\{[^}]*\\}`, 'm'))?.[0]
+  }
+
+  it('reads the inventory off the renderer', () => {
+    for (const cls of [
+      'chat-tool-actions',
+      'chat-tool-actions__label',
+      'chat-tool-actions__list',
+      'chat-tool-open',
+    ]) {
+      expect(emitted, cls).toContain(cls)
+    }
+  })
+
+  it('has at least one rule for every class the renderer emits', () => {
+    const missing = [...emitted].filter((cls) => !drawn(cls))
+    expect(missing).toEqual([])
+  })
+
+  it('draws a glyph for every kind of chip the renderer stamps', () => {
+    for (const kind of ['directory', 'browser']) {
+      expect(renderer).toContain(`'${kind}'`)
+      expect(block(`.chat-tool-open[data-kind='${kind}']::before`), kind).toMatch(
+        /--tool-open-mask: url\("data:image\/svg\+xml,/,
+      )
+    }
+    // The glyph is a mask so it takes the chip's ink, never a fixed colour.
+    expect(block('.chat-tool-open::before')).toMatch(/background: currentColor;/)
+    expect(block('.chat-tool-open::before')).toMatch(
+      /mask: var\(--tool-open-mask\) center \/ contain no-repeat;/,
+    )
+  })
+
+  it('starts the line under the tool name and lines wrapped chips up under the first', () => {
+    const line = block('.chat-tool-actions')
+    // 10 px inset + 20 px tile + 8 px gap: the summary's own geometry.
+    expect(line).toMatch(/padding-left: 38px;/)
+    expect(block('.chat-tools-summary')).toMatch(/gap: 8px;/)
+    expect(block('.chat-tools-summary')).toMatch(/padding: 4px 10px;/)
+    expect(line).toMatch(/grid-template-columns: auto minmax\(0, 1fr\);/)
+    expect(block('.chat-tool-actions__list:first-child')).toMatch(/grid-column: 1 \/ -1;/)
+  })
+
+  it('keeps a chip at least 24 px tall, its path cut with an ellipsis, and a visible focus', () => {
+    const chip = block('.chat-tool-open')
+    expect(Number(chip?.match(/\bheight: (\d+)px;/)?.[1])).toBeGreaterThanOrEqual(24)
+    expect(chip).toMatch(/max-width: 220px;/)
+    expect(chip).toMatch(/font-family: var\(--font-mono\);/)
+    expect(block('.chat-tool-open > span')).toMatch(/text-overflow: ellipsis;/)
+    expect(block('.chat-tool-open:focus-visible')).toMatch(/outline: 2px solid var\(--ring\);/)
+  })
+})

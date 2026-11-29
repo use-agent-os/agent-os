@@ -5,6 +5,7 @@ import { canonicalSessionKey } from '@/views/chat/logic'
 import { useGateway } from '~/stores/gateway'
 import { ChatView } from '~/views/chat/ChatView'
 import { t } from '~/i18n'
+import { useWorkspaceDockSite, WorkspaceSide } from '~/views/workspace/WorkspacePanel'
 import { TradingView } from '../TradingView'
 import { deriveMode, type DeskMode } from './mode-logic'
 import { useDeskFrame } from './TradingDesk'
@@ -16,7 +17,8 @@ import { useEntrance } from './useEntrance'
  * derived from whether the open session is one of the desk's. Chat mode is the
  * ordinary conversation with the pill in its strip; Trading mode is the same
  * ChatView — same tree position, same composer node — handed the desk's
- * instruments, with the BOOK beside it. Switching is a navigation, and
+ * instruments, with the BOOK beside it. In Chat mode the workspace panel's
+ * column takes the BOOK's place beside the chat. Switching is a navigation, and
  * entering Trading plays the one choreographed entrance, then stillness.
  */
 export function SessionRoute() {
@@ -51,6 +53,18 @@ export function SessionRoute() {
     onSessionPending: setSessionPending,
     sessionSlot: setSessionSlot,
   })
+  // In Chat mode the workspace panel can sit beside the conversation: the
+  // body is its frame, measured so the layout can pick side or sheet. At the
+  // desk the BOOK has that place, and the panel is a sheet.
+  const chatMode = mode === 'chat'
+  const dockSite = useWorkspaceDockSite(chatMode)
+  const bodyRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      frameRef.current = el
+      dockSite(el)
+    },
+    [frameRef, dockSite],
+  )
 
   return (
     <div
@@ -79,12 +93,14 @@ export function SessionRoute() {
         </div>
       ) : (
         <div
-          className={active ? 'trd-frame' : 'mode-body'}
-          ref={frameRef}
+          className={active ? 'trd-frame' : chatMode ? 'mode-body wsp-frame' : 'mode-body'}
+          ref={bodyRef}
           data-collapsed={frame.collapsed || undefined}
         >
-          <ChatView desk={frame.desk} actionsSlot={mode === 'chat' ? sessionSlot : undefined} />
+          {/* The chat stays the first child in both modes, so it is never remounted. */}
+          <ChatView desk={frame.desk} actionsSlot={chatMode ? sessionSlot : undefined} />
           {frame.book}
+          {chatMode ? <WorkspaceSide /> : null}
         </div>
       )}
       {frame.sheet}

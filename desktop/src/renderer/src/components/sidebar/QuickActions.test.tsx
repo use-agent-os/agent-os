@@ -1,17 +1,64 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
+import { resetWorkspacePanelForTests, useWorkspacePanel } from '~/stores/workspace-panel'
 import { QUICK_ACTIONS, QuickActions } from './QuickActions'
+
+function mount() {
+  return render(
+    <MemoryRouter>
+      <QuickActions />
+    </MemoryRouter>,
+  )
+}
+
+beforeEach(() => resetWorkspacePanelForTests())
 
 describe('QuickActions', () => {
   it('has no Trading entry: trading is a mode of the chat', () => {
     expect(QUICK_ACTIONS.some((a) => a.to === '/trading')).toBe(false)
-    render(
-      <MemoryRouter>
-        <QuickActions />
-      </MemoryRouter>,
-    )
+    mount()
     expect(screen.queryByText('Trading')).toBeNull()
     expect(screen.getByText('New session')).toBeInTheDocument()
+  })
+
+  it('lists Files then Browser, between Scheduled jobs and Flows', () => {
+    mount()
+    const rows = Array.from(document.querySelectorAll('nav .mac-row')).map((r) => r.textContent)
+    expect(rows.map((r) => r?.replace(/⌘N$/, ''))).toEqual([
+      'New session',
+      'Skills',
+      'Scheduled jobs',
+      'Files',
+      'Browser',
+      'Flows',
+    ])
+  })
+
+  it('toggles the workspace panel on its tab and reads as expanded while that tab shows', () => {
+    mount()
+    const files = screen.getByRole('button', { name: 'Files' })
+    const browser = screen.getByRole('button', { name: 'Browser' })
+    for (const row of [files, browser]) {
+      expect(row).toHaveAttribute('aria-controls', 'workspace-panel')
+      expect(row).toHaveAttribute('aria-expanded', 'false')
+      // No keycaps on the rows: the shortcut is in the tooltip.
+      expect(row.querySelector('kbd')).toBeNull()
+    }
+    expect(files.getAttribute('title')).toMatch(/^Files \(.+E\)$/)
+    expect(browser.getAttribute('title')).toMatch(/^Browser \(.+B\)$/)
+
+    fireEvent.click(browser)
+    expect(useWorkspacePanel.getState()).toMatchObject({ open: true, tab: 'browser' })
+    expect(useWorkspacePanel.getState().opener).toBe(browser)
+    expect(browser).toHaveAttribute('aria-expanded', 'true')
+    expect(files).toHaveAttribute('aria-expanded', 'false')
+
+    fireEvent.click(files)
+    expect(useWorkspacePanel.getState()).toMatchObject({ open: true, tab: 'files' })
+    expect(files).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(files)
+    expect(useWorkspacePanel.getState().open).toBe(false)
+    expect(files).toHaveAttribute('aria-expanded', 'false')
   })
 })

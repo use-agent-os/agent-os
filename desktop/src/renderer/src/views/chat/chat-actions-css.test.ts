@@ -55,12 +55,20 @@ describe('chat actions on the mode strip', () => {
     // The label steps end where the second row begins, so it gets its words back.
     expect(stateFrom).toBe(row)
     expect(chipFrom).toBe(row)
-    // The row step must at least leave the three buttons (28 px on a 30 px
-    // pitch) and the 12 px off the pill beside a 244 px pill, the width the
-    // chain is measured against: two 118 px segments inside 4 px of padding.
+    // The row step must at least leave the four buttons (three 28 px on a
+    // 30 px pitch, then the panel toggle 8 px apart) and the 12 px off the
+    // pill beside a 244 px pill, the width the chain is measured against:
+    // two 118 px segments inside 4 px of padding.
     expect(rule(desk, '.trd-pill__seg')).toMatch(/min-width: 118px;/)
     expect(rule(desk, '.trd-pill')).toMatch(/padding: 4px;/)
-    expect(row).toBeGreaterThanOrEqual(244 + 2 * (3 * 28 + 2 * 2 + 12))
+    const gap = Number(rule(chat, '.chat-desktop-actions').match(/gap: (\d+)px;/)?.[1])
+    const toggleMargin = Number(
+      rule(chat, '.chat-desktop-actions > .mac-button.chat-desktop-actions__panel').match(
+        /margin-left: (\d+)px;/,
+      )?.[1],
+    )
+    expect(gap + toggleMargin).toBe(8)
+    expect(row).toBeGreaterThanOrEqual(244 + 2 * (4 * 28 + 2 * 2 + 8 + 12))
     expect(rule(desk, '.trd-strip')).toMatch(/container: trd-strip \/ inline-size;/)
   })
 
@@ -82,6 +90,26 @@ describe('chat actions on the mode strip', () => {
     expect(hidden).toMatch(/clip-path: inset\(50%\);/)
     // display: none would drop it from the accessibility tree too.
     expect(hidden).not.toMatch(/display: none/)
+  })
+
+  // The toggle joined the group, 36 px wider (28 + 8 apart): every step of
+  // the chain moved up by twice that, since the pill sits centred between two
+  // equal columns. Measured against the 883 / 749 / 580 the group had before.
+  it('re-measured the chain for the panel toggle', () => {
+    expect(step('.chat-desktop-actions__state-text')).toEqual([652, 955])
+    expect(step('.chat-desktop-actions .proj-chip__name')).toEqual([652, 821])
+  })
+
+  it('stands the panel toggle a hair apart and shows it pressed while the panel is open', () => {
+    expect(rule(chat, '.chat-desktop-actions > .mac-button.chat-desktop-actions__panel')).toMatch(
+      /margin-left: 2px;/,
+    )
+    expect(rule(chat, ".chat-desktop-actions__panel[aria-pressed='true']")).toMatch(
+      /background: color-mix\(in srgb, var\(--foreground\) 8%, transparent\);/,
+    )
+    expect(rule(chat, ".chat-desktop-actions__panel[aria-pressed='true'] > svg")).toMatch(
+      /color: var\(--foreground\);/,
+    )
   })
 
   it('never shrinks a glyph, and keeps the actions off the pill however tight', () => {

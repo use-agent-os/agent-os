@@ -24,6 +24,7 @@ import { JobsPanel } from '~/views/jobs/JobsPanel'
 import { SettingsPanel } from '~/views/settings/SettingsPanel'
 import { SkillsPanel } from '~/views/skills/SkillsPanel'
 import { useDeskToggle } from '~/views/trading/desk/useDeskToggle'
+import { useWorkspaceShortcuts, WorkspacePanelHost } from '~/views/workspace/WorkspacePanel'
 
 /** Window chrome: translucent full-height sidebar, then toolbar + routed content. */
 export function AppShell() {
@@ -53,6 +54,9 @@ export function AppShell() {
       <JobsPanel />
       <SkillsPanel />
       <SettingsPanel />
+      {/* The workspace panel's content, and its sheet. Beside a chat it is
+          drawn in the session route's column instead (WorkspaceSide). */}
+      <WorkspacePanelHost />
       <PetOverlay />
       {/* First run: installs the engine before anything else is usable. */}
       <SetupOverlay />
@@ -68,9 +72,9 @@ function useOpenSettingsFromMenu() {
   useEffect(() => desktopApi().settings.onOpenRequested(() => openSettings()), [openSettings])
 }
 
-/** ⌘, settings · ⌘N new session · ⌘⇧S sidebar · ⌘⇧K skills · ⌘⇧J jobs · ⌘⇧E files.
- *  Registered with the console's registry so they show in its cheat sheet
- *  and respect open overlays. */
+/** ⌘, settings · ⌘N new session · ⌘⇧S sidebar · ⌘⇧K skills · ⌘⇧J jobs · ⌘⇧E files ·
+ *  ⌘⇧B browser · ⌘\ workspace panel. Registered with the console's registry so
+ *  they show in its cheat sheet and respect open overlays. */
 export function useShellShortcuts() {
   const navigate = useNavigate()
   const toggleSettings = useUi((s) => s.toggleSettings)
@@ -119,9 +123,11 @@ export function useShellShortcuts() {
     },
     (e) => {
       e.preventDefault()
+      // The workspace panel on Files; pressed while Files is showing, it closes.
       toggleFiles()
     },
   )
+  useWorkspaceShortcuts(category)
 
   useKeyboardShortcut(
     {

@@ -3,6 +3,7 @@ import { MemoryRouter, Route, Routes } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useGateway } from '~/stores/gateway'
 import { writeTradingSessionKey } from '~/stores/trading-ui'
+import { resetWorkspacePanelForTests, useWorkspacePanel } from '~/stores/workspace-panel'
 import { SessionRoute } from './SessionRoute'
 
 const frameState = { fullDesk: true }
@@ -54,6 +55,7 @@ beforeEach(() => {
   useGateway.setState({ status: { state: 'running', pid: 1, url: 'http://x', error: null } })
   useDeskFrame.mockClear()
   chatProps.last = null
+  resetWorkspacePanelForTests()
 })
 
 describe('SessionRoute', () => {
@@ -98,5 +100,29 @@ describe('SessionRoute', () => {
     mount()
     expect(screen.getByTestId('chat-view')).toBeInTheDocument()
     expect(chatProps.last?.actionsSlot).toBeUndefined()
+  })
+
+  it("in Chat mode the body is the workspace panel's frame, the chat its first child", () => {
+    frameState.fullDesk = false
+    useWorkspacePanel.getState().show('files')
+    mount('agent:main:webchat:plain')
+    const body = screen.getByTestId('chat-view').parentElement!
+    expect(body).toHaveClass('mode-body', 'wsp-frame')
+    expect(body.firstElementChild).toBe(screen.getByTestId('chat-view'))
+    // The frame is measured and published for the layout (jsdom measures 0:
+    // too narrow, so the panel would be a sheet; the column is not drawn).
+    expect(useWorkspacePanel.getState().dockFrame).toBe(0)
+    expect(document.querySelector('.wsp-col')).toBeNull()
+  })
+
+  it('at the desk the BOOK keeps its place: no panel frame, and nothing to dock in', () => {
+    frameState.fullDesk = false
+    useWorkspacePanel.getState().show('files')
+    mount()
+    const body = screen.getByTestId('chat-view').parentElement!
+    expect(body).toHaveClass('trd-frame')
+    expect(body).not.toHaveClass('wsp-frame')
+    expect(document.querySelector('.wsp-col, .wsp-sep')).toBeNull()
+    expect(useWorkspacePanel.getState().dockFrame).toBeNull()
   })
 })

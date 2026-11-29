@@ -39,6 +39,11 @@
   min-height: 0;
   flex: 1;
 }
+/* In Chat mode the session route's body is the frame itself, so the chat
+   keeps its place in the tree across a mode switch (SessionRoute). */
+.mode-body.wsp-frame {
+  flex-direction: row;
+}
 .wsp-frame > .chat-desktop {
   flex: 1 1 auto;
   min-width: 0;
@@ -243,6 +248,12 @@
    side card and the sheet card, never remounted. It lays out as if absent. */
 .wsp-host {
   display: contents;
+}
+/* A card the host has just left is empty for the rest of its exit (a sheet
+   docking) or its collapse (a column under a sheet): it is not drawn, so a
+   change of place never shows a blank card. */
+.wsp[data-vacated='true'] {
+  visibility: hidden;
 }
 @media (max-width: 620px) {
   .wsp-sheet__overlay {

@@ -6,6 +6,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- Desktop: a **workspace panel** with two tabs, **Files** and **Browser**. In
+  Chat mode it sits to the right of the conversation and the chat stays
+  usable beside it: drag, click or use the arrow keys on the edge between
+  them to size it (340 to 760 px). Where there is no room for both, at the
+  trading desk, on pages without a chat, or when you expand it, it is shown
+  as a sheet over the window, without losing the open file or the scroll
+  position. Opened from a button at the end of the chat's session actions,
+  from **Files** and **Browser** in the sidebar, and with ⌘\ (the panel),
+  ⌘⇧E (Files) and ⌘⇧B (Browser); open state, tab and width are kept across
+  restarts.
+- Desktop Browser tab: the agent's browser for the conversation on screen, as
+  a picture refreshed while you look at it, with its tabs, an address field,
+  back, forward and reload, and a start button. View and navigate only:
+  clicks and typing on the page stay with the agent. A browser that is off,
+  not installed, waiting for attach consent or not running says what to do
+  next. Needs a gateway from 2026.11.27 on.
+- Desktop: finished tool rows that read or wrote workspace files carry
+  **Open in Files** with one chip per file, and browser rows **Open in
+  Browser**, on a line under the row that shows while the row is closed. A
+  path outside the workspace, or a hidden one, says so instead.
+
+### Changed
+- Desktop Files moved from a dialog over the window into the workspace
+  panel, beside the chat. It now shows the workspace of the session's agent
+  (it always showed `main`'s), refreshes by itself when the agent writes a
+  file, and offers Download.
+- Desktop: opening Scheduled jobs, Skills or Settings closes the workspace
+  panel only while it is a sheet; beside the chat it stays open.
+
 ## [2026.11.28] - 2026-11-28
 
 ### Security

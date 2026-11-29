@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { DEFAULT_SECTION, type SettingsSection } from '~/views/settings/sections'
+import { closePanelIfSheet, useWorkspacePanel } from './workspace-panel'
 
 export const SIDEBAR_MIN = 180
 export const SIDEBAR_MAX = 420
@@ -57,7 +58,12 @@ interface UiStore {
   skillsOpen: boolean
   /** A status filter the Skills sheet should open on; read once on open. */
   skillsStatus: 'needs-setup' | null
-  /** Files is one too: the agent workspace, read-only. */
+  /**
+   * Legacy Files sheet state, left for the Files view until it moves to the
+   * workspace panel (stores/workspace-panel.ts), which is what is on screen
+   * now. `filesOpen` mirrors "the panel is open on Files" when it is opened
+   * or closed through the callers below.
+   */
   filesOpen: boolean
   /** The file being previewed and the folders disclosed; kept while the app runs. */
   filesSelected: string | null
@@ -99,9 +105,10 @@ interface UiStore {
   openSkillsNeedingSetup(): void
   closeSkills(): void
   toggleSkills(): void
+  /** The workspace panel on Files (sidebar, ⇧⌘E): thin callers into stores/workspace-panel.ts. */
   openFiles(): void
   closeFiles(): void
-  toggleFiles(): void
+  toggleFiles(opener?: HTMLElement | null): void
   selectFile(path: string | null): void
   setFilesExpanded(paths: ReadonlySet<string>): void
   openSettings(section?: SettingsSection): void
@@ -148,68 +155,90 @@ export const useUi = create<UiStore>((set) => ({
     set({ sidebarWidth: SIDEBAR_DEFAULT, sidebarOpen: true })
   },
   setSessionQuery: (sessionQuery) => set({ sessionQuery }),
-  // One sheet at a time: opening any of Jobs, Skills, Files or Settings closes the others.
-  openJobs: () => set({ jobsOpen: true, skillsOpen: false, filesOpen: false, settingsOpen: false }),
+  // One sheet at a time: opening any of Jobs, Skills, Files or Settings closes
+  // the others. The workspace panel counts only while it is a sheet: beside
+  // the chat it stays where it is (closePanelIfSheet).
+  openJobs: () => {
+    closePanelIfSheet()
+    set({ jobsOpen: true, skillsOpen: false, filesOpen: false, settingsOpen: false })
+  },
   closeJobs: () => set({ jobsOpen: false }),
-  toggleJobs: () =>
+  toggleJobs: () => {
+    closePanelIfSheet()
     set((s) => ({
       jobsOpen: !s.jobsOpen,
       skillsOpen: false,
       filesOpen: false,
       settingsOpen: false,
-    })),
-  openSkills: () =>
+    }))
+  },
+  openSkills: () => {
+    closePanelIfSheet()
     set({
       skillsOpen: true,
       skillsStatus: null,
       jobsOpen: false,
       filesOpen: false,
       settingsOpen: false,
-    }),
-  openSkillsNeedingSetup: () =>
+    })
+  },
+  openSkillsNeedingSetup: () => {
+    closePanelIfSheet()
     set({
       skillsOpen: true,
       skillsStatus: 'needs-setup',
       jobsOpen: false,
       filesOpen: false,
       settingsOpen: false,
-    }),
+    })
+  },
   closeSkills: () => set({ skillsOpen: false, skillsStatus: null }),
-  toggleSkills: () =>
+  toggleSkills: () => {
+    closePanelIfSheet()
     set((s) => ({
       skillsOpen: !s.skillsOpen,
       jobsOpen: false,
       filesOpen: false,
       settingsOpen: false,
-    })),
-  openFiles: () =>
-    set({ filesOpen: true, jobsOpen: false, skillsOpen: false, settingsOpen: false }),
-  closeFiles: () => set({ filesOpen: false }),
-  toggleFiles: () =>
-    set((s) => ({
-      filesOpen: !s.filesOpen,
-      jobsOpen: false,
-      skillsOpen: false,
-      settingsOpen: false,
-    })),
+    }))
+  },
+  // Files is the workspace panel's Files tab now. The panel closes the other
+  // sheets itself; `filesOpen` follows along for the code still reading it.
+  openFiles: () => {
+    useWorkspacePanel.getState().show('files')
+    set({ filesOpen: true })
+  },
+  closeFiles: () => {
+    useWorkspacePanel.getState().close()
+    set({ filesOpen: false })
+  },
+  toggleFiles: (opener) => {
+    useWorkspacePanel.getState().toggleTab('files', opener)
+    const panel = useWorkspacePanel.getState()
+    set({ filesOpen: panel.open && panel.tab === 'files' })
+  },
   selectFile: (filesSelected) => set({ filesSelected }),
   setFilesExpanded: (paths) => set({ filesExpanded: new Set(paths) }),
-  openSettings: (section) =>
+  openSettings: (section) => {
+    closePanelIfSheet()
     set((s) => ({
       settingsOpen: true,
       jobsOpen: false,
       skillsOpen: false,
       filesOpen: false,
       settingsSection: section ?? s.settingsSection,
-    })),
+    }))
+  },
   closeSettings: () => set({ settingsOpen: false }),
-  toggleSettings: () =>
+  toggleSettings: () => {
+    closePanelIfSheet()
     set((s) => ({
       settingsOpen: !s.settingsOpen,
       jobsOpen: false,
       skillsOpen: false,
       filesOpen: false,
-    })),
+    }))
+  },
   setSettingsSection: (settingsSection) => set({ settingsSection }),
   setPendingPrompt: (pendingPrompt) => set({ pendingPrompt }),
   requestComposerFocus: () => set((s) => ({ composerFocusRequest: s.composerFocusRequest + 1 })),
