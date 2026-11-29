@@ -19,6 +19,11 @@ function focusableElements(panel: HTMLElement): HTMLElement[] {
   )
 }
 
+/** `b` comes after `a` in document order (and is not one of its ancestors). */
+function follows(a: Node, b: Node): boolean {
+  return (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+}
+
 // Shared modal shell for the tokenized dialogs across the agents / sessions /
 // skills views. Superset of the three previously-duplicated inline shells:
 //   - role: 'dialog' | 'alertdialog' (destructive confirms use alertdialog)
@@ -129,15 +134,20 @@ export function ModalShell({
               panel.focus()
               return
             }
-            const first = focusable[0]!
-            const last = focusable.at(-1)!
+            // The edge is decided from wherever focus is: it can sit on an
+            // element that is not a stop itself (a roving row at tabindex
+            // -1), and Tab from there must still wrap when no stop follows.
             const active = document.activeElement
-            if (e.shiftKey && (active === first || !panel.contains(active))) {
+            const inside = active !== null && panel.contains(active)
+            const others = focusable.filter((element) => element !== active)
+            if (e.shiftKey) {
+              if (!inside || !others.some((element) => follows(element, active))) {
+                e.preventDefault()
+                focusable.at(-1)!.focus()
+              }
+            } else if (!inside || !others.some((element) => follows(active, element))) {
               e.preventDefault()
-              last.focus()
-            } else if (!e.shiftKey && active === last) {
-              e.preventDefault()
-              first.focus()
+              focusable[0]!.focus()
             }
           }
         }}

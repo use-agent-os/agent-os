@@ -107,6 +107,28 @@ describe('ModalShell', () => {
     expect(screen.getByRole('button', { name: 'Outer last action' })).not.toHaveFocus()
   })
 
+  it('wraps Tab from a focused element that is not a tab stop (a roving row) after the last one', () => {
+    render(
+      <ModalShell role="dialog" labelledBy="rows-title" onClose={() => {}} overlayClassName="o">
+        <h2 id="rows-title">Rows</h2>
+        <button type="button">First action</button>
+        <div role="listbox">
+          <div role="option" aria-selected="true" tabIndex={0}>
+            One
+          </div>
+          <div role="option" aria-selected="false" tabIndex={-1}>
+            Two
+          </div>
+        </div>
+      </ModalShell>,
+    )
+    const two = screen.getByRole('option', { name: 'Two' })
+    two.focus()
+    const event = fireEvent.keyDown(two, { key: 'Tab' })
+    expect(event).toBe(false)
+    expect(screen.getByRole('button', { name: 'First action' })).toHaveFocus()
+  })
+
   it('swallows Escape and backdrop presses when the dialog is not dismissible', () => {
     const onClose = vi.fn()
     render(

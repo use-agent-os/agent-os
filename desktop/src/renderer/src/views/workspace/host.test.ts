@@ -105,4 +105,33 @@ describe('the sheet tab trap', () => {
     root.querySelector<HTMLElement>('#b')!.focus()
     expect(trapTab(root, key())).toBe(false)
   })
+
+  it('wraps from a focused element that is not a tab stop itself (a roving row)', () => {
+    // Rows of a roving list hold tabindex -1 except one; the arrow keys move
+    // focus among them without moving the stop.
+    const root = document.createElement('div')
+    root.innerHTML = `
+      <button id="first">first</button>
+      <div role="tree">
+        <button id="r1" tabindex="0">r1</button>
+        <button id="r2" tabindex="-1">r2</button>
+        <button id="r3" tabindex="-1">r3</button>
+      </div>`
+    document.body.appendChild(root)
+    root.querySelector<HTMLElement>('#r2')!.focus()
+    expect(trapTab(root, key())).toBe(true)
+    expect(document.activeElement?.id).toBe('first')
+
+    // Backward from a roving row with a stop before it: the browser's own move.
+    root.querySelector<HTMLElement>('#r3')!.focus()
+    expect(trapTab(root, key(true))).toBe(false)
+
+    // Backward from before every stop wraps to the last.
+    const lead = document.createElement('div')
+    lead.tabIndex = -1
+    root.prepend(lead)
+    lead.focus()
+    expect(trapTab(root, key(true))).toBe(true)
+    expect(document.activeElement?.id).toBe('r1')
+  })
 })

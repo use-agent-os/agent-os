@@ -81,26 +81,36 @@ export function tabStops(root: Element): HTMLElement[] {
   )
 }
 
+/** `b` comes after `a` in document order (and is not one of its ancestors). */
+function follows(a: Node, b: Node): boolean {
+  return (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+}
+
 /**
  * Keep Tab inside `root` (a sheet). Returns true when it moved focus itself.
  * The modal shell has its own trap, but the panel's content is portalled in
  * from elsewhere in the React tree, so the shell never sees its key events.
+ *
+ * The edge is decided from wherever focus is, not by matching the first or
+ * last stop: focus can sit on an element that is not a stop itself (a row of
+ * a roving tree the arrow keys moved to, at tabindex -1), and Tab from there
+ * must still wrap when no stop follows it.
  */
 export function trapTab(root: Element, event: KeyboardEvent): boolean {
   const stops = tabStops(root)
   if (stops.length === 0) return false
-  const first = stops[0]!
-  const last = stops.at(-1)!
   const active = document.activeElement
-  if (event.shiftKey && (active === first || !root.contains(active))) {
-    last.focus()
+  const inside = active !== null && root.contains(active)
+  if (event.shiftKey) {
+    const stopBefore = inside && stops.some((stop) => stop !== active && follows(stop, active))
+    if (stopBefore) return false
+    stops.at(-1)!.focus()
     return true
   }
-  if (!event.shiftKey && (active === last || !root.contains(active))) {
-    first.focus()
-    return true
-  }
-  return false
+  const stopAfter = inside && stops.some((stop) => stop !== active && follows(active, stop))
+  if (stopAfter) return false
+  stops[0]!.focus()
+  return true
 }
 
 /** The attributes the shell sets on a card it does not render itself (the modal shell's). */
