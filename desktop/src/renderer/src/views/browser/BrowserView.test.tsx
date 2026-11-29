@@ -882,6 +882,48 @@ describe('BrowserView tab strip', () => {
     expect(stops()).toEqual(['Tab 7'])
   })
 
+  it('scrolls the strip to the selected tab when a dismissed banner hands it focus', async () => {
+    replies.set('browser.snapshot', () => ({
+      ...SNAPSHOT,
+      tabs: Array.from({ length: 20 }, (_, i) =>
+        tab(`t${i + 1}`, `Tab ${i}`, `https://example.com/${i}`, i === 12),
+      ),
+      activeTabId: 't13',
+    }))
+    replies.set('browser.navigate', () => {
+      throw refusal('browser.blocked')
+    })
+    // 100 px tabs in a 300 px strip.
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      const list = this.closest('.bv-tabs__list') as HTMLElement | null
+      if (this.classList.contains('bv-tabs__list')) return { left: 0, right: 300 } as DOMRect
+      if (!list || !this.classList.contains('bv-tab')) return { left: 0, right: 0 } as DOMRect
+      const index = [...list.children].indexOf(this)
+      const left = index * 100 - list.scrollLeft
+      return { left, right: left + 100 } as DOMRect
+    })
+    mount()
+    await picture()
+    const list = document.querySelector('.bv-tabs__list') as HTMLElement
+    await waitFor(() => expect(list.scrollLeft).toBe(1300 - 300 + 18))
+    // The user scrolls the strip back to its start, then an action is refused.
+    list.scrollLeft = 0
+    const field = screen.getByRole('textbox', { name: 'Address' })
+    await userEvent.clear(field)
+    await userEvent.type(field, 'example.org{Enter}')
+    const banner = (await screen.findByRole('alert')).closest('.wsp-banner') as HTMLElement
+    act(() => within(banner).getByRole('button', { name: 'Dismiss' }).focus())
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'Tab 12' })),
+    )
+    // The tab that took focus is in view again.
+    expect(list.scrollLeft).toBe(1300 - 300 + 18)
+    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockRestore()
+  })
+
   it('says more tabs are open when the list is cut short', async () => {
     replies.set('browser.snapshot', () => ({ ...three, truncated: true }))
     mount()

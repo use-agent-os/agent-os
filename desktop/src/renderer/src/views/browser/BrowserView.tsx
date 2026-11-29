@@ -198,7 +198,12 @@ function useKeptFocus(root: RefObject<HTMLElement | null>) {
             const active = document.activeElement
             if (active && active !== document.body && active !== document.documentElement) return
             last = null
-            focusNeighbor(el)?.focus({ preventScroll: true })
+            const next = focusNeighbor(el)
+            next?.focus({ preventScroll: true })
+            // A tab that takes focus must be seen: the strip may be scrolled
+            // away from the selected one. Only the strip moves.
+            const strip = next?.closest<HTMLElement>('.bv-tabs__list')
+            if (strip) revealSelected(strip)
           })
     watch?.observe(el, { childList: true, subtree: true })
     el.addEventListener('focusin', onIn)
