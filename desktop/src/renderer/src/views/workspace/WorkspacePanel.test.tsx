@@ -570,6 +570,8 @@ describe('workspace panel focus and dismissal', () => {
     expect(panel().open).toBe(false)
     const jobs = await screen.findByRole('dialog', { name: 'Scheduled jobs' })
     await waitFor(() => expect(screen.getByRole('button', { name: 'New job' })).toHaveFocus())
+    // The panel's sheet has left, and the tab Jobs would hand focus back to with it.
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Workspace' })).toBeNull())
     const before = useUi.getState().composerFocusRequest
     fireEvent.keyDown(jobs, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
