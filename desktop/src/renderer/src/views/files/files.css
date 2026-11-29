@@ -66,6 +66,10 @@
 .files-tree__head .mac-search > svg {
   flex-shrink: 0;
 }
+/* One clear control: the filter's own, not the engine's search glyph too. */
+.files-tree__head .mac-search input::-webkit-search-cancel-button {
+  display: none;
+}
 .files-tree__clear {
   display: inline-grid;
   flex-shrink: 0;
