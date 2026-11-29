@@ -11,6 +11,7 @@ import {
   normalizeTicket,
   parentPath,
   relativeLinkTarget,
+  ticketUsable,
   type FileEntry,
 } from './workspace-files'
 
@@ -46,6 +47,22 @@ describe('workspace files on the wire', () => {
     expect(normalizeTicket({ url: 'https://evil.test/x' })).toBeNull()
     expect(normalizeTicket({ url: '/api/v1/artifacts/download/c/../../x' })).toBeNull()
     expect(normalizeTicket({ url: 'javascript:alert(1)' })).toBeNull()
+  })
+
+  it('reads how long a ticket lives, and renews it a minute before its end', () => {
+    const url = '/api/v1/artifacts/download/conn-1/abc'
+    const ticket = normalizeTicket({ url, ttlSeconds: 300, expiresAt: 1 })!
+    expect(ticket.ttlMs).toBe(300_000)
+    expect(ticketUsable(ticket, 1_000, 1_000 + 239_000)).toBe(true)
+    expect(ticketUsable(ticket, 1_000, 1_000 + 240_000)).toBe(false)
+    expect(ticketUsable(ticket, 1_000, 1_000 + 900_000)).toBe(false)
+    // An older gateway says nothing: its five minutes are assumed.
+    const unsaid = normalizeTicket({ url })!
+    expect(unsaid.ttlMs).toBeNull()
+    expect(ticketUsable(unsaid, 0, 239_000)).toBe(true)
+    expect(ticketUsable(unsaid, 0, 241_000)).toBe(false)
+    const short = normalizeTicket({ url, ttlSeconds: 30 })!
+    expect(ticketUsable(short, 0, 0)).toBe(false)
   })
 
   it('maps refusals to what the UI says', () => {

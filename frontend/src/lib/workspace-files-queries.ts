@@ -80,6 +80,18 @@ export function useFileText(
 /** How long a ticket is reused: under the gateway's five-minute lifetime. */
 const TICKET_STALE_MS = 4 * 60_000
 
+/** Ask the gateway for a new ticket: a short-lived URL bound to this connection. */
+export async function mintTicket(
+  rpc: ReturnType<typeof useRpc>,
+  agentId: string,
+  path: string,
+): Promise<TicketResult> {
+  await rpc.waitForConnection()
+  const ticket = normalizeTicket(await rpc.call<unknown>(DOWNLOAD_METHOD, { path, agentId }))
+  if (!ticket) throw new Error('The gateway returned no download URL')
+  return ticket
+}
+
 /** A short-lived URL for an image or a PDF, bound to this connection. */
 export function useFileTicket(
   agentId: string,
@@ -89,12 +101,7 @@ export function useFileTicket(
   const rpc = useRpc()
   return useQuery<TicketResult>({
     queryKey: ticketKey(agentId, path),
-    queryFn: async () => {
-      await rpc.waitForConnection()
-      const ticket = normalizeTicket(await rpc.call<unknown>(DOWNLOAD_METHOD, { path, agentId }))
-      if (!ticket) throw new Error('The gateway returned no download URL')
-      return ticket
-    },
+    queryFn: () => mintTicket(rpc, agentId, path ?? ''),
     enabled: enabled && path !== null,
     retry: false,
     staleTime: TICKET_STALE_MS,

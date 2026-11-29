@@ -691,6 +691,97 @@ describe('download', () => {
     expect(saved.blobs).toHaveLength(0)
   })
 
+  function mintedTickets() {
+    let minted = 0
+    replies.set('workspace.files.download', ({ path = '' }) => {
+      minted += 1
+      return {
+        url: `/api/v1/artifacts/download/conn-1/t${minted}`,
+        kind: 'image',
+        name: path.split('/').pop(),
+        mime: 'image/png',
+        size: 4,
+        expiresAt: Date.now() + 300_000,
+        ttlSeconds: 300,
+      }
+    })
+  }
+  const okFetch = () =>
+    vi.fn(async (url: string) => ({
+      url,
+      ok: true,
+      status: 200,
+      blob: async () => new Blob([new Uint8Array([1])]),
+    }))
+
+  it('reuses the ticket in hand while it is good', async () => {
+    await savedBlobs()
+    mintedTickets()
+    const fetchMock = okFetch()
+    vi.stubGlobal('fetch', fetchMock)
+    const user = userEvent.setup()
+    mount()
+    await user.click(await row('chart.png'))
+    await screen.findByRole('img', { name: 'chart.png' })
+    await user.click(screen.getByRole('button', { name: 'Download' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    expect(fetchMock.mock.calls[0]![0]).toBe('/api/v1/artifacts/download/conn-1/t1')
+    expect(calls('workspace.files.download')).toHaveLength(1)
+    vi.unstubAllGlobals()
+  })
+
+  it('renews a ticket that is past or near its expiry before downloading', async () => {
+    const saved = await savedBlobs()
+    mintedTickets()
+    const fetchMock = okFetch()
+    vi.stubGlobal('fetch', fetchMock)
+    const user = userEvent.setup()
+    mount()
+    await user.click(await row('chart.png'))
+    await screen.findByRole('img', { name: 'chart.png' })
+    // The file stays open past most of the ticket's five minutes.
+    const start = Date.now()
+    vi.spyOn(Date, 'now').mockReturnValue(start + 290_000)
+    await user.click(screen.getByRole('button', { name: 'Download' }))
+    await waitFor(() => expect(saved.names).toEqual(['chart.png']))
+    expect(calls('workspace.files.download')).toHaveLength(2)
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      '/api/v1/artifacts/download/conn-1/t2',
+    ])
+    // The picture on screen is left alone (a PDF would start over on a new URL).
+    expect(screen.getByRole('img', { name: 'chart.png' })).toHaveAttribute(
+      'src',
+      '/api/v1/artifacts/download/conn-1/t1',
+    )
+    vi.unstubAllGlobals()
+  })
+
+  it('a failed download can be tried again, on a new ticket', async () => {
+    const saved = await savedBlobs()
+    mintedTickets()
+    const fetchMock = vi.fn(async (url: string) =>
+      url.endsWith('/t1')
+        ? { ok: false, status: 410, blob: async () => new Blob([]) }
+        : { ok: true, status: 200, blob: async () => new Blob([new Uint8Array([1])]) },
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const user = userEvent.setup()
+    mount()
+    await user.click(await row('chart.png'))
+    await screen.findByRole('img', { name: 'chart.png' })
+    await user.click(screen.getByRole('button', { name: 'Download' }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Could not download chart.png'))
+    expect(saved.names).toEqual([])
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Download' })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: 'Download' }))
+    await waitFor(() => expect(saved.names).toEqual(['chart.png']))
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      '/api/v1/artifacts/download/conn-1/t1',
+      '/api/v1/artifacts/download/conn-1/t2',
+    ])
+    vi.unstubAllGlobals()
+  })
+
   it('reports a failed download', async () => {
     await savedBlobs()
     vi.stubGlobal(

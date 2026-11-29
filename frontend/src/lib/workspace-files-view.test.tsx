@@ -338,6 +338,29 @@ describe('useFilePreview', () => {
     expect(rpc.callsTo('workspace.files.download')).toEqual([])
   })
 
+  it('hands Download the ticket in hand while it has time left, else a new one', async () => {
+    const rpc = filesRpc(LISTINGS)
+    const entry = { ...(wire('chart.png', 'file', { kind: 'image' }) as FileEntry) }
+    const { result } = setupPreview(rpc, 'chart.png', entry)
+    await waitFor(() => expect(result.current.ticket.data).toBeDefined())
+    const shown = result.current.ticket.data
+    expect(await result.current.downloadTicket()).toBe(shown)
+    expect(rpc.callsTo('workspace.files.download')).toHaveLength(1)
+
+    // Asked to renew (the last download on it failed): a new one.
+    const renewed = await result.current.downloadTicket({ renew: true })
+    expect(renewed).not.toBe(shown)
+    expect(rpc.callsTo('workspace.files.download')).toHaveLength(2)
+
+    // Near the end of its five minutes: a new one, and the preview keeps its own.
+    const now = Date.now()
+    vi.spyOn(Date, 'now').mockReturnValue(now + 4.5 * 60_000)
+    await result.current.downloadTicket()
+    expect(rpc.callsTo('workspace.files.download')).toHaveLength(3)
+    expect(result.current.ticket.data).toBe(shown)
+    vi.restoreAllMocks()
+  })
+
   it('does not offer a cut file as complete text', async () => {
     const rpc = filesRpc(LISTINGS, {
       'big.log': { kind: 'text', previewable: true, truncated: true, size: 3e6, content: 'x\n' },

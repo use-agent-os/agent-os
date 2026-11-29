@@ -1,4 +1,5 @@
 import { useQueryClient, type QueryClient, type UseQueryResult } from '@tanstack/react-query'
+import { useRpc } from '@/app/providers'
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { create } from 'zustand'
 import {
@@ -7,6 +8,7 @@ import {
   failureKind,
   filterEntries,
   parentPath,
+  ticketUsable,
   type FailureKind,
   type FileEntry,
   type FileKind,
@@ -17,6 +19,7 @@ import {
 import {
   invalidateWorkspace,
   listingKey,
+  mintTicket,
   readKey,
   ticketKey,
   useFileText,
@@ -409,11 +412,19 @@ export interface FilePreview {
   refreshing: boolean
   /** Read this file again (text and ticket). */
   refresh(): void
+  /**
+   * A ticket good for a download started now: the one on screen while it has
+   * time left, else a new one. `renew` asks for a new one regardless (the
+   * last download on the ticket in hand failed). A renewed ticket is not put
+   * in the preview's cache: what is on screen (a drawn PDF) stays as it is.
+   */
+  downloadTicket(options?: { renew?: boolean }): Promise<TicketResult>
 }
 
 /** One file's preview: the read-or-ticket decision and the queries behind it. */
 export function useFilePreview(agentId: string, path: string, entry?: FileEntry): FilePreview {
   const queryClient = useQueryClient()
+  const rpc = useRpc()
   const knownKind = entry?.kind
   const ticketFirst = knownKind !== undefined && TICKET_KINDS.has(knownKind)
   const read = useFileText(agentId, path, !ticketFirst)
@@ -441,6 +452,16 @@ export function useFilePreview(agentId: string, path: string, entry?: FileEntry)
     void queryClient.invalidateQueries({ queryKey: ticketKey(agentId, path) })
   }, [queryClient, agentId, path])
 
+  const ticketData = ticket.data
+  const ticketAt = ticket.dataUpdatedAt
+  const downloadTicket = useCallback(
+    async ({ renew = false }: { renew?: boolean } = {}) => {
+      if (!renew && ticketData && ticketUsable(ticketData, ticketAt, Date.now())) return ticketData
+      return mintTicket(rpc, agentId, path)
+    },
+    [rpc, agentId, path, ticketData, ticketAt],
+  )
+
   return {
     read,
     ticket,
@@ -454,5 +475,6 @@ export function useFilePreview(agentId: string, path: string, entry?: FileEntry)
     failure,
     refreshing: read.isFetching || ticket.isFetching,
     refresh,
+    downloadTicket,
   }
 }

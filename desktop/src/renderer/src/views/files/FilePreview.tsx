@@ -30,7 +30,16 @@ import {
   TriangleAlert,
   type LucideIcon,
 } from 'lucide-react'
-import { lazy, Suspense, useMemo, useState, type MouseEvent, type ReactNode, type Ref } from 'react'
+import {
+  lazy,
+  Suspense,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+  type Ref,
+} from 'react'
 import { toast } from 'sonner'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
@@ -117,20 +126,26 @@ export function FilePreview({ bodyRef, ...props }: FilePreviewProps) {
     downloadOff = t('files.download.offBinary')
   }
 
+  // A ticket the last download failed on is not tried again: it may be dead
+  // (expired, its connection gone) even while it looks to have time left.
+  const renewTicket = useRef(false)
   const download = async () => {
     setDownloading(true)
     const fileName = ticket.data?.name || name
     try {
       if (byTicket) {
-        const ready = ticket.data ?? (await ticket.refetch()).data
-        if (!ready) throw new Error('no download ticket')
+        // The ticket in hand while it has time left, else a new one: a file
+        // left open for minutes holds an expired URL.
+        const ready = await preview.downloadTicket({ renew: renewTicket.current })
         const response = await fetch(apiUrl(ready.url), { credentials: 'omit' })
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
         saveBlob(await response.blob(), ready.name || name)
+        renewTicket.current = false
       } else if (preview.completeText !== null) {
         saveBlob(new Blob([preview.completeText], { type: 'text/plain;charset=utf-8' }), name)
       }
     } catch {
+      renewTicket.current = byTicket
       toast.error(fill(t('files.download.failed'), { name: fileName }))
     } finally {
       setDownloading(false)
