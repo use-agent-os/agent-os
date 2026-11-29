@@ -273,19 +273,34 @@ function FilesBrowser({
   )
 
   // One pane or two decides which panes exist: a pane that goes away takes
-  // its focused control with it. Whether focus was in the tab is read on the
-  // render that flips, while the old panes are still in the document; once
-  // they are gone, focus moves to what is left (the file, else the tree).
-  const [seenSplit, setSeenSplit] = useState(split)
-  const focusAcrossFlip = useRef(false)
-  if (seenSplit !== split) {
-    setSeenSplit(split)
-    const active = document.activeElement
-    focusAcrossFlip.current = Boolean(active && box.current?.contains(active))
-  }
+  // its focused control with it, and the browser leaves focus on the body.
+  // Whether focus is in the tab is kept from focus events (a removal moves
+  // it nowhere, so it does not count as leaving); after a flip, focus that
+  // was in the tab and is not any more moves to what is left: the file
+  // shown, else the tree's selected row.
+  const focusInside = useRef(false)
+  useEffect(() => {
+    const el = box.current
+    if (!el) return
+    const onIn = () => {
+      focusInside.current = true
+    }
+    const onOut = (event: FocusEvent) => {
+      const next = event.relatedTarget
+      if (next instanceof Node && !el.contains(next)) focusInside.current = false
+    }
+    el.addEventListener('focusin', onIn)
+    el.addEventListener('focusout', onOut)
+    return () => {
+      el.removeEventListener('focusin', onIn)
+      el.removeEventListener('focusout', onOut)
+    }
+  }, [])
+  const flipped = useRef<boolean | null>(null)
   useLayoutEffect(() => {
-    if (!focusAcrossFlip.current) return
-    focusAcrossFlip.current = false
+    const first = flipped.current === null
+    flipped.current = split
+    if (first || !focusInside.current) return
     const active = document.activeElement
     if (active && active !== document.body && box.current?.contains(active)) return
     const rows = box.current?.querySelectorAll<HTMLElement>('[data-tree-row]') ?? []
