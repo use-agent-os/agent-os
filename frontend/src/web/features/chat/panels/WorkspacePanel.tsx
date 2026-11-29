@@ -33,6 +33,7 @@ import {
   isImageArtifact,
   type Artifact,
 } from '@/views/chat/transcript/artifacts'
+import { toolAvailable, useGatewayMethods } from '@/lib/gateway-methods'
 import { Button } from '@/web/components/ui/button'
 import {
   DropdownMenu,
@@ -59,7 +60,6 @@ import {
 } from '../artifact-files'
 import { Markdown } from '../markdown'
 import type { Item, TranscriptState } from '../model/types'
-import { useGatewayMethods } from './hooks'
 import { dragSize, keySize, maxSize, type Presentation } from './layout'
 import {
   isToolKind,
@@ -71,7 +71,7 @@ import {
   type PanelTab,
   type PanelToolKind,
 } from './panel-store'
-import { PANEL_TOOLS, tabMeta, toolAvailable, toolDef } from './registry'
+import { PANEL_TOOLS, tabMeta, toolDef } from './registry'
 
 const TAB_DRAG_TYPE = 'application/x-agentos-panel-tab'
 

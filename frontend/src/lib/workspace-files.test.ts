@@ -9,6 +9,7 @@ import {
   normalizeRead,
   normalizeTicket,
   parentPath,
+  relativeLinkTarget,
   type FileEntry,
 } from './workspace-files'
 
@@ -79,5 +80,33 @@ describe('workspace file helpers', () => {
     expect(formatBytes(1536)).toBe('1.5 KB')
     expect(formatBytes(20 * 1024 * 1024)).toBe('20 MB')
     expect(formatBytes(undefined)).toBe('')
+  })
+})
+
+describe('relative Markdown links', () => {
+  it('resolves a link against the folder of the document', () => {
+    expect(relativeLinkTarget('docs/index.md', './setup.md')).toBe('docs/setup.md')
+    expect(relativeLinkTarget('docs/index.md', 'setup.md')).toBe('docs/setup.md')
+    expect(relativeLinkTarget('README.md', 'docs/guide.md')).toBe('docs/guide.md')
+    expect(relativeLinkTarget('docs/a/b.md', '../c.md#part')).toBe('docs/c.md')
+    expect(relativeLinkTarget('docs/a/b.md', '/top.md?x=1')).toBe('top.md')
+    expect(relativeLinkTarget('docs/index.md', 'my%20notes.md')).toBe('docs/my notes.md')
+  })
+
+  it('leaves every other link alone', () => {
+    for (const href of [
+      '',
+      '#heading',
+      'https://example.com/a.md',
+      'mailto:a@b.c',
+      '//cdn.example.com/x',
+      '?q=1',
+      '../../out.md',
+      '%E0%A4%A.md',
+    ]) {
+      expect(relativeLinkTarget('docs/index.md', href)).toBeNull()
+    }
+    expect(relativeLinkTarget('README.md', '.')).toBeNull()
+    expect(relativeLinkTarget('docs/index.md', '.')).toBe('docs')
   })
 })

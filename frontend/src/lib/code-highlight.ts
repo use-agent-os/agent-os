@@ -29,11 +29,13 @@ import swift from 'highlight.js/lib/languages/swift'
 import typescript from 'highlight.js/lib/languages/typescript'
 import xml from 'highlight.js/lib/languages/xml'
 import yaml from 'highlight.js/lib/languages/yaml'
-import { HIGHLIGHT_MAX_CHARS } from '@/lib/workspace-files'
+import { HIGHLIGHT_MAX_CHARS } from './workspace-files'
 
-// The file viewer's languages: the gateway's `classify()` names one per
-// extension (workspace_files._CODE_LANGUAGES). Registered once, in the
-// viewer's own chunk; the chat's Markdown registers its few on the same core.
+// Source highlighting for a workspace file viewer, shared by both consoles.
+// The languages are the ones the gateway's `classify()` names per extension
+// (workspace_files._CODE_LANGUAGES). Registered once, in the viewer's own
+// chunk; the chat's Markdown registers its few on the same core. The output
+// is class-named spans only: each console styles `.hljs-*` itself.
 
 const LANGUAGES = {
   bash,

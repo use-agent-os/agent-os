@@ -3,6 +3,7 @@ import { lazy, type ComponentType, type LazyExoticComponent } from 'react'
 import { t } from '@/i18n'
 import '@/i18n/en/webChat'
 import '@/i18n/en/webPanel'
+import { BROWSER_TOOL_METHODS, FILES_TOOL_METHODS } from '@/lib/gateway-methods'
 import type { PanelItemKind, PanelTabKind, PanelToolKind } from './panel-store'
 
 // The panel's tab registry. A tool is a tab the + menu opens: one entry here
@@ -35,7 +36,7 @@ export const PANEL_TOOLS: readonly PanelToolDef[] = [
     icon: FolderTree,
     label: () => t('webPanel.toolFiles'),
     hint: () => t('webPanel.toolFilesHint'),
-    methods: ['workspace.files.list', 'workspace.files.read'],
+    methods: FILES_TOOL_METHODS,
     component: lazy(async () => ({ default: (await import('./files/FilesTab')).FilesTab })),
   },
   {
@@ -43,7 +44,7 @@ export const PANEL_TOOLS: readonly PanelToolDef[] = [
     icon: Globe,
     label: () => t('webPanel.toolBrowser'),
     hint: () => t('webPanel.toolBrowserHint'),
-    methods: ['browser.status', 'browser.snapshot'],
+    methods: BROWSER_TOOL_METHODS,
     component: lazy(async () => ({ default: (await import('./browser/BrowserTab')).BrowserTab })),
   },
 ]
@@ -69,14 +70,4 @@ export function tabMeta(kind: PanelTabKind): { icon: LucideIcon; label: string }
   if (tool) return { icon: tool.icon, label: tool.label() }
   const item = PANEL_ITEMS[kind as PanelItemKind]
   return { icon: item.icon, label: item.label() }
-}
-
-/**
- * Whether a gateway offers a tool. `methods` is the handshake's list; null
- * means the gateway did not say, and the tool is offered and degrades on a
- * METHOD_NOT_FOUND instead.
- */
-export function toolAvailable(tool: PanelToolDef, methods: readonly string[] | null): boolean {
-  if (!methods) return true
-  return tool.methods.every((method) => methods.includes(method))
 }

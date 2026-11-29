@@ -161,6 +161,34 @@ export function ancestors(path: string): string[] {
   return out
 }
 
+/**
+ * A relative link in a workspace Markdown file, as a workspace path: `href`
+ * resolved against the folder of `docPath`. Null for anything that is not a
+ * relative link (a scheme, `//host`, a bare `#fragment`) or that climbs out
+ * of the workspace root. A link starting with `/` is taken from the root.
+ */
+export function relativeLinkTarget(docPath: string, href: string): string | null {
+  if (!href || href.startsWith('#') || /^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith('//'))
+    return null
+  const bare = href.split(/[?#]/, 1)[0] ?? ''
+  if (!bare) return null
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(bare)
+  } catch {
+    return null
+  }
+  const parts = bare.startsWith('/') ? [] : parentPath(docPath).split('/').filter(Boolean)
+  for (const part of decoded.split('/')) {
+    if (!part || part === '.') continue
+    if (part === '..') {
+      if (!parts.length) return null
+      parts.pop()
+    } else parts.push(part)
+  }
+  return parts.length ? parts.join('/') : null
+}
+
 /* ── Filtering ─────────────────────────────────────────────────────────── */
 
 /**

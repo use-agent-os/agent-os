@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, type QueryClient, type UseQueryResult } from '@tanstack/react-query'
 import { useRpc } from '@/app/providers'
 import {
   DOWNLOAD_METHOD,
@@ -11,13 +11,41 @@ import {
   type Listing,
   type ReadResult,
   type TicketResult,
-} from '@/lib/workspace-files'
+} from './workspace-files'
+
+// The query hooks of a workspace file browser, keyed by agent: every request
+// carries `agentId` and every cached result sits under it, so two agents'
+// workspaces never share an entry. No UI and no copy.
+
+/** The cache key of one folder's listing. `''` is the root. */
+export function listingKey(agentId: string, path: string) {
+  return [FILES_QUERY_ROOT, agentId, 'list', path] as const
+}
+
+/** The cache key of one file's text. */
+export function readKey(agentId: string, path: string | null) {
+  return [FILES_QUERY_ROOT, agentId, 'read', path] as const
+}
+
+/** The cache key of one file's download ticket. */
+export function ticketKey(agentId: string, path: string | null) {
+  return [FILES_QUERY_ROOT, agentId, 'ticket', path] as const
+}
+
+/**
+ * Drop everything cached for one agent's workspace (listings, reads,
+ * tickets) and refetch what is on screen: after the agent wrote a file, or a
+ * Refresh.
+ */
+export function invalidateWorkspace(queryClient: QueryClient, agentId: string): Promise<void> {
+  return queryClient.invalidateQueries({ queryKey: [FILES_QUERY_ROOT, agentId] })
+}
 
 /** One directory of an agent's workspace. `''` is the root. */
-export function useListing(agentId: string, path: string, enabled = true) {
+export function useListing(agentId: string, path: string, enabled = true): UseQueryResult<Listing> {
   const rpc = useRpc()
   return useQuery<Listing>({
-    queryKey: [FILES_QUERY_ROOT, agentId, 'list', path],
+    queryKey: listingKey(agentId, path),
     queryFn: async () => {
       await rpc.waitForConnection()
       return normalizeListing(await rpc.call<unknown>(LIST_METHOD, { path, agentId }), path)
@@ -29,10 +57,14 @@ export function useListing(agentId: string, path: string, enabled = true) {
 }
 
 /** A file's text, or the reason there is none (`binary`, `download`). */
-export function useFileText(agentId: string, path: string | null, enabled: boolean) {
+export function useFileText(
+  agentId: string,
+  path: string | null,
+  enabled: boolean,
+): UseQueryResult<ReadResult> {
   const rpc = useRpc()
   return useQuery<ReadResult>({
-    queryKey: [FILES_QUERY_ROOT, agentId, 'read', path],
+    queryKey: readKey(agentId, path),
     queryFn: async () => {
       await rpc.waitForConnection()
       return normalizeRead(await rpc.call<unknown>(READ_METHOD, { path, agentId }), path ?? '')
@@ -49,10 +81,14 @@ export function useFileText(agentId: string, path: string | null, enabled: boole
 const TICKET_STALE_MS = 4 * 60_000
 
 /** A short-lived URL for an image or a PDF, bound to this connection. */
-export function useFileTicket(agentId: string, path: string | null, enabled: boolean) {
+export function useFileTicket(
+  agentId: string,
+  path: string | null,
+  enabled: boolean,
+): UseQueryResult<TicketResult> {
   const rpc = useRpc()
   return useQuery<TicketResult>({
-    queryKey: [FILES_QUERY_ROOT, agentId, 'ticket', path],
+    queryKey: ticketKey(agentId, path),
     queryFn: async () => {
       await rpc.waitForConnection()
       const ticket = normalizeTicket(await rpc.call<unknown>(DOWNLOAD_METHOD, { path, agentId }))

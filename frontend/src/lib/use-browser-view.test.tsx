@@ -1,0 +1,363 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, renderHook, waitFor } from '@testing-library/react'
+import type { ReactNode } from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { RpcContext } from '@/app/providers'
+import { FakeRpc } from '@/test/fake-rpc'
+import type { BrowserSnapshot, BrowserStatus } from './browser-view'
+import {
+  browserPhase,
+  browserWatching,
+  installCommandOf,
+  RUNNING_PHASES,
+  SNAPSHOT_INTERVAL_MS,
+  STATUS_INTERVAL_MS,
+  useBrowserView,
+  type BrowserPhaseInput,
+} from './use-browser-view'
+
+const KEY = 'agent:main:desktop:b1'
+
+const STATUS: BrowserStatus = {
+  enabled: true,
+  installed: true,
+  mode: 'managed',
+  running: true,
+  attachConfirmed: true,
+  canStart: true,
+}
+
+const SNAP: BrowserSnapshot = {
+  running: true,
+  tabs: [{ tabId: 't1', title: 'Example', url: 'https://example.com/', active: true }],
+  truncated: false,
+  activeTabId: 't1',
+  url: 'https://example.com/',
+  title: 'Example',
+  image: { mime: 'image/jpeg', data: 'AAAA' },
+}
+
+function input(patch: {
+  sessionKey?: string | null
+  advertised?: boolean
+  status?: Partial<BrowserStatus> | null
+  statusPending?: boolean
+  statusError?: unknown
+  snapshot?: Partial<BrowserSnapshot> | null
+  snapshotError?: unknown
+}): BrowserPhaseInput {
+  return {
+    sessionKey: patch.sessionKey === undefined ? KEY : patch.sessionKey,
+    advertised: patch.advertised ?? true,
+    status: {
+      isPending: patch.statusPending ?? false,
+      error: patch.statusError ?? null,
+      data: patch.status === null ? undefined : { ...STATUS, ...patch.status },
+    },
+    snapshot: {
+      error: patch.snapshotError ?? null,
+      data: patch.snapshot === null ? undefined : { ...SNAP, ...patch.snapshot },
+    },
+  }
+}
+
+describe('browser phase', () => {
+  it('walks the ladder in order', () => {
+    expect(browserPhase(input({ sessionKey: null, advertised: false }))).toBe('no_session')
+    expect(browserPhase(input({ advertised: false }))).toBe('outdated')
+    expect(browserPhase(input({ statusPending: true, status: null }))).toBe('loading')
+    expect(browserPhase(input({ statusError: { code: 'METHOD_NOT_FOUND' } }))).toBe('outdated')
+    expect(browserPhase(input({ statusError: new Error('boom') }))).toBe('error')
+    expect(browserPhase(input({ status: { enabled: false, installed: false } }))).toBe('disabled')
+    expect(browserPhase(input({ status: { installed: false } }))).toBe('not_installed')
+    expect(browserPhase(input({ status: { attachConfirmed: false } }))).toBe('attach_unconfirmed')
+    expect(browserPhase(input({ status: { running: false } }))).toBe('not_running')
+  })
+
+  it('tells the running screens apart', () => {
+    expect(browserPhase(input({}))).toBe('frame')
+    expect(browserPhase(input({ snapshot: { url: 'about:blank' } }))).toBe('blank')
+    expect(browserPhase(input({ snapshot: { url: '' } }))).toBe('blank')
+    expect(browserPhase(input({ snapshot: { image: null, withheld: 'private' } }))).toBe('withheld')
+    expect(browserPhase(input({ snapshot: null, snapshotError: new Error('x') }))).toBe(
+      'frame_error',
+    )
+    expect(browserPhase(input({ snapshot: null }))).toBe('frame_pending')
+    expect(browserPhase(input({ snapshot: { image: null } }))).toBe('frame_pending')
+    // A picture on screen stays when the next read fails.
+    expect(browserPhase(input({ snapshotError: new Error('x') }))).toBe('frame')
+    // A snapshot that says the browser went away is not drawn.
+    expect(browserPhase(input({ snapshot: { running: false } }))).toBe('frame_pending')
+    for (const phase of ['blank', 'frame', 'withheld', 'frame_error', 'frame_pending'] as const) {
+      expect(RUNNING_PHASES.has(phase)).toBe(true)
+    }
+    expect(RUNNING_PHASES.has('not_running')).toBe(false)
+  })
+
+  it('watches only an active view of a bound session on a visible page', () => {
+    expect(browserWatching({ sessionKey: KEY, active: true, pageVisible: true })).toBe(true)
+    expect(browserWatching({ sessionKey: KEY, active: false, pageVisible: true })).toBe(false)
+    expect(browserWatching({ sessionKey: KEY, active: true, pageVisible: false })).toBe(false)
+    expect(browserWatching({ sessionKey: null, active: true, pageVisible: true })).toBe(false)
+  })
+
+  it('reads the install command out of the hint', () => {
+    expect(installCommandOf('Install with: npm i -g agent-browser')).toBe('npm i -g agent-browser')
+    expect(installCommandOf(undefined)).toBeNull()
+  })
+})
+
+function setup(rpc: FakeRpc, props: { sessionKey: string | null; active: boolean }) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 0 }, mutations: { retry: false } },
+  })
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <RpcContext.Provider value={rpc.asClient()}>
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    </RpcContext.Provider>
+  )
+  return renderHook((p: { sessionKey: string | null; active: boolean }) => useBrowserView(p), {
+    wrapper,
+    initialProps: props,
+  })
+}
+
+function browserRpc(status: Partial<BrowserStatus> = {}, snapshot: Partial<BrowserSnapshot> = {}) {
+  return new FakeRpc()
+    .handle('browser.status', { ...STATUS, ...status })
+    .handle('browser.snapshot', { ...SNAP, ...snapshot })
+    .handle('browser.navigate', { ok: true })
+    .handle('browser.history', { ok: true })
+    .handle('browser.tabs.select', { ok: true })
+    .handle('browser.start', { ...STATUS, running: true })
+}
+
+function setVisibility(state: 'visible' | 'hidden') {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
+  document.dispatchEvent(new Event('visibilitychange'))
+}
+
+const browserCalls = (rpc: FakeRpc) => rpc.calls.filter((c) => c.method.startsWith('browser.'))
+
+describe('useBrowserView', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    setVisibility('visible')
+  })
+
+  it('makes no request without a session', async () => {
+    const rpc = browserRpc()
+    const { result } = setup(rpc, { sessionKey: null, active: true })
+    expect(result.current.phase).toBe('no_session')
+    expect(result.current.watching).toBe(false)
+    await act(async () => {})
+    expect(browserCalls(rpc)).toEqual([])
+  })
+
+  it('makes no request while not active, and starts when it is', async () => {
+    const rpc = browserRpc()
+    const { result, rerender } = setup(rpc, { sessionKey: KEY, active: false })
+    await act(async () => {})
+    expect(browserCalls(rpc)).toEqual([])
+    expect(result.current.watching).toBe(false)
+
+    rerender({ sessionKey: KEY, active: true })
+    await waitFor(() => expect(result.current.phase).toBe('frame'))
+    expect(rpc.callsTo('browser.status')).toEqual([{ sessionKey: KEY }])
+    expect(rpc.callsTo('browser.snapshot')).toEqual([{ sessionKey: KEY }])
+    expect(result.current.frameSrc).toBe('data:image/jpeg;base64,AAAA')
+    expect(result.current.externalUrl).toBe('https://example.com/')
+  })
+
+  it('makes no request while the page is hidden', async () => {
+    setVisibility('hidden')
+    const rpc = browserRpc()
+    const { result } = setup(rpc, { sessionKey: KEY, active: true })
+    await act(async () => {})
+    expect(browserCalls(rpc)).toEqual([])
+    act(() => setVisibility('visible'))
+    await waitFor(() => expect(result.current.phase).toBe('frame'))
+  })
+
+  it('polls the picture while watched and stops when it is not', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const rpc = browserRpc()
+    const { result, rerender } = setup(rpc, { sessionKey: KEY, active: true })
+    await waitFor(() => expect(result.current.phase).toBe('frame'))
+    const before = rpc.callsTo('browser.snapshot').length
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SNAPSHOT_INTERVAL_MS)
+    })
+    expect(rpc.callsTo('browser.snapshot').length).toBe(before + 1)
+
+    rerender({ sessionKey: KEY, active: false })
+    const paused = browserCalls(rpc).length
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SNAPSHOT_INTERVAL_MS * 5)
+    })
+    expect(browserCalls(rpc).length).toBe(paused)
+    expect(result.current.watching).toBe(false)
+  })
+
+  it('checks a stopped browser for a start every few seconds, and never reads its picture', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const rpc = browserRpc({ running: false })
+    const { result } = setup(rpc, { sessionKey: KEY, active: true })
+    await waitFor(() => expect(result.current.phase).toBe('not_running'))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(STATUS_INTERVAL_MS)
+    })
+    expect(rpc.callsTo('browser.status').length).toBe(2)
+    expect(rpc.callsTo('browser.snapshot')).toEqual([])
+  })
+
+  it('degrades on a gateway without the browser view, without a request', async () => {
+    const rpc = browserRpc()
+    rpc.methods = ['health', 'workspace.files.list']
+    const { result } = setup(rpc, { sessionKey: KEY, active: true })
+    await act(async () => {})
+    expect(result.current.phase).toBe('outdated')
+    expect(browserCalls(rpc)).toEqual([])
+  })
+
+  it('reports an engine that is not installed, with its command', async () => {
+    const rpc = browserRpc({
+      installed: false,
+      installHint: 'Install with: npm i -g agent-browser',
+    })
+    const { result } = setup(rpc, { sessionKey: KEY, active: true })
+    await waitFor(() => expect(result.current.phase).toBe('not_installed'))
+    expect(result.current.installCommand).toBe('npm i -g agent-browser')
+  })
+
+  it('starts a browser and shows its page', async () => {
+    const rpc = browserRpc({ running: false })
+    const { result } = setup(rpc, { sessionKey: KEY, active: true })
+    await waitFor(() => expect(result.current.phase).toBe('not_running'))
+    act(() => result.current.start())
+    await waitFor(() => expect(result.current.phase).toBe('frame'))
+    expect(rpc.callsTo('browser.start')).toEqual([{ sessionKey: KEY }])
+  })
+
+  it('shows a failed start in place', async () => {
+    const rpc = browserRpc({ running: false }).handle('browser.start', () => {
+      throw new Error('no display')
+    })
+    const { result } = setup(rpc, { sessionKey: KEY, active: true })
+    await waitFor(() => expect(result.current.phase).toBe('not_running'))
+    act(() => result.current.start())
+    await waitFor(() => expect(result.current.startError).toBe('no display'))
+    expect(result.current.phase).toBe('not_running')
+  })
+
+  it('navigates through the address field, and refuses what is not an address', async () => {
+    const rpc = browserRpc()
+    const { result } = setup(rpc, { sessionKey: KEY, active: true })
+    await waitFor(() => expect(result.current.phase).toBe('frame'))
+    expect(result.current.address.value).toBe('https://example.com/')
+
+    act(() => result.current.address.change('file:///etc/hosts'))
+    expect(result.current.address.value).toBe('file:///etc/hosts')
+    let sent = true
+    act(() => {
+      sent = result.current.address.submit()
+    })
+    expect(sent).toBe(false)
+    expect(result.current.address.invalid).toBe(true)
+    expect(result.current.address.dirty).toBe(true)
+    expect(rpc.callsTo('browser.navigate')).toEqual([])
+
+    act(() => result.current.address.revert())
+    expect(result.current.address).toMatchObject({
+      value: 'https://example.com/',
+      invalid: false,
+      dirty: false,
+    })
+
+    act(() => result.current.address.change('example.org'))
+    act(() => {
+      sent = result.current.address.submit()
+    })
+    expect(sent).toBe(true)
+    await waitFor(() =>
+      expect(rpc.callsTo('browser.navigate')).toEqual([
+        { sessionKey: KEY, url: 'https://example.org/' },
+      ]),
+    )
+    expect(result.current.address.dirty).toBe(false)
+  })
+
+  it('drops a draft that equals the address when the field is left', async () => {
+    const rpc = browserRpc()
+    const { result } = setup(rpc, { sessionKey: KEY, active: true })
+    await waitFor(() => expect(result.current.phase).toBe('frame'))
+    act(() => result.current.address.change('https://example.com/'))
+    expect(result.current.address.dirty).toBe(true)
+    act(() => result.current.address.blur())
+    expect(result.current.address.dirty).toBe(false)
+  })
+
+  it('sends history steps and tab switches, then reads the picture again', async () => {
+    const rpc = browserRpc()
+    const { result } = setup(rpc, { sessionKey: KEY, active: true })
+    await waitFor(() => expect(result.current.phase).toBe('frame'))
+    const reads = rpc.callsTo('browser.snapshot').length
+    act(() => result.current.history('back'))
+    await waitFor(() =>
+      expect(rpc.callsTo('browser.history')).toEqual([{ sessionKey: KEY, action: 'back' }]),
+    )
+    act(() => result.current.selectTab('t2'))
+    await waitFor(() =>
+      expect(rpc.callsTo('browser.tabs.select')).toEqual([{ sessionKey: KEY, tabId: 't2' }]),
+    )
+    await waitFor(() => expect(rpc.callsTo('browser.snapshot').length).toBeGreaterThan(reads + 1))
+  })
+
+  it('names a refused action by kind', async () => {
+    const rpc = browserRpc().handle('browser.navigate', () => {
+      throw Object.assign(new Error('Blocked by the allowlist'), {
+        details: { code: 'browser.blocked' },
+      })
+    })
+    const { result } = setup(rpc, { sessionKey: KEY, active: true })
+    await waitFor(() => expect(result.current.phase).toBe('frame'))
+    act(() => {
+      result.current.navigate('https://blocked.example')
+    })
+    await waitFor(() =>
+      expect(result.current.actionError).toEqual({
+        kind: 'blocked',
+        message: 'Blocked by the allowlist',
+      }),
+    )
+    // The page stays.
+    expect(result.current.phase).toBe('frame')
+  })
+
+  it('returns to "not running" when a snapshot says the browser went away', async () => {
+    let running = true
+    const rpc = new FakeRpc()
+      .handle('browser.status', () => ({ ...STATUS, running }))
+      .handle('browser.snapshot', () => ({ ...SNAP, running }))
+    const { result } = setup(rpc, { sessionKey: KEY, active: true })
+    await waitFor(() => expect(result.current.phase).toBe('frame'))
+    running = false
+    act(() => result.current.refresh())
+    await waitFor(() => expect(result.current.phase).toBe('not_running'))
+  })
+
+  it('never shows one session’s page for another', async () => {
+    const rpc = new FakeRpc()
+      .handle('browser.status', (p: Record<string, unknown>) => ({
+        ...STATUS,
+        running: p.sessionKey === KEY,
+      }))
+      .handle('browser.snapshot', SNAP)
+    const { result, rerender } = setup(rpc, { sessionKey: KEY, active: true })
+    await waitFor(() => expect(result.current.phase).toBe('frame'))
+    rerender({ sessionKey: 'agent:main:desktop:other', active: true })
+    expect(result.current.snapshot).toBeUndefined()
+    await waitFor(() => expect(result.current.phase).toBe('not_running'))
+    expect(result.current.frameSrc).toBeNull()
+  })
+})

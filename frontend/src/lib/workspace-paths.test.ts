@@ -1,25 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { Item, Turn } from '../model/types'
 import {
+  isWriteTool,
   plainRelativePath,
   resolveWorkspacePath,
   toolFilePaths,
   writtenFileCount,
-} from './open-paths'
+} from './workspace-paths'
 
-type ToolItem = Extract<Item, { kind: 'toolCall' }>
-
-function tool(name: string, args: unknown, state: ToolItem['state'] = 'done'): ToolItem {
-  return {
-    id: name,
-    kind: 'toolCall',
-    toolUseId: name,
-    name,
-    args,
-    isError: false,
-    truncated: false,
-    state,
-  } as ToolItem
+function tool(name: string, args: unknown, state = 'done') {
+  return { id: name, kind: 'toolCall', toolUseId: name, name, args, state }
 }
 
 describe('paths in tool calls', () => {
@@ -81,7 +70,17 @@ describe('paths in tool calls', () => {
           tool('exec_command', {}, 'failed'),
         ],
       },
-    ] as unknown as Turn[]
-    expect(writtenFileCount(turns)).toBe(2)
+      { items: [{ kind: 'text' }, { kind: 'toolCall', name: 'apply_patch' }] },
+    ]
+    expect(writtenFileCount(turns)).toBe(3)
+  })
+
+  it('names the tools that change files', () => {
+    for (const name of ['write_file', 'edit_file', 'apply_patch', 'exec_command', 'execute_code']) {
+      expect(isWriteTool(name)).toBe(true)
+    }
+    expect(isWriteTool('publish_artifact')).toBe(true)
+    expect(isWriteTool('read_file')).toBe(false)
+    expect(isWriteTool('browser')).toBe(false)
   })
 })

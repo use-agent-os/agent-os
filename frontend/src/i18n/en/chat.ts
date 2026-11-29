@@ -793,6 +793,9 @@ export const chat = defineNamespace('chat', {
   toolSearchProvider: 'Search provider: {provider}',
   toolViewFull: 'View full',
   toolResultTitle: 'Tool Result',
+  toolOpenInFiles: 'Open in Files',
+  toolOpenInFilesPath: 'Open in Files: {path}',
+  toolOpenInBrowser: 'Open in Browser',
 
   // ask_user question card.
   askCardLabel: 'The agent is asking you',

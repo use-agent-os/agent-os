@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { describe, it, expect, vi } from 'vitest'
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import { stripAssistantText } from '../logic'
 import {
   createToolRenderer,
@@ -10,11 +10,15 @@ import {
   toolResultIsTruncated,
   parseSubagentCompletion,
   isControlPlaneToolName,
+  type ToolRowActions,
 } from './tools'
 
 const toolSource = readFileSync('src/views/chat/transcript/tools.ts', 'utf8')
 
-function createToolHarness(searchProvider = '') {
+function createToolHarness(
+  searchProvider = '',
+  extra: Partial<Parameters<typeof createToolRenderer>[0]> = {},
+) {
   const bubble = document.createElement('div')
   const body = document.createElement('div')
   body.className = 'msg-body'
@@ -33,6 +37,7 @@ function createToolHarness(searchProvider = '') {
     getSessionKey: () => 'agent:main:webchat:test',
     addMessage: () => null,
     pushMessage: () => {},
+    ...extra,
   })
 
   return { body, renderer }
@@ -324,5 +329,220 @@ describe('reconstructToolCalls text segments', () => {
     // while the whole-message path did not; both now share one helper.
     const transcript = readFileSync('src/views/chat/useTranscript.ts', 'utf8')
     expect(transcript).toMatch(/stripText: stripAssistantText,/)
+  })
+})
+
+describe('tool-row actions', () => {
+  // Rows stamp their start time: a fixed clock lets two renders compare byte for byte.
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(10_000)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  function withActions(actions: ToolRowActions | null = null) {
+    const openWorkspacePath = vi.fn()
+    const openBrowser = vi.fn()
+    const workspaceWrite = vi.fn()
+    const current: { actions: ToolRowActions | null } = {
+      actions: actions ?? { openWorkspacePath, openBrowser },
+    }
+    const harness = createToolHarness('', {
+      toolRowActions: () => current.actions,
+      workspaceWrite,
+    })
+    return { ...harness, openWorkspacePath, openBrowser, workspaceWrite, current }
+  }
+
+  function runLive(
+    renderer: ReturnType<typeof createToolHarness>['renderer'],
+    name: string,
+    input: unknown,
+    result: Record<string, unknown> = { result: 'ok' },
+  ) {
+    renderer.appendToolCall({ name, tool_use_id: `id-${name}`, input })
+    renderer.appendToolResult({ name, tool_use_id: `id-${name}`, ...result })
+  }
+
+  const buttons = (root: Element) =>
+    Array.from(root.querySelectorAll<HTMLButtonElement>('.chat-tool-actions > .chat-tool-action'))
+
+  it('leaves the DOM exactly as it was when no console hands actions over', () => {
+    const plain = createToolHarness()
+    const none = createToolHarness('', { toolRowActions: () => null })
+    const empty = withActions({})
+    for (const { renderer } of [plain, none, empty]) {
+      runLive(renderer, 'write_file', { path: 'notes/a.md', content: 'x' })
+      runLive(renderer, 'browser', { action: 'open', url: 'https://example.com' })
+    }
+    expect(plain.body.querySelector('.chat-tool-actions')).toBeNull()
+    expect(none.body.innerHTML).toBe(plain.body.innerHTML)
+    expect(empty.body.innerHTML).toBe(plain.body.innerHTML)
+  })
+
+  it('adds nothing to a tool that names no path', () => {
+    const { body, renderer } = withActions()
+    const plain = createToolHarness()
+    runLive(renderer, 'exec_command', { cmd: 'ls', path: 'x' })
+    runLive(plain.renderer, 'exec_command', { cmd: 'ls', path: 'x' })
+    expect(body.innerHTML).toBe(plain.body.innerHTML)
+  })
+
+  it('puts Open in Files on a finished live row, after its result, and calls back with the path', () => {
+    const { body, renderer, openWorkspacePath } = withActions()
+    renderer.appendToolCall({
+      name: 'write_file',
+      tool_use_id: 'w1',
+      input: { path: 'report/q3.md', content: '# Q3' },
+    })
+    // Running: no action yet.
+    expect(body.querySelector('.chat-tool-actions')).toBeNull()
+    renderer.appendToolResult({ name: 'write_file', tool_use_id: 'w1', result: 'written' })
+
+    const toolsBody = body.querySelector('[data-tool-id="w1"] .chat-tools-body')!
+    const last = toolsBody.lastElementChild!
+    expect(last).toHaveClass('chat-tool-actions')
+    expect(last.previousElementSibling).toHaveClass('chat-tool-result')
+    const [button] = buttons(body)
+    expect(buttons(body)).toHaveLength(1)
+    expect(button).toHaveTextContent('Open in Files')
+    expect(button).toHaveAttribute('type', 'button')
+    expect(button).toHaveAttribute('data-tool-action', 'open-file')
+    expect(button).toHaveAttribute('data-path', 'report/q3.md')
+    expect(button).toHaveAttribute('title', 'report/q3.md')
+    expect(button).not.toHaveAttribute('aria-label')
+    button!.click()
+    expect(openWorkspacePath).toHaveBeenCalledWith('report/q3.md', button)
+  })
+
+  it('offers at most five paths, each named by its file', () => {
+    const { body, renderer, openWorkspacePath } = withActions()
+    const files = ['a.py', 'b.py', 'c.py', 'd.py', 'e.py', 'f.py', 'g.py'].map((f) => `src/${f}`)
+    const patch = ['*** Begin Patch', ...files.map((f) => `*** Update File: ${f}`), '*** End Patch']
+    runLive(renderer, 'apply_patch', { patch: patch.join('\n') })
+    const shown = buttons(body)
+    expect(shown.map((b) => b.dataset.path)).toEqual(files.slice(0, 5))
+    expect(shown[0]).toHaveTextContent('a.py')
+    expect(shown[0]).toHaveAttribute('aria-label', 'Open in Files: src/a.py')
+    shown[3]!.click()
+    expect(openWorkspacePath).toHaveBeenCalledWith('src/d.py', shown[3])
+  })
+
+  it('reads the path from the call when the result does not repeat it, and from a JSON input', () => {
+    const { body, renderer } = withActions()
+    renderer.appendToolCall({
+      name: 'read_file',
+      tool_use_id: 'r1',
+      input: '{"path": "docs/x.md"}',
+    })
+    renderer.appendToolResult({ tool_use_id: 'r1', result: 'text' })
+    expect(buttons(body).map((b) => b.dataset.path)).toEqual(['docs/x.md'])
+  })
+
+  it('puts the actions on a row whose result is empty, and on a failed row', () => {
+    const { body, renderer } = withActions()
+    runLive(renderer, 'list_dir', { path: 'src' }, { result: '' })
+    runLive(
+      renderer,
+      'edit_file',
+      { path: 'src/a.py' },
+      { result: 'no match', execution_status: { status: 'error' } },
+    )
+    expect(buttons(body).map((b) => b.dataset.path)).toEqual(['src', 'src/a.py'])
+  })
+
+  it('adds the actions once when a result is replayed', () => {
+    const { body, renderer } = withActions()
+    runLive(renderer, 'read_file', { path: 'a.md' })
+    renderer.appendToolResult({ name: 'read_file', tool_use_id: 'id-read_file', result: 'ok' })
+    expect(body.querySelectorAll('.chat-tool-actions')).toHaveLength(1)
+  })
+
+  it('puts Open in Browser on a finished browser row only', () => {
+    const { body, renderer, openBrowser } = withActions()
+    renderer.appendToolCall({ name: 'browser', tool_use_id: 'b1', input: { action: 'snapshot' } })
+    expect(body.querySelector('.chat-tool-action')).toBeNull()
+    renderer.appendToolResult({ name: 'browser', tool_use_id: 'b1', result: 'page' })
+    const [button] = buttons(body)
+    expect(button).toHaveTextContent('Open in Browser')
+    expect(button).toHaveAttribute('data-tool-action', 'open-browser')
+    button!.click()
+    expect(openBrowser).toHaveBeenCalledWith(button)
+  })
+
+  it('offers only the actions the console handed over, and reads them live', () => {
+    const only = withActions({ openBrowser: vi.fn() })
+    runLive(only.renderer, 'write_file', { path: 'a.md' })
+    expect(only.body.querySelector('.chat-tool-actions')).toBeNull()
+
+    const live = withActions()
+    runLive(live.renderer, 'read_file', { path: 'a.md' })
+    const next = vi.fn()
+    live.current.actions = { openWorkspacePath: next }
+    buttons(live.body)[0]!.click()
+    expect(next).toHaveBeenCalledWith('a.md', buttons(live.body)[0])
+    expect(live.openWorkspacePath).not.toHaveBeenCalled()
+  })
+
+  it('carries the same actions on history rows', () => {
+    const { body, renderer, openWorkspacePath } = withActions()
+    renderer.reconstructToolCalls(
+      body.parentElement!,
+      [
+        {
+          type: 'tool_use',
+          tool_use_id: 'h1',
+          name: 'write_file',
+          input: { path: 'todo.md', content: '- a' },
+        },
+        { type: 'tool_use', tool_use_id: 'h2', name: 'browser', input: { action: 'open' } },
+        { type: 'tool_use', tool_use_id: 'h3', name: 'read_file', input: { path: 'never.md' } },
+        { type: 'tool_result', tool_use_id: 'h1', content: 'written' },
+        { type: 'tool_result', tool_use_id: 'h2', content: 'ok' },
+      ],
+      { stripText: (text) => text, renderText: () => {} },
+    )
+    const row = (id: string) => body.querySelector(`[data-tool-id="${id}"]`)!
+    expect(buttons(row('h1')).map((b) => b.dataset.path)).toEqual(['todo.md'])
+    expect(row('h1').querySelector('.chat-tools-body')!.lastElementChild).toHaveClass(
+      'chat-tool-actions',
+    )
+    expect(buttons(row('h2')).map((b) => b.dataset.toolAction)).toEqual(['open-browser'])
+    // A call that never got its result is not finished: no action.
+    expect(row('h3').querySelector('.chat-tool-actions')).toBeNull()
+    buttons(row('h1'))[0]!.click()
+    expect(openWorkspacePath).toHaveBeenCalledWith('todo.md', buttons(row('h1'))[0])
+  })
+
+  it('signals a live result of a file-changing tool, never history or a read', () => {
+    const { body, renderer, workspaceWrite } = withActions()
+    runLive(renderer, 'read_file', { path: 'a.md' })
+    expect(workspaceWrite).not.toHaveBeenCalled()
+    runLive(renderer, 'write_file', { path: 'a.md' })
+    runLive(renderer, 'exec_command', { cmd: 'touch b' }, { result: '' })
+    expect(workspaceWrite).toHaveBeenCalledTimes(2)
+    renderer.reconstructToolCalls(
+      body.parentElement!,
+      [
+        { type: 'tool_use', tool_use_id: 'h1', name: 'write_file', input: { path: 'x.md' } },
+        { type: 'tool_result', tool_use_id: 'h1', content: 'written' },
+      ],
+      { stripText: (text) => text, renderText: () => {} },
+    )
+    expect(workspaceWrite).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('tool-row actions wiring', () => {
+  it('reaches the renderer from useTranscript through live refs', () => {
+    const transcript = readFileSync('src/views/chat/useTranscript.ts', 'utf8')
+    expect(transcript).toMatch(/onOpenWorkspacePathRef\.current = opts\.onOpenWorkspacePath/)
+    expect(transcript).toMatch(/toolRowActions: \(\) =>/)
+    expect(transcript).toMatch(/workspaceWrite: \(\) => onWorkspaceWriteRef\.current\?\.\(\)/)
+    const stream = readFileSync('src/views/chat/transcript/stream.ts', 'utf8')
+    expect(stream).toMatch(/toolRowActions: deps\.toolRowActions,/)
+    expect(stream).toMatch(/workspaceWrite: deps\.workspaceWrite,/)
   })
 })

@@ -9,21 +9,14 @@ import {
   Link2,
   LoaderCircle,
 } from 'lucide-react'
-import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, type KeyboardEvent } from 'react'
 import { t } from '@/i18n'
 import '@/i18n/en/webCommon'
 import '@/i18n/en/webPanel'
 import { cn } from '@/lib/utils'
-import {
-  FILES_QUERY_ROOT,
-  filterEntries,
-  formatBytes,
-  type FileEntry,
-  type Listing,
-} from '@/lib/workspace-files'
+import { formatBytes, type FileEntry } from '@/lib/workspace-files'
+import { useFolderEntries } from '@/lib/workspace-files-view'
 import { failureCopy } from './copy'
-import { useListing } from './queries'
 
 const ROW = '[role="treeitem"]'
 
@@ -150,32 +143,13 @@ export function FileTree(props: TreeProps) {
   )
 }
 
-/**
- * Whether an open folder holds a match for the filter in what has been
- * loaded of it. A folder whose contents are not loaded yet keeps showing.
- */
-function holdsMatch(
-  client: QueryClient,
-  agentId: string,
-  path: string,
-  needle: string,
-  expanded: ReadonlySet<string>,
-  depth = 0,
-): boolean {
-  const listing = client.getQueryData<Listing>([FILES_QUERY_ROOT, agentId, 'list', path])
-  if (!listing || depth > 16) return true
-  return listing.entries.some(
-    (entry) =>
-      entry.name.toLowerCase().includes(needle) ||
-      (entry.type === 'directory' &&
-        expanded.has(entry.path) &&
-        holdsMatch(client, agentId, entry.path, needle, expanded, depth + 1)),
-  )
-}
-
 function Level(props: TreeProps & { path: string; level: number }) {
-  const listing = useListing(props.agentId, props.path)
-  const client = useQueryClient()
+  const { listing, entries } = useFolderEntries(
+    props.agentId,
+    props.path,
+    props.query,
+    props.expanded,
+  )
   const indent = { paddingInlineStart: `${12 + (props.level - 1) * 16}px` }
 
   if (listing.isPending) {
@@ -199,13 +173,6 @@ function Level(props: TreeProps & { path: string; level: number }) {
       </li>
     )
   }
-  const needle = props.query.trim().toLowerCase()
-  const entries = filterEntries(listing.data.entries, props.query, props.expanded).filter(
-    (entry) =>
-      !needle ||
-      entry.name.toLowerCase().includes(needle) ||
-      holdsMatch(client, props.agentId, entry.path, needle, props.expanded),
-  )
   if (listing.data.entries.length === 0 && props.level > 1) {
     return (
       <li role="none" className="ws-tree-note" style={indent}>

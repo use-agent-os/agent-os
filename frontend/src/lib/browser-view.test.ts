@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { browserFailure, normalizeAddress, normalizeSnapshot, normalizeStatus } from './logic'
+import {
+  browserFailure,
+  normalizeAddress,
+  normalizeSnapshot,
+  normalizeStatus,
+} from './browser-view'
 
 describe('browser address bar', () => {
   it('turns a bare host into an https address', () => {

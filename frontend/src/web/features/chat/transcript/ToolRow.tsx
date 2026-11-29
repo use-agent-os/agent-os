@@ -19,10 +19,10 @@ import { t } from '@/i18n'
 import '@/i18n/en/webChat'
 import '@/i18n/en/webPanel'
 import { cn } from '@/lib/utils'
+import { isBrowserTool, toolFilePaths } from '@/lib/workspace-paths'
 import { fmtToolDuration, toolDisplayName, toolIconName } from '@/views/chat/transcript/tools'
 import { Button } from '@/web/components/ui/button'
 import type { Item } from '../model/types'
-import { isBrowserTool, toolFilePaths } from '../panels/open-paths'
 import { useChatActions } from './context'
 
 type ToolItem = Extract<Item, { kind: 'toolCall' }>
