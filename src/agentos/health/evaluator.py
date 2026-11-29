@@ -268,8 +268,70 @@ def evaluate_provider(payload: dict[str, Any]) -> list[HealthFinding]:
                 evidence={"providerId": provider_id, "model": active_row.get("model")},
             )
         )
+    findings.extend(_cli_provider_findings(provider_id, active_row))
     findings.extend(_circuit_breaker_findings(provider_id, active_row))
     return findings
+
+
+def _cli_provider_findings(provider_id: str, active_row: dict[str, Any]) -> list[HealthFinding]:
+    """Findings for a subscription CLI provider: binary present, logged in."""
+    cli = active_row.get("cli")
+    if not isinstance(cli, dict):
+        return []
+    command = str(cli.get("command") or provider_id)
+    login_hint = str(cli.get("loginHint") or "")
+    evidence = {
+        "providerId": provider_id,
+        "command": command,
+        "version": cli.get("version") or "",
+        "loggedIn": cli.get("loggedIn"),
+    }
+    if not cli.get("found"):
+        return [
+            HealthFinding(
+                id="provider.cli.binary_missing",
+                severity="error",
+                surface="provider",
+                title="Provider CLI is not installed",
+                detail=(
+                    f"{provider_id} runs turns on the `{command}` CLI, which was not "
+                    "found on the gateway's PATH."
+                ),
+                evidence=evidence,
+                fix_steps=[
+                    FixStep(
+                        label="Install the CLI",
+                        detail=(
+                            f"Install `{command}` for the user the gateway runs as, or set "
+                            f"[cli_providers.{provider_id}].command to its full path."
+                        ),
+                    ),
+                    FixStep(label="Restart gateway", command="agentos gateway restart"),
+                ],
+            )
+        ]
+    if cli.get("loggedIn") is False:
+        return [
+            HealthFinding(
+                id="provider.cli.not_logged_in",
+                severity="error",
+                surface="provider",
+                title="Provider CLI is not logged in",
+                detail=(
+                    f"`{command}` is installed but reports no login, so {provider_id} "
+                    "turns will fail."
+                ),
+                evidence=evidence,
+                fix_steps=[
+                    FixStep(
+                        label="Log in to the CLI",
+                        command=login_hint or None,
+                        detail="Run it as the user the gateway runs as.",
+                    ),
+                ],
+            )
+        ]
+    return []
 
 
 def _circuit_breaker_findings(

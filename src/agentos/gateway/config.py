@@ -1789,6 +1789,45 @@ class AuxiliaryTaskConfig(BaseModel):
     model: str = ""
 
 
+class CliProviderConfig(BaseModel):
+    """Settings of one subscription CLI provider (``claude_cli`` / ``codex_cli``)."""
+
+    # Binary to run. Empty: the CLI's usual name (``claude`` / ``codex``) on PATH.
+    command: str = ""
+    # Extra arguments appended to the command line AgentOS builds.
+    extra_args: list[str] = Field(default_factory=list)
+    # Seconds without any CLI output, while no tool call is waiting, before
+    # the turn fails: for a new native session and for a resumed one.
+    fresh_timeout_s: float = Field(default=600.0, ge=1.0)
+    resume_timeout_s: float = Field(default=600.0, ge=1.0)
+    # Seconds the CLI may wait on a tool call the engine never answers (a
+    # cancelled turn) before its process is stopped.
+    tool_wait_timeout_s: float = Field(default=1800.0, ge=1.0)
+    # Pass ANTHROPIC_API_KEY / OPENAI_API_KEY (and the vendor base-URL
+    # variables) through to the CLI. Off: the CLI uses its subscription login.
+    allow_api_key_env: bool = False
+    # Characters of earlier conversation given to a new native session when
+    # the previous one cannot be resumed. 0 sends only the new message.
+    reseed_max_chars: int = Field(default=12_000, ge=0)
+
+
+class CliProvidersConfig(BaseSettings):
+    """The ``claude_cli`` and ``codex_cli`` providers.
+
+    They run turns on a vendor CLI the user installed and logged in, so there
+    is no API key or base URL here: ``[llm] provider = "claude_cli"`` selects
+    one, and this section only tunes how its process is run.
+    """
+
+    model_config = SettingsConfigDict(
+        env_prefix="AGENTOS_CLI_PROVIDERS_",
+        env_nested_delimiter="__",
+    )
+
+    claude_cli: CliProviderConfig = Field(default_factory=CliProviderConfig)
+    codex_cli: CliProviderConfig = Field(default_factory=CliProviderConfig)
+
+
 class AuxiliaryConfig(BaseSettings):
     """Model used for work AgentOS initiates itself, not for the agent's turn.
 
@@ -2933,6 +2972,7 @@ class GatewayConfig(BaseSettings):
     agent_token_saving: AgentTokenSavingConfig = Field(default_factory=AgentTokenSavingConfig)
     compaction: CompactionLlmConfig = Field(default_factory=CompactionLlmConfig)
     auxiliary: AuxiliaryConfig = Field(default_factory=AuxiliaryConfig)
+    cli_providers: CliProvidersConfig = Field(default_factory=CliProvidersConfig)
     sessions: SessionsConfig = Field(default_factory=SessionsConfig)
     mcp: MCPConfig = Field(default_factory=MCPConfig)
     heartbeat: HeartbeatConfig = Field(default_factory=HeartbeatConfig)

@@ -76,7 +76,7 @@ from agentos.onboarding.provider_specs import (  # noqa: E402
 EXPECTED_SUPPORTED = {
     "bankr", "opencap", "surplus", "openrouter", "openai", "anthropic", "ollama", "deepseek",
     "gemini", "dashscope", "moonshot", "zhipu", "qianfan",
-    "volcengine",
+    "volcengine", "claude_cli", "codex_cli",
 }
 EXPECTED_DISABLED = {
     "azure", "bailian_coding", "minimax", "minimax_openai", "minimax_cn",

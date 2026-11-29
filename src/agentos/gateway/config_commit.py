@@ -308,8 +308,10 @@ def sync_provider_selector(ctx: RpcContext, config: Any) -> None:
     """Hot-apply the active provider, or signal that boot must construct it."""
 
     from agentos.gateway.llm_runtime import resolve_llm_runtime_config
+    from agentos.provider.cli.settings import configure_cli_providers
     from agentos.provider.selector import ProviderConfig
 
+    configure_cli_providers(getattr(config, "cli_providers", None))
     runtime = resolve_llm_runtime_config(config)
     selector = getattr(ctx, "provider_selector", None)
     if selector is None or not hasattr(selector, "sync_primary"):

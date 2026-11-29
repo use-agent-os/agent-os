@@ -448,6 +448,14 @@ class ServiceContainer:
         except Exception:
             pass
 
+        # ── 4. Stop subscription CLI processes still parked on a tool call ──
+        try:
+            from agentos.provider.cli.runs import shutdown_all_runs
+
+            await shutdown_all_runs()
+        except Exception:
+            pass
+
 
 # Server boot timestamp (set once at first start)
 _boot_time_ms: int = 0
@@ -2736,6 +2744,11 @@ async def build_services(
         )
     except Exception as e:
         log.warning("build_services.auxiliary_config_failed", error=str(e))
+
+    # ── Subscription CLI providers (claude_cli / codex_cli) ──
+    from agentos.provider.cli.settings import configure_cli_providers
+
+    configure_cli_providers(getattr(config, "cli_providers", None))
 
     # ── Bounded registry ceilings ───────────────────────────────────
     try:
