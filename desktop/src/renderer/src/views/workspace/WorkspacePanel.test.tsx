@@ -467,6 +467,42 @@ describe('workspace panel focus and dismissal', () => {
     expect(document.activeElement).toBe(filter)
   })
 
+  it('a sheet that docks as the window widens keeps focus where it is in the panel', async () => {
+    frameWidth = 680
+    mount()
+    const opener = screen.getByRole('button', { name: 'Opener' })
+    opener.focus()
+    act(() => panel().show('files', opener))
+    await waitFor(() => expect(document.activeElement).toBe(tab('Files')))
+    const filter = screen.getByRole('textbox', { name: 'Filter by name' })
+    act(() => filter.focus())
+
+    resizeFrame(1100)
+    expect(sideCard()).toContainElement(filter)
+    // The sheet leaves after its exit; its shell must not pull focus back to the opener.
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(filter).toHaveFocus()
+  })
+
+  it('opening Settings over a sheet leaves focus with Settings', async () => {
+    frameWidth = 680
+    mount()
+    const opener = screen.getByRole('button', { name: 'Opener' })
+    opener.focus()
+    act(() => panel().show('files', opener))
+    await waitFor(() => expect(document.activeElement).toBe(tab('Files')))
+    // Settings takes focus as it opens (here a stand-in field), and the panel's sheet goes.
+    const settingsField = document.createElement('input')
+    document.body.appendChild(settingsField)
+    act(() => {
+      useUi.getState().openSettings()
+      settingsField.focus()
+    })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(settingsField).toHaveFocus()
+    settingsField.remove()
+  })
+
   it('Close returns focus to the control that opened the panel', async () => {
     mount()
     const toggle = screen.getByRole('button', { name: 'Show workspace panel' })

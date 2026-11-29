@@ -73,7 +73,12 @@ export function ModalShell({
     const first = panel ? focusableElements(panel)[0] : undefined
     ;(first ?? panel)?.focus()
     return () => {
-      if (previousFocus?.isConnected) previousFocus.focus()
+      // Back to the trigger only when focus is still in the dialog or was
+      // lost with it. Focus something else took on purpose while the dialog
+      // was leaving (its content moved elsewhere, another view opened) stays.
+      const active = document.activeElement
+      const lost = !active || active === document.body || (panel?.contains(active) ?? false)
+      if (lost && previousFocus?.isConnected) previousFocus.focus()
     }
   }, [])
 

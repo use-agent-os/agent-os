@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { ModalShell } from './ModalShell'
@@ -127,6 +127,38 @@ describe('ModalShell', () => {
     const event = fireEvent.keyDown(two, { key: 'Tab' })
     expect(event).toBe(false)
     expect(screen.getByRole('button', { name: 'First action' })).toHaveFocus()
+  })
+
+  it('leaves focus where something else put it outside the dialog while it closed', () => {
+    function Harness() {
+      const [open, setOpen] = useState(true)
+      return (
+        <>
+          <button type="button">Trigger</button>
+          <input aria-label="Kept" />
+          {open ? (
+            <ModalShell role="dialog" labelledBy="t" onClose={() => {}} overlayClassName="o">
+              <h2 id="t">Dialog</h2>
+              <button type="button" onClick={() => setOpen(false)}>
+                Close
+              </button>
+            </ModalShell>
+          ) : null}
+        </>
+      )
+    }
+    const trigger = document.createElement('button')
+    document.body.appendChild(trigger)
+    trigger.focus()
+    render(<Harness />)
+    const close = screen.getByRole('button', { name: 'Close' })
+    expect(close).toHaveFocus()
+    // Focus moves on before the dialog goes (content moved elsewhere, another view).
+    const kept = screen.getByRole('textbox', { name: 'Kept' })
+    act(() => kept.focus())
+    fireEvent.click(close)
+    expect(kept).toHaveFocus()
+    trigger.remove()
   })
 
   it('swallows Escape and backdrop presses when the dialog is not dismissible', () => {
