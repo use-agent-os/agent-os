@@ -900,6 +900,14 @@ A session with no saved layout starts with the panel closed. Tool output,
 artifact and reasoning tabs last until you leave the session. On phones the
 panel is a full-screen sheet.
 
+Only the panel's components and styles live under `frontend/src/web/`. What
+is not interface is shared with the desktop app from `frontend/src/lib/`: the
+wire shapes and query hooks (`workspace-files.ts`,
+`workspace-files-queries.ts`, `browser-view.ts`), the Files view controller
+(`workspace-files-view.ts`), the Browser view's state machine
+(`use-browser-view.ts`), paths in tool calls (`workspace-paths.ts`), method
+gating (`gateway-methods.ts`) and source highlighting (`code-highlight.ts`).
+
 ### Approvals
 
 When the open session's turn needs an approval, the request docks above the

@@ -178,16 +178,58 @@ as the Web UI and `agentos cron`, with a natural-language schedule builder.
 See [Scheduling](scheduling.md). **Skills** (⌘⇧K) browses and installs
 skills; see [Skills](features/skills.md).
 
-## Files
+## Workspace panel
 
-**Files** (⌘⇧E) opens the agent's workspace as a panel over the current view:
-the folder tree on the left, the selected file on the right. It is read-only;
-nothing in it can create, change or delete a file.
+The **workspace panel** shows the agent's work while the conversation stays
+on screen: **Files**, the agent's workspace, and **Browser**, the agent's
+browser for this conversation. Both are for looking, not touching: nothing
+in the panel creates, changes or deletes a file, and the browser page is a
+picture you watch while the agent clicks and types.
+
+- **Where it sits.** In a chat (Chat mode) the panel is a column to the
+  right of the conversation, and the composer keeps working beside it. Drag
+  the edge between them to size it (340 to 760 px; it remembers the width),
+  click the edge to step through 340, 440 and 760 px, or focus it and use the
+  arrow keys (⇧ for bigger steps, Home and End for the limits). The chat never
+  gets narrower than 560 px: when the window is too narrow for both, at the
+  desk (Trading mode), on a Flows or project page, or when you press
+  **Expand over the window**, the panel is shown as a sheet over the window
+  instead. **Dock beside the chat** puts it back, and so does Escape when
+  you were the one who expanded it. A sheet that is there for lack of room
+  closes on Escape; beside the chat, Escape returns to the composer and
+  leaves the panel open.
+- **How to open it.** The panel button at the right end of the chat's session
+  actions, **Files** and **Browser** in the sidebar, ⌘\ (the panel on its
+  last tab), ⌘⇧E (Files) and ⌘⇧B (Browser). Pressing a tab's key while that
+  tab is showing closes the panel. Whether it is open, the tab and the width
+  are kept across restarts.
+- **From the transcript.** A finished tool row that read or wrote workspace
+  files has a line under it: **Open in Files** and one chip per file (up to
+  five), there whether the row is open or closed. A chip opens that file, or
+  that folder, in Files. A path outside the workspace, or a hidden one, only
+  says so, and a row whose tool failed has no chips. When the agent used its
+  browser, the last browser row of that reply has **Open in Browser**.
+- **Which agent.** The panel follows the conversation on screen, including a
+  new one not sent yet, and that conversation's agent: a chat with the
+  `research` agent shows `research`'s workspace and that chat's browser. The
+  agent's id is in the panel's header. With no conversation open, Files
+  shows the `main` agent and Browser asks you to open a conversation.
+- **Other sheets.** Opening Scheduled jobs, Skills or Settings closes the
+  panel when it is a sheet, and leaves it where it is when it is beside the
+  chat.
+
+### Files
+
+The folder tree and the selected file, side by side when the panel is wide
+enough (the sheet), else one at a time with a Back control.
 
 - **Previews.** Markdown renders (switch to **Source** for the raw text),
   text and code show with syntax colouring, images display to fit, and PDFs
   draw page by page. Text previews stop at 1 MB, images at 20 MB and PDFs at
-  30 MB. Anything else says it has no preview.
+  30 MB. Anything else says it has no preview. **Download** saves the file.
+- **It keeps up.** When the agent writes a file (`write_file`, `edit_file`,
+  `apply_patch`, a command it ran), the tree and the open file refresh on
+  their own. **Refresh** re-reads everything that is open.
 - **What is left out.** Hidden files and folders (names starting with a dot,
   such as `.env` and `.git`), keys and certificates, credential files,
   databases and lock files are neither listed nor openable. Links are listed
@@ -197,12 +239,28 @@ nothing in it can create, change or delete a file.
   still image. A Markdown file's remote images are not loaded; a link to each
   is shown instead, since loading one would tell its host the file was opened.
 - **Folders load as you open them**, 500 items at a time, so a large project
-  folder does not slow the panel down. **Refresh** re-reads what is open.
+  folder does not slow the panel down.
 
-The files come from the gateway, so against a
-[gateway on another machine](#using-a-gateway-on-another-machine) you browse
-that machine's workspace. A gateway older than this feature shows a note
-asking for an update.
+### Browser
+
+The page the agent's browser has open in this conversation, as a picture
+refreshed every two seconds while the tab is showing, with its open tabs, an
+address field, back, forward and reload. Typing an address and pressing
+Return sends the agent's browser there; **Open in your browser** opens the
+same address outside the app. Clicks and typing on the page stay with the
+agent. Nothing is polled while the tab, the panel or the window is hidden.
+
+When there is no picture to show, the tab says why and what to do: the
+browser is turned off or not installed on the gateway's machine (with the
+command to install it), attach mode is waiting for your consent in the
+gateway configuration, no browser is running yet (with **Start browser**),
+or the page is on a private address and is not pictured.
+
+The files and the browser come from the gateway, so against a
+[gateway on another machine](#using-a-gateway-on-another-machine) you see
+that machine's workspace and browser. Files needs a gateway from 2026.11.26
+on and Browser one from 2026.11.27 on; an older gateway shows a note asking
+for an update instead of a broken view.
 
 ## Quick Ask
 
@@ -434,11 +492,13 @@ The full list is in Settings › Shortcuts.
 | ⌘, | Open settings |
 | ⌘⇧K | Open skills |
 | ⌘⇧J | Open scheduled jobs |
+| ⌘\\ | Show or hide the workspace panel |
 | ⌘⇧E | Open files |
+| ⌘⇧B | Open the browser view |
 | ⌘⇧T | Switch Chat / Trade |
 | ⌘⇧S | Show or hide the sidebar |
 | ⌘+ / ⌘− / ⌘0 | Larger UI / smaller UI / actual size |
-| Escape | Stop the current reply, or close a sheet |
+| Escape | Stop the current reply, or close a sheet (beside the chat, the workspace panel hands focus back to the composer) |
 | Return (or ⌘Return) | Send; the other key adds a new line (Settings › Behaviour) |
 | ↑ / ↓ | Previous or next message you sent |
 | / | Slash commands |

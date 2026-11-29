@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { PANEL_TOOLS, tabMeta, toolAvailable, toolDef } from './registry'
+import { toolAvailable } from '@/lib/gateway-methods'
+import { PANEL_TOOLS, tabMeta, toolDef } from './registry'
 
 describe('panel tab registry', () => {
   it('lists Files and Browser as tools, each with its gateway methods', () => {

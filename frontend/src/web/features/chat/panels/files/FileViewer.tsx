@@ -1,4 +1,3 @@
-import { useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Copy, Download, ExternalLink, FileWarning, Info, RefreshCw } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { toast } from 'sonner'
@@ -6,25 +5,22 @@ import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webPanel'
 import { apiUrl } from '@/lib/api-origin'
 import { cn } from '@/lib/utils'
+import { highlightSource } from '@/lib/code-highlight'
 import {
   baseName,
-  FILES_QUERY_ROOT,
   formatBytes,
   formatModified,
-  parentPath,
+  relativeLinkTarget,
   TEXT_PREVIEW_BYTES,
   type FileEntry,
-  type FileKind,
-  type ReadResult,
 } from '@/lib/workspace-files'
+import { useFilePreview } from '@/lib/workspace-files-view'
 import { SegmentedControl } from '@/web/components/ui/segmented-control'
 import { EmptyState, Skeleton } from '@/web/components/ui/states'
 import { SimpleTooltip } from '@/web/components/ui/tooltip'
 import { Markdown } from '@/web/features/chat/markdown'
 import { failureCopy } from './copy'
 import { EntryIcon } from './FileTree'
-import { highlightSource } from './highlight'
-import { useFileText, useFileTicket } from './queries'
 
 export interface ViewerProps {
   agentId: string
@@ -153,29 +149,6 @@ function SourceView({
   )
 }
 
-/** A relative link in a workspace Markdown file, as a workspace path. */
-export function relativeLinkTarget(docPath: string, href: string): string | null {
-  if (!href || href.startsWith('#') || /^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith('//'))
-    return null
-  const bare = href.split(/[?#]/, 1)[0] ?? ''
-  if (!bare) return null
-  let decoded: string
-  try {
-    decoded = decodeURIComponent(bare)
-  } catch {
-    return null
-  }
-  const parts = bare.startsWith('/') ? [] : parentPath(docPath).split('/').filter(Boolean)
-  for (const part of decoded.split('/')) {
-    if (!part || part === '.') continue
-    if (part === '..') {
-      if (!parts.length) return null
-      parts.pop()
-    } else parts.push(part)
-  }
-  return parts.length ? parts.join('/') : null
-}
-
 function MarkdownView({
   text,
   path,
@@ -253,8 +226,6 @@ function useBlobUrl(text: string | null, mime: string): string | null {
   return url
 }
 
-const DOWNLOADED: ReadonlySet<FileKind> = new Set(['image', 'pdf'])
-
 /**
  * One workspace file: a header with its path and actions, then the content
  * the gateway allows — highlighted source, rendered Markdown, an image — or
@@ -262,33 +233,23 @@ const DOWNLOADED: ReadonlySet<FileKind> = new Set(['image', 'pdf'])
  */
 export function FileViewer(props: ViewerProps) {
   const { agentId, path } = props
-  const queryClient = useQueryClient()
-  const knownKind = props.entry?.kind
-  const ticketFirst = knownKind !== undefined && DOWNLOADED.has(knownKind)
-  const read = useFileText(agentId, path, !ticketFirst)
-  const readKind = read.data?.kind
-  const wantsTicket = ticketFirst || (readKind !== undefined && DOWNLOADED.has(readKind))
-  const ticket = useFileTicket(agentId, path, wantsTicket)
+  const preview = useFilePreview(agentId, path, props.entry)
+  const { kind, result, ticket } = preview
+  const wantsTicket = preview.byTicket
   const [view, setView] = useState<'preview' | 'source'>('preview')
   // The viewer is keyed by path, so a new file starts without this.
   const [imageFailed, setImageFailed] = useState(false)
 
-  const result: ReadResult | undefined = read.data
-  const kind: FileKind = knownKind ?? result?.kind ?? 'other'
   const name = baseName(path)
-  const size = result?.size ?? props.entry?.size ?? ticket.data?.size
-  const mtime = result?.mtimeMs ?? props.entry?.mtimeMs
-  const meta = [formatBytes(size), formatModified(mtime)].filter(Boolean).join(' · ')
-  const textComplete =
-    result?.previewable && !result.truncated ? result.content : (null as string | null)
-  const blobUrl = useBlobUrl(textComplete, 'text/plain;charset=utf-8')
+  const meta = [formatBytes(preview.size), formatModified(preview.mtimeMs)]
+    .filter(Boolean)
+    .join(' · ')
+  const blobUrl = useBlobUrl(preview.completeText, 'text/plain;charset=utf-8')
   const ticketUrl = ticket.data ? apiUrl(ticket.data.url) : null
   const downloadHref = wantsTicket ? ticketUrl : blobUrl
-  const refreshing = read.isFetching || ticket.isFetching
 
   const refresh = () => {
-    void queryClient.invalidateQueries({ queryKey: [FILES_QUERY_ROOT, agentId, 'read', path] })
-    void queryClient.invalidateQueries({ queryKey: [FILES_QUERY_ROOT, agentId, 'ticket', path] })
+    preview.refresh()
     setImageFailed(false)
   }
   const copyPath = () => {
@@ -300,13 +261,7 @@ export function FileViewer(props: ViewerProps) {
   }
 
   let body: React.ReactNode
-  const failed = wantsTicket
-    ? ticket.isError
-      ? ticket.error
-      : null
-    : read.isError
-      ? read.error
-      : null
+  const failed = preview.failure
   if (failed) {
     const copy = failureCopy(failed)
     body = <Notice title={copy.title} body={copy.body} tone="danger" />
@@ -357,12 +312,7 @@ export function FileViewer(props: ViewerProps) {
     )
   }
 
-  // A cut file's line count would undercount: it is left out.
-  const lineCount =
-    result?.previewable && !result.truncated && result.content
-      ? result.content.split('\n').length - (result.content.endsWith('\n') ? 1 : 0)
-      : 0
-
+  const lineCount = preview.lineCount
   const metaLine = [meta, lineCount ? tPlural('webPanel.filesLines', lineCount) : '']
     .filter(Boolean)
     .join(' · ')
@@ -420,7 +370,11 @@ export function FileViewer(props: ViewerProps) {
               <Download />
             </IconButton>
           )}
-          <IconButton label={t('webPanel.filesRefresh')} onClick={refresh} spinning={refreshing}>
+          <IconButton
+            label={t('webPanel.filesRefresh')}
+            onClick={refresh}
+            spinning={preview.refreshing}
+          >
             <RefreshCw />
           </IconButton>
         </div>

@@ -17,6 +17,12 @@
 
 import { t } from '@/i18n'
 import '@/i18n/en/chat'
+import {
+  isBrowserTool,
+  isWriteTool,
+  toolFilePaths,
+  workspacePathLabel,
+} from '@/lib/workspace-paths'
 
 import type { StreamEventPayload } from '../types'
 import { parseAcpSpawn, type AcpSpawnSpec } from './acp'
@@ -400,6 +406,84 @@ function findToolResultById(root: Element | null, toolId: string): HTMLElement |
   )
 }
 
+/* ── Tool-row actions ──────────────────────────────────────────────────── */
+
+/** "Open in Files": the path as the model typed it, and the button pressed (to return focus to). */
+export type WorkspacePathOpen = (path: string, opener: HTMLElement) => void
+/** "Open in Browser": the button pressed (to return focus to). */
+export type BrowserOpen = (opener: HTMLElement) => void
+
+/**
+ * What a console hands over to put actions on finished tool rows
+ * (`useTranscript`'s `onOpenWorkspacePath` / `onOpenBrowser`). Absent → no button.
+ */
+export interface ToolRowActions {
+  /** "Open in Files": one button per workspace path the call names (at most five). */
+  openWorkspacePath?: WorkspacePathOpen | null
+  /** "Open in Browser": once per assistant message, on its latest finished browser-tool row. */
+  openBrowser?: BrowserOpen | null
+}
+
+/** The class of the line a finished row's actions sit on, right after its `<details>`. */
+const ROW_ACTIONS_CLASS = 'chat-tool-actions'
+
+/** The action line that belongs to `details`, if it has one. */
+function rowActionsOf(details: Element): HTMLElement | null {
+  const next = details.nextElementSibling
+  return next instanceof HTMLElement && next.classList.contains(ROW_ACTIONS_CLASS) ? next : null
+}
+
+/**
+ * Swap a tool row for the card that stands in its place (a harness run
+ * card), taking its action line with it so no line is left without a row.
+ */
+function replaceToolRow(details: Element, card: Element): void {
+  rowActionsOf(details)?.remove()
+  details.replaceWith(card)
+}
+
+/** The chip that offers the Browser tab. */
+const BROWSER_CHIP = '.chat-tool-open[data-tool-action="open-browser"]'
+
+/** The assistant message a tool row belongs to: Open in Browser is offered once per message. */
+function messageOf(details: Element): Element | null {
+  return details.closest('.msg-body') ?? details.parentElement
+}
+
+/** `b` comes after `a` in document order. */
+function follows(a: Node, b: Node): boolean {
+  return (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+}
+
+/**
+ * Take Open in Browser off the rows of `message` before `details`: the chip
+ * moves to the latest finished browser row. A line left with no chip goes.
+ */
+function dropEarlierBrowserChips(message: Element, details: Element): void {
+  for (const chip of message.querySelectorAll(BROWSER_CHIP)) {
+    if (!follows(chip, details)) continue
+    const line = chip.closest(`.${ROW_ACTIONS_CLASS}`)
+    chip.remove()
+    if (line && !line.querySelector('.chat-tool-open')) line.remove()
+  }
+}
+
+function rowActionButton(
+  action: string,
+  text: string,
+  kind: 'file' | 'directory' | 'browser',
+): HTMLButtonElement {
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.className = 'chat-tool-open'
+  button.dataset.toolAction = action
+  if (kind !== 'file') button.dataset.kind = kind
+  const label = document.createElement('span')
+  label.textContent = text
+  button.appendChild(label)
+  return button
+}
+
 /* ── Injected controller dependencies ───────────────────────────────────── */
 
 /**
@@ -463,6 +547,17 @@ export interface ToolRendererDeps {
     spec: AcpSpawnSpec,
     options: { live: boolean; toolId: string },
   ) => HTMLElement | null
+  /**
+   * The actions a finished row carries ("Open in Files", "Open in Browser"),
+   * read when the row settles and again on click. Absent, or nothing
+   * returned → rows carry no `.chat-tool-actions` (the DOM is unchanged).
+   */
+  toolRowActions?: () => ToolRowActions | null
+  /**
+   * A live result arrived for a tool that can change workspace files
+   * (`isWriteTool`): a Files view refreshes. Never called for history.
+   */
+  workspaceWrite?: () => void
   /** chat.js `_chatDiag` — the diagnostics ring. Default: no-op. */
   diag?: (event: string, detail: Record<string, unknown>) => void
 }
@@ -483,6 +578,89 @@ function isHarnessCard(el: Element | null): boolean {
 export function createToolRenderer(deps: ToolRendererDeps) {
   const diag = deps.diag ?? (() => {})
   const openModal = deps.openModal ?? (() => {})
+  // The full input of each live row, as its tool_use_start carried it: the
+  // row itself shows only a preview, and a result does not always repeat it.
+  const liveInputs = new WeakMap<Element, unknown>()
+
+  /* ── row actions (Open in Files / Open in Browser) ── */
+
+  // One line right after a settled row's <details>, outside it, so the
+  // actions show whether the row is open or closed. Added once per row.
+  function attachRowActions(
+    details: HTMLElement,
+    toolName: string,
+    input: unknown,
+    failed: boolean,
+  ): void {
+    const actions = deps.toolRowActions?.()
+    if (!actions) return
+    // The line is the row's next sibling: a row with no parent has none.
+    if (!details.parentElement) return
+    if (rowActionsOf(details)) return
+    // A failed call names a path that may not exist (a list_dir of a missing
+    // folder): no file to open. Open in Browser stays on a browser row.
+    const paths =
+      actions.openWorkspacePath && !failed
+        ? toolFilePaths({ name: toolName, args: toolInputObject(input) })
+        : []
+    // Open in Browser once per message, on its latest finished browser row:
+    // a row before one that already has it gets none.
+    const message = messageOf(details)
+    const browser =
+      Boolean(actions.openBrowser) &&
+      isBrowserTool(toolName) &&
+      !Array.from(message?.querySelectorAll(BROWSER_CHIP) ?? []).some((chip) =>
+        follows(details, chip),
+      )
+    if (!paths.length && !browser) return
+
+    const line = document.createElement('div')
+    line.className = ROW_ACTIONS_CLASS
+    const toolId = details.getAttribute('data-tool-id')
+    if (toolId) line.dataset.toolActionsFor = toolId
+    const list = document.createElement('span')
+    list.className = 'chat-tool-actions__list'
+    if (paths.length) {
+      // "Open in Files" is said once, as a column of its own, so chips that
+      // wrap line up under the first one; each chip is the path's last part.
+      const groupLabel = t('chat.toolOpenInFiles')
+      line.setAttribute('role', 'group')
+      line.setAttribute('aria-label', groupLabel)
+      const label = document.createElement('span')
+      label.className = 'chat-tool-actions__label'
+      label.setAttribute('aria-hidden', 'true')
+      label.textContent = groupLabel
+      line.appendChild(label)
+    }
+    const kind = toolName === 'list_dir' ? 'directory' : 'file'
+    for (const path of paths) {
+      // Named relative to the workspace where that needs no request; what is
+      // opened is still the path as the model typed it.
+      const shown = workspacePathLabel(path)
+      const button = rowActionButton('open-file', basename(shown) || shown, kind)
+      button.dataset.path = path
+      button.title = shown
+      button.setAttribute('aria-label', t('chat.toolOpenInFilesPath', { path: shown }))
+      button.addEventListener('click', (event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        deps.toolRowActions?.()?.openWorkspacePath?.(path, button)
+      })
+      list.appendChild(button)
+    }
+    if (browser) {
+      const button = rowActionButton('open-browser', t('chat.toolOpenInBrowser'), 'browser')
+      button.addEventListener('click', (event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        deps.toolRowActions?.()?.openBrowser?.(button)
+      })
+      list.appendChild(button)
+    }
+    line.appendChild(list)
+    details.after(line)
+    if (browser && message) dropEarlierBrowserChips(message, details)
+  }
 
   /* ── retitle ──────────────────────────────────────── */
 
@@ -685,6 +863,7 @@ export function createToolRenderer(deps: ToolRendererDeps) {
     }
 
     const details = buildToolCallDOM(name, toolId, input, true, toolTitle(payload))
+    liveInputs.set(details, rawInput || (payload as { arguments?: unknown }).arguments || null)
     const provider = deps.getSearchProvider()
     if (name === 'web_search' && provider) {
       injectProviderBadge(details.querySelector('.chat-tools-summary'), provider)
@@ -726,6 +905,11 @@ export function createToolRenderer(deps: ToolRendererDeps) {
     // Transition tool container from running → success/error and find target
     // container.
     let resultTarget: Element | null = body // default: append to msg-body
+    // The settled row and its full input: its actions go last, after the result.
+    let settled: { details: HTMLElement; input: unknown } | null = null
+    const finishRow = () => {
+      if (settled) attachRowActions(settled.details, toolName, settled.input, isError)
+    }
     if (toolId) {
       const details = findToolDetailsById(body, toolId)
       if (isHarnessCard(details)) {
@@ -745,7 +929,7 @@ export function createToolRenderer(deps: ToolRendererDeps) {
         const card = spec ? deps.harnessCard(spec, { live: true, toolId }) : null
         if (card) {
           if (details) {
-            details.replaceWith(card)
+            replaceToolRow(details, card)
           } else if (body) {
             deps.flushPendingTextSegment()
             body.appendChild(card)
@@ -777,6 +961,15 @@ export function createToolRenderer(deps: ToolRendererDeps) {
         if (summary) summary.removeAttribute('aria-disabled')
         const toolsBody = details.querySelector('.chat-tools-body')
         if (toolsBody) resultTarget = toolsBody
+        settled = {
+          details,
+          input:
+            (payload as { arguments?: unknown; input?: unknown }).arguments ||
+            (payload as { input?: unknown }).input ||
+            liveInputs.get(details) ||
+            (details as unknown as { _agentosToolInput?: unknown })._agentosToolInput ||
+            null,
+        }
 
         // web_search: add provider badge to collapsible summary (may already be
         // present from running state).
@@ -790,10 +983,14 @@ export function createToolRenderer(deps: ToolRendererDeps) {
       }
     }
     if (toolId && findToolResultById(resultTarget, toolId)) {
+      finishRow()
       if (deps.getAutoScroll()) deps.scrollToBottom()
       diag('tool_result.append.skip_duplicate', { toolId, toolName })
       return
     }
+
+    // A file-changing tool finished: a Files view refreshes.
+    if (isWriteTool(toolName)) deps.workspaceWrite?.()
 
     // ask_user: render the interactive question card in the bubble body
     // (outside the collapsed tool details). The answer goes out through the
@@ -829,6 +1026,7 @@ export function createToolRenderer(deps: ToolRendererDeps) {
     // Only show result preview if non-empty.
     const resultDiv = buildToolResultDOM(content, isError, toolResultIsTruncated(payload), toolName)
     if (!resultDiv) {
+      finishRow()
       if (deps.getAutoScroll()) deps.scrollToBottom()
       diag('tool_result.append.skip_empty_result', { toolId, toolName })
       return
@@ -836,6 +1034,7 @@ export function createToolRenderer(deps: ToolRendererDeps) {
 
     if (toolId) resultDiv.setAttribute('data-tool-result-for', toolId)
     if (resultTarget) resultTarget.appendChild(resultDiv)
+    finishRow()
     if (deps.getAutoScroll()) deps.scrollToBottom()
     diag('tool_result.append.done', { toolId, toolName })
   }
@@ -903,7 +1102,7 @@ export function createToolRenderer(deps: ToolRendererDeps) {
               const spec = parseAcpSpawn(seg.input || toolInputById[toolId], content)
               const card = spec ? deps.harnessCard(spec, { live: false, toolId }) : null
               if (card) {
-                details.replaceWith(card)
+                replaceToolRow(details, card)
                 continue
               }
             }
@@ -951,6 +1150,12 @@ export function createToolRenderer(deps: ToolRendererDeps) {
                   injectProviderBadge(details.querySelector('.chat-tools-summary'), provider)
                 }
               }
+              attachRowActions(
+                details,
+                resultToolName,
+                seg.input || toolInputById[toolId] || withInput._agentosToolInput,
+                isError,
+              )
             }
           }
 

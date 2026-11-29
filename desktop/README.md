@@ -24,7 +24,8 @@ disabled-with-reason checks and `useUpdatePreflight`). One protocol implementati
 place to fix a gateway change.
 
 What it does **not** take is the console's appearance. `frontend`'s
-stylesheets are never imported here; `views/chat/chat.css` restyles the
+stylesheets and the web console's own tree (`frontend/src/web`) are never
+imported here, and `eslint.config.js` enforces it (`CONSOLE_BOUNDARY`); `views/chat/chat.css` restyles the
 shared transcript class names (`.msg`, `.chat-tools-collapse`,
 `.msg-artifact-*`, …) in the desktop's own vocabulary, and the composer is a
 desktop component that merely matches the console's prop contract so the
@@ -82,10 +83,19 @@ desktop/
             ├── views/jobs/   #   Scheduled jobs panel (a layer over the window, not a
             │                 #   route): job list + blueprints, detail pane, create/edit
             │                 #   sheet with the natural schedule builder
-            ├── views/files/  #   Files panel (a layer over the window, ⌘⇧E): the agent
+            ├── views/workspace/ # The workspace panel (⌘\): Files and Browser beside the
+            │                 #   chat (the session route's column) or as a sheet over the
+            │                 #   window. layout.ts picks side or sheet and the width
+            │                 #   (pure); WorkspacePanel.tsx renders the header and both
+            │                 #   tab bodies once into one host element that moves between
+            │                 #   the two cards (host.ts); parts.tsx holds what both tabs
+            │                 #   share. State: stores/workspace-panel.ts
+            ├── views/files/  #   The panel's Files tab (⌘⇧E): the session agent's
             │                 #   workspace, read-only, over `workspace.files.*`. render.ts
             │                 #   is the only place file content becomes markup; PdfView
             │                 #   (pdf.js, lazy chunk) draws PDFs to canvas
+            ├── views/browser/ #  The panel's Browser tab (⌘⇧B): the session's browser,
+            │                 #   view and navigate only, over `browser.*`
             ├── views/flows/  #   Image Flows: home (`/flows`, list + templates) and the
             │                 #   node editor (`/flows/:id`, @xyflow/react) over `flows.*`
             ├── views/projects/ # Project page (`/projects/:id`): renamable title,

@@ -1,12 +1,20 @@
-import type { Item, Turn } from '../model/types'
-
-// Paths a transcript mentions, and how one becomes a file in the Files tab.
-
-export { PANEL_TOGGLE_KEY } from '@/web/features/palette/bindings'
+// Paths a transcript mentions, and how one becomes a file in a Files view.
+// No UI and no copy, so any console (and either transcript) can build on it:
+// the parameters are structural, not a console's own item types.
 
 export const RESOLVE_METHOD = 'workspace.files.resolve'
 
-type ToolItem = Extract<Item, { kind: 'toolCall' }>
+/** A tool call as far as path extraction needs it: its name and its arguments. */
+export interface ToolCallLike {
+  name: string
+  /** The call's arguments as an object; anything else names no path. */
+  args?: unknown
+}
+
+/** A transcript turn as far as `writtenFileCount` needs it. */
+export interface TurnLike {
+  items: readonly { kind: string }[]
+}
 
 /** File tools whose `path` argument names one workspace file or folder. */
 const PATH_TOOLS: ReadonlySet<string> = new Set([
@@ -18,7 +26,8 @@ const PATH_TOOLS: ReadonlySet<string> = new Set([
   'publish_artifact',
 ])
 const PATCH_FILE = /^\*\*\* (?:Add|Update) File: (.+)$/gm
-const MAX_PATHS = 5
+/** At most this many paths are offered per tool call. */
+export const MAX_TOOL_PATHS = 5
 
 /** Tools that change workspace files: the Files tab refreshes when one finishes. */
 const WRITE_TOOLS: ReadonlySet<string> = new Set([
@@ -30,12 +39,22 @@ const WRITE_TOOLS: ReadonlySet<string> = new Set([
   'publish_artifact',
 ])
 
-/** How many file-changing tool calls in `turns` have finished. */
-export function writtenFileCount(turns: readonly Turn[]): number {
+/** Whether a tool can change workspace files: a Files view refreshes when one finishes. */
+export function isWriteTool(name: string): boolean {
+  return WRITE_TOOLS.has(name)
+}
+
+/**
+ * How many file-changing tool calls in `turns` have finished. An item counts
+ * when it is a `toolCall` whose `state` is not `running`.
+ */
+export function writtenFileCount(turns: readonly TurnLike[]): number {
   let count = 0
   for (const turn of turns) {
     for (const item of turn.items) {
-      if (item.kind === 'toolCall' && item.state !== 'running' && WRITE_TOOLS.has(item.name)) {
+      if (item.kind !== 'toolCall') continue
+      const call = item as { name?: unknown; state?: unknown }
+      if (call.state !== 'running' && typeof call.name === 'string' && WRITE_TOOLS.has(call.name)) {
         count += 1
       }
     }
@@ -49,7 +68,7 @@ export function isBrowserTool(name: string): boolean {
 }
 
 /** Every file a tool call wrote or read, as the model typed it (at most five). */
-export function toolFilePaths(item: ToolItem): string[] {
+export function toolFilePaths(item: ToolCallLike): string[] {
   const args = (item.args && typeof item.args === 'object' ? item.args : {}) as Record<
     string,
     unknown
@@ -62,10 +81,10 @@ export function toolFilePaths(item: ToolItem): string[] {
     for (const match of args.patch.matchAll(PATCH_FILE)) {
       const path = match[1]!.trim()
       if (path && !found.includes(path)) found.push(path)
-      if (found.length >= MAX_PATHS) break
+      if (found.length >= MAX_TOOL_PATHS) break
     }
   }
-  return found.slice(0, MAX_PATHS)
+  return found.slice(0, MAX_TOOL_PATHS)
 }
 
 /**
@@ -80,6 +99,30 @@ export function plainRelativePath(raw: string): string | null {
   const parts = text.split('/').filter((part) => part !== '' && part !== '.')
   if (parts.some((part) => part === '..')) return null
   return parts.join('/')
+}
+
+/** The path segment a file tool aliases the workspace root as (`/workspace/notes.md`). */
+const WORKSPACE_SEGMENT = 'workspace'
+
+/**
+ * How to name a transcript path to a person: relative to the workspace when
+ * that can be told without asking the gateway, else as the model typed it.
+ * A plain relative path is already relative; an absolute one (or `~/…`)
+ * becomes the tail after its last `workspace` segment, the gateway
+ * resolver's own lexical rule for paths outside the root it knows. A label
+ * only: what is opened is still the path as typed.
+ */
+export function workspacePathLabel(raw: string): string {
+  const plain = plainRelativePath(raw)
+  if (plain !== null) return plain || raw.trim()
+  const text = raw.trim()
+  if (text.includes('\\')) return text
+  const parts = text.split('/').filter((part) => part !== '' && part !== '.')
+  const at = parts.lastIndexOf(WORKSPACE_SEGMENT)
+  if (at === -1) return text
+  const tail = parts.slice(at + 1)
+  if (tail.length === 0 || tail.includes('..')) return text
+  return tail.join('/')
 }
 
 export interface ResolvedPath {

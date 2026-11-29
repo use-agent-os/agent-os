@@ -14,7 +14,7 @@ import { useTheme } from '@/stores/theme'
 // via the `data-theme` attribute + the zustand `useTheme` store, so we source
 // the toast theme from there to keep a single source of truth (documented
 // deviation from the vendored component).
-const Toaster = ({ ...props }: ToasterProps) => {
+const Toaster = ({ style, ...props }: ToasterProps) => {
   const theme = useTheme((s) => s.mode)
 
   return (
@@ -34,6 +34,8 @@ const Toaster = ({ ...props }: ToasterProps) => {
           '--normal-text': 'var(--popover-foreground)',
           '--normal-border': 'var(--border)',
           '--border-radius': 'var(--radius)',
+          // A caller's own style adds to these rather than replacing them.
+          ...style,
         } as React.CSSProperties
       }
       {...props}

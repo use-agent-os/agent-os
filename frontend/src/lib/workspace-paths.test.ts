@@ -1,25 +1,15 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { Item, Turn } from '../model/types'
 import {
+  workspacePathLabel,
+  isWriteTool,
   plainRelativePath,
   resolveWorkspacePath,
   toolFilePaths,
   writtenFileCount,
-} from './open-paths'
+} from './workspace-paths'
 
-type ToolItem = Extract<Item, { kind: 'toolCall' }>
-
-function tool(name: string, args: unknown, state: ToolItem['state'] = 'done'): ToolItem {
-  return {
-    id: name,
-    kind: 'toolCall',
-    toolUseId: name,
-    name,
-    args,
-    isError: false,
-    truncated: false,
-    state,
-  } as ToolItem
+function tool(name: string, args: unknown, state = 'done') {
+  return { id: name, kind: 'toolCall', toolUseId: name, name, args, state }
 }
 
 describe('paths in tool calls', () => {
@@ -81,7 +71,38 @@ describe('paths in tool calls', () => {
           tool('exec_command', {}, 'failed'),
         ],
       },
-    ] as unknown as Turn[]
-    expect(writtenFileCount(turns)).toBe(2)
+      { items: [{ kind: 'text' }, { kind: 'toolCall', name: 'apply_patch' }] },
+    ]
+    expect(writtenFileCount(turns)).toBe(3)
+  })
+
+  it('names the tools that change files', () => {
+    for (const name of ['write_file', 'edit_file', 'apply_patch', 'exec_command', 'execute_code']) {
+      expect(isWriteTool(name)).toBe(true)
+    }
+    expect(isWriteTool('publish_artifact')).toBe(true)
+    expect(isWriteTool('read_file')).toBe(false)
+    expect(isWriteTool('browser')).toBe(false)
+  })
+})
+
+describe('workspacePathLabel', () => {
+  it('names a path relative to the workspace when that needs no request', () => {
+    expect(workspacePathLabel('/home/node/.agentos/workspace/research/l2-fee-brief.md')).toBe(
+      'research/l2-fee-brief.md',
+    )
+    expect(workspacePathLabel('/workspace/notes.md')).toBe('notes.md')
+    expect(workspacePathLabel('~/.agentos/agents/x/workspace/a/b.md')).toBe('a/b.md')
+    // The last `workspace` segment, as the resolver reads it.
+    expect(workspacePathLabel('/srv/workspace/projects/workspace/q3.md')).toBe('q3.md')
+    expect(workspacePathLabel('report/./q3.md')).toBe('report/q3.md')
+  })
+
+  it('keeps the path as typed when it cannot be told relative without asking', () => {
+    expect(workspacePathLabel('/etc/hosts')).toBe('/etc/hosts')
+    expect(workspacePathLabel('/home/node/workspace')).toBe('/home/node/workspace')
+    expect(workspacePathLabel('/a/workspace/../b.md')).toBe('/a/workspace/../b.md')
+    expect(workspacePathLabel('../up.md')).toBe('../up.md')
+    expect(workspacePathLabel('C:\\work\\workspace\\a.md')).toBe('C:\\work\\workspace\\a.md')
   })
 })

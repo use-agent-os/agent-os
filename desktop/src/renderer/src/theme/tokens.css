@@ -151,6 +151,11 @@
     background-clip: padding-box;
     border-radius: var(--radius-pill);
   }
+  /* Where a box scrolls both ways the two bars meet; the engine paints that
+     corner white unless told otherwise, a bright square in the dark theme. */
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
   @media (prefers-reduced-motion: reduce) {
     *,
     *::before,

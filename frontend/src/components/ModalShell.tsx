@@ -13,10 +13,27 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(',')
 
+/**
+ * Where focus goes when a dialog closes with focus lost and its trigger gone
+ * (the trigger lived in content that left while the dialog was up). An app
+ * registers its usual place once, at startup: the desktop's chat composer.
+ * Unset, focus is left where the browser puts it.
+ */
+let focusFallback: (() => void) | null = null
+
+export function setModalFocusFallback(fallback: (() => void) | null): void {
+  focusFallback = fallback
+}
+
 function focusableElements(panel: HTMLElement): HTMLElement[] {
   return Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
     (element) => !element.closest('[inert], [aria-hidden="true"]'),
   )
+}
+
+/** `b` comes after `a` in document order (and is not one of its ancestors). */
+function follows(a: Node, b: Node): boolean {
+  return (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
 }
 
 // Shared modal shell for the tokenized dialogs across the agents / sessions /
@@ -68,7 +85,14 @@ export function ModalShell({
     const first = panel ? focusableElements(panel)[0] : undefined
     ;(first ?? panel)?.focus()
     return () => {
+      // Back to the trigger only when focus is still in the dialog or was
+      // lost with it. Focus something else took on purpose while the dialog
+      // was leaving (its content moved elsewhere, another view opened) stays.
+      const active = document.activeElement
+      const lost = !active || active === document.body || (panel?.contains(active) ?? false)
+      if (!lost) return
       if (previousFocus?.isConnected) previousFocus.focus()
+      else focusFallback?.()
     }
   }, [])
 
@@ -129,15 +153,20 @@ export function ModalShell({
               panel.focus()
               return
             }
-            const first = focusable[0]!
-            const last = focusable.at(-1)!
+            // The edge is decided from wherever focus is: it can sit on an
+            // element that is not a stop itself (a roving row at tabindex
+            // -1), and Tab from there must still wrap when no stop follows.
             const active = document.activeElement
-            if (e.shiftKey && (active === first || !panel.contains(active))) {
+            const inside = active !== null && panel.contains(active)
+            const others = focusable.filter((element) => element !== active)
+            if (e.shiftKey) {
+              if (!inside || !others.some((element) => follows(element, active))) {
+                e.preventDefault()
+                focusable.at(-1)!.focus()
+              }
+            } else if (!inside || !others.some((element) => follows(active, element))) {
               e.preventDefault()
-              last.focus()
-            } else if (!e.shiftKey && active === last) {
-              e.preventDefault()
-              first.focus()
+              focusable[0]!.focus()
             }
           }
         }}

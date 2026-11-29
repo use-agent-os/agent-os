@@ -2,7 +2,6 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useEffect, useState, type ReactNode } from 'react'
 import { BootstrapContext, RpcContext } from '@/app/providers'
 import { KeyboardShortcutProvider } from '@/components/KeyboardShortcuts'
-import { Toaster } from '@/components/ui/sonner'
 import { initLocale } from '@/i18n'
 import { fallbackBootstrap, fetchBootstrap, resolveWsUrl, type Bootstrap } from '@/lib/bootstrap'
 import { WsRpcClient, type RpcState } from '@/lib/ws-rpc'
@@ -16,6 +15,7 @@ import { desktopApi } from '~/lib/desktop-api'
 import { useGateway } from '~/stores/gateway'
 import { useSettings } from '~/stores/settings'
 import { useTheme } from '~/theme/theme-store'
+import { PanelAwareToaster } from '~/views/workspace/toaster'
 
 /** Same key the web console's http-auth reads for REST bearer tokens. */
 const WS_TOKEN_KEY = 'agentos.wsToken'
@@ -147,7 +147,7 @@ export function GatewayProviders({ children }: { children: ReactNode }) {
           <KeyboardShortcutProvider>
             {children}
             <ApprovalDialog />
-            <Toaster />
+            <PanelAwareToaster />
           </KeyboardShortcutProvider>
         </QueryClientProvider>
       </RpcContext.Provider>

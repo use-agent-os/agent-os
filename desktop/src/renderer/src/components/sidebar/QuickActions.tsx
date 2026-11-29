@@ -1,14 +1,19 @@
 import {
   CalendarClock,
   FolderOpen,
+  Globe,
   PenSquare,
   Sparkles,
   Workflow,
   type LucideIcon,
 } from 'lucide-react'
 import { Link } from 'react-router'
+import { formatCombo } from '@/components/KeyboardShortcuts'
 import { t, type MessageKey } from '~/i18n'
 import { useUi } from '~/stores/ui'
+import { useWorkspacePanel, type WorkspaceTab } from '~/stores/workspace-panel'
+import { PANEL_ID } from '~/views/workspace/host'
+import { BROWSER_COMBO, FILES_COMBO } from '~/views/workspace/WorkspacePanel'
 
 interface Action {
   label: MessageKey
@@ -17,7 +22,9 @@ interface Action {
   /** Navigate here (never shown as the selected place). */
   to?: string
   /** Or open a panel over the window instead of navigating. */
-  panel?: 'jobs' | 'skills' | 'files'
+  panel?: 'jobs' | 'skills'
+  /** Or show a tab of the workspace panel (beside the chat, or over the window). */
+  workspace?: WorkspaceTab
 }
 
 /** Trading is not here on purpose: it is a mode of the chat (the pill at the top). */
@@ -25,7 +32,8 @@ export const QUICK_ACTIONS: readonly Action[] = [
   { to: '/sessions', label: 'sidebar.new', icon: PenSquare, shortcut: ['⌘', 'N'] },
   { panel: 'skills', label: 'sidebar.skills', icon: Sparkles },
   { panel: 'jobs', label: 'sidebar.jobs', icon: CalendarClock },
-  { panel: 'files', label: 'sidebar.files', icon: FolderOpen },
+  { workspace: 'files', label: 'sidebar.files', icon: FolderOpen },
+  { workspace: 'browser', label: 'sidebar.browser', icon: Globe },
   { to: '/flows', label: 'sidebar.flows', icon: Workflow },
 ]
 
@@ -35,18 +43,25 @@ export function QuickActions() {
   const skillsOpen = useUi((s) => s.skillsOpen)
   const openJobs = useUi((s) => s.openJobs)
   const openSkills = useUi((s) => s.openSkills)
-  const filesOpen = useUi((s) => s.filesOpen)
-  const openFiles = useUi((s) => s.openFiles)
+  const toggleFiles = useUi((s) => s.toggleFiles)
   const requestComposerFocus = useUi((s) => s.requestComposerFocus)
+  const panelOpen = useWorkspacePanel((s) => s.open)
+  const panelTab = useWorkspacePanel((s) => s.tab)
+  const toggleTab = useWorkspacePanel((s) => s.toggleTab)
   const panels = {
     jobs: { open: jobsOpen, show: openJobs },
     skills: { open: skillsOpen, show: openSkills },
-    files: { open: filesOpen, show: openFiles },
+  } as const
+  // Files and Browser toggle their tab of the workspace panel, as ⇧⌘E and
+  // ⇧⌘B do; each row reads as expanded while the panel shows its tab.
+  const workspace = {
+    files: { combo: FILES_COMBO, toggle: (el: HTMLElement) => toggleFiles(el) },
+    browser: { combo: BROWSER_COMBO, toggle: (el: HTMLElement) => toggleTab('browser', el) },
   } as const
 
   return (
     <nav aria-label={t('shell.brand')} className="flex flex-col gap-px px-2">
-      {QUICK_ACTIONS.map(({ to, panel, label, icon: Icon, shortcut }) => {
+      {QUICK_ACTIONS.map(({ to, panel, workspace: tab, label, icon: Icon, shortcut }) => {
         const body = (
           <>
             <Icon
@@ -66,6 +81,21 @@ export function QuickActions() {
             ) : null}
           </>
         )
+        if (tab) {
+          return (
+            <button
+              key={label}
+              type="button"
+              className="mac-row w-full app-no-drag"
+              aria-expanded={panelOpen && panelTab === tab}
+              aria-controls={PANEL_ID}
+              title={`${t(label)} (${formatCombo(workspace[tab].combo)})`}
+              onClick={(e) => workspace[tab].toggle(e.currentTarget)}
+            >
+              {body}
+            </button>
+          )
+        }
         if (panel) {
           return (
             <button

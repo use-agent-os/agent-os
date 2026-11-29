@@ -10,9 +10,12 @@ import '@/i18n/en/webPalette'
 import '@/i18n/en/webPanel'
 import { gate, requireConnection } from '@/lib/disabled-reason'
 import { useApprovals } from '@/services/approval-monitor'
-import { FILES_QUERY_ROOT } from '@/lib/workspace-files'
+import { useGatewayMethods } from '@/lib/gateway-methods'
+import { invalidateWorkspace } from '@/lib/workspace-files-queries'
+import { resolveWorkspacePath, writtenFileCount } from '@/lib/workspace-paths'
 import { readPromptFromUrl } from '@/views/chat/logic'
 import { computeHasPendingForSession } from '@/views/chat/useApprovalPending'
+import { PANEL_TOGGLE_KEY } from '@/web/features/palette/bindings'
 import { SESSIONS_QUERY_KEY, useSessionsList } from '@/web/shell/session-data'
 import { sessionAgent } from '@/web/shell/session-list'
 import {
@@ -32,9 +35,8 @@ import { Composer } from './composer/Composer'
 import { enqueueMessage } from './composer/queue'
 import { isRunning } from './model/reducer'
 import type { Turn } from './model/types'
-import { useElementSize, useGatewayMethods } from './panels/hooks'
+import { useElementSize } from './panels/hooks'
 import { fittedSize, presentationFor } from './panels/layout'
-import { PANEL_TOGGLE_KEY, resolveWorkspacePath, writtenFileCount } from './panels/open-paths'
 import { insidePanel, usePanels } from './panels/panel-store'
 import { WorkspacePanel } from './panels/WorkspacePanel'
 import { ChatActionsContext, type ChatActions } from './transcript/context'
@@ -238,7 +240,7 @@ function ChatWorkspace({ sessionKey }: { sessionKey: string }) {
   // A file the agent wrote shows in Files without a Refresh.
   const written = writtenFileCount(session.state.liveTurns)
   useEffect(() => {
-    if (written > 0) void queryClient.invalidateQueries({ queryKey: [FILES_QUERY_ROOT, agentId] })
+    if (written > 0) void invalidateWorkspace(queryClient, agentId)
   }, [written, queryClient, agentId])
   useKeyboardShortcut(
     {

@@ -40,6 +40,7 @@ import {
   type StreamController,
   type TranscriptHeaderStateRef,
 } from './transcript/stream'
+import type { BrowserOpen, WorkspacePathOpen } from './transcript/tools'
 import type { CompactionSummary } from './transcript/compaction'
 import {
   CHAT_HISTORY_PAGE_SIZE,
@@ -316,6 +317,31 @@ export function useTranscript(opts: {
    * Absent: the cards carry no such action. Read live.
    */
   onOpenSession?: AcpOpenSession | null
+  /**
+   * "Open in Files" on a finished tool row that names workspace paths
+   * (`toolFilePaths` in lib/workspace-paths.ts: read_file, write_file,
+   * edit_file, read_spreadsheet, list_dir, publish_artifact, and the files an
+   * apply_patch adds or updates): one `.chat-tool-open` chip per path, at most
+   * five, on a `.chat-tool-actions` line that is the row's next sibling (so it
+   * shows while the row is closed). Live rows get it when their result
+   * arrives, history rows when built; a running row has none. Called with the path as the model typed
+   * it (map it with `resolveWorkspacePath`) and the button. Absent: no such
+   * button, and the row's DOM is what it was without it. Read live.
+   */
+  onOpenWorkspacePath?: WorkspacePathOpen | null
+  /**
+   * "Open in Browser" on a finished row of the browser tool, live or from
+   * history, called with the button. Absent: no such button. Read live.
+   */
+  onOpenBrowser?: BrowserOpen | null
+  /**
+   * Called each time a live result arrives for a tool that can change
+   * workspace files (`isWriteTool`: write_file, edit_file, apply_patch,
+   * exec_command, execute_code, publish_artifact), so a Files view can
+   * refresh (`invalidateWorkspace`). Not called for history, and not
+   * coalesced: the caller throttles. Read live.
+   */
+  onWorkspaceWrite?: (() => void) | null
 }): {
   containerRef: React.RefObject<HTMLDivElement | null>
   routerFxDockRef: React.RefObject<HTMLDivElement | null>
@@ -696,6 +722,16 @@ export function useTranscript(opts: {
   useEffect(() => {
     onOpenSessionRef.current = opts.onOpenSession ?? null
   }, [opts.onOpenSession])
+  // Tool-row actions and the write signal (tools.ts): read when a row settles,
+  // on click, and when a live result arrives, never during render.
+  const onOpenWorkspacePathRef = useRef<WorkspacePathOpen | null>(opts.onOpenWorkspacePath ?? null)
+  const onOpenBrowserRef = useRef<BrowserOpen | null>(opts.onOpenBrowser ?? null)
+  const onWorkspaceWriteRef = useRef<(() => void) | null>(opts.onWorkspaceWrite ?? null)
+  useEffect(() => {
+    onOpenWorkspacePathRef.current = opts.onOpenWorkspacePath ?? null
+    onOpenBrowserRef.current = opts.onOpenBrowser ?? null
+    onWorkspaceWriteRef.current = opts.onWorkspaceWrite ?? null
+  }, [opts.onOpenWorkspacePath, opts.onOpenBrowser, opts.onWorkspaceWrite])
   // eslint-disable-next-line react-hooks/refs -- the factory stores the getter and reads .current only later, inside click handlers and renders outside React's render
   const [acpMounter] = useState<AcpMounter>(() =>
     createAcpMounter({
@@ -837,6 +873,14 @@ export function useTranscript(opts: {
       sendUserAnswer: (text) => sendUserAnswerRef.current?.(text) ?? false,
       approvePlan: () => approvePlanRef.current?.() ?? false,
       harnessCard: (spec, options) => acpMounter.harnessCard(spec, options),
+      toolRowActions: () =>
+        onOpenWorkspacePathRef.current || onOpenBrowserRef.current
+          ? {
+              openWorkspacePath: onOpenWorkspacePathRef.current,
+              openBrowser: onOpenBrowserRef.current,
+            }
+          : null,
+      workspaceWrite: () => onWorkspaceWriteRef.current?.(),
       // Artifact preview/download URLs + download Authorization header
       // (`App.getAuthToken`), for a gateway without tickets.
       getAuthToken,

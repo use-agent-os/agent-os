@@ -22,6 +22,7 @@ import '@/i18n/en/webPanel'
 import { Button } from '@/web/components/ui/button'
 import { fieldVariants } from '@/web/components/ui/input'
 import { SimpleTooltip } from '@/web/components/ui/tooltip'
+import { PANEL_TOGGLE_KEY } from '@/web/features/palette/bindings'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -41,7 +42,6 @@ import {
 } from '@/web/shell/session-list'
 import '@/web/styles/chat-stage.css'
 import { AgentAvatar } from './AgentAvatar'
-import { PANEL_TOGGLE_KEY } from './panels/open-paths'
 import { PANEL_ID, PANEL_TOGGLE_ID, type PanelDock } from './panels/panel-store'
 
 // Round outlined, like the composer's options button (chat-stage.css).

@@ -1,5 +1,6 @@
 // The gateway's browser view (`agentos.gateway.rpc_browser`): method names,
-// wire shapes and the address bar's rules. Pure, for tests.
+// wire shapes and the address bar's rules. Pure, no UI and no copy, so any
+// console can build on it (the hook is `use-browser-view.ts`).
 
 export const STATUS_METHOD = 'browser.status'
 export const SNAPSHOT_METHOD = 'browser.snapshot'

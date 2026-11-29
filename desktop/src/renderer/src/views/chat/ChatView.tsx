@@ -1,11 +1,12 @@
 import './chat.css'
 import './acp.css'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate, useParams } from 'react-router'
 import { toast } from 'sonner'
 import { ArrowDown, Download, RotateCcw, SquarePen, Terminal, X } from 'lucide-react'
+import { useQueryClient } from '@tanstack/react-query'
 import { useRpc } from '@/app/providers'
 import { formatCombo, useKeyboardShortcut } from '@/components/KeyboardShortcuts'
 import { ModalShell } from '@/components/ModalShell'
@@ -33,6 +34,8 @@ import { useSlashCommands } from '@/views/chat/useSlashCommands'
 import type { LpActions } from '@/views/chat/transcript/lp'
 import type { MarketsSwapHandler } from '@/views/chat/transcript/markets'
 import { useTranscript } from '@/views/chat/useTranscript'
+import { invalidateWorkspace } from '@/lib/workspace-files-queries'
+import { resolveWorkspacePath } from '@/lib/workspace-paths'
 import { t as tw } from '@/i18n'
 import '@/i18n/en/chat'
 import { Composer, type ComposerHandle } from '~/components/composer/Composer'
@@ -50,6 +53,7 @@ import { useLive } from '~/stores/live'
 import { useQuickAsk } from '~/stores/quick-ask'
 import { useSettings } from '~/stores/settings'
 import { useUi } from '~/stores/ui'
+import { useWorkspacePanel } from '~/stores/workspace-panel'
 import { configuredProvider } from '@/views/setup/logic'
 import { useConfigSnapshot } from '~/views/settings/use-snapshot'
 import { AcpSessionBar } from './AcpSessionBar'
@@ -58,8 +62,12 @@ import { useAcpSession } from './useAcpSession'
 import { useDeskInstruments, type DeskProps } from '~/views/trading/desk/useDeskInstruments'
 import { useTradeLedger } from '~/views/trading/desk/useTradeLedger'
 import type { Token } from '~/views/trading/types'
+import { coalesceByKey } from '~/views/workspace/coalesce'
+import { WorkspacePanelToggle } from '~/views/workspace/WorkspacePanel'
 
 const NEW_CHAT_COMBO = 'mod+shift+o'
+/** A burst of the agent's writes refreshes Files once per this long. */
+const WORKSPACE_WRITE_MS = 500
 const DEFAULT_AGENT_KEY = webchatSessionKey('main')
 
 /** chat.js:1155 `_genKey` — a fresh webchat key in the given agent. */
@@ -266,6 +274,59 @@ function ConnectedChat({
 
   const route = useRoutePin(rpc, sessionKey)
 
+  // The workspace panel follows the conversation on screen, a new one not
+  // sent yet included, and that conversation's agent. Bound before paint, so
+  // the panel never shows the previous session's workspace for a frame.
+  const agentId = agentIdFromSessionKey(sessionKey) || 'main'
+  useLayoutEffect(() => {
+    useWorkspacePanel.getState().bind(sessionKey, agentId)
+    return () => useWorkspacePanel.getState().unbind(sessionKey)
+  }, [sessionKey, agentId])
+
+  // Tool rows lead into the panel. "Open in Files" maps the path the model
+  // typed onto the workspace (the gateway's resolver when it has one) and
+  // shows it; a path outside the workspace, or a hidden one, only says so.
+  const openWorkspacePath = useCallback(
+    (raw: string, opener: HTMLElement) => {
+      const methods = (rpc as { methods?: readonly string[] | null }).methods ?? null
+      void resolveWorkspacePath(rpc, methods, raw, agentId).then((resolved) => {
+        // The answer is for this conversation; another one may be on screen now.
+        if (useWorkspacePanel.getState().sessionKey !== sessionKey) return
+        if (resolved.path !== null) {
+          useWorkspacePanel.getState().revealPath(resolved.path, opener)
+          return
+        }
+        const notice =
+          resolved.reason === 'denied' ? 'workspace.notice.hidden' : 'workspace.notice.outside'
+        toast.info(t(notice).replace('{path}', raw))
+      })
+    },
+    [rpc, agentId, sessionKey],
+  )
+  const openBrowser = useCallback((opener: HTMLElement) => {
+    useWorkspacePanel.getState().show('browser', opener)
+  }, [])
+  // A write tool finished: the writing agent's listings and reads are dropped
+  // and what is on screen refetched, at most once per 500 ms per agent. The
+  // write is this conversation's, so its agent is read when it arrives, and a
+  // refresh queued for it stays its own if the user switches to another
+  // agent's session (or leaves the chat) before it runs.
+  // One client at run time (the build dedupes react-query); the types come
+  // from two installs, which differ only in a private brand.
+  const queryClient = useQueryClient() as unknown as Parameters<typeof invalidateWorkspace>[0]
+  const writer = useRef(agentId)
+  useLayoutEffect(() => {
+    writer.current = agentId
+  }, [agentId])
+  const [workspaceWrites] = useState(() =>
+    coalesceByKey((agent) => void invalidateWorkspace(queryClient, agent), WORKSPACE_WRITE_MS),
+  )
+  useEffect(() => () => workspaceWrites.flush(), [workspaceWrites])
+  const onWorkspaceWrite = useCallback(
+    () => workspaceWrites.call(writer.current),
+    [workspaceWrites],
+  )
+
   // The desk's ledger decorates the same element the transcript renders into;
   // its seams must be handed to the transcript before it mounts. Created for
   // every chat (idle when there is no desk) so the hook order never changes.
@@ -385,6 +446,9 @@ function ConnectedChat({
     onMarketsSwap,
     onOpenSession: openSession,
     onOpenFlow: openFlow,
+    onOpenWorkspacePath: openWorkspacePath,
+    onOpenBrowser: openBrowser,
+    onWorkspaceWrite,
   })
   const attachments = useAttachments()
   // A coding harness's own chat (`agent:<agent>:acp:<id>`): its bar, and a
@@ -874,7 +938,7 @@ function ConnectedChat({
 
   // No title row: the sidebar already names the chat. What the header held
   // besides the title is the session's own actions, placed where the route
-  // asks (see `actionsSlot`).
+  // asks (see `actionsSlot`), and last the workspace panel's toggle.
   const actions = docked ? (
     <div className="chat-desktop-actions" role="group" aria-label={tw('chat.sessionControls')}>
       <ProjectChip sessionKey={sessionKey} />
@@ -915,6 +979,7 @@ function ConnectedChat({
       >
         <Download className="size-4 text-muted-foreground" strokeWidth={1.75} aria-hidden />
       </Button>
+      <WorkspacePanelToggle />
     </div>
   ) : null
 

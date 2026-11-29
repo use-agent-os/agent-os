@@ -372,6 +372,10 @@ export interface StreamControllerDeps {
   approvePlan?: () => boolean
   /** sessions_spawn(runtime="acp") → the harness run card (transcript/acp.ts). */
   harnessCard?: ToolRendererDeps['harnessCard']
+  /** "Open in Files" / "Open in Browser" on finished tool rows (tools.ts). Read live. */
+  toolRowActions?: ToolRendererDeps['toolRowActions']
+  /** A live result of a file-changing tool arrived (tools.ts). */
+  workspaceWrite?: ToolRendererDeps['workspaceWrite']
   /**
    * `_addMessage` with provenance options — append the subagent
    * completion system row. Distinct from `addMessage` above (which is the
@@ -1587,6 +1591,8 @@ export function createStreamController(
     sendUserAnswer: deps.sendUserAnswer,
     approvePlan: deps.approvePlan,
     harnessCard: deps.harnessCard,
+    toolRowActions: deps.toolRowActions,
+    workspaceWrite: deps.workspaceWrite,
     diag,
   })
 

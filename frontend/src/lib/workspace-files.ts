@@ -55,6 +55,24 @@ export interface TicketResult {
   name: string
   mime: string
   size: number
+  /** How long the URL lives after it was minted, when the gateway says (`ttlSeconds`). */
+  ttlMs: number | null
+}
+
+/** A ticket's lifetime when the gateway does not say: the gateway's default, five minutes. */
+export const TICKET_LIFETIME_MS = 5 * 60_000
+/** A ticket this close to its end is renewed first: a download started on it must still get through. */
+export const TICKET_RENEW_MARGIN_MS = 60_000
+
+/**
+ * Whether a ticket received at `receivedAt` can still carry a download
+ * started at `now`. Measured on this side's clock from when the ticket
+ * arrived (the gateway's `expiresAt` is on its own clock), so a remote
+ * gateway's clock skew does not matter.
+ */
+export function ticketUsable(ticket: TicketResult, receivedAt: number, now: number): boolean {
+  const lifetime = ticket.ttlMs ?? TICKET_LIFETIME_MS
+  return now < receivedAt + lifetime - TICKET_RENEW_MARGIN_MS
 }
 
 const KINDS: ReadonlySet<string> = new Set(['markdown', 'text', 'code', 'image', 'pdf', 'other'])
@@ -138,6 +156,10 @@ export function normalizeTicket(raw: unknown): TicketResult | null {
     name: str(body.name),
     mime: str(body.mime),
     size: num(body.size) ?? 0,
+    ttlMs: (() => {
+      const ttl = num(body.ttlSeconds)
+      return ttl === undefined || ttl === 0 ? null : ttl * 1000
+    })(),
   }
 }
 
@@ -159,6 +181,34 @@ export function ancestors(path: string): string[] {
   const out: string[] = []
   for (let i = 1; i < parts.length; i += 1) out.push(parts.slice(0, i).join('/'))
   return out
+}
+
+/**
+ * A relative link in a workspace Markdown file, as a workspace path: `href`
+ * resolved against the folder of `docPath`. Null for anything that is not a
+ * relative link (a scheme, `//host`, a bare `#fragment`) or that climbs out
+ * of the workspace root. A link starting with `/` is taken from the root.
+ */
+export function relativeLinkTarget(docPath: string, href: string): string | null {
+  if (!href || href.startsWith('#') || /^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith('//'))
+    return null
+  const bare = href.split(/[?#]/, 1)[0] ?? ''
+  if (!bare) return null
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(bare)
+  } catch {
+    return null
+  }
+  const parts = bare.startsWith('/') ? [] : parentPath(docPath).split('/').filter(Boolean)
+  for (const part of decoded.split('/')) {
+    if (!part || part === '.') continue
+    if (part === '..') {
+      if (!parts.length) return null
+      parts.pop()
+    } else parts.push(part)
+  }
+  return parts.length ? parts.join('/') : null
 }
 
 /* ── Filtering ─────────────────────────────────────────────────────────── */

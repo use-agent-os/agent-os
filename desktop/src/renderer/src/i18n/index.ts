@@ -1,5 +1,6 @@
 import { acp } from './en/acp'
 import { attention } from './en/attention'
+import { browser } from './en/browser'
 import { files } from './en/files'
 import { flows } from './en/flows'
 import { jobs } from './en/jobs'
@@ -16,6 +17,7 @@ import { shell } from './en/shell'
 import { skills } from './en/skills'
 import { theme } from './en/theme'
 import { trading } from './en/trading'
+import { workspace } from './en/workspace'
 
 const en = {
   ...shell,
@@ -36,6 +38,8 @@ const en = {
   ...attention,
   ...flows,
   ...files,
+  ...workspace,
+  ...browser,
 } as const
 
 export type MessageKey = keyof typeof en

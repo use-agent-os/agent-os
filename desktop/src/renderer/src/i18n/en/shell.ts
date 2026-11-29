@@ -7,6 +7,7 @@ export const shell = {
   'sidebar.jobs': 'Scheduled jobs',
   'sidebar.skills': 'Skills',
   'sidebar.files': 'Files',
+  'sidebar.browser': 'Browser',
   'sidebar.flows': 'Flows',
   'sidebar.search': 'Search sessions',
   'sidebar.sessions': 'Sessions',

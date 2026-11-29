@@ -99,7 +99,7 @@
 }
 
 /* The session's actions: its project, its run state, new chat, reset and
-   export. No title beside them — the sidebar already names the chat. In Chat
+   export, then the workspace panel's toggle. No title beside them — the sidebar already names the chat. In Chat
    mode they sit on the mode strip, right of the pill (ChatView renders them
    into StatusStrip's slot), so the conversation starts right under the
    switch. At the desk the strip is the desk's, and they keep a row of their
@@ -135,6 +135,19 @@
    a 34 px pitch left them 4 and 8 px out of line. */
 .chat-desktop-actions > .mac-button + .mac-button {
   margin-left: -4px;
+}
+/* The workspace panel's toggle, last in the group, above the panel it opens.
+   A hair further from its neighbour than they are from each other: it
+   changes the view, they act on the session. Pressed wears the strip's own
+   pressed tone (.trd-strip__toggle). */
+.chat-desktop-actions > .mac-button.chat-desktop-actions__panel {
+  margin-left: 2px;
+}
+.chat-desktop-actions__panel[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+}
+.chat-desktop-actions__panel[aria-pressed='true'] > svg {
+  color: var(--foreground);
 }
 .chat-desktop-actions__state {
   display: inline-flex;
@@ -174,18 +187,20 @@
    actions get (C − 244) / 2 − 12: the pill is 244 and 12 keeps them off it.
    As the pane narrows a label goes one step before flex would crush it,
    the way the desk's seats do (desk.css). Measured with "Add to project"
-   (222 px with the buttons; a state adds 12 + its own width, 18 as a dot):
-     ≥ 883  everything shown. "Interrupted", the longest one-word state,
+   (258 px with the four buttons: three on a 30 px pitch, then the panel
+   toggle 8 px apart; a state adds 12 + its own width, 18 as a dot). The
+   toggle added 36 px, so every step moved up by 72 from 883 / 749 / 580:
+     ≥ 955  everything shown. "Interrupted", the longest one-word state,
             fits beside the whole chip; "Waiting for approval" takes an
-            ellipsis below 979, and its approval prompt is up anyway
-     < 883  the run state keeps its dot; the word stays in its tooltip and
+            ellipsis below 1051, and its approval prompt is up anyway
+     < 955  the run state keeps its dot; the word stays in its tooltip and
             for screen readers
-     < 749  the chip keeps its folder and chevron; the name is its tooltip
-     < 580  not even that fits beside the pill: the actions take a row of
+     < 821  the chip keeps its folder and chevron; the name is its tooltip
+     < 652  not even that fits beside the pill: the actions take a row of
             their own under it, words back on. With none to show (a fresh
             chat, the gateway down) the strip keeps its one row
    The strip's track, padding and container are in desk.css. */
-@container trd-strip (580px <= width < 883px) {
+@container trd-strip (652px <= width < 955px) {
   .chat-desktop-actions__state-text {
     position: absolute;
     width: 1px;
@@ -195,12 +210,12 @@
     white-space: nowrap;
   }
 }
-@container trd-strip (580px <= width < 749px) {
+@container trd-strip (652px <= width < 821px) {
   .chat-desktop-actions .proj-chip__name {
     display: none;
   }
 }
-@container trd-strip (width < 580px) {
+@container trd-strip (width < 652px) {
   .trd-strip[data-mode='chat'] > .trd-strip__right:has(.chat-desktop-actions) {
     grid-row: 2;
     grid-column: 1 / -1;
@@ -1140,6 +1155,98 @@
   margin-top: 6px;
   padding-left: 10px;
   border-left: 1px solid var(--hairline);
+}
+
+/* ── Tool-row actions ─────────────────────────────────────────────────────── */
+
+/* A line directly under a finished tool row, outside its <details>, so it is
+   there whether the row is open or closed (transcript/tools.ts draws it only
+   when the console hands it actions: the web console never gets one). It starts under the tool's name
+   (10 px inset + 20 px tile + 8 px gap). One chip per path, five at most;
+   the browser tool gets one chip. Running rows have no such line. */
+.chat-tool-actions {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  column-gap: 6px;
+  margin: -1px 0 6px;
+  padding-left: 38px;
+}
+/* The label is a column of its own, so chips that wrap line up under the
+   first chip, not under the label. */
+.chat-tool-actions__label {
+  font-size: 11px;
+  line-height: 24px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+.chat-tool-actions__list {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.chat-tool-actions__list:first-child {
+  grid-column: 1 / -1;
+}
+/* The chip is the path itself, in the transcript's machine register. */
+.chat-tool-open {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 220px;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px 0 6px;
+  border-radius: var(--radius-compact);
+  background: color-mix(in srgb, var(--foreground) 6%, transparent);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  transition:
+    color 80ms ease-out,
+    background-color 80ms ease-out;
+}
+.chat-tool-open::before {
+  content: '';
+  flex-shrink: 0;
+  width: 12px;
+  height: 12px;
+  background: currentColor;
+  -webkit-mask: var(--tool-open-mask) center / contain no-repeat;
+  mask: var(--tool-open-mask) center / contain no-repeat;
+  /* lucide file-text */
+  --tool-open-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z'/%3E%3Cpath d='M14 2v5a1 1 0 0 0 1 1h5'/%3E%3Cpath d='M10 9H8'/%3E%3Cpath d='M16 13H8'/%3E%3Cpath d='M16 17H8'/%3E%3C/svg%3E");
+}
+.chat-tool-open[data-kind='directory']::before {
+  /* lucide folder */
+  --tool-open-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z'/%3E%3C/svg%3E");
+}
+.chat-tool-open[data-kind='browser'] {
+  font-family: var(--font-sans);
+  font-weight: 500;
+}
+.chat-tool-open[data-kind='browser']::before {
+  /* lucide globe */
+  --tool-open-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cpath d='M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20'/%3E%3Cpath d='M2 12h20'/%3E%3C/svg%3E");
+}
+.chat-tool-open > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-tool-open:hover {
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--foreground) 11%, transparent);
+}
+.chat-tool-open:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-tool-open {
+    transition: none;
+  }
 }
 
 /* ── Artifacts ───────────────────────────────────────────────────────────── */

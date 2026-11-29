@@ -1,155 +1,24 @@
+import type { FileEntry } from '@/lib/workspace-files'
 import { describe, expect, it } from 'vitest'
 import {
-  ancestors,
-  baseName,
   blockedReason,
-  failureKind,
-  filterEntries,
-  formatBytes,
-  normalizeEntry,
-  normalizeListing,
-  normalizeRead,
-  normalizeTicket,
-  parentPath,
-  type FileEntry,
+  blockedShort,
+  crumbCollapse,
+  crumbFloor,
+  FILE_CRUMB_MIN,
+  fileAge,
+  FOLDER_CRUMB_MIN,
+  modifiedShort,
 } from './logic'
 import { fill } from './text'
 
 const file = (path: string, extra: Partial<FileEntry> = {}): FileEntry => ({
-  name: baseName(path),
+  name: path.split('/').pop() ?? path,
   path,
   type: 'file',
   kind: 'text',
   openable: true,
   ...extra,
-})
-
-describe('paths', () => {
-  it('splits a path', () => {
-    expect(baseName('a/b/c.md')).toBe('c.md')
-    expect(baseName('c.md')).toBe('c.md')
-    expect(parentPath('a/b/c.md')).toBe('a/b')
-    expect(parentPath('c.md')).toBe('')
-    expect(ancestors('a/b/c.md')).toEqual(['a', 'a/b'])
-    expect(ancestors('c.md')).toEqual([])
-  })
-})
-
-describe('normalizeEntry', () => {
-  it('keeps a well-formed entry', () => {
-    const entry = normalizeEntry(
-      { name: 'a.md', path: 'docs/a.md', type: 'file', kind: 'markdown', size: 3, openable: true },
-      'docs',
-    )
-    expect(entry).toMatchObject({ path: 'docs/a.md', kind: 'markdown', size: 3, openable: true })
-  })
-
-  it('drops an entry whose path is not its name under the listed folder', () => {
-    const raw = { name: 'a.md', type: 'file', openable: true }
-    expect(normalizeEntry({ ...raw, path: '../a.md' }, 'docs')).toBeNull()
-    expect(normalizeEntry({ ...raw, path: '/etc/a.md' }, 'docs')).toBeNull()
-    expect(normalizeEntry({ ...raw, name: 'x/a.md', path: 'docs/x/a.md' }, 'docs')).toBeNull()
-    expect(normalizeEntry({ ...raw, name: '', path: 'docs/' }, 'docs')).toBeNull()
-    expect(normalizeEntry({ ...raw, path: 'docs/a.md', type: 'device' }, 'docs')).toBeNull()
-    expect(normalizeEntry(null, 'docs')).toBeNull()
-  })
-
-  it('is not openable unless the gateway says so', () => {
-    const entry = normalizeEntry({ name: 'a', path: 'a', type: 'symlink' }, '')
-    expect(entry?.openable).toBe(false)
-  })
-})
-
-describe('normalizeListing', () => {
-  it('tolerates a malformed answer', () => {
-    expect(normalizeListing(null, '')).toEqual({
-      path: '',
-      entries: [],
-      truncated: false,
-      total: 0,
-      exists: true,
-    })
-    const listing = normalizeListing(
-      { entries: [{ name: 'a', path: 'a', type: 'directory', openable: true }, 7], total: 9 },
-      '',
-    )
-    expect(listing.entries).toHaveLength(1)
-    expect(listing.total).toBe(9)
-  })
-})
-
-describe('normalizeRead', () => {
-  it('never treats a missing flag as previewable', () => {
-    const read = normalizeRead({ content: 'x', kind: 'nonsense' }, 'a/b.txt')
-    expect(read).toMatchObject({ previewable: false, kind: 'other', name: 'b.txt', content: 'x' })
-  })
-})
-
-describe('normalizeTicket', () => {
-  it('accepts only the gateway ticket route', () => {
-    const ok = normalizeTicket({ url: '/api/v1/artifacts/download/conn-1/abc_DEF-123', size: 4 })
-    expect(ok?.url).toBe('/api/v1/artifacts/download/conn-1/abc_DEF-123')
-    for (const url of [
-      'https://evil.example/x.png',
-      '//evil.example/api/v1/artifacts/download/c/t',
-      '/api/v1/artifacts/download/c/t?next=https://evil.example',
-      '/api/v1/artifacts/download/c/../../secrets',
-      'javascript:alert(1)',
-      '',
-    ]) {
-      expect(normalizeTicket({ url })).toBeNull()
-    }
-  })
-})
-
-describe('filterEntries', () => {
-  const dir = (path: string): FileEntry => ({
-    name: baseName(path),
-    path,
-    type: 'directory',
-    openable: true,
-  })
-  const entries = [dir('docs'), dir('memory'), file('MEMORY.md'), file('notes.txt')]
-
-  it('returns everything without a query', () => {
-    expect(filterEntries(entries, '  ', new Set())).toHaveLength(4)
-  })
-  it('matches names case-insensitively', () => {
-    expect(filterEntries(entries, 'mem', new Set()).map((e) => e.path)).toEqual([
-      'memory',
-      'MEMORY.md',
-    ])
-  })
-  it('keeps an open folder so matches inside it stay reachable', () => {
-    expect(filterEntries(entries, 'notes', new Set(['docs'])).map((e) => e.path)).toEqual([
-      'docs',
-      'notes.txt',
-    ])
-  })
-})
-
-describe('formatBytes', () => {
-  it('formats in binary steps', () => {
-    expect(formatBytes(0)).toBe('0 B')
-    expect(formatBytes(1023)).toBe('1023 B')
-    expect(formatBytes(1536)).toBe('1.5 KB')
-    expect(formatBytes(20 * 1024 * 1024)).toBe('20 MB')
-    expect(formatBytes(undefined)).toBe('')
-    expect(formatBytes(-1)).toBe('')
-  })
-})
-
-describe('failureKind', () => {
-  it('reads the gateway code', () => {
-    expect(failureKind({ code: 'METHOD_NOT_FOUND' })).toBe('outdated')
-    expect(failureKind({ details: { code: 'workspace.denied' } })).toBe('denied')
-    expect(failureKind({ details: { code: 'workspace.unsafe' } })).toBe('unsafe')
-    expect(failureKind({ details: { code: 'workspace.not_found' } })).toBe('not_found')
-    expect(failureKind({ details: { code: 'workspace.too_large' } })).toBe('too_large')
-    expect(failureKind({ details: { code: 'workspace.invalid_path' } })).toBe('unsupported')
-    expect(failureKind(new Error('socket closed'))).toBe('failed')
-    expect(failureKind(null)).toBe('failed')
-  })
 })
 
 describe('blockedReason', () => {
@@ -163,10 +32,182 @@ describe('blockedReason', () => {
     )
     expect(blockedReason(file('a', { openable: false }))).toBe('files.blocked.other')
   })
+
+  it('has a short word for links and hard links only', () => {
+    expect(blockedShort(file('a.txt'))).toBeNull()
+    expect(blockedShort(file('a', { type: 'symlink', openable: false }))).toBe(
+      'files.blocked.symlink.short',
+    )
+    expect(blockedShort(file('a', { openable: false, reason: 'hardlink' }))).toBe(
+      'files.blocked.hardlink.short',
+    )
+    expect(blockedShort(file('a', { openable: false }))).toBeNull()
+  })
+})
+
+describe('fileAge', () => {
+  const now = new Date(2026, 10, 29, 12, 0, 0).getTime()
+  const ago = (ms: number) => fileAge(now - ms, now, 'now')
+
+  it('reads like the sidebar for the last week', () => {
+    expect(ago(0)).toBe('now')
+    expect(ago(59_000)).toBe('now')
+    expect(ago(4 * 60_000)).toBe('4m')
+    expect(ago(2 * 3_600_000)).toBe('2h')
+    expect(ago(3 * 86_400_000)).toBe('3d')
+  })
+
+  it('is a date past a week, with the year only when it is not this one', () => {
+    expect(fileAge(new Date(2026, 10, 12, 9).getTime(), now, 'now')).toBe('12 Nov')
+    expect(fileAge(new Date(2025, 10, 12, 9).getTime(), now, 'now')).toBe('12 Nov 2025')
+  })
+
+  it('never reads a future time as an age', () => {
+    expect(fileAge(now + 60_000, now, 'now')).toBe('now')
+  })
 })
 
 describe('fill', () => {
   it('fills known placeholders and leaves the rest', () => {
     expect(fill('{a} of {b} {c}', { a: 1, b: 'two' })).toBe('1 of two {c}')
+  })
+})
+
+describe('crumbCollapse', () => {
+  const base = { root: 24, chevron: 8, more: 24, file: 140 }
+
+  it('collapses nothing while every crumb fits at its narrowest, or before layout', () => {
+    expect(crumbCollapse({ ...base, available: 600, folders: [70, 90] })).toBeNull()
+    // Folders may shrink to their minimum with an ellipsis: still no collapse.
+    const tight = 24 + 2 * FOLDER_CRUMB_MIN + FILE_CRUMB_MIN + 3 * 8
+    expect(crumbCollapse({ ...base, available: tight, folders: [200, 200] })).toBeNull()
+    // Not laid out (jsdom, a hidden pane): nothing is decided.
+    expect(crumbCollapse({ ...base, available: 0, folders: [200, 200] })).toBeNull()
+    expect(crumbCollapse({ ...base, available: 100, folders: [] })).toBeNull()
+  })
+
+  it('collapses the middle first, keeping the top folder and the deepest that fit', () => {
+    const folders = [60, 60, 60, 60, 60, 60, 60]
+    // Room for root, top, "…", two deepest folders and the file.
+    const room = 24 + 56 + 24 + 2 * 56 + 96 + 5 * 8
+    expect(crumbCollapse({ ...base, available: room, folders })).toEqual({ from: 1, to: 5 })
+  })
+
+  it('lets the top folder go next, then every folder, never leaving a crumb at zero', () => {
+    const folders = [60, 60, 60]
+    // One pane: no root. Room for "…", the deepest folder and the file only.
+    const room = 24 + 56 + 96 + 2 * 8
+    expect(crumbCollapse({ ...base, root: 0, available: room, folders })).toEqual({
+      from: 0,
+      to: 2,
+    })
+    expect(crumbCollapse({ ...base, root: 0, available: 60, folders })).toEqual({
+      from: 0,
+      to: 3,
+    })
+  })
+
+  it('counts a short name at its own width, not the minimum', () => {
+    // "a" and "b" are narrower than the minimum: they fit where 56 would not.
+    const room = 24 + 20 + 20 + 96 + 3 * 8
+    expect(crumbCollapse({ ...base, available: room, folders: [20, 20] })).toBeNull()
+  })
+
+  // The trail at a 340 px panel in one pane: about 298 px, no root glyph.
+  const narrow = { root: 0, chevron: 8, more: 24, available: 298 }
+
+  it('leaves one long folder to shrink with its own ellipsis: it fits at its floor', () => {
+    // research / <a 577 px folder name> / reviewer-notes.md
+    const m = { ...narrow, folders: [66, 577], file: 128 }
+    expect(crumbCollapse(m)).toBeNull()
+    // At their floors the crumbs fit with room to spare, so the file's name
+    // is whole and the long folder takes what is left (CSS shrinks it).
+    const floors = 56 + 56 + 128 + 2 * 8
+    expect(floors).toBeLessThanOrEqual(m.available)
+  })
+
+  it('leaves a long file name to shrink with its own ellipsis under a folder', () => {
+    expect(crumbCollapse({ ...narrow, folders: [66], file: 640 })).toBeNull()
+    expect(crumbCollapse({ ...narrow, folders: [577], file: 640 })).toBeNull()
+    // Straight under the root: nothing to collapse, the file shrinks alone.
+    expect(crumbCollapse({ ...narrow, folders: [], file: 900 })).toBeNull()
+  })
+
+  it('collapses the middle of a deep path, long names and all, and keeps the file last', () => {
+    const folders = [66, 577, 40, 300, 90, 120, 70]
+    // "…" + the top and the deepest folders at their floors + the file's.
+    const hidden = crumbCollapse({ ...narrow, folders, file: 640 })
+    expect(hidden).toEqual({ from: 1, to: 6 })
+    // What stays fits: top 56, "…" 24, deepest 56, file 96, three chevrons.
+    expect(56 + 24 + 56 + 96 + 3 * 8).toBeLessThanOrEqual(narrow.available)
+    // A wider trail keeps more of the deepest folders.
+    expect(crumbCollapse({ ...narrow, available: 420, folders, file: 640 })).toEqual({
+      from: 1,
+      to: 4,
+    })
+  })
+
+  it('at every width, what it keeps fits at the floors, and it keeps the most that do', () => {
+    const paths = [
+      { folders: [577], file: 128 },
+      { folders: [66, 577], file: 640 },
+      { folders: [577, 577, 577], file: 640 },
+      { folders: [30, 40, 50, 60, 70, 80, 90, 100], file: 128 },
+      { folders: [577, 20, 577, 20, 577], file: 30 },
+    ]
+    const floorsOf = (
+      folders: number[],
+      file: number,
+      hidden: { from: number; to: number } | null,
+    ) => {
+      const kept = folders.filter((_, i) => !hidden || i < hidden.from || i >= hidden.to)
+      const widths = [
+        ...kept.map((w) => Math.min(w, FOLDER_CRUMB_MIN)),
+        ...(hidden ? [24] : []),
+        Math.min(file, FILE_CRUMB_MIN),
+      ]
+      return widths.reduce((a, b) => a + b, 0) + 8 * (widths.length - 1)
+    }
+    for (const { folders, file } of paths) {
+      for (let available = 200; available <= 760; available += 20) {
+        const hidden = crumbCollapse({ ...narrow, available, folders, file })
+        expect(
+          floorsOf(folders, file, hidden),
+          `${folders.join()} at ${available}`,
+        ).toBeLessThanOrEqual(available)
+        // Never more than needed: with nothing collapsed it would not fit.
+        if (hidden) expect(floorsOf(folders, file, null)).toBeGreaterThan(available)
+        // Every crumb that stays is visible: never a zero-width floor.
+        if (hidden) expect(hidden.to - hidden.from).toBeGreaterThan(0)
+      }
+    }
+  })
+})
+
+describe('crumbFloor', () => {
+  it('is the minimum, or a short name’s own width, and nothing before it is measured', () => {
+    expect(crumbFloor(577, FOLDER_CRUMB_MIN)).toBe(56)
+    expect(crumbFloor(640, FILE_CRUMB_MIN)).toBe(96)
+    expect(crumbFloor(20, FOLDER_CRUMB_MIN)).toBe(20)
+    expect(crumbFloor(0, FOLDER_CRUMB_MIN)).toBeNull()
+    expect(crumbFloor(undefined, FILE_CRUMB_MIN)).toBeNull()
+  })
+})
+
+describe('modifiedShort', () => {
+  const now = new Date(2026, 10, 29, 17, 40).getTime()
+
+  it('says Today and the time for a file changed today', () => {
+    expect(modifiedShort(new Date(2026, 10, 29, 9, 5).getTime(), now, 'Today {time}')).toBe(
+      'Today 09:05',
+    )
+  })
+
+  it('is a short date otherwise, with the year only when it is another one', () => {
+    expect(modifiedShort(new Date(2026, 10, 28, 23, 59).getTime(), now, 'Today {time}')).toBe(
+      '28 Nov',
+    )
+    expect(modifiedShort(new Date(2025, 0, 3).getTime(), now, 'Today {time}')).toBe('3 Jan 2025')
+    expect(modifiedShort(undefined, now, 'Today {time}')).toBe('')
   })
 })

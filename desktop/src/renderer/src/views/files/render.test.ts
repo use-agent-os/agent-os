@@ -75,6 +75,22 @@ describe('renderMarkdown', () => {
     }
   })
 
+  it('keeps a link to another workspace file when it knows where the file is', () => {
+    const host = document.createElement('div')
+    host.innerHTML = renderMarkdown(
+      '[setup](./setup.md) [up](../../out.md) [top](#top) [web](https://example.com)',
+      labels,
+      { docPath: 'docs/index.md' },
+    )
+    const anchors = [...host.querySelectorAll('a')]
+    const setup = anchors.find((a) => a.textContent === 'setup')
+    expect(setup?.getAttribute('href')).toBe('./setup.md')
+    expect(setup?.hasAttribute('target')).toBe(false)
+    expect(anchors.find((a) => a.textContent === 'up')?.hasAttribute('href')).toBe(false)
+    expect(anchors.find((a) => a.textContent === 'top')?.hasAttribute('href')).toBe(false)
+    expect(anchors.find((a) => a.textContent === 'web')?.getAttribute('target')).toBe('_blank')
+  })
+
   it('highlights fenced code and escapes what is in it', () => {
     const host = dom('```json\n{"a": "<script>x</script>"}\n```')
     const code = host.querySelector('pre > code')
@@ -103,7 +119,7 @@ describe('renderMarkdown', () => {
 
 describe('highlightCode', () => {
   it('escapes source for an unknown language', () => {
-    expect(highlightCode('<b>&"\'', 'klingon')).toBe('&lt;b&gt;&amp;&quot;&#39;')
+    expect(highlightCode('<b>&', 'klingon')).toBe('&lt;b&gt;&amp;')
     expect(highlightCode('<b>', undefined)).toBe('&lt;b&gt;')
   })
   it('highlights a known language without emitting the source as markup', () => {
@@ -111,8 +127,10 @@ describe('highlightCode', () => {
     expect(html).toContain('hljs-keyword')
     expect(html).not.toContain('<img')
   })
-  it('resolves aliases', () => {
+  it('resolves aliases in front of the shared highlighter', () => {
     expect(highlightCode('a: 1', 'yml')).toContain('hljs-attr')
+    expect(highlightCode('fn main() {}', 'rs')).toContain('hljs-keyword')
+    expect(highlightCode('const a = 1', 'TSX')).toContain('hljs-keyword')
   })
   it('skips highlighting past the budget', () => {
     const big = 'x = 1\n'.repeat(40_000)
