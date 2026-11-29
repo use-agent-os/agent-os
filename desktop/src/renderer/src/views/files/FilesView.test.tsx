@@ -563,6 +563,41 @@ describe('one pane or two', () => {
       expect(document.querySelector('.files-preview__body')).toHaveFocus()
     })
 
+    it('leaves focus that moved elsewhere after a control in the tab went away', async () => {
+      paneWidth = 760
+      const user = userEvent.setup()
+      const outside = document.createElement('button')
+      outside.textContent = 'Elsewhere'
+      document.body.append(outside)
+      mount()
+      await user.click(await row('notes.md'))
+      await screen.findByRole('heading', { name: 'Notes' })
+      await user.type(screen.getByRole('searchbox'), 'no')
+      // Clear goes away under the focus it took, then another control takes focus.
+      await user.click(screen.getByRole('button', { name: 'Clear filter' }))
+      expect(screen.queryByRole('button', { name: 'Clear filter' })).toBeNull()
+      act(() => outside.focus())
+      narrow()
+      expect(screen.queryByRole('tree')).toBeNull()
+      expect(outside).toHaveFocus()
+      outside.remove()
+    })
+
+    it('leaves focus outside the tab where it is when the tab flips', async () => {
+      paneWidth = 760
+      const user = userEvent.setup()
+      const outside = document.createElement('button')
+      document.body.append(outside)
+      mount()
+      await user.click(await row('notes.md'))
+      await screen.findByRole('heading', { name: 'Notes' })
+      act(() => screen.getByRole('treeitem', { name: 'notes.md' }).focus())
+      act(() => outside.focus())
+      narrow()
+      expect(outside).toHaveFocus()
+      outside.remove()
+    })
+
     it('moves focus from the preview, which goes away, to the tree', async () => {
       paneWidth = 760
       const user = userEvent.setup()

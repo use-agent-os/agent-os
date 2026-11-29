@@ -276,40 +276,54 @@ function FilesBrowser({
 
   // One pane or two decides which panes exist: a pane that goes away takes
   // its focused control with it, and the browser leaves focus on the body.
-  // Whether focus is in the tab is kept from focus events (a removal moves
-  // it nowhere, so it does not count as leaving); after a flip, focus that
-  // was in the tab and is not any more moves to what is left: the file
-  // shown, else the tree's selected row.
-  const focusInside = useRef(false)
+  // `focused` is the control in the tab that has focus, from focus events:
+  // set when focus enters one, null once focus is anywhere outside the tab
+  // (another control, or the body after a blur). A removal moves focus
+  // without an event, so after each commit a `focused` that is no longer in
+  // the document is the control that commit took away. Only when that
+  // commit was a flip, and focus has not landed on another control since,
+  // does focus move to what is left: the file shown, else the tree's
+  // selected row. A control that went away for another reason (Clear filter
+  // once the filter is empty) is let go.
+  const focused = useRef<HTMLElement | null>(null)
   useEffect(() => {
     const el = box.current
     if (!el) return
-    const onIn = () => {
-      focusInside.current = true
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target
+      focused.current = target instanceof HTMLElement && el.contains(target) ? target : null
     }
-    const onOut = (event: FocusEvent) => {
-      const next = event.relatedTarget
-      if (next instanceof Node && !el.contains(next)) focusInside.current = false
+    const onFocusOut = (event: FocusEvent) => {
+      const target = event.target
+      if (event.relatedTarget !== null || !(target instanceof HTMLElement)) return
+      // Focus left for nowhere: a blur, or a removal under way. A blurred
+      // control is still in the document once the event is over.
+      queueMicrotask(() => {
+        if (focused.current === target && target.isConnected) focused.current = null
+      })
     }
-    el.addEventListener('focusin', onIn)
-    el.addEventListener('focusout', onOut)
+    document.addEventListener('focusin', onFocusIn, true)
+    el.addEventListener('focusout', onFocusOut)
     return () => {
-      el.removeEventListener('focusin', onIn)
-      el.removeEventListener('focusout', onOut)
+      document.removeEventListener('focusin', onFocusIn, true)
+      el.removeEventListener('focusout', onFocusOut)
     }
   }, [])
-  const flipped = useRef<boolean | null>(null)
+  const lastSplit = useRef<boolean | null>(null)
   useLayoutEffect(() => {
-    const first = flipped.current === null
-    flipped.current = split
-    if (first || !focusInside.current) return
+    const flipped = lastSplit.current !== null && lastSplit.current !== split
+    lastSplit.current = split
+    const gone = focused.current
+    if (!gone || gone.isConnected) return
+    focused.current = null
+    if (!flipped) return
     const active = document.activeElement
-    if (active && active !== document.body && box.current?.contains(active)) return
+    if (active && active !== document.body) return
     const rows = box.current?.querySelectorAll<HTMLElement>('[data-tree-row]') ?? []
     const row =
       Array.from(rows).find((el) => el.getAttribute('aria-selected') === 'true') ?? rows[0]
     ;(body.current ?? row)?.focus({ preventScroll: true })
-  }, [split])
+  })
 
   const back = useCallback(() => {
     files.showTree()
