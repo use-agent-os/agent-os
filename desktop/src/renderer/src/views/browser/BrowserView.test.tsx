@@ -217,6 +217,12 @@ describe('BrowserView before a browser runs', () => {
     mount()
     expect(await screen.findByText('Attach mode needs your consent')).toBeInTheDocument()
     expect(screen.getByText('browser.attach_confirmed = true').tagName).toBe('CODE')
+    // It names what the engine attaches to.
+    expect(
+      screen.getByText(
+        /Attach mode lets the agent drive your own Chrome, signed-in sites included/,
+      ),
+    ).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Open Settings' }))
     expect(useUi.getState().settingsSection).toBe('advanced')
   })

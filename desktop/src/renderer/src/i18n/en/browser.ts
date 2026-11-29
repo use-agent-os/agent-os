@@ -48,7 +48,7 @@ export const browser = {
     'Run this on the machine the gateway runs on. This tab notices when it is there.',
   'browser.attach.title': 'Attach mode needs your consent',
   'browser.attach.body':
-    'Attach mode lets the agent drive your own browser, signed-in sites included. To allow it, set <code>browser.attach_confirmed = true</code> in the gateway configuration.',
+    'Attach mode lets the agent drive your own Chrome, signed-in sites included. To allow it, set <code>browser.attach_confirmed = true</code> in the gateway configuration.',
   'browser.notRunning.title': 'No browser running',
   'browser.notRunning.body':
     'The agent starts this conversation’s browser when it opens a page. You can start it now.',
