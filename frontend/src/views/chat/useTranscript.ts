@@ -321,9 +321,10 @@ export function useTranscript(opts: {
    * "Open in Files" on a finished tool row that names workspace paths
    * (`toolFilePaths` in lib/workspace-paths.ts: read_file, write_file,
    * edit_file, read_spreadsheet, list_dir, publish_artifact, and the files an
-   * apply_patch adds or updates): one `.chat-tool-action` per path, at most
-   * five. Live rows get them when their result arrives, history rows when
-   * built; a running row has none. Called with the path as the model typed
+   * apply_patch adds or updates): one `.chat-tool-open` chip per path, at most
+   * five, on a `.chat-tool-actions` line that is the row's next sibling (so it
+   * shows while the row is closed). Live rows get it when their result
+   * arrives, history rows when built; a running row has none. Called with the path as the model typed
    * it (map it with `resolveWorkspacePath`) and the button. Absent: no such
    * button, and the row's DOM is what it was without it. Read live.
    */

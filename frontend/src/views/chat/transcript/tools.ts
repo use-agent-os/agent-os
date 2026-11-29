@@ -419,12 +419,37 @@ export interface ToolRowActions {
   openBrowser?: BrowserOpen | null
 }
 
-function rowActionButton(action: string, label: string): HTMLButtonElement {
+/** The class of the line a finished row's actions sit on, right after its `<details>`. */
+const ROW_ACTIONS_CLASS = 'chat-tool-actions'
+
+/** The action line that belongs to `details`, if it has one. */
+function rowActionsOf(details: Element): HTMLElement | null {
+  const next = details.nextElementSibling
+  return next instanceof HTMLElement && next.classList.contains(ROW_ACTIONS_CLASS) ? next : null
+}
+
+/**
+ * Swap a tool row for the card that stands in its place (a harness run
+ * card), taking its action line with it so no line is left without a row.
+ */
+function replaceToolRow(details: Element, card: Element): void {
+  rowActionsOf(details)?.remove()
+  details.replaceWith(card)
+}
+
+function rowActionButton(
+  action: string,
+  text: string,
+  kind: 'file' | 'directory' | 'browser',
+): HTMLButtonElement {
   const button = document.createElement('button')
   button.type = 'button'
-  button.className = 'chat-tool-action'
+  button.className = 'chat-tool-open'
   button.dataset.toolAction = action
-  button.textContent = label
+  if (kind !== 'file') button.dataset.kind = kind
+  const label = document.createElement('span')
+  label.textContent = text
+  button.appendChild(label)
   return button
 }
 
@@ -528,49 +553,62 @@ export function createToolRenderer(deps: ToolRendererDeps) {
 
   /* ── row actions (Open in Files / Open in Browser) ── */
 
-  // Appended once, at the end of a settled row's body: after the result.
+  // One line right after a settled row's <details>, outside it, so the
+  // actions show whether the row is open or closed. Added once per row.
   function attachRowActions(details: HTMLElement, toolName: string, input: unknown): void {
     const actions = deps.toolRowActions?.()
     if (!actions) return
-    const toolsBody = details.querySelector('.chat-tools-body')
-    if (!toolsBody) return
-    if (Array.from(toolsBody.children).some((el) => el.classList.contains('chat-tool-actions'))) {
-      return
-    }
+    // The line is the row's next sibling: a row with no parent has none.
+    if (!details.parentElement) return
+    if (rowActionsOf(details)) return
     const paths = actions.openWorkspacePath
       ? toolFilePaths({ name: toolName, args: toolInputObject(input) })
       : []
     const browser = Boolean(actions.openBrowser) && isBrowserTool(toolName)
     if (!paths.length && !browser) return
 
-    const strip = document.createElement('div')
-    strip.className = 'chat-tool-actions'
+    const line = document.createElement('div')
+    line.className = ROW_ACTIONS_CLASS
+    const toolId = details.getAttribute('data-tool-id')
+    if (toolId) line.dataset.toolActionsFor = toolId
+    const list = document.createElement('span')
+    list.className = 'chat-tool-actions__list'
+    if (paths.length) {
+      // "Open in Files" is said once, as a column of its own, so chips that
+      // wrap line up under the first one; each chip is the path's last part.
+      const groupLabel = t('chat.toolOpenInFiles')
+      line.setAttribute('role', 'group')
+      line.setAttribute('aria-label', groupLabel)
+      const label = document.createElement('span')
+      label.className = 'chat-tool-actions__label'
+      label.setAttribute('aria-hidden', 'true')
+      label.textContent = groupLabel
+      line.appendChild(label)
+    }
+    const kind = toolName === 'list_dir' ? 'directory' : 'file'
     for (const path of paths) {
-      const single = paths.length === 1
-      const button = rowActionButton(
-        'open-file',
-        single ? t('chat.toolOpenInFiles') : basename(path) || path,
-      )
+      const button = rowActionButton('open-file', basename(path) || path, kind)
       button.dataset.path = path
       button.title = path
-      if (!single) button.setAttribute('aria-label', t('chat.toolOpenInFilesPath', { path }))
+      button.setAttribute('aria-label', t('chat.toolOpenInFilesPath', { path }))
       button.addEventListener('click', (event) => {
         event.preventDefault()
         event.stopPropagation()
         deps.toolRowActions?.()?.openWorkspacePath?.(path, button)
       })
-      strip.appendChild(button)
+      list.appendChild(button)
     }
     if (browser) {
-      const button = rowActionButton('open-browser', t('chat.toolOpenInBrowser'))
+      const button = rowActionButton('open-browser', t('chat.toolOpenInBrowser'), 'browser')
       button.addEventListener('click', (event) => {
         event.preventDefault()
         event.stopPropagation()
         deps.toolRowActions?.()?.openBrowser?.(button)
       })
-      strip.appendChild(button)
+      list.appendChild(button)
     }
-    toolsBody.appendChild(strip)
+    line.appendChild(list)
+    details.after(line)
   }
 
   /* ── retitle ──────────────────────────────────────── */
@@ -840,7 +878,7 @@ export function createToolRenderer(deps: ToolRendererDeps) {
         const card = spec ? deps.harnessCard(spec, { live: true, toolId }) : null
         if (card) {
           if (details) {
-            details.replaceWith(card)
+            replaceToolRow(details, card)
           } else if (body) {
             deps.flushPendingTextSegment()
             body.appendChild(card)
@@ -1013,7 +1051,7 @@ export function createToolRenderer(deps: ToolRendererDeps) {
               const spec = parseAcpSpawn(seg.input || toolInputById[toolId], content)
               const card = spec ? deps.harnessCard(spec, { live: false, toolId }) : null
               if (card) {
-                details.replaceWith(card)
+                replaceToolRow(details, card)
                 continue
               }
             }

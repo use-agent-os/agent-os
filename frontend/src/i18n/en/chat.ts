@@ -794,7 +794,7 @@ export const chat = defineNamespace('chat', {
   toolViewFull: 'View full',
   toolResultTitle: 'Tool Result',
   toolOpenInFiles: 'Open in Files',
-  toolOpenInFilesPath: 'Open in Files: {path}',
+  toolOpenInFilesPath: 'Open {path} in Files',
   toolOpenInBrowser: 'Open in Browser',
 
   // ask_user question card.

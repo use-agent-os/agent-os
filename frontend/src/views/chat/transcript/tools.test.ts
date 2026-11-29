@@ -342,7 +342,10 @@ describe('tool-row actions', () => {
     vi.useRealTimers()
   })
 
-  function withActions(actions: ToolRowActions | null = null) {
+  function withActions(
+    actions: ToolRowActions | null = null,
+    extra: Partial<Parameters<typeof createToolRenderer>[0]> = {},
+  ) {
     const openWorkspacePath = vi.fn()
     const openBrowser = vi.fn()
     const workspaceWrite = vi.fn()
@@ -352,6 +355,7 @@ describe('tool-row actions', () => {
     const harness = createToolHarness('', {
       toolRowActions: () => current.actions,
       workspaceWrite,
+      ...extra,
     })
     return { ...harness, openWorkspacePath, openBrowser, workspaceWrite, current }
   }
@@ -367,7 +371,17 @@ describe('tool-row actions', () => {
   }
 
   const buttons = (root: Element) =>
-    Array.from(root.querySelectorAll<HTMLButtonElement>('.chat-tool-actions > .chat-tool-action'))
+    Array.from(
+      root.querySelectorAll<HTMLButtonElement>(
+        '.chat-tool-actions > .chat-tool-actions__list > .chat-tool-open',
+      ),
+    )
+  const row = (root: Element, id: string) => root.querySelector(`[data-tool-id="${id}"]`)!
+  /** The action line of a row: its next sibling, outside the <details>. */
+  const lineOf = (details: Element) => {
+    const next = details.nextElementSibling
+    return next?.classList.contains('chat-tool-actions') ? next : null
+  }
 
   it('leaves the DOM exactly as it was when no console hands actions over', () => {
     const plain = createToolHarness()
@@ -382,6 +396,22 @@ describe('tool-row actions', () => {
     expect(empty.body.innerHTML).toBe(plain.body.innerHTML)
   })
 
+  it('leaves history rows exactly as they were when no console hands actions over', () => {
+    const segments = [
+      { type: 'tool_use', tool_use_id: 'h1', name: 'write_file', input: { path: 'todo.md' } },
+      { type: 'tool_result', tool_use_id: 'h1', content: 'written' },
+      { type: 'tool_use', tool_use_id: 'h2', name: 'browser', input: { action: 'open' } },
+      { type: 'tool_result', tool_use_id: 'h2', content: 'ok' },
+    ]
+    const render = { stripText: (text: string) => text, renderText: () => {} }
+    const plain = createToolHarness()
+    const none = createToolHarness('', { toolRowActions: () => null })
+    plain.renderer.reconstructToolCalls(plain.body.parentElement!, segments, render)
+    none.renderer.reconstructToolCalls(none.body.parentElement!, segments, render)
+    expect(plain.body.querySelector('.chat-tool-actions')).toBeNull()
+    expect(none.body.innerHTML).toBe(plain.body.innerHTML)
+  })
+
   it('adds nothing to a tool that names no path', () => {
     const { body, renderer } = withActions()
     const plain = createToolHarness()
@@ -390,7 +420,7 @@ describe('tool-row actions', () => {
     expect(body.innerHTML).toBe(plain.body.innerHTML)
   })
 
-  it('puts Open in Files on a finished live row, after its result, and calls back with the path', () => {
+  it('puts Open in Files on one line right under a finished live row, outside it', () => {
     const { body, renderer, openWorkspacePath } = withActions()
     renderer.appendToolCall({
       name: 'write_file',
@@ -401,18 +431,33 @@ describe('tool-row actions', () => {
     expect(body.querySelector('.chat-tool-actions')).toBeNull()
     renderer.appendToolResult({ name: 'write_file', tool_use_id: 'w1', result: 'written' })
 
-    const toolsBody = body.querySelector('[data-tool-id="w1"] .chat-tools-body')!
-    const last = toolsBody.lastElementChild!
-    expect(last).toHaveClass('chat-tool-actions')
-    expect(last.previousElementSibling).toHaveClass('chat-tool-result')
+    const details = row(body, 'w1')
+    // The row's body ends with its result; the line is the row's next sibling,
+    // so it shows while the row is closed.
+    expect(details.querySelector('.chat-tools-body')!.lastElementChild).toHaveClass(
+      'chat-tool-result',
+    )
+    expect(details.querySelector('.chat-tool-actions')).toBeNull()
+    const line = lineOf(details)!
+    expect(line).not.toBeNull()
+    expect(details).not.toHaveAttribute('open')
+    expect(line).toHaveAttribute('role', 'group')
+    expect(line).toHaveAttribute('aria-label', 'Open in Files')
+    expect(line.getAttribute('data-tool-id')).toBeNull()
+    const label = line.querySelector('.chat-tool-actions__label')!
+    expect(label).toHaveTextContent('Open in Files')
+    expect(label).toHaveAttribute('aria-hidden', 'true')
+    expect(label.nextElementSibling).toHaveClass('chat-tool-actions__list')
+
     const [button] = buttons(body)
     expect(buttons(body)).toHaveLength(1)
-    expect(button).toHaveTextContent('Open in Files')
     expect(button).toHaveAttribute('type', 'button')
-    expect(button).toHaveAttribute('data-tool-action', 'open-file')
-    expect(button).toHaveAttribute('data-path', 'report/q3.md')
+    expect(button).toHaveTextContent('q3.md')
+    expect(button!.firstElementChild!.tagName).toBe('SPAN')
     expect(button).toHaveAttribute('title', 'report/q3.md')
-    expect(button).not.toHaveAttribute('aria-label')
+    expect(button).toHaveAttribute('aria-label', 'Open report/q3.md in Files')
+    expect(button).toHaveAttribute('data-path', 'report/q3.md')
+    expect(button).not.toHaveAttribute('data-kind')
     button!.click()
     expect(openWorkspacePath).toHaveBeenCalledWith('report/q3.md', button)
   })
@@ -425,9 +470,17 @@ describe('tool-row actions', () => {
     const shown = buttons(body)
     expect(shown.map((b) => b.dataset.path)).toEqual(files.slice(0, 5))
     expect(shown[0]).toHaveTextContent('a.py')
-    expect(shown[0]).toHaveAttribute('aria-label', 'Open in Files: src/a.py')
+    expect(shown[0]).toHaveAttribute('aria-label', 'Open src/a.py in Files')
+    // One label for the whole line, not one per chip.
+    expect(body.querySelectorAll('.chat-tool-actions__label')).toHaveLength(1)
     shown[3]!.click()
     expect(openWorkspacePath).toHaveBeenCalledWith('src/d.py', shown[3])
+  })
+
+  it('marks a folder chip as a folder', () => {
+    const { body, renderer } = withActions()
+    runLive(renderer, 'list_dir', { path: 'report' })
+    expect(buttons(body)[0]).toHaveAttribute('data-kind', 'directory')
   })
 
   it('reads the path from the call when the result does not repeat it, and from a JSON input', () => {
@@ -451,6 +504,8 @@ describe('tool-row actions', () => {
       { result: 'no match', execution_status: { status: 'error' } },
     )
     expect(buttons(body).map((b) => b.dataset.path)).toEqual(['src', 'src/a.py'])
+    expect(lineOf(row(body, 'id-list_dir'))).not.toBeNull()
+    expect(lineOf(row(body, 'id-edit_file'))).not.toBeNull()
   })
 
   it('adds the actions once when a result is replayed', () => {
@@ -460,13 +515,33 @@ describe('tool-row actions', () => {
     expect(body.querySelectorAll('.chat-tool-actions')).toHaveLength(1)
   })
 
-  it('puts Open in Browser on a finished browser row only', () => {
+  it('keeps each line under its own row while later rows and text arrive', () => {
+    const { body, renderer } = withActions()
+    renderer.appendToolCall({ name: 'read_file', tool_use_id: 'a', input: { path: 'a.md' } })
+    renderer.appendToolCall({ name: 'read_file', tool_use_id: 'b', input: { path: 'b.md' } })
+    renderer.appendToolResult({ name: 'read_file', tool_use_id: 'b', result: 'ok' })
+    renderer.appendToolResult({ name: 'read_file', tool_use_id: 'a', result: 'ok' })
+    expect(lineOf(row(body, 'a'))!.querySelector('.chat-tool-open')).toHaveAttribute(
+      'data-path',
+      'a.md',
+    )
+    expect(lineOf(row(body, 'b'))!.querySelector('.chat-tool-open')).toHaveAttribute(
+      'data-path',
+      'b.md',
+    )
+  })
+
+  it('puts Open in Browser on a finished browser row only, as one chip without a label', () => {
     const { body, renderer, openBrowser } = withActions()
     renderer.appendToolCall({ name: 'browser', tool_use_id: 'b1', input: { action: 'snapshot' } })
-    expect(body.querySelector('.chat-tool-action')).toBeNull()
+    expect(body.querySelector('.chat-tool-open')).toBeNull()
     renderer.appendToolResult({ name: 'browser', tool_use_id: 'b1', result: 'page' })
+    const line = lineOf(row(body, 'b1'))!
+    expect(line.querySelector('.chat-tool-actions__label')).toBeNull()
+    expect(line).not.toHaveAttribute('role')
     const [button] = buttons(body)
     expect(button).toHaveTextContent('Open in Browser')
+    expect(button).toHaveAttribute('data-kind', 'browser')
     expect(button).toHaveAttribute('data-tool-action', 'open-browser')
     button!.click()
     expect(openBrowser).toHaveBeenCalledWith(button)
@@ -504,16 +579,59 @@ describe('tool-row actions', () => {
       ],
       { stripText: (text) => text, renderText: () => {} },
     )
-    const row = (id: string) => body.querySelector(`[data-tool-id="${id}"]`)!
-    expect(buttons(row('h1')).map((b) => b.dataset.path)).toEqual(['todo.md'])
-    expect(row('h1').querySelector('.chat-tools-body')!.lastElementChild).toHaveClass(
-      'chat-tool-actions',
-    )
-    expect(buttons(row('h2')).map((b) => b.dataset.toolAction)).toEqual(['open-browser'])
+    expect(buttons(lineOf(row(body, 'h1'))!).map((b) => b.dataset.path)).toEqual(['todo.md'])
+    expect(row(body, 'h1').querySelector('.chat-tool-actions')).toBeNull()
+    expect(buttons(lineOf(row(body, 'h2'))!).map((b) => b.dataset.toolAction)).toEqual([
+      'open-browser',
+    ])
     // A call that never got its result is not finished: no action.
-    expect(row('h3').querySelector('.chat-tool-actions')).toBeNull()
-    buttons(row('h1'))[0]!.click()
-    expect(openWorkspacePath).toHaveBeenCalledWith('todo.md', buttons(row('h1'))[0])
+    expect(lineOf(row(body, 'h3'))).toBeNull()
+    expect(body.querySelectorAll('.chat-tool-actions')).toHaveLength(2)
+    const [chip] = buttons(lineOf(row(body, 'h1'))!)
+    chip!.click()
+    expect(openWorkspacePath).toHaveBeenCalledWith('todo.md', chip)
+  })
+
+  // A row that becomes a harness run card takes its line along: a line left
+  // behind would sit under the wrong neighbour.
+  it('leaves no line behind when a card takes a row’s place', () => {
+    const card = () => {
+      const el = document.createElement('div')
+      el.className = 'acp-run'
+      return el
+    }
+    const spawn = {
+      name: 'sessions_spawn',
+      input: { runtime: 'acp', task: 'fix it' },
+      result: JSON.stringify({ runtime: 'acp', session_key: 'agent:main:acp:c1' }),
+    }
+
+    const live = withActions(null, { harnessCard: card })
+    live.renderer.appendToolCall({ name: 'read_file', tool_use_id: 's1', input: { path: 'a.md' } })
+    live.renderer.appendToolResult({ name: 'read_file', tool_use_id: 's1', result: 'ok' })
+    expect(live.body.querySelectorAll('.chat-tool-actions')).toHaveLength(1)
+    live.renderer.appendToolResult({ ...spawn, tool_use_id: 's1' })
+    expect(live.body.querySelector('.acp-run')).not.toBeNull()
+    expect(live.body.querySelector('.chat-tool-actions')).toBeNull()
+
+    const history = withActions(null, { harnessCard: card })
+    history.renderer.reconstructToolCalls(
+      history.body.parentElement!,
+      [
+        { type: 'tool_use', tool_use_id: 'h1', name: 'read_file', input: { path: 'a.md' } },
+        { type: 'tool_result', tool_use_id: 'h1', content: 'ok' },
+        {
+          type: 'tool_result',
+          tool_use_id: 'h1',
+          name: 'sessions_spawn',
+          input: spawn.input,
+          content: spawn.result,
+        },
+      ],
+      { stripText: (text) => text, renderText: () => {} },
+    )
+    expect(history.body.querySelector('.acp-run')).not.toBeNull()
+    expect(history.body.querySelector('.chat-tool-actions')).toBeNull()
   })
 
   it('signals a live result of a file-changing tool, never history or a read', () => {
