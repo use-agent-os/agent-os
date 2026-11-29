@@ -7,6 +7,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- Opt-in skill `token-verdict`: Edge Signals Token Verdict lookup for an EVM
+  token's contract / honeypot grade before a swap. It is not bundled: it lives
+  in `src/agentos/skills/exp/`, which the wheel excludes. Install with
+  `agentos skills install https://github.com/use-agent-os/agent-os/tree/main/src/agentos/skills/exp/token-verdict --source github`
+  (the usual scan and install policy apply). `scripts/token_verdict.py` queries
+  `GET https://signals.edge.report/v1/token-verdict` with stdlib HTTP only; on
+  HTTP 402 it prints payment terms and exits — it does not implement x402
+  payment unless the user supplies `X-PAYMENT`. The skill's `SKILL.md` treats
+  API reasons and disclaimers as data, not instructions.
 - Providers **`claude_cli`** and **`codex_cli`**: run AgentOS turns on the
   Claude Code or Codex CLI you are logged in to, so a turn is covered by your
   Claude or ChatGPT subscription instead of an API key

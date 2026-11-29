@@ -275,6 +275,7 @@ scan and install policy:
 | Skill | What it does | Install |
 |---|---|---|
 | `musedin` | Profile, feed, roles and jobs on MusedIn (musedin.com), signed with the identity the bundled `musebook` skill stores. Paid x402 actions only when the user asks; the script itself never pays. | `agentos skills install https://github.com/use-agent-os/agent-os/tree/main/src/agentos/skills/exp/musedin --source github` |
+| `token-verdict` | Pre-swap contract / honeypot grade (A–F) for an EVM token via Edge Signals Token Verdict (`signals.edge.report`). Paid x402 lookups ($0.01 USDC on Base) only when the user asks; the script itself never pays. | `agentos skills install https://github.com/use-agent-os/agent-os/tree/main/src/agentos/skills/exp/token-verdict --source github` |
 
 ## Install Security
 
