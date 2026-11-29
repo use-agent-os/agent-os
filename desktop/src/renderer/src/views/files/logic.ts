@@ -70,6 +70,28 @@ export function fileAge(mtimeMs: number, now: number, nowWord: string): string {
   )
 }
 
+/**
+ * When a file changed, in the preview's meta line: `Today 14:31` (the
+ * caller's `todayTemplate`, with `{time}`) for today, else a short date such
+ * as `12 Nov`, with the year when it is not this one. Short on purpose: it
+ * shares one line with the size and must not be what gets cut at 340 px.
+ */
+export function modifiedShort(mtimeMs: number | undefined, now: number, todayTemplate: string) {
+  if (!mtimeMs) return ''
+  const date = new Date(mtimeMs)
+  const today = new Date(now)
+  const two = (n: number) => String(n).padStart(2, '0')
+  if (date.toDateString() === today.toDateString()) {
+    return todayTemplate.replace('{time}', `${two(date.getHours())}:${two(date.getMinutes())}`)
+  }
+  return date.toLocaleDateString(
+    'en-GB',
+    date.getFullYear() === today.getFullYear()
+      ? { day: 'numeric', month: 'short' }
+      : { day: 'numeric', month: 'short', year: 'numeric' },
+  )
+}
+
 /** The narrowest a folder crumb gets before folders collapse: a few letters and an ellipsis. */
 export const FOLDER_CRUMB_MIN = 56
 /** The narrowest the file's own crumb gets: its name is the last thing to give way. */

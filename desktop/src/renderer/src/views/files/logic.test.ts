@@ -7,6 +7,7 @@ import {
   FILE_CRUMB_MIN,
   fileAge,
   FOLDER_CRUMB_MIN,
+  modifiedShort,
 } from './logic'
 import { fill } from './text'
 
@@ -109,5 +110,23 @@ describe('crumbCollapse', () => {
     // "a" and "b" are narrower than the minimum: they fit where 56 would not.
     const room = 24 + 20 + 20 + 96 + 3 * 8
     expect(crumbCollapse({ ...base, available: room, folders: [20, 20] })).toBeNull()
+  })
+})
+
+describe('modifiedShort', () => {
+  const now = new Date(2026, 10, 29, 17, 40).getTime()
+
+  it('says Today and the time for a file changed today', () => {
+    expect(modifiedShort(new Date(2026, 10, 29, 9, 5).getTime(), now, 'Today {time}')).toBe(
+      'Today 09:05',
+    )
+  })
+
+  it('is a short date otherwise, with the year only when it is another one', () => {
+    expect(modifiedShort(new Date(2026, 10, 28, 23, 59).getTime(), now, 'Today {time}')).toBe(
+      '28 Nov',
+    )
+    expect(modifiedShort(new Date(2025, 0, 3).getTime(), now, 'Today {time}')).toBe('3 Jan 2025')
+    expect(modifiedShort(undefined, now, 'Today {time}')).toBe('')
   })
 })

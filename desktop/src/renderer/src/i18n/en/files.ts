@@ -11,6 +11,7 @@ export const files = {
 
   'files.age.now': 'now',
   'files.age.title': 'Changed {when}',
+  'files.modified.today': 'Today {time}',
 
   'files.empty.title': 'Nothing here yet',
   'files.empty.body': 'Files the agent writes to its workspace will show up here.',

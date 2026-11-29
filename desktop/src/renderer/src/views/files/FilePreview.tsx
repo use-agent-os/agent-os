@@ -54,6 +54,7 @@ import {
   FAILURE_TITLE,
   FILE_CRUMB_MIN,
   FOLDER_CRUMB_MIN,
+  modifiedShort,
   type CrumbCollapse,
 } from './logic'
 import { highlightCode, renderMarkdown } from './render'
@@ -79,6 +80,8 @@ export interface FilePreviewProps {
   onShowFolder(path: string): void
   /** Open a workspace path a relative Markdown link points at. */
   onOpenLink(path: string): void
+  /** The clock "Today" is read against (the tab's own tick). */
+  now: number
   /** The scrolling body, for the view to focus after a reveal. */
   bodyRef?: Ref<HTMLDivElement>
 }
@@ -114,9 +117,15 @@ export function FilePreview({ bodyRef, ...props }: FilePreviewProps) {
   const name = baseName(path)
   const hasText = !byTicket && result?.previewable === true
   const truncated = hasText && result?.truncated === true
-  const meta = [formatBytes(preview.size), formatModified(preview.mtimeMs)]
+  const meta = [
+    formatBytes(preview.size),
+    modifiedShort(preview.mtimeMs, props.now, t('files.modified.today')),
+  ]
     .filter(Boolean)
     .join(' · ')
+  const metaTitle = preview.mtimeMs
+    ? fill(t('files.age.title'), { when: formatModified(preview.mtimeMs) })
+    : undefined
 
   const refresh = () => {
     setImageFailed(false)
@@ -227,7 +236,9 @@ export function FilePreview({ bodyRef, ...props }: FilePreviewProps) {
           />
         )}
         <Crumbs path={path} name={name} onShowFolder={props.onShowFolder} />
-        <p className="files-head__meta">{meta}</p>
+        <p className="files-head__meta" title={metaTitle}>
+          {meta}
+        </p>
         <div className="files-head__actions">
           {hasText && kind === 'markdown' ? (
             <Seg

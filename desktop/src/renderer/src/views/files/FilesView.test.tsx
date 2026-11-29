@@ -810,6 +810,18 @@ describe('previews', () => {
     expect(await screen.findByRole('note')).toHaveTextContent('Showing the first 1.0 MB of 3.0 MB.')
   })
 
+  it('says when a file changed in short: Today and the time, the full date as its title', async () => {
+    const user = userEvent.setup()
+    mount()
+    await user.click(await row('notes.md'))
+    await screen.findByRole('heading', { name: 'Notes' })
+    const meta = document.querySelector('.files-head__meta') as HTMLElement
+    const at = new Date(NOW)
+    const time = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`
+    expect(meta).toHaveTextContent(`10 B · Today ${time}`)
+    expect(meta.title).toMatch(/^Changed /)
+  })
+
   it('says a file is empty instead of showing a blank preview', async () => {
     const user = userEvent.setup()
     mount({ agentId: 'spare' })

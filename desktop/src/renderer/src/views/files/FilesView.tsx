@@ -417,6 +417,7 @@ function FilesBrowser({
             onBack={back}
             onShowFolder={(path) => files.showPath(path, 'directory')}
             onOpenLink={onOpenLink}
+            now={now}
             bodyRef={body}
           />
         </section>
