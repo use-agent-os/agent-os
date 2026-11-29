@@ -297,11 +297,13 @@ export function FilePreview({ bodyRef, ...props }: FilePreviewProps) {
           })}
         />
       ) : null}
+      {/* A region, so its name (the file's) is read when a reveal focuses it. */}
       <div
         ref={bodyRef}
         className="files-preview__body"
         data-selectable
         tabIndex={0}
+        role="region"
         aria-label={name}
       >
         {body}

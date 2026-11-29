@@ -445,6 +445,15 @@ describe('one pane or two', () => {
     expect(screen.queryByRole('heading', { name: 'Notes' })).toBeNull()
   })
 
+  it('names the preview body, the focus target of a reveal, as a region', async () => {
+    const view = mount()
+    await row('notes.md')
+    view.update({ reveal: { path: 'notes.md', nonce: 1 } })
+    const region = await screen.findByRole('region', { name: 'notes.md' })
+    expect(region).toHaveClass('files-preview__body')
+    await waitFor(() => expect(region).toHaveFocus())
+  })
+
   it('shows the tree beside the file from 640 px, with no Back', async () => {
     paneWidth = 760
     const user = userEvent.setup()
