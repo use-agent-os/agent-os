@@ -1108,6 +1108,41 @@ describe('download', () => {
     vi.unstubAllGlobals()
   })
 
+  it('keeps downloading on the newest good ticket, never on one a download failed on', async () => {
+    const saved = await savedBlobs()
+    mintedTickets()
+    // The ticket on screen dies early, while it looks to have time left.
+    const fetchMock = vi.fn(async (url: string) =>
+      url.endsWith('/t1')
+        ? { ok: false, status: 410, blob: async () => new Blob([]) }
+        : { ok: true, status: 200, blob: async () => new Blob([new Uint8Array([1])]) },
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const user = userEvent.setup()
+    mount()
+    await user.click(await row('chart.png'))
+    await screen.findByRole('img', { name: 'chart.png' })
+    const download = screen.getByRole('button', { name: 'Download' })
+    const settled = () => waitFor(() => expect(download).not.toHaveAttribute('aria-disabled'))
+    await user.click(download)
+    await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1))
+    await settled()
+    await user.click(download)
+    await waitFor(() => expect(saved.names).toHaveLength(1))
+    await settled()
+    await user.click(download)
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
+    await waitFor(() => expect(saved.names).toHaveLength(2))
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      '/api/v1/artifacts/download/conn-1/t1',
+      '/api/v1/artifacts/download/conn-1/t2',
+      '/api/v1/artifacts/download/conn-1/t2',
+    ])
+    expect(toast.error).toHaveBeenCalledTimes(1)
+    expect(calls('workspace.files.download')).toHaveLength(2)
+    vi.unstubAllGlobals()
+  })
+
   it('reports a failed download', async () => {
     await savedBlobs()
     vi.stubGlobal(

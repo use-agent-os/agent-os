@@ -448,12 +448,17 @@ export interface FilePreview {
   /** Read this file again (text and ticket). */
   refresh(): void
   /**
-   * A ticket good for a download started now: the one on screen while it has
-   * time left, else a new one. `renew` asks for a new one regardless (the
-   * last download on the ticket in hand failed). A renewed ticket is not put
-   * in the preview's cache: what is on screen (a drawn PDF) stays as it is.
+   * The ticket a download started now uses: the current download ticket
+   * while it has time left and no download failed on it, else a new one,
+   * which becomes the current one. The current download ticket is the
+   * newest ticket for this file: the one on screen, or the last one a
+   * download asked for, whichever arrived later. A ticket a download asked
+   * for is not put in the preview's cache: what is on screen (a drawn PDF)
+   * stays as it is.
    */
-  downloadTicket(options?: { renew?: boolean }): Promise<TicketResult>
+  downloadTicket(): Promise<TicketResult>
+  /** A download on this ticket failed: it is dead, and never handed out again. */
+  ticketFailed(ticket: TicketResult): void
 }
 
 /** One file's preview: the read-or-ticket decision and the queries behind it. */
@@ -487,15 +492,32 @@ export function useFilePreview(agentId: string, path: string, entry?: FileEntry)
     void queryClient.invalidateQueries({ queryKey: ticketKey(agentId, path) })
   }, [queryClient, agentId, path])
 
+  // Download tickets (see `downloadTicket`): the last one minted for a
+  // download, and the URLs of those a download failed on. A ticket can die
+  // before its time (its connection gone, the gateway restarted), so one
+  // that failed is never tried again, even while it looks good.
   const ticketData = ticket.data
   const ticketAt = ticket.dataUpdatedAt
-  const downloadTicket = useCallback(
-    async ({ renew = false }: { renew?: boolean } = {}) => {
-      if (!renew && ticketData && ticketUsable(ticketData, ticketAt, Date.now())) return ticketData
-      return mintTicket(rpc, agentId, path)
-    },
-    [rpc, agentId, path, ticketData, ticketAt],
-  )
+  const minted = useRef<{ ticket: TicketResult; at: number } | null>(null)
+  const failed = useRef(new Set<string>())
+  const downloadTicket = useCallback(async () => {
+    const shown = ticketData ? { ticket: ticketData, at: ticketAt } : null
+    const own = minted.current
+    const current = own && (!shown || own.at >= shown.at) ? own : shown
+    if (
+      current &&
+      !failed.current.has(current.ticket.url) &&
+      ticketUsable(current.ticket, current.at, Date.now())
+    ) {
+      return current.ticket
+    }
+    const fresh = await mintTicket(rpc, agentId, path)
+    minted.current = { ticket: fresh, at: Date.now() }
+    return fresh
+  }, [rpc, agentId, path, ticketData, ticketAt])
+  const ticketFailed = useCallback((dead: TicketResult) => {
+    failed.current.add(dead.url)
+  }, [])
 
   return {
     read,
@@ -511,5 +533,6 @@ export function useFilePreview(agentId: string, path: string, entry?: FileEntry)
     refreshing: read.isFetching || ticket.isFetching,
     refresh,
     downloadTicket,
+    ticketFailed,
   }
 }

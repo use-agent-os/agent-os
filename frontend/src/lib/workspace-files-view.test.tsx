@@ -399,8 +399,24 @@ describe('useFilePreview', () => {
     expect(rpc.callsTo('workspace.files.download')).toEqual([])
   })
 
+  /** Files whose every ticket is a new one. */
+  function mintingRpc() {
+    let minted = 0
+    const rpc = filesRpc(LISTINGS).handle('workspace.files.download', () => {
+      minted += 1
+      return {
+        url: `/api/v1/artifacts/download/c1/t${minted}`,
+        kind: 'image',
+        name: 'chart.png',
+        mime: 'image/png',
+        size: 9,
+      }
+    })
+    return { rpc, minted: () => minted }
+  }
+
   it('hands Download the ticket in hand while it has time left, else a new one', async () => {
-    const rpc = filesRpc(LISTINGS)
+    const { rpc } = mintingRpc()
     const entry = { ...(wire('chart.png', 'file', { kind: 'image' }) as FileEntry) }
     const { result } = setupPreview(rpc, 'chart.png', entry)
     await waitFor(() => expect(result.current.ticket.data).toBeDefined())
@@ -408,9 +424,12 @@ describe('useFilePreview', () => {
     expect(await result.current.downloadTicket()).toBe(shown)
     expect(rpc.callsTo('workspace.files.download')).toHaveLength(1)
 
-    // Asked to renew (the last download on it failed): a new one.
-    const renewed = await result.current.downloadTicket({ renew: true })
+    // A download failed on it: a new one, which is the one handed out from then on.
+    act(() => result.current.ticketFailed(shown!))
+    const renewed = await result.current.downloadTicket()
     expect(renewed).not.toBe(shown)
+    expect(rpc.callsTo('workspace.files.download')).toHaveLength(2)
+    expect(await result.current.downloadTicket()).toBe(renewed)
     expect(rpc.callsTo('workspace.files.download')).toHaveLength(2)
 
     // Near the end of its five minutes: a new one, and the preview keeps its own.
@@ -420,6 +439,21 @@ describe('useFilePreview', () => {
     expect(rpc.callsTo('workspace.files.download')).toHaveLength(3)
     expect(result.current.ticket.data).toBe(shown)
     vi.restoreAllMocks()
+  })
+
+  it('hands Download a newer ticket on screen over an older one it asked for', async () => {
+    const { rpc, minted } = mintingRpc()
+    const entry = { ...(wire('chart.png', 'file', { kind: 'image' }) as FileEntry) }
+    const { result } = setupPreview(rpc, 'chart.png', entry)
+    const url = (n: number) => `/api/v1/artifacts/download/c1/t${n}`
+    await waitFor(() => expect(result.current.ticket.data?.url).toBe(url(1)))
+    act(() => result.current.ticketFailed(result.current.ticket.data!))
+    expect((await result.current.downloadTicket()).url).toBe(url(2))
+    // The preview reads its ticket again (a Reload): the newest is the one on screen.
+    act(() => result.current.refresh())
+    await waitFor(() => expect(result.current.ticket.data?.url).toBe(url(3)))
+    expect((await result.current.downloadTicket()).url).toBe(url(3))
+    expect(minted()).toBe(3)
   })
 
   it('does not offer a cut file as complete text', async () => {

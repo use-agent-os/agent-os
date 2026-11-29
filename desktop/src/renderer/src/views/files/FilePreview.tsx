@@ -145,26 +145,30 @@ export function FilePreview({ bodyRef, ...props }: FilePreviewProps) {
     downloadOff = t('files.download.offBinary')
   }
 
-  // A ticket the last download failed on is not tried again: it may be dead
-  // (expired, its connection gone) even while it looks to have time left.
-  const renewTicket = useRef(false)
   const download = async () => {
     setDownloading(true)
     const fileName = ticket.data?.name || name
     try {
       if (byTicket) {
-        // The ticket in hand while it has time left, else a new one: a file
-        // left open for minutes holds an expired URL.
-        const ready = await preview.downloadTicket({ renew: renewTicket.current })
-        const response = await fetch(apiUrl(ready.url), { credentials: 'omit' })
-        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        // The current download ticket while it is good, else a new one (the
+        // rule is the hook's): a file left open for minutes holds an expired
+        // URL, and a ticket a download failed on is dead.
+        const ready = await preview.downloadTicket()
+        const response = await fetch(apiUrl(ready.url), { credentials: 'omit' }).catch(
+          (error: unknown) => {
+            preview.ticketFailed(ready)
+            throw error
+          },
+        )
+        if (!response.ok) {
+          preview.ticketFailed(ready)
+          throw new Error(`HTTP ${response.status}`)
+        }
         saveBlob(await response.blob(), ready.name || name)
-        renewTicket.current = false
       } else if (preview.completeText !== null) {
         saveBlob(new Blob([preview.completeText], { type: 'text/plain;charset=utf-8' }), name)
       }
     } catch {
-      renewTicket.current = byTicket
       toast.error(fill(t('files.download.failed'), { name: fileName }))
     } finally {
       setDownloading(false)
