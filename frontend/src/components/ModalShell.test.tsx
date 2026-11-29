@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
-import { ModalShell } from './ModalShell'
+import { ModalShell, setModalFocusFallback } from './ModalShell'
 
 function ModalHarness() {
   const [open, setOpen] = useState(false)
@@ -159,6 +159,43 @@ describe('ModalShell', () => {
     fireEvent.click(close)
     expect(kept).toHaveFocus()
     trigger.remove()
+  })
+
+  it('hands lost focus to the app fallback when its trigger is gone', () => {
+    const fallback = vi.fn()
+    setModalFocusFallback(fallback)
+    try {
+      render(<ModalHarness />)
+      const trigger = screen.getByRole('button', { name: 'Open dialog' })
+      // The trigger lives in content that leaves while the dialog is up (a
+      // sheet closed by the one-sheet rule as this one opened).
+      const gone = document.createElement('button')
+      document.body.appendChild(gone)
+      gone.focus()
+      fireEvent.click(trigger)
+      gone.remove()
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(fallback).toHaveBeenCalledOnce()
+    } finally {
+      setModalFocusFallback(null)
+    }
+  })
+
+  it('does not call the fallback when focus returns to its trigger or stayed elsewhere', () => {
+    const fallback = vi.fn()
+    setModalFocusFallback(fallback)
+    try {
+      render(<ModalHarness />)
+      const trigger = screen.getByRole('button', { name: 'Open dialog' })
+      trigger.focus()
+      fireEvent.click(trigger)
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+      expect(trigger).toHaveFocus()
+      expect(fallback).not.toHaveBeenCalled()
+    } finally {
+      setModalFocusFallback(null)
+    }
   })
 
   it('swallows Escape and backdrop presses when the dialog is not dismissible', () => {

@@ -4,6 +4,7 @@ import { StrictMode, useEffect } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { KeyboardShortcutProvider } from '@/components/KeyboardShortcuts'
+import { ModalShell } from '@/components/ModalShell'
 import { useUi } from '~/stores/ui'
 import {
   resetWorkspacePanelForTests,
@@ -101,6 +102,23 @@ function Frame() {
   )
 }
 
+/** Jobs, as the app draws it: a modal shell while `jobsOpen`. */
+function JobsStandIn() {
+  const open = useUi((s) => s.jobsOpen)
+  if (!open) return null
+  return (
+    <ModalShell
+      role="dialog"
+      labelledBy="jobs-title"
+      overlayClassName="jobs-overlay"
+      onClose={() => useUi.getState().closeJobs()}
+    >
+      <h2 id="jobs-title">Scheduled jobs</h2>
+      <button type="button">New job</button>
+    </ModalShell>
+  )
+}
+
 function Shortcuts() {
   useWorkspaceShortcuts('App')
   return null
@@ -113,6 +131,7 @@ function mount({ chat = true, strict = false }: { chat?: boolean; strict?: boole
         <button type="button">Opener</button>
         {chat ? <Frame /> : null}
         <WorkspacePanelHost />
+        <JobsStandIn />
         <Shortcuts />
       </KeyboardShortcutProvider>
     </MemoryRouter>
@@ -540,6 +559,21 @@ describe('workspace panel focus and dismissal', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(settingsField).toHaveFocus()
     settingsField.remove()
+  })
+
+  it('Jobs opened over a sheet, then Escape: focus goes to the composer, not the page body', async () => {
+    frameWidth = 680
+    mount()
+    act(() => panel().show('files'))
+    await waitFor(() => expect(document.activeElement).toBe(tab('Files')))
+    act(() => useUi.getState().openJobs())
+    expect(panel().open).toBe(false)
+    const jobs = await screen.findByRole('dialog', { name: 'Scheduled jobs' })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'New job' })).toHaveFocus())
+    const before = useUi.getState().composerFocusRequest
+    fireEvent.keyDown(jobs, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(useUi.getState().composerFocusRequest).toBe(before + 1)
   })
 
   it('Close returns focus to the control that opened the panel', async () => {

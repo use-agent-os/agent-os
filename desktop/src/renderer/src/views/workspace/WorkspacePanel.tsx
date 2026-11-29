@@ -22,7 +22,7 @@ import {
 import { createPortal } from 'react-dom'
 import { useLocation } from 'react-router'
 import { formatCombo, useKeyboardShortcut } from '@/components/KeyboardShortcuts'
-import { ModalShell } from '@/components/ModalShell'
+import { ModalShell, setModalFocusFallback } from '@/components/ModalShell'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
 import { useUi } from '~/stores/ui'
@@ -129,6 +129,7 @@ export function WorkspacePanelHost() {
   }
 
   useWorkspaceKeys(host)
+  useModalFocusFallback()
 
   // The one-sheet rule from this side: Jobs, Skills and Settings close a
   // sheet-presented panel as they open, but a panel beside the chat can turn
@@ -156,6 +157,20 @@ export function WorkspacePanelHost() {
       </AnimatePresence>
     </>
   )
+}
+
+/**
+ * The app's place for focus that has nowhere to go: the chat composer. A
+ * sheet opened over a sheet-presented panel (Jobs, Skills, Settings) takes
+ * the panel down with it (the one-sheet rule), and with it the control the
+ * sheet would hand focus back to on close. The shell owns this, as the one
+ * component that closes sheets out from under each other.
+ */
+function useModalFocusFallback() {
+  useEffect(() => {
+    setModalFocusFallback(() => useUi.getState().requestComposerFocus())
+    return () => setModalFocusFallback(null)
+  }, [])
 }
 
 /** The sheet card: the modal shell, with the host moved into it. */

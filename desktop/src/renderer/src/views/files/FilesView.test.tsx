@@ -455,6 +455,70 @@ describe('one pane or two', () => {
     expect(screen.getByRole('tree')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Back to files' })).toBeNull()
   })
+
+  describe('when the tab narrows from two panes to one', () => {
+    const resized = new Set<ResizeObserverCallback>()
+    beforeEach(() => {
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          constructor(private cb: ResizeObserverCallback) {}
+          observe() {
+            resized.add(this.cb)
+          }
+          disconnect() {
+            resized.delete(this.cb)
+          }
+          unobserve() {}
+        },
+      )
+    })
+    afterEach(() => {
+      resized.clear()
+      vi.unstubAllGlobals()
+    })
+    const narrow = () => {
+      paneWidth = 400
+      act(() => {
+        for (const cb of resized) cb([], {} as ResizeObserver)
+      })
+    }
+
+    it('moves focus from the tree, which goes away, to the file shown', async () => {
+      paneWidth = 760
+      const user = userEvent.setup()
+      mount()
+      await user.click(await row('notes.md'))
+      expect(await screen.findByRole('heading', { name: 'Notes' })).toBeInTheDocument()
+      const notes = screen.getByRole('treeitem', { name: 'notes.md' })
+      act(() => notes.focus())
+      narrow()
+      expect(screen.queryByRole('tree')).toBeNull()
+      expect(document.querySelector('.files-preview__body')).toHaveFocus()
+    })
+
+    it('moves focus from the preview, which goes away, to the tree', async () => {
+      paneWidth = 760
+      const user = userEvent.setup()
+      mount()
+      await user.click(await row('docs'))
+      await user.click(await row('index.md'))
+      await screen.findByText('setup')
+      // A breadcrumb shows its folder in the tree; the file stays beside it.
+      const crumb = within(screen.getByRole('navigation', { name: 'File path' })).getByRole(
+        'button',
+        { name: 'docs' },
+      )
+      await user.click(crumb)
+      await waitFor(() => expect(screen.getByRole('treeitem', { name: 'docs' })).toHaveFocus())
+      const copy = screen.getByRole('button', { name: 'Copy path' })
+      act(() => copy.focus())
+      narrow()
+      expect(screen.queryByRole('heading', { name: 'Notes' })).toBeNull()
+      expect(document.activeElement).not.toBe(document.body)
+      expect(screen.getByRole('tree').contains(document.activeElement)).toBe(true)
+    })
+  })
 })
 
 describe('reveal', () => {

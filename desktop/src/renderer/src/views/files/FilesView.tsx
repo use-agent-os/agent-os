@@ -272,6 +272,28 @@ function FilesBrowser({
     [files, split],
   )
 
+  // One pane or two decides which panes exist: a pane that goes away takes
+  // its focused control with it. Whether focus was in the tab is read on the
+  // render that flips, while the old panes are still in the document; once
+  // they are gone, focus moves to what is left (the file, else the tree).
+  const [seenSplit, setSeenSplit] = useState(split)
+  const focusAcrossFlip = useRef(false)
+  if (seenSplit !== split) {
+    setSeenSplit(split)
+    const active = document.activeElement
+    focusAcrossFlip.current = Boolean(active && box.current?.contains(active))
+  }
+  useLayoutEffect(() => {
+    if (!focusAcrossFlip.current) return
+    focusAcrossFlip.current = false
+    const active = document.activeElement
+    if (active && active !== document.body && box.current?.contains(active)) return
+    const rows = box.current?.querySelectorAll<HTMLElement>('[data-tree-row]') ?? []
+    const row =
+      Array.from(rows).find((el) => el.getAttribute('aria-selected') === 'true') ?? rows[0]
+    ;(body.current ?? row)?.focus({ preventScroll: true })
+  }, [split])
+
   const back = useCallback(() => {
     files.showTree()
     if (view.selected) {

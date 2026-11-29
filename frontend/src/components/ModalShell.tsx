@@ -13,6 +13,18 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(',')
 
+/**
+ * Where focus goes when a dialog closes with focus lost and its trigger gone
+ * (the trigger lived in content that left while the dialog was up). An app
+ * registers its usual place once, at startup: the desktop's chat composer.
+ * Unset, focus is left where the browser puts it.
+ */
+let focusFallback: (() => void) | null = null
+
+export function setModalFocusFallback(fallback: (() => void) | null): void {
+  focusFallback = fallback
+}
+
 function focusableElements(panel: HTMLElement): HTMLElement[] {
   return Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
     (element) => !element.closest('[inert], [aria-hidden="true"]'),
@@ -78,7 +90,9 @@ export function ModalShell({
       // was leaving (its content moved elsewhere, another view opened) stays.
       const active = document.activeElement
       const lost = !active || active === document.body || (panel?.contains(active) ?? false)
-      if (lost && previousFocus?.isConnected) previousFocus.focus()
+      if (!lost) return
+      if (previousFocus?.isConnected) previousFocus.focus()
+      else focusFallback?.()
     }
   }, [])
 
