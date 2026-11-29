@@ -1,7 +1,7 @@
 # Support
 
-AgentOS support happens through public repository channels unless the report
-is security-sensitive.
+AgentOS support happens through public repository channels and the community
+Discord unless the report is security-sensitive.
 
 ## Where to Ask
 
@@ -9,6 +9,8 @@ is security-sensitive.
 - Use the feature request template for scoped product requests.
 - Use pull requests for focused fixes with public tests.
 - Use `SECURITY.md` for suspected vulnerabilities.
+- Use the [AgentOS Discord](https://discord.gg/PUKKdtkn5d) for quick questions
+  and setup help. Bugs still belong in GitHub Issues so they can be tracked.
 
 ## What to Include
 
