@@ -1,3 +1,4 @@
+import { CONNECTION_GRACE_MS } from '@/lib/gateway-methods'
 import { resetFilesForTests } from '@/lib/workspace-files-view'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
@@ -20,7 +21,18 @@ const rpc = {
     return reply(params)
   }),
   waitForConnection: vi.fn(async () => {}),
-  on: () => () => {},
+  // The connection's state, as the shared client reports it (`_state`).
+  state: 'connected' as string,
+  listeners: new Set<(state: string) => void>(),
+  on(event: string, handler: (state: string) => void) {
+    if (event !== '_state') return () => {}
+    rpc.listeners.add(handler)
+    return () => rpc.listeners.delete(handler)
+  },
+  setState(state: string) {
+    rpc.state = state
+    for (const handler of [...rpc.listeners]) handler(state)
+  },
   methods: null as readonly string[] | null,
 }
 vi.mock('@/app/providers', () => ({ useRpc: () => rpc }))
@@ -128,6 +140,7 @@ beforeEach(() => {
   resetFilesForTests()
   rpc.call.mockClear()
   rpc.methods = null
+  rpc.state = 'connected'
   replies.clear()
   replies.set('workspace.files.list', ({ path = '', agentId = '' }) => {
     const tree = TREES[agentId] ?? {}
@@ -206,6 +219,30 @@ describe('gating', () => {
     useGateway.setState({ status: { ...STOPPED_GATEWAY, state: 'starting' } })
     mount()
     expect(screen.getByText('Waiting for the gateway')).toBeInTheDocument()
+  })
+})
+
+describe('connection', () => {
+  it('shows the offline state when the connection drops, past a short grace, and comes back', async () => {
+    mount()
+    await row('notes.md')
+    vi.useFakeTimers()
+    act(() => rpc.setState('disconnected'))
+    act(() => {
+      vi.advanceTimersByTime(CONNECTION_GRACE_MS - 500)
+    })
+    // A short drop does not flash the offline state.
+    expect(screen.getByRole('tree')).toBeInTheDocument()
+    act(() => {
+      vi.advanceTimersByTime(500)
+    })
+    // A gateway the app did not start: its supervisor still says running.
+    expect(useGateway.getState().status.state).toBe('running')
+    expect(screen.getByText('Not connected to the gateway')).toBeInTheDocument()
+    expect(screen.queryByRole('tree')).toBeNull()
+    vi.useRealTimers()
+    act(() => rpc.setState('connected'))
+    expect(await row('notes.md')).toBeInTheDocument()
   })
 })
 

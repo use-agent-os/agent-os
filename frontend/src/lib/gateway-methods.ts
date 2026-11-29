@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { useRpc } from '@/app/providers'
 
 // What the connected gateway offers, and whether the console is in front:
@@ -33,6 +33,36 @@ export function useGatewayMethods(): readonly string[] | null {
     () => (rpc as { methods?: readonly string[] | null }).methods ?? null,
     () => null,
   )
+}
+
+/** How long the connection may be down before a view says it is offline. */
+export const CONNECTION_GRACE_MS = 3_000
+
+/**
+ * Whether the console is connected to the gateway, from the RPC client's own
+ * connection state (the honest signal: whoever started the gateway, a closed
+ * socket says it is gone). A drop shorter than `graceMs` (a reconnect, a
+ * gateway restarting in place) still reads as connected, so a view does not
+ * flash its offline state. A client that reports no state (a test double)
+ * reads as connected.
+ */
+export function useGatewayConnected(graceMs: number = CONNECTION_GRACE_MS): boolean {
+  const rpc = useRpc()
+  const state = useSyncExternalStore(
+    (onChange) => rpc.on('_state', onChange),
+    () => (rpc as { state?: unknown }).state,
+    () => undefined,
+  )
+  const up = state === undefined || state === 'connected'
+  // Set only by the timer; a connection that is back clears it while rendering.
+  const [lapsed, setLapsed] = useState(false)
+  if (up && lapsed) setLapsed(false)
+  useEffect(() => {
+    if (up) return
+    const id = window.setTimeout(() => setLapsed(true), graceMs)
+    return () => window.clearTimeout(id)
+  }, [up, graceMs])
+  return up || !lapsed
 }
 
 /** Whether the page is in front: a hidden page stops polling. */

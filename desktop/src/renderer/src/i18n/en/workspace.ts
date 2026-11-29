@@ -27,6 +27,11 @@ export const workspace = {
   // Both tabs: the too-old, turned-off and attach states.
   'workspace.openSettings': 'Open Settings',
 
+  // Both tabs, while the gateway cannot be reached (views/workspace/offline.tsx).
+  'workspace.offline.body': 'The gateway is not running. Start it from the sidebar.',
+  'workspace.offline.lost': 'Not connected to the gateway',
+  'workspace.offline.lost.body': 'This tab comes back by itself once the gateway answers again.',
+
   // Shared parts (views/workspace/parts.tsx), used by both tabs.
   'workspace.cmd.copy': 'Copy command',
   'workspace.cmd.copied': 'Command copied',

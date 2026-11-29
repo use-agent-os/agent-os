@@ -1,7 +1,10 @@
+import { CONNECTION_GRACE_MS } from '@/lib/gateway-methods'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { STOPPED_GATEWAY } from '@shared/gateway'
+import { useGateway } from '~/stores/gateway'
 import { useUi } from '~/stores/ui'
 import { BrowserView, type BrowserViewProps } from './BrowserView'
 
@@ -16,7 +19,18 @@ const rpc = {
     return reply(params)
   }),
   waitForConnection: vi.fn(async () => {}),
-  on: () => () => {},
+  // The connection's state, as the shared client reports it (`_state`).
+  state: 'connected' as string,
+  listeners: new Set<(state: string) => void>(),
+  on(event: string, handler: (state: string) => void) {
+    if (event !== '_state') return () => {}
+    rpc.listeners.add(handler)
+    return () => rpc.listeners.delete(handler)
+  },
+  setState(state: string) {
+    rpc.state = state
+    for (const handler of [...rpc.listeners]) handler(state)
+  },
   methods: null as readonly string[] | null,
 }
 vi.mock('@/app/providers', () => ({ useRpc: () => rpc }))
@@ -100,6 +114,8 @@ function setVisibility(state: 'visible' | 'hidden') {
 beforeEach(() => {
   rpc.call.mockClear()
   rpc.methods = null
+  rpc.state = 'connected'
+  useGateway.setState({ status: { ...STOPPED_GATEWAY, state: 'running' } })
   replies.clear()
   replies.set('browser.status', () => STATUS)
   replies.set('browser.snapshot', () => SNAPSHOT)
@@ -376,6 +392,38 @@ describe('BrowserView with a running browser', () => {
     rerender({ sessionKey: 'agent:main:b' })
     expect(screen.queryByRole('img')).toBeNull()
     expect(await screen.findByText('No browser running')).toBeInTheDocument()
+  })
+})
+
+describe('BrowserView connection', () => {
+  it('shows the offline state instead of a picture marked live once the connection is gone', async () => {
+    mount()
+    await picture()
+    expect(within(footer()).getByText('Live')).toBeInTheDocument()
+    vi.useFakeTimers()
+    act(() => rpc.setState('disconnected'))
+    act(() => {
+      vi.advanceTimersByTime(CONNECTION_GRACE_MS - 500)
+    })
+    expect(screen.getByRole('img')).toBeInTheDocument()
+    act(() => {
+      vi.advanceTimersByTime(500)
+    })
+    expect(screen.getByText('Not connected to the gateway')).toBeInTheDocument()
+    expect(screen.queryByText('Live')).toBeNull()
+    expect(screen.queryByRole('img')).toBeNull()
+    vi.useRealTimers()
+    act(() => rpc.setState('connected'))
+    await picture()
+    expect(within(footer()).getByText('Live')).toBeInTheDocument()
+  })
+
+  it('shows the offline state while the gateway the app runs is off', async () => {
+    useGateway.setState({ status: { ...STOPPED_GATEWAY, state: 'stopped' } })
+    mount()
+    expect(screen.getByText('Gateway off')).toBeInTheDocument()
+    await settle()
+    expect(rpc.call).not.toHaveBeenCalled()
   })
 })
 

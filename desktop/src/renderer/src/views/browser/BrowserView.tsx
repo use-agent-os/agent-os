@@ -31,6 +31,7 @@ import { t, type MessageKey } from '~/i18n'
 import { desktopApi } from '~/lib/desktop-api'
 import { useUi } from '~/stores/ui'
 import type { SettingsSection } from '~/views/settings/sections'
+import { OfflineScreen, useWorkspaceOffline } from '../workspace/offline'
 import { Banner, IconButton, Seg, StateScreen, Wait, type BannerProps } from '../workspace/parts'
 import { clockTime, fill, liveState, richParts, rovingTarget, watchFade } from './logic'
 
@@ -51,6 +52,16 @@ const BROWSER_TOOL = { methods: BROWSER_TOOL_METHODS }
  */
 export function BrowserView({ sessionKey, active }: BrowserViewProps) {
   const methods = useGatewayMethods()
+  const offline = useWorkspaceOffline()
+  // As Files: an unreachable gateway is the whole tab, not a stale picture
+  // still marked live. The session's picture comes back with the gateway.
+  if (offline) {
+    return (
+      <div className="bv">
+        <OfflineScreen reason={offline} />
+      </div>
+    )
+  }
   if (sessionKey === null) {
     return (
       <div className="bv">

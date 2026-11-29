@@ -58,8 +58,6 @@ export const files = {
   'files.blocked.hardlink.short': 'hard link',
   'files.blocked.other': 'This item cannot be opened.',
 
-  'files.offline.body': 'The gateway is not running. Start it from the sidebar.',
-
   'files.error.outdated.title': 'Update the engine to browse files',
   'files.error.outdated.body':
     'This engine is older than the file browser. Update it in Settings › About.',

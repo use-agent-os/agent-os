@@ -16,7 +16,6 @@ import {
   RefreshCw,
   Search,
   TriangleAlert,
-  Unplug,
   X,
 } from 'lucide-react'
 import {
@@ -31,8 +30,8 @@ import {
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
 import { useNow } from '~/lib/use-now'
-import { useGateway } from '~/stores/gateway'
 import { useUi } from '~/stores/ui'
+import { OfflineScreen, useWorkspaceOffline } from '~/views/workspace/offline'
 import { IconButton, StateScreen } from '~/views/workspace/parts'
 import { FilePreview, type MarkdownMode } from './FilePreview'
 import { FileTree } from './FileTree'
@@ -78,7 +77,7 @@ interface PendingReveal {
  * and the same state follows a METHOD_NOT_FOUND.
  */
 export function FilesView({ sessionKey, agentId, active, reveal }: FilesViewProps) {
-  const gatewayState = useGateway((s) => s.status.state)
+  const offline = useWorkspaceOffline()
   const methods = useGatewayMethods()
   const viewKey = filesViewKey(sessionKey, agentId)
 
@@ -101,18 +100,10 @@ export function FilesView({ sessionKey, agentId, active, reveal }: FilesViewProp
   const live =
     pending && pending.viewKey === viewKey && !revealHandled(pending.reveal) ? pending.reveal : null
 
-  if (gatewayState !== 'running') {
+  if (offline) {
     return (
       <div className="files" data-mode="tree">
-        <StateScreen
-          icon={Unplug}
-          title={
-            gatewayState === 'starting'
-              ? t('chat.waitingGateway')
-              : t(`gateway.state.${gatewayState}`)
-          }
-          body={t('files.offline.body')}
-        />
+        <OfflineScreen reason={offline} />
       </div>
     )
   }
