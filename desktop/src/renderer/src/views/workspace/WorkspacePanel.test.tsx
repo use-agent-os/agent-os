@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { useEffect } from 'react'
+import { StrictMode, useEffect } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { KeyboardShortcutProvider } from '@/components/KeyboardShortcuts'
@@ -106,8 +106,8 @@ function Shortcuts() {
   return null
 }
 
-function mount({ chat = true }: { chat?: boolean } = {}) {
-  return render(
+function mount({ chat = true, strict = false }: { chat?: boolean; strict?: boolean } = {}) {
+  const tree = (
     <MemoryRouter initialEntries={[chat ? '/sessions/agent%3Amain%3Awebchat%3Ac1' : '/flows']}>
       <KeyboardShortcutProvider>
         <button type="button">Opener</button>
@@ -115,8 +115,10 @@ function mount({ chat = true }: { chat?: boolean } = {}) {
         <WorkspacePanelHost />
         <Shortcuts />
       </KeyboardShortcutProvider>
-    </MemoryRouter>,
+    </MemoryRouter>
   )
+  // The app renders under StrictMode: effects run, are cleaned up and run again.
+  return render(strict ? <StrictMode>{tree}</StrictMode> : tree)
 }
 
 const panel = () => useWorkspacePanel.getState()
@@ -231,6 +233,43 @@ describe('workspace panel presentations', () => {
     expect(scroller.scrollTop).toBe(120)
     expect(seen.mounts.files).toBe(1)
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+})
+
+describe('workspace panel under StrictMode', () => {
+  it('expand keeps focus on the same control, now Dock, after the shell focused its first', async () => {
+    mount({ strict: true })
+    act(() => panel().show('files'))
+    const expand = screen.getByRole('button', { name: 'Expand over the window' })
+    act(() => expand.focus())
+    fireEvent.click(expand)
+    await screen.findByRole('dialog', { name: 'Workspace' })
+    const dock = screen.getByRole('button', { name: 'Dock beside the chat' })
+    await waitFor(() => expect(dock).toHaveFocus())
+    // And it stays there once the shell and the panel are done.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    expect(dock).toHaveFocus()
+  })
+
+  it('a deliberate open focuses the selected tab in a sheet', async () => {
+    frameWidth = 680
+    mount({ strict: true })
+    act(() => panel().show('browser'))
+    await waitFor(() => expect(tab('Browser')).toHaveFocus())
+  })
+
+  it('docking keeps focus on the control in the panel', async () => {
+    mount({ strict: true })
+    act(() => panel().show('files'))
+    act(() => panel().setExpanded(true))
+    await screen.findByRole('dialog', { name: 'Workspace' })
+    const filter = screen.getByRole('textbox', { name: 'Filter by name' })
+    act(() => filter.focus())
+    act(() => panel().setExpanded(false))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(filter).toHaveFocus()
   })
 })
 

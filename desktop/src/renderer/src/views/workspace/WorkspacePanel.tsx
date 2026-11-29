@@ -164,20 +164,27 @@ function SheetCard({ host, swap }: { host: HTMLElement; swap: boolean }) {
   const present = useIsPresent()
   const close = useWorkspacePanel((s) => s.close)
   const [swapIn] = useState(swap)
+  // The control that had focus when the host moved in, until it has it back.
+  // Kept outside the effect: a cleanup (StrictMode runs every effect twice,
+  // a re-render runs this one again) cancels the tick but not the debt, and
+  // the host is already here the second time, so the move reports nothing.
+  const refocus = useRef<HTMLElement | null>(null)
 
   useLayoutEffect(() => {
     const card = marker.current?.parentElement
     if (!card || !present) return
     markCard(card, { presentation: 'sheet' })
     const focused = claimHost(host, card)
+    if (focused) refocus.current = focused
     // The shell focuses its first button once mounted; a control that had
     // focus before the move gets it back after that.
-    if (focused) {
-      const id = window.setTimeout(() => {
-        if (focused.isConnected) focused.focus({ preventScroll: true })
-      }, 0)
-      return () => window.clearTimeout(id)
-    }
+    const target = refocus.current
+    if (!target) return
+    const id = window.setTimeout(() => {
+      refocus.current = null
+      if (target.isConnected) target.focus({ preventScroll: true })
+    }, 0)
+    return () => window.clearTimeout(id)
   })
   // Side to sheet: the card is at full strength on its first frame; only the
   // scrim fades in. Cleared afterwards, so a later close plays the shell's exit.
