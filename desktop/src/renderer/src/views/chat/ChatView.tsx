@@ -62,7 +62,7 @@ import { useAcpSession } from './useAcpSession'
 import { useDeskInstruments, type DeskProps } from '~/views/trading/desk/useDeskInstruments'
 import { useTradeLedger } from '~/views/trading/desk/useTradeLedger'
 import type { Token } from '~/views/trading/types'
-import { coalesce } from '~/views/workspace/coalesce'
+import { coalesceByKey } from '~/views/workspace/coalesce'
 import { WorkspacePanelToggle } from '~/views/workspace/WorkspacePanel'
 
 const NEW_CHAT_COMBO = 'mod+shift+o'
@@ -306,19 +306,26 @@ function ConnectedChat({
   const openBrowser = useCallback((opener: HTMLElement) => {
     useWorkspacePanel.getState().show('browser', opener)
   }, [])
-  // A write tool finished: the bound agent's listings and reads are dropped
-  // and what is on screen refetched, at most once per 500 ms.
+  // A write tool finished: the writing agent's listings and reads are dropped
+  // and what is on screen refetched, at most once per 500 ms per agent. The
+  // write is this conversation's, so its agent is read when it arrives, and a
+  // refresh queued for it stays its own if the user switches to another
+  // agent's session (or leaves the chat) before it runs.
   // One client at run time (the build dedupes react-query); the types come
   // from two installs, which differ only in a private brand.
   const queryClient = useQueryClient() as unknown as Parameters<typeof invalidateWorkspace>[0]
+  const writer = useRef(agentId)
+  useLayoutEffect(() => {
+    writer.current = agentId
+  }, [agentId])
   const [workspaceWrites] = useState(() =>
-    coalesce(
-      () => void invalidateWorkspace(queryClient, useWorkspacePanel.getState().agentId),
-      WORKSPACE_WRITE_MS,
-    ),
+    coalesceByKey((agent) => void invalidateWorkspace(queryClient, agent), WORKSPACE_WRITE_MS),
   )
-  useEffect(() => () => workspaceWrites.cancel(), [workspaceWrites])
-  const onWorkspaceWrite = useCallback(() => workspaceWrites.call(), [workspaceWrites])
+  useEffect(() => () => workspaceWrites.flush(), [workspaceWrites])
+  const onWorkspaceWrite = useCallback(
+    () => workspaceWrites.call(writer.current),
+    [workspaceWrites],
+  )
 
   // The desk's ledger decorates the same element the transcript renders into;
   // its seams must be handed to the transcript before it mounts. Created for

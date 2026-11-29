@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { createRef } from 'react'
-import { MemoryRouter, Route, Routes } from 'react-router'
+import { createRef, useEffect } from 'react'
+import { MemoryRouter, Route, Routes, useNavigate, type NavigateFunction } from 'react-router'
 import { toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BrowserOpen, WorkspacePathOpen } from '@/views/chat/transcript/tools'
@@ -62,14 +62,26 @@ vi.mock('@/views/chat/useTranscript', () => ({
 }))
 
 let client: QueryClient
+const router: { navigate: NavigateFunction | null } = { navigate: null }
+
+function Navigator() {
+  const navigate = useNavigate()
+  useEffect(() => {
+    router.navigate = navigate
+  }, [navigate])
+  return null
+}
+const navigate = (to: string) => router.navigate!(to)
 
 function mount(key = KEY) {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <MemoryRouter initialEntries={[`/sessions/${encodeURIComponent(key)}`]}>
       <QueryClientProvider client={client}>
+        <Navigator />
         <Routes>
           <Route path="/sessions/:key?" element={<ChatView desk={null} />} />
+          <Route path="/flows" element={null} />
         </Routes>
       </QueryClientProvider>
     </MemoryRouter>,
@@ -187,6 +199,55 @@ describe('ChatView · workspace panel', () => {
     })
     // The writes inside the window are not lost: one more refresh at its end.
     expect(invalidate).toHaveBeenCalledTimes(2)
+  })
+
+  it('a queued write refresh goes to the agent that wrote, after a switch to another agent', () => {
+    vi.useFakeTimers()
+    mount()
+    const invalidate = vi.spyOn(client, 'invalidateQueries')
+    act(() => seen.onWorkspaceWrite!())
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['workspace-files', 'research'] })
+    act(() => {
+      vi.advanceTimersByTime(100)
+      seen.onWorkspaceWrite!()
+    })
+    expect(invalidate).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      void navigate(`/sessions/${encodeURIComponent('agent:ops:webchat:o1')}`)
+    })
+    expect(panel().agentId).toBe('ops')
+    invalidate.mockClear()
+    act(() => {
+      vi.advanceTimersByTime(400)
+    })
+    // research's second write lands on research's cache, not on ops'.
+    expect(invalidate.mock.calls).toEqual([[{ queryKey: ['workspace-files', 'research'] }]])
+
+    // A write in the new session is the new agent's, with its own window.
+    invalidate.mockClear()
+    act(() => seen.onWorkspaceWrite!())
+    expect(invalidate.mock.calls).toEqual([[{ queryKey: ['workspace-files', 'ops'] }]])
+  })
+
+  it('a queued write refresh still lands when the chat goes away first', () => {
+    vi.useFakeTimers()
+    mount()
+    const invalidate = vi.spyOn(client, 'invalidateQueries')
+    act(() => {
+      seen.onWorkspaceWrite!()
+      vi.advanceTimersByTime(100)
+      seen.onWorkspaceWrite!()
+    })
+    expect(invalidate).toHaveBeenCalledTimes(1)
+    act(() => {
+      void navigate('/flows')
+    })
+    act(() => {
+      vi.advanceTimersByTime(1000)
+    })
+    expect(invalidate).toHaveBeenCalledTimes(2)
+    expect(invalidate).toHaveBeenLastCalledWith({ queryKey: ['workspace-files', 'research'] })
   })
 
   it('puts the panel toggle last among the session actions', () => {
