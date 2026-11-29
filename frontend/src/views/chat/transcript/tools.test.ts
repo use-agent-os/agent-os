@@ -462,6 +462,26 @@ describe('tool-row actions', () => {
     expect(openWorkspacePath).toHaveBeenCalledWith('report/q3.md', button)
   })
 
+  it('offers no file to open on a row whose tool failed, live or from history', () => {
+    const { body, renderer } = withActions()
+    runLive(renderer, 'list_dir', { path: 'no/such/dir' }, { result: 'not found', is_error: true })
+    expect(lineOf(row(body, 'id-list_dir'))).toBeNull()
+    // A browser row keeps Open in Browser, whatever its result.
+    runLive(renderer, 'browser', { action: 'open', url: 'https://x.test' }, { is_error: true })
+    expect(buttons(body).map((b) => b.textContent)).toEqual(['Open in Browser'])
+
+    const history = withActions()
+    const segments = [
+      { type: 'tool_use', tool_use_id: 'h1', name: 'read_file', input: { path: 'gone.md' } },
+      { type: 'tool_result', tool_use_id: 'h1', content: 'no such file', is_error: true },
+      { type: 'tool_use', tool_use_id: 'h2', name: 'read_file', input: { path: 'here.md' } },
+      { type: 'tool_result', tool_use_id: 'h2', content: 'ok' },
+    ]
+    const render = { stripText: (text: string) => text, renderText: () => {} }
+    history.renderer.reconstructToolCalls(history.body.parentElement!, segments, render)
+    expect(buttons(history.body).map((b) => b.dataset.path)).toEqual(['here.md'])
+  })
+
   it('offers at most five paths, each named by its file', () => {
     const { body, renderer, openWorkspacePath } = withActions()
     const files = ['a.py', 'b.py', 'c.py', 'd.py', 'e.py', 'f.py', 'g.py'].map((f) => `src/${f}`)
@@ -494,7 +514,7 @@ describe('tool-row actions', () => {
     expect(buttons(body).map((b) => b.dataset.path)).toEqual(['docs/x.md'])
   })
 
-  it('puts the actions on a row whose result is empty, and on a failed row', () => {
+  it('puts the actions on a row whose result is empty, but not on a failed row', () => {
     const { body, renderer } = withActions()
     runLive(renderer, 'list_dir', { path: 'src' }, { result: '' })
     runLive(
@@ -503,9 +523,9 @@ describe('tool-row actions', () => {
       { path: 'src/a.py' },
       { result: 'no match', execution_status: { status: 'error' } },
     )
-    expect(buttons(body).map((b) => b.dataset.path)).toEqual(['src', 'src/a.py'])
+    expect(buttons(body).map((b) => b.dataset.path)).toEqual(['src'])
     expect(lineOf(row(body, 'id-list_dir'))).not.toBeNull()
-    expect(lineOf(row(body, 'id-edit_file'))).not.toBeNull()
+    expect(lineOf(row(body, 'id-edit_file'))).toBeNull()
   })
 
   it('adds the actions once when a result is replayed', () => {

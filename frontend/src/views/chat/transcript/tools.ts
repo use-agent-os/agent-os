@@ -555,15 +555,23 @@ export function createToolRenderer(deps: ToolRendererDeps) {
 
   // One line right after a settled row's <details>, outside it, so the
   // actions show whether the row is open or closed. Added once per row.
-  function attachRowActions(details: HTMLElement, toolName: string, input: unknown): void {
+  function attachRowActions(
+    details: HTMLElement,
+    toolName: string,
+    input: unknown,
+    failed: boolean,
+  ): void {
     const actions = deps.toolRowActions?.()
     if (!actions) return
     // The line is the row's next sibling: a row with no parent has none.
     if (!details.parentElement) return
     if (rowActionsOf(details)) return
-    const paths = actions.openWorkspacePath
-      ? toolFilePaths({ name: toolName, args: toolInputObject(input) })
-      : []
+    // A failed call names a path that may not exist (a list_dir of a missing
+    // folder): no file to open. Open in Browser stays on a browser row.
+    const paths =
+      actions.openWorkspacePath && !failed
+        ? toolFilePaths({ name: toolName, args: toolInputObject(input) })
+        : []
     const browser = Boolean(actions.openBrowser) && isBrowserTool(toolName)
     if (!paths.length && !browser) return
 
@@ -857,7 +865,7 @@ export function createToolRenderer(deps: ToolRendererDeps) {
     // The settled row and its full input: its actions go last, after the result.
     let settled: { details: HTMLElement; input: unknown } | null = null
     const finishRow = () => {
-      if (settled) attachRowActions(settled.details, toolName, settled.input)
+      if (settled) attachRowActions(settled.details, toolName, settled.input, isError)
     }
     if (toolId) {
       const details = findToolDetailsById(body, toolId)
@@ -1103,6 +1111,7 @@ export function createToolRenderer(deps: ToolRendererDeps) {
                 details,
                 resultToolName,
                 seg.input || toolInputById[toolId] || withInput._agentosToolInput,
+                isError,
               )
             }
           }
