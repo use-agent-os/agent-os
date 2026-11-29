@@ -47,7 +47,10 @@ FAKE_KEY = "surplus-test-key-not-real"
 OPENROUTER_KEY = "sk-or-v1-test-key-not-real"
 
 _RUNTIME_SPECS = [spec for spec in list_provider_specs() if spec.runtime_supported]
-_OTHER_PROVIDERS = [spec for spec in _RUNTIME_SPECS if spec.provider_id != "openrouter"]
+# The CLI providers hold no key and call no endpoint: nothing to send anywhere.
+_OTHER_PROVIDERS = [
+    spec for spec in _RUNTIME_SPECS if spec.provider_id != "openrouter" and spec.backend != "cli"
+]
 
 
 @pytest.fixture(autouse=True)

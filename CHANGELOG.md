@@ -7,6 +7,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- Providers **`claude_cli`** and **`codex_cli`**: run AgentOS turns on the
+  Claude Code or Codex CLI you are logged in to, so a turn is covered by your
+  Claude or ChatGPT subscription instead of an API key
+  (`agentos configure provider --provider claude_cli --model sonnet`). The CLI
+  is the model of the AgentOS agent, not a separate coding agent: it gets the
+  AgentOS system prompt and tools, and each tool call it makes is run by the
+  AgentOS engine, with the usual tool policy, approvals, hooks and transcript,
+  then answered to the same running CLI process. The CLI's own tools are off
+  (Claude Code) or fenced in a read-only sandbox with approvals refused
+  (Codex), it loads none of your CLI settings, and follow-up turns resume the
+  CLI's session instead of resending the conversation. AgentOS never reads or
+  stores the CLI's credentials, and removes API-key variables from its
+  environment unless `[cli_providers.<id>] allow_api_key_env` is set.
+  `agentos doctor` and `agentos providers status` report a missing binary or
+  login. New `[cli_providers]` config section; see
+  `docs/providers-and-models.md#subscription-cli-providers`. (#4053)
 - Desktop: a **workspace panel** with two tabs, **Files** and **Browser**. In
   Chat mode it sits to the right of the conversation and the chat stays
   usable beside it: drag, click or use the arrow keys on the edge between

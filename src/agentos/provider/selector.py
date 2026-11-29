@@ -65,6 +65,14 @@ def _build_provider(cfg: ProviderConfig) -> LLMProvider:
     if not spec.runtime_supported:
         raise ProviderBuildError(_unsupported_runtime_message(cfg.provider))
 
+    if spec.backend == "cli":
+        # The CLI owns its login and its endpoint: a key, base URL or proxy
+        # left in the config from another provider is not used, so there is
+        # nothing to refuse either.
+        from .cli import CliProvider
+
+        return CliProvider(spec.provider_id, cfg.model)
+
     base_url = cfg.base_url or spec.default_base_url
 
     # A key (and the conversation) goes only where its provider serves it:

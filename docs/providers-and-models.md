@@ -62,6 +62,7 @@ agentos configure provider --provider openai --model gpt-5.4-mini --api-key-env 
 agentos configure provider --provider anthropic --model claude-sonnet-4-6 --api-key-env ANTHROPIC_API_KEY
 agentos configure provider --provider gemini --model gemini-2.5-flash --api-key-env GEMINI_API_KEY
 agentos configure provider --provider ollama --model llama3.1
+agentos configure provider --provider claude_cli --model sonnet   # Claude subscription, no key
 ```
 
 Prefer environment-variable references for API keys so secrets are not written
@@ -105,10 +106,98 @@ This build exposes onboarding support for:
 - Zhipu / Z.AI
 - Baidu Qianfan
 - Volcengine Ark
+- Claude Code (`claude_cli`) and Codex CLI (`codex_cli`), on a subscription:
+  see [Subscription CLI Providers](#subscription-cli-providers)
 
 The provider registry may contain additional compatible providers for advanced
 or self-hosted setups. Use `agentos providers list` on your install for the
 current catalog.
+
+## Subscription CLI Providers
+
+`claude_cli` and `codex_cli` run AgentOS turns on a vendor CLI you have
+installed and logged in to, so a turn is covered by that subscription (Claude
+Pro/Max, ChatGPT Plus/Pro) instead of an API key:
+
+| Provider | CLI it runs | Log in with | Verified against |
+|---|---|---|---|
+| `claude_cli` | Claude Code (`claude -p`, stream-json) | `claude auth login` | Claude Code 2.1 |
+| `codex_cli` | Codex CLI (`codex exec --json`) | `codex login` | Codex CLI 0.172 |
+
+```sh
+agentos configure provider --provider claude_cli --model sonnet
+agentos configure provider --provider codex_cli --model gpt-6.2-sol
+```
+
+The model is whatever the CLI's own `--model` flag takes (`sonnet`, `opus`,
+`haiku` or a full Claude model id; a Codex model id). There is no API key and
+no `base_url`: AgentOS never reads, stores, refreshes or forwards the CLI's
+credentials. It starts the binary, and the CLI uses its own login.
+
+**The CLI is the model, AgentOS is still the agent.** This is not an
+[ACP harness](acp-agents.md), where a coding agent is handed a task and works
+with its own tools. Here the CLI answers as the model of the AgentOS agent:
+
+- It gets the AgentOS system prompt and the AgentOS tools, and nothing else.
+  Claude Code runs with its built-in tools off (`--tools ""`), no user,
+  project or local settings (so no hooks, plugins or `CLAUDE.md`), and no MCP
+  servers but the one AgentOS provides. Codex cannot drop its built-in tool
+  surface, so it is fenced instead: shell, connectors (apps), web search,
+  plugins, hooks and sub-agents are switched off, your `config.toml` is not
+  loaded, and the run is pinned to a read-only sandbox with approvals set to
+  `never`, so a built-in tool that would write or needs approval is refused
+  by Codex itself.
+- A tool call the CLI makes is not run by the CLI. It arrives at a loopback
+  MCP server AgentOS starts for that turn, the model step ends with an
+  ordinary tool call, and the AgentOS engine runs the tool the way it runs
+  any other: tool policy, approvals, hooks, sandbox, transcript. The result
+  goes back to the same CLI process, which was waiting, and it carries on.
+  Each tool call the CLI makes is one model step in the transcript.
+- Follow-up turns resume the CLI's own session, so only the new message is
+  sent. A gateway restart does not change that. After a turn that failed or
+  was cancelled, a compaction, an edited or forked history, a model change,
+  or when the CLI no longer has the session, AgentOS starts a new one and
+  gives it the recent conversation (`reseed_max_chars`, 12,000 characters by
+  default).
+- The CLI runs in an empty AgentOS directory (`<state>/provider_cli/workdir`),
+  not in the agent's workspace: its own tools are off, so it has no use for
+  the workspace, and it finds no project instruction files to load.
+
+What to know before relying on one:
+
+- **Usage and cost.** Token counts come from the CLI. `billed_cost` stays 0:
+  a subscription turn is not billed per token, and the list-price figure the
+  CLI prints is not a charge. Where AgentOS has a price for the model, the
+  cost it shows is its own estimate of the API-equivalent price.
+- **Side tasks use the CLI too** unless `[auxiliary]` or `[compaction]` name
+  another provider: titles, summaries and recall each start one short CLI
+  process that keeps no session. Point `[auxiliary]` at an API provider if
+  you would rather not spend subscription quota on them.
+- **Router.** Each is a single-model provider, like a local one: with the
+  router on, a tier that names another provider's model is run on the
+  configured `[llm] model`.
+- **API-key variables are removed** from the CLI's environment
+  (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`;
+  `OPENAI_API_KEY`, `CODEX_API_KEY`, `OPENAI_BASE_URL`), along with AgentOS's
+  own secrets and every other credential-shaped variable, so the CLI cannot
+  quietly bill an API account. `allow_api_key_env = true` passes the vendor's
+  own variables through. `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_OAUTH_TOKEN` and
+  `CODEX_HOME` (where each CLI keeps its login) are left alone.
+- **Sessions are the CLI's.** The conversations appear in the CLI's own
+  history (under its config directory), tied to the AgentOS directory above.
+- **Limits.** When the subscription's usage limit is hit the turn fails over
+  to the next provider in the fallback chain, as a rate limit does. A CLI
+  that is not logged in is a configuration error and is not failed over;
+  `agentos doctor` and `agentos providers status` report a missing binary or
+  login. A CLI that prints nothing for `fresh_timeout_s` / `resume_timeout_s`
+  (10 minutes) while no tool is running is stopped and the request retried.
+- **Yours to use.** This drives the official CLI under your own login on
+  your own machine. Whether a given use fits your subscription's terms is
+  between you and the vendor; an API-key provider is the alternative when it
+  does not.
+
+Tuning lives in `[cli_providers]`: see
+[configuration](configuration.md#subscription-cli-providers).
 
 ### OpenCAP routing
 
@@ -417,6 +506,9 @@ Check:
 - proxy settings match your network;
 - router is disabled when debugging one exact provider/model;
 - the provider's circuit breaker is not open (`agentos providers status`);
+- for `claude_cli` / `codex_cli`: the CLI is on the gateway's `PATH` and
+  logged in for the user the gateway runs as (`agentos providers status
+  claude_cli --json` shows `cli.found`, `cli.version` and `cli.loggedIn`);
 - the gateway was restarted after config changes.
 
 ---

@@ -329,24 +329,27 @@ async def _handle_providers_status(params: dict | None, ctx: RpcContext) -> dict
             if probe_models and is_active
             else {"attempted": False, "status": "skipped", "count": 0, "error": None}
         )
-        rows.append(
-            {
-                "providerId": spec.provider_id,
-                "active": is_active,
-                "configured": configured,
-                "buildable": buildable,
-                "model": model,
-                "requiresApiKey": spec.requires_api_key,
-                "apiKeyEnv": api_key_env,
-                "apiKeyConfigured": api_key_configured,
-                "baseUrlConfigured": base_url_configured,
-                "error": error,
-                "modelProbe": probe,
-                "circuitBreaker": _circuit_breaker_row(spec.provider_id, ctx)
-                if is_active
-                else None,
-            }
-        )
+        row: dict[str, Any] = {
+            "providerId": spec.provider_id,
+            "active": is_active,
+            "configured": configured,
+            "buildable": buildable,
+            "model": model,
+            "requiresApiKey": spec.requires_api_key,
+            "apiKeyEnv": api_key_env,
+            "apiKeyConfigured": api_key_configured,
+            "baseUrlConfigured": base_url_configured,
+            "error": error,
+            "modelProbe": probe,
+            "circuitBreaker": _circuit_breaker_row(spec.provider_id, ctx) if is_active else None,
+        }
+        if spec.backend == "cli" and (is_active or provider_filter):
+            # Installed and logged in? Only for the provider in use (or the
+            # one asked about): the check starts the CLI.
+            from agentos.provider.cli.doctor import diagnose_cli
+
+            row["cli"] = (await diagnose_cli(spec.provider_id)).to_payload()
+        rows.append(row)
     return {"activeProvider": active, "providers": rows, "count": len(rows)}
 
 

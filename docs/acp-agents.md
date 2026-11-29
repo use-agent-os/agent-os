@@ -7,6 +7,11 @@ the result back as a normal child session. It talks to each one over the
 the ACP *client*, the harness runs as an ACP *agent* subprocess speaking
 JSON-RPC over stdio.
 
+This page is about handing a task to another agent. To run the AgentOS agent
+itself on a Claude or ChatGPT subscription, with the CLI as its model and
+AgentOS's own tools and approvals unchanged, see
+[Subscription CLI providers](providers-and-models.md#subscription-cli-providers).
+
 Compared with running `codex exec` or `claude -p` in a background shell,
 the ACP route gives you:
 

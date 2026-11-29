@@ -705,6 +705,13 @@ def create_gateway_app(
 
         await run_shutdown_hooks_once(config, "lifespan")
         _close_browser_sessions()
+        # Subscription CLI processes parked on a tool call go with the server.
+        try:
+            from agentos.provider.cli.runs import shutdown_all_runs
+
+            await shutdown_all_runs()
+        except Exception:  # noqa: BLE001 - shutdown must not raise
+            pass
         _record_clean_shutdown(_app)
 
     app = Starlette(

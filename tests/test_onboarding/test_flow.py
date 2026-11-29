@@ -160,6 +160,8 @@ def test_interactive_provider_choice_offers_only_verified_supported_providers():
         "zhipu",
         "qianfan",
         "volcengine",
+        "claude_cli",
+        "codex_cli",
     }
 
 

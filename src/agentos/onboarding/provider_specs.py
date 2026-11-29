@@ -76,6 +76,8 @@ _PROVIDER_LABELS: dict[str, str] = {
     "ovms": "OpenVINO Model Server",
     "volcengine_coding_plan": "Volcengine Coding Plan",
     "byteplus_coding_plan": "BytePlus Coding Plan",
+    "claude_cli": "Claude Code (subscription)",
+    "codex_cli": "Codex CLI (ChatGPT subscription)",
     "openai_codex": "OpenAI Codex (OAuth)",
     "github_copilot": "GitHub Copilot (OAuth)",
 }
@@ -96,15 +98,22 @@ _ONBOARDING_VERIFIED_PROVIDER_IDS = frozenset(
         "zhipu",
         "qianfan",
         "volcengine",
+        "claude_cli",
+        "codex_cli",
     }
 )
 
 _LOCAL_PROVIDER_IDS = frozenset({"ollama", "vllm", "lm_studio", "ovms"})
 _OAUTH_PROVIDER_IDS = frozenset({"openai_codex", "github_copilot"})
+# Vendor CLIs the user installs and logs in to; AgentOS holds no credential.
+_CLI_PROVIDER_LOGIN: dict[str, tuple[str, str]] = {
+    "claude_cli": ("Claude Code CLI (`claude`)", "claude auth login"),
+    "codex_cli": ("Codex CLI (`codex`)", "codex login"),
+}
 
 
 def _deployment_for(spec: ProviderSpec) -> Deployment:
-    if spec.provider_id in _LOCAL_PROVIDER_IDS:
+    if spec.provider_id in _LOCAL_PROVIDER_IDS or spec.provider_id in _CLI_PROVIDER_LOGIN:
         return "local"
     if spec.provider_id in _OAUTH_PROVIDER_IDS:
         return "oauth"
@@ -115,6 +124,13 @@ def _deployment_for(spec: ProviderSpec) -> Deployment:
 
 def _what_you_need(spec: ProviderSpec) -> tuple[str, ...]:
     needs: list[str] = []
+    if spec.provider_id in _CLI_PROVIDER_LOGIN:
+        cli, login = _CLI_PROVIDER_LOGIN[spec.provider_id]
+        return (
+            f"The {cli} installed on this machine and on PATH.",
+            f"A subscription login in that CLI: run `{login}` once.",
+            "A model name the CLI accepts.",
+        )
     if spec.provider_id not in ROUTER_TIER_PROFILE_IDS:
         needs.append(
             "A local model name available from your model server."
@@ -136,7 +152,12 @@ def _what_you_need(spec: ProviderSpec) -> tuple[str, ...]:
     return tuple(needs)
 
 
+_CLI_DEFAULT_MODELS = {"claude_cli": "sonnet", "codex_cli": "gpt-6.2-sol"}
+
+
 def _default_direct_model(provider_id: str) -> str:
+    if provider_id in _CLI_DEFAULT_MODELS:
+        return _CLI_DEFAULT_MODELS[provider_id]
     if provider_id in ROUTER_TIER_PROFILE_IDS:
         tiers = _router_tier_profile_defaults(provider_id)
         tier = tiers.get("c1") or tiers.get("c0") or {}
@@ -152,6 +173,8 @@ def _model_description(spec: ProviderSpec, *, router_supported: bool) -> str:
         )
     if spec.provider_id in _LOCAL_PROVIDER_IDS:
         return "Required local model id. Use a model available from your local model server."
+    if spec.provider_id in _CLI_PROVIDER_LOGIN:
+        return "Required model name, as the CLI's own --model flag takes it."
     return "Required model id for this provider."
 
 

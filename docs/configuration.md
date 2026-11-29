@@ -439,12 +439,57 @@ Onboarding-verified providers include:
 - Zhipu / Z.AI
 - Baidu Qianfan
 - Volcengine Ark
+- Claude Code (`claude_cli`) and Codex CLI (`codex_cli`)
 
 AgentOS also carries provider registry entries for additional
 OpenAI-compatible or self-hosted backends. Use `agentos providers list` on
 your install to see the current catalog.
 
 Read: [`providers-and-models.md`](providers-and-models.md)
+
+### Subscription CLI providers
+
+`provider = "claude_cli"` or `"codex_cli"` runs turns on the Claude Code or
+Codex CLI you are logged in to, instead of an API key
+([what that means](providers-and-models.md#subscription-cli-providers)).
+`[llm]` needs only the provider and a model; `api_key` and `base_url` are not
+used:
+
+```toml
+[llm]
+provider = "claude_cli"
+model = "sonnet"
+```
+
+`[cli_providers.claude_cli]` and `[cli_providers.codex_cli]` tune how the CLI
+is run. Every key is optional:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `command` | `""` | Binary to run. Empty: `claude` / `codex` found on the gateway's `PATH`. Set a full path when the gateway's `PATH` does not have it (a service manager's often does not). |
+| `extra_args` | `[]` | Arguments appended to the command line AgentOS builds, for a flag it does not model. |
+| `fresh_timeout_s` | `600` | Seconds without any output from the CLI, while no tool call is waiting, before the request fails as a timeout (and is retried or failed over): in a new CLI session. |
+| `resume_timeout_s` | `600` | The same, in a resumed CLI session. |
+| `tool_wait_timeout_s` | `1800` | Seconds the CLI process may wait on a tool call the engine never answers (a cancelled turn) before it is stopped. The CLI's own tool timeout is set above this, so an approval can take this long. |
+| `allow_api_key_env` | `false` | Pass the vendor's API-key variables (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`; `OPENAI_API_KEY`, `CODEX_API_KEY`, `OPENAI_BASE_URL`) through to the CLI. Off, they are removed so the CLI uses its subscription login. |
+| `reseed_max_chars` | `12000` | Characters of earlier conversation given to a new CLI session when the previous one cannot be resumed (newest kept). `0` sends only the new message. |
+
+```toml
+[cli_providers.claude_cli]
+command = "/opt/claude/bin/claude"
+
+[cli_providers.codex_cli]
+tool_wait_timeout_s = 3600
+```
+
+Environment form: `AGENTOS_CLI_PROVIDERS_CLAUDE_CLI__COMMAND`,
+`AGENTOS_CLI_PROVIDERS_CODEX_CLI__TOOL_WAIT_TIMEOUT_S`, and so on. The
+section is applied on a config commit, to runs started after it.
+
+State: `<state>/provider_cli/sessions.json` records which CLI session
+continues which AgentOS session (ids and hashes, no content, no credentials;
+at most 2,000 entries, 30 days), and `<state>/provider_cli/workdir` is the
+empty directory the CLIs run in.
 
 ### OpenCAP
 
