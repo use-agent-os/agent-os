@@ -598,3 +598,72 @@ describe('BrowserView action banners', () => {
     expect(document.querySelector('.wsp-banner')).toBeNull()
   })
 })
+
+describe('BrowserView across a session round trip', () => {
+  const OTHER = 'agent:main:s2'
+
+  it('shows an action that fails after the user left the session and came back', async () => {
+    const pending = held<unknown>()
+    replies.set('browser.navigate', () => pending.promise)
+    const view = mount()
+    await picture()
+    const field = screen.getByRole('textbox', { name: 'Address' })
+    await userEvent.clear(field)
+    await userEvent.type(field, 'example.org{Enter}')
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Address' })).toBeDisabled())
+
+    view.rerender({ sessionKey: OTHER })
+    await picture()
+    view.rerender({ sessionKey: 'agent:main:s1' })
+    // Still in flight, and shown as such.
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Address' })).toBeDisabled())
+
+    await act(async () => {
+      pending.fail(new Error('navigation timed out after 45 s'))
+      await Promise.resolve()
+    })
+    const banner = (await screen.findByRole('alert')).closest('.wsp-banner') as HTMLElement
+    expect(banner).toHaveTextContent('Could not do that: navigation timed out after 45 s')
+    // Not another session's error.
+    view.rerender({ sessionKey: OTHER })
+    await picture()
+    expect(document.querySelector('.wsp-banner')).toBeNull()
+  })
+
+  it('shows a failed Start that failed while the user was in another session', async () => {
+    const pending = held<unknown>()
+    replies.set('browser.status', () => ({ ...STATUS, running: false }))
+    replies.set('browser.start', () => pending.promise)
+    const view = mount()
+    await userEvent.click(await screen.findByRole('button', { name: 'Start browser' }))
+    view.rerender({ sessionKey: OTHER })
+    await screen.findByRole('button', { name: 'Start browser' })
+    await act(async () => {
+      pending.fail(new Error('no display'))
+      await Promise.resolve()
+    })
+    view.rerender({ sessionKey: 'agent:main:s1' })
+    expect(await screen.findByText(/no display/)).toBeInTheDocument()
+  })
+
+  it('keeps a dismissed banner dismissed after a round trip', async () => {
+    replies.set('browser.navigate', () => {
+      throw new Error('navigation timed out after 45 s')
+    })
+    const view = mount()
+    await picture()
+    const field = screen.getByRole('textbox', { name: 'Address' })
+    await userEvent.clear(field)
+    await userEvent.type(field, 'example.org{Enter}')
+    const banner = (await screen.findByRole('alert')).closest('.wsp-banner') as HTMLElement
+    await userEvent.click(within(banner).getByRole('button', { name: 'Dismiss' }))
+    expect(document.querySelector('.wsp-banner')).toBeNull()
+
+    view.rerender({ sessionKey: OTHER })
+    await picture()
+    view.rerender({ sessionKey: 'agent:main:s1' })
+    await picture()
+    await settle()
+    expect(document.querySelector('.wsp-banner')).toBeNull()
+  })
+})

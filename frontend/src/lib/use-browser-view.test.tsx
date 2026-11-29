@@ -107,10 +107,13 @@ describe('browser phase', () => {
   })
 })
 
-function setup(rpc: FakeRpc, props: { sessionKey: string | null; active: boolean }) {
-  const queryClient = new QueryClient({
+function setup(
+  rpc: FakeRpc,
+  props: { sessionKey: string | null; active: boolean },
+  queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 0 }, mutations: { retry: false } },
-  })
+  }),
+) {
   const wrapper = ({ children }: { children: ReactNode }) => (
     <RpcContext.Provider value={rpc.asClient()}>
       <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
@@ -420,6 +423,62 @@ describe('useBrowserView', () => {
     expect(result.current.actionError?.message).toBe(`failed for ${other}`)
     rerender({ sessionKey: KEY, active: true })
     await waitFor(() => expect(result.current.actionError?.message).toBe(`failed for ${KEY}`))
+  })
+
+  it('shows a failed action and a failed start to a view mounted again for that session', async () => {
+    // A console may mount one view per session: the view that sent a request
+    // can be gone when it settles, and the next view of the session shows it.
+    const fail: Record<string, () => void> = {}
+    const rpc = browserRpc()
+      .handle(
+        'browser.navigate',
+        () =>
+          new Promise((_resolve, reject) => {
+            fail.navigate = () => reject(new Error('navigation timed out'))
+          }),
+      )
+      .handle(
+        'browser.start',
+        () =>
+          new Promise((_resolve, reject) => {
+            fail.start = () => reject(new Error('no display'))
+          }),
+      )
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 0 }, mutations: { retry: false } },
+    })
+    const first = setup(rpc, { sessionKey: KEY, active: true }, client)
+    await waitFor(() => expect(first.result.current.phase).toBe('frame'))
+    act(() => {
+      first.result.current.navigate('https://a.example')
+      first.result.current.start()
+    })
+    await waitFor(() => expect(fail.navigate && fail.start).toBeDefined())
+    first.unmount()
+    await act(async () => {
+      fail.navigate?.()
+      fail.start?.()
+      await Promise.resolve()
+    })
+
+    const again = setup(rpc, { sessionKey: KEY, active: true }, client)
+    await waitFor(() =>
+      expect(again.result.current.actionError).toEqual({
+        kind: 'failed',
+        message: 'navigation timed out',
+      }),
+    )
+    expect(again.result.current.startError).toBe('no display')
+    expect(again.result.current.actionPending).toBe(false)
+    // One object per failure, so a view can tell a dismissed one apart.
+    const seen = again.result.current.actionError
+    again.rerender({ sessionKey: KEY, active: true })
+    expect(again.result.current.actionError).toBe(seen)
+    // Another session's view sees none of it.
+    const other = setup(rpc, { sessionKey: 'agent:main:desktop:other', active: true }, client)
+    await waitFor(() => expect(other.result.current.phase).toBe('frame'))
+    expect(other.result.current.actionError).toBeNull()
+    expect(other.result.current.startError).toBeNull()
   })
 
   it('never shows one session’s page for another', async () => {

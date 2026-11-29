@@ -1,4 +1,11 @@
-import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  useIsMutating,
+  useMutation,
+  useMutationState,
+  useQuery,
+  useQueryClient,
+  type MutationState,
+} from '@tanstack/react-query'
 import { useCallback, useEffect, useState } from 'react'
 import { useRpc } from '@/app/providers'
 import {
@@ -208,19 +215,47 @@ interface Scoped<T> {
   value: T
 }
 
-/** Values kept per session, so two sessions' requests in flight never share a slot. */
-type BySession<T> = Readonly<Record<string, T>>
-
-const slotOf = (sessionKey: string | null): string => sessionKey ?? ''
-
-function withoutSlot<T>(map: BySession<T>, slot: string): BySession<T> {
-  if (!(slot in map)) return map
-  return Object.fromEntries(Object.entries(map).filter(([key]) => key !== slot))
-}
-
 /** The mutation key of one session's actions or starts; pending ones are counted by it. */
 const mutationKeyOf = (sessionKey: string | null, part: 'act' | 'start') =>
   ['browser-view', part, sessionKey] as const
+
+/**
+ * How long a finished action stays in the mutation cache once nothing
+ * observes it: the last one's error is what a view of that session shows,
+ * also a view mounted again after the user was away.
+ */
+const ACTION_GC_MS = 30 * 60_000
+
+/**
+ * The state of the session's last action (or start), from the mutation
+ * cache. Not component state: a request can outlive the view that sent it
+ * (the user switches session and back, a console remounts its view per
+ * session), and its outcome must still land where it belongs.
+ */
+function useLastMutation(sessionKey: string | null, part: 'act' | 'start') {
+  const states = useMutationState({
+    filters: { mutationKey: mutationKeyOf(sessionKey, part), exact: true },
+    select: (mutation) => mutation.state as MutationState<unknown, unknown, unknown, unknown>,
+  })
+  return states.at(-1)
+}
+
+/** One action error per failure: the same object for as long as that failure is the last. */
+const actionErrors = new WeakMap<object, BrowserActionError>()
+
+function actionErrorOf(error: unknown): BrowserActionError {
+  const make = (): BrowserActionError => ({
+    kind: browserFailure(error),
+    message: errorMessage(error),
+  })
+  if (typeof error !== 'object' || error === null) return make()
+  let known = actionErrors.get(error)
+  if (!known) {
+    known = make()
+    actionErrors.set(error, known)
+  }
+  return known
+}
 
 interface ActionVars {
   sessionKey: string | null
@@ -300,39 +335,34 @@ export function useBrowserView({
 
   // Everything below is the bound session's own: an action, an error or a
   // draft address of one session never shows under another. A request can
-  // outlive the binding (the user switches session while it is in flight), so
-  // errors are kept per session and "pending" is counted from the mutation
-  // cache by session rather than read off the last call made here.
-  const [actionErrors, setActionErrors] = useState<BySession<BrowserActionError>>({})
+  // outlive the binding and the view (the user switches session while it is
+  // in flight), so its pending state and its error are read from the mutation
+  // cache by session, never kept in this component.
   const act = useMutation({
     mutationKey: mutationKeyOf(sessionKey, 'act'),
     mutationFn: async (vars: ActionVars) =>
       rpc.call<unknown>(vars.method, { sessionKey: vars.sessionKey, ...vars.params }),
-    onMutate: (vars) => setActionErrors((all) => withoutSlot(all, slotOf(vars.sessionKey))),
     onSuccess: (_data, vars) =>
       void queryClient.invalidateQueries({ queryKey: browserViewKey(vars.sessionKey, 'snapshot') }),
-    onError: (error, vars) =>
-      setActionErrors((all) => ({
-        ...all,
-        [slotOf(vars.sessionKey)]: { kind: browserFailure(error), message: errorMessage(error) },
-      })),
+    gcTime: ACTION_GC_MS,
   })
-  const [startErrors, setStartErrors] = useState<BySession<string>>({})
   const startMutation = useMutation({
     mutationKey: mutationKeyOf(sessionKey, 'start'),
     mutationFn: async (key: string | null) =>
       normalizeStatus(await rpc.call<unknown>(START_METHOD, { sessionKey: key })),
-    onMutate: (key) => setStartErrors((all) => withoutSlot(all, slotOf(key))),
     onSuccess: (next, key) => {
       queryClient.setQueryData(browserViewKey(key, 'status'), next)
       void queryClient.invalidateQueries({ queryKey: browserViewKey(key, 'snapshot') })
     },
-    onError: (error, key) =>
-      setStartErrors((all) => ({ ...all, [slotOf(key)]: errorMessage(error) })),
+    gcTime: ACTION_GC_MS,
   })
   const actionPending = useIsMutating({ mutationKey: mutationKeyOf(sessionKey, 'act') }) > 0
   const starting = useIsMutating({ mutationKey: mutationKeyOf(sessionKey, 'start') }) > 0
-  const actionError = actionErrors[slotOf(sessionKey)] ?? null
+  // The last one decides: an error is cleared when the next one starts.
+  const lastAction = useLastMutation(sessionKey, 'act')
+  const actionError = lastAction?.status === 'error' ? actionErrorOf(lastAction.error) : null
+  const lastStart = useLastMutation(sessionKey, 'start')
+  const startError = lastStart?.status === 'error' ? errorMessage(lastStart.error) : null
   const runAction = (method: string, params: Record<string, unknown>) =>
     act.mutate({ sessionKey, method, params })
 
@@ -397,7 +427,7 @@ export function useBrowserView({
     statusError: status.isError ? errorMessage(status.error) : null,
     refreshError: snapshot.isError ? errorMessage(snapshot.error) : null,
     actionError,
-    startError: startErrors[slotOf(sessionKey)] ?? null,
+    startError,
     starting,
     actionPending,
     refreshing: snapshot.isFetching,

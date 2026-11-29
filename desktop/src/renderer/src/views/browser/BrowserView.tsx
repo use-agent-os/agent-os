@@ -237,6 +237,13 @@ function useShownPicture(src: string | null): Shown | null {
 
 type Zoom = 'fit' | 'actual'
 
+/**
+ * Action errors the user dismissed. The hook hands out one object per
+ * failure, also to a view mounted again (the session left and came back),
+ * so a dismissed banner stays dismissed across the round trip.
+ */
+const dismissedErrors = new WeakSet<BrowserActionError>()
+
 function actionBanner(error: BrowserActionError): Omit<BannerProps, 'onDismiss'> {
   switch (error.kind) {
     case 'blocked':
@@ -267,12 +274,17 @@ function RunningBrowser({ view }: { view: BrowserViewState }) {
   const errorId = `${ids}-address-error`
   const stageId = `${ids}-stage`
   const [zoom, setZoom] = useState<Zoom>('fit')
-  const [dismissed, setDismissed] = useState<BrowserActionError | null>(null)
+  const [, setDismissed] = useState<BrowserActionError | null>(null)
   const shown = useShownPicture(view.frameSrc)
   const picture = phase === 'frame' ? shown : null
   const time = picture ? clockTime(picture.at) : null
   const live = liveState(view.watching, view.refreshError)
-  const actionError = view.actionError !== dismissed ? view.actionError : null
+  const actionError =
+    view.actionError && !dismissedErrors.has(view.actionError) ? view.actionError : null
+  const dismiss = (error: BrowserActionError) => {
+    dismissedErrors.add(error)
+    setDismissed(error)
+  }
   const scrollable = picture !== null && zoom === 'actual'
 
   const external = view.externalUrl
@@ -436,7 +448,7 @@ function RunningBrowser({ view }: { view: BrowserViewState }) {
         />
       ) : null}
       {actionError ? (
-        <Banner {...actionBanner(actionError)} onDismiss={() => setDismissed(actionError)} />
+        <Banner {...actionBanner(actionError)} onDismiss={() => dismiss(actionError)} />
       ) : null}
       <div
         className="bv-stage"
