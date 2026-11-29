@@ -181,6 +181,19 @@ def _names_a_missing_model(text: str) -> bool:
 #: after partial output (or a tool stream the provider already retried) is
 #: surfaced, because retrying would duplicate what the caller already has.
 _STREAM_TRANSIENT_CODES = frozenset({"stream_idle_timeout"})
+# Codes of the subscription CLI providers (``agentos.provider.cli``), which
+# have no HTTP status to classify by. A missing binary or a spent subscription
+# limit moves on to the next provider; a CLI that is not logged in is a
+# configuration error, like a bad API key.
+_CLI_CODE_KINDS: dict[str, ProviderFailureKind] = {
+    "cli_binary_missing": ProviderFailureKind.UNSUPPORTED_FEATURE,
+    "cli_not_logged_in": ProviderFailureKind.AUTH_INVALID,
+    "cli_usage_limit": ProviderFailureKind.RATE_LIMITED,
+    "cli_model_not_found": ProviderFailureKind.MODEL_NOT_FOUND,
+    "cli_overloaded": ProviderFailureKind.PROVIDER_OVERLOADED,
+    "cli_timeout": ProviderFailureKind.TRANSPORT_TRANSIENT,
+    "cli_protocol_error": ProviderFailureKind.MALFORMED_RESPONSE,
+}
 _STREAM_SURFACED_CODES = frozenset({"incomplete_tool_stream", "stream_interrupted_after_output"})
 
 
@@ -195,6 +208,8 @@ def classify_provider_error(
     provider = (provider_name or "").lower()
     text = _joined(status_code, raw_code, message)
     normalized_code = (raw_code or "").strip().lower()
+    if normalized_code in _CLI_CODE_KINDS:
+        return _CLI_CODE_KINDS[normalized_code]
     if normalized_code in _STREAM_TRANSIENT_CODES:
         return ProviderFailureKind.TRANSPORT_TRANSIENT
     if normalized_code in _STREAM_SURFACED_CODES:

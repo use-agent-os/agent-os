@@ -1370,6 +1370,7 @@ class Agent:
             # Only an opt-in: the providers drop it where the API would reject it.
             parallel_tool_calls=True if self.config.parallel_tool_calls else None,
             context_window_tokens=self.config.context_window_tokens,
+            session_key=self._session_key,
         )
         t.thinking_fallback_done = False
 

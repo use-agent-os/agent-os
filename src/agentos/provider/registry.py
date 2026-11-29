@@ -11,6 +11,7 @@ ProviderBackend = Literal[
     "openai_responses",
     "anthropic",
     "ollama",
+    "cli",
     "unsupported_oauth",
     "unsupported_responses",
 ]
@@ -47,6 +48,9 @@ class ProviderSpec:
     _LOCAL_PROVIDERS: ClassVar[frozenset[str]] = frozenset(
         {"ollama", "lm_studio", "ovms", "vllm"}
     )
+    # Providers that run a vendor CLI the user is logged in to. They take no
+    # key and no endpoint: the CLI owns both.
+    _CLI_PROVIDERS: ClassVar[frozenset[str]] = frozenset({"claude_cli", "codex_cli"})
 
     def requires_api_key(self) -> bool:
         """True if onboarding must collect an API key for this provider."""
@@ -56,6 +60,8 @@ class ProviderSpec:
 
     def requires_base_url(self) -> bool:
         """True if onboarding must collect a base URL for this provider."""
+        if self.backend == "cli":
+            return False
         return self.runtime_supported and not self.default_base_url
 
 
@@ -319,6 +325,24 @@ for _provider_spec in [
         capabilities=frozenset({"coding_plan"}),
     ),
     _spec(
+        "claude_cli",
+        "cli",
+        "claude_cli",
+        support_level="live_verified",
+        usage_shape="cli",
+        failure_family="cli",
+        capabilities=frozenset({"chat", "subscription_cli"}),
+    ),
+    _spec(
+        "codex_cli",
+        "cli",
+        "codex_cli",
+        support_level="live_verified",
+        usage_shape="cli",
+        failure_family="cli",
+        capabilities=frozenset({"chat", "subscription_cli"}),
+    ),
+    _spec(
         "openai_codex",
         "unsupported_oauth",
         "openai_codex",
@@ -428,5 +452,15 @@ def is_local_provider(provider_id: str) -> bool:
     Local providers run a single configured endpoint and serve only the models
     the operator has pulled locally; the runtime never builds a per-tier
     provider client for them. Unknown provider ids are treated as non-local.
+
+    The subscription CLI providers count as local here for the same reasons:
+    one configured model, no per-token price, and a router tier naming another
+    provider's model is one the CLI cannot serve.
     """
-    return str(provider_id or "").strip().lower() in ProviderSpec._LOCAL_PROVIDERS
+    normalized = str(provider_id or "").strip().lower()
+    return normalized in ProviderSpec._LOCAL_PROVIDERS or is_cli_provider(normalized)
+
+
+def is_cli_provider(provider_id: str) -> bool:
+    """True for providers that drive a vendor CLI (``claude_cli`` / ``codex_cli``)."""
+    return str(provider_id or "").strip().lower() in ProviderSpec._CLI_PROVIDERS

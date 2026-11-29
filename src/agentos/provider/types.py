@@ -370,6 +370,10 @@ class ChatConfig(BaseModel):
     # ``options.num_ctx`` (its own default is a few thousand tokens and
     # silently truncates a long prompt); other providers ignore it.
     context_window_tokens: int = 0
+    # AgentOS session the call belongs to, when it is a turn of one. The CLI
+    # providers key their native session on it; a call without one is a
+    # one-shot that leaves no session behind. HTTP providers ignore it.
+    session_key: str | None = None
 
 
 # ---------------------------------------------------------------------------
