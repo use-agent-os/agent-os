@@ -114,7 +114,9 @@ export function showPathPatch(
 
 /**
  * Whether an open folder holds a match for the filter in what has been
- * loaded of it. A folder whose contents are not loaded yet keeps showing.
+ * loaded of it. A folder whose contents are not loaded yet keeps showing,
+ * as does one whose listing failed (a retry may find a match); one the
+ * gateway refused (hidden, unsafe) never lists anything, so it holds none.
  * `needle` is the trimmed, lower-cased filter.
  */
 export function holdsMatch(
@@ -125,8 +127,17 @@ export function holdsMatch(
   expanded: ReadonlySet<string>,
   depth = 0,
 ): boolean {
-  const listing = client.getQueryData<Listing>(listingKey(agentId, path))
-  if (!listing || depth > 16) return true
+  const key = listingKey(agentId, path)
+  const listing = client.getQueryData<Listing>(key)
+  if (!listing) {
+    const state = client.getQueryState(key)
+    if (state?.status === 'error') {
+      const kind = failureKind(state.error)
+      return kind !== 'denied' && kind !== 'unsafe'
+    }
+    return true
+  }
+  if (depth > 16) return true
   return listing.entries.some(
     (entry) =>
       entry.name.toLowerCase().includes(needle) ||

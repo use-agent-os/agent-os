@@ -387,6 +387,11 @@ describe('tree', () => {
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
     await user.click(await row('docs'))
     expect(await row('setup.md')).toBeInTheDocument()
+    // Under a filter the refused folder can hold no match: it goes.
+    await user.type(screen.getByRole('searchbox'), 'setup')
+    expect(await row('setup.md')).toBeInTheDocument()
+    expect(screen.queryByRole('treeitem', { name: 'src' })).toBeNull()
+    expect(screen.queryByText('This folder is not shown here')).toBeNull()
   })
 
   it('offers a retry for a folder that failed to load', async () => {

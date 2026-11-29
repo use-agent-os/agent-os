@@ -123,6 +123,25 @@ describe('the filter', () => {
     expect(names(visibleEntries(client, 'main', root, 'report', new Set(['docs'])))).toEqual([])
   })
 
+  it('drops an open folder the gateway refused, which can hold no match, and keeps one that failed', async () => {
+    const refused = Object.assign(new Error('hidden'), { details: { code: 'workspace.denied' } })
+    await client.prefetchQuery({
+      queryKey: listingKey('main', 'secret'),
+      queryFn: () => Promise.reject(refused),
+      retry: false,
+    })
+    await client.prefetchQuery({
+      queryKey: listingKey('main', 'flaky'),
+      queryFn: () => Promise.reject(new Error('timed out')),
+      retry: false,
+    })
+    const entries = [dir('secret'), dir('flaky')]
+    const open = new Set(['secret', 'flaky'])
+    expect(names(visibleEntries(client, 'main', entries, 'x', open))).toEqual(['flaky'])
+    // Without a filter it is shown, with its refusal.
+    expect(names(visibleEntries(client, 'main', entries, '', open))).toEqual(['secret', 'flaky'])
+  })
+
   it('keeps an open folder whose contents are not loaded yet', () => {
     const entries = [dir('later')]
     expect(names(visibleEntries(client, 'main', entries, 'x', new Set(['later'])))).toEqual([
