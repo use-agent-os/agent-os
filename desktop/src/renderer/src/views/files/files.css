@@ -329,9 +329,13 @@
 }
 
 /* Breadcrumbs: the workspace root as a glyph, the folders, then the file.
-   Folders give way first, each with its own ellipsis; the file's name is
-   the last to. */
+   Folders give way first, each with its own ellipsis but never below a few
+   letters (--crumb-min, set from their measured width); when that is not
+   enough, the middle folders collapse into one "…" crumb (FilePreview), so
+   no crumb is ever squeezed to nothing. The file's name is the last to give
+   way, with its own ellipsis. */
 .files-crumbs {
+  position: relative;
   display: flex;
   min-width: 0;
   align-items: center;
@@ -342,15 +346,15 @@
   display: flex;
   min-width: 0;
   align-items: center;
+  overflow: hidden;
 }
 .files-crumbs li {
   display: flex;
-  min-width: 0;
   flex: 0 4 auto;
   align-items: center;
 }
 .files-crumbs li:first-child,
-.files-crumbs li:last-child {
+.files-crumbs li[data-more] {
   flex-shrink: 0;
 }
 .files-crumbs li:last-child {
@@ -369,7 +373,7 @@
 }
 .files-crumb {
   display: block;
-  min-width: 22px;
+  min-width: var(--crumb-min, 22px);
   height: 24px;
   padding: 0 5px;
   overflow: hidden;
@@ -413,6 +417,25 @@ button.files-crumb:focus-visible {
   font-weight: 600;
   color: var(--foreground);
   user-select: text;
+}
+/* The trail at its natural size, measured to decide what collapses. */
+.files-crumbs__measure {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
+.files-crumbs__measure .files-crumb {
+  min-width: 0;
+  flex: none;
+}
+.files-crumbs__measure [data-crumb='file'] {
+  font-size: 12.5px;
+  font-weight: 600;
 }
 
 .files-preview__body:focus-visible {

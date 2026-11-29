@@ -34,9 +34,11 @@ import {
 import {
   lazy,
   Suspense,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type MouseEvent,
   type ReactNode,
   type Ref,
@@ -46,7 +48,14 @@ import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
 import { saveBlob } from '~/views/flows/files'
 import { IconButton, Note, Seg, StateScreen, Wait } from '~/views/workspace/parts'
-import { FAILURE_BODY, FAILURE_TITLE } from './logic'
+import {
+  crumbCollapse,
+  FAILURE_BODY,
+  FAILURE_TITLE,
+  FILE_CRUMB_MIN,
+  FOLDER_CRUMB_MIN,
+  type CrumbCollapse,
+} from './logic'
 import { highlightCode, renderMarkdown } from './render'
 import { fill } from './text'
 
@@ -206,8 +215,6 @@ export function FilePreview({ bodyRef, ...props }: FilePreviewProps) {
     )
   }
 
-  const folders = ancestors(path)
-
   return (
     <>
       <header className="files-head">
@@ -219,39 +226,7 @@ export function FilePreview({ bodyRef, ...props }: FilePreviewProps) {
             onClick={props.onBack}
           />
         )}
-        <nav className="files-crumbs" aria-label={t('files.breadcrumb')}>
-          <ol>
-            <li>
-              <button
-                type="button"
-                className="files-crumb"
-                data-root
-                aria-label={t('files.root')}
-                title={t('files.root')}
-                onClick={() => props.onShowFolder('')}
-              >
-                <FolderRoot size={14} strokeWidth={1.75} aria-hidden />
-              </button>
-            </li>
-            {folders.map((folder) => (
-              <li key={folder}>
-                <button
-                  type="button"
-                  className="files-crumb"
-                  title={folder}
-                  onClick={() => props.onShowFolder(folder)}
-                >
-                  {baseName(folder)}
-                </button>
-              </li>
-            ))}
-            <li>
-              <span className="files-crumb" aria-current="page" title={path}>
-                {name}
-              </span>
-            </li>
-          </ol>
-        </nav>
+        <Crumbs path={path} name={name} onShowFolder={props.onShowFolder} />
         <p className="files-head__meta">{meta}</p>
         <div className="files-head__actions">
           {hasText && kind === 'markdown' ? (
@@ -309,6 +284,151 @@ export function FilePreview({ bodyRef, ...props }: FilePreviewProps) {
         {body}
       </div>
     </>
+  )
+}
+
+/** One separator between two crumbs (`li + li::before`: 10 px, −1 px each side). */
+const CRUMB_CHEVRON = 8
+
+/**
+ * Where the file is: the root, its folders, then the file. Folders shrink
+ * first, each with its own ellipsis but never below a few letters; when
+ * they still do not fit, the middle ones collapse into one "…" crumb that
+ * shows the nearest of them in the tree. Widths are measured from a hidden
+ * copy of the trail at natural size; before layout nothing collapses.
+ */
+function Crumbs({
+  path,
+  name,
+  onShowFolder,
+}: {
+  path: string
+  name: string
+  onShowFolder(path: string): void
+}) {
+  const folders = ancestors(path)
+  const nav = useRef<HTMLElement>(null)
+  const measure = useRef<HTMLDivElement>(null)
+  const [fit, setFit] = useState<{ hidden: CrumbCollapse | null; widths: number[]; file: number }>({
+    hidden: null,
+    widths: [],
+    file: 0,
+  })
+  const key = folders.join('/') + '|' + name
+
+  useLayoutEffect(() => {
+    const el = nav.current
+    const copy = measure.current
+    if (!el || !copy) return
+    const update = () => {
+      const width = (node: Element | null | undefined) => node?.getBoundingClientRect().width ?? 0
+      const widths = Array.from(copy.querySelectorAll('[data-crumb="folder"]'), width)
+      const file = width(copy.querySelector('[data-crumb="file"]'))
+      const hidden = crumbCollapse({
+        available: el.getBoundingClientRect().width,
+        root: width(el.querySelector('li[data-root-item]')),
+        folders: widths,
+        file,
+        chevron: CRUMB_CHEVRON,
+        more: width(copy.querySelector('[data-crumb="more"]')),
+      })
+      setFit((was) =>
+        was.hidden?.from === hidden?.from &&
+        was.hidden?.to === hidden?.to &&
+        was.file === file &&
+        was.widths.join() === widths.join()
+          ? was
+          : { hidden, widths, file },
+      )
+    }
+    update()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(update)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [key])
+
+  const hidden = fit.hidden && fit.hidden.to <= folders.length ? fit.hidden : null
+  // A crumb never narrows below a few letters (or its own width, if less).
+  const least = (natural: number | undefined, min: number) =>
+    natural && natural > 0
+      ? ({ '--crumb-min': `${Math.min(natural, min)}px` } as CSSProperties)
+      : undefined
+  const nearestHidden = hidden ? folders[hidden.to - 1] : undefined
+
+  return (
+    <nav className="files-crumbs" aria-label={t('files.breadcrumb')} ref={nav}>
+      <ol>
+        <li data-root-item>
+          <button
+            type="button"
+            className="files-crumb"
+            data-root
+            aria-label={t('files.root')}
+            title={t('files.root')}
+            onClick={() => onShowFolder('')}
+          >
+            <FolderRoot size={14} strokeWidth={1.75} aria-hidden />
+          </button>
+        </li>
+        {folders.map((folder, index) => {
+          if (hidden && index >= hidden.from && index < hidden.to) {
+            if (index !== hidden.from || !nearestHidden) return null
+            return (
+              <li key="more" data-more>
+                <button
+                  type="button"
+                  className="files-crumb"
+                  data-more
+                  aria-label={nearestHidden}
+                  title={nearestHidden}
+                  onClick={() => onShowFolder(nearestHidden)}
+                >
+                  …
+                </button>
+              </li>
+            )
+          }
+          return (
+            <li key={folder}>
+              <button
+                type="button"
+                className="files-crumb"
+                title={folder}
+                style={least(fit.widths[index], FOLDER_CRUMB_MIN)}
+                onClick={() => onShowFolder(folder)}
+              >
+                {baseName(folder)}
+              </button>
+            </li>
+          )
+        })}
+        <li>
+          <span
+            className="files-crumb"
+            aria-current="page"
+            title={path}
+            style={least(fit.file, FILE_CRUMB_MIN)}
+          >
+            {name}
+          </span>
+        </li>
+      </ol>
+      {/* The trail at natural size, for measuring; never seen or read. */}
+      <div className="files-crumbs__measure" aria-hidden="true" ref={measure}>
+        {folders.map((folder) => (
+          <span key={folder} className="files-crumb" data-crumb="folder">
+            {baseName(folder)}
+          </span>
+        ))}
+        <span className="files-crumb" data-crumb="more">
+          …
+        </span>
+        <span className="files-crumb" data-crumb="file">
+          {name}
+        </span>
+      </div>
+    </nav>
   )
 }
 

@@ -69,3 +69,68 @@ export function fileAge(mtimeMs: number, now: number, nowWord: string): string {
       : { day: 'numeric', month: 'short', year: 'numeric' },
   )
 }
+
+/** The narrowest a folder crumb gets before folders collapse: a few letters and an ellipsis. */
+export const FOLDER_CRUMB_MIN = 56
+/** The narrowest the file's own crumb gets: its name is the last thing to give way. */
+export const FILE_CRUMB_MIN = 96
+
+/** What the breadcrumbs need to fit, in CSS px, as measured. */
+export interface CrumbMeasure {
+  /** The trail's own width. 0 (not laid out): nothing is collapsed. */
+  available: number
+  /** The root crumb, 0 where it is hidden (one pane). */
+  root: number
+  /** Each folder crumb at its natural width, top first. */
+  folders: readonly number[]
+  /** The file's crumb at its natural width. */
+  file: number
+  /** One separator between two crumbs. */
+  chevron: number
+  /** The "…" crumb that stands for collapsed folders. */
+  more: number
+}
+
+/** Folders `from` (inclusive) to `to` (exclusive) collapsed into one "…" crumb. */
+export interface CrumbCollapse {
+  from: number
+  to: number
+}
+
+/**
+ * Which folders of a breadcrumb trail collapse into one "…" crumb. Folders
+ * shrink first, each to FOLDER_CRUMB_MIN with its own ellipsis, and the file
+ * to FILE_CRUMB_MIN; when even that does not fit, the middle folders go,
+ * then the top one, then the rest. The deepest folder stays longest (it is
+ * where the file is), then the top one (where the trail starts). Null:
+ * nothing collapses.
+ */
+export function crumbCollapse(m: CrumbMeasure): CrumbCollapse | null {
+  const n = m.folders.length
+  if (m.available <= 0 || n === 0) return null
+  const least = (w: number, min: number) => Math.min(w, min)
+  const need = (hidden: CrumbCollapse | null) => {
+    let width = m.root + least(m.file, FILE_CRUMB_MIN)
+    let items = (m.root > 0 ? 1 : 0) + 1
+    m.folders.forEach((w, i) => {
+      if (hidden && i >= hidden.from && i < hidden.to) return
+      width += least(w, FOLDER_CRUMB_MIN)
+      items += 1
+    })
+    if (hidden) {
+      width += m.more
+      items += 1
+    }
+    return width + m.chevron * (items - 1)
+  }
+  if (need(null) <= m.available) return null
+  const tries: CrumbCollapse[] = []
+  // Keep the top folder and as many of the deepest as fit (one at least)…
+  for (let tail = n - 2; tail >= 1; tail -= 1) tries.push({ from: 1, to: n - tail })
+  // …then the deepest without the top: the file's own folder says more…
+  for (let tail = n - 1; tail >= 1; tail -= 1) tries.push({ from: 0, to: n - tail })
+  // …then the top alone, then none.
+  if (n > 1) tries.push({ from: 1, to: n })
+  tries.push({ from: 0, to: n })
+  return tries.find((hidden) => need(hidden) <= m.available) ?? { from: 0, to: n }
+}

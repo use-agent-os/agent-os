@@ -587,6 +587,68 @@ describe('one pane or two', () => {
   })
 })
 
+describe('breadcrumbs', () => {
+  it('collapses the folders that do not fit into one "…" crumb that shows the nearest', async () => {
+    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      const kind = this.dataset.crumb
+      const width = this.classList.contains('files')
+        ? paneWidth
+        : this.classList.contains('files-crumbs')
+          ? 150
+          : kind === 'folder'
+            ? 80
+            : kind === 'file'
+              ? 140
+              : kind === 'more'
+                ? 24
+                : 0
+      return { width, height: 0, top: 0, left: 0, right: width, bottom: 0, x: 0, y: 0 } as DOMRect
+    })
+    const user = userEvent.setup()
+    const view = mount()
+    await row('notes.md')
+    view.update({ reveal: { path: 'src/lib/util.py', nonce: 1 } })
+    const trail = await screen.findByRole('navigation', { name: 'File path' })
+    const more = await within(trail).findByRole('button', { name: 'src/lib' })
+    expect(more).toHaveTextContent('…')
+    expect(within(trail).queryByRole('button', { name: 'src' })).toBeNull()
+    expect(within(trail).queryByRole('button', { name: 'lib' })).toBeNull()
+    // The file stays the last crumb, at least as wide as its minimum.
+    const file = within(trail).getByText('util.py', { selector: '[aria-current="page"]' })
+    expect(file.style.getPropertyValue('--crumb-min')).toBe('96px')
+    await user.click(more)
+    await waitFor(() => expect(screen.getByRole('treeitem', { name: 'lib' })).toHaveFocus())
+  })
+
+  it('shows every folder when they fit, each never narrower than a few letters', async () => {
+    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      const kind = this.dataset.crumb
+      const width = this.classList.contains('files')
+        ? paneWidth
+        : this.classList.contains('files-crumbs')
+          ? 600
+          : kind === 'folder'
+            ? 80
+            : kind
+              ? 30
+              : 0
+      return { width, height: 0, top: 0, left: 0, right: width, bottom: 0, x: 0, y: 0 } as DOMRect
+    })
+    const view = mount()
+    await row('notes.md')
+    view.update({ reveal: { path: 'src/lib/util.py', nonce: 1 } })
+    const trail = await screen.findByRole('navigation', { name: 'File path' })
+    const src = await within(trail).findByRole('button', { name: 'src' })
+    expect(within(trail).getByRole('button', { name: 'lib' })).toBeInTheDocument()
+    expect(within(trail).queryByText('…', { selector: 'button' })).toBeNull()
+    expect(src.style.getPropertyValue('--crumb-min')).toBe('56px')
+  })
+})
+
 describe('reveal', () => {
   it('shows a file with its folders open and the filter cleared', async () => {
     const user = userEvent.setup()

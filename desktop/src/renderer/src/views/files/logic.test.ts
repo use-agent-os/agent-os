@@ -1,6 +1,13 @@
 import type { FileEntry } from '@/lib/workspace-files'
 import { describe, expect, it } from 'vitest'
-import { blockedReason, blockedShort, fileAge } from './logic'
+import {
+  blockedReason,
+  blockedShort,
+  crumbCollapse,
+  FILE_CRUMB_MIN,
+  fileAge,
+  FOLDER_CRUMB_MIN,
+} from './logic'
 import { fill } from './text'
 
 const file = (path: string, extra: Partial<FileEntry> = {}): FileEntry => ({
@@ -61,5 +68,46 @@ describe('fileAge', () => {
 describe('fill', () => {
   it('fills known placeholders and leaves the rest', () => {
     expect(fill('{a} of {b} {c}', { a: 1, b: 'two' })).toBe('1 of two {c}')
+  })
+})
+
+describe('crumbCollapse', () => {
+  const base = { root: 24, chevron: 8, more: 24, file: 140 }
+
+  it('collapses nothing while every crumb fits at its narrowest, or before layout', () => {
+    expect(crumbCollapse({ ...base, available: 600, folders: [70, 90] })).toBeNull()
+    // Folders may shrink to their minimum with an ellipsis: still no collapse.
+    const tight = 24 + 2 * FOLDER_CRUMB_MIN + FILE_CRUMB_MIN + 3 * 8
+    expect(crumbCollapse({ ...base, available: tight, folders: [200, 200] })).toBeNull()
+    // Not laid out (jsdom, a hidden pane): nothing is decided.
+    expect(crumbCollapse({ ...base, available: 0, folders: [200, 200] })).toBeNull()
+    expect(crumbCollapse({ ...base, available: 100, folders: [] })).toBeNull()
+  })
+
+  it('collapses the middle first, keeping the top folder and the deepest that fit', () => {
+    const folders = [60, 60, 60, 60, 60, 60, 60]
+    // Room for root, top, "…", two deepest folders and the file.
+    const room = 24 + 56 + 24 + 2 * 56 + 96 + 5 * 8
+    expect(crumbCollapse({ ...base, available: room, folders })).toEqual({ from: 1, to: 5 })
+  })
+
+  it('lets the top folder go next, then every folder, never leaving a crumb at zero', () => {
+    const folders = [60, 60, 60]
+    // One pane: no root. Room for "…", the deepest folder and the file only.
+    const room = 24 + 56 + 96 + 2 * 8
+    expect(crumbCollapse({ ...base, root: 0, available: room, folders })).toEqual({
+      from: 0,
+      to: 2,
+    })
+    expect(crumbCollapse({ ...base, root: 0, available: 60, folders })).toEqual({
+      from: 0,
+      to: 3,
+    })
+  })
+
+  it('counts a short name at its own width, not the minimum', () => {
+    // "a" and "b" are narrower than the minimum: they fit where 56 would not.
+    const room = 24 + 20 + 20 + 96 + 3 * 8
+    expect(crumbCollapse({ ...base, available: room, folders: [20, 20] })).toBeNull()
   })
 })
