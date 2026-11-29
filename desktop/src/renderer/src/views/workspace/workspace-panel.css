@@ -1,0 +1,768 @@
+/* Workspace panel: the shell and the parts both tabs share.
+
+   Unlayered, like every other view stylesheet in the desktop. Colour comes
+   only from the palette tokens; shape from the radius scale in tokens.css.
+   The only literals are black and white in shadows and highlights, as in
+   tokens.css and files.css.
+
+   The panel is a viewing bench: the agent's files and the agent's browser,
+   set down beside the conversation and read, never edited. It wears the card
+   the BOOK wears (a hairline, a surface one step above the canvas, a 1 px top
+   highlight, floating in a gutter) and is told apart from it by what sits in
+   the header: an NSSegmentedControl with two fixed segments, and the mark of
+   the agent whose work this is.
+
+   Vocabulary
+     .wsp-frame     chat | separator | column, inside .mode-body
+     .wsp-sep       the resize separator (zero layout width)
+     .wsp-col       the column; its width is the layout width W (340–760)
+     .wsp           the card itself; the same element in `side` and `sheet`
+     .wsp-head      header: tabs, scope, expand, close
+     .wsp-body      the two tab panels, stacked
+     .wsp-pane      one tab panel
+     .wsp-state     a centred state screen (icon, title, body, next step)
+     .wsp-banner    one line across the top of a tab: something went wrong
+     .wsp-note      one quiet line across the top of a tab: something to know
+     .wsp-cmd       a command in a chip with a copy button
+     .wsp-seg       compact segmented control (Preview/Source, Fit/100 %)
+     .wsp-link      text button
+     .wsp-wait      "status is a word": a small light and what is happening
+   The shared parts are drawn by parts.tsx beside this file. Files owns
+   `.files-*` (views/files/files.css). Browser owns `.bv-*`
+   (views/browser/browser.css). */
+
+/* ── Frame ────────────────────────────────────────────────────────────────── */
+
+.wsp-frame {
+  position: relative;
+  display: flex;
+  min-height: 0;
+  flex: 1;
+}
+.wsp-frame > .chat-desktop {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: auto;
+  min-height: 0;
+}
+
+/* The column's width IS the layout width W from views/workspace/layout.ts
+   (340 ≤ W ≤ 760). The gutter is inside it, so layout.ts needs no gutter
+   constant: at W = 440 the card is 428 px wide. */
+.wsp-col {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  justify-content: flex-end;
+  width: var(--wsp-w, 440px);
+  min-height: 0;
+  padding: 10px 12px 12px 0;
+  overflow: clip;
+}
+/* Mounted closed, opened on the next frame; closed again before unmount. */
+.wsp-col[data-state='closed'] {
+  width: 0;
+  padding-right: 0;
+}
+/* Width moves only for an open or a close (the panel sets data-anim for the
+   length of it). A drag, a key press on the separator, a window resize and a
+   concession all land on the frame they happen: a width that eases behind
+   the pointer reads as lag. */
+.wsp-col[data-anim='open'] {
+  transition: width 240ms var(--desk-ease-inout, cubic-bezier(0.45, 0, 0.2, 1));
+}
+.wsp-col[data-anim='close'] {
+  transition: width 180ms var(--desk-ease-inout, cubic-bezier(0.45, 0, 0.2, 1));
+}
+
+/* ── Separator ────────────────────────────────────────────────────────────── */
+
+/* Zero layout width: it sits on the card's left edge and takes no room from
+   the chat or the panel. The hit area is the ::before (12 px: 8 into the
+   chat's empty gutter, 4 into the card); the line is the ::after; the grip
+   is a real child so it can sit above the card's border. */
+.wsp-sep {
+  position: relative;
+  z-index: 3;
+  flex: 0 0 0;
+  width: 0;
+  outline: none;
+  cursor: col-resize;
+  touch-action: none;
+}
+/* The shell mirrors the column's data-state here, so nothing can be grabbed
+   while the column is closed or closing. */
+.wsp-sep[data-state='closed'] {
+  display: none;
+}
+.wsp-sep::before {
+  content: '';
+  position: absolute;
+  top: 10px;
+  bottom: 12px;
+  left: -8px;
+  width: 12px;
+}
+/* The line stops short of the card's rounded corners. */
+.wsp-sep::after {
+  content: '';
+  position: absolute;
+  top: 22px;
+  bottom: 24px;
+  left: -1px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--primary);
+  opacity: 0;
+  transition: opacity 120ms ease 80ms;
+}
+.wsp-sep__grip {
+  position: absolute;
+  top: calc(50% - 1px);
+  left: -2px;
+  z-index: 1;
+  width: 4px;
+  height: 28px;
+  border-radius: var(--radius-pill);
+  background: var(--dim);
+  translate: 0 -50%;
+  transition:
+    background-color 120ms ease,
+    height 150ms var(--desk-ease-out, cubic-bezier(0.2, 0.7, 0.2, 1));
+  pointer-events: none;
+}
+.wsp-sep:hover::after,
+.wsp-sep[data-dragging='true']::after {
+  opacity: 0.8;
+}
+.wsp-sep:hover .wsp-sep__grip,
+.wsp-sep[data-dragging='true'] .wsp-sep__grip {
+  background: var(--primary);
+}
+.wsp-sep[data-dragging='true']::after {
+  opacity: 1;
+  transition-delay: 0s;
+}
+/* Keyboard focus: the whole edge lights at full strength and the grip grows,
+   so focus is never a guess between "hovered" and "focused". */
+.wsp-sep:focus-visible::after {
+  background: var(--ring);
+  opacity: 1;
+  transition-delay: 0s;
+}
+.wsp-sep:focus-visible .wsp-sep__grip {
+  height: 44px;
+  background: var(--ring);
+  box-shadow: 0 0 0 2px var(--background);
+}
+
+/* ── Card ─────────────────────────────────────────────────────────────────── */
+
+.wsp {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  width: calc(var(--wsp-w, 440px) - 12px);
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-surface);
+  background: var(--surface);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 4%, transparent);
+  outline: none;
+  overflow: clip;
+  /* Two aliases, local to the panel, so the same rules hold on both grounds
+     the card can have. --wsp-bg is the ground itself (a sticky part inside
+     must match it: the code gutter). --wsp-faint is the quietest ink: --dim
+     on the card, and a step up on the sheet, where --dim on --popover falls
+     to 4.3:1 in the dark theme. */
+  --wsp-bg: var(--surface);
+  --wsp-faint: var(--dim);
+  /* Everything inside sizes itself by the card, never by the window. */
+  container: wsp / inline-size;
+}
+
+/* Arrival: the card's own edge a step brighter, settling back into the
+   hairline it rests on (the desk's instruments land the same way). Opacity
+   only, on a pseudo-element, so nothing repaints. Once per deliberate open. */
+.wsp[data-arrive='true']::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 22%, transparent);
+  pointer-events: none;
+  animation: wsp-arrive 520ms cubic-bezier(0.25, 0.46, 0.45, 0.94) both;
+}
+@keyframes wsp-arrive {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+/* Sheet: the same card, over the window, in the place and manner of the
+   Files sheet it replaces. */
+.wsp-sheet__overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  padding: 44px 28px 28px;
+  background: color-mix(in srgb, var(--background) 45%, transparent);
+  backdrop-filter: blur(6px) saturate(0.9);
+}
+.wsp[data-presentation='sheet'] {
+  width: 100%;
+  flex: 1 1 auto;
+  border: 0;
+  border-radius: var(--radius-dialog);
+  --wsp-bg: var(--popover);
+  --wsp-faint: color-mix(in srgb, var(--dim) 50%, var(--muted-foreground));
+  background: color-mix(in srgb, var(--popover) 96%, transparent);
+  box-shadow:
+    0 0 0 0.5px var(--border),
+    inset 0 1px 0 color-mix(in srgb, var(--foreground) 5%, transparent),
+    0 30px 80px rgba(0, 0, 0, 0.45),
+    0 4px 14px rgba(0, 0, 0, 0.2);
+}
+/* Side to sheet and back is a change of place, not an arrival: the card is
+   at full strength on its first frame in the new place (only the scrim
+   fades). This overrides the inline opacity/scale the modal shell animates. */
+.wsp[data-presentation='sheet'][data-swap='true'] {
+  opacity: 1 !important;
+  transform: none !important;
+}
+/* The header and body live in one host element that is moved between the
+   side card and the sheet card, never remounted. It lays out as if absent. */
+.wsp-host {
+  display: contents;
+}
+@media (max-width: 620px) {
+  .wsp-sheet__overlay {
+    padding: 40px 10px 10px;
+  }
+}
+
+/* ── Header ───────────────────────────────────────────────────────────────── */
+
+.wsp-head {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 6px 0 7px;
+  border-bottom: 1px solid var(--hairline);
+  background: color-mix(in srgb, var(--foreground) 3%, transparent);
+}
+.wsp[data-presentation='sheet'] .wsp-head {
+  height: 48px;
+  padding: 0 10px 0 12px;
+  background: transparent;
+}
+
+/* Two fixed segments on the system's own segmented control. The control is
+   a tablist, so selection is aria-selected; the recipe is .mac-segment's. */
+.wsp-tabs {
+  flex-shrink: 0;
+}
+.wsp-tabs .mac-segment {
+  color: var(--muted-foreground);
+}
+.wsp-tabs .mac-segment svg {
+  flex-shrink: 0;
+}
+.wsp-tabs .mac-segment:hover {
+  color: var(--foreground);
+}
+.wsp-tabs .mac-segment[aria-selected='true'] {
+  color: var(--foreground);
+  background: var(--surface);
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.25),
+    0 0 0 0.5px rgba(0, 0, 0, 0.08);
+}
+:root[data-theme='dark'] .wsp-tabs .mac-segment[aria-selected='true'] {
+  background: var(--accent);
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.4),
+    0 0 0 0.5px var(--border);
+}
+.wsp-tabs .mac-segment[aria-selected='true'] svg {
+  color: var(--primary);
+}
+
+/* Whose work this is: the mark that speaks in the transcript, and the
+   agent's id. Machine data, so mono. Gives way before anything else does. */
+.wsp-scope {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  padding-left: 2px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--foreground);
+}
+.wsp-scope__mark {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--radius-pill);
+  background:
+    radial-gradient(circle at 50% 50%, var(--primary) 0 2px, transparent 2.5px),
+    color-mix(in srgb, var(--primary) 10%, var(--surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 35%, transparent);
+}
+.wsp-scope__id {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wsp-scope__what {
+  flex-shrink: 0;
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+/* The words after the id need room; the id needs less; the mark needs none. */
+@container wsp (width < 520px) {
+  .wsp-scope__what {
+    display: none;
+  }
+}
+.wsp-head__actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 2px;
+}
+
+/* Icon buttons anywhere in the panel are the app's own ghost icon button
+   (Button variant="ghost" size="icon": 28 × 28, 6 px radius). Two things
+   the recipe lacks are added here, scoped to the panel. */
+.wsp .mac-button[data-size='icon'] > svg {
+  color: var(--muted-foreground);
+}
+.wsp .mac-button[data-size='icon']:hover > svg {
+  color: var(--foreground);
+}
+/* A control that is off for a reason stays focusable so the reason can be
+   read: aria-disabled, never the disabled attribute. */
+.wsp .mac-button[aria-disabled='true'] {
+  opacity: 0.45;
+}
+.wsp .mac-button[aria-disabled='true']:hover {
+  background: transparent;
+}
+.wsp .mac-button[aria-disabled='true']:hover > svg {
+  color: var(--muted-foreground);
+}
+.wsp .mac-button[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+}
+.wsp .mac-button[aria-pressed='true'] > svg {
+  color: var(--foreground);
+}
+
+/* Placeholders inside the panel use the panel's quietest ink. */
+.wsp .mac-search input::placeholder,
+.wsp .mac-input::placeholder {
+  color: var(--wsp-faint);
+}
+
+/* ── Body: two tab panels, both mounted ───────────────────────────────────── */
+
+.wsp-body {
+  position: relative;
+  display: grid;
+  min-height: 0;
+  flex: 1;
+}
+/* Stacked in one cell. The hidden one keeps its layout box, so its scroll
+   positions and its PDF canvases survive a tab switch; it is inert and
+   invisible, and its tab is told `active = false`. */
+.wsp-pane {
+  display: flex;
+  grid-area: 1 / 1;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  outline: none;
+  container: wsp-pane / inline-size;
+}
+.wsp-pane[aria-hidden='true'] {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* ── State screen ─────────────────────────────────────────────────────────── */
+
+.wsp-state {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 24px 32px;
+  text-align: center;
+}
+/* The tile is the tool row's glyph tile, grown: the same square that says
+   "the agent did something" in the transcript says what the panel is
+   waiting for here. */
+.wsp-state__tile {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  margin-bottom: 14px;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--foreground) 6%, transparent);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  color: var(--muted-foreground);
+}
+.wsp-state[data-tone='warn'] .wsp-state__tile {
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 28%, transparent);
+  color: var(--warn);
+}
+.wsp-state[data-tone='danger'] .wsp-state__tile {
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 28%, transparent);
+  color: var(--danger);
+}
+.wsp-state__title {
+  max-width: 300px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+  color: var(--foreground);
+  text-wrap: balance;
+}
+.wsp-state__body {
+  max-width: 320px;
+  margin-top: 5px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.wsp-state__body code {
+  padding: 1px 5px;
+  border-radius: var(--radius-compact);
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  font-size: 11.5px;
+  color: var(--foreground);
+  white-space: nowrap;
+}
+/* What the gateway said, verbatim: machine text, selectable, never the headline. */
+.wsp-state__detail {
+  max-width: 320px;
+  max-height: 4.5em;
+  margin-top: 8px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--wsp-faint);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.wsp-state__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 16px;
+}
+.wsp-state__actions .mac-button {
+  height: 28px;
+  padding: 0 14px;
+  white-space: nowrap;
+}
+.wsp-state__error {
+  max-width: 320px;
+  margin-top: 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+.wsp-state .wsp-cmd {
+  margin-top: 14px;
+}
+
+/* ── "Status is a word" ───────────────────────────────────────────────────── */
+
+.wsp-wait {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.wsp-wait__dot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: var(--radius-pill);
+  background: var(--primary);
+  animation: mac-light-pulse 1.2s ease-in-out infinite;
+}
+
+/* ── Banner and note ──────────────────────────────────────────────────────── */
+
+.wsp-banner,
+.wsp-note {
+  display: flex;
+  flex-shrink: 0;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 6px 7px 10px;
+  border-bottom: 1px solid var(--hairline);
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--foreground);
+}
+/* A banner arrives with one short fade: the single nudge a failure gets. */
+.wsp-banner {
+  animation: wsp-banner-in 150ms ease-out both;
+}
+@keyframes wsp-banner-in {
+  from {
+    opacity: 0;
+  }
+}
+.wsp-banner > svg,
+.wsp-note > svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+.wsp-banner__text,
+.wsp-note__text {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.wsp-banner__text > span,
+.wsp-note__text > span {
+  color: var(--muted-foreground);
+}
+.wsp-banner[data-tone='warn'] {
+  border-bottom-color: color-mix(in srgb, var(--warn) 26%, transparent);
+  background: color-mix(in srgb, var(--warn) 10%, var(--surface));
+}
+.wsp-banner[data-tone='warn'] > svg {
+  color: var(--warn);
+}
+.wsp-banner[data-tone='danger'] {
+  border-bottom-color: color-mix(in srgb, var(--danger) 26%, transparent);
+  background: color-mix(in srgb, var(--danger) 9%, var(--surface));
+}
+.wsp-banner[data-tone='danger'] > svg {
+  color: var(--danger);
+}
+.wsp-banner .wsp-link,
+.wsp-note .wsp-link {
+  flex-shrink: 0;
+  margin: -3px 0;
+  white-space: nowrap;
+}
+.wsp-banner__close {
+  display: inline-grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin: -4px 0 -4px -2px;
+  border-radius: var(--radius-compact);
+  color: var(--muted-foreground);
+}
+.wsp-banner__close:hover {
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+}
+.wsp-banner__close:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.wsp-note {
+  background: color-mix(in srgb, var(--foreground) 3%, transparent);
+  color: var(--muted-foreground);
+}
+.wsp-note > svg {
+  color: var(--wsp-faint);
+}
+
+/* ── Text button ──────────────────────────────────────────────────────────── */
+
+.wsp-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 6px;
+  border-radius: var(--radius-compact);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--primary);
+}
+.wsp-link:hover {
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+.wsp-link:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+/* ── Command chip ─────────────────────────────────────────────────────────── */
+
+.wsp-cmd {
+  display: flex;
+  align-items: stretch;
+  max-width: min(100%, 360px);
+  border-radius: var(--radius-control);
+  background: var(--background);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  text-align: left;
+}
+.wsp-cmd__text {
+  min-width: 0;
+  flex: 1;
+  padding: 7px 4px 7px 10px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.wsp-cmd__text::before {
+  content: '$ ';
+  color: var(--wsp-faint);
+  user-select: none;
+}
+.wsp-cmd__copy {
+  display: inline-grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 30px;
+  min-height: 30px;
+  border-left: 1px solid var(--hairline);
+  border-radius: 0 var(--radius-control) var(--radius-control) 0;
+  color: var(--muted-foreground);
+}
+.wsp-cmd__copy:hover {
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--foreground) 6%, transparent);
+}
+.wsp-cmd__copy:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.wsp-cmd__copy[data-done='true'] {
+  color: var(--ok);
+}
+
+/* ── Compact segmented control ────────────────────────────────────────────── */
+
+.wsp-seg {
+  display: inline-flex;
+  flex-shrink: 0;
+  padding: 2px;
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--foreground) 7%, transparent);
+}
+.wsp-seg button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 26px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: calc(var(--radius-control) - 2px);
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+}
+.wsp-seg button:hover {
+  color: var(--foreground);
+}
+.wsp-seg button[aria-checked='true'] {
+  background: var(--popover);
+  color: var(--foreground);
+  box-shadow:
+    0 0 0 0.5px var(--border),
+    0 1px 2px rgba(0, 0, 0, 0.18);
+}
+.wsp-seg button:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+.wsp-seg[data-size='sm'] button {
+  height: 20px;
+  padding: 0 7px;
+  font-size: 11px;
+}
+/* Labels drop to their glyphs before any of them is clipped mid-word; the
+   word stays as the button's accessible name and its tooltip. */
+.wsp-seg[data-labels='auto'] button > svg {
+  display: none;
+}
+@container wsp-pane (width < 480px) {
+  .wsp-seg[data-labels='auto'] button {
+    width: 28px;
+    padding: 0;
+  }
+  .wsp-seg[data-labels='auto'] button > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .wsp-seg[data-labels='auto'] button > svg {
+    display: block;
+  }
+}
+
+/* ── Motion off ───────────────────────────────────────────────────────────── */
+
+@media (prefers-reduced-motion: reduce) {
+  .wsp-col[data-anim],
+  .wsp-sep::after,
+  .wsp-sep__grip {
+    transition: none;
+  }
+  .wsp[data-arrive='true']::after {
+    animation: none;
+    opacity: 0;
+  }
+  .wsp-banner {
+    animation: none;
+  }
+  .wsp-wait__dot {
+    animation: none;
+  }
+}

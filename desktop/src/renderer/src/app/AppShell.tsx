@@ -19,7 +19,6 @@ import { useTradingUi } from '~/stores/trading-ui'
 import { useUi } from '~/stores/ui'
 import { bindUpdateEvents } from '~/stores/updates'
 import { bindBootstrapEvents } from '~/stores/bootstrap'
-import { FilesPanel } from '~/views/files/FilesPanel'
 import { SetupOverlay } from '~/views/setup/SetupOverlay'
 import { JobsPanel } from '~/views/jobs/JobsPanel'
 import { SettingsPanel } from '~/views/settings/SettingsPanel'
@@ -53,7 +52,6 @@ export function AppShell() {
       {/* Layers over the whole window, whichever route is showing. */}
       <JobsPanel />
       <SkillsPanel />
-      <FilesPanel />
       <SettingsPanel />
       <PetOverlay />
       {/* First run: installs the engine before anything else is usable. */}
