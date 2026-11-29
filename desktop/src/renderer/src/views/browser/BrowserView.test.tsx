@@ -240,9 +240,27 @@ describe('BrowserView before a browser runs', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Start browser' }))
     expect(calls('browser.start')).toEqual([['browser.start', { sessionKey: 'agent:main:s1' }]])
     const starting = screen.getByRole('button', { name: 'Starting…' })
-    expect(starting).toBeDisabled()
+    expect(starting).toHaveAttribute('aria-disabled', 'true')
+    await userEvent.click(starting)
+    expect(calls('browser.start')).toHaveLength(1)
     start.release(STATUS)
     expect(await screen.findByText('Blank page')).toBeInTheDocument()
+  })
+
+  it('keeps focus in the tab when Start, pressed with Enter, is replaced by the page', async () => {
+    replies.set('browser.status', () => ({ ...STATUS, running: false }))
+    const start = held<unknown>()
+    replies.set('browser.start', () => start.promise)
+    replies.set('browser.snapshot', () => ({ ...SNAPSHOT, url: 'about:blank', image: null }))
+    mount()
+    const button = await screen.findByRole('button', { name: 'Start browser' })
+    act(() => button.focus())
+    await userEvent.keyboard('{Enter}')
+    // Busy, still holding focus.
+    expect(screen.getByRole('button', { name: 'Starting…' })).toHaveFocus()
+    start.release(STATUS)
+    expect(await screen.findByText('Blank page')).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Address' })).toHaveFocus()
   })
 
   it('shows a failed Start in place and lets it be tried again', async () => {
@@ -499,7 +517,7 @@ describe('BrowserView watch rule', () => {
 })
 
 describe('BrowserView navigation', () => {
-  it('sends a bare host as https, then asks for a new picture and lets go of the field', async () => {
+  it('sends a bare host as https, then asks for a new picture, keeping focus in the field', async () => {
     mount()
     await picture()
     const field = screen.getByRole('textbox', { name: 'Address' })
@@ -510,7 +528,8 @@ describe('BrowserView navigation', () => {
       ['browser.navigate', { sessionKey: 'agent:main:s1', url: 'https://example.org/' }],
     ])
     await waitFor(() => expect(calls('browser.snapshot').length).toBeGreaterThan(snapshots))
-    expect(field).not.toHaveFocus()
+    expect(field).toHaveFocus()
+    expect(field).toHaveValue(PAGE)
   })
 
   it('refuses another scheme inline and makes no call, until the user types again', async () => {
@@ -554,19 +573,64 @@ describe('BrowserView navigation', () => {
     },
   )
 
-  it('turns the controls off while an action is in flight', async () => {
+  it('turns the controls off while an action is in flight, keeping them focusable', async () => {
     const navigation = held<unknown>()
     replies.set('browser.history', () => navigation.promise)
     const { container } = mount()
     await picture()
     await userEvent.click(screen.getByRole('button', { name: 'Reload' }))
     for (const name of ['Back', 'Forward', 'Reload']) {
-      expect(screen.getByRole('button', { name })).toBeDisabled()
+      const button = screen.getByRole('button', { name })
+      expect(button).toHaveAttribute('aria-disabled', 'true')
+      expect(button).not.toBeDisabled()
     }
-    expect(screen.getByRole('textbox', { name: 'Address' })).toBeDisabled()
+    const field = screen.getByRole('textbox', { name: 'Address' })
+    expect(field).toHaveAttribute('aria-disabled', 'true')
+    expect(field).toHaveAttribute('readonly')
     expect(container.querySelector('.bv-address')).toHaveAttribute('data-pending', 'true')
+    // A second press while the first is in flight asks for nothing.
+    await userEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(calls('browser.history')).toHaveLength(1)
     navigation.release({ ok: true })
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Reload' })).toBeEnabled())
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Reload' })).not.toHaveAttribute('aria-disabled'),
+    )
+  })
+
+  it.each(['Back', 'Forward', 'Reload'])(
+    'Enter on %s keeps focus on it while the action is in flight and after',
+    async (name) => {
+      const navigation = held<unknown>()
+      replies.set('browser.history', () => navigation.promise)
+      mount()
+      await picture()
+      const button = screen.getByRole('button', { name })
+      act(() => button.focus())
+      await userEvent.keyboard('{Enter}')
+      expect(calls('browser.history')).toHaveLength(1)
+      expect(button).toHaveFocus()
+      navigation.release({ ok: true })
+      await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled'))
+      expect(button).toHaveFocus()
+    },
+  )
+
+  it('Enter in the address field keeps focus there while the page loads', async () => {
+    const navigation = held<unknown>()
+    replies.set('browser.navigate', () => navigation.promise)
+    mount()
+    await picture()
+    const field = screen.getByRole('textbox', { name: 'Address' })
+    await userEvent.clear(field)
+    await userEvent.type(field, 'example.org{Enter}')
+    expect(field).toHaveFocus()
+    expect(field).toHaveAttribute('aria-disabled', 'true')
+    // Enter again while it loads sends nothing more.
+    await userEvent.keyboard('{Enter}')
+    expect(calls('browser.navigate')).toHaveLength(1)
+    navigation.release({ ok: true })
+    await waitFor(() => expect(field).not.toHaveAttribute('aria-disabled'))
+    expect(field).toHaveFocus()
   })
 
   it('opens an http(s) page in the user’s own browser', async () => {
@@ -624,6 +688,28 @@ describe('BrowserView tab strip', () => {
     ])
   })
 
+  it('keeps focus on a tab chosen with Enter or Space while its picture is on the way', async () => {
+    replies.set('browser.snapshot', () => three)
+    const selection = held<unknown>()
+    replies.set('browser.tabs.select', () => selection.promise)
+    mount()
+    await picture()
+    const tabs = screen.getAllByRole('tab')
+    act(() => tabs[0]!.focus())
+    await userEvent.keyboard('{ArrowRight}')
+    await userEvent.keyboard(' ')
+    expect(calls('browser.tabs.select')).toHaveLength(1)
+    expect(tabs[1]).toHaveFocus()
+    expect(tabs[1]).toHaveAttribute('aria-disabled', 'true')
+    // Busy: another tab is not selected meanwhile.
+    await userEvent.keyboard('{ArrowRight}{Enter}')
+    expect(calls('browser.tabs.select')).toHaveLength(1)
+    expect(tabs[2]).toHaveFocus()
+    selection.release({ ok: true })
+    await waitFor(() => expect(tabs[2]).not.toHaveAttribute('aria-disabled'))
+    expect(tabs[2]).toHaveFocus()
+  })
+
   it('says more tabs are open when the list is cut short', async () => {
     replies.set('browser.snapshot', () => ({ ...three, truncated: true }))
     mount()
@@ -679,6 +765,24 @@ describe('BrowserView action banners', () => {
     await userEvent.click(within(banner).getByRole('button', { name: 'Dismiss' }))
     expect(document.querySelector('.wsp-banner')).toBeNull()
   })
+
+  it('moves focus to a neighbour inside the tab when a banner is dismissed with Enter', async () => {
+    replies.set('browser.navigate', () => {
+      throw refusal('browser.blocked')
+    })
+    const { container } = mount()
+    await picture()
+    const field = screen.getByRole('textbox', { name: 'Address' })
+    await userEvent.clear(field)
+    await userEvent.type(field, 'example.org{Enter}')
+    const banner = (await screen.findByRole('alert')).closest('.wsp-banner') as HTMLElement
+    const dismiss = within(banner).getByRole('button', { name: 'Dismiss' })
+    act(() => dismiss.focus())
+    await userEvent.keyboard('{Enter}')
+    expect(document.querySelector('.wsp-banner')).toBeNull()
+    expect(container.querySelector('.bv')!.contains(document.activeElement)).toBe(true)
+    expect(field).toHaveFocus()
+  })
 })
 
 describe('BrowserView across a session round trip', () => {
@@ -692,13 +796,18 @@ describe('BrowserView across a session round trip', () => {
     const field = screen.getByRole('textbox', { name: 'Address' })
     await userEvent.clear(field)
     await userEvent.type(field, 'example.org{Enter}')
-    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Address' })).toBeDisabled())
+    const busy = () =>
+      expect(screen.getByRole('textbox', { name: 'Address' })).toHaveAttribute(
+        'aria-disabled',
+        'true',
+      )
+    await waitFor(busy)
 
     view.rerender({ sessionKey: OTHER })
     await picture()
     view.rerender({ sessionKey: 'agent:main:s1' })
     // Still in flight, and shown as such.
-    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Address' })).toBeDisabled())
+    await waitFor(busy)
 
     await act(async () => {
       pending.fail(new Error('navigation timed out after 45 s'))

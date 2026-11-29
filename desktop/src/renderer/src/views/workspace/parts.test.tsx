@@ -346,6 +346,22 @@ describe('IconButton', () => {
     expect(onClick).not.toHaveBeenCalled()
   })
 
+  it('keeps focus while busy: aria-disabled, the label as tooltip, and clicks do nothing', async () => {
+    const user = userEvent.setup()
+    const onClick = vi.fn()
+    const view = render(<IconButton icon={Maximize2} label="Reload" onClick={onClick} />)
+    const button = screen.getByRole('button', { name: 'Reload' })
+    act(() => button.focus())
+    view.rerender(<IconButton icon={Maximize2} label="Reload" busy onClick={onClick} />)
+    expect(button).toHaveFocus()
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    expect(button).not.toBeDisabled()
+    expect(button).toHaveAttribute('title', 'Reload')
+    await user.keyboard('{Enter}')
+    await user.click(button)
+    expect(onClick).not.toHaveBeenCalled()
+  })
+
   it('reports a pressed toggle and passes the in-flight disabled through', () => {
     render(
       <>

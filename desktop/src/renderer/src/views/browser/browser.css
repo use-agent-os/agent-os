@@ -58,6 +58,9 @@
   color: var(--wsp-faint);
   pointer-events: none;
 }
+.bv-address .mac-input[aria-disabled='true'] {
+  opacity: 0.5;
+}
 .bv-address[data-pending='true'] .bv-address__glyph {
   color: var(--primary);
   animation: bv-spin 0.9s linear infinite;
@@ -155,7 +158,9 @@
   outline: 2px solid var(--ring);
   outline-offset: -2px;
 }
-.bv-tab:disabled {
+/* Busy while an action is in flight: still focusable, so a tab chosen with
+   the keyboard keeps focus while its picture is on the way. */
+.bv-tab[aria-disabled='true'] {
   opacity: 0.5;
 }
 .bv-tabs__more {
@@ -382,6 +387,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .bv-address .mac-input[aria-disabled='true'] {
+    opacity: 0.5;
+  }
   .bv-address[data-pending='true'] .bv-address__glyph {
     animation: none;
   }

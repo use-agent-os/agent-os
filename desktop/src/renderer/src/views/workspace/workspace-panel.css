@@ -367,12 +367,14 @@
 .wsp .mac-button[data-size='icon']:hover > svg {
   color: var(--foreground);
 }
-/* A control that is off for a reason stays focusable so the reason can be
-   read: aria-disabled, never the disabled attribute. */
+/* A control that is off for a reason, or busy with its own action, stays
+   focusable: aria-disabled, never the disabled attribute, which drops focus
+   on the page's body. */
 .wsp .mac-button[aria-disabled='true'] {
   opacity: 0.45;
+  cursor: default;
 }
-.wsp .mac-button[aria-disabled='true']:hover {
+.wsp .mac-button[data-size='icon'][aria-disabled='true']:hover {
   background: transparent;
 }
 .wsp .mac-button[aria-disabled='true']:hover > svg {

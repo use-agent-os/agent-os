@@ -847,7 +847,9 @@ describe('download', () => {
     await user.click(screen.getByRole('button', { name: 'Download' }))
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Could not download chart.png'))
     expect(saved.names).toEqual([])
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Download' })).toBeEnabled())
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Download' })).not.toHaveAttribute('aria-disabled'),
+    )
     await user.click(screen.getByRole('button', { name: 'Download' }))
     await waitFor(() => expect(saved.names).toEqual(['chart.png']))
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([

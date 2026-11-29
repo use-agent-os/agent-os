@@ -18,7 +18,7 @@ import {
   SquareDashed,
   TriangleAlert,
 } from 'lucide-react'
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { BrowserSnapshot } from '@/lib/browser-view'
 import { BROWSER_TOOL_METHODS, toolAvailable, useGatewayMethods } from '@/lib/gateway-methods'
 import {
@@ -113,16 +113,85 @@ function rich(key: MessageKey): ReactNode {
 
 function SessionBrowser({ sessionKey, active }: { sessionKey: string; active: boolean }) {
   const view = useBrowserView({ sessionKey, active })
+  const root = useRef<HTMLDivElement>(null)
+  useKeptFocus(root)
+  let content: ReactNode
   switch (view.phase) {
     case 'blank':
     case 'frame':
     case 'withheld':
     case 'frame_error':
     case 'frame_pending':
-      return <RunningBrowser view={view} />
+      content = <RunningBrowser view={view} />
+      break
     default:
-      return <div className="bv">{beforeRunning(view)}</div>
+      content = beforeRunning(view)
   }
+  // One root for every phase, so the focus keeper sees a control that goes
+  // away (Start, replaced by the page) from the element that held it.
+  return (
+    <div className="bv" ref={root}>
+      {content}
+    </div>
+  )
+}
+
+/**
+ * Where focus goes when the control that held it leaves the tab (Start,
+ * replaced by the page; a dismissed banner; a tab the agent closed): the
+ * stage when it is a stop, else the selected tab, else the address field,
+ * else the first control there is.
+ */
+export function focusNeighbor(root: HTMLElement): HTMLElement | null {
+  const stage = root.querySelector<HTMLElement>('.bv-stage[tabindex="0"]')
+  const tab = root.querySelector<HTMLElement>('.bv-tab[tabindex="0"]')
+  const address = root.querySelector<HTMLElement>('.bv-address input')
+  const first = root.querySelector<HTMLElement>(
+    'button:not([disabled]), input:not([disabled]), [tabindex="0"]',
+  )
+  return stage ?? tab ?? address ?? first
+}
+
+/**
+ * Keep focus inside the tab when the element that had it is removed: the
+ * browser would leave it on the page's body. Focus the user moved elsewhere
+ * on purpose (another control, outside the tab) is left alone.
+ */
+function useKeptFocus(root: RefObject<HTMLElement | null>) {
+  useEffect(() => {
+    const el = root.current
+    if (!el) return
+    let last: HTMLElement | null = null
+    const onIn = (event: FocusEvent) => {
+      last = event.target instanceof HTMLElement ? event.target : null
+    }
+    // Focus that went to another element outside the tab is not ours to keep.
+    // A removal moves it nowhere (no related target), so the last one stays.
+    const onOut = (event: FocusEvent) => {
+      const next = event.relatedTarget
+      if (next instanceof Node && !el.contains(next)) last = null
+    }
+    // Any change below the root, whichever component made it: checked once
+    // the change is in, before the frame is painted.
+    const watch =
+      typeof MutationObserver === 'undefined'
+        ? null
+        : new MutationObserver(() => {
+            if (!last || last.isConnected) return
+            const active = document.activeElement
+            if (active && active !== document.body && active !== document.documentElement) return
+            last = null
+            focusNeighbor(el)?.focus({ preventScroll: true })
+          })
+    watch?.observe(el, { childList: true, subtree: true })
+    el.addEventListener('focusin', onIn)
+    el.addEventListener('focusout', onOut)
+    return () => {
+      watch?.disconnect()
+      el.removeEventListener('focusin', onIn)
+      el.removeEventListener('focusout', onOut)
+    }
+  }, [root])
 }
 
 /** The whole tab while no browser runs: one state screen with the next step. */
@@ -149,7 +218,10 @@ function beforeRunning(view: BrowserViewState): ReactNode {
           body={t('browser.statusFailed.body')}
           detail={view.statusError ?? undefined}
           actions={
-            <Button onClick={view.retryStatus} disabled={view.statusFetching}>
+            <Button
+              aria-disabled={view.statusFetching || undefined}
+              onClick={view.statusFetching ? undefined : view.retryStatus}
+            >
               {t('files.retry')}
             </Button>
           }
@@ -193,7 +265,12 @@ function beforeRunning(view: BrowserViewState): ReactNode {
           body={canStart ? t('browser.notRunning.body') : t('browser.notRunning.bodyNoStart')}
           actions={
             canStart ? (
-              <Button variant="primary" onClick={view.start} disabled={view.starting}>
+              <Button
+                variant="primary"
+                // Busy, not disabled: the button keeps the focus it has.
+                aria-disabled={view.starting || undefined}
+                onClick={view.starting ? undefined : view.start}
+              >
                 {view.starting ? t('browser.starting') : t('browser.start')}
               </Button>
             ) : undefined
@@ -381,26 +458,26 @@ function RunningBrowser({ view }: { view: BrowserViewState }) {
   }
 
   return (
-    <div className="bv">
+    <>
       <div className="bv-top">
         <div className="bv-bar" role="toolbar" aria-label={t('browser.controls')}>
           <div className="bv-bar__nav">
             <IconButton
               icon={ArrowLeft}
               label={t('browser.back')}
-              disabled={actionPending}
+              busy={actionPending}
               onClick={() => view.history('back')}
             />
             <IconButton
               icon={ArrowRight}
               label={t('browser.forward')}
-              disabled={actionPending}
+              busy={actionPending}
               onClick={() => view.history('forward')}
             />
             <IconButton
               icon={RotateCw}
               label={t('browser.reload')}
-              disabled={actionPending}
+              busy={actionPending}
               onClick={() => view.history('reload')}
             />
           </div>
@@ -420,7 +497,10 @@ function RunningBrowser({ view }: { view: BrowserViewState }) {
               aria-label={t('browser.address')}
               placeholder={t('browser.address.placeholder')}
               value={address.value}
-              disabled={actionPending}
+              // Read-only, not disabled, while an action is in flight: the
+              // field keeps the focus Enter left in it.
+              readOnly={actionPending}
+              aria-disabled={actionPending || undefined}
               data-invalid={address.invalid ? 'true' : undefined}
               aria-invalid={address.invalid || undefined}
               aria-describedby={address.invalid ? errorId : undefined}
@@ -430,7 +510,7 @@ function RunningBrowser({ view }: { view: BrowserViewState }) {
               onKeyDown={(event) => {
                 if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
                   event.preventDefault()
-                  if (address.submit()) event.currentTarget.blur()
+                  if (!actionPending) address.submit()
                 } else if (event.key === 'Escape' && address.dirty) {
                   // Revert the draft; a sheet closes only on a clean field.
                   event.preventDefault()
@@ -528,7 +608,7 @@ function RunningBrowser({ view }: { view: BrowserViewState }) {
           />
         ) : null}
       </footer>
-    </div>
+    </>
   )
 }
 
@@ -583,11 +663,12 @@ function TabStrip({
               aria-controls={stageId}
               tabIndex={tab.tabId === stopId ? 0 : -1}
               title={title}
-              disabled={pending}
+              // Busy, not disabled: the tab keeps the focus it has.
+              aria-disabled={pending || undefined}
               onFocus={() => setFocusId(tab.tabId)}
               onClick={() => {
                 setFocusId(tab.tabId)
-                if (!selected) onSelect(tab.tabId)
+                if (!selected && !pending) onSelect(tab.tabId)
               }}
               onKeyDown={(event) => {
                 const next = rovingTarget(event.key, index, tabs.length)

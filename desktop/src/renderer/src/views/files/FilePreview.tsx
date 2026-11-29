@@ -283,7 +283,7 @@ export function FilePreview({ bodyRef, ...props }: FilePreviewProps) {
             icon={Download}
             label={t('files.download')}
             offReason={downloadOff}
-            disabled={downloading || downloadPending}
+            busy={downloading || downloadPending}
             onClick={() => void download()}
           />
         </div>

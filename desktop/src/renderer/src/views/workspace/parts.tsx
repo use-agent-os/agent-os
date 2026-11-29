@@ -36,6 +36,11 @@ export interface IconButtonProps extends Omit<
   label: string
   /** Why the control is off. Set: aria-disabled, still focusable, the reason is the tooltip, clicks do nothing. */
   offReason?: string
+  /**
+   * An action is in flight. Set: aria-disabled, still focusable (focus stays
+   * where the user left it), clicks do nothing; the tooltip stays the label.
+   */
+  busy?: boolean
   /** Toggle state; renders aria-pressed when defined (pressed wears foreground 8 %). */
   pressed?: boolean
   /** The underlying button, for callers that move focus to it. */
@@ -43,14 +48,16 @@ export interface IconButtonProps extends Omit<
 }
 
 /**
- * The app's ghost icon button with the panel's two additions. Use the plain
- * `disabled` attribute (passed through) only while an action is in flight; a
- * control that is off for a reason takes `offReason` instead.
+ * The app's ghost icon button with the panel's additions. A control that is
+ * off for a reason takes `offReason`; one that waits on its own action takes
+ * `busy`. Neither uses the `disabled` attribute: a disabled control drops
+ * the focus it holds, and the user is left on the page's body.
  */
 export function IconButton({
   icon: Icon,
   label,
   offReason,
+  busy = false,
   pressed,
   onClick,
   ref,
@@ -65,9 +72,9 @@ export function IconButton({
       size="icon"
       aria-label={label}
       title={off ? offReason : label}
-      aria-disabled={off ? true : undefined}
+      aria-disabled={off || busy ? true : undefined}
       aria-pressed={pressed}
-      onClick={off ? (event) => event.preventDefault() : onClick}
+      onClick={off || busy ? (event) => event.preventDefault() : onClick}
     >
       <Icon size={16} strokeWidth={1.75} aria-hidden />
     </Button>
