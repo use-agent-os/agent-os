@@ -499,7 +499,7 @@ describe('tool-row actions', () => {
 
   it('names a chip by its path in the workspace, and opens the path as typed', () => {
     const { body, renderer, openWorkspacePath } = withActions()
-    const typed = '/home/me/.agentos/workspace/research/l2-fee-brief.md'
+    const typed = '/home/node/.agentos/workspace/research/l2-fee-brief.md'
     runLive(renderer, 'read_file', { path: typed })
     const [chip] = buttons(body)
     expect(chip).toHaveTextContent('l2-fee-brief.md')

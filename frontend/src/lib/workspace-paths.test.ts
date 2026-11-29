@@ -88,7 +88,7 @@ describe('paths in tool calls', () => {
 
 describe('workspacePathLabel', () => {
   it('names a path relative to the workspace when that needs no request', () => {
-    expect(workspacePathLabel('/home/me/.agentos/workspace/research/l2-fee-brief.md')).toBe(
+    expect(workspacePathLabel('/home/node/.agentos/workspace/research/l2-fee-brief.md')).toBe(
       'research/l2-fee-brief.md',
     )
     expect(workspacePathLabel('/workspace/notes.md')).toBe('notes.md')
@@ -100,7 +100,7 @@ describe('workspacePathLabel', () => {
 
   it('keeps the path as typed when it cannot be told relative without asking', () => {
     expect(workspacePathLabel('/etc/hosts')).toBe('/etc/hosts')
-    expect(workspacePathLabel('/home/me/workspace')).toBe('/home/me/workspace')
+    expect(workspacePathLabel('/home/node/workspace')).toBe('/home/node/workspace')
     expect(workspacePathLabel('/a/workspace/../b.md')).toBe('/a/workspace/../b.md')
     expect(workspacePathLabel('../up.md')).toBe('../up.md')
     expect(workspacePathLabel('C:\\work\\workspace\\a.md')).toBe('C:\\work\\workspace\\a.md')

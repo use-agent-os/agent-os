@@ -135,10 +135,10 @@ describe('ChatView · workspace panel', () => {
     methods = ['workspace.files.resolve', 'workspace.files.list', 'workspace.files.read']
     mount()
     const opener = chip()
-    act(() => seen.onOpenWorkspacePath!('/home/me/.agentos/research/report/q3.md', opener))
+    act(() => seen.onOpenWorkspacePath!('/home/node/.agentos/research/report/q3.md', opener))
     await waitFor(() => expect(panel().reveal?.path).toBe('report/q3.md'))
     expect(rpc.call).toHaveBeenCalledWith('workspace.files.resolve', {
-      path: '/home/me/.agentos/research/report/q3.md',
+      path: '/home/node/.agentos/research/report/q3.md',
       agentId: 'research',
     })
     expect(panel()).toMatchObject({ open: true, tab: 'files', opener })
