@@ -733,6 +733,8 @@
   outline-offset: 1px;
 }
 .wsp-seg[data-size='sm'] button {
+  /* At least 30 px a segment: "Fit" alone in a 30 px footer is a small target. */
+  min-width: 30px;
   height: 20px;
   padding: 0 7px;
   font-size: 11px;

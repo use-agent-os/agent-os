@@ -47,6 +47,11 @@ describe('browser.css', () => {
     expect(block).toMatch(/align-items:\s*stretch/)
   })
 
+  it('gives the footer’s page size segments at least 30 px each', () => {
+    const block = panel.match(/\.wsp-seg\[data-size='sm'\] button\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(block).toMatch(/min-width:\s*30px/)
+  })
+
   it('carries no colour literal beyond black and white in shadows and masks, and the light shadow ink', () => {
     const literals = css.replace(/\/\*[\s\S]*?\*\//g, '').match(/#[0-9a-f]{3,8}\b|rgba?\([^)]*\)/gi)
     expect(new Set(literals)).toEqual(
