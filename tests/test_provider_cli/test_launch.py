@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -204,11 +205,14 @@ def test_codex_resume_one_shot_and_images(tmp_path: Path) -> None:
 
 
 def test_codex_paths_survive_toml_quoting(tmp_path: Path) -> None:
-    scratch = tmp_path / 'we"ird dir'
+    # Windows forbids a double quote in a file name; its backslash separators
+    # need escaping anyway, and the non-ASCII letter is escaped on every OS.
+    scratch = tmp_path / ("wéird dir" if sys.platform == "win32" else 'wé"ird dir')
     scratch.mkdir()
     launch = CodexCliBackend().build_launch(_request(tmp_path, scratch_dir=str(scratch)))
 
     quoted = _overrides(launch.argv)["model_instructions_file"]
+    assert "\\" in quoted
     assert json.loads(quoted) == str(scratch / "instructions.md")
 
 
