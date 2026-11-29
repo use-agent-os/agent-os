@@ -233,6 +233,11 @@ export interface FilesViewController {
   selectedEntry: FileEntry | undefined
   /** A path is selected and it is not known to be a folder: there is a file to preview. */
   selectedIsFile: boolean
+  /**
+   * A reveal is on its way (its folder is being listed): the selection is
+   * about to change, so a view need not draw (and read) the one it replaces.
+   */
+  revealPending: boolean
   /** Open a folder, or close it and every folder beneath it. */
   toggle(path: string): void
   /** Select a file and bring it to the front. */
@@ -306,7 +311,11 @@ export function useFilesView(
   const handled = useRef<{ viewKey: string; nonce: number } | null>(null)
   useEffect(() => {
     if (!reveal || handledReveals.has(reveal)) return
-    if (handled.current?.viewKey === viewKey && handled.current.nonce === reveal.nonce) return
+    if (handled.current?.viewKey === viewKey && handled.current.nonce === reveal.nonce) {
+      // The same request in a new object: answered already.
+      handledReveals.add(reveal)
+      return
+    }
     const done = () => {
       handled.current = { viewKey, nonce: reveal.nonce }
       handledReveals.add(reveal)
@@ -349,6 +358,8 @@ export function useFilesView(
     !(root.data?.entries ?? []).some((e) => e.name.toLowerCase().includes(needle)) &&
     view.expanded.length === 0
 
+  const revealPending = reveal !== null && !handledReveals.has(reveal)
+
   return {
     view,
     expanded,
@@ -358,6 +369,7 @@ export function useFilesView(
     noMatches,
     selectedEntry,
     selectedIsFile,
+    revealPending,
     toggle,
     openFile,
     showPath,

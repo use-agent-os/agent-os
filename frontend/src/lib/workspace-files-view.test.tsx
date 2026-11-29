@@ -270,6 +270,26 @@ describe('useFilesView', () => {
     expect(onFolderShown).toHaveBeenCalledTimes(2)
   })
 
+  it('says a reveal is on its way until its folder answered', async () => {
+    let answer!: () => void
+    const rpc = filesRpc(LISTINGS)
+    const list = rpc.handlers.get('workspace.files.list')!
+    rpc.handle('workspace.files.list', (p: Record<string, unknown>) =>
+      p.path === 'report'
+        ? new Promise((resolve) => {
+            answer = () => resolve(list(p))
+          })
+        : list(p),
+    )
+    const { result } = setupView(rpc, 'main', { path: 'report/q3.md', nonce: 1 })
+    expect(result.current.revealPending).toBe(true)
+    await waitFor(() => expect(answer).toBeDefined())
+    expect(result.current.revealPending).toBe(true)
+    await act(async () => answer())
+    await waitFor(() => expect(result.current.view.selected).toBe('report/q3.md'))
+    expect(result.current.revealPending).toBe(false)
+  })
+
   it('never replays a handled request in a view mounted again', async () => {
     const rpc = filesRpc(LISTINGS)
     const reveal = { path: 'report/q3', nonce: 1 }

@@ -32,7 +32,7 @@ import { t } from '~/i18n'
 import { useNow } from '~/lib/use-now'
 import { useUi } from '~/stores/ui'
 import { OfflineScreen, useWorkspaceOffline } from '~/views/workspace/offline'
-import { IconButton, StateScreen } from '~/views/workspace/parts'
+import { IconButton, StateScreen, Wait } from '~/views/workspace/parts'
 import { FilePreview, type MarkdownMode } from './FilePreview'
 import { FileTree } from './FileTree'
 import { FAILURE_BODY, FAILURE_TITLE } from './logic'
@@ -52,13 +52,6 @@ export interface FilesViewProps {
 export const AGE_TICK_MS = 30_000
 /** How long a row a reveal landed on keeps its arrival tint. */
 const REVEAL_FLASH_MS = 900
-
-/**
- * Reveal requests already turned into a view change. A request lives in the
- * panel's store after it was handled; remounting the tab (the panel closed
- * and opened again) must not replay it over what the user did since.
- */
-const handledReveals = new WeakSet<FilesReveal>()
 
 /** A reveal and the view it was asked of: a request never lands in another agent's tree. */
 interface PendingReveal {
@@ -81,24 +74,33 @@ export function FilesView({ sessionKey, agentId, active, reveal }: FilesViewProp
   const methods = useGatewayMethods()
   const viewKey = filesViewKey(sessionKey, agentId)
 
-  // Tool-row reveals and Markdown links feed one stream of requests with
-  // nonces of this view's own, so the two can never be mistaken for each other.
+  // Two sources of requests: the panel's (a tool row's "Open in Files"),
+  // taken as they are, and the Markdown links inside this view, numbered
+  // downward from -1 so they never share a nonce with the panel's. Both are
+  // derived while rendering, so a request is in place on the very render
+  // that mounts the view: the file it replaces is never drawn (and read).
   const counter = useRef(0)
   const [pending, setPending] = useState<PendingReveal | null>(null)
-  const request = useCallback((path: string, key: string) => {
-    counter.current += 1
-    setPending({ reveal: { path, nonce: counter.current }, viewKey: key })
-  }, [])
-  useEffect(() => {
-    if (!reveal || handledReveals.has(reveal)) return
-    handledReveals.add(reveal)
-    request(reveal.path, viewKey)
-  }, [reveal, viewKey, request])
-  const openLink = useCallback((path: string) => request(path, viewKey), [request, viewKey])
-  // The request lasts until a view shows it; a view mounted again later (this
-  // session after another, the gateway back) is not handed it a second time.
-  const live =
+  const openLink = useCallback(
+    (path: string) => {
+      counter.current -= 1
+      setPending({ reveal: { path, nonce: counter.current }, viewKey })
+    },
+    [viewKey],
+  )
+  // A new request from the panel supersedes a link not shown yet.
+  const [seenReveal, setSeenReveal] = useState(reveal)
+  if (seenReveal !== reveal) {
+    setSeenReveal(reveal)
+    if (reveal) setPending(null)
+  }
+  // A request lasts until a view shows it; a view mounted again later (this
+  // session after another, the gateway back, the panel reopened) is not
+  // handed it a second time.
+  const fromPanel = reveal && !revealHandled(reveal) ? reveal : null
+  const fromLink =
     pending && pending.viewKey === viewKey && !revealHandled(pending.reveal) ? pending.reveal : null
+  const live = fromPanel ?? fromLink
 
   if (offline) {
     return (
@@ -375,7 +377,12 @@ function FilesBrowser({
           />
         </section>
       ) : null}
-      {showViewer && view.selected ? (
+      {showViewer && view.selected && files.revealPending ? (
+        // The selection is about to change: the file it replaces is not read.
+        <section className="files-preview">
+          <Wait label={t('files.loading')} />
+        </section>
+      ) : showViewer && view.selected ? (
         <section className="files-preview">
           <FilePreview
             key={view.selected}

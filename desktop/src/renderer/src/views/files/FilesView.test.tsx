@@ -498,6 +498,21 @@ describe('reveal', () => {
     expect(screen.queryByRole('heading', { name: 'Q3' })).toBeNull()
   })
 
+  it('does not read the file selected before while a reveal is on its way', async () => {
+    const user = userEvent.setup()
+    const first = mount()
+    await user.click(await row('notes.md'))
+    await screen.findByRole('heading', { name: 'Notes' })
+    first.unmount()
+    // The panel opens again later on a reveal: nothing is cached any more.
+    client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    rpc.call.mockClear()
+    mount({ reveal: { path: 'report/q3.md', nonce: 1 } })
+    await screen.findByRole('heading', { name: 'Q3' })
+    const reads = calls('workspace.files.read').map(([, params]) => params.path)
+    expect(reads).toEqual(['report/q3.md'])
+  })
+
   it('does not replay a handled reveal after a round trip through another session', async () => {
     const user = userEvent.setup()
     const view = mount()
