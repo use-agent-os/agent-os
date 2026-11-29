@@ -5,10 +5,12 @@ Artifact type: `application/vnd.agentos.trigger+json`.
 A **trigger** is a conditional order the trading engine watches and fires by
 itself: *sell half my ETH if it drops under $3,800*, *buy $50 of ETH when it
 is back under $3,500*, *sell when ETH falls 10 % from its peak*, or just
-*tell me when ETH crosses $5,000*. The user approves the trigger once; the
-engine polls the price on every tick and, when the condition holds, places
-one ordinary swap order through the existing pipeline (guardrails, approval
-threshold, daily cap, vault signing, ledger) or sends one notification. No
+*tell me when ETH crosses $5,000*. The user approves the trigger once, size
+included; the engine polls the price on every tick and, when the condition
+holds, places one ordinary swap order through the existing pipeline
+(guardrails, daily cap, vault signing, ledger; the per-order approval
+threshold does not ask again, see [`dca.md`](dca.md), *A run*) or sends one
+notification. No
 LLM turn is spent watching the market; the condition, the size and the stop
 rules are rows in the ledger and are enforced there.
 
@@ -150,9 +152,6 @@ now: give an absolute price"*). `--trail` is always a percent.
 
 - `below` when the price is already at or under it (`above` likewise): *"ETH
   is already at $3,700, under $3,800: this fires after the next two checks"*.
-- A sell/buy whose estimated size is over the approval threshold: *"a sell
-  of ≈$500 is above the $100 approval threshold and will wait for you when
-  it fires"*.
 - A sell from a wallet that holds none of the token: *"Key main holds no ETH"*.
 - No price known: *"price unknown: the trigger waits until ETH has a price"*
   (the trigger still arms).
@@ -313,7 +312,7 @@ Trigger = {
     "amount": Amount | null,              // sell: fixed token amount
     "estimatedUsd": number | null,        // what the fire would move at the current price (sell pct/amount × price); once terminal with a result: result.amountIn.usd, what actually moved
     "slippagePct": number | null,
-    "needsApproval": boolean,             // estimatedUsd > approvalThresholdUsd
+    "needsApproval": boolean,             // always false: the trigger's approval covers its fire (kept for older clients)
     "approvalThresholdUsd": number, "dailyCapUsd": number,
     "label": "sell 50 % of ETH → USDC" | "buy $50 of ETH with USDC" | "notify"
   },

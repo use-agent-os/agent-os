@@ -107,7 +107,7 @@ Bare subcommands are `agentos trade …`; all take `--json` and `[--wallet A]`
 | Portfolio | `agentos trade portfolio [--hidden]`; `agentos trade history [--chain C] [--kind K] [--limit N]`; `sync`; `limits [ADDR]` | `costUsd: null` = unpriced, say so; ledger behind → `sync` |
 | LP read | `agentos trade lp pool POOL [--chain C] [--quote Q] [--fee F]`; `lp ranges POOL …`; `lp position TOKEN_ID --chain C`; `lp positions [--wallet A]… [--chain C]… [--all] [--budget-seconds N]` | `--fee` = percent, V4 units or `dynamic` (none → `trading.lp.not_found`, offer `details.tiers`); run once, foreground; `partialScan` = say partial |
 | LP write | `lp collect TOKEN_ID --chain C [--allow-empty]`; `lp remove TOKEN_ID --chain C [--pct 100] [--slippage 1]`; `agentos trade lp add POOL --chain C [--quote Q] [--fee F] (--usd X \| --amount-base A [--amount-quote B]) [--range mcap:2M-10M\|pct:20\|above[:N]\|below[:N]\|full\|ticks:LO:HI] [--slippage 1]`; `lp add --to-position TOKEN_ID --chain C` (same sizing) | `order.plan`; `add` counts toward the cap; default `pct:20` (say so); `above:N`/`below:N` one-sided; close = `remove --pct 100` |
-| DCA | `agentos trade dca create 0xTOKEN\|SYMBOL --usd X --every 30m\|2h\|1d\|1w\|SECONDS (--cap X \| --runs N) [--max-price X] [--start now\|next] TAIL`; `dca list [--all]`; `dca show DCA_ID` | the engine buys on schedule under the guardrails; keep `--usd` ≤ threshold; no cap or count → ask |
+| DCA | `agentos trade dca create 0xTOKEN\|SYMBOL --usd X --every 30m\|2h\|1d\|1w\|SECONDS (--cap X \| --runs N) [--max-price X] [--start now\|next] TAIL`; `dca list [--all]`; `dca show DCA_ID` | the engine buys on schedule under the guardrails; no cap or count → ask |
 | Trigger | `agentos trade trigger create 0xTOKEN\|SYMBOL (--below PRICE\|-10% \| --above PRICE\|+15% \| --trail PCT) (--sell (--pct P \| --amount N \| --usd X) \| --buy --usd X \| --alert) [--for 7d] TAIL`; `trigger list [--all]`; `trigger show TRG_ID` | fires after two checks (~1 min) as one agent swap or notification; never poll a price yourself |
 | Bracket | `agentos trade protect 0xTOKEN\|SYMBOL --tp PRICE\|+20% (--sl PRICE\|-10% \| --trail PCT) [--pct 100 \| --amount N \| --usd X] [--tp-pct 50] [--alert] [--for 7d] TAIL`; `bracket list [--all]`; `bracket show BRK_ID` | one "Approve & arm" for both legs; the first to fire cancels the other |
 | Bridge | `agentos trade bridge quote --chain C --to-chain C --token ETH\|USDC\|USDG (--amount N \| --usd X \| --pct P)`; `agentos trade bridge create` (same flags) `[--client-id ID]`; `agentos trade bridge status ORDER_ID\|REQUEST_ID`; `orders --kind bridge` | see **Bridge** |
@@ -118,7 +118,7 @@ Enforced by the engine (`limits`):
 
 | Guardrail | Config key (default) | Effect |
 |---|---|---|
-| Approval threshold | `trading.approval_threshold_usd` (100) | above it → `awaiting_approval`, expires after `trading.approval_ttl_seconds` (15 min) |
+| Approval threshold | `trading.approval_threshold_usd` (100) | above it → `awaiting_approval`, expires after `trading.approval_ttl_seconds` (15 min); DCA/trigger/bracket exempt |
 | Daily cap per wallet | `trading.daily_cap_usd` (1,000) | over it → `rejected` `daily cap …`; value = max(in, out), in-flight orders count; `--all-wallets` = N caps; `0` = agent swaps off |
 | Price-impact ceiling | `trading.agent_max_price_impact_pct` (5) | above it → waits (≤ $1 exempt) |
 | Slippage ceiling | `trading.agent_max_slippage_pct` (5) | above it → `trading.slippage_too_high`, nothing queued |

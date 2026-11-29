@@ -67,7 +67,6 @@ export function MissionContract({
         mandate={mandate ?? null}
         wallets={props.wallets}
         primary={props.primary}
-        limits={props.limits}
         onBack={props.onBack}
         onClose={props.onClose}
         onCreate={onCreateMandate}

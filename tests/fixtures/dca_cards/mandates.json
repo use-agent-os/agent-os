@@ -68,7 +68,7 @@
         "approvalThresholdUsd": 100.0,
         "dailyCapUsd": 1000.0,
         "slippagePct": null,
-        "buysNeedApproval": true
+        "buysNeedApproval": false
       },
       "acquired": {
         "amount": {
@@ -168,7 +168,7 @@
           "at": "2026-09-27T09:01:30Z",
           "manual": false,
           "status": "parked",
-          "reason": "order 10.00 USD is above the 5.00 USD threshold",
+          "reason": "price impact 8.00% is above 5.00%",
           "reasonCode": "needs_approval",
           "usd": 10.0,
           "amount": null,

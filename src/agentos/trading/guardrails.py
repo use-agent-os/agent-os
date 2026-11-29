@@ -79,6 +79,7 @@ def evaluate(
     price_impact_pct: float | None = None,
     max_price_impact_pct: float = DEFAULT_AGENT_MAX_PRICE_IMPACT_PCT,
     price_impact_floor_usd: float = DEFAULT_AGENT_PRICE_IMPACT_FLOOR_USD,
+    automated: bool = False,
 ) -> GuardVerdict:
     """Decide what happens to a swap worth ``value_usd``.
 
@@ -93,6 +94,12 @@ def evaluate(
     * Above the per-order threshold, or above the price-impact ceiling, the
       swap waits for a human — and so does one whose price impact could not
       be computed at all.
+    * ``automated`` marks the order of a DCA mandate or a price trigger. The
+      operator approved (or created) that automation with its size on the
+      card, and only the operator can change it, so the per-order threshold
+      does not ask again on every run: it judges what an agent decides in a
+      turn, not what the user already signed off. Everything else here still
+      applies to it — the daily cap, an unpriced value, the price impact.
     * An order worth at most ``price_impact_floor_usd`` skips the price-impact
       checks (over the ceiling, unknown, not finite): it is too small to move
       a pool. ``0`` applies them to every order.
@@ -134,7 +141,7 @@ def evaluate(
             "blocked_daily_cap",
             f"daily cap {cap:.2f} USD would be exceeded ({spent:.2f} spent + {value:.2f})",
         )
-    if threshold >= 0 and value > threshold:
+    if not automated and threshold >= 0 and value > threshold:
         return verdict(
             "needs_approval",
             f"order {value:.2f} USD is above the {threshold:.2f} USD threshold",

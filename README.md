@@ -14,6 +14,7 @@
   <a href="https://github.com/use-agent-os/agent-os/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/use-agent-os/agent-os/ci.yml?style=for-the-badge" alt="CI"></a>
   <a href="https://useagentos.dev/"><img src="https://img.shields.io/badge/website-useagentos.dev-CCFF00?style=for-the-badge" alt="Website"></a>
   <a href="https://x.com/useAgentOS"><img src="https://img.shields.io/badge/follow-%40useAgentOS-CCFF00?style=for-the-badge&logo=x&logoColor=black" alt="Follow @useAgentOS on X"></a>
+  <a href="https://discord.gg/PUKKdtkn5d"><img src="https://img.shields.io/badge/chat-Discord-CCFF00?style=for-the-badge&logo=discord&logoColor=black" alt="Join the AgentOS Discord"></a>
   <a href="https://github.com/use-agent-os/agent-os/releases"><img src="https://img.shields.io/github/v/release/use-agent-os/agent-os?include_prereleases&style=for-the-badge&color=CCFF00" alt="GitHub release"></a>
   <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.12%2B-CCFF00?style=for-the-badge" alt="Python 3.12+"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-CCFF00?style=for-the-badge" alt="Apache-2.0 License"></a>
@@ -283,6 +284,8 @@ tools and code used inside AgentOS are credited in
 We welcome bug reports, ideas, docs, new providers, channels, skills, and
 core work. See [`CONTRIBUTING.md`](CONTRIBUTING.md), then open an issue or
 pull request on [GitHub](https://github.com/use-agent-os/agent-os).
+Chat with the team and other users on
+[Discord](https://discord.gg/PUKKdtkn5d).
 
 [Code of Conduct](CODE_OF_CONDUCT.md) · [Security](SECURITY.md) ·
 [Support](SUPPORT.md) · [License](LICENSE) (Apache-2.0)

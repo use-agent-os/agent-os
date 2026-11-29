@@ -267,7 +267,7 @@ Bracket = {
     "tpPct": number | null,               // partial take-profit share, when under amountPct
     "estimatedUsd": number | null,        // what the stop-loss leg would move now (the whole size); terminal: what the filled leg moved
     "slippagePct": number | null,
-    "needsApproval": boolean, "approvalThresholdUsd": number, "dailyCapUsd": number,
+    "needsApproval": boolean, "approvalThresholdUsd": number, "dailyCapUsd": number,   // needsApproval: always false, as on a trigger
     "label": "sell 100 % of ETH → USDC" | "sell 50 % of ETH at take-profit, 100 % at stop → USDC" | "notify"
   },
   "market": {

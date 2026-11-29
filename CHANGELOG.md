@@ -49,6 +49,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   session it belongs to.
 - Web console Files tab: a folder the gateway refuses no longer stays listed
   under a filter.
+- Trading automation no longer asks about size on every run. The buys of a
+  DCA mandate and the fires of a price trigger or bracket skip the per-order
+  approval threshold (`trading.approval_threshold_usd`): you approved the
+  automation with its size, and only you can change it. The threshold still
+  judges every order the agent places in a chat turn or a mission. The daily
+  cap, the price-impact ceiling and the unpriced-order rule still apply to
+  automated orders, so one can still wait for you for those reasons. The
+  "each buy waits for you" warnings and stamps are gone
+  (`guards.buysNeedApproval` and `action.needsApproval` are now always
+  `false`).
 
 ## [2026.11.28] - 2026-11-28
 

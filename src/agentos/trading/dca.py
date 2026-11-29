@@ -427,7 +427,10 @@ def mandate_json(
             "approvalThresholdUsd": float(approval_threshold_usd),
             "dailyCapUsd": float(daily_cap_usd),
             "slippagePct": finite(slippage if slippage is not None else default_slippage_pct),
-            "buysNeedApproval": usd_per_run > float(approval_threshold_usd),
+            # Always false: approving the mandate approves its buys, whatever
+            # their size (``guardrails.evaluate(automated=True)``). The key
+            # stays so a client built against the earlier payload still reads it.
+            "buysNeedApproval": False,
         },
         "acquired": {
             "amount": acquired,
@@ -455,18 +458,12 @@ def mandate_warnings(
     token_price: float | None,
     quote_balance_usd: float | None,
     spend: tuple[float, float, int, float],
-    approval_threshold_usd: float,
 ) -> list[str]:
     """The one-line warnings a card shows above its footer."""
     if row["status"] not in LIVE_STATUSES:
         return []
     out: list[str] = []
     usd_per_run = float(row["usd_per_run"])
-    if usd_per_run > float(approval_threshold_usd):
-        out.append(
-            f"each buy of {usd_text(usd_per_run)} is above the "
-            f"{usd_text(approval_threshold_usd)} approval threshold and will wait for you"
-        )
     if row.get("max_price_usd") is not None and token_price is None:
         out.append("price unknown: max-price guard cannot be checked")
     if quote_balance_usd is not None and usd_per_run > 0:

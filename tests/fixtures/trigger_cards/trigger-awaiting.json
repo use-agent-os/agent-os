@@ -2,9 +2,7 @@
   "version": 1,
   "kind": "trigger",
   "fetchedAt": "2026-09-20T09:03:00Z",
-  "warnings": [
-    "a buy of ≈$150 is above the $100 approval threshold and will wait for you when it fires"
-  ],
+  "warnings": [],
   "request": {
     "kind": "get",
     "params": {
@@ -61,7 +59,7 @@
       "amount": null,
       "estimatedUsd": 150.0,
       "slippagePct": null,
-      "needsApproval": true,
+      "needsApproval": false,
       "approvalThresholdUsd": 100.0,
       "dailyCapUsd": 1000.0,
       "label": "buy $150 of WETH with USDC"

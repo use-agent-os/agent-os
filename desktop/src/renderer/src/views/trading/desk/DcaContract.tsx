@@ -4,7 +4,7 @@ import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
 import { sameAddress, shortAddress, walletLabel } from '../logic'
 import { Sheet } from '../parts'
-import { CHAINS, type Limits, type Mandate, type Wallet } from '../types'
+import { CHAINS, type Mandate, type Wallet } from '../types'
 import {
   DCA_EVERY,
   dcaAutoName,
@@ -47,7 +47,6 @@ export function DcaContract({
   mandate,
   wallets,
   primary,
-  limits,
   onBack,
   onClose,
   onCreate,
@@ -58,7 +57,6 @@ export function DcaContract({
   mandate?: Mandate | null
   wallets: readonly Wallet[]
   primary: string | null
-  limits: Limits | null
   onBack?: () => void
   onClose: () => void
   /** `trading.dca.create` params (the caller adds the session); null = refused, stay open. */
@@ -133,12 +131,6 @@ export function DcaContract({
         ]
           .filter(Boolean)
           .join(' ')
-      : ''
-  const overThreshold =
-    limits && usd !== null && limits.thresholdUsd > 0 && usd > limits.thresholdUsd
-      ? t('trading.dca.contract.overThreshold')
-          .replace('{usd}', usdShort(usd))
-          .replace('{threshold}', usdShort(limits.thresholdUsd))
       : ''
   const robinhood = form.chainId === 4663
 
@@ -329,11 +321,6 @@ export function DcaContract({
         <p className="trd-contract__limits trd-dca__enforced" data-testid="dca-enforced">
           {t('trading.dca.contract.enforced').replace('{cap}', cap !== null ? usdShort(cap) : '—')}
         </p>
-        {overThreshold ? (
-          <p className="trd-contract__caveat" data-testid="dca-over-threshold">
-            {overThreshold}
-          </p>
-        ) : null}
 
         {editing && mandate ? (
           // Fixed once the mandate exists: said as text, not as a control
