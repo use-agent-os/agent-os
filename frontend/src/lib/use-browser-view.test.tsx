@@ -283,6 +283,51 @@ describe('useBrowserView', () => {
     expect(rpc.callsTo('browser.snapshot').length).toBe(after + 3)
   })
 
+  it('keeps a failing picture’s backoff while the view is away a moment, and drops it with the query', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const rpc = new FakeRpc().handle('browser.status', STATUS).handle('browser.snapshot', () => {
+      throw new Error('page crashed')
+    })
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 0 }, mutations: { retry: false } },
+    })
+    const snapshots = () => rpc.callsTo('browser.snapshot').length
+    const first = setup(rpc, { sessionKey: KEY, active: true }, client)
+    await waitFor(() => expect(first.result.current.refreshError).toBe('page crashed'))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    first.unmount()
+
+    // Back a moment later: the next read fails too, and the slow pace holds.
+    const back = setup(rpc, { sessionKey: KEY, active: true }, client)
+    const before = snapshots()
+    await waitFor(() => expect(snapshots()).toBe(before + 1))
+    await waitFor(() => expect(back.result.current.refreshError).toBe('page crashed'))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SNAPSHOT_INTERVAL_MS * 2 + 100)
+    })
+    expect(snapshots()).toBe(before + 1)
+    back.unmount()
+
+    // Away long enough for the query to be collected: its count goes with it.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5 * 60_000 + 1_000)
+    })
+    expect(client.getQueryCache().find({ queryKey: ['browser-view', KEY, 'snapshot'] })).toBe(
+      undefined,
+    )
+    const later = setup(rpc, { sessionKey: KEY, active: true }, client)
+    const start = snapshots()
+    await waitFor(() => expect(snapshots()).toBe(start + 1))
+    await waitFor(() => expect(later.result.current.refreshError).toBe('page crashed'))
+    // One failure in a row: the next read comes after twice the interval.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SNAPSHOT_INTERVAL_MS * 2 + 100)
+    })
+    expect(snapshots()).toBe(start + 2)
+  })
+
   it('says when the latest picture arrived, also when its bytes did not change', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const rpc = browserRpc()

@@ -48,17 +48,13 @@ export function snapshotDelay(failures: number): number {
   return Math.min(SNAPSHOT_BACKOFF_MAX_MS, SNAPSHOT_INTERVAL_MS * 2 ** failures)
 }
 
-/** Failed picture reads in a row, per query client and session. */
-const snapshotFailures = new WeakMap<object, Map<string, number>>()
-
-function failuresOf(client: object): Map<string, number> {
-  let map = snapshotFailures.get(client)
-  if (!map) {
-    map = new Map()
-    snapshotFailures.set(client, map)
-  }
-  return map
-}
+/**
+ * Failed picture reads in a row, per snapshot query (one per client and
+ * session). Kept by the query object, so the count lasts exactly as long as
+ * the query: through a view that is away a moment (the query is kept for
+ * its gcTime), and gone once the cache drops the query.
+ */
+const snapshotFailures = new WeakMap<object, number>()
 
 /**
  * The screen to show, in ladder order. The first six come before any page
@@ -334,18 +330,17 @@ export function useBrowserView({
   })
   const running = status.data?.running === true
 
-  const failures = failuresOf(queryClient)
-  const slot = sessionKey ?? ''
   const snapshot = useQuery<BrowserSnapshot>({
     queryKey: snapshotKey,
-    queryFn: async () => {
+    queryFn: async ({ queryKey }) => {
       await rpc.waitForConnection()
+      const query = queryClient.getQueryCache().find({ queryKey, exact: true })
       try {
         const next = normalizeSnapshot(await rpc.call<unknown>(SNAPSHOT_METHOD, { sessionKey }))
-        failures.delete(slot)
+        if (query) snapshotFailures.delete(query)
         return next
       } catch (error) {
-        failures.set(slot, (failures.get(slot) ?? 0) + 1)
+        if (query) snapshotFailures.set(query, (snapshotFailures.get(query) ?? 0) + 1)
         throw error
       }
     },
@@ -356,7 +351,8 @@ export function useBrowserView({
     // would show session A's page under session B until B's first picture.
     placeholderData: (previous, previousQuery) =>
       previousQuery?.queryKey[1] === sessionKey ? previous : undefined,
-    refetchInterval: () => (watching ? snapshotDelay(failures.get(slot) ?? 0) : false),
+    refetchInterval: (query) =>
+      watching ? snapshotDelay(snapshotFailures.get(query) ?? 0) : false,
     refetchIntervalInBackground: false,
   })
 
