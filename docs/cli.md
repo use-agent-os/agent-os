@@ -555,6 +555,16 @@ text to typesafe.ai; see
 failover circuit-breaker state (`closed`, `half_open`, or `open (42s)`); see
 [`providers-and-models.md`](providers-and-models.md#provider-health-circuit-breaker).
 
+`claude_cli` and `codex_cli` run turns on the Claude Code / Codex CLI you are
+logged in to, so they take a model and no key:
+`agentos configure provider --provider claude_cli --model sonnet`. For these,
+`providers status --json` adds a `cli` object to the provider's row when it is
+the active provider or the one named on the command line: `command`, `found`,
+`path`, `version`, `loggedIn` (`null` when the check could not run) and
+`loginHint`. `agentos doctor` reports `provider.cli.binary_missing` and
+`provider.cli.not_logged_in` from it. See
+[`providers-and-models.md`](providers-and-models.md#subscription-cli-providers).
+
 Provider-specific setup examples, including OpenCAP and Surplus Intelligence,
 live in [`providers-and-models.md`](providers-and-models.md).
 
