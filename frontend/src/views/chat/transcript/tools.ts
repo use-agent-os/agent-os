@@ -420,7 +420,7 @@ export type BrowserOpen = (opener: HTMLElement) => void
 export interface ToolRowActions {
   /** "Open in Files": one button per workspace path the call names (at most five). */
   openWorkspacePath?: WorkspacePathOpen | null
-  /** "Open in Browser" on a row of the browser tool. */
+  /** "Open in Browser": once per assistant message, on its latest finished browser-tool row. */
   openBrowser?: BrowserOpen | null
 }
 
@@ -440,6 +440,32 @@ function rowActionsOf(details: Element): HTMLElement | null {
 function replaceToolRow(details: Element, card: Element): void {
   rowActionsOf(details)?.remove()
   details.replaceWith(card)
+}
+
+/** The chip that offers the Browser tab. */
+const BROWSER_CHIP = '.chat-tool-open[data-tool-action="open-browser"]'
+
+/** The assistant message a tool row belongs to: Open in Browser is offered once per message. */
+function messageOf(details: Element): Element | null {
+  return details.closest('.msg-body') ?? details.parentElement
+}
+
+/** `b` comes after `a` in document order. */
+function follows(a: Node, b: Node): boolean {
+  return (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+}
+
+/**
+ * Take Open in Browser off the rows of `message` before `details`: the chip
+ * moves to the latest finished browser row. A line left with no chip goes.
+ */
+function dropEarlierBrowserChips(message: Element, details: Element): void {
+  for (const chip of message.querySelectorAll(BROWSER_CHIP)) {
+    if (!follows(chip, details)) continue
+    const line = chip.closest(`.${ROW_ACTIONS_CLASS}`)
+    chip.remove()
+    if (line && !line.querySelector('.chat-tool-open')) line.remove()
+  }
 }
 
 function rowActionButton(
@@ -577,7 +603,15 @@ export function createToolRenderer(deps: ToolRendererDeps) {
       actions.openWorkspacePath && !failed
         ? toolFilePaths({ name: toolName, args: toolInputObject(input) })
         : []
-    const browser = Boolean(actions.openBrowser) && isBrowserTool(toolName)
+    // Open in Browser once per message, on its latest finished browser row:
+    // a row before one that already has it gets none.
+    const message = messageOf(details)
+    const browser =
+      Boolean(actions.openBrowser) &&
+      isBrowserTool(toolName) &&
+      !Array.from(message?.querySelectorAll(BROWSER_CHIP) ?? []).some((chip) =>
+        follows(details, chip),
+      )
     if (!paths.length && !browser) return
 
     const line = document.createElement('div')
@@ -625,6 +659,7 @@ export function createToolRenderer(deps: ToolRendererDeps) {
     }
     line.appendChild(list)
     details.after(line)
+    if (browser && message) dropEarlierBrowserChips(message, details)
   }
 
   /* ── retitle ──────────────────────────────────────── */

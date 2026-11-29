@@ -583,6 +583,122 @@ describe('tool-row actions', () => {
     expect(openBrowser).toHaveBeenCalledWith(button)
   })
 
+  describe('Open in Browser, once per message', () => {
+    const browserChips = (root: Element) =>
+      Array.from(root.querySelectorAll('.chat-tool-open[data-tool-action="open-browser"]'))
+    const call = (
+      renderer: ReturnType<typeof createToolHarness>['renderer'],
+      name: string,
+      id: string,
+      input: unknown = { action: 'open' },
+    ) => renderer.appendToolCall({ name, tool_use_id: id, input })
+    const finish = (
+      renderer: ReturnType<typeof createToolHarness>['renderer'],
+      name: string,
+      id: string,
+    ) => renderer.appendToolResult({ name, tool_use_id: id, result: 'ok' })
+
+    it('sits on the latest finished browser row, moving as later ones finish', () => {
+      const { body, renderer, openBrowser } = withActions()
+      for (const id of ['b1', 'b2', 'b3', 'b4']) {
+        call(renderer, 'browser', id)
+        finish(renderer, 'browser', id)
+        expect(browserChips(body)).toHaveLength(1)
+        expect(
+          lineOf(row(body, id))!.querySelector('[data-tool-action="open-browser"]'),
+        ).not.toBeNull()
+      }
+      // The rows it left carry no empty line.
+      for (const id of ['b1', 'b2', 'b3']) expect(lineOf(row(body, id))).toBeNull()
+      const [chip] = browserChips(body)
+      ;(chip as HTMLButtonElement).click()
+      expect(openBrowser).toHaveBeenCalledWith(chip)
+    })
+
+    it('stays on a later row when an earlier one finishes after it', () => {
+      const { body, renderer } = withActions()
+      call(renderer, 'browser', 'b1')
+      call(renderer, 'browser', 'b2')
+      finish(renderer, 'browser', 'b2')
+      finish(renderer, 'browser', 'b1')
+      expect(browserChips(body)).toHaveLength(1)
+      expect(lineOf(row(body, 'b1'))).toBeNull()
+      expect(lineOf(row(body, 'b2'))).not.toBeNull()
+    })
+
+    it('leaves file chips alone, and gives each message its own', () => {
+      const first = withActions()
+      call(first.renderer, 'browser', 'b1')
+      finish(first.renderer, 'browser', 'b1')
+      call(first.renderer, 'read_file', 'r1', { path: 'a.md' })
+      finish(first.renderer, 'read_file', 'r1')
+      call(first.renderer, 'browser', 'b2')
+      finish(first.renderer, 'browser', 'b2')
+      expect(buttons(first.body).map((b) => b.dataset.toolAction)).toEqual([
+        'open-file',
+        'open-browser',
+      ])
+      expect(lineOf(row(first.body, 'r1'))!.querySelectorAll('.chat-tool-open')).toHaveLength(1)
+      // Another message (another bubble) keeps its own chip.
+      const second = withActions()
+      call(second.renderer, 'browser', 'b9')
+      finish(second.renderer, 'browser', 'b9')
+      expect(browserChips(first.body)).toHaveLength(1)
+      expect(browserChips(second.body)).toHaveLength(1)
+    })
+
+    it('is one chip, on the last browser row, in a message rebuilt from history', () => {
+      const { body, renderer } = withActions()
+      const segments = ['h1', 'h2', 'h3', 'h4'].flatMap((id) => [
+        { type: 'tool_use', tool_use_id: id, name: 'browser', input: { action: 'open' } },
+        { type: 'tool_result', tool_use_id: id, content: 'ok' },
+      ])
+      renderer.reconstructToolCalls(body.parentElement!, segments, {
+        stripText: (text) => text,
+        renderText: () => {},
+      })
+      expect(browserChips(body)).toHaveLength(1)
+      expect(lineOf(row(body, 'h4'))).not.toBeNull()
+      expect(body.querySelectorAll('.chat-tool-actions')).toHaveLength(1)
+    })
+
+    it('keeps its one chip when another row in the message becomes a card', () => {
+      const card = () => {
+        const el = document.createElement('div')
+        el.className = 'acp-run'
+        return el
+      }
+      const { body, renderer } = withActions(null, { harnessCard: card })
+      call(renderer, 'browser', 'b1')
+      finish(renderer, 'browser', 'b1')
+      call(renderer, 'sessions_spawn', 's1', { runtime: 'acp', task: 'fix it' })
+      renderer.appendToolResult({
+        name: 'sessions_spawn',
+        tool_use_id: 's1',
+        input: { runtime: 'acp', task: 'fix it' },
+        result: JSON.stringify({ runtime: 'acp', session_key: 'agent:main:acp:c1' }),
+      })
+      expect(body.querySelector('.acp-run')).not.toBeNull()
+      call(renderer, 'browser', 'b2')
+      finish(renderer, 'browser', 'b2')
+      expect(browserChips(body)).toHaveLength(1)
+      expect(lineOf(row(body, 'b2'))).not.toBeNull()
+    })
+
+    it('touches nothing without actions handed over', () => {
+      const plain = createToolHarness()
+      const none = createToolHarness('', { toolRowActions: () => null })
+      for (const { renderer } of [plain, none]) {
+        for (const id of ['b1', 'b2']) {
+          call(renderer, 'browser', id)
+          finish(renderer, 'browser', id)
+        }
+      }
+      expect(none.body.innerHTML).toBe(plain.body.innerHTML)
+      expect(plain.body.querySelector('.chat-tool-actions')).toBeNull()
+    })
+  })
+
   it('offers only the actions the console handed over, and reads them live', () => {
     const only = withActions({ openBrowser: vi.fn() })
     runLive(only.renderer, 'write_file', { path: 'a.md' })
