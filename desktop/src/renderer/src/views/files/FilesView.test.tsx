@@ -78,7 +78,13 @@ const MAIN: Tree = {
   report: [entry('report/q3.md', { type: 'file', kind: 'markdown', size: 9 })],
 }
 const RESEARCH: Tree = { '': [entry('paper.md', { type: 'file', kind: 'markdown' })] }
-const TREES: Record<string, Tree> = { main: MAIN, research: RESEARCH }
+const SPARE: Tree = {
+  '': [
+    entry('empty.md', { type: 'file', kind: 'markdown', size: 0 }),
+    entry('empty.txt', { type: 'file', kind: 'text', size: 0 }),
+  ],
+}
+const TREES: Record<string, Tree> = { main: MAIN, research: RESEARCH, spare: SPARE }
 
 const TEXT: Record<string, Record<string, unknown>> = {
   'notes.md': { kind: 'markdown', content: '# Notes\n\nhello **there**', previewable: true },
@@ -103,6 +109,8 @@ const TEXT: Record<string, Record<string, unknown>> = {
     size: 3 * 1024 * 1024,
   },
   'blob.bin': { kind: 'other', content: '', previewable: false, reason: 'binary' },
+  'empty.md': { kind: 'markdown', content: '', previewable: true, size: 0 },
+  'empty.txt': { kind: 'text', content: '', previewable: true, size: 0 },
 }
 
 function refusal(code: string) {
@@ -588,6 +596,16 @@ describe('previews', () => {
     mount()
     await user.click(await row('big.log'))
     expect(await screen.findByRole('note')).toHaveTextContent('Showing the first 1.0 MB of 3.0 MB.')
+  })
+
+  it('says a file is empty instead of showing a blank preview', async () => {
+    const user = userEvent.setup()
+    mount({ agentId: 'spare' })
+    await user.click(await row('empty.md'))
+    expect(await screen.findByText('This file is empty')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Back to files' }))
+    await user.click(await row('empty.txt'))
+    expect(await screen.findByText('This file is empty')).toBeInTheDocument()
   })
 
   it('says when a file has no preview', async () => {

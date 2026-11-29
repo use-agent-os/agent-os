@@ -19,6 +19,7 @@ import {
   Download,
   Eye,
   FileQuestionMark,
+  FileText,
   FileWarning,
   FileX,
   FolderRoot,
@@ -196,6 +197,9 @@ export function FilePreview({ bodyRef, ...props }: FilePreviewProps) {
         body={t('files.binary.body')}
       />
     )
+  } else if (result.content === '' && !result.truncated) {
+    // Nothing to draw: say so rather than show a blank preview.
+    body = <StateScreen icon={FileText} title={t('files.emptyFile')} />
   } else {
     body = (
       <TextView read={result} path={path} mode={props.markdownMode} onOpenLink={props.onOpenLink} />

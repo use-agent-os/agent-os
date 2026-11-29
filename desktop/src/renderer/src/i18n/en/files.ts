@@ -44,6 +44,7 @@ export const files = {
   'files.md.remoteImage': 'Remote image not loaded:',
   'files.md.localImage': 'Image:',
 
+  'files.emptyFile': 'This file is empty',
   'files.binary.title': 'No preview for this file',
   'files.binary.body': 'It is not text, an image or a PDF.',
   'files.image.failed': 'This image could not be displayed.',
