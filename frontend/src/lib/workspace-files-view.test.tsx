@@ -299,7 +299,7 @@ describe('useFilesView', () => {
         pending.push(files.revealPending)
         return files
       },
-      { wrapper, initialProps: { reveal: null } },
+      { wrapper, initialProps: { reveal: null as FilesReveal | null } },
     )
     await waitFor(() => expect(result.current.rootPhase).toBe('ready'))
     act(() => result.current.openFile({ path: 'README.md' }))
