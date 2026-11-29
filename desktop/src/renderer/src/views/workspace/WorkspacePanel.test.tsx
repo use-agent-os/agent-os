@@ -488,6 +488,33 @@ describe('workspace panel focus and dismissal', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 
+  it('a side panel that would become a sheet while Settings is open closes; Settings stays', async () => {
+    frameWidth = 1100
+    mount()
+    act(() => panel().show('files'))
+    act(() => useUi.getState().openSettings())
+    expect(panel().open).toBe(true)
+    resizeFrame(679)
+    expect(panel().open).toBe(false)
+    expect(useUi.getState().settingsOpen).toBe(true)
+    expect(screen.queryByRole('dialog', { name: 'Workspace' })).toBeNull()
+    // Widening again does not bring it back over Settings.
+    resizeFrame(1100)
+    expect(panel().open).toBe(false)
+    expect(screen.queryByRole('dialog', { name: 'Workspace' })).toBeNull()
+  })
+
+  it('a sheet never shows over another sheet, whatever turned the panel into one', () => {
+    frameWidth = 1100
+    mount()
+    act(() => panel().show('browser'))
+    act(() => useUi.getState().openJobs())
+    act(() => panel().setExpanded(true))
+    expect(panel().open).toBe(false)
+    expect(useUi.getState().jobsOpen).toBe(true)
+    expect(screen.queryByRole('dialog', { name: 'Workspace' })).toBeNull()
+  })
+
   it('side panel and Settings: still open on the same tab', () => {
     mount()
     act(() => panel().show('browser'))

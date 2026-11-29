@@ -130,7 +130,19 @@ export function WorkspacePanelHost() {
 
   useWorkspaceKeys(host)
 
-  const sheet = open && presentation === 'sheet'
+  // The one-sheet rule from this side: Jobs, Skills and Settings close a
+  // sheet-presented panel as they open, but a panel beside the chat can turn
+  // into a sheet while one of them is up (the frame narrows, the route
+  // leaves Chat mode). Then the sheet the user opened last stays, and the
+  // panel closes as if that sheet had been opened over it. It is never drawn
+  // over the other sheet, not even for the frame before it goes.
+  const otherSheet = useUi((s) => s.jobsOpen || s.skillsOpen || s.settingsOpen)
+  const clash = open && presentation === 'sheet' && otherSheet
+  useLayoutEffect(() => {
+    if (clash) useWorkspacePanel.getState().dismiss()
+  }, [clash])
+
+  const sheet = open && presentation === 'sheet' && !otherSheet
   return (
     <>
       {/* The portal is always there, so the host has React's listeners
