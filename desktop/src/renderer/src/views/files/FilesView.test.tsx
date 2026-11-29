@@ -352,6 +352,34 @@ describe('tree', () => {
     expect(await screen.findByRole('heading', { name: 'Notes' })).toBeInTheDocument()
   })
 
+  it('keeps one tab stop after the arrows move focus away from the selected row', async () => {
+    // Two panes: the tree stays beside the open file.
+    paneWidth = 760
+    const user = userEvent.setup()
+    mount()
+    await user.click(await row('notes.md'))
+    expect(await screen.findByRole('heading', { name: 'Notes' })).toBeInTheDocument()
+    const tree = screen.getByRole('tree')
+    const stops = () =>
+      within(tree)
+        .getAllByRole('treeitem')
+        .filter((r) => r.tabIndex === 0)
+    const notes = await row('notes.md')
+    await waitFor(() => expect(stops()).toEqual([notes]))
+    // Another row takes focus, and the arrows walk on from it.
+    act(() => screen.getByRole('treeitem', { name: 'docs' }).focus())
+    expect(stops()).toEqual([screen.getByRole('treeitem', { name: 'docs' })])
+    await user.keyboard('{ArrowDown}')
+    const src = screen.getByRole('treeitem', { name: 'src' })
+    expect(src).toHaveFocus()
+    expect(stops()).toEqual([src])
+    // Tab leaves the tree instead of stopping at the selected row.
+    await user.tab()
+    expect(tree.contains(document.activeElement)).toBe(false)
+    // Away from the tree, its stop is the selected row again.
+    expect(stops()).toEqual([notes])
+  })
+
   it('shows a blocked entry as disabled with the reason, and opens nothing for it', async () => {
     const user = userEvent.setup()
     mount()

@@ -49,6 +49,20 @@ export interface TreeProps {
 
 const ROW_SELECTOR = '[data-tree-row]'
 
+/**
+ * Give the tree its one tab stop: `focused` when it is one of its rows,
+ * else the selected row, else the folder a reveal showed, else the first.
+ */
+function placeStop(tree: HTMLElement | null, focused: Element | null) {
+  const rows = Array.from(tree?.querySelectorAll<HTMLElement>(ROW_SELECTOR) ?? [])
+  const target =
+    rows.find((row) => row === focused) ??
+    rows.find((row) => row.getAttribute('aria-selected') === 'true') ??
+    rows.find((row) => row.dataset.current === 'true') ??
+    rows[0]
+  for (const row of rows) row.tabIndex = row === target ? 0 : -1
+}
+
 /** True once `ms` has passed since mount: a fast answer never flashes a wait. */
 function useDelayed(ms = WAIT_DELAY_MS): boolean {
   const [shown, setShown] = useState(false)
@@ -106,14 +120,13 @@ export function FileTree(props: TreeProps) {
   const [alert, setAlert] = useState<HTMLElement | null>(null)
   const live = useMemo(() => ({ status, alert }), [status, alert])
 
-  // One tab stop: the selected row, else the folder a reveal showed, else the first.
+  // One tab stop: the focused row while focus is in the tree, else the
+  // selected row, else the folder a reveal showed, else the first. Placed
+  // after every render (rows come and go) and whenever focus moves to a row
+  // or leaves the tree (the arrow keys move focus without a render).
   useEffect(() => {
-    const rows = Array.from(ref.current?.querySelectorAll<HTMLElement>(ROW_SELECTOR) ?? [])
-    const target =
-      rows.find((row) => row.getAttribute('aria-selected') === 'true') ??
-      rows.find((row) => row.dataset.current === 'true') ??
-      rows[0]
-    for (const row of rows) row.tabIndex = row === target ? 0 : -1
+    const active = document.activeElement
+    placeStop(ref.current, active instanceof HTMLElement ? active : null)
   })
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
@@ -189,7 +202,18 @@ export function FileTree(props: TreeProps) {
 
   return (
     <Live.Provider value={live}>
-      <div ref={ref} className="files-tree__scroll" onKeyDown={onKeyDown}>
+      <div
+        ref={ref}
+        className="files-tree__scroll"
+        onKeyDown={onKeyDown}
+        onFocus={(event) => placeStop(ref.current, event.target)}
+        onBlur={(event) => {
+          const next = event.relatedTarget
+          if (!(next instanceof Node && event.currentTarget.contains(next))) {
+            placeStop(ref.current, null)
+          }
+        }}
+      >
         {body}
       </div>
       <div className="sr-only" role="status" ref={setStatus} />
