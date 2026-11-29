@@ -1,7 +1,7 @@
 import { CONNECTION_GRACE_MS } from '@/lib/gateway-methods'
 import { resetFilesForTests } from '@/lib/workspace-files-view'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -141,6 +141,8 @@ function mount(props: Partial<FilesViewProps> = {}) {
 }
 
 const row = (name: string) => screen.findByRole('treeitem', { name })
+/** A folder's line as drawn in the tree (its words are also said in a live region). */
+const HINT = { selector: '.files-tree__hint, .files-tree__hint > span' }
 const calls = (method: string) => rpc.call.mock.calls.filter(([m]) => m === method)
 
 beforeEach(() => {
@@ -383,7 +385,7 @@ describe('tree', () => {
     const user = userEvent.setup()
     mount()
     await user.click(await row('src'))
-    expect(await screen.findByText('This folder is not shown here')).toBeInTheDocument()
+    expect(await screen.findByText('This folder is not shown here', HINT)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
     await user.click(await row('docs'))
     expect(await row('setup.md')).toBeInTheDocument()
@@ -391,7 +393,7 @@ describe('tree', () => {
     await user.type(screen.getByRole('searchbox'), 'setup')
     expect(await row('setup.md')).toBeInTheDocument()
     expect(screen.queryByRole('treeitem', { name: 'src' })).toBeNull()
-    expect(screen.queryByText('This folder is not shown here')).toBeNull()
+    expect(screen.queryByText('This folder is not shown here', HINT)).toBeNull()
   })
 
   it('offers a retry for a folder that failed to load', async () => {
@@ -404,10 +406,65 @@ describe('tree', () => {
     const user = userEvent.setup()
     mount()
     await user.click(await row('src'))
-    expect(await screen.findByText('Could not load this folder')).toBeInTheDocument()
+    expect(await screen.findByText('Could not load this folder', HINT)).toBeInTheDocument()
     fail = false
-    await user.click(screen.getByRole('button', { name: 'Try again' }))
+    await user.click(screen.getByText('Try again'))
     expect(await row('lib')).toBeInTheDocument()
+  })
+
+  it('owns only rows in the tree: a folder line describes its folder and is said outside', async () => {
+    const list = replies.get('workspace.files.list')!
+    replies.set('workspace.files.list', (params) => {
+      if (params.path === 'src') throw new Error('boom')
+      return list(params)
+    })
+    const user = userEvent.setup()
+    mount()
+    await user.click(await row('src'))
+    const line = await screen.findByText('Could not load this folder', HINT)
+    const tree = screen.getByRole('tree')
+    // Nothing but treeitems is exposed inside the tree.
+    expect(within(tree).queryByRole('alert')).toBeNull()
+    expect(within(tree).queryByRole('status')).toBeNull()
+    expect(within(tree).queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(line.closest('[aria-hidden="true"]')).not.toBeNull()
+    // The folder carries it, and an alert outside the tree says it once.
+    expect(screen.getByRole('treeitem', { name: 'src' })).toHaveAccessibleDescription(
+      'Could not load this folder',
+    )
+    const alert = screen.getByRole('alert')
+    expect(tree.contains(alert)).toBe(false)
+    expect(alert).toHaveTextContent('Could not load this folder')
+  })
+
+  it('says top-level lines (truncated, nothing matches) outside the tree', async () => {
+    replies.set('workspace.files.list', () => ({
+      path: '',
+      entries: MAIN['']!.slice(0, 2),
+      truncated: true,
+      total: 800,
+    }))
+    const user = userEvent.setup()
+    mount()
+    const truncated = await screen.findByText('Showing the first 2 of 800 items')
+    expect(screen.getByRole('tree').contains(truncated)).toBe(false)
+    expect(truncated).toHaveAttribute('role', 'status')
+    await user.type(screen.getByRole('searchbox'), 'zzz')
+    const none = screen.getByText('No file in the open folders matches')
+    expect(none).toHaveAttribute('role', 'status')
+    expect(screen.queryByRole('tree')?.contains(none) ?? false).toBe(false)
+  })
+
+  it('titles a row only when the title adds something: a blocked reason, a cut name', async () => {
+    mount()
+    const notes = await row('notes.md')
+    expect(notes).not.toHaveAttribute('title')
+    expect(screen.getByRole('treeitem', { name: 'shortcut' })).toHaveAttribute('title')
+    const name = notes.querySelector('.files-row__name') as HTMLElement
+    Object.defineProperty(name, 'scrollWidth', { configurable: true, value: 300 })
+    Object.defineProperty(name, 'clientWidth', { configurable: true, value: 120 })
+    fireEvent.pointerEnter(notes)
+    expect(notes).toHaveAttribute('title', 'notes.md')
   })
 })
 

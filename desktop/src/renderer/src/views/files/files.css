@@ -80,6 +80,7 @@
   color: var(--foreground);
 }
 .files-tree__scroll {
+  position: relative;
   display: flex;
   min-height: 0;
   flex: 1;
@@ -91,6 +92,15 @@
   overscroll-behavior: contain;
   /* A focused row is never flush under the head. */
   scroll-padding-block: 4px;
+}
+
+/* The tree itself: only rows. The top level's own lines (the first listing,
+   nothing matching, a cut root) follow it, outside it. */
+.files-tree__rows {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  gap: 1px;
 }
 
 /* 26 px rows, 6 px radius, 14 px a level. Depth arrives as --depth. */

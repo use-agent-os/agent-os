@@ -88,12 +88,14 @@ export interface LinkButtonProps {
   children: ReactNode
   /** What the button does. */
   onClick: () => void
+  /** -1 where the keyboard has another way to the same action. */
+  tabIndex?: number
 }
 
 /** A text button in the signal colour: `.wsp-link`. */
-export function LinkButton({ children, onClick }: LinkButtonProps) {
+export function LinkButton({ children, onClick, tabIndex }: LinkButtonProps) {
   return (
-    <button type="button" className="wsp-link" onClick={onClick}>
+    <button type="button" className="wsp-link" tabIndex={tabIndex} onClick={onClick}>
       {children}
     </button>
   )
