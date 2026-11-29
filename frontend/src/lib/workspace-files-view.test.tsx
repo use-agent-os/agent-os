@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { RpcContext } from '@/app/providers'
 import { FakeRpc } from '@/test/fake-rpc'
 import type { FileEntry, Listing } from './workspace-files'
-import { listingKey } from './workspace-files-queries'
+import { listingKey, useFileTicket } from './workspace-files-queries'
 import {
   EMPTY_VIEW,
   filesPanes,
@@ -462,6 +462,29 @@ describe('useFilePreview', () => {
     expect(rpc.callsTo('workspace.files.download')).toHaveLength(3)
     expect(result.current.ticket.data).toBe(shown)
     vi.restoreAllMocks()
+  })
+
+  it('mints a new ticket for a file opened again after the gateway reconnected', async () => {
+    const { rpc, minted } = mintingRpc()
+    const { wrapper } = wrapperFor(rpc)
+    const { result, rerender } = renderHook(
+      (p: { path: string }) => useFileTicket('main', p.path, true),
+      { wrapper, initialProps: { path: 'chart.png' } },
+    )
+    await waitFor(() => expect(result.current.data?.url).toMatch(/t1$/))
+    rerender({ path: 'photo.png' })
+    await waitFor(() => expect(result.current.data?.url).toMatch(/t2$/))
+
+    // A new connection: every ticket minted on the old one is dead.
+    act(() => rpc.emit('_hello'))
+    // The one on screen is left alone: what it drew needs no new ticket.
+    expect(minted()).toBe(2)
+    expect(result.current.data?.url).toMatch(/t2$/)
+
+    // The file looked at before is asked for again: never its dead ticket.
+    rerender({ path: 'chart.png' })
+    await waitFor(() => expect(result.current.data?.url).toMatch(/t3$/))
+    expect(result.current.data?.url).not.toMatch(/t1$/)
   })
 
   it('hands Download a newer ticket on screen over an older one it asked for', async () => {

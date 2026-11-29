@@ -1,4 +1,11 @@
-import { useQuery, type QueryClient, type UseQueryResult } from '@tanstack/react-query'
+import {
+  useQuery,
+  useQueryClient,
+  type Query,
+  type QueryClient,
+  type UseQueryResult,
+} from '@tanstack/react-query'
+import { useEffect } from 'react'
 import { useRpc } from '@/app/providers'
 import {
   DOWNLOAD_METHOD,
@@ -92,6 +99,24 @@ export async function mintTicket(
   return ticket
 }
 
+const isTicketQuery = (query: Query): boolean =>
+  query.queryKey[0] === FILES_QUERY_ROOT && query.queryKey[2] === 'ticket'
+
+/**
+ * Tickets die with the connection that minted them. On a new gateway
+ * connection, forget the tickets nobody is showing, and mark the ones on
+ * screen stale without fetching them again: a picture or a PDF already drawn
+ * needs no new ticket, but the next time one is asked for it must be minted.
+ */
+export function dropDeadTickets(queryClient: QueryClient): void {
+  queryClient.removeQueries({ predicate: isTicketQuery, type: 'inactive' })
+  void queryClient.invalidateQueries({
+    predicate: isTicketQuery,
+    type: 'active',
+    refetchType: 'none',
+  })
+}
+
 /** A short-lived URL for an image or a PDF, bound to this connection. */
 export function useFileTicket(
   agentId: string,
@@ -99,6 +124,10 @@ export function useFileTicket(
   enabled: boolean,
 ): UseQueryResult<TicketResult> {
   const rpc = useRpc()
+  const queryClient = useQueryClient()
+  // The query library's own "reconnect" is the network coming back, not the
+  // gateway socket: follow the socket's hello instead.
+  useEffect(() => rpc.on('_hello', () => dropDeadTickets(queryClient)), [rpc, queryClient])
   return useQuery<TicketResult>({
     queryKey: ticketKey(agentId, path),
     queryFn: () => mintTicket(rpc, agentId, path ?? ''),
