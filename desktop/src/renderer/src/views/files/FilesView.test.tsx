@@ -650,9 +650,11 @@ describe('breadcrumbs', () => {
     expect(more).toHaveTextContent('…')
     expect(within(trail).queryByRole('button', { name: 'src' })).toBeNull()
     expect(within(trail).queryByRole('button', { name: 'lib' })).toBeNull()
-    // The file stays the last crumb, at least as wide as its minimum.
+    // The file stays the last crumb, at least as wide as its minimum. The
+    // floor is on the item: the item's min-width is what lets it shrink.
     const file = within(trail).getByText('util.py', { selector: '[aria-current="page"]' })
-    expect(file.style.getPropertyValue('--crumb-min')).toBe('96px')
+    expect(file.closest('li')?.style.getPropertyValue('--crumb-min')).toBe('96px')
+    expect(file.closest('li')).toBe(trail.querySelector('ol > li:last-child'))
     await user.click(more)
     await waitFor(() => expect(screen.getByRole('treeitem', { name: 'lib' })).toHaveFocus())
   })
@@ -680,7 +682,7 @@ describe('breadcrumbs', () => {
     const src = await within(trail).findByRole('button', { name: 'src' })
     expect(within(trail).getByRole('button', { name: 'lib' })).toBeInTheDocument()
     expect(within(trail).queryByText('…', { selector: 'button' })).toBeNull()
-    expect(src.style.getPropertyValue('--crumb-min')).toBe('56px')
+    expect(src.closest('li')?.style.getPropertyValue('--crumb-min')).toBe('56px')
   })
 })
 

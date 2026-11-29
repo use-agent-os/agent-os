@@ -50,6 +50,7 @@ import { saveBlob } from '~/views/flows/files'
 import { IconButton, Note, Seg, StateScreen, Wait } from '~/views/workspace/parts'
 import {
   crumbCollapse,
+  crumbFloor,
   FAILURE_BODY,
   FAILURE_TITLE,
   FILE_CRUMB_MIN,
@@ -365,10 +366,12 @@ function Crumbs({
 
   const hidden = fit.hidden && fit.hidden.to <= folders.length ? fit.hidden : null
   // A crumb never narrows below a few letters (or its own width, if less).
-  const least = (natural: number | undefined, min: number) =>
-    natural && natural > 0
-      ? ({ '--crumb-min': `${Math.min(natural, min)}px` } as CSSProperties)
-      : undefined
+  // Set on the item, not the crumb: the item's min-width is what lets it
+  // shrink below its text and stops it at the floor (files.css).
+  const least = (natural: number | undefined, min: number) => {
+    const floor = crumbFloor(natural, min)
+    return floor === null ? undefined : ({ '--crumb-min': `${floor}px` } as CSSProperties)
+  }
   const nearestHidden = hidden ? folders[hidden.to - 1] : undefined
 
   return (
@@ -405,12 +408,11 @@ function Crumbs({
             )
           }
           return (
-            <li key={folder}>
+            <li key={folder} style={least(fit.widths[index], FOLDER_CRUMB_MIN)}>
               <button
                 type="button"
                 className="files-crumb"
                 title={folder}
-                style={least(fit.widths[index], FOLDER_CRUMB_MIN)}
                 onClick={() => onShowFolder(folder)}
               >
                 {baseName(folder)}
@@ -418,13 +420,8 @@ function Crumbs({
             </li>
           )
         })}
-        <li>
-          <span
-            className="files-crumb"
-            aria-current="page"
-            title={path}
-            style={least(fit.file, FILE_CRUMB_MIN)}
-          >
+        <li style={least(fit.file, FILE_CRUMB_MIN)}>
+          <span className="files-crumb" aria-current="page" title={path}>
             {name}
           </span>
         </li>

@@ -336,10 +336,21 @@
 
 /* Breadcrumbs: the workspace root as a glyph, the folders, then the file.
    Folders give way first, each with its own ellipsis but never below a few
-   letters (--crumb-min, set from their measured width); when that is not
-   enough, the middle folders collapse into one "…" crumb (FilePreview), so
-   no crumb is ever squeezed to nothing. The file's name is the last to give
-   way, with its own ellipsis. */
+   letters (--crumb-min, set on each item from its measured width); when that
+   is not enough, the middle folders collapse into one "…" crumb
+   (FilePreview), so no crumb is ever squeezed to nothing. The file's name is
+   the last to give way, with its own ellipsis.
+   Which rule holds what:
+   - an item can shrink below its text at all: its explicit min-width (an
+     item's automatic minimum would be its whole text, so a long name could
+     not shrink and pushed the file out of the trail);
+   - it never shrinks below its floor, nor to zero: that same min-width,
+     --crumb-min plus its own chevron (--crumb-chevron);
+   - the crumb fills its item with an ellipsis: .files-crumb's overflow,
+     text-overflow and its own min-width at the same floor;
+   - which items shrink first: flex-shrink 4 for folders, 1 for the file,
+     0 for the root and the "…" crumb;
+   - nothing runs off the panel: the list's min-width 0 and overflow. */
 .files-crumbs {
   position: relative;
   display: flex;
@@ -356,8 +367,12 @@
 }
 .files-crumbs li {
   display: flex;
+  min-width: calc(var(--crumb-min, 22px) + var(--crumb-chevron, 0px));
   flex: 0 4 auto;
   align-items: center;
+}
+.files-crumbs li + li {
+  --crumb-chevron: 8px;
 }
 .files-crumbs li:first-child,
 .files-crumbs li[data-more] {
@@ -407,12 +422,18 @@ button.files-crumb:focus-visible {
 .files-crumbs li:first-child {
   display: none;
 }
+.files-crumbs li:nth-child(2) {
+  --crumb-chevron: 0px;
+}
 .files-crumbs li:nth-child(2)::before {
   display: none;
 }
 @container wsp-pane (width >= 640px) {
   .files-crumbs li:first-child {
     display: flex;
+  }
+  .files-crumbs li:nth-child(2) {
+    --crumb-chevron: 8px;
   }
   .files-crumbs li:nth-child(2)::before {
     display: block;

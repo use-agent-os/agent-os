@@ -97,6 +97,15 @@ export const FOLDER_CRUMB_MIN = 56
 /** The narrowest the file's own crumb gets: its name is the last thing to give way. */
 export const FILE_CRUMB_MIN = 96
 
+/**
+ * The narrowest a crumb gets: `min`, or its own natural width when that is
+ * less (a short name is never padded out). Null before it is measured: the
+ * stylesheet's default floor holds.
+ */
+export function crumbFloor(natural: number | undefined, min: number): number | null {
+  return natural && natural > 0 ? Math.min(natural, min) : null
+}
+
 /** What the breadcrumbs need to fit, in CSS px, as measured. */
 export interface CrumbMeasure {
   /** The trail's own width. 0 (not laid out): nothing is collapsed. */
@@ -130,7 +139,7 @@ export interface CrumbCollapse {
 export function crumbCollapse(m: CrumbMeasure): CrumbCollapse | null {
   const n = m.folders.length
   if (m.available <= 0 || n === 0) return null
-  const least = (w: number, min: number) => Math.min(w, min)
+  const least = (w: number, min: number) => crumbFloor(w, min) ?? 0
   const need = (hidden: CrumbCollapse | null) => {
     let width = m.root + least(m.file, FILE_CRUMB_MIN)
     let items = (m.root > 0 ? 1 : 0) + 1

@@ -30,6 +30,32 @@ describe('files.css', () => {
     expect(rule('.files-tree__head')).toMatch(/gap:\s*2px/)
   })
 
+  it('lets a breadcrumb shrink below its text to its own floor, and never to zero', () => {
+    // Without an explicit min-width an item's automatic minimum is its whole
+    // text: a long folder could not shrink and pushed the file off the trail.
+    const item = rule('.files-crumbs li')
+    expect(item).toMatch(
+      /min-width:\s*calc\(var\(--crumb-min, 22px\) \+ var\(--crumb-chevron, 0px\)\)/,
+    )
+    expect(item).toMatch(/flex:\s*0 4 auto/)
+    // Every item after the first carries its chevron (10 px, -1 px each side)…
+    expect(rule('.files-crumbs li + li')).toMatch(/--crumb-chevron:\s*8px/)
+    // …except the first folder in one pane, where the root and its chevron step aside.
+    expect(rule('.files-crumbs li:nth-child(2)')).toMatch(/--crumb-chevron:\s*0px/)
+    // The crumb fills its item with an ellipsis, at the same floor.
+    const crumb = rule('.files-crumb')
+    expect(crumb).toMatch(/min-width:\s*var\(--crumb-min, 22px\)/)
+    expect(crumb).toMatch(/overflow:\s*hidden/)
+    expect(crumb).toMatch(/text-overflow:\s*ellipsis/)
+    expect(crumb).toMatch(/white-space:\s*nowrap/)
+    // The file shrinks last; the root and the "…" crumb never do.
+    expect(rule('.files-crumbs li:last-child')).toMatch(/flex-shrink:\s*1/)
+    expect(rule('.files-crumbs li[data-more]')).toMatch(/flex-shrink:\s*0/)
+    // Nothing runs off the panel.
+    expect(rule('.files-crumbs ol')).toMatch(/min-width:\s*0/)
+    expect(rule('.files-crumbs ol')).toMatch(/overflow:\s*hidden/)
+  })
+
   it('hides the engine’s search cancel glyph: the filter has one clear control', () => {
     expect(rule('.files-tree__head .mac-search input::-webkit-search-cancel-button')).toMatch(
       /display:\s*none/,
