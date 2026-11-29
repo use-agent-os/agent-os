@@ -372,6 +372,22 @@ describe('workspace panel resize', () => {
     expect(column()!.style.getPropertyValue('--wsp-w')).toBe('760px')
   })
 
+  it('reports the range the frame lets the edge reach', () => {
+    frameWidth = 980 // the default window: 1200 wide, sidebar 220
+    mount()
+    act(() => panel().show('files'))
+    const sep = separator()
+    expect(sep).toHaveAttribute('aria-valuenow', '420')
+    expect(sep).toHaveAttribute('aria-valuemin', '340')
+    expect(sep).toHaveAttribute('aria-valuemax', '420')
+    fireEvent.keyDown(sep, { key: 'End' })
+    expect(separator()).toHaveAttribute('aria-valuenow', '420')
+    resizeFrame(1100)
+    expect(separator()).toHaveAttribute('aria-valuemax', '540')
+    resizeFrame(1600)
+    expect(separator()).toHaveAttribute('aria-valuemax', '760')
+  })
+
   it('drag: 80 px toward the chat is 80 px wider, stored when the drag ends', () => {
     mount()
     act(() => panel().show('files'))

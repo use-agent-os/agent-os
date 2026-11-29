@@ -38,6 +38,7 @@ import {
   PANEL_STEP_LARGE,
   resizedWidth,
   steppedWidth,
+  widestPanel,
   type SheetReason,
 } from './layout'
 import { IconButton } from './parts'
@@ -609,6 +610,8 @@ const CLICK_SLOP = 3
 function Separator({ width, state }: { width: number; state: 'open' | 'closed' }) {
   const setWidth = useWorkspacePanel((s) => s.setWidth)
   const commitWidth = useWorkspacePanel((s) => s.commitWidth)
+  // The widest the edge can reach in this frame, not the panel's own limit.
+  const reach = useWorkspacePanel((s) => (s.dockFrame === null ? null : widestPanel(s.dockFrame)))
   const [dragging, setDragging] = useState(false)
   const drag = useRef<{ x: number; width: number; moved: boolean; id: number } | null>(null)
 
@@ -638,7 +641,7 @@ function Separator({ width, state }: { width: number; state: 'open' | 'closed' }
       aria-orientation="vertical"
       aria-controls={PANEL_ID}
       aria-valuemin={PANEL_MIN}
-      aria-valuemax={PANEL_MAX}
+      aria-valuemax={Math.max(PANEL_MIN, reach ?? PANEL_MAX)}
       aria-valuenow={width}
       aria-label={t('workspace.resize')}
       title={t('workspace.resize')}
