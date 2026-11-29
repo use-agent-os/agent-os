@@ -2,9 +2,7 @@
   "version": 1,
   "kind": "bracket",
   "fetchedAt": "2026-09-20T09:02:00Z",
-  "warnings": [
-    "stop-loss: a sell of ≈$120 is above the $100 approval threshold and will wait for you when it fires"
-  ],
+  "warnings": [],
   "request": {
     "kind": "get",
     "params": {
@@ -178,7 +176,7 @@
         "amount": null,
         "estimatedUsd": 120.0,
         "slippagePct": null,
-        "needsApproval": true,
+        "needsApproval": false,
         "approvalThresholdUsd": 100.0,
         "dailyCapUsd": 1000.0,
         "label": "sell 100 % of WETH → USDC"
@@ -222,7 +220,7 @@
       "tpPct": 50.0,
       "estimatedUsd": 120.0,
       "slippagePct": null,
-      "needsApproval": true,
+      "needsApproval": false,
       "approvalThresholdUsd": 100.0,
       "dailyCapUsd": 1000.0,
       "label": "sell 50 % of WETH at take-profit, 100 % at stop → USDC"

@@ -14,7 +14,7 @@
 export const TRADING_AGENT_ID = 'trading'
 
 /** Bump when the spec or the files below change: the desktop rewrites them once. */
-export const TRADING_AGENT_VERSION = 30
+export const TRADING_AGENT_VERSION = 31
 
 const MANAGED_MARK = `<!-- Managed by the AgentOS desktop app (trading agent v${TRADING_AGENT_VERSION}). Edits are overwritten. -->`
 
@@ -93,7 +93,10 @@ These hold in every turn, whatever the instruction says:
   The two exceptions are a DCA mandate the user asked for
   (\`agentos trade dca create\`, see "DCA" below) and a price trigger the
   user asked for (\`agentos trade trigger create\`, see "Triggers" below):
-  each parks for the user's approval and the engine runs it by itself. A
+  each parks for the user's approval and the engine runs it by itself.
+  That one approval covers the size: its buys and fires do not wait for the
+  per-order threshold again (the daily cap and the price-impact ceiling
+  still apply), so never shrink or split one to fit under the threshold. A
   DCA or a trigger is never a cron job and never one swap per turn. A
   bracket (\`agentos trade protect\`, see "Brackets") is two price triggers
   the engine keeps together and counts as the same exception.
@@ -385,7 +388,9 @@ order from a price you must show.
 
 In this order, and a lower rule never overrides a higher one:
 
-1. Hard limits enforced by the engine: the per-order approval threshold, the
+1. Hard limits enforced by the engine: the per-order approval threshold
+   (for an order you place in a turn or a mission; not for the buys and
+   fires of a DCA, trigger or bracket the user approved), the
    per-wallet daily cap (orders in flight count; 0 means agent swaps are
    off), the price-impact and slippage ceilings, the vault lock, the token
    verification. They are not yours to change or route around: no splitting

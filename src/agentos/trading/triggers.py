@@ -609,7 +609,10 @@ def trigger_json(
             "slippagePct": finite(slippage if slippage is not None else default_slippage_pct)
             if kind != "alert"
             else None,
-            "needsApproval": estimate is not None and estimate > float(approval_threshold_usd),
+            # Always false: approving the trigger approves its fire, whatever
+            # its size (``guardrails.evaluate(automated=True)``). The key stays
+            # so a client built against the earlier payload still reads it.
+            "needsApproval": False,
             "approvalThresholdUsd": float(approval_threshold_usd),
             "dailyCapUsd": float(daily_cap_usd),
             "label": action_label(
@@ -650,9 +653,7 @@ def trigger_warnings(
     token_symbol: str,
     wallet_label: str | None,
     token_price: float | None,
-    estimated: float | None,
     balance_raw: int | None,
-    approval_threshold_usd: float,
 ) -> list[str]:
     """The one-line warnings a card shows (``docs/triggers.md``, *Warnings at creation*)."""
     status = str(row["status"])
@@ -676,12 +677,6 @@ def trigger_warnings(
                 f"{sym} is already at {price_text(token_price)}, over {price_text(threshold)}: "
                 "this fires after the next two checks"
             )
-    if kind != "alert" and estimated is not None and estimated > float(approval_threshold_usd):
-        out.append(
-            f"a {kind} of ≈{usd_text(estimated)} is above the "
-            f"{usd_text(approval_threshold_usd)} approval threshold and will wait for you "
-            "when it fires"
-        )
     if kind == "sell" and balance_raw is not None and int(balance_raw) == 0:
         out.append(f"{wallet_label or 'the wallet'} holds no {sym}")
     if token_price is None:
@@ -1148,7 +1143,7 @@ def bracket_json(take_profit: Mapping[str, Any], stop_loss: Mapping[str, Any]) -
             "tpPct": tp_pct,
             "estimatedUsd": estimate,
             "slippagePct": finite(sl_action.get("slippagePct")),
-            "needsApproval": estimate is not None and estimate > threshold,
+            "needsApproval": False,  # as on a trigger: the bracket's approval covers its size
             "approvalThresholdUsd": threshold,
             "dailyCapUsd": float(sl_action.get("dailyCapUsd") or 0),
             "label": bracket_action_label(

@@ -134,8 +134,8 @@ async def test_a_mandate_resurrected_in_the_file_after_reimport_still_does_not_b
 async def test_removal_rejects_what_the_automation_parked(world: World) -> None:
     """A DCA buy waiting for approval goes with the mandate; nothing is left to approve."""
     service = world.service
-    service.config.approval_threshold_usd = 5.0  # every 10 USD buy parks
     mandate_id, _, _ = await _automation(world)
+    world.set_price(2000.0, haircut=0.1)  # a 10 % price impact: the buy parks
     await _ticks(world, 1, 0)
     parked = [o for o in service.ledger.orders_for_mandate(mandate_id)]
     assert [o["status"] for o in parked] == ["awaiting_approval"]

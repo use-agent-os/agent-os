@@ -2,9 +2,7 @@
   "version": 1,
   "kind": "bracket",
   "fetchedAt": "2026-09-20T09:02:00Z",
-  "warnings": [
-    "a sell of ≈$120 is above the $100 approval threshold and will wait for you when it fires"
-  ],
+  "warnings": [],
   "request": {
     "kind": "get",
     "params": {
@@ -96,7 +94,7 @@
         "amount": null,
         "estimatedUsd": 120.0,
         "slippagePct": 1.0,
-        "needsApproval": true,
+        "needsApproval": false,
         "approvalThresholdUsd": 100.0,
         "dailyCapUsd": 1000.0,
         "label": "sell 100 % of WETH → USDC"
@@ -178,7 +176,7 @@
         "amount": null,
         "estimatedUsd": 120.0,
         "slippagePct": 1.0,
-        "needsApproval": true,
+        "needsApproval": false,
         "approvalThresholdUsd": 100.0,
         "dailyCapUsd": 1000.0,
         "label": "sell 100 % of WETH → USDC"
@@ -222,7 +220,7 @@
       "tpPct": null,
       "estimatedUsd": 120.0,
       "slippagePct": 1.0,
-      "needsApproval": true,
+      "needsApproval": false,
       "approvalThresholdUsd": 100.0,
       "dailyCapUsd": 1000.0,
       "label": "sell 100 % of WETH → USDC"
