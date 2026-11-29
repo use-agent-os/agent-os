@@ -531,6 +531,42 @@ describe('workspace panel focus and dismissal', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 
+  it('Escape in a sheet the user asked for docks it beside the chat, keeping focus', async () => {
+    mount()
+    act(() => panel().show('files'))
+    const expand = screen.getByRole('button', { name: 'Expand over the window' })
+    act(() => expand.focus())
+    fireEvent.click(expand)
+    expect(screen.getByRole('dialog', { name: 'Workspace' })).toContainElement(host())
+    await waitFor(() => expect(document.activeElement).toBe(expand))
+    fireEvent.keyDown(expand, { key: 'Escape' })
+    expect(panel().open).toBe(true)
+    expect(panel().expanded).toBe(false)
+    expect(sideCard()).toContainElement(host())
+    expect(document.activeElement).toBe(expand)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('Escape in a sheet with no chat to dock beside closes it', () => {
+    mount({ chat: false })
+    act(() => panel().show('files'))
+    fireEvent.keyDown(tab('Files'), { key: 'Escape' })
+    expect(panel().open).toBe(false)
+  })
+
+  it('Escape in an expanded sheet goes to a field with something to undo first', async () => {
+    mount()
+    act(() => panel().show('files'))
+    act(() => panel().setExpanded(true))
+    const filter = screen.getByRole('textbox', { name: 'Filter by name' })
+    await userEvent.type(filter, 'abc')
+    fireEvent.keyDown(filter, { key: 'Escape' })
+    expect(filter).toHaveValue('')
+    expect(panel().expanded).toBe(true)
+    fireEvent.keyDown(filter, { key: 'Escape' })
+    expect(panel()).toMatchObject({ open: true, expanded: false })
+  })
+
   it('Escape goes to a field with something to undo first', async () => {
     frameWidth = 680
     mount()

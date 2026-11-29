@@ -227,9 +227,10 @@ function SheetCard({ host, swap }: { host: HTMLElement; swap: boolean }) {
 
 /**
  * Escape and Tab inside the panel. The content is portalled into the host
- * from the shell, so the modal shell around a sheet never sees its keys (a
- * React event follows the React tree, and the shell is not an ancestor of
- * the content there). The panel handles them on the host element itself,
+ * from the shell, so the modal shell's handlers are not on the content's
+ * React path; the key still reaches the shell once it bubbles out of the
+ * host into the sheet's DOM, so the panel stops the Escape it handles. The
+ * panel handles them on the host element itself,
  * never on the document: after the content's own handlers, which run first
  * on the same element, and only when none of them took the key. A field
  * with something to undo (the address, the filter) takes Escape by
@@ -242,12 +243,19 @@ function useWorkspaceKeys(host: HTMLElement) {
       if (e.defaultPrevented || e.cancelBubble) return
       const state = useWorkspacePanel.getState()
       if (!state.open) return
-      const sheet = selectLayout(state).presentation === 'sheet'
+      const layout = selectLayout(state)
+      const sheet = layout.presentation === 'sheet'
       if (e.key === 'Escape') {
         e.preventDefault()
-        // A sheet closes; beside the chat the panel stays and the composer
-        // takes focus, so Escape never strands the user in the column.
-        if (sheet) state.close()
+        // Ours: the sheet's modal shell must not see it as well (it would
+        // close a sheet this handler just docked).
+        e.stopPropagation()
+        // A sheet the user asked for (Expand) docks back beside the chat,
+        // focus moving with the content; a sheet that is one because there
+        // is no room or no chat closes. Beside the chat the panel stays and
+        // the composer takes focus, so Escape never strands the user there.
+        if (layout.reason === 'expanded') state.setExpanded(false)
+        else if (sheet) state.close()
         else useUi.getState().requestComposerFocus()
         return
       }
