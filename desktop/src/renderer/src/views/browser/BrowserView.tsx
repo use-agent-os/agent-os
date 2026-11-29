@@ -79,7 +79,7 @@ export function BrowserView({ sessionKey, active }: BrowserViewProps) {
 /** "Open Settings" on the section that holds the next step. */
 function OpenSettings({ section }: { section: SettingsSection }) {
   const openSettings = useUi((s) => s.openSettings)
-  return <Button onClick={() => openSettings(section)}>{t('browser.openSettings')}</Button>
+  return <Button onClick={() => openSettings(section)}>{t('workspace.openSettings')}</Button>
 }
 
 function OutdatedScreen() {

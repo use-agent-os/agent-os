@@ -140,7 +140,7 @@ function Outdated() {
       body={t(FAILURE_BODY.outdated)}
       actions={
         <Button onClick={() => useUi.getState().openSettings('about')}>
-          {t('files.openSettings')}
+          {t('workspace.openSettings')}
         </Button>
       }
     />

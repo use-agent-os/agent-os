@@ -11,7 +11,6 @@ export const browser = {
   'browser.address.placeholder': 'Enter a web address',
   'browser.address.invalid': 'That is not a web address. Try example.com.',
   'browser.openExternal': 'Open in your browser',
-  'browser.openSettings': 'Open Settings',
 
   'browser.tabs': 'Tabs in the agent’s browser',
   'browser.tabs.more': 'More tabs open',

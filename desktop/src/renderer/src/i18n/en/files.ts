@@ -8,7 +8,6 @@ export const files = {
   'files.back': 'Back to files',
   'files.loading': 'Loading',
   'files.retry': 'Try again',
-  'files.openSettings': 'Open Settings',
 
   'files.age.now': 'now',
   'files.age.title': 'Changed {when}',

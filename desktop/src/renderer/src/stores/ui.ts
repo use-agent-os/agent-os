@@ -58,16 +58,6 @@ interface UiStore {
   skillsOpen: boolean
   /** A status filter the Skills sheet should open on; read once on open. */
   skillsStatus: 'needs-setup' | null
-  /**
-   * Legacy Files sheet state, left for the Files view until it moves to the
-   * workspace panel (stores/workspace-panel.ts), which is what is on screen
-   * now. `filesOpen` mirrors "the panel is open on Files" when it is opened
-   * or closed through the callers below.
-   */
-  filesOpen: boolean
-  /** The file being previewed and the folders disclosed; kept while the app runs. */
-  filesSelected: string | null
-  filesExpanded: ReadonlySet<string>
   /** Settings is a sheet over the window too; remembers the section between opens. */
   settingsOpen: boolean
   settingsSection: SettingsSection
@@ -109,8 +99,6 @@ interface UiStore {
   openFiles(): void
   closeFiles(): void
   toggleFiles(opener?: HTMLElement | null): void
-  selectFile(path: string | null): void
-  setFilesExpanded(paths: ReadonlySet<string>): void
   openSettings(section?: SettingsSection): void
   closeSettings(): void
   toggleSettings(): void
@@ -134,9 +122,6 @@ export const useUi = create<UiStore>((set) => ({
   jobsOpen: false,
   skillsOpen: false,
   skillsStatus: null,
-  filesOpen: false,
-  filesSelected: null,
-  filesExpanded: new Set(),
   settingsOpen: false,
   settingsSection: DEFAULT_SECTION,
   pendingPrompt: null,
@@ -160,7 +145,7 @@ export const useUi = create<UiStore>((set) => ({
   // the chat it stays where it is (closePanelIfSheet).
   openJobs: () => {
     closePanelIfSheet()
-    set({ jobsOpen: true, skillsOpen: false, filesOpen: false, settingsOpen: false })
+    set({ jobsOpen: true, skillsOpen: false, settingsOpen: false })
   },
   closeJobs: () => set({ jobsOpen: false }),
   toggleJobs: () => {
@@ -168,7 +153,6 @@ export const useUi = create<UiStore>((set) => ({
     set((s) => ({
       jobsOpen: !s.jobsOpen,
       skillsOpen: false,
-      filesOpen: false,
       settingsOpen: false,
     }))
   },
@@ -178,7 +162,6 @@ export const useUi = create<UiStore>((set) => ({
       skillsOpen: true,
       skillsStatus: null,
       jobsOpen: false,
-      filesOpen: false,
       settingsOpen: false,
     })
   },
@@ -188,7 +171,6 @@ export const useUi = create<UiStore>((set) => ({
       skillsOpen: true,
       skillsStatus: 'needs-setup',
       jobsOpen: false,
-      filesOpen: false,
       settingsOpen: false,
     })
   },
@@ -198,34 +180,20 @@ export const useUi = create<UiStore>((set) => ({
     set((s) => ({
       skillsOpen: !s.skillsOpen,
       jobsOpen: false,
-      filesOpen: false,
       settingsOpen: false,
     }))
   },
-  // Files is the workspace panel's Files tab now. The panel closes the other
-  // sheets itself; `filesOpen` follows along for the code still reading it.
-  openFiles: () => {
-    useWorkspacePanel.getState().show('files')
-    set({ filesOpen: true })
-  },
-  closeFiles: () => {
-    useWorkspacePanel.getState().close()
-    set({ filesOpen: false })
-  },
-  toggleFiles: (opener) => {
-    useWorkspacePanel.getState().toggleTab('files', opener)
-    const panel = useWorkspacePanel.getState()
-    set({ filesOpen: panel.open && panel.tab === 'files' })
-  },
-  selectFile: (filesSelected) => set({ filesSelected }),
-  setFilesExpanded: (paths) => set({ filesExpanded: new Set(paths) }),
+  // Files is the workspace panel's Files tab now; the panel closes the other
+  // sheets itself.
+  openFiles: () => useWorkspacePanel.getState().show('files'),
+  closeFiles: () => useWorkspacePanel.getState().close(),
+  toggleFiles: (opener) => useWorkspacePanel.getState().toggleTab('files', opener),
   openSettings: (section) => {
     closePanelIfSheet()
     set((s) => ({
       settingsOpen: true,
       jobsOpen: false,
       skillsOpen: false,
-      filesOpen: false,
       settingsSection: section ?? s.settingsSection,
     }))
   },
@@ -236,7 +204,6 @@ export const useUi = create<UiStore>((set) => ({
       settingsOpen: !s.settingsOpen,
       jobsOpen: false,
       skillsOpen: false,
-      filesOpen: false,
     }))
   },
   setSettingsSection: (settingsSection) => set({ settingsSection }),

@@ -13,7 +13,7 @@ const panel = () => useWorkspacePanel.getState()
 
 beforeEach(() => {
   resetWorkspacePanelForTests()
-  useUi.setState({ jobsOpen: false, skillsOpen: false, settingsOpen: false, filesOpen: false })
+  useUi.setState({ jobsOpen: false, skillsOpen: false, settingsOpen: false })
 })
 afterEach(() => {
   document.body.innerHTML = ''
