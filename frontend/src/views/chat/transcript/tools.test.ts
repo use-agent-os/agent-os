@@ -497,6 +497,22 @@ describe('tool-row actions', () => {
     expect(openWorkspacePath).toHaveBeenCalledWith('src/d.py', shown[3])
   })
 
+  it('names a chip by its path in the workspace, and opens the path as typed', () => {
+    const { body, renderer, openWorkspacePath } = withActions()
+    const typed = '/home/me/.agentos/workspace/research/l2-fee-brief.md'
+    runLive(renderer, 'read_file', { path: typed })
+    const [chip] = buttons(body)
+    expect(chip).toHaveTextContent('l2-fee-brief.md')
+    expect(chip).toHaveAttribute('title', 'research/l2-fee-brief.md')
+    expect(chip).toHaveAttribute('aria-label', 'Open research/l2-fee-brief.md in Files')
+    expect(chip).toHaveAttribute('data-path', typed)
+    chip!.click()
+    expect(openWorkspacePath).toHaveBeenCalledWith(typed, chip)
+    // Outside any workspace: named as typed.
+    runLive(renderer, 'list_dir', { path: '/etc' })
+    expect(buttons(body)[1]).toHaveAttribute('aria-label', 'Open /etc in Files')
+  })
+
   it('marks a folder chip as a folder', () => {
     const { body, renderer } = withActions()
     runLive(renderer, 'list_dir', { path: 'report' })

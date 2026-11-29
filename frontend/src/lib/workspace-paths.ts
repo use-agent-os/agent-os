@@ -101,6 +101,30 @@ export function plainRelativePath(raw: string): string | null {
   return parts.join('/')
 }
 
+/** The path segment a file tool aliases the workspace root as (`/workspace/notes.md`). */
+const WORKSPACE_SEGMENT = 'workspace'
+
+/**
+ * How to name a transcript path to a person: relative to the workspace when
+ * that can be told without asking the gateway, else as the model typed it.
+ * A plain relative path is already relative; an absolute one (or `~/…`)
+ * becomes the tail after its last `workspace` segment, the gateway
+ * resolver's own lexical rule for paths outside the root it knows. A label
+ * only: what is opened is still the path as typed.
+ */
+export function workspacePathLabel(raw: string): string {
+  const plain = plainRelativePath(raw)
+  if (plain !== null) return plain || raw.trim()
+  const text = raw.trim()
+  if (text.includes('\\')) return text
+  const parts = text.split('/').filter((part) => part !== '' && part !== '.')
+  const at = parts.lastIndexOf(WORKSPACE_SEGMENT)
+  if (at === -1) return text
+  const tail = parts.slice(at + 1)
+  if (tail.length === 0 || tail.includes('..')) return text
+  return tail.join('/')
+}
+
 export interface ResolvedPath {
   path: string | null
   reason?: string

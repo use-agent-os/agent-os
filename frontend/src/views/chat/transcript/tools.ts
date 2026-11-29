@@ -17,7 +17,12 @@
 
 import { t } from '@/i18n'
 import '@/i18n/en/chat'
-import { isBrowserTool, isWriteTool, toolFilePaths } from '@/lib/workspace-paths'
+import {
+  isBrowserTool,
+  isWriteTool,
+  toolFilePaths,
+  workspacePathLabel,
+} from '@/lib/workspace-paths'
 
 import type { StreamEventPayload } from '../types'
 import { parseAcpSpawn, type AcpSpawnSpec } from './acp'
@@ -595,10 +600,13 @@ export function createToolRenderer(deps: ToolRendererDeps) {
     }
     const kind = toolName === 'list_dir' ? 'directory' : 'file'
     for (const path of paths) {
-      const button = rowActionButton('open-file', basename(path) || path, kind)
+      // Named relative to the workspace where that needs no request; what is
+      // opened is still the path as the model typed it.
+      const shown = workspacePathLabel(path)
+      const button = rowActionButton('open-file', basename(shown) || shown, kind)
       button.dataset.path = path
-      button.title = path
-      button.setAttribute('aria-label', t('chat.toolOpenInFilesPath', { path }))
+      button.title = shown
+      button.setAttribute('aria-label', t('chat.toolOpenInFilesPath', { path: shown }))
       button.addEventListener('click', (event) => {
         event.preventDefault()
         event.stopPropagation()

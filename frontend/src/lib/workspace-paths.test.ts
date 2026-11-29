@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  workspacePathLabel,
   isWriteTool,
   plainRelativePath,
   resolveWorkspacePath,
@@ -82,5 +83,26 @@ describe('paths in tool calls', () => {
     expect(isWriteTool('publish_artifact')).toBe(true)
     expect(isWriteTool('read_file')).toBe(false)
     expect(isWriteTool('browser')).toBe(false)
+  })
+})
+
+describe('workspacePathLabel', () => {
+  it('names a path relative to the workspace when that needs no request', () => {
+    expect(workspacePathLabel('/home/me/.agentos/workspace/research/l2-fee-brief.md')).toBe(
+      'research/l2-fee-brief.md',
+    )
+    expect(workspacePathLabel('/workspace/notes.md')).toBe('notes.md')
+    expect(workspacePathLabel('~/.agentos/agents/x/workspace/a/b.md')).toBe('a/b.md')
+    // The last `workspace` segment, as the resolver reads it.
+    expect(workspacePathLabel('/srv/workspace/projects/workspace/q3.md')).toBe('q3.md')
+    expect(workspacePathLabel('report/./q3.md')).toBe('report/q3.md')
+  })
+
+  it('keeps the path as typed when it cannot be told relative without asking', () => {
+    expect(workspacePathLabel('/etc/hosts')).toBe('/etc/hosts')
+    expect(workspacePathLabel('/home/me/workspace')).toBe('/home/me/workspace')
+    expect(workspacePathLabel('/a/workspace/../b.md')).toBe('/a/workspace/../b.md')
+    expect(workspacePathLabel('../up.md')).toBe('../up.md')
+    expect(workspacePathLabel('C:\\work\\workspace\\a.md')).toBe('C:\\work\\workspace\\a.md')
   })
 })
