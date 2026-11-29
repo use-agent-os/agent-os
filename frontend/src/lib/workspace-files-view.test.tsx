@@ -142,6 +142,29 @@ describe('the filter', () => {
     expect(names(visibleEntries(client, 'main', entries, '', open))).toEqual(['secret', 'flaky'])
   })
 
+  it('drops a folder refused since it was listed: its old listing no longer counts', async () => {
+    const fresh = new QueryClient()
+    const key = listingKey('main', 'gone')
+    let answer: () => Promise<Listing> = async () => listing('gone', [file('gone/x.md')])
+    const fetchIt = () => fresh.fetchQuery({ queryKey: key, queryFn: () => answer(), retry: false })
+    await fetchIt()
+    const entries = [dir('gone')]
+    const open = new Set(['gone'])
+    expect(names(visibleEntries(fresh, 'main', entries, 'x', open))).toEqual(['gone'])
+
+    // The gateway now refuses it; the cache still holds the listing beside the refusal.
+    const refused = Object.assign(new Error('hidden'), { details: { code: 'workspace.denied' } })
+    answer = () => Promise.reject(refused)
+    await fetchIt().catch(() => undefined)
+    expect(fresh.getQueryData(key)).toBeDefined()
+    expect(names(visibleEntries(fresh, 'main', entries, 'x', open))).toEqual([])
+
+    // A failure that is not a refusal keeps what was listed: a retry may find it again.
+    answer = () => Promise.reject(new Error('timed out'))
+    await fetchIt().catch(() => undefined)
+    expect(names(visibleEntries(fresh, 'main', entries, 'x', open))).toEqual(['gone'])
+  })
+
   it('keeps an open folder whose contents are not loaded yet', () => {
     const entries = [dir('later')]
     expect(names(visibleEntries(client, 'main', entries, 'x', new Set(['later'])))).toEqual([

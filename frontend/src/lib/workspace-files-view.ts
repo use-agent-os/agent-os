@@ -117,6 +117,8 @@ export function showPathPatch(
  * loaded of it. A folder whose contents are not loaded yet keeps showing,
  * as does one whose listing failed (a retry may find a match); one the
  * gateway refused (hidden, unsafe) never lists anything, so it holds none.
+ * The latest answer decides: a folder refused since it was listed holds
+ * none either, whatever its old listing (still cached) held.
  * `needle` is the trimmed, lower-cased filter.
  */
 export function holdsMatch(
@@ -127,16 +129,13 @@ export function holdsMatch(
   expanded: ReadonlySet<string>,
   depth = 0,
 ): boolean {
-  const key = listingKey(agentId, path)
-  const listing = client.getQueryData<Listing>(key)
-  if (!listing) {
-    const state = client.getQueryState(key)
-    if (state?.status === 'error') {
-      const kind = failureKind(state.error)
-      return kind !== 'denied' && kind !== 'unsafe'
-    }
-    return true
+  const state = client.getQueryState<Listing>(listingKey(agentId, path))
+  if (state?.status === 'error') {
+    const kind = failureKind(state.error)
+    if (kind === 'denied' || kind === 'unsafe') return false
   }
+  const listing = state?.data
+  if (!listing) return true
   if (depth > 16) return true
   return listing.entries.some(
     (entry) =>
