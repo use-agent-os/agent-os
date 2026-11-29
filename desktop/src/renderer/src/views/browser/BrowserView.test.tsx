@@ -427,6 +427,24 @@ describe('BrowserView connection', () => {
   })
 })
 
+describe('BrowserView when the browser goes away under a page', () => {
+  it('leaves the page for the state the status reports once a picture fails', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    mount()
+    await picture()
+    replies.set('browser.status', () => ({ ...STATUS, enabled: false, running: false }))
+    replies.set('browser.snapshot', () => {
+      throw Object.assign(new Error('browser unavailable'), { code: 'UNAVAILABLE' })
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000)
+    })
+    expect(await screen.findByText('The browser is turned off')).toBeInTheDocument()
+    expect(screen.queryByRole('img')).toBeNull()
+    vi.useRealTimers()
+  })
+})
+
 describe('BrowserView watch rule', () => {
   it('makes no request while the tab is not active, and starts when it is', async () => {
     const { rerender } = mount({ active: false })

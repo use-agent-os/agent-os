@@ -10,7 +10,9 @@ import {
   browserWatching,
   installCommandOf,
   RUNNING_PHASES,
+  SNAPSHOT_BACKOFF_MAX_MS,
   SNAPSHOT_INTERVAL_MS,
+  snapshotDelay,
   STATUS_INTERVAL_MS,
   useBrowserView,
   type BrowserPhaseInput,
@@ -99,6 +101,13 @@ describe('browser phase', () => {
     expect(browserWatching({ sessionKey: KEY, active: false, pageVisible: true })).toBe(false)
     expect(browserWatching({ sessionKey: KEY, active: true, pageVisible: false })).toBe(false)
     expect(browserWatching({ sessionKey: null, active: true, pageVisible: true })).toBe(false)
+  })
+
+  it('waits longer between picture reads while they keep failing, up to a limit', () => {
+    expect(snapshotDelay(0)).toBe(SNAPSHOT_INTERVAL_MS)
+    expect(snapshotDelay(1)).toBe(SNAPSHOT_INTERVAL_MS * 2)
+    expect(snapshotDelay(2)).toBe(SNAPSHOT_INTERVAL_MS * 4)
+    expect(snapshotDelay(20)).toBe(SNAPSHOT_BACKOFF_MAX_MS)
   })
 
   it('reads the install command out of the hint', () => {
@@ -212,6 +221,66 @@ describe('useBrowserView', () => {
     })
     expect(rpc.callsTo('browser.status').length).toBe(2)
     expect(rpc.callsTo('browser.snapshot')).toEqual([])
+  })
+
+  it('reads the status again when a picture fails, and follows it off the frame', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let status: Partial<BrowserStatus> = {}
+    let snapshot: () => unknown = () => ({ ...SNAP, url: 'about:blank', image: null })
+    const rpc = new FakeRpc()
+      .handle('browser.status', () => ({ ...STATUS, ...status }))
+      .handle('browser.snapshot', () => snapshot())
+    const { result } = setup(rpc, { sessionKey: KEY, active: true })
+    await waitFor(() => expect(result.current.phase).toBe('blank'))
+    expect(rpc.callsTo('browser.status')).toHaveLength(1)
+
+    // The gateway comes back with the browser turned off.
+    status = { enabled: false, running: false }
+    snapshot = () => {
+      throw Object.assign(new Error('browser unavailable'), { code: 'UNAVAILABLE' })
+    }
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SNAPSHOT_INTERVAL_MS)
+    })
+    await waitFor(() => expect(result.current.phase).toBe('disabled'))
+    expect(rpc.callsTo('browser.status').length).toBeGreaterThanOrEqual(2)
+    const snapshots = rpc.callsTo('browser.snapshot').length
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SNAPSHOT_INTERVAL_MS * 10)
+    })
+    expect(rpc.callsTo('browser.snapshot').length).toBe(snapshots)
+  })
+
+  it('backs off a picture that keeps failing while the browser says it runs', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let failing = false
+    const rpc = new FakeRpc().handle('browser.status', STATUS).handle('browser.snapshot', () => {
+      if (failing) throw new Error('page crashed')
+      return SNAP
+    })
+    const { result } = setup(rpc, { sessionKey: KEY, active: true })
+    await waitFor(() => expect(result.current.phase).toBe('frame'))
+    failing = true
+    const before = rpc.callsTo('browser.snapshot').length
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    const tries = rpc.callsTo('browser.snapshot').length - before
+    // Every 2 s would be 30 reads in a minute.
+    expect(tries).toBeGreaterThan(0)
+    expect(tries).toBeLessThanOrEqual(8)
+    expect(result.current.phase).toBe('frame')
+    expect(result.current.refreshError).toBe('page crashed')
+
+    // Once a read lands, the regular pace is back.
+    failing = false
+    act(() => result.current.refresh())
+    await waitFor(() => expect(result.current.refreshError).toBeNull())
+    const after = rpc.callsTo('browser.snapshot').length
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SNAPSHOT_INTERVAL_MS * 3)
+    })
+    expect(rpc.callsTo('browser.snapshot').length).toBe(after + 3)
   })
 
   it('degrades on a gateway without the browser view, without a request', async () => {

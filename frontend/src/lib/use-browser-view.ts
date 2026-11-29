@@ -35,6 +35,30 @@ import { useGatewayMethods, usePageVisible } from './gateway-methods'
 export const SNAPSHOT_INTERVAL_MS = 2_000
 /** How often a stopped browser is checked for an agent having started it, while watched. */
 export const STATUS_INTERVAL_MS = 8_000
+/** The longest wait between two reads of a picture that keeps failing. */
+export const SNAPSHOT_BACKOFF_MAX_MS = 30_000
+
+/**
+ * The wait before the next picture read after `failures` failed reads in a
+ * row: the regular interval, doubled for each failure, up to the maximum. A
+ * browser that keeps refusing is not asked every two seconds forever.
+ */
+export function snapshotDelay(failures: number): number {
+  if (failures <= 0) return SNAPSHOT_INTERVAL_MS
+  return Math.min(SNAPSHOT_BACKOFF_MAX_MS, SNAPSHOT_INTERVAL_MS * 2 ** failures)
+}
+
+/** Failed picture reads in a row, per query client and session. */
+const snapshotFailures = new WeakMap<object, Map<string, number>>()
+
+function failuresOf(client: object): Map<string, number> {
+  let map = snapshotFailures.get(client)
+  if (!map) {
+    map = new Map()
+    snapshotFailures.set(client, map)
+  }
+  return map
+}
 
 /**
  * The screen to show, in ladder order. The first six come before any page
@@ -304,11 +328,20 @@ export function useBrowserView({
   })
   const running = status.data?.running === true
 
+  const failures = failuresOf(queryClient)
+  const slot = sessionKey ?? ''
   const snapshot = useQuery<BrowserSnapshot>({
     queryKey: snapshotKey,
     queryFn: async () => {
       await rpc.waitForConnection()
-      return normalizeSnapshot(await rpc.call<unknown>(SNAPSHOT_METHOD, { sessionKey }))
+      try {
+        const next = normalizeSnapshot(await rpc.call<unknown>(SNAPSHOT_METHOD, { sessionKey }))
+        failures.delete(slot)
+        return next
+      } catch (error) {
+        failures.set(slot, (failures.get(slot) ?? 0) + 1)
+        throw error
+      }
     },
     enabled: advertised && running && watching,
     retry: false,
@@ -317,7 +350,7 @@ export function useBrowserView({
     // would show session A's page under session B until B's first picture.
     placeholderData: (previous, previousQuery) =>
       previousQuery?.queryKey[1] === sessionKey ? previous : undefined,
-    refetchInterval: watching ? SNAPSHOT_INTERVAL_MS : false,
+    refetchInterval: () => (watching ? snapshotDelay(failures.get(slot) ?? 0) : false),
     refetchIntervalInBackground: false,
   })
 
@@ -327,6 +360,15 @@ export function useBrowserView({
       void queryClient.invalidateQueries({ queryKey: browserViewKey(sessionKey, 'status') })
     }
   }, [snapshot.data, queryClient, sessionKey])
+  // So does a failed picture: the browser may be gone, turned off or no
+  // longer installed (a gateway restarted with another config), and only the
+  // status says which. The ladder follows the status, not the last picture.
+  const snapshotFailedAt = snapshot.isError ? snapshot.errorUpdatedAt : 0
+  useEffect(() => {
+    if (snapshotFailedAt > 0) {
+      void queryClient.invalidateQueries({ queryKey: browserViewKey(sessionKey, 'status') })
+    }
+  }, [snapshotFailedAt, queryClient, sessionKey])
 
   const refresh = useCallback(
     () => void queryClient.invalidateQueries({ queryKey: browserViewKey(sessionKey, 'snapshot') }),
