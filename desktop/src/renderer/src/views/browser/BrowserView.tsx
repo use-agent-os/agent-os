@@ -212,15 +212,14 @@ function beforeRunning(view: BrowserViewState): ReactNode {
 /** The picture on screen: swapped in only once the next one is decoded. */
 interface Shown {
   src: string
-  /** When the view received it: the time of the picture. */
-  at: Date
   width: number
   height: number
 }
 
 /**
  * Hold the picture on screen until the next one is decoded off screen, so a
- * refresh never flashes blank, and record when each new picture arrived.
+ * refresh never flashes blank. A read that returns the same bytes changes
+ * nothing here; when the picture was taken is the hook's `snapshotAt`.
  */
 function useShownPicture(src: string | null): Shown | null {
   const [shown, setShown] = useState<Shown | null>(null)
@@ -237,7 +236,7 @@ function useShownPicture(src: string | null): Shown | null {
       .catch(() => undefined)
       .then(() => {
         if (!live) return
-        setShown({ src, at: new Date(), width: next.naturalWidth, height: next.naturalHeight })
+        setShown({ src, width: next.naturalWidth, height: next.naturalHeight })
       })
     return () => {
       live = false
@@ -288,7 +287,19 @@ function RunningBrowser({ view }: { view: BrowserViewState }) {
   const [, setDismissed] = useState<BrowserActionError | null>(null)
   const shown = useShownPicture(view.frameSrc)
   const picture = phase === 'frame' ? shown : null
-  const time = picture ? clockTime(picture.at) : null
+  // The time of the latest read once its picture is the one on screen (a
+  // new one may still be decoding behind the old one).
+  const [pictureAt, setPictureAt] = useState<{ src: string; at: number } | null>(null)
+  if (
+    view.frameSrc !== null &&
+    view.snapshotAt !== null &&
+    picture?.src === view.frameSrc &&
+    pictureAt?.at !== view.snapshotAt
+  ) {
+    setPictureAt({ src: view.frameSrc, at: view.snapshotAt })
+  }
+  const time =
+    picture && pictureAt && pictureAt.src === picture.src ? clockTime(new Date(pictureAt.at)) : null
   const live = liveState(view.watching, view.refreshError)
   const actionError =
     view.actionError && !dismissedErrors.has(view.actionError) ? view.actionError : null

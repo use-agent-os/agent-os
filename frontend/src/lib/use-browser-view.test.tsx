@@ -283,6 +283,21 @@ describe('useBrowserView', () => {
     expect(rpc.callsTo('browser.snapshot').length).toBe(after + 3)
   })
 
+  it('says when the latest picture arrived, also when its bytes did not change', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const rpc = browserRpc()
+    const { result } = setup(rpc, { sessionKey: KEY, active: true })
+    await waitFor(() => expect(result.current.phase).toBe('frame'))
+    const first = result.current.snapshotAt
+    expect(first).not.toBeNull()
+    const src = result.current.frameSrc
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SNAPSHOT_INTERVAL_MS)
+    })
+    await waitFor(() => expect(result.current.snapshotAt).toBeGreaterThan(first!))
+    expect(result.current.frameSrc).toBe(src)
+  })
+
   it('degrades on a gateway without the browser view, without a request', async () => {
     const rpc = browserRpc()
     rpc.methods = ['health', 'workspace.files.list']

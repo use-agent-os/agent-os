@@ -285,6 +285,22 @@ describe('BrowserView with a running browser', () => {
     expect(stage).toHaveAccessibleName('Picture of the page')
   })
 
+  it('times the picture by the latest read, also when the page has not changed', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(new Date(2026, 10, 29, 10, 0, 0))
+    mount()
+    await picture()
+    const time = () => footer().querySelector('.bv-live__time')?.textContent
+    expect(time()).toBe('10:00:00')
+    // A static page: the next reads return the same bytes.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4_000)
+    })
+    await waitFor(() => expect(time()).not.toBe('10:00:00'))
+    expect(time()).toMatch(/^10:00:0[4-5]$/)
+    vi.useRealTimers()
+  })
+
   it('captions the picture with its own size', async () => {
     const width = vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(1280)
     const height = vi.spyOn(HTMLImageElement.prototype, 'naturalHeight', 'get').mockReturnValue(800)

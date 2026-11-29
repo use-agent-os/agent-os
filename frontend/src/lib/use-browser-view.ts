@@ -189,6 +189,12 @@ export interface BrowserView {
   snapshot: BrowserSnapshot | undefined
   /** The picture as a `data:` URL (phase `frame`), else null. */
   frameSrc: string | null
+  /**
+   * When the latest successful snapshot of this session arrived (epoch ms),
+   * whether or not its picture differs from the last one; null before the
+   * first. What "picture taken at" means: a static page is still re-read.
+   */
+  snapshotAt: number | null
   /** The page's address when it is http(s): what "open in your own browser" opens. */
   externalUrl: string | null
   /** The command to install the browser engine (phase `not_installed`), when the gateway gave one. */
@@ -463,6 +469,10 @@ export function useBrowserView({
     frameSrc:
       phase === 'frame' && current?.image
         ? `data:${current.image.mime};base64,${current.image.data}`
+        : null,
+    snapshotAt:
+      current && !snapshot.isPlaceholderData && snapshot.dataUpdatedAt > 0
+        ? snapshot.dataUpdatedAt
         : null,
     externalUrl: current?.url && HTTP_URL.test(current.url) ? current.url : null,
     installCommand: installCommandOf(status.data?.installHint),
