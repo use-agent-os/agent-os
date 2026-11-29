@@ -1,0 +1,391 @@
+/* Browser tab — a view of the bound session's browser (design-ui.md §6).
+
+   Shared parts (.wsp-state, .wsp-banner, .wsp-cmd, .wsp-seg, .wsp-wait,
+   .wsp-link) come from workspace-panel.css; this file owns `.bv-*` only.
+
+   What is on screen is a picture of the page, taken by the engine and
+   refreshed while someone is looking. The design says so three ways: the
+   picture sits in a recessed well with crop marks at its corners, the footer
+   carries the time it was taken, and nothing on it reacts to the pointer.
+
+   Top to bottom: toolbar, tab strip (two tabs or more), banners, stage,
+   footer. The toolbar never moves: the strip and the banners come and go
+   below it, so a control is never pulled out from under the pointer. */
+
+.bv {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+/* ── Toolbar ──────────────────────────────────────────────────────────────── */
+
+.bv-top {
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--hairline);
+}
+.bv-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 40px;
+  padding: 0 6px;
+}
+.bv-bar__nav {
+  display: flex;
+  flex-shrink: 0;
+  gap: 2px;
+}
+.bv-address {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+}
+/* The field is the app's own text field, set in mono: an address is machine
+   data. The glyph in front of it is the one place a pending action shows. */
+.bv-address .mac-input {
+  padding-left: 26px;
+  font-size: 12px;
+  text-overflow: ellipsis;
+}
+.bv-address__glyph {
+  position: absolute;
+  left: 8px;
+  color: var(--wsp-faint);
+  pointer-events: none;
+}
+.bv-address[data-pending='true'] .bv-address__glyph {
+  color: var(--primary);
+  animation: bv-spin 0.9s linear infinite;
+}
+@keyframes bv-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+/* Refused inline, under the field it belongs to, before any request. */
+.bv-bar__error {
+  padding: 0 8px 8px 102px;
+  margin-top: -2px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--danger);
+}
+
+/* ── Tab strip ────────────────────────────────────────────────────────────── */
+
+/* Shown from two tabs up. The BOOK's tab recipe at a smaller size, because
+   these are the agent's tabs, not the app's. The list scrolls sideways; the
+   "more are open" hint is pinned outside it, so it is never scrolled away. */
+.bv-tabs {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  height: 32px;
+  padding: 0 6px;
+  border-bottom: 1px solid var(--hairline);
+}
+.bv-tabs__list {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 2px;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scroll-padding-inline: 18px;
+  scrollbar-width: none;
+}
+.bv-tabs__list::-webkit-scrollbar {
+  display: none;
+}
+.bv-tabs__list[data-fade='end'] {
+  mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent);
+}
+.bv-tabs__list[data-fade='start'] {
+  mask-image: linear-gradient(to left, #000 calc(100% - 22px), transparent);
+}
+.bv-tabs__list[data-fade='both'] {
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 22px,
+    #000 calc(100% - 22px),
+    transparent
+  );
+}
+.bv-tab {
+  display: inline-flex;
+  /* A tab keeps its width (its title is cut at 172 px); the strip scrolls
+     sideways rather than squeezing every title down to its first word. */
+  max-width: 172px;
+  flex: 0 0 auto;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--radius-control);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  transition:
+    color 120ms ease-out,
+    background-color 120ms ease-out;
+}
+.bv-tab > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bv-tab:hover {
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
+}
+.bv-tab[aria-selected='true'] {
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--foreground) 9%, transparent);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+.bv-tab:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.bv-tab:disabled {
+  opacity: 0.5;
+}
+.bv-tabs__more {
+  flex-shrink: 0;
+  padding: 0 4px 0 10px;
+  font-size: 11px;
+  white-space: nowrap;
+  color: var(--wsp-faint);
+}
+
+/* ── Stage ────────────────────────────────────────────────────────────────── */
+
+/* A well one step below the card, the way the tool row's body sits below
+   its row. The picture is laid in it top-centre, as a page starts. */
+.bv-stage {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  align-items: start;
+  justify-items: center;
+  padding: 16px;
+  overflow: hidden;
+  background: var(--background);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #000 12%, transparent);
+  container: bv-stage / size;
+  overscroll-behavior: contain;
+}
+/* The picture and its caption are one figure, as wide as the picture. */
+.bv-figure {
+  display: flex;
+  margin: 0;
+  min-width: 0;
+  flex-direction: column;
+  gap: 14px;
+}
+.bv-shot {
+  position: relative;
+  display: block;
+  align-self: flex-start;
+  line-height: 0;
+}
+/* Fit: the whole picture, never enlarged, with room left for its caption. */
+.bv-shot img {
+  display: block;
+  width: auto;
+  max-width: 100cqw;
+  height: auto;
+  max-height: calc(100cqh - 32px);
+  border-radius: 2px;
+  box-shadow:
+    0 0 0 1px var(--hairline),
+    0 8px 28px rgba(0, 0, 0, 0.3);
+  user-select: none;
+  -webkit-user-drag: none;
+}
+:root[data-theme='light'] .bv-shot img {
+  box-shadow:
+    0 0 0 1px var(--border),
+    0 8px 24px rgba(18, 20, 15, 0.12);
+}
+/* What the picture is of, and how large it was taken. With one tab open the
+   strip is hidden, so this is where the page's title is read. It adds
+   nothing to the figure's width: a long title is cut, not the picture. */
+.bv-caption {
+  display: flex;
+  width: 0;
+  min-width: 100%;
+  align-items: baseline;
+  gap: 12px;
+  font-size: 12px;
+  line-height: 18px;
+}
+.bv-caption__title {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--foreground);
+  user-select: text;
+}
+.bv-caption__size {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--wsp-faint);
+}
+/* 100 %: the picture at its own size; the well scrolls both ways. */
+.bv-stage[data-zoom='actual'] {
+  justify-items: start;
+  overflow: auto;
+}
+.bv-stage[data-zoom='actual'] .bv-shot img {
+  max-width: none;
+  max-height: none;
+}
+/* At 100 % the well is a tab stop, so the keyboard can scroll it. */
+.bv-stage:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+/* Crop marks: eight hairlines, 6 px off each corner. They say "a picture of
+   a page" before any word does. */
+.bv-shot::before {
+  --bv-mark: color-mix(in srgb, var(--foreground) 40%, transparent);
+  content: '';
+  position: absolute;
+  inset: -7px;
+  background:
+    linear-gradient(var(--bv-mark), var(--bv-mark)) left top / 10px 1px,
+    linear-gradient(var(--bv-mark), var(--bv-mark)) left top / 1px 10px,
+    linear-gradient(var(--bv-mark), var(--bv-mark)) right top / 10px 1px,
+    linear-gradient(var(--bv-mark), var(--bv-mark)) right top / 1px 10px,
+    linear-gradient(var(--bv-mark), var(--bv-mark)) left bottom / 10px 1px,
+    linear-gradient(var(--bv-mark), var(--bv-mark)) left bottom / 1px 10px,
+    linear-gradient(var(--bv-mark), var(--bv-mark)) right bottom / 10px 1px,
+    linear-gradient(var(--bv-mark), var(--bv-mark)) right bottom / 1px 10px;
+  background-repeat: no-repeat;
+  pointer-events: none;
+}
+:root[data-theme='light'] .bv-shot::before {
+  --bv-mark: color-mix(in srgb, var(--foreground) 52%, transparent);
+}
+/* The first picture is on its way: the marks are already where it will be. */
+.bv-shot[data-pending='true'] {
+  width: min(100cqw, 640px);
+  aspect-ratio: 16 / 10;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
+  box-shadow: 0 0 0 1px var(--hairline);
+}
+.bv-shot__wait {
+  position: absolute;
+  inset: 0;
+  display: flex;
+}
+/* A state shown inside the stage (blank, withheld, picture failed). */
+.bv-stage[data-state] {
+  display: flex;
+  padding: 0;
+}
+
+/* ── Footer ───────────────────────────────────────────────────────────────── */
+
+.bv-foot {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 12px;
+  height: 30px;
+  padding: 0 4px 0 11px;
+  border-top: 1px solid var(--hairline);
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.bv-live {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 7px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+.bv-live__word {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.bv-live .mac-light {
+  width: 6px;
+  height: 6px;
+  color: var(--primary);
+}
+/* Three words, three lights: Live (reads are landing), Not updating (the
+   view is watched but the last read failed), Paused (nobody is looking, so
+   nothing is asked). Never colour alone: the word changes with it. */
+.bv-live[data-state='stalled'] .mac-light {
+  color: var(--warn);
+}
+.bv-live[data-state='paused'] {
+  color: var(--muted-foreground);
+}
+.bv-live[data-state='paused'] .mac-light {
+  color: var(--wsp-faint);
+  box-shadow: none;
+}
+/* When the picture on screen was taken. A fact the view measured, so it is
+   allowed to be a number. */
+.bv-live__time {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--wsp-faint);
+}
+.bv-viewonly {
+  display: inline-flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.bv-viewonly > svg {
+  flex-shrink: 0;
+  color: var(--wsp-faint);
+}
+.bv-viewonly__long {
+  display: none;
+}
+@container wsp-pane (width >= 560px) {
+  .bv-viewonly__short {
+    display: none;
+  }
+  .bv-viewonly__long {
+    display: inline;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bv-address[data-pending='true'] .bv-address__glyph {
+    animation: none;
+  }
+  .bv-tab {
+    transition: none;
+  }
+}

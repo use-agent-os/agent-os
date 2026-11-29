@@ -1,3 +1,39 @@
+import './browser.css'
+import {
+  AppWindow,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUpRight,
+  CircleArrowUp,
+  Eye,
+  EyeOff,
+  Globe,
+  ImageOff,
+  LoaderCircle,
+  MessagesSquare,
+  Package,
+  PowerOff,
+  RotateCw,
+  ShieldAlert,
+  SquareDashed,
+  TriangleAlert,
+} from 'lucide-react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import type { BrowserSnapshot } from '@/lib/browser-view'
+import { BROWSER_TOOL_METHODS, toolAvailable, useGatewayMethods } from '@/lib/gateway-methods'
+import {
+  useBrowserView,
+  type BrowserActionError,
+  type BrowserView as BrowserViewState,
+} from '@/lib/use-browser-view'
+import { Button } from '~/components/ui/button'
+import { t, type MessageKey } from '~/i18n'
+import { desktopApi } from '~/lib/desktop-api'
+import { useUi } from '~/stores/ui'
+import type { SettingsSection } from '~/views/settings/sections'
+import { Banner, IconButton, Seg, StateScreen, Wait, type BannerProps } from '../workspace/parts'
+import { clockTime, fill, liveState, richParts, rovingTarget, watchFade } from './logic'
+
 export interface BrowserViewProps {
   /** The session whose browser is shown; null where no conversation is open. */
   sessionKey: string | null
@@ -5,8 +41,540 @@ export interface BrowserViewProps {
   active: boolean
 }
 
-/** The workspace panel's Browser tab. */
-export function BrowserView(props: BrowserViewProps) {
-  void props
-  return null
+const BROWSER_TOOL = { methods: BROWSER_TOOL_METHODS }
+
+/**
+ * The workspace panel's Browser tab: a picture of the bound session's
+ * browser, refreshed while someone is looking, with its tabs, an address
+ * field and back / forward / reload. View only: clicks and typing on the
+ * page stay with the agent. Renders `.bv` as the only child of its pane.
+ */
+export function BrowserView({ sessionKey, active }: BrowserViewProps) {
+  const methods = useGatewayMethods()
+  if (sessionKey === null) {
+    return (
+      <div className="bv">
+        <StateScreen
+          icon={MessagesSquare}
+          title={t('browser.noSession.title')}
+          body={t('browser.noSession.body')}
+        />
+      </div>
+    )
+  }
+  // A gateway that lists its methods without the browser's: nothing is
+  // mounted that could call it. With no list, the hook finds out itself.
+  if (!toolAvailable(BROWSER_TOOL, methods)) {
+    return (
+      <div className="bv">
+        <OutdatedScreen />
+      </div>
+    )
+  }
+  // One mount per session: the picture on screen, its time, the zoom and a
+  // dismissed banner belong to the session they were seen in.
+  return <SessionBrowser key={sessionKey} sessionKey={sessionKey} active={active} />
+}
+
+/** "Open Settings" on the section that holds the next step. */
+function OpenSettings({ section }: { section: SettingsSection }) {
+  const openSettings = useUi((s) => s.openSettings)
+  return <Button onClick={() => openSettings(section)}>{t('browser.openSettings')}</Button>
+}
+
+function OutdatedScreen() {
+  return (
+    <StateScreen
+      icon={CircleArrowUp}
+      title={t('browser.outdated.title')}
+      body={t('browser.outdated.body')}
+      actions={<OpenSettings section="about" />}
+    />
+  )
+}
+
+/** A catalog string with its `<code>` spans drawn as inline code. */
+function rich(key: MessageKey): ReactNode {
+  return richParts(t(key)).map((part, index) =>
+    part.code ? <code key={index}>{part.text}</code> : part.text,
+  )
+}
+
+function SessionBrowser({ sessionKey, active }: { sessionKey: string; active: boolean }) {
+  const view = useBrowserView({ sessionKey, active })
+  switch (view.phase) {
+    case 'blank':
+    case 'frame':
+    case 'withheld':
+    case 'frame_error':
+    case 'frame_pending':
+      return <RunningBrowser view={view} />
+    default:
+      return <div className="bv">{beforeRunning(view)}</div>
+  }
+}
+
+/** The whole tab while no browser runs: one state screen with the next step. */
+function beforeRunning(view: BrowserViewState): ReactNode {
+  switch (view.phase) {
+    case 'no_session':
+      return (
+        <StateScreen
+          icon={MessagesSquare}
+          title={t('browser.noSession.title')}
+          body={t('browser.noSession.body')}
+        />
+      )
+    case 'outdated':
+      return <OutdatedScreen />
+    case 'loading':
+      return <Wait label={t('browser.loading')} />
+    case 'error':
+      return (
+        <StateScreen
+          icon={TriangleAlert}
+          tone="danger"
+          title={t('browser.statusFailed.title')}
+          body={t('browser.statusFailed.body')}
+          detail={view.statusError ?? undefined}
+          actions={
+            <Button onClick={view.retryStatus} disabled={view.statusFetching}>
+              {t('files.retry')}
+            </Button>
+          }
+        />
+      )
+    case 'disabled':
+      return (
+        <StateScreen
+          icon={PowerOff}
+          title={t('browser.disabled.title')}
+          body={rich('browser.disabled.body')}
+          actions={<OpenSettings section="advanced" />}
+        />
+      )
+    case 'not_installed':
+      return (
+        <StateScreen
+          icon={Package}
+          tone="warn"
+          title={t('browser.notInstalled.title')}
+          body={t('browser.notInstalled.body')}
+          command={view.installCommand ?? undefined}
+        />
+      )
+    case 'attach_unconfirmed':
+      return (
+        <StateScreen
+          icon={ShieldAlert}
+          tone="warn"
+          title={t('browser.attach.title')}
+          body={rich('browser.attach.body')}
+          actions={<OpenSettings section="advanced" />}
+        />
+      )
+    default: {
+      const canStart = view.status?.canStart === true
+      return (
+        <StateScreen
+          icon={AppWindow}
+          title={t('browser.notRunning.title')}
+          body={canStart ? t('browser.notRunning.body') : t('browser.notRunning.bodyNoStart')}
+          actions={
+            canStart ? (
+              <Button variant="primary" onClick={view.start} disabled={view.starting}>
+                {view.starting ? t('browser.starting') : t('browser.start')}
+              </Button>
+            ) : undefined
+          }
+          error={
+            view.startError !== null
+              ? fill(t('browser.startFailed'), { message: view.startError })
+              : undefined
+          }
+        />
+      )
+    }
+  }
+}
+
+/** The picture on screen: swapped in only once the next one is decoded. */
+interface Shown {
+  src: string
+  /** When the view received it: the time of the picture. */
+  at: Date
+  width: number
+  height: number
+}
+
+/**
+ * Hold the picture on screen until the next one is decoded off screen, so a
+ * refresh never flashes blank, and record when each new picture arrived.
+ */
+function useShownPicture(src: string | null): Shown | null {
+  const [shown, setShown] = useState<Shown | null>(null)
+  const shownSrc = shown?.src ?? null
+  useEffect(() => {
+    if (src === null || src === shownSrc) return
+    let live = true
+    const next = new Image()
+    next.src = src
+    // An environment without decode() swaps at once; a picture that does
+    // not decode is swapped too, so the view never sticks on an old one.
+    const decoded = typeof next.decode === 'function' ? next.decode() : Promise.resolve()
+    void decoded
+      .catch(() => undefined)
+      .then(() => {
+        if (!live) return
+        setShown({ src, at: new Date(), width: next.naturalWidth, height: next.naturalHeight })
+      })
+    return () => {
+      live = false
+    }
+  }, [src, shownSrc])
+  return shown
+}
+
+type Zoom = 'fit' | 'actual'
+
+function actionBanner(error: BrowserActionError): Omit<BannerProps, 'onDismiss'> {
+  switch (error.kind) {
+    case 'blocked':
+      return {
+        tone: 'warn',
+        text: t('browser.action.blocked'),
+        rest: t('browser.action.blocked.rest'),
+      }
+    case 'not_running':
+      return { tone: 'danger', text: t('browser.action.notRunning') }
+    case 'outdated':
+      return {
+        tone: 'warn',
+        text: t('browser.action.outdated'),
+        rest: t('browser.action.outdated.rest'),
+      }
+    case 'disabled':
+      return { tone: 'warn', text: t('browser.action.disabled') }
+    default:
+      return { tone: 'danger', text: fill(t('browser.action.failed'), { message: error.message }) }
+  }
+}
+
+/** A running browser: toolbar, tab strip, banners, the stage and the footer. */
+function RunningBrowser({ view }: { view: BrowserViewState }) {
+  const { phase, address, actionPending, snapshot } = view
+  const ids = useId()
+  const errorId = `${ids}-address-error`
+  const stageId = `${ids}-stage`
+  const [zoom, setZoom] = useState<Zoom>('fit')
+  const [dismissed, setDismissed] = useState<BrowserActionError | null>(null)
+  const shown = useShownPicture(view.frameSrc)
+  const picture = phase === 'frame' ? shown : null
+  const time = picture ? clockTime(picture.at) : null
+  const live = liveState(view.watching, view.refreshError)
+  const actionError = view.actionError !== dismissed ? view.actionError : null
+  const scrollable = picture !== null && zoom === 'actual'
+
+  const external = view.externalUrl
+  const openOutside = () => {
+    if (external) void desktopApi().app.openExternal(external)
+  }
+
+  let stage: ReactNode
+  let stageState = false
+  if (phase === 'blank') {
+    stageState = true
+    stage = (
+      <StateScreen
+        icon={SquareDashed}
+        title={t('browser.blank.title')}
+        body={t('browser.blank.body')}
+      />
+    )
+  } else if (phase === 'withheld') {
+    stageState = true
+    stage = (
+      <StateScreen
+        icon={EyeOff}
+        title={t('browser.withheld.title')}
+        body={t('browser.withheld.body')}
+      />
+    )
+  } else if (phase === 'frame_error') {
+    stageState = true
+    stage = (
+      <StateScreen
+        icon={ImageOff}
+        tone="danger"
+        title={t('browser.frameError.title')}
+        body={t('browser.frameError.body')}
+        detail={view.refreshError ?? undefined}
+        actions={<Button onClick={view.refresh}>{t('files.retry')}</Button>}
+      />
+    )
+  } else if (picture) {
+    const title = snapshot?.title ?? ''
+    stage = (
+      <figure className="bv-figure">
+        <div className="bv-shot">
+          <img
+            src={picture.src}
+            alt={title ? fill(t('browser.frame.alt'), { title }) : t('browser.frame.altUntitled')}
+            draggable={false}
+          />
+        </div>
+        <figcaption className="bv-caption">
+          <span className="bv-caption__title" title={title || undefined}>
+            {title || t('browser.tab.untitled')}
+          </span>
+          {picture.width > 0 && picture.height > 0 ? (
+            <span className="bv-caption__size" title={t('browser.frame.size')}>
+              {picture.width} × {picture.height}
+            </span>
+          ) : null}
+        </figcaption>
+      </figure>
+    )
+  } else {
+    // The first picture is on its way (or still decoding).
+    stage = (
+      <div className="bv-shot" data-pending="true">
+        <div className="bv-shot__wait">
+          <Wait label={t('browser.pending')} />
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="bv">
+      <div className="bv-top">
+        <div className="bv-bar" role="toolbar" aria-label={t('browser.controls')}>
+          <div className="bv-bar__nav">
+            <IconButton
+              icon={ArrowLeft}
+              label={t('browser.back')}
+              disabled={actionPending}
+              onClick={() => view.history('back')}
+            />
+            <IconButton
+              icon={ArrowRight}
+              label={t('browser.forward')}
+              disabled={actionPending}
+              onClick={() => view.history('forward')}
+            />
+            <IconButton
+              icon={RotateCw}
+              label={t('browser.reload')}
+              disabled={actionPending}
+              onClick={() => view.history('reload')}
+            />
+          </div>
+          <div className="bv-address" data-pending={actionPending ? 'true' : undefined}>
+            {actionPending ? (
+              <LoaderCircle className="bv-address__glyph" size={12} strokeWidth={2} aria-hidden />
+            ) : (
+              <Globe className="bv-address__glyph" size={12} strokeWidth={2} aria-hidden />
+            )}
+            <input
+              className="mac-input"
+              data-mono="true"
+              type="text"
+              inputMode="url"
+              autoComplete="off"
+              spellCheck={false}
+              aria-label={t('browser.address')}
+              placeholder={t('browser.address.placeholder')}
+              value={address.value}
+              disabled={actionPending}
+              data-invalid={address.invalid ? 'true' : undefined}
+              aria-invalid={address.invalid || undefined}
+              aria-describedby={address.invalid ? errorId : undefined}
+              onChange={(event) => address.change(event.target.value)}
+              onFocus={(event) => event.currentTarget.select()}
+              onBlur={address.blur}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                  event.preventDefault()
+                  if (address.submit()) event.currentTarget.blur()
+                } else if (event.key === 'Escape' && address.dirty) {
+                  // Revert the draft; a sheet closes only on a clean field.
+                  event.preventDefault()
+                  event.stopPropagation()
+                  address.revert()
+                }
+              }}
+            />
+          </div>
+          <IconButton
+            icon={ArrowUpRight}
+            label={t('browser.openExternal')}
+            disabled={external === null}
+            onClick={openOutside}
+          />
+        </div>
+        {address.invalid ? (
+          <p className="bv-bar__error" id={errorId} role="alert">
+            {t('browser.address.invalid')}
+          </p>
+        ) : null}
+      </div>
+      {snapshot && snapshot.tabs.length > 1 ? (
+        <TabStrip
+          snapshot={snapshot}
+          pending={actionPending}
+          stageId={stageId}
+          onSelect={view.selectTab}
+        />
+      ) : null}
+      {phase === 'frame' && view.refreshError !== null ? (
+        <Banner
+          tone="warn"
+          text={t('browser.refreshFailed')}
+          rest={time ? fill(t('browser.refreshFailed.since'), { time }) : undefined}
+          action={{ label: t('files.retry'), onClick: view.refresh }}
+        />
+      ) : null}
+      {actionError ? (
+        <Banner {...actionBanner(actionError)} onDismiss={() => setDismissed(actionError)} />
+      ) : null}
+      <div
+        className="bv-stage"
+        id={stageId}
+        data-zoom={zoom}
+        data-state={stageState ? 'true' : undefined}
+        aria-busy={picture === null && !stageState ? true : undefined}
+        role={scrollable ? 'region' : undefined}
+        aria-label={scrollable ? t('browser.stage') : undefined}
+        tabIndex={scrollable ? 0 : undefined}
+      >
+        {stage}
+      </div>
+      <footer className="bv-foot">
+        <span
+          className="bv-live"
+          data-state={live}
+          title={
+            live === 'stalled'
+              ? t('browser.stalled.title')
+              : live === 'paused'
+                ? t('browser.paused.title')
+                : undefined
+          }
+        >
+          <span className="bv-live__word" role="status">
+            <span className="mac-light" aria-hidden="true" />
+            {live === 'stalled'
+              ? t('browser.stalled')
+              : live === 'paused'
+                ? t('browser.paused')
+                : t('browser.live')}
+          </span>
+          {time ? (
+            <span className="bv-live__time" title={fill(t('browser.frame.time'), { time })}>
+              {time}
+            </span>
+          ) : null}
+        </span>
+        <span className="bv-viewonly" title={t('browser.viewOnly.long')}>
+          <Eye size={12} strokeWidth={2} aria-hidden />
+          <span className="bv-viewonly__short">{t('browser.viewOnly.short')}</span>
+          <span className="bv-viewonly__long">{t('browser.viewOnly.long')}</span>
+        </span>
+        {picture ? (
+          <Seg
+            label={t('browser.zoom')}
+            size="sm"
+            value={zoom}
+            onChange={setZoom}
+            options={[
+              { value: 'fit', label: t('browser.zoom.fit') },
+              { value: 'actual', label: t('browser.zoom.actual') },
+            ]}
+          />
+        ) : null}
+      </footer>
+    </div>
+  )
+}
+
+/**
+ * The agent's tabs, from two up. One tab stop: arrow keys, Home and End move
+ * focus; Enter or Space selects (selecting calls the gateway, so it does not
+ * follow focus).
+ */
+function TabStrip({
+  snapshot,
+  pending,
+  stageId,
+  onSelect,
+}: {
+  snapshot: BrowserSnapshot
+  pending: boolean
+  stageId: string
+  onSelect: (tabId: string) => void
+}) {
+  const tabs = snapshot.tabs
+  const activeId = snapshot.activeTabId ?? tabs.find((tab) => tab.active)?.tabId ?? null
+  const [focusId, setFocusId] = useState<string | null>(null)
+  const stopId = tabs.some((tab) => tab.tabId === focusId)
+    ? focusId
+    : (activeId ?? tabs[0]?.tabId ?? null)
+  const list = useRef<HTMLDivElement>(null)
+  const buttons = useRef<(HTMLButtonElement | null)[]>([])
+  const shape = `${tabs.map((tab) => tab.tabId).join(' ')}|${activeId ?? ''}`
+
+  // Fade the side that hides tabs; re-measured when the tabs change.
+  useEffect(() => {
+    const el = list.current
+    return el ? watchFade(el) : undefined
+  }, [shape])
+
+  return (
+    <div className="bv-tabs">
+      <div className="bv-tabs__list" role="tablist" aria-label={t('browser.tabs')} ref={list}>
+        {tabs.map((tab, index) => {
+          const selected = tab.tabId === activeId
+          const title = tab.title || t('browser.tab.untitled')
+          return (
+            <button
+              key={tab.tabId}
+              ref={(el) => {
+                buttons.current[index] = el
+              }}
+              type="button"
+              role="tab"
+              className="bv-tab"
+              aria-selected={selected}
+              aria-controls={stageId}
+              tabIndex={tab.tabId === stopId ? 0 : -1}
+              title={title}
+              disabled={pending}
+              onFocus={() => setFocusId(tab.tabId)}
+              onClick={() => {
+                setFocusId(tab.tabId)
+                if (!selected) onSelect(tab.tabId)
+              }}
+              onKeyDown={(event) => {
+                const next = rovingTarget(event.key, index, tabs.length)
+                if (next === null) return
+                event.preventDefault()
+                const target = tabs[next]
+                if (!target) return
+                setFocusId(target.tabId)
+                buttons.current[next]?.focus()
+              }}
+            >
+              <span>{title}</span>
+            </button>
+          )
+        })}
+      </div>
+      {snapshot.truncated ? (
+        <span className="bv-tabs__more" title={t('browser.tabs.more.title')}>
+          {t('browser.tabs.more')}
+        </span>
+      ) : null}
+    </div>
+  )
 }
