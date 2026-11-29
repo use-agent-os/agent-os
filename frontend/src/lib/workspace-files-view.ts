@@ -495,14 +495,26 @@ export function useFilePreview(agentId: string, path: string, entry?: FileEntry)
   // download, and the URLs of those a download failed on. A ticket can die
   // before its time (its connection gone, the gateway restarted), so one
   // that failed is never tried again, even while it looks good.
+  //
+  // "Newest" is by order of arrival, counted here, not by clock: two tickets
+  // can arrive in the same millisecond, and a tie on the clock would pick the
+  // wrong one.
   const ticketData = ticket.data
   const ticketAt = ticket.dataUpdatedAt
-  const minted = useRef<{ ticket: TicketResult; at: number } | null>(null)
+  const arrivals = useRef(0)
+  const shown = useRef<{ ticket: TicketResult; at: number; order: number } | null>(null)
+  const minted = useRef<{ ticket: TicketResult; at: number; order: number } | null>(null)
   const failed = useRef(new Set<string>())
+  useEffect(() => {
+    arrivals.current += 1
+    shown.current = ticketData
+      ? { ticket: ticketData, at: ticketAt, order: arrivals.current }
+      : null
+  }, [ticketData, ticketAt])
   const downloadTicket = useCallback(async () => {
-    const shown = ticketData ? { ticket: ticketData, at: ticketAt } : null
+    const onScreen = shown.current
     const own = minted.current
-    const current = own && (!shown || own.at >= shown.at) ? own : shown
+    const current = own && (!onScreen || own.order > onScreen.order) ? own : onScreen
     if (
       current &&
       !failed.current.has(current.ticket.url) &&
@@ -511,9 +523,10 @@ export function useFilePreview(agentId: string, path: string, entry?: FileEntry)
       return current.ticket
     }
     const fresh = await mintTicket(rpc, agentId, path)
-    minted.current = { ticket: fresh, at: Date.now() }
+    arrivals.current += 1
+    minted.current = { ticket: fresh, at: Date.now(), order: arrivals.current }
     return fresh
-  }, [rpc, agentId, path, ticketData, ticketAt])
+  }, [rpc, agentId, path])
   const ticketFailed = useCallback((dead: TicketResult) => {
     failed.current.add(dead.url)
   }, [])
