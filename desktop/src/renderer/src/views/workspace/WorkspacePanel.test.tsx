@@ -302,6 +302,31 @@ describe('workspace panel side column', () => {
     await waitFor(() => expect(column()).not.toHaveAttribute('data-anim'))
   })
 
+  it('docks at full width on its first frame, with no width transition', async () => {
+    mount()
+    act(() => panel().show('files'))
+    await waitFor(() => expect(column()).not.toHaveAttribute('data-anim'))
+    await waitFor(() => expect(sideCard()).not.toHaveAttribute('data-arrive'))
+    act(() => panel().setExpanded(true))
+    await waitFor(() => expect(column()).toBeNull())
+    act(() => panel().setExpanded(false))
+    // Not an open: the content is on screen already, so the column does not
+    // grow from 0 under the fading scrim (an empty frame for ~200 ms).
+    expect(column()).toHaveAttribute('data-state', 'open')
+    expect(column()).not.toHaveAttribute('data-anim')
+    expect(sideCard()).not.toHaveAttribute('data-arrive')
+    expect(sideCard()).toContainElement(host())
+  })
+
+  it('docks at full width when the window widens under a sheet', () => {
+    frameWidth = 680
+    mount()
+    act(() => panel().show('files'))
+    resizeFrame(1100)
+    expect(column()).toHaveAttribute('data-state', 'open')
+    expect(column()).not.toHaveAttribute('data-anim')
+  })
+
   it('is simply there when a chat mounts with the panel already open', () => {
     act(() => panel().show('files'))
     mount()

@@ -522,13 +522,19 @@ export function WorkspaceSide() {
   // measurement settles the column without motion either way.
   const [phase, setPhase] = useState<SidePhase>(open ? 'open' : 'gone')
   const [anim, setAnim] = useState<'open' | 'close' | null>(null)
-  const [prev, setPrev] = useState({ want, measured })
-  if (prev.want !== want || prev.measured !== measured) {
+  const [prev, setPrev] = useState({ want, measured, open })
+  if (prev.want !== want || prev.measured !== measured || prev.open !== open) {
     const settling = !prev.measured && measured
-    setPrev({ want, measured })
+    // A dock (a sheet coming beside the chat: the dock control, the window
+    // widening) is not an open: the content is on screen already, so the
+    // column lands at its width on the first frame, as a concession does.
+    // Growing it from 0 would leave the card empty under the fading scrim.
+    const docking = prev.open && open
+    setPrev({ want, measured, open })
     if (want && phase !== 'open') {
-      setPhase(settling ? 'open' : 'entering')
-      setAnim(settling ? null : 'open')
+      const instant = settling || docking
+      setPhase(instant ? 'open' : 'entering')
+      setAnim(instant ? null : 'open')
     } else if (!want && (measured || !open) && phase !== 'gone' && phase !== 'closing') {
       setPhase(settling ? 'gone' : 'closing')
       setAnim(settling ? null : 'close')
