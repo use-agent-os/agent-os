@@ -60,7 +60,7 @@
         "amount": null,
         "estimatedUsd": 150.0,
         "slippagePct": null,
-        "needsApproval": true,
+        "needsApproval": false,
         "approvalThresholdUsd": 100.0,
         "dailyCapUsd": 1000.0,
         "label": "buy $150 of WETH with USDC"
@@ -216,7 +216,7 @@
         "amount": null,
         "estimatedUsd": 150.0,
         "slippagePct": null,
-        "needsApproval": true,
+        "needsApproval": false,
         "approvalThresholdUsd": 100.0,
         "dailyCapUsd": 1000.0,
         "label": "sell $150 of WETH → USDC"
@@ -239,7 +239,7 @@
           "manual": true,
           "status": "parked",
           "reasonCode": "needs_approval",
-          "reason": "order 150.00 USD is above the 100.00 USD threshold",
+          "reason": "price impact 10.00% is above 5.00%",
           "priceUsd": 2120.0,
           "orderId": "ord_000000000002",
           "txHash": null,

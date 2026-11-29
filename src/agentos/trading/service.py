@@ -1224,9 +1224,12 @@ class TradingService:
         record: WalletRecord,
         quote: ProviderQuote,
         order_id: str | None = None,
+        automated: bool = False,
     ) -> guardrails.GuardVerdict:
+        """``automated``: the order of an approved mandate or trigger (no size ask)."""
         return guardrails.evaluate(
             initiator=initiator,
+            automated=automated,
             value_usd=value,
             threshold_usd=self.config.approval_threshold_usd,
             daily_cap_usd=self.config.daily_cap_usd,
@@ -5246,6 +5249,9 @@ class TradingService:
             record=record,
             quote=quote,
             order_id=str(row["order_id"]),
+            # Only the engine's own loops set these ids (no RPC param reaches
+            # them), and the automation behind them was approved with its size.
+            automated=bool(row.get("mandate_id") or row.get("trigger_id")),
         )
         # The cap is decided first: an order it refuses is rejected outright,
         # whatever quote the client says it confirmed. A client-declared
@@ -8086,7 +8092,6 @@ class TradingService:
             token_price=token_price,
             quote_balance_usd=balance_usd,
             spend=spend,
-            approval_threshold_usd=float(limits["approvalThresholdUsd"]),
         )
         return mandate, warnings
 
@@ -9047,9 +9052,7 @@ class TradingService:
             token_symbol=str(token.get("symbol") or ""),
             wallet_label=label,
             token_price=token_price,
-            estimated=trigger["action"]["estimatedUsd"],
             balance_raw=balance_raw,
-            approval_threshold_usd=float(limits["approvalThresholdUsd"]),
         )
         return trigger, warnings
 

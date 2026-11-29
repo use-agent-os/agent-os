@@ -109,8 +109,9 @@ async def card(world: World, bracket_id: str) -> dict[str, Any]:
 
 
 async def _tp_parked(world: World, **overrides: Any) -> str:
-    """A take-profit of the whole position (over the threshold): it fired and waits."""
+    """A take-profit whose route paid 10 % under spot: it fired and waits."""
     bracket_id = (await protect(world, amount_pct=100, **overrides))["bracket"]["id"]
+    world.haircut = 0.1
     await world.check(2110)
     await world.check(2120)
     tp, sl = legs(world, bracket_id)
@@ -284,7 +285,7 @@ async def test_operator_create_arms_both_legs(world: World) -> None:
     action = bracket["action"]
     assert action["amountPct"] == 100.0 and action["tpPct"] is None  # the default size
     assert action["label"] == "sell 100 % of WETH → USDC"
-    assert action["estimatedUsd"] == pytest.approx(200.0) and action["needsApproval"] is True
+    assert action["estimatedUsd"] == pytest.approx(200.0) and action["needsApproval"] is False
     market = bracket["market"]
     assert market["priceUsd"] == 2000.0 and market["balance"]["human"] == "0.1"
     assert market["upsidePct"] == pytest.approx(20.0)
@@ -297,10 +298,9 @@ async def test_operator_create_arms_both_legs(world: World) -> None:
         assert tp[column] == sl[column]
     assert tp["group_name"] == sl["group_name"] == "Protect WETH"
     assert (tp["direction"], sl["direction"]) == ("above", "below")
-    # The approval threshold warning is the same on both legs: said once, unprefixed.
-    assert answer["warnings"] == [
-        "a sell of ≈$200 is above the $100 approval threshold and will wait for you when it fires"
-    ]
+    # A $200 sell is over the $100 threshold, and says nothing of it: the
+    # bracket's own approval covers the size of both legs.
+    assert answer["warnings"] == []
     changed = _events(world.service, "trading.bracket.changed")
     assert [e["bracket"]["id"] for e in changed] == [bracket["id"]]
     assert any(

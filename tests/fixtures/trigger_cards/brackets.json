@@ -177,7 +177,7 @@
           "amount": null,
           "estimatedUsd": 120.0,
           "slippagePct": null,
-          "needsApproval": true,
+          "needsApproval": false,
           "approvalThresholdUsd": 100.0,
           "dailyCapUsd": 1000.0,
           "label": "sell 100 % of WETH → USDC"
@@ -221,7 +221,7 @@
         "tpPct": 50.0,
         "estimatedUsd": 120.0,
         "slippagePct": null,
-        "needsApproval": true,
+        "needsApproval": false,
         "approvalThresholdUsd": 100.0,
         "dailyCapUsd": 1000.0,
         "label": "sell 50 % of WETH at take-profit, 100 % at stop → USDC"
@@ -567,7 +567,7 @@
           "amount": null,
           "estimatedUsd": 120.0,
           "slippagePct": 1.0,
-          "needsApproval": true,
+          "needsApproval": false,
           "approvalThresholdUsd": 100.0,
           "dailyCapUsd": 1000.0,
           "label": "sell 100 % of WETH → USDC"
@@ -649,7 +649,7 @@
           "amount": null,
           "estimatedUsd": 120.0,
           "slippagePct": 1.0,
-          "needsApproval": true,
+          "needsApproval": false,
           "approvalThresholdUsd": 100.0,
           "dailyCapUsd": 1000.0,
           "label": "sell 100 % of WETH → USDC"
@@ -693,7 +693,7 @@
         "tpPct": null,
         "estimatedUsd": 120.0,
         "slippagePct": 1.0,
-        "needsApproval": true,
+        "needsApproval": false,
         "approvalThresholdUsd": 100.0,
         "dailyCapUsd": 1000.0,
         "label": "sell 100 % of WETH → USDC"

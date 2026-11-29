@@ -4,9 +4,10 @@ Artifact type: `application/vnd.agentos.dca+json`.
 
 A **DCA mandate** is a recurring buy the trading engine owns and runs by
 itself: *buy $10 of ETH with USDC on Base every day until $300 is spent*.
-The user approves the mandate once; every buy after that is an ordinary
-swap order through the existing pipeline (guardrails, approval threshold,
-daily cap, vault signing, ledger). No LLM turn is spent on a buy, no prompt
+The user approves the mandate once, size included; every buy after that is
+an ordinary swap order through the existing pipeline (guardrails, daily
+cap, vault signing, ledger) that the per-order approval threshold does not
+ask about again. No LLM turn is spent on a buy, no prompt
 is asked to count a budget: the cap, the schedule and the stop rules are
 rows in the ledger and are enforced there.
 
@@ -61,8 +62,13 @@ create ──(operator)──────────────► active ─�
   in the future. If the gateway was down and more than one interval passed,
   **one** run fires and the schedule skips forward; never a burst.
 - **A run** = one swap order with `initiator="agent"` (so the guardrails
-  apply: a buy at or under `approval_threshold_usd` executes on its own, a
-  larger one parks for approval; the daily cap counts it), `session_key` =
+  apply: the daily cap counts it, and a buy over the price-impact ceiling
+  or without a price parks for approval). The per-order
+  `approval_threshold_usd` does **not** apply: the operator approved the
+  mandate with its `usd_per_run`, and only the operator can change it, so a
+  buy of any size inside the daily cap executes on its own. The threshold
+  judges what an agent decides in a turn, not an automation the user
+  already signed off. `session_key` =
   the mandate's, `note` = `"<name> · buy <n>/<max|∞>"`, `mandate_id` set,
   `amount_usd = min(usd_per_run, remaining)`. Before placing the order the
   engine advances `next_run_at` (compare-and-set on the previous value) and
@@ -259,7 +265,7 @@ Mandate = {
                 "remainingUsd": 169.6, "progress": 0.40 },        // progress = spent / cap, 0–1
   "runs":     { "done": 12, "max": 30 | null, "skipped": 1, "failed": 0, "attempts": 13 },
   "guards":   { "maxPriceUsd": 3000 | null, "approvalThresholdUsd": 100, "dailyCapUsd": 1000,
-                "slippagePct": 1.0, "buysNeedApproval": false },  // true when usdPerRun > threshold
+                "slippagePct": 1.0, "buysNeedApproval": false },  // always false: the mandate's approval covers its buys (kept for older clients)
   "acquired": { "amount": Amount,                                 // Σ received_out of confirmed buys; usd = at current price
                 "avgPriceUsd": number | null,                     // spentUsd / amount.human
                 "currentPriceUsd": number | null,
@@ -282,8 +288,7 @@ Run = { "n": 12, "at": iso, "manual": false,
 ```
 
 `Chain`, `Token`, `Amount`, `Wallet` are the LP card types. USD `null`
-means unknown, never `0`. `warnings` carry things like *"each buy of $150
-is above the $100 approval threshold and will wait for you"*, *"USDC balance
+means unknown, never `0`. `warnings` carry things like *"USDC balance
 covers 4 more buys"* (when known), *"price unknown: max-price guard cannot
 be checked"*.
 
@@ -494,8 +499,8 @@ not like the web card. `canWrite` is true only on the desktop desk
   tick with `startNow`; drift-free schedule and single catch-up after a
   gap; sizing to the remainder and completion at the cap / at `runs_max`;
   `max_price` skip without bad-streak; auto-pause after 3 insufficient
-  balance skips; parked run when `usd_per_run > threshold` and its
-  settlement path (approve → filled, expire → expired); daily-cap skip;
+  balance skips; a buy over the threshold running without an ask; parked
+  run (price impact over the ceiling) and its settlement path (approve → filled, expire → expired); daily-cap skip;
   update re-anchoring; stop/pause/resume state machine and `bad_state`
   errors; migration v6 → v7 on an existing ledger (orders keep their rows,
   `mandate_id` added); payload shape (regenerates

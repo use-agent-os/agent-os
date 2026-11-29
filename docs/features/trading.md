@@ -91,8 +91,9 @@ desktop app and the CLI. Its reads behave like any other client's reads
   A swap can target one wallet, several, or all of them as a batch; one
   wallet failing never blocks the others.
 - **Agent trading** — the agent signs on its own within code-enforced limits
-  (below). Orders above the per-order threshold wait for a human in the
-  desktop app; the agent is told the outcome and decides what to do next.
+  (below). Orders it places in a turn above the per-order threshold wait
+  for a human in the desktop app (the buys and fires of a DCA, trigger or
+  bracket you approved do not: that approval covers their size); the agent is told the outcome and decides what to do next.
 - **Liquidity book** — every liquidity position the vault's wallets hold,
   across Uniswap V2/V3/V4, Aero and Aerodrome on Base and Robinhood Chain,
   staked positions and their rewards included. Cached by the engine and read
@@ -111,8 +112,9 @@ desktop app and the CLI. Its reads behave like any other client's reads
 - **DCA mandates** — a recurring buy the engine owns: `agentos trade dca
   create ETH --usd 10 --every 1d --cap 300`. The cap, schedule, `--runs` and
   `--max-price` guards are ledger rows, enforced by the engine on every tick;
-  each buy is an ordinary swap order under the agent guardrails (a buy under
-  the threshold executes on its own, a larger one parks). An agent may only
+  each buy is an ordinary swap order under the agent guardrails (daily cap,
+  price-impact ceiling), except the per-order threshold: approving the
+  mandate approves the size of its buys. An agent may only
   *propose* a mandate (`awaiting_approval`); the user approves it once from
   the chat card, the Missions panel or `agentos trade dca approve`. The card
   in the chat shows the next buy countdown, spent of cap, average buy price
@@ -468,7 +470,7 @@ Code-enforced, and applied to agent-initiated swaps only.
 
 | Rule | Default | Outcome when hit |
 | --- | --- | --- |
-| Per-order threshold | 100 USD | order parks as `awaiting_approval`; desktop notifies you |
+| Per-order threshold | 100 USD | order parks as `awaiting_approval`; desktop notifies you. Applies to orders the agent places in a turn or a mission, not to the buys and fires of a DCA mandate, price trigger or bracket: you approved those with their size, and only you can change it |
 | Daily cap per wallet | 1,000 USD (local calendar day) | order is `rejected` outright, not queued; the cap is per wallet, so `--all-wallets` spends up to N caps; an order counts as max(in, out) in USD — but only while the sell side has a feed price; `spentTodayUsd` counts confirmed spend plus orders still in flight, so a burst cannot race its own confirmations; **0 switches agent swaps off** (there is no "unlimited") |
 | Price-impact ceiling | 5 % (`agent_max_price_impact_pct`) | order parks as `awaiting_approval` even under the USD threshold. "Price impact" here is the price vs reference (it includes the venue fee and feed skew), not pool depth alone. A provider's own figure (Uniswap's `priceImpact`) is cross-checked against the engine's feed and the larger one counts; when the feed cannot price a side the impact is unknown and the order parks, whichever provider quoted it. An order worth at most `agent_price_impact_floor_usd` (1 USD; 0 = none) skips this check: it cannot move a pool, so what the check measures on it is the fee and the feed's lag, and a $0.05 DCA buy would otherwise park and expire |
 | Slippage ceiling | 5 % (`agent_max_slippage_pct`) | quote or swap refused with `trading.slippage_too_high`; nothing is queued |

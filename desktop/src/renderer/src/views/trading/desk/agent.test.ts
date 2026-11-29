@@ -273,6 +273,11 @@ describe('tradingAgentFiles · reading an order', () => {
       /Its\s+one \*\*Approve & start\*\* button is in the approvals area above the\s+composer/,
     )
     expect(TRADING_AGENT_VERSION).toBeGreaterThanOrEqual(30)
+    // One approval covers the size (v31): no per-order threshold on its buys and fires.
+    expect(agents).toMatch(
+      /That one approval covers the size: its buys and fires do not wait for the\s+per-order threshold again/,
+    )
+    expect(TRADING_AGENT_VERSION).toBeGreaterThanOrEqual(31)
     expect(agents).toMatch(/Always report the mandate id/)
     expect(agents).toMatch(/`agentos trade dca approve`/)
     // Every command with the CLI's own flags.

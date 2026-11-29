@@ -3,7 +3,6 @@
   "kind": "mandate",
   "fetchedAt": "2026-09-27T09:15:00Z",
   "warnings": [
-    "each buy of $150 is above the $100 approval threshold and will wait for you",
     "USDC balance covers 6 more buys"
   ],
   "request": {
@@ -70,7 +69,7 @@
       "approvalThresholdUsd": 100.0,
       "dailyCapUsd": 1000.0,
       "slippagePct": null,
-      "buysNeedApproval": true
+      "buysNeedApproval": false
     },
     "acquired": {
       "amount": {

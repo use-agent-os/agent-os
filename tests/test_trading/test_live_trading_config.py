@@ -127,7 +127,22 @@ async def test_config_set_daily_cap_zero_rejects_the_next_dca_buy(
     assert runs[0]["status"] == "skipped" and runs[0]["reason"].startswith("daily_cap")
 
 
-async def test_config_set_lowered_threshold_parks_the_next_dca_buy(
+async def test_config_set_lowered_threshold_does_not_park_a_dca_buy(
+    world: World, tmp_path: Path
+) -> None:
+    """The threshold judges an agent's own orders; an approved mandate's buys run on."""
+    _on_disk(world, tmp_path)
+    mandate_id = (await world.create(every_seconds=HOUR))["mandate"]["id"]
+    await _loop_tick(world, 0)
+    signed = len(world.chain.sent)
+
+    await _operator_set(world, "trading.approval_threshold_usd", 5)
+    await _loop_tick(world, HOUR)
+    assert len(world.chain.sent) > signed
+    assert world.runs(mandate_id)[0]["status"] == "filled"
+
+
+async def test_config_set_lowered_impact_ceiling_parks_the_next_dca_buy(
     world: World, tmp_path: Path
 ) -> None:
     _on_disk(world, tmp_path)
@@ -135,7 +150,8 @@ async def test_config_set_lowered_threshold_parks_the_next_dca_buy(
     await _loop_tick(world, 0)
     signed = len(world.chain.sent)
 
-    await _operator_set(world, "trading.approval_threshold_usd", 5)
+    await _operator_set(world, "trading.agent_max_price_impact_pct", 1)
+    world.set_price(2000.0, haircut=0.03)
     await _loop_tick(world, HOUR)
     assert len(world.chain.sent) == signed
     assert world.runs(mandate_id)[0]["status"] == "parked"
@@ -149,7 +165,7 @@ async def test_an_order_already_parked_is_not_signed_once_trading_is_off(
     mandate_id = (await world.create(usd_per_run=150, cap_usd=600, every_seconds=HOUR))["mandate"][
         "id"
     ]
-    world.set_price(2000.0, usd=150.0)
+    world.set_price(2000.0, usd=150.0, haircut=0.1)
     await _loop_tick(world, 0)
     run = world.runs(mandate_id)[0]
     assert run["status"] == "parked"

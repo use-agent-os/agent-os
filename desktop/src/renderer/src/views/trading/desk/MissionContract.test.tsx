@@ -297,7 +297,7 @@ describe('MissionContract · a DCA is a mandate the engine runs', () => {
     })
   })
 
-  it('prefills the price ceiling from the capped preset and warns when every buy will park', () => {
+  it('prefills the price ceiling from the capped preset and raises no caveat over the threshold', () => {
     renderDesk(
       <MissionContract
         kind="custom"
@@ -313,11 +313,10 @@ describe('MissionContract · a DCA is a mandate the engine runs', () => {
       />,
     )
     expect(screen.getByTestId('dca-max-price')).toHaveValue('3000')
-    expect(screen.queryByTestId('dca-over-threshold')).toBeNull()
+    // A buy over the $100 threshold raises no caveat: starting the DCA approves its size.
     fireEvent.change(screen.getByTestId('dca-usd'), { target: { value: '150' } })
-    expect(screen.getByTestId('dca-over-threshold')).toHaveTextContent(
-      'Each buy of $150 is above the $100 approval threshold',
-    )
+    expect(screen.queryByTestId('dca-over-threshold')).toBeNull()
+    expect(screen.getByTestId('dca-enforced')).toHaveTextContent('none waits for the approval')
   })
 
   it('names the missing field and refuses a cadence under an hour or a cap below one buy', () => {

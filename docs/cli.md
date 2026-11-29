@@ -1279,7 +1279,9 @@ address is the socket's own peer, never an `X-Forwarded-For` claim, so a
 process on the gateway's own host (which dials loopback) never becomes the
 operator by the token alone. An agent-bound connection is an agent whatever it declares
 (`--as-agent` only forces the agent rules for a person). For the agent: an
-order above `trading.approval_threshold_usd` (default 100) or above
+order above `trading.approval_threshold_usd` (default 100; not applied to
+the buys and fires of an approved DCA mandate, trigger or bracket, whose
+approval covers their size) or above
 `trading.agent_max_price_impact_pct` (default 5; "price impact" is the
 price vs reference, venue fee and feed skew included; an order worth at most
 `trading.agent_price_impact_floor_usd`, default 1, skips that check) waits as
@@ -1501,7 +1503,8 @@ with the chain's USDC every day until $300 is spent (gateway methods
 `trading.dca.create|get|list|approve|reject|pause|resume|stop|run|update`;
 the contract is [`dca.md`](dca.md)). The cap, the run count and the schedule
 are rows in the ledger, enforced by the engine; every buy is an ordinary swap
-order (guardrails, approval threshold, daily cap, ledger) with the mandate's
+order (guardrails, daily cap, ledger; no per-order approval threshold, the
+mandate's approval covers the size) with the mandate's
 id and a `DCA ETH · buy 3/30` note, and no agent turn is spent on it.
 `--every` takes `30m`, `2h`, `1d`, `1w` or a plain number of seconds
 (minimum 60); `create` needs `--cap`, `--runs` or both (the cap defaults to
@@ -1544,7 +1547,8 @@ percent of the price now (`--below -10%` or `10%`, `--above +15%` or `15%`),
 resolved to a price when the trigger is created. The engine checks the price
 every tick (60 s) and fires only after the condition held on two checks in a
 row; an unknown price never fires. A sell or buy is one ordinary swap order
-(guardrails, approval threshold, daily cap, ledger) with the trigger's id and
+(guardrails, daily cap, ledger; no per-order approval threshold, the
+trigger's approval covers the size) with the trigger's id and
 a `Stop-loss ETH · fired at $3,790` note; a fire that cannot act (nothing to
 sell, not enough USDC) pauses the trigger, and three failed fires in a row
 pause it too. `--for` (`30m`, `2h`, `1d`, `1w` or seconds, minimum 60) lets
@@ -1581,7 +1585,7 @@ contract is [`brackets.md`](brackets.md)). `--tp` is required (a price, or
 default) and may not exceed it; `--alert` takes no size; a wrong combination,
 or a take-profit price not above the stop price, exits 2 before anything is
 sent. The two legs are ordinary price triggers with the trigger's checks
-(two ticks in a row, guardrails, approval threshold, daily cap); while one
+(two ticks in a row, guardrails, daily cap); while one
 leg's order is open the other is on hold, a filled leg stops the other, and a
 failed fire releases it. A bracket created from an agent's shell always
 answers `status: "awaiting_approval"` and one approval arms both legs; yours
@@ -1624,7 +1628,7 @@ a stored password from an earlier auto vault is ignored until
 `agentos config reload`) is what the engine's own loop enforces from its next
 tick: `enabled = false` stops DCA buys and trigger fires and refuses to sign
 anything, an order already waiting for approval included, and a new cap or
-threshold judges the next automated buy.
+price-impact ceiling judges the next automated buy.
 
 Read: [`features/trading.md`](features/trading.md)
 

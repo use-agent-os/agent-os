@@ -89,8 +89,12 @@ class World:
 
     Every quote is priced at WETH's spot price (USDC at $1), and every swap
     that lands moves exactly what was quoted: a sell debits WETH and credits
-    USDC, a buy the other way round.
+    USDC, a buy the other way round. ``haircut`` makes the route pay that
+    share less than spot: ``0.1`` is a 10 % price impact, over the agent
+    ceiling, so the order parks.
     """
+
+    haircut: float = 0.0
 
     def __init__(
         self,
@@ -138,6 +142,7 @@ class World:
                     out = int(amount * price) // 10**12
                 else:
                     out = int(amount * 10**12 / price)
+                out = int(out * (1 - world.haircut))
                 aggregator.amount_out = out
                 world.last_quote = {
                     "in": token_in,
@@ -518,11 +523,12 @@ async def test_create_validation(world: World) -> None:
 
 async def test_creation_warnings(world: World) -> None:
     already = await world.create(price="2100", amount_pct=100)
-    assert already["warnings"][:2] == [
+    # A $200 sell is over the $100 threshold, and says nothing of it: the
+    # trigger's own approval covers its size.
+    assert already["warnings"] == [
         "WETH is already at $2,000, under $2,100: this fires after the next two checks",
-        "a sell of ≈$200 is above the $100 approval threshold and will wait for you when it fires",
     ]
-    assert already["trigger"]["action"]["needsApproval"] is True
+    assert already["trigger"]["action"]["needsApproval"] is False
     world.chain.set_erc20(WETH, world.wallet, 0)
     empty = await world.create()
     assert "Key main holds no WETH" in empty["warnings"]
@@ -812,8 +818,9 @@ async def test_pause_and_resume_a_below_trigger(world: World) -> None:
 
 
 async def _parked(world: World) -> str:
-    """A sell over the approval threshold that fired and waits for the user."""
+    """A sell whose route paid 10 % under spot: it fired and waits for the user."""
     trigger_id = (await world.create(amount_pct=100))["trigger"]["id"]
+    world.haircut = 0.1
     await world.check(1890)
     await world.check(1890)
     assert world.fires(trigger_id)[0]["status"] == "parked"
@@ -835,7 +842,7 @@ async def test_parked_order_confirmed_is_done(world: World) -> None:
     await world.service.approve(order_id, wait=True)
     row = world.row(trigger_id)
     assert row["status"] == "done"
-    assert row["status_reason"].startswith("sold 0.1 WETH for 189 USDC at $1,890")
+    assert row["status_reason"].startswith("sold 0.1 WETH for 170.1 USDC at $1,890")
     assert len(_events(world.service, "trading.trigger.fired")) == 1
 
 
@@ -1151,7 +1158,7 @@ async def _card_world(world: World) -> dict[str, dict[str, Any]]:
     await world.check(2110)
     await world.check(2120)
     # Three armed on the same price: a trailing alert, a stop-loss and a sell
-    # over the approval threshold the user fires by hand (it waits for them).
+    # the user fires by hand into a thin route (10 % under spot: it waits for them).
     alert_id = (
         await world.create(
             kind="alert", direction="trail", price=None, trail_pct=5, amount_pct=None
@@ -1165,7 +1172,9 @@ async def _card_world(world: World) -> dict[str, dict[str, Any]]:
             direction="above", price="2400", amount_pct=None, amount_usd=150, name="Trim WETH"
         )
     )["trigger"]["id"]
+    world.haircut = 0.1
     await service.trigger_fire_now(trim_id)
+    world.haircut = 0.0
     paused_id = (await world.create(kind="buy", price="1800", amount_pct=None, amount_usd=25))[
         "trigger"
     ]["id"]
@@ -1208,10 +1217,8 @@ async def test_card_fixtures_match_the_engine(world: World) -> None:
     assert awaiting["status"] == "awaiting_approval" and awaiting["kind"] == "buy"
     assert awaiting["condition"]["fromPriceUsd"] == 2045.0
     assert awaiting["condition"]["priceUsd"] == pytest.approx(1840.5)
-    assert awaiting["action"]["needsApproval"] is True
-    assert payloads["trigger-awaiting"]["warnings"] == [
-        "a buy of ≈$150 is above the $100 approval threshold and will wait for you when it fires"
-    ]
+    assert awaiting["action"]["needsApproval"] is False
+    assert payloads["trigger-awaiting"]["warnings"] == []
     done = payloads["trigger-done"]["trigger"]
     assert done["status"] == "done" and done["result"]["amountIn"]["human"] == "0.02"
     assert done["statusReason"] == "sold 0.02 WETH for 42.4 USDC at $2,120"

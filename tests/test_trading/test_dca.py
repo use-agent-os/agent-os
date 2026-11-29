@@ -89,13 +89,17 @@ class World:
         self.wallet = wallet
         self.set_price(2000.0)
 
-    def set_price(self, price: float | None, *, usd: float = 10.0) -> None:
-        """WETH's spot price, and a quote/receipt that buys ``usd`` worth at it."""
+    def set_price(self, price: float | None, *, usd: float = 10.0, haircut: float = 0.0) -> None:
+        """WETH's spot price, and a quote/receipt that buys ``usd`` worth at it.
+
+        ``haircut`` makes the route pay that share less than spot: ``0.1`` is a
+        10 % price impact, over the agent ceiling, so the buy parks.
+        """
         if price is None:
             self.prices.spot.pop(("base", WETH), None)
             return
         self.prices.spot[("base", WETH)] = price
-        out = int(usd / price * 10**18)
+        out = int(usd / price * 10**18 * (1 - haircut))
         self.aggregator.amount_out = out
         _wire_swap_effects(self.chain, self.wallet, out_amount=out)
 
@@ -590,15 +594,48 @@ async def test_failed_quote_is_a_failed_run(world: World) -> None:
 # ── parked buys ────────────────────────────────────────────────────────────
 
 
-async def test_buy_above_the_threshold_parks_and_settles_when_approved(world: World) -> None:
-    created = await world.create(usd_per_run=150, cap_usd=600, every_seconds=HOUR)
+async def test_buy_above_the_threshold_runs_without_asking(world: World) -> None:
+    """Approving the mandate approved its size: the per-order threshold does not ask again."""
+    created = await world.create(
+        usd_per_run=150, cap_usd=600, every_seconds=HOUR, initiator="agent"
+    )
     mandate_id = created["mandate"]["id"]
-    assert created["mandate"]["guards"]["buysNeedApproval"] is True
-    assert any("above the $100 approval threshold" in w for w in created["warnings"])
+    assert created["mandate"]["status"] == "awaiting_approval"
+    assert created["mandate"]["guards"]["buysNeedApproval"] is False
+    assert not any("approval threshold" in w for w in created["warnings"])
+    await world.service.dca_approve(mandate_id)
     world.set_price(2000.0, usd=150.0)
     await world.due()
     run = world.runs(mandate_id)[0]
-    assert run["status"] == "parked" and run["reason"].startswith("needs_approval: order 150.00")
+    assert run["status"] == "filled" and run["usd"] == pytest.approx(150.0)
+    assert not _events(world.service, "trading.approval.requested")
+    # The same size from the agent's own turn still waits: only automation is exempt.
+    orders = await world.service.swap(
+        chain=BASE, wallets=world.wallet, token_in="USDC", token_out="WETH", amount_in=None,
+        amount_pct=None, slippage_pct=None, initiator="agent", session_key=None, note=None,
+        wait=True, amount_usd=150,
+    )  # fmt: skip
+    assert orders[0]["status"] == "awaiting_approval"
+    assert "above the 100.00 USD threshold" in orders[0]["reason"]
+
+
+async def test_automated_buy_still_obeys_the_daily_cap(world: World) -> None:
+    world.service.config.daily_cap_usd = 120.0
+    mandate_id = (await world.create(usd_per_run=150, cap_usd=600))["mandate"]["id"]
+    world.set_price(2000.0, usd=150.0)
+    await world.due()
+    run = world.runs(mandate_id)[0]
+    assert run["status"] == "skipped" and run["reason"].startswith("daily_cap")
+
+
+async def test_buy_over_the_impact_ceiling_parks_and_settles_when_approved(world: World) -> None:
+    created = await world.create(usd_per_run=150, cap_usd=600, every_seconds=HOUR)
+    mandate_id = created["mandate"]["id"]
+    world.set_price(2000.0, usd=150.0, haircut=0.1)
+    await world.due()
+    run = world.runs(mandate_id)[0]
+    assert run["status"] == "parked"
+    assert run["reason"].startswith("needs_approval: price impact 10.00%")
     card = (await world.service.dca_get(mandate_id))["mandate"]
     assert card["budget"]["reservedUsd"] == pytest.approx(150.0)
     assert card["budget"]["remainingUsd"] == pytest.approx(450.0)
@@ -613,7 +650,7 @@ async def test_buy_above_the_threshold_parks_and_settles_when_approved(world: Wo
 
 async def test_parked_buy_that_expires_is_an_expired_run(world: World) -> None:
     mandate_id = (await world.create(usd_per_run=150, cap_usd=600))["mandate"]["id"]
-    world.set_price(2000.0, usd=150.0)
+    world.set_price(2000.0, usd=150.0, haircut=0.1)
     await world.due()
     world.at(T0 + 901)  # past the 900 s approval TTL
     await world.service.expire_orders()
@@ -629,7 +666,7 @@ async def test_rejected_parked_buy_and_stop_rejects_what_is_waiting(world: World
     mandate_id = (await world.create(usd_per_run=150, cap_usd=600, every_seconds=HOUR))["mandate"][
         "id"
     ]
-    world.set_price(2000.0, usd=150.0)
+    world.set_price(2000.0, usd=150.0, haircut=0.1)
     await world.due()
     first = world.runs(mandate_id)[0]
     await world.service.reject(first["order_id"], "not today")
@@ -743,7 +780,7 @@ async def test_tick_does_not_overlap_a_running_pass(world: World) -> None:
 
 async def test_reconcile_settles_a_run_whose_order_finished_unheard(world: World) -> None:
     mandate_id = (await world.create(usd_per_run=150, cap_usd=600))["mandate"]["id"]
-    world.set_price(2000.0, usd=150.0)
+    world.set_price(2000.0, usd=150.0, haircut=0.1)
     await world.due()
     run = world.runs(mandate_id)[0]
     # The order expires behind the engine's back (a restart ate the event).
@@ -883,12 +920,11 @@ async def _card_world(world: World) -> dict[str, dict[str, Any]]:
                 world.at(T0 + hour * HOUR)
                 world.set_price(price, usd=5.0 if hour == 3 else 10.0)  # last buy: $5 left
                 await world.due()
-    # Day eight: the buy waits for the user (the threshold was lowered for it).
-    world.set_price(2350.0)
-    world.service.config.approval_threshold_usd = 5.0
+    # Day eight: the buy waits for the user (the route paid 8 % under spot).
+    world.set_price(2350.0, haircut=0.08)
     world.at(T0 + 7 * DAY + 90)
     await world.due()
-    world.service.config.approval_threshold_usd = 100.0
+    world.set_price(2350.0)
     world.at(T0 + 7 * DAY + 600)
     # A proposal from the agent, with the cached balance behind a warning.
     service.ledger.set_balance(8453, world.wallet, USDC, 1_000 * 10**6)
@@ -927,7 +963,7 @@ async def test_card_fixtures_match_the_engine(world: World) -> None:
     filled = [r for r in active["history"] if r["status"] == "filled"]
     assert len({round(r["priceUsd"]) for r in filled}) == 6  # a chart with real data
     assert payloads["mandate-awaiting"]["mandate"]["status"] == "awaiting_approval"
-    assert len(payloads["mandate-awaiting"]["warnings"]) == 2
+    assert len(payloads["mandate-awaiting"]["warnings"]) == 1
     completed = payloads["mandate-completed"]["mandate"]
     assert completed["status"] == "completed" and completed["statusReason"] == "cap reached"
     listing = payloads["mandates"]

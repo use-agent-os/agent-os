@@ -1135,7 +1135,7 @@ export const trading = {
   'trading.dca.contract.summaryRunsOne': 'At most 1 buy.',
   'trading.dca.contract.summaryMax': 'Skips a buy while {token} is above {max}.',
   'trading.dca.contract.enforced':
-    'Limits, not goals: the engine enforces the cap, the schedule and the ceiling itself, and stops the DCA on its own once {cap} is spent. Each buy is an ordinary order, so your approval threshold and daily cap still apply.',
+    'Limits, not goals: the engine enforces the cap, the schedule and the ceiling itself, and stops the DCA on its own once {cap} is spent. Starting it approves the size of every buy, so none waits for the approval threshold; your daily cap still applies.',
   'trading.dca.contract.overThreshold':
     'Each buy of {usd} is above the {threshold} approval threshold and will wait for you.',
   'trading.dca.contract.locked':
