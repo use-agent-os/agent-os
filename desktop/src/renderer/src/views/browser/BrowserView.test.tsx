@@ -710,6 +710,39 @@ describe('BrowserView tab strip', () => {
     expect(tabs[2]).toHaveFocus()
   })
 
+  it('scrolls the strip to the selected tab when the selection or the list changes', async () => {
+    const many = (active: number, count = 20) => ({
+      ...SNAPSHOT,
+      // Tab ids start at t1; index 0 is t1.
+      tabs: Array.from({ length: count }, (_, i) =>
+        tab(`t${i + 1}`, `Tab ${i}`, `https://example.com/${i}`, i === active),
+      ),
+      activeTabId: `t${active + 1}`,
+    })
+    let shown = many(0)
+    replies.set('browser.snapshot', () => shown)
+    // A 300 px strip of 100 px tabs, placed by how far the strip is scrolled.
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      const list = this.closest('.bv-tabs__list') as HTMLElement | null
+      if (this.classList.contains('bv-tabs__list')) return { left: 0, right: 300 } as DOMRect
+      if (!list || !this.classList.contains('bv-tab')) return { left: 0, right: 0 } as DOMRect
+      const index = [...list.children].indexOf(this)
+      const left = index * 100 - list.scrollLeft
+      return { left, right: left + 100 } as DOMRect
+    })
+    const view = mount()
+    await picture()
+    const list = document.querySelector('.bv-tabs__list') as HTMLElement
+    expect(list.scrollLeft).toBe(0)
+    shown = many(12)
+    view.rerender({ active: false })
+    view.rerender({ active: true })
+    await waitFor(() => expect(list.scrollLeft).toBe(1300 - 300 + 18))
+    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockRestore()
+  })
+
   it('says more tabs are open when the list is cut short', async () => {
     replies.set('browser.snapshot', () => ({ ...three, truncated: true }))
     mount()

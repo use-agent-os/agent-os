@@ -18,7 +18,15 @@ import {
   SquareDashed,
   TriangleAlert,
 } from 'lucide-react'
-import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react'
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from 'react'
 import type { BrowserSnapshot } from '@/lib/browser-view'
 import { BROWSER_TOOL_METHODS, toolAvailable, useGatewayMethods } from '@/lib/gateway-methods'
 import {
@@ -33,7 +41,15 @@ import { useUi } from '~/stores/ui'
 import type { SettingsSection } from '~/views/settings/sections'
 import { OfflineScreen, useWorkspaceOffline } from '../workspace/offline'
 import { Banner, IconButton, Seg, StateScreen, Wait, type BannerProps } from '../workspace/parts'
-import { clockTime, fill, liveState, richParts, rovingTarget, watchFade } from './logic'
+import {
+  clockTime,
+  fill,
+  liveState,
+  revealSelected,
+  richParts,
+  rovingTarget,
+  watchFade,
+} from './logic'
 
 export interface BrowserViewProps {
   /** The session whose browser is shown; null where no conversation is open. */
@@ -636,12 +652,17 @@ function TabStrip({
     : (activeId ?? tabs[0]?.tabId ?? null)
   const list = useRef<HTMLDivElement>(null)
   const buttons = useRef<(HTMLButtonElement | null)[]>([])
-  const shape = `${tabs.map((tab) => tab.tabId).join(' ')}|${activeId ?? ''}`
+  // What the strip holds, titles included: a title that arrives late widens its tab.
+  const shape = JSON.stringify([activeId, tabs.map((tab) => [tab.tabId, tab.title])])
 
-  // Fade the side that hides tabs; re-measured when the tabs change.
+  // Fade the side that hides tabs, following the content as well as scrolls.
   useEffect(() => {
     const el = list.current
     return el ? watchFade(el) : undefined
+  }, [])
+  // The selected tab is in view whenever the selection or the list changes.
+  useLayoutEffect(() => {
+    if (list.current) revealSelected(list.current)
   }, [shape])
 
   return (

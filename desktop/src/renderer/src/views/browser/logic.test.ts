@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { clockTime, fill, liveState, richParts, rovingTarget, watchFade } from './logic'
+import {
+  clockTime,
+  fill,
+  liveState,
+  revealSelected,
+  richParts,
+  rovingTarget,
+  watchFade,
+} from './logic'
 
 describe('liveState', () => {
   it('is paused when not watched, whatever the last read did', () => {
@@ -85,5 +93,56 @@ describe('watchFade', () => {
     stop()
     scrollTo(0)
     expect(el.dataset.fade).toBe('start')
+  })
+
+  it('follows the content: tabs added or removed re-measure the fade', async () => {
+    let scroll = 200
+    const el = document.createElement('div')
+    Object.defineProperty(el, 'clientWidth', { get: () => 300 })
+    Object.defineProperty(el, 'scrollWidth', { get: () => scroll })
+    const stop = watchFade(el)
+    expect(el.dataset.fade).toBeUndefined()
+    scroll = 900
+    el.appendChild(document.createElement('button'))
+    await Promise.resolve()
+    expect(el.dataset.fade).toBe('end')
+    scroll = 280
+    el.lastElementChild!.remove()
+    await Promise.resolve()
+    expect(el.dataset.fade).toBeUndefined()
+    stop()
+  })
+})
+
+describe('revealSelected', () => {
+  const rect = (left: number, right: number) => ({ left, right }) as DOMRect
+  function strip(tabs: number, selected: number) {
+    const el = document.createElement('div')
+    el.getBoundingClientRect = () => rect(0, 300)
+    for (let i = 0; i < tabs; i += 1) {
+      const tab = document.createElement('button')
+      tab.setAttribute('aria-selected', String(i === selected))
+      // 100 px a tab, shifted by how far the strip is scrolled.
+      tab.getBoundingClientRect = () => rect(i * 100 - el.scrollLeft, i * 100 + 100 - el.scrollLeft)
+      el.appendChild(tab)
+    }
+    return el
+  }
+
+  it('scrolls the strip, and only the strip, until the selected tab shows', () => {
+    const el = strip(20, 12)
+    revealSelected(el)
+    // Its right edge lands inside the strip, clear of the fade.
+    expect(el.scrollLeft).toBe(1300 - 300 + 18)
+    const back = strip(20, 1)
+    back.scrollLeft = 1000
+    revealSelected(back)
+    expect(back.scrollLeft).toBe(100 - 18)
+  })
+
+  it('leaves a strip alone when the selected tab already shows', () => {
+    const el = strip(20, 1)
+    revealSelected(el)
+    expect(el.scrollLeft).toBe(0)
   })
 })

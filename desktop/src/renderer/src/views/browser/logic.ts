@@ -60,10 +60,32 @@ export function rovingTarget(key: string, from: number, count: number): number |
   }
 }
 
+/** How far a revealed tab sits from the strip's edge: clear of the 22 px fade's densest part. */
+const REVEAL_PAD = 18
+
+/**
+ * Scroll a sideways strip so its selected tab (`aria-selected="true"`) is in
+ * view. Only the strip moves: `scrollIntoView` would scroll every scrolling
+ * ancestor too (the panel, the window).
+ */
+export function revealSelected(el: HTMLElement): void {
+  const tab = el.querySelector<HTMLElement>('[aria-selected="true"]')
+  if (!tab) return
+  const box = el.getBoundingClientRect()
+  const at = tab.getBoundingClientRect()
+  if (at.left < box.left + REVEAL_PAD) {
+    el.scrollLeft = Math.max(0, el.scrollLeft - (box.left + REVEAL_PAD - at.left))
+  } else if (at.right > box.right - REVEAL_PAD) {
+    el.scrollLeft += at.right - (box.right - REVEAL_PAD)
+  }
+}
+
 /**
  * Mark the side of a sideways-scrolling strip that hides content
- * (`data-fade="start|end|both"`), the BOOK's tab-strip recipe, and keep the
- * selected tab in view. Returns the stop function.
+ * (`data-fade="start|end|both"`), the BOOK's tab-strip recipe. Measured on
+ * scroll, when the strip is resized, and when its content changes (tabs
+ * added, removed or retitled, which leave the strip's own box as it was).
+ * Returns the stop function.
  */
 export function watchFade(el: HTMLElement): () => void {
   const fade = () => {
@@ -74,21 +96,26 @@ export function watchFade(el: HTMLElement): () => void {
     if (side) el.dataset.fade = side
     else delete el.dataset.fade
   }
-  const measure = () => {
-    if (el.scrollWidth > el.clientWidth + 1) {
-      el.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView?.({
-        block: 'nearest',
-        inline: 'nearest',
-      })
-    }
-    fade()
-  }
-  measure()
+  fade()
   el.addEventListener('scroll', fade, { passive: true })
-  const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
-  ro?.observe(el)
+  const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fade)
+  const observeAll = () => {
+    if (!sizes) return
+    sizes.observe(el)
+    for (const child of el.children) sizes.observe(child)
+  }
+  observeAll()
+  const content =
+    typeof MutationObserver === 'undefined'
+      ? null
+      : new MutationObserver(() => {
+          observeAll()
+          fade()
+        })
+  content?.observe(el, { childList: true, subtree: true, characterData: true })
   return () => {
     el.removeEventListener('scroll', fade)
-    ro?.disconnect()
+    sizes?.disconnect()
+    content?.disconnect()
   }
 }
