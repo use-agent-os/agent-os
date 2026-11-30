@@ -258,3 +258,29 @@ describe('mobile chat layout', () => {
     void KEY
   })
 })
+
+describe('subagent completion card', () => {
+  it('links to the child session', async () => {
+    const completion = JSON.stringify({
+      type: 'subagent_completion',
+      child_session_key: 'agent:researcher:subagent:a1b2c3d4',
+      status: 'completed',
+      result: 'Three causes found.',
+    })
+    await openChat(
+      chatRpc([userRow('u1', 'go'), { ...assistantRow('a1', completion), role: 'system' }]),
+    )
+    const link = await screen.findByRole('link', { name: 'Open session' })
+    expect(link).toHaveAttribute('href', '/chat/researcher/subagent/a1b2c3d4')
+    expect(screen.getByText('Three causes found.')).toBeInTheDocument()
+  })
+
+  it('has no link when the completion does not name the child', async () => {
+    const completion = JSON.stringify({ type: 'subagent_completion', status: 'failed' })
+    await openChat(
+      chatRpc([userRow('u1', 'go'), { ...assistantRow('a1', completion), role: 'system' }]),
+    )
+    expect(await screen.findByText('Subagent failed')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Open session' })).toBeNull()
+  })
+})

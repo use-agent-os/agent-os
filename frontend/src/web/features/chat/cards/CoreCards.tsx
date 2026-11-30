@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Clock,
   Download,
+  ExternalLink,
   FileText,
   HelpCircle,
   ListChecks,
@@ -14,6 +15,7 @@ import {
   Undo2,
 } from 'lucide-react'
 import { lazy, Suspense, useState } from 'react'
+import { Link } from 'react-router'
 import { useRpc } from '@/app/providers'
 import { t } from '@/i18n'
 import '@/i18n/en/webChat'
@@ -29,6 +31,7 @@ import {
 import { modelDisplayName } from '@/views/chat/transcript/routerFx'
 import { cn } from '@/lib/utils'
 import { Button } from '@/web/components/ui/button'
+import { sessionKeyToPath } from '@/web/shell/session-url'
 import { artifactTarget, useArtifactDownload, useArtifactImage } from '../artifact-files'
 import { Markdown } from '../markdown'
 import type { Item } from '../model/types'
@@ -361,9 +364,20 @@ export function CardItem({ item, answered }: { item: Item; answered: boolean }) 
     case 'subagentCompletion': {
       const status = String(item.payload.status ?? '')
       const summary = String(item.payload.result ?? item.payload.terminal_reason ?? '')
+      const child = item.payload.child_session_key
       return (
         <CardShell icon={<Bot />} title={t('webChat.subagentTitle', { status })}>
           {summary ? <Markdown text={summary} /> : null}
+          {typeof child === 'string' && child ? (
+            <div className="chat-card-footer">
+              <Button asChild size="sm" variant="outline">
+                <Link to={sessionKeyToPath(child)}>
+                  <ExternalLink aria-hidden />
+                  {t('webChat.subagentOpen')}
+                </Link>
+              </Button>
+            </div>
+          ) : null}
         </CardShell>
       )
     }
