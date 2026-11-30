@@ -122,6 +122,13 @@ async def propose_setup(summary: str, changes: list[dict[str, Any]]) -> str:
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
     expires = datetime.fromtimestamp(int(view["expiresAt"]) / 1000, tz=UTC).isoformat()
+    channels = _approval_channels(service)
+    where = "in the AgentOS console (the approval card)"
+    if channels:
+        where += (
+            f", or in their direct message with the bot on {', '.join(channels)} "
+            "(a card with Approve and Deny buttons)"
+        )
     return json.dumps(
         {
             "proposal_id": view["id"],
@@ -129,10 +136,22 @@ async def propose_setup(summary: str, changes: list[dict[str, Any]]) -> str:
             "summary": view["summary"],
             "expires_at": expires,
             "risks": view["risks"],
+            "approve_in": channels or ["console"],
             "instruction": (
-                "Waiting for the operator's approval in AgentOS. Tell the user what you proposed "
-                "and that nothing changes until they approve it. The result comes back to this "
-                "chat as a notice; do not report the setup as done before then."
+                f"Waiting for the operator's approval {where}. Tell the user what you proposed, "
+                "where to approve it, and that nothing changes until they approve it. Never ask "
+                "them to reply yes to you: a reply to you does not approve anything. The result "
+                "comes back to this chat as a notice; do not report the setup as done before then."
             ),
         }
     )
+
+
+def _approval_channels(service: Any) -> list[str]:
+    """Channel entries whose approvers get a card, if the service knows them."""
+    lookup = getattr(service, "approval_channels", None)
+    try:
+        names = lookup() if callable(lookup) else []
+    except Exception:  # noqa: BLE001 - a hint only
+        return []
+    return [str(name) for name in names] if isinstance(names, list) else []

@@ -744,6 +744,89 @@ class DiscordChannel:
         log.debug("discord.interaction_deferred", interaction_id=interaction_id)
         return True
 
+    async def send_setup_card(self, user_id: str, view: dict[str, Any]) -> str | None:
+        """Send a setup proposal's card to *user_id*'s DM; return ``<dm channel>|<message id>``.
+
+        The DM channel is opened for that user id (``POST /users/@me/channels``), so the card
+        cannot land in a guild channel. Raises when Discord refuses (DMs closed to the bot).
+        """
+        from agentos.channels._setup_cards import discord_card
+
+        client = self._get_client()
+        await self._rate_limiter.acquire()
+        opened = await retry_request(
+            client.post,
+            "/users/@me/channels",
+            json={"recipient_id": str(user_id)},
+            headers=self._auth_headers(),
+        )
+        opened.raise_for_status()
+        dm_channel = str(opened.json().get("id") or "")
+        if not dm_channel:
+            return None
+        await self._rate_limiter.acquire()
+        sent = await retry_request(
+            client.post,
+            f"/channels/{dm_channel}/messages",
+            json=discord_card(view),
+            headers=self._auth_headers(),
+        )
+        sent.raise_for_status()
+        message_id = str(sent.json().get("id") or "")
+        return f"{dm_channel}|{message_id}" if message_id else None
+
+    async def update_setup_card(self, ref: str, view: dict[str, Any]) -> None:
+        """Rewrite a setup card (``<dm channel>|<message id>``) as closed, without components."""
+        from agentos.channels._setup_cards import discord_closed
+
+        channel_id, _, message_id = ref.partition("|")
+        await self._rate_limiter.acquire()
+        resp = await retry_request(
+            self._get_client().patch,
+            f"/channels/{channel_id}/messages/{message_id}",
+            json=discord_closed(view),
+            headers=self._auth_headers(),
+        )
+        resp.raise_for_status()
+
+    async def _handle_setup_component(self, data: dict[str, Any], custom_id: str) -> None:
+        """A press on a setup card. Authenticated by the Gateway event; decided by the gateway."""
+        from agentos.gateway.setup_channels import get_setup_channel_approvals
+
+        member = data.get("member")
+        member_user = member.get("user") if isinstance(member, dict) else None
+        user = member_user if isinstance(member_user, dict) else data.get("user")
+        user_id = str(user.get("id") if isinstance(user, dict) else "")
+        channel_id = str(data.get("channel_id") or "")
+        # A DM interaction carries no guild and no member; a guild one carries both.
+        is_dm = data.get("guild_id") is None and not isinstance(member, dict) and bool(user_id)
+        admitted = self.evaluate_access(
+            IncomingMessage(sender_id=user_id, channel_id=channel_id, content=""),
+            is_group=not is_dm,
+            mentioned=True,
+        ).admit
+        approvals = get_setup_channel_approvals()
+        if approvals is None:
+            text = "Setup proposals are not available right now."
+        else:
+            text = (
+                await approvals.handle_press(
+                    self.config.name,
+                    sender_id=user_id,
+                    is_dm=is_dm,
+                    admitted=admitted,
+                    token=custom_id,
+                )
+            ).text
+        try:
+            resp = await self._get_client().post(
+                f"/interactions/{data.get('id')}/{data.get('token')}/callback",
+                json={"type": 4, "data": {"content": text, "flags": 64}},
+            )
+            resp.raise_for_status()
+        except Exception as exc:
+            log.warning("discord.setup_component_response_failed", error=str(exc))
+
     async def _handle_discord_component_interaction(self, data: dict[str, Any]) -> None:
         interaction_id = str(data.get("id") or "")
         if interaction_id and not self._dedupe.check_and_add(f"interaction:{interaction_id}"):
@@ -755,6 +838,9 @@ class DiscordChannel:
 
         interaction_data = data.get("data", {})
         custom_id = interaction_data.get("custom_id", "")
+        if custom_id.startswith("setup:"):
+            await self._handle_setup_component(data, custom_id)
+            return
         if not custom_id.startswith("approve:") and not custom_id.startswith("deny:"):
             return
 

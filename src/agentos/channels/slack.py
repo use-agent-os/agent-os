@@ -13,7 +13,7 @@ from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 import httpx
 import structlog
@@ -1064,12 +1064,76 @@ class SlackChannel:
         )
         return True
 
+    async def send_setup_card(self, user_id: str, view: dict[str, Any]) -> str | None:
+        """Post a setup proposal's card to *user_id*'s DM; return ``<channel>|<ts>``.
+
+        ``chat.postMessage`` with a user id as the channel opens that user's DM with the
+        bot, so the card cannot land in a shared conversation.
+        """
+        from agentos.channels._setup_cards import slack_card
+
+        data = await self._post_json("/chat.postMessage", slack_card(view, str(user_id)))
+        channel, ts = data.get("channel"), data.get("ts")
+        return f"{channel}|{ts}" if channel and ts else None
+
+    async def update_setup_card(self, ref: str, view: dict[str, Any]) -> None:
+        """Rewrite a setup card (``<channel>|<ts>``) as closed, without its buttons."""
+        from agentos.channels._setup_cards import slack_closed
+
+        channel, _, ts = ref.partition("|")
+        await self._post_json("/chat.update", slack_closed(view, channel, ts))
+
+    async def _post_json(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        resp = await retry_request(self._get_client().post, path, json=payload)
+        resp.raise_for_status()
+        data = resp.json()
+        if not data.get("ok"):
+            raise RuntimeError(f"Slack API error: {data.get('error')}")
+        return cast("dict[str, Any]", data)
+
+    async def _handle_setup_interactive(self, payload: dict[str, Any], value: str) -> None:
+        """A press on a setup card: Slack authenticated the payload, the gateway decides."""
+        from agentos.gateway.setup_channels import get_setup_channel_approvals
+
+        user_id = str((payload.get("user") or {}).get("id") or "")
+        channel_id = str((payload.get("channel") or {}).get("id") or "")
+        # Slack direct-message conversation ids start with D; C and G are channels and groups.
+        is_dm = channel_id.startswith("D") and bool(user_id)
+        admitted = self.evaluate_access(
+            IncomingMessage(sender_id=user_id, channel_id=channel_id, content=""),
+            is_group=not is_dm,
+            mentioned=True,
+        ).admit
+        approvals = get_setup_channel_approvals()
+        if approvals is None:
+            text = "Setup proposals are not available right now."
+        else:
+            text = (
+                await approvals.handle_press(
+                    self.name, sender_id=user_id, is_dm=is_dm, admitted=admitted, token=value
+                )
+            ).text
+        response_url = payload.get("response_url")
+        if not response_url:
+            return
+        try:
+            async with httpx.AsyncClient() as client:
+                await client.post(
+                    response_url,
+                    json={"text": text, "response_type": "ephemeral", "replace_original": False},
+                )
+        except Exception as exc:
+            log.warning("slack.setup_interactive_response_failed", error=str(exc))
+
     async def _handle_slack_interactive(self, payload: dict[str, Any]) -> None:
         actions = payload.get("actions", [])
         if not actions:
             return
         action = actions[0]
         value = action.get("value", "")
+        if value.startswith("setup:"):
+            await self._handle_setup_interactive(payload, value)
+            return
         if not value.startswith("approve:") and not value.startswith("deny:"):
             return
 

@@ -164,6 +164,32 @@ async def reconcile_setup_proposals(setup_service: Any) -> None:
         log.warning("setup_proposals.reconcile_failed", error=str(exc))
 
 
+def install_setup_channel_approvals(config: Any, channel_manager: Any) -> Any | None:
+    """Wire setup-proposal cards and decisions on chat channels; ``None`` without a service.
+
+    The service must already be installed (``build_services``). The approvals read the
+    live ``setup_approvers`` of each channel entry on every proposal and every press, so
+    a config reload takes effect without a restart.
+    """
+    from agentos.gateway.setup_channels import (
+        SetupChannelApprovals,
+        set_setup_channel_approvals,
+    )
+    from agentos.gateway.setup_proposals import get_setup_service
+
+    service = get_setup_service()
+    if service is None:
+        return None
+    approvals = SetupChannelApprovals(
+        config_getter=lambda: config,
+        channel_getter=lambda name: channel_manager.get(name) if channel_manager else None,
+    )
+    service.add_listener(approvals.on_event)
+    service.set_approval_channels(approvals.approval_channels)
+    set_setup_channel_approvals(approvals)
+    return approvals
+
+
 def _interval_h_to_schedule(interval_h: int) -> tuple[Any, str]:
     """Map an hour interval to a structured (kind, value) schedule pair.
 
@@ -3719,6 +3745,7 @@ async def start_gateway_server(
     # Ensure lazy ref covers pre-injected channel_manager too
     if channel_manager is not None:
         _cm_holder[0] = channel_manager
+        install_setup_channel_approvals(config, channel_manager)
 
     # ── ASGI app ─────────────────────────────────────────────────────
     app = create_gateway_app(

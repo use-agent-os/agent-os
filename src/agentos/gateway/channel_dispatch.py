@@ -502,6 +502,11 @@ async def run_channel_dispatch(
             await _notify_access_denial(channel, msg, session_key)
             continue
 
+        # ``/approve-setup <id> <code>`` is answered here, before the message can reach an agent
+        # turn or a transcript: the code in it is a secret.
+        if await _answer_setup_code_command(channel, msg, route_envelope):
+            continue
+
         # fmt: off
         if getattr(channel, "supports_slash_commands", False) and rpc_dispatcher is not None and channel_rpc_context_factory is not None:  # noqa: E501
             command_reply = await _dispatch_channel_slash_command(
@@ -1957,6 +1962,43 @@ def _channel_kind(channel: Any) -> str:
     if isinstance(channel_type, str) and channel_type:
         return channel_type.lower()
     return type(channel).__name__.removesuffix("Channel").lower()
+
+
+def _channel_config_name(channel: Any) -> str:
+    name = getattr(channel, "name", None) or getattr(getattr(channel, "config", None), "name", "")
+    return str(name or "")
+
+
+async def _answer_setup_code_command(
+    channel: Any, msg: IncomingMessage, route_envelope: Any
+) -> bool:
+    """Handle ``/approve-setup <id> <code>``; ``True`` when *msg* was that command.
+
+    The sender has passed the channel's admission to get here. The approver list, the
+    direct-message rule, the one-time code and the proposal checks are the gateway's
+    (``gateway.setup_channels``); this only carries the text in and the reply out.
+    """
+    from agentos.gateway.setup_channels import COMMAND, get_setup_channel_approvals
+
+    if COMMAND not in (msg.content or "")[:200]:
+        return False
+    approvals = get_setup_channel_approvals()
+    if approvals is None:
+        return False
+    reply = await approvals.handle_command(
+        _channel_config_name(channel),
+        sender_id=str(msg.sender_id or ""),
+        is_dm=not bool((msg.metadata or {}).get("is_group")),
+        admitted=True,
+        text=msg.content or "",
+    )
+    if reply is None:
+        return False
+    try:
+        await channel.send(_route_envelope_reply_message(reply, route_envelope))
+    except Exception as exc:  # noqa: BLE001 - the decision stands; the reply is a courtesy
+        log.warning("channel_dispatch.setup_command_reply_failed", error=str(exc))
+    return True
 
 
 def _channel_approval_prompt_text(pending: dict[str, Any]) -> str:

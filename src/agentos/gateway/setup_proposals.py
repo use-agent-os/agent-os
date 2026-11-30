@@ -84,9 +84,17 @@ class Decider:
 
     conn_id: str
     surface: str
+    #: Set when the decision came from a chat channel: the channel entry's name and
+    #: the platform user id of the approver. The console and RPC deciders leave both unset.
+    channel: str | None = None
+    sender_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {"kind": "operator", "connId": self.conn_id, "surface": self.surface}
+        wire: dict[str, Any] = {"kind": "operator", "connId": self.conn_id, "surface": self.surface}
+        if self.channel is not None:
+            wire["channel"] = self.channel
+            wire["senderId"] = self.sender_id
+        return wire
 
 
 @dataclass(frozen=True)
@@ -244,6 +252,8 @@ class SetupProposalService:
         self.registry = registry
         self._session_manager = session_manager
         self._emit_fn = emit
+        self._listeners: list[Emit] = []
+        self._approval_channels: Callable[[], list[str]] = list
         self._clock_ms = clock_ms
         self._workspace_root = workspace_root
 
@@ -661,15 +671,30 @@ class SetupProposalService:
         except Exception as exc:  # the decision stands even if the notice cannot land
             log.warning("setup.proposal.notice_failed", proposal_id=row["id"], error=str(exc))
 
-    async def _emit(self, event: str, payload: dict[str, Any]) -> None:
-        if self._emit_fn is None:
-            return
+    def add_listener(self, listener: Emit) -> None:
+        """Also send every event to *listener* (the channel cards), after the primary emit."""
+        self._listeners.append(listener)
+
+    def set_approval_channels(self, provider: Callable[[], list[str]]) -> None:
+        """Say which chat channels can take a decision, for the tool's reply to the agent."""
+        self._approval_channels = provider
+
+    def approval_channels(self) -> list[str]:
+        """Names of the channel entries that have setup approvers (empty: console only)."""
         try:
-            outcome = self._emit_fn(event, payload)
-            if inspect.isawaitable(outcome):
-                await outcome
-        except Exception as exc:  # an event listener must not undo a decision
-            log.warning("setup.proposal.emit_failed", event_name=event, error=str(exc))
+            return list(self._approval_channels())
+        except Exception:  # noqa: BLE001 - a hint, never a reason to fail a filing
+            return []
+
+    async def _emit(self, event: str, payload: dict[str, Any]) -> None:
+        targets = [*([self._emit_fn] if self._emit_fn is not None else []), *self._listeners]
+        for target in targets:
+            try:
+                outcome = target(event, payload)
+                if inspect.isawaitable(outcome):
+                    await outcome
+            except Exception as exc:  # an event listener must not undo a decision
+                log.warning("setup.proposal.emit_failed", event_name=event, error=str(exc))
 
 
 async def broadcast_to_operators(event: str, payload: dict[str, Any]) -> None:
