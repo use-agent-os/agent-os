@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- Docs: `docs/architecture.md`, an overview of the multi-agent architecture
+  with four diagrams (routing through `[[bindings]]`, the agent team's
+  delegation edges, the subagent lifecycle with the Session panel, and the
+  order of the `[session_access]` checks), each with a Mermaid source next to
+  it.
 - **Subagent sessions nest under their session in the sidebar.** In the
   desktop app a session that spawned subagents is one row with a chevron, the
   number of sessions under it and a light while any of them runs; opened, its

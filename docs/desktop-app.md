@@ -344,7 +344,8 @@ or the page is on a private address and is not pictured.
 
 What the conversation did beyond its transcript, in two groups. It is the
 same view as the web console's [Session tab](web-ui.md#session-tab), drawn
-with the desktop's own controls.
+with the desktop's own controls. For the subagent lifecycle behind it, see
+[`architecture.md`](architecture.md#subagent-lifecycle-and-the-session-panel).
 
 ![The Session tab beside a chat whose transcript shows the three finished subagents' cards: Changes +83 −6 and the same three subagents, each with the avatar its card has](assets/desktop-session-panel/desktop-session-panel-dark.png)
 

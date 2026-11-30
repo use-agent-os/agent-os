@@ -1068,6 +1068,10 @@ Its components live in `frontend/src/web/features/chat/panels/session/`; the
 logic and the data hooks are in `frontend/src/lib/session-panel/`, shared with
 the desktop app's own Session tab (see `docs/desktop-app.md#session`).
 
+How a subagent gets from a spawn to a row here, and which gateway methods the
+tab reads, is drawn in
+[`architecture.md`](architecture.md#subagent-lifecycle-and-the-session-panel).
+
 ### Approvals
 
 When the open session's turn needs an approval, the request docks above the
