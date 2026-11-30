@@ -312,9 +312,12 @@ if the parent wants a fix.
 
 ## Session Access
 
-`[session_access]` decides which sessions an agent's `sessions_send`,
-`sessions_list` and `sessions_history` tools reach, and which agents may spawn
-or message each other. The defaults are fully open, which is how AgentOS
+`[session_access]` decides which sessions an agent's session tools reach, and
+which agents may spawn or message each other. One check covers
+`sessions_send`, `sessions_list`, `sessions_history`, `sessions_yield` (with a
+`session_key`), `session_pin`, `session_search`, the `acp` tool's per-session
+actions and its `sessions` listing, and `cron` jobs bound to a named session
+(`session_target = "session"`). The defaults are fully open, which is how AgentOS
 behaved before the section existed, and the section is not written to the
 config file while it is at its defaults.
 
@@ -330,7 +333,7 @@ allow_pairs = [["coordinator", "researcher"], ["coordinator", "writer"]]
 | `all` | Any session (subject to `agent_to_agent` and `allow_pairs`). |
 | `agent` | Sessions of the caller's own agent, plus the sessions it spawned on other agents. |
 | `tree` | The caller's session and every session it spawned, at any depth. |
-| `self` | Only the caller's session. A child's completion is still pushed to the parent, and `sessions_history(answer_offset=...)` may still page the rest of a cut-off child answer. |
+| `self` | Only the caller's session. Completions are still pushed to the parent; `sessions_history(answer_offset=...)` may still page a cut-off answer of any session the caller spawned, at any depth; `subagents` still lists, steers and kills the caller's direct children, and `acp` still controls the harness sessions it spawned. |
 
 - `allow_pairs` lists `[from, to]` agent pairs; `*` matches any agent. An empty
   list allows every pair. Pairs are directional: `["coordinator", "researcher"]`
@@ -342,15 +345,28 @@ allow_pairs = [["coordinator", "researcher"], ["coordinator", "writer"]]
 - A session the caller spawned stays reachable under `all`, `agent` and `tree`,
   even on another agent and even with `agent_to_agent = false`, so a parent can
   always follow up with its own children.
-- `sessions_history` answers a hidden session with `Session not found`, the
-  same as a missing one; `sessions_list` leaves hidden sessions out.
+- A hidden session answers exactly like a missing one: `Session not found`
+  from `sessions_history`, `sessions_yield` and `acp`; `sessions_send` gives
+  the same refusal for a missing key as for a hidden one; `sessions_list`,
+  `session_search` and `session_pin` leave hidden sessions out (a pin target
+  or prefix only matches visible sessions).
 - The operator's CLI and web console are not limited by this section.
-  Channel, cron, subagent and other agent callers are.
+  Channel, cron, subagent and other agent callers are, and so is a turn one
+  of them queued on a console session with `sessions_send`: the queued turn
+  carries its sender's caller kind, and only a turn with no inherited
+  authority, or with one captured from a CLI or web caller, is the
+  operator's.
 - Contexts that may not read private memory (group chats, cron, subagents)
   were already confined to their own session and its children; `self` narrows
   them further.
-- `sessions_yield` with a `session_key` and the `subagents` tool are not
-  affected: the latter only ever reaches the caller's own children.
+- The `subagents` tool is not affected: it only ever reaches the caller's
+  direct children.
+- Not covered: `memory_search(source="sessions")` searches snippets of the
+  calling agent's own sessions (indexed only with
+  `memory.session_source_enabled`), so under `tree` and `self` it can still
+  return text from the agent's other sessions; `cron list/get/runs` show the
+  agent's jobs, which belong to the agent rather than a session. Neither
+  reaches another agent.
 
 An agent cannot change this section through the config RPCs; set it with
 `agentos config set session_access.visibility tree --config <path>` or by

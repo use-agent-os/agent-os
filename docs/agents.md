@@ -66,11 +66,21 @@ skills = ["web-research", "summarize"]
   `main` agent, are unaffected.
 - Skills marked `always: true` are not exempt: an agent whose list leaves one
   out is not offered it.
-- A disabled agent entry is ignored, like its other settings.
-- `agents.create` and `agents.update` accept `skills` (a list, or `null` to
-  offer every skill again).
+- `skills = []` really means none, including the bundled `agentos` skill
+  (AgentOS's own CLI and config guide); name `agentos` in the list if the
+  agent should keep it.
+- The list holds for a disabled entry too: unless
+  `subagents.enforce_disabled_agents` is set, a disabled agent can still be
+  spawned, and it gets only its listed skills.
+- `skill_edit` and `skill_delete` refuse a skill outside the caller's list.
+  The list shapes what an agent is offered; it is not a filesystem sandbox.
+  Skill files stay readable and writable to an agent that has file tools.
+- `agents.create` and `agents.update` accept `skills` as a list of names, or
+  `null` to offer every skill again; any other value, a string included, is
+  rejected. The CLI's `--skills a,b` is split by the CLI.
 - `agentos doctor` reports names in a list that match no installed skill
-  (`agents.<id>.unknown_skill`).
+  (`agents.<id>.unknown_skill`) and lists that leave out `agentos`
+  (`agents.<id>.no_agentos_skill`), both as info findings.
 
 Which sessions an agent may reach, and which agents may delegate to each
 other, is set in `[session_access]`; see
