@@ -468,19 +468,42 @@ def _skill_config_block(skill: Any) -> str:
         return ""
 
 
+def _tool_agent_id(ctx: Any) -> str:
+    """The agent a skill tool call belongs to, resolved like the skills filter.
+
+    The context's ``agent_id`` first; ``ToolContext`` defaults it to ``main``,
+    so when it is empty or ``main`` an agent-shaped session key names the agent
+    instead (the filter step does the same through ``_turn_agent_id``). Any
+    other key (``cron:<job>:run:<id>``) or no context at all cannot name one:
+    that falls back to ``main`` and is logged rather than widened silently.
+    """
+    from agentos.session.keys import normalize_agent_id, parse_agent_id
+
+    declared = normalize_agent_id(ctx.agent_id) if ctx is not None and ctx.agent_id else None
+    key = (ctx.session_key if ctx is not None else None) or ""
+    keyed = parse_agent_id(key) if key.startswith(("agent:", "subagent:agent:")) else None
+    if declared and declared != "main":
+        return declared
+    if keyed:
+        return keyed
+    if declared is None:
+        logger.warning("skill_tools.agent_unknown", session_key=key, has_context=ctx is not None)
+    return declared or "main"
+
+
 def _agent_skill_allowlist() -> tuple[str, set[str] | None]:
     """The calling agent and the skill names its config entry allows.
 
     ``None`` means every skill (no ``skills`` list on the entry, ``main``, or
-    no gateway config wired).
+    no gateway config wired, which is logged).
     """
     from agentos.agents.scope import resolve_agent_skill_allowlist
-    from agentos.session.keys import normalize_agent_id
     from agentos.tools.builtin.control import _gateway_config
     from agentos.tools.types import current_tool_context
 
-    ctx = current_tool_context.get()
-    agent_id = normalize_agent_id(ctx.agent_id if ctx is not None else None)
+    agent_id = _tool_agent_id(current_tool_context.get())
+    if _gateway_config is None:
+        logger.warning("skill_tools.allowlist_unenforced", agent_id=agent_id, reason="no_config")
     allowed = resolve_agent_skill_allowlist(_gateway_config, agent_id)
     return agent_id, (set(allowed) if allowed is not None else None)
 

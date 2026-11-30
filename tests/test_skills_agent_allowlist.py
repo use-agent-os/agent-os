@@ -343,3 +343,51 @@ async def test_a_refused_skill_is_not_recorded_as_active(
     await _call("researcher", "skill_view", name="alpha")
     assert tracker._session_active_skill == {"agent:researcher:main": "alpha"}
     assert used == ["alpha"]
+
+
+async def _call_with(ctx: ToolContext | None, tool_name: str, **kwargs: Any) -> str:
+    registered = get_default_registry().get(tool_name)
+    assert registered is not None
+    token = current_tool_context.set(ctx)  # type: ignore[arg-type]
+    try:
+        return str(await registered.handler(**kwargs))
+    finally:
+        current_tool_context.reset(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("skill_tools")
+async def test_skill_tools_take_the_agent_from_the_session_key_when_the_context_has_none() -> None:
+    # ``ToolContext.agent_id`` defaults to "main"; the key still names the agent.
+    ctx = ToolContext(session_key="agent:researcher:subagent:abc")
+    listing = await _call_with(ctx, "skill_list")
+    assert "alpha" in listing and "beta" not in listing
+    assert "not available to agent 'researcher'" in await _call_with(ctx, "skill_view", name="beta")
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("skill_tools")
+async def test_skill_tools_log_when_no_agent_can_be_resolved() -> None:
+    from structlog.testing import capture_logs
+
+    with capture_logs() as logs:
+        listing = await _call_with(None, "skill_list")  # no tool context at all
+        await _call_with(
+            ToolContext(session_key="cron:job1:run:1", agent_id=""), "skill_list"
+        )  # a key that names no agent
+    assert "beta" in listing  # falls back to main, as the filter step does
+    unknown = [e for e in logs if e["event"] == "skill_tools.agent_unknown"]
+    assert len(unknown) == 2
+
+
+@pytest.mark.asyncio
+async def test_skill_tools_log_when_the_gateway_config_is_not_wired(
+    skill_tools: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from structlog.testing import capture_logs
+
+    monkeypatch.setattr(control, "_gateway_config", None)
+    with capture_logs() as logs:
+        listing = await _call("researcher", "skill_list")
+    assert "beta" in listing
+    assert any(e["event"] == "skill_tools.allowlist_unenforced" for e in logs)
