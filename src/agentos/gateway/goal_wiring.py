@@ -15,6 +15,7 @@ import structlog
 from agentos import goals
 from agentos.provider.auxiliary import get_auxiliary_client
 from agentos.provider.types import ChatConfig, Message
+from agentos.tools.authority import AUTHORITY_METADATA_KEY, authority_from_metadata
 
 log = structlog.get_logger(__name__)
 
@@ -53,11 +54,24 @@ def build_goal_service(
         )
         return str(result.text)
 
-    async def send(session_key: str, text: str, provenance: dict[str, Any], key: str) -> Any:
+    async def send(
+        session_key: str,
+        text: str,
+        provenance: dict[str, Any],
+        key: str,
+        authority: dict[str, Any] | None = None,
+    ) -> Any:
         runtime = task_runtime_ref()
         if runtime is None:
             raise RuntimeError("task runtime is not ready")
-        return await runtime.send(session_key, text, provenance, idempotency_key=key)
+        # The ceiling stored with the goal (route-metadata form), if the turn
+        # that set it ran on someone else's behalf.
+        ceiling = (
+            authority_from_metadata({AUTHORITY_METADATA_KEY: authority}) if authority else None
+        )
+        return await runtime.send(
+            session_key, text, provenance, idempotency_key=key, authority=ceiling
+        )
 
     async def read_transcript(session_key: str, n: int) -> list[dict[str, Any]]:
         return list(await session_manager.read_recent_transcript(session_key, n))

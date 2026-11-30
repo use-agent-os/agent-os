@@ -107,8 +107,17 @@ class _SessionManager:
 class _TaskRuntime:
     def __init__(self) -> None:
         self.sent: list[tuple[str, str, dict | None]] = []
+        self.origin_task_ids: list[str | None] = []
 
-    async def send(self, session_key: str, message: str, provenance: dict | None = None):
+    async def send(
+        self,
+        session_key: str,
+        message: str,
+        provenance: dict | None = None,
+        *,
+        origin_task_id: str | None = None,
+    ):
+        self.origin_task_ids.append(origin_task_id)
         self.sent.append((session_key, message, provenance))
         return SimpleNamespace(task_id=f"wake-{len(self.sent)}")
 
