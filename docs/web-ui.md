@@ -500,13 +500,17 @@ The page carries **one** unlock bar for all of it, under the header, whenever a
 request waits or a page needs it; cards and forms point at it ("Unlock approvals
 above") instead of each holding a form. Two ways in:
 
-- Run `agentos console --unlock` (or `--open`) in your own terminal and open the link
-  it prints. The link carries a **single-use nonce**, not the operator secret: the
+- Run `agentos console --unlock` in your own terminal and copy the link it prints
+  into your browser (`--unlock` never opens a browser itself, and `--unlock --open` is
+  refused: a browser's command line is readable by other processes). The link carries a **single-use nonce**, not the operator secret: the
   console redeems it over its own connection, the gateway makes that connection the
   operator's and hands the tab a session proof (kept in `sessionStorage`, ended by a
   gateway restart or **Lock again**). The link works once and for two minutes; the
-  address bar is cleaned at once, and the browser's history entry (and the
-  browser's argv with `--open`) is harmless once the nonce is spent or expired. A
+  address bar is cleaned at once, and the browser's history entry is
+  harmless once the nonce is spent or expired. The nonce is only as private as your
+  terminal output and address bar during those two minutes: the gateway refuses to
+  redeem it for a connection it recognizes as an agent's, but not for an unbound
+  process that could read it. `agentos console --lock-all` ends every unlocked tab. A
   link used twice, or expired, says so and asks for a new one.
 - Or paste the gateway's operator secret (the file `wallets/operator.secret` in the
   state folder) into the bar.

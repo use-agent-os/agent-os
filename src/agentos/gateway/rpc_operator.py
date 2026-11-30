@@ -10,7 +10,14 @@ in memory (a restart ends it) and revocable with ``operator.session.revoke``. Th
 never leaves the CLI and never appears in a URL.
 
 Redemption is refused to any connection the gateway recognizes as an agent's (token, process or
-exec window), so an agent that somehow learned a nonce cannot spend it from its own connection.
+exec window); it is not refused to an unbound one (no token, no window, no process the gateway
+can see: process detection is absent on macOS and defeated by ``setsid``). Redemption therefore
+trusts the nonce's secrecy: it must only travel through the terminal output the user copies
+into their own browser (``--unlock`` never opens a browser, whose argv an agent's detached
+process could read). It is not protected against an unbound agent process that can read that
+output or the browser's address bar during the 120 s window.
+
+``operator.session.revoke_all`` (``agentos console --lock-all``) ends every session proof.
 """
 
 from __future__ import annotations
@@ -83,3 +90,13 @@ async def _handle_session_revoke(params: dict | None, ctx: RpcContext) -> dict[s
         )
     proof = _params(params).get("proof")
     return {"revoked": get_agent_surface().revoke_session_proof(proof)}
+
+
+@_d.method("operator.session.revoke_all")
+async def _handle_session_revoke_all(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
+    """Revoke every console session proof and unspent nonce (``agentos console --lock-all``)."""
+    if agent_binding(ctx) is not None:
+        raise RpcHandlerError(
+            "operator.operator_required", "Only the operator can lock every console session."
+        )
+    return {"revoked": get_agent_surface().revoke_all_session_proofs()}

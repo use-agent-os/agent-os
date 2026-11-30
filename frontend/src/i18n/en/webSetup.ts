@@ -119,6 +119,9 @@ export const webSetup = defineNamespace('webSetup', {
   unlockHere: 'Unlock approvals above',
   unlockLinkInvalidTitle: 'That unlock link was already used or has expired',
   unlockLinkInvalidBody: 'Run agentos console --unlock again for a new one.',
+  unlockLinkUnusableTitle: 'That unlock link can’t be used here',
+  unlockLinkUnusableBody:
+    'This console is connected to a remote gateway, and an unlock link only works for the gateway that serves the page. Open the link on the gateway’s own machine, or paste the operator secret.',
   unlockField: 'Operator secret',
   unlockSubmit: 'Unlock',
   unlockWorking: 'Unlocking…',

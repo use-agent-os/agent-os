@@ -18,6 +18,8 @@ export interface OperatorStanding {
   presented: boolean
   /** An unlock link's nonce was refused: already used or expired. */
   linkInvalid: boolean
+  /** An unlock link was opened on a console that talks to a remote gateway: not redeemed. */
+  linkUnusable: boolean
 }
 
 export const useOperatorStanding = create<OperatorStanding>(() => ({
@@ -26,6 +28,7 @@ export const useOperatorStanding = create<OperatorStanding>(() => ({
   via: null,
   presented: false,
   linkInvalid: false,
+  linkUnusable: false,
 }))
 
 /** The hello whose connection a redeemed unlock nonce made the operator's. */
@@ -41,6 +44,7 @@ export function noteOperatorGranted(): void {
     via: null,
     presented: true,
     linkInvalid: false,
+    linkUnusable: false,
   })
 }
 
@@ -59,8 +63,16 @@ export function noteOperatorHello(hello: unknown): void {
           via: typeof op.via === 'string' ? op.via : null,
           presented: op.presented === true,
           linkInvalid: useOperatorStanding.getState().linkInvalid,
+          linkUnusable: useOperatorStanding.getState().linkUnusable,
         }
-      : { known: false, proved: false, via: null, presented: false, linkInvalid: false },
+      : {
+          known: false,
+          proved: false,
+          via: null,
+          presented: false,
+          linkInvalid: false,
+          linkUnusable: false,
+        },
   )
 }
 

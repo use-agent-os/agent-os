@@ -240,6 +240,23 @@ async def test_a_console_locks_its_own_session(secret: str) -> None:
     assert agent.error.code == "operator.operator_required"
 
 
+async def test_revoke_all_is_the_operators_and_ends_every_session(secret: str) -> None:
+    surface = get_agent_surface()
+    proofs = [surface.redeem_unlock_nonce(surface.mint_unlock_nonce()[0]) for _ in range(3)]
+    spare, _ = surface.mint_unlock_nonce()
+
+    token = surface.mint_token("agent:main:c", "main")
+    for auth in ({}, {"agentToken": token}):  # unbound and token-bound alike
+        refused = await _call("operator.session.revoke_all", {}, _access(auth))
+        assert refused.error.code == "operator.operator_required"
+    assert all(surface.is_session_proof(p) for p in proofs)
+
+    res = await _call("operator.session.revoke_all", {}, _access({"operatorSecret": secret}))
+    assert res.payload == {"revoked": 3}
+    assert not any(surface.is_session_proof(p) for p in proofs)
+    assert surface.redeem_unlock_nonce(spare) is None
+
+
 # ── over a real socket ───────────────────────────────────────────────────────
 
 

@@ -27,7 +27,7 @@ available without `uv tool list` or `pip show`.
 | `agentos config` | Get or set configuration keys (`get`/`set`); `reload [--config PATH]` applies the config file, including the operator-only settings (trading, hooks, tools, permissions, sandbox, auth, safety, workspace, ACP launch and permission settings, MCP servers, `gateway_control`, ...) that neither a file edit nor a restart applies by itself: with a gateway running it applies the file there, with none it records the file's values as approved for the next start. `reload` is refused from an agent's session. |
 | `agentos env` | Read or write `~/.agentos/.env` credentials (`list`/`get`/`set`/`import`/`unset`). |
 | `agentos gateway` | Run and manage the gateway server. |
-| `agentos console` | Print the web console's link; `--unlock` asks the running gateway for a single-use nonce (about two minutes) and carries only that in the link's fragment so the console can approve setup proposals; `--open` opens it in the browser. Local gateway and your own terminal only. |
+| `agentos console` | Print the web console's link; `--unlock` asks the running gateway for a single-use nonce (about two minutes) and carries only that in the link's fragment so the console can approve setup proposals; `--unlock` never opens a browser (`--unlock --open` is refused: a browser's command line would expose the nonce): copy the printed link into your own browser. `--open` alone opens the plain link; `--lock-all` revokes every console session proof. Local gateway and your own terminal only. |
 | `agentos chat` | Start interactive terminal chat. |
 | `agentos agent` | Run a single automation-friendly agent turn. |
 | `agentos sessions` | List, inspect, rename, pin, resume, abort, delete, or export sessions. |
@@ -1822,8 +1822,9 @@ operator decides it with these RPCs. There is no CLI command for them yet.
 | `setup.proposals.approve` | `id`, `contentHash` (the value `get` returned) | `{proposal, restartRequired}`; `proposal.result` has `applied`, `restartReasons`, `warnings` |
 | `setup.proposals.deny` | `id`, `reason?` | `{proposal}` |
 | `operator.unlock.mint` | none | `{nonce, expiresInMs}`: a single-use console unlock nonce (120 s); operator only. What `agentos console --unlock` calls |
-| `operator.unlock.redeem` | `nonce` | `{proof, operator}`: spends the nonce, makes the calling connection the operator's, returns the tab's session proof; refused on an agent's connection (`operator.operator_required`) or for a spent or expired nonce (`operator.unlock_invalid`) |
+| `operator.unlock.redeem` | `nonce` | `{proof, operator}`: spends the nonce, makes the calling connection the operator's, returns the tab's session proof; refused on a connection recognized as an agent's (`operator.operator_required`; an unbound one is not recognized, so the nonce's secrecy is the protection) or for a spent or expired nonce (`operator.unlock_invalid`) |
 | `operator.session.revoke` | `proof` | `{revoked}`: ends a session proof (the console's **Lock again**) |
+| `operator.session.revoke_all` | none | `{revoked}`: ends every session proof and unspent nonce; operator only (refused for any agent binding, unbound included). What `agentos console --lock-all` calls |
 | `setup.approvers.list` | none | `{codeChannels: [{channel, approvers}]}`: the channel entries that approve with a one-time code and who each may be given one (the console's code card; operator only) |
 | `setup.proposals.code` | `id`, `channel` (an email entry with `setup_approvers`), `approver?` (required when the entry lists several; with one it defaults to that approver) | `{code, command, expiresAt, attempts, channel, approver, proposalId}`: a one-time code for `/approve-setup` on a channel without buttons; it is shown once, is bound to that approver, and a new call voids the old code |
 

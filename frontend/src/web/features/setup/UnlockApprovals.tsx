@@ -87,6 +87,12 @@ export function UnlockForm({ onDone }: { onDone?: () => void }) {
           {t('webSetup.unlockLinkInvalidBody')}
         </p>
       ) : null}
+      {standing.linkUnusable ? (
+        <p role="alert" className="sp-unlock-error">
+          <strong>{t('webSetup.unlockLinkUnusableTitle')}.</strong>{' '}
+          {t('webSetup.unlockLinkUnusableBody')}
+        </p>
+      ) : null}
       {state === 'rejected' ? (
         <p role="alert" className="sp-unlock-error">
           <strong>{t('webSetup.unlockRejectedTitle')}.</strong> {t('webSetup.unlockRejectedBody')}

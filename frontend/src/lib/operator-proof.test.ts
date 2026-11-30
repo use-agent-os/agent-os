@@ -13,7 +13,7 @@ import {
   storeOperatorProof,
   storeOperatorSecret,
 } from './operator-proof'
-import { redeemUnlockNonce, takeUnlockNonce } from './operator-fragment'
+import { connectUnlocked, redeemUnlockNonce, takeUnlockNonce } from './operator-fragment'
 
 const PAGE = { protocol: 'http:', host: '127.0.0.1:18791' }
 
@@ -22,7 +22,7 @@ beforeEach(() => {
   localStorage.clear()
   history.replaceState(null, '', '/control/')
   noteOperatorHello(undefined)
-  useOperatorStanding.setState({ linkInvalid: false })
+  useOperatorStanding.setState({ linkInvalid: false, linkUnusable: false })
 })
 afterEach(() => history.replaceState(null, '', '/'))
 
@@ -119,6 +119,9 @@ describe('the unlock link', () => {
   it('never sends a nonce to a gateway that is not the console’s own', async () => {
     const rpc = rpcFor('ws://10.0.0.5:18791/ws', () => ({ proof: 'x' }))
     expect(await redeemUnlockNonce(rpc as never, 'nonce-1')).toBe(false)
+    // ...and says so, rather than dropping the link silently.
+    expect(useOperatorStanding.getState().linkUnusable).toBe(true)
+    expect(useOperatorStanding.getState().linkInvalid).toBe(false)
     expect(rpc.calls).toEqual([])
     expect(readOperatorProof()).toBeNull()
   })
@@ -156,5 +159,38 @@ describe('what the hello says', () => {
   it('treats a gateway without the field as unknown, so nothing is locked that never was', () => {
     noteOperatorHello({ auth: { nonce: 'n' } })
     expect(useOperatorStanding.getState().known).toBe(false)
+  })
+})
+
+describe('connectUnlocked', () => {
+  it('redeems on the hello of the connection it opened, not a stale one', () => {
+    history.replaceState(null, '', '/control/#unlock=n1')
+    const url = `ws://${location.host}/ws`
+    const handlers: ((hello: unknown) => void)[] = []
+    const calls: unknown[] = []
+    const rpc = {
+      currentUrl: '',
+      on: (_e: string, h: (hello: unknown) => void) => {
+        handlers.push(h)
+        return () => handlers.splice(handlers.indexOf(h), 1)
+      },
+      connect: (u: string) => {
+        rpc.currentUrl = u
+      },
+      call: async (method: string, params: unknown) => {
+        calls.push([method, params])
+        return { proof: 'p' }
+      },
+    }
+    connectUnlocked(rpc as never, url, null)
+    // A hello while the rpc still points at another gateway is ignored and keeps waiting.
+    rpc.currentUrl = 'ws://elsewhere/ws'
+    handlers[0]?.({})
+    expect(calls).toEqual([])
+    expect(handlers).toHaveLength(1)
+    rpc.currentUrl = url
+    handlers[0]?.({})
+    expect(calls).toEqual([['operator.unlock.redeem', { nonce: 'n1' }]])
+    expect(handlers).toHaveLength(0)
   })
 })

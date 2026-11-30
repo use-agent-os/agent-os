@@ -67,15 +67,61 @@ def test_unlock_puts_only_the_nonce_in_the_fragment(
     assert "120 seconds" in result.output and "Single-use" in result.output
 
 
-def test_open_hands_the_browser_the_nonce_link_never_the_secret(
+def test_unlock_with_open_is_refused_and_nothing_is_minted(
     secret_file: Path, minted: list[tuple[str, dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     opened: list[str] = []
     monkeypatch.setattr("webbrowser.open", lambda url, *a, **k: opened.append(url) or True)
     result = runner.invoke(app, ["console", "--unlock", "--open"])
+    assert result.exit_code == 2
+    assert "copy the printed link into your browser" in result.output
+    assert minted == [] and opened == []  # no nonce minted, no browser argv
+    assert NONCE not in result.output and SECRET not in result.output
+
+
+def test_open_alone_still_opens_the_plain_link(
+    secret_file: Path, minted: list[tuple[str, dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opened: list[str] = []
+    monkeypatch.setattr("webbrowser.open", lambda url, *a, **k: opened.append(url) or True)
+    result = runner.invoke(app, ["console", "--open"])
     assert result.exit_code == 0, result.output
-    assert opened == [f"http://127.0.0.1:18791/control/#unlock={NONCE}"]
-    assert SECRET not in result.output and SECRET not in opened[0]
+    assert opened == ["http://127.0.0.1:18791/control/"] and minted == []
+
+
+def test_lock_all_asks_the_gateway_to_revoke_every_session(
+    secret_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+
+    class _Client:
+        async def call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+            calls.append(method)
+            return {"revoked": 3}
+
+    def fake(action: Any, **_: Any) -> Any:
+        import asyncio
+
+        return asyncio.run(action(_Client()))
+
+    monkeypatch.setattr("agentos.cli.gateway_rpc.run_gateway_sync", fake)
+    result = runner.invoke(app, ["console", "--lock-all"])
+    assert result.exit_code == 0, result.output
+    assert calls == ["operator.session.revoke_all"]
+    assert "3 revoked" in result.output
+
+
+@pytest.mark.parametrize("name", _AGENT_ENV)
+def test_lock_all_is_refused_from_an_agents_session(
+    secret_file: Path,
+    minted: list[tuple[str, dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+) -> None:
+    monkeypatch.setenv(name, "1")
+    result = runner.invoke(app, ["console", "--lock-all"])
+    assert result.exit_code == 1
+    assert minted == []
 
 
 @pytest.mark.parametrize("name", _AGENT_ENV)

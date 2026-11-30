@@ -43,7 +43,11 @@ export async function redeemUnlockNonce(
 ): Promise<boolean> {
   // Record the hello first so the grant below is tied to this connection's hello.
   if (hello !== undefined) noteOperatorHello(hello)
-  if (!proofAllowedFor(rpc.currentUrl, location)) return false
+  if (!proofAllowedFor(rpc.currentUrl, location)) {
+    // The link was taken from the address, so say why it does nothing here.
+    useOperatorStanding.setState({ linkUnusable: true })
+    return false
+  }
   try {
     const res = await rpc.call<{ proof?: string }>('operator.unlock.redeem', { nonce })
     if (typeof res?.proof === 'string' && res.proof) storeOperatorProof(res.proof)
@@ -67,6 +71,9 @@ export function connectUnlocked(
   const nonce = takeUnlockNonce()
   if (nonce) {
     const off = rpc.on('_hello', (hello) => {
+      // Only the hello of the connection this call opened: a stale socket's
+      // late hello (a reconnect race) must not spend the nonce on it.
+      if (rpc.currentUrl !== url) return
       off()
       void redeemUnlockNonce(rpc, nonce, hello)
     })

@@ -942,7 +942,8 @@ agentos agents bindings --json
 # or send it anywhere. Without it the console reads proposals but cannot decide them or edit
 # agents, routes and session access.
 agentos console            # the console link, no secret
-agentos console --unlock   # the unlock link (operator only)
+agentos console --unlock   # the unlock link (operator only; printed, never opened: --open is refused with it)
+agentos console --lock-all # revoke every console session proof (operator only)
 # Which sessions agents' session tools reach (operator CLI/web exempt), and
 # which agents may spawn/message each other. Defaults are fully open:
 agentos config set session_access.visibility tree   # all|agent|tree|self

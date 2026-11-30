@@ -383,9 +383,9 @@ and in the Inbox) and in the desktop app (above that chat's composer, and in
 ![A pending setup request in the web console: the agent's words in a set-apart box, a warning that it moves a Telegram group, the operations, the agents it affects with avatars, the exact diff and Approve / Deny](assets/setup-approvals/web-card-inline-pending-dark.png)
 
 In the web console, deciding needs an unlock: until you open the single-use link
-`agentos console --unlock` prints (or paste the operator secret), the card says
+`agentos console --unlock` prints (copy it into your browser; it is never opened for you; or paste the operator secret), the card says
 **Approvals are locked in this browser** and its buttons are disabled; the page's one
-unlock bar sits under the header. Settings › Agents is read-only the same way. The
+unlock bar sits under the header. Settings › Agents is read-only the same way. `agentos console --lock-all` locks every unlocked tab again. The
 desktop app holds the secret for a gateway it started and decides without it. A
 request that only the console may decide says "Approve here: chat channels can't
 approve this"; a decided card says who decided it ("Approved by ... on <channel>").
