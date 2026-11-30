@@ -33,6 +33,8 @@ export const webSetup = defineNamespace('webSetup', {
   changesTitle: 'Exact changes',
   noChanges: 'No config changes.',
   rawDiff: 'Raw diff (JSON)',
+  diffFields_one: '{count} field',
+  diffFields_other: '{count} fields',
   diffNew: 'new',
   diffRemoved: 'removed',
   diffChanged: 'changed',
@@ -123,6 +125,7 @@ export const webSetup = defineNamespace('webSetup', {
 
   // Lists
   inboxKind: 'Setup request',
+  inboxRowTitle: 'Asked by {agent}',
   inboxTitle: 'Setup requests',
   inboxHint: 'Agents asking to change agents, routes or session access',
   dockLabel: 'Setup requests in this chat',

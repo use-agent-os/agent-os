@@ -298,11 +298,10 @@ function SetupItem({ item, open, onToggle }: RowProps) {
   return (
     <ItemRow
       // The row's title is ours, not the agent's words: those stay inside the card.
-      item={{ ...item, title: t('webSetup.cardTitle') }}
+      item={{ ...item, title: t('webSetup.inboxRowTitle', { agent: proposal.requester.agentId }) }}
       icon={<ClipboardCheck />}
       kind={t('webSetup.inboxKind')}
       tone="warn"
-      preview={`${t('webSetup.requestedBy')} ${proposal.requester.agentId}`}
       open={open}
       onToggle={onToggle}
     >

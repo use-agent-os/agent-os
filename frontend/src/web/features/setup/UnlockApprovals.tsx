@@ -7,6 +7,7 @@ import { unlockState, useOperatorStanding } from '@/lib/operator-standing'
 import { readOperatorSecret, storeOperatorSecret } from '@/lib/operator-proof'
 import { Button } from '@/web/components/ui/button'
 import { Input } from '@/web/components/ui/input'
+import '@/web/styles/setup-proposal.css'
 
 /** Where the console stands: whether this browser proved it is the operator. */
 export function useUnlock() {

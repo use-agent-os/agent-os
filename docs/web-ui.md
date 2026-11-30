@@ -465,6 +465,43 @@ is a compact row (its title, a one-line preview and when it started waiting)
 that opens in place to the decision; the first row of each group, and the
 approval a notification points at, start open. A resolved item folds away.
 
+### Setup requests
+
+When an agent files a setup proposal (`propose_setup`, see
+[`agents.md`](agents.md#set-up-agents-from-chat)) it appears in three places: as a
+card in the chat that asked, at the point of the tool call; as a **Setup requests**
+group in the Inbox, counted in the rail badge; and nowhere else. The cards
+and their unlock prompt load on demand (the initial bundle only carries the small
+store the badge reads). A gateway that predates `setup.proposals.*` does not list
+them in its hello, and the console then shows nothing.
+
+A card shows the agent's summary as plain text in a box labelled "Agent's words, not
+verified", the gateway's risk notes in a warning box, the operations, the agents
+(with avatars) and channels affected, the exact diff (before and after, signed
+lines, raw JSON in a disclosure), the requester, a live countdown, and the
+status. **Approve** sends the id and content hash, **Deny** an optional reason,
+**Edit** opens Settings › Agents prefilled (agent creation only). Results:
+applied (with **Restart now**, a safe restart, when one is needed), denied, failed
+with the reason, expired, and out of date with **Ask the agent to propose again**.
+Updates arrive as `setup.proposal.created` / `decided` events when the console is
+the operator, and by polling `setup.proposals.list` every 20 s while the tab is
+visible and on every reconnect.
+
+![The Inbox's Setup requests group with a pending card](assets/setup-approvals/web-pending-list-dark.png)
+
+![A card in a locked browser: the buttons are disabled and an Unlock approvals prompt asks for the operator secret](assets/setup-approvals/web-card-locked-unlock-prompt-dark.png)
+
+**Unlock approvals.** The loopback console proves nothing by default, so it can
+read proposals but not decide them, and Settings › Agents is read-only ("Unlock
+approvals to edit agents"). To unlock, paste the gateway's operator secret (the file
+`wallets/operator.secret` in the state folder) into the prompt, or run
+`agentos console --unlock` and open the link it prints. The secret stays in this
+tab's `sessionStorage` (never `localStorage`), goes only in the WebSocket handshake
+and is never requested from or served by an HTTP endpoint. It changes at every
+gateway restart (the prompt then says it was not accepted), and while an agent is
+running a command the gateway will not trust the connection ("An agent command is
+running"): try again when it finishes. **Lock again** forgets it.
+
 ## Keyboard Shortcuts
 
 `Mod` is `⌘` on macOS and `Ctrl` elsewhere. Press `?` (or `Mod+/`) to open the

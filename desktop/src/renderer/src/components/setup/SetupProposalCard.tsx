@@ -1,5 +1,5 @@
 import './setup-proposal.css'
-import { AlertTriangle, ClipboardCheck, Clock, Lock } from 'lucide-react'
+import { AlertTriangle, ChevronRight, ClipboardCheck, Clock, Lock } from 'lucide-react'
 import { useId, useState } from 'react'
 import { useRpc } from '@/app/providers'
 import { unlockState, useOperatorStanding } from '@/lib/operator-standing'
@@ -62,17 +62,28 @@ function refusalText(error: unknown): string {
   }
 }
 
+/** A new entry with many fields starts folded (its header says what it is); a change or removal is open. */
+const FOLD_ABOVE = 6
+
 function DiffView({ entry }: { entry: DiffEntry }) {
   const kind = t(`proposal.diff.${entry.kind === 'added' ? 'new' : entry.kind}` as MessageKey)
   return (
-    <section className="sp__diff" data-kind={entry.kind}>
-      <header className="sp__diff-head">
+    <details
+      className="sp__diff"
+      data-kind={entry.kind}
+      open={entry.kind !== 'added' || entry.lines.length <= FOLD_ABOVE}
+    >
+      <summary className="sp__diff-head">
+        <ChevronRight className="sp__chevron size-3" strokeWidth={1.75} aria-hidden />
         <span className="sp__muted">{sectionLabel(entry.section)}</span>
         {entry.subject ? <code>{entry.subject}</code> : null}
         <span className="sp__tag" data-kind={entry.kind}>
           {kind}
         </span>
-      </header>
+        <span className="sp__muted sp__fields">
+          {fill(t('proposal.diff.fields'), { count: entry.lines.length })}
+        </span>
+      </summary>
       <ul className="sp__lines">
         {entry.lines.map((line) => (
           <li key={line.key}>
@@ -107,7 +118,7 @@ function DiffView({ entry }: { entry: DiffEntry }) {
           </li>
         ))}
       </ul>
-    </section>
+    </details>
   )
 }
 

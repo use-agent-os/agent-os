@@ -453,6 +453,26 @@ Settings section, dismiss for this session, or **Restart gateway**, which
 asks before restarting. Questions are collected from the sessions this
 window has open; the gateway does not list unanswered questions.
 
+### Setup requests
+
+An agent's setup proposal (`propose_setup`, see
+[`agents.md`](agents.md#set-up-agents-from-chat)) shows as a card above the
+composer of the chat that asked, and in **Needs you** (counted on the tray icon).
+The card has the same content as the web console's: the agent's summary in a
+set-apart "not verified" box, risk notes, operations, agents with avatars and
+channels, the exact diff, the requester, a countdown and the result states
+(applied with **Restart now**, denied, failed, expired, out of date with **Ask the
+agent to propose again**). The logic is shared with the console under
+`frontend/src/lib/`; the components are the desktop's own. The app decides with
+its own operator secret, so there is no unlock step for a gateway it started. Against
+a gateway it did not start (External mode) the buttons stay disabled and say why;
+decide in the web console with `agentos console --unlock`. Edit is not offered on the
+desktop yet.
+
+Nothing here was run on macOS: the screenshot is the renderer in Chromium on Linux.
+
+![A pending setup request above the chat's composer in the desktop renderer (Chromium on Linux)](assets/setup-approvals/desktop-card-pending-dark.png)
+
 ## Notifications
 
 The app notifies you when a reply finishes or fails, when an approval is

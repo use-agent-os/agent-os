@@ -27,6 +27,7 @@ available without `uv tool list` or `pip show`.
 | `agentos config` | Get or set configuration keys (`get`/`set`); `reload [--config PATH]` applies the config file, including the operator-only settings (trading, hooks, tools, permissions, sandbox, auth, safety, workspace, ACP launch and permission settings, MCP servers, `gateway_control`, ...) that neither a file edit nor a restart applies by itself: with a gateway running it applies the file there, with none it records the file's values as approved for the next start. `reload` is refused from an agent's session. |
 | `agentos env` | Read or write `~/.agentos/.env` credentials (`list`/`get`/`set`/`import`/`unset`). |
 | `agentos gateway` | Run and manage the gateway server. |
+| `agentos console` | Print the web console's link; `--unlock` carries the operator secret in the link's fragment so the console can approve setup proposals and edit agents (local gateway, your own terminal only); `--open` opens it in the browser. |
 | `agentos chat` | Start interactive terminal chat. |
 | `agentos agent` | Run a single automation-friendly agent turn. |
 | `agentos sessions` | List, inspect, rename, pin, resume, abort, delete, or export sessions. |
@@ -1817,9 +1818,35 @@ operator decides it with these RPCs. There is no CLI command for them yet.
 `approve` and `deny` need a proved operator: a connection that presents the
 desktop app's secret or the gateway's operator file. A connection an agent holds
 is refused with `setup.operator_required`, and so is an unbound connection, since
-it proves nothing (the loopback web console is unbound, so it can read proposals
-but not decide them until it presents a proof). Read-only calls are refused on
-an agent's connection the same way.
+it proves nothing. Read-only calls are refused on an agent's connection the same
+way, and accepted from an unbound one.
+
+**The web console proves itself with the operator file.** The loopback console
+is unbound until it puts `auth.operatorSecret` in its WebSocket `connect`: the
+secret in `<state>/wallets/operator.secret` (mode 0600, new at every gateway
+boot). The operator gives it to the console once, either by pasting it into
+**Unlock approvals** or by opening the link `agentos console --unlock` prints,
+which carries it in the URL fragment (`#unlock=...`, never sent in an HTTP
+request; the console reads it, keeps it in this tab's `sessionStorage` only and
+removes it from the address bar). No HTTP endpoint serves the secret, and an
+HTTP request that presents it is not the operator. The same rules as for the
+CLI apply: a connection opened while an agent shell is running is the agent's
+(`via: "window"`) whatever it presents, and an agent token outranks the secret.
+The hello (`hello-ok.auth.operator`) says where the connection stands:
+`{proved, via, presented}`, where `via` is `unbound`, `window`, `token` or
+`process` when `proved` is false and `presented` says whether a secret was sent
+(so the console can tell "paste it" from "that one is old"). It never holds a
+secret.
+
+`config.set`, `config.patch`, `config.apply` and the `agents.create|update|delete`
+and `agents.bindings.add|remove` RPCs refuse a write to `agents`, `bindings`,
+`session_access` and a channel's `agent_id` from any connection that carries an
+agent binding, **an unbound one included**: those settings change through a setup
+proposal or the operator's own connection. A console that proved the operator,
+the desktop app and the CLI are not refused. Behaviour change: an unproved
+loopback console could write these before; it now reads them and shows
+"Unlock approvals to edit agents". Other settings (providers, channels' other
+fields, budgets) are unchanged for it.
 
 Refusals carry `details.reason`: `setup.hash_mismatch`, `setup.already_decided`,
 `setup.expired` (30 minutes after filing; a claim at or after the expiry instant
@@ -1837,8 +1864,10 @@ credential), `setup.invalid_reason` (a deny reason that holds a credential),
 Events: `setup.proposal.created` and `setup.proposal.decided`, each `{proposal}`
 with the same shape as `get`. They go only to operator connections: Control
 connections with no agent binding. A Control connection that proves no operator
-secret (`unbound`, the loopback console today) does not receive them, because it
-cannot decide a proposal either.
+secret (`unbound`) does not receive them, because it cannot decide a proposal
+either; a console that has not unlocked approvals lists proposals by polling
+`setup.proposals.list` instead. The console and the desktop app show each proposal
+as a card (`docs/web-ui.md#setup-requests`, `docs/desktop-app.md#setup-requests`).
 
 `--job-kind` picks what fires: `reminder` (delivers `--text` verbatim, no LLM),
 `script` (runs a file, no LLM), `agent_turn` (the agent runs `--text` as a

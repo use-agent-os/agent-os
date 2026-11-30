@@ -30,7 +30,9 @@
   gap: 10px;
   margin: 0 auto 10px;
   width: min(100%, 760px);
+  max-height: 60vh;
   padding-inline: 12px;
+  overflow-y: auto;
 }
 .sp__head {
   display: flex;
@@ -210,6 +212,8 @@
 }
 .sp__diff-head {
   display: flex;
+  cursor: pointer;
+  list-style: none;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
@@ -327,4 +331,16 @@
   margin: 0;
   color: var(--danger);
   font-size: 12px;
+}
+.sp__diff-head::-webkit-details-marker {
+  display: none;
+}
+.sp__chevron {
+  color: var(--muted-foreground);
+}
+.sp__diff[open] > .sp__diff-head .sp__chevron {
+  transform: rotate(90deg);
+}
+.sp__fields {
+  margin-left: auto;
 }

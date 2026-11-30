@@ -6,6 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- Setup approval cards in the web console and the desktop app. A setup proposal an
+  agent filed shows as a card in the chat that asked, in the Inbox (web) and in
+  Needs you (desktop): the agent's summary as untrusted plain text, risk notes,
+  typed operations, agents (with avatars) and channels affected, the exact diff, a
+  countdown, **Approve** / **Deny** / **Edit** (agents), and the result (applied,
+  restart required with a safe **Restart now**, denied, failed, expired, out of
+  date with **Ask the agent to propose again**). See
+  [`docs/agents.md`](docs/agents.md#the-approval-card).
+- The web console can prove it is the operator. **Unlock approvals** takes the
+  operator secret (`<state>/wallets/operator.secret`) and sends it in the WebSocket
+  handshake only; it stays in the tab's `sessionStorage`. `agentos console --unlock`
+  prints a link that carries it in the URL fragment. `hello-ok.auth.operator`
+  reports `{proved, via, presented}`.
+- `agentos console` prints (`--open`: opens) the web console link.
+
+### Changed
+- `config.set`, `config.patch`, `config.apply` and the `agents.*` / `agents.bindings.*`
+  RPCs now refuse writes to `agents`, `bindings`, `session_access` and a channel's
+  `agent_id` from an **unbound** connection too, so a setup proposal cannot be walked
+  around. A console that has not unlocked approvals reads them and shows "Unlock
+  approvals to edit agents"; an unlocked console, the desktop app and the CLI write
+  as before.
+
 ## [2026.11.30] - 2026-11-30
 
 ### Added

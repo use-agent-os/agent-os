@@ -808,6 +808,13 @@ agentos agents bindings --json
 # until the operator approves it: setup.proposals.list|get|approve|deny (approve needs the
 # contentHash that get returned; agent connections are refused). A proposal waits 30 minutes.
 # Tell the user it is waiting for their approval; the outcome comes back as a chat notice.
+# The operator decides on a card in the desktop app or the web console. The console needs an
+# unlock first: `agentos console --unlock` prints a link whose #fragment holds the operator
+# secret (local gateway, your own terminal only; an agent session is refused). Never print it,
+# paste it or send it anywhere. Without it the console reads proposals but cannot decide them
+# or edit agents, routes and session access.
+agentos console            # the console link, no secret
+agentos console --unlock   # the unlocked link (operator only)
 # Which sessions agents' session tools reach (operator CLI/web exempt), and
 # which agents may spawn/message each other. Defaults are fully open:
 agentos config set session_access.visibility tree   # all|agent|tree|self

@@ -21,6 +21,7 @@ export const proposal = {
   'proposal.changes': 'Exact changes',
   'proposal.changes.none': 'No config changes.',
   'proposal.raw': 'Raw diff (JSON)',
+  'proposal.diff.fields': '{count} fields',
   'proposal.diff.new': 'new',
   'proposal.diff.removed': 'removed',
   'proposal.diff.changed': 'changed',

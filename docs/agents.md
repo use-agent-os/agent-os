@@ -301,6 +301,42 @@ queued message started. `propose_setup` is not available to subagents.
 Each proposal is approved on its own. Standing grants (approving a class of changes
 once) are not part of this.
 
+### The approval card
+
+The operator decides on a card in the web console (inline in the chat that asked,
+and in the Inbox) and in the desktop app (above that chat's composer, and in
+**Needs you**). The flow, end to end:
+
+1. You ask an agent in chat: "set up a research team and send our work group to
+   it". The agent files one proposal and says it is waiting for your approval.
+2. A card appears in that chat and in the Inbox. It shows the agent's one-line
+   summary in a set-apart box marked as its own words (plain text, never rendered
+   as markdown or HTML), the risk notes (for example `moves telegram
+   group=-1001234567890 from main to research-coordinator`) in a warning box, the
+   typed operations, the agents (with their avatars) and channels it touches, the
+   exact config diff (new entries folded; changes show before and after with `−` and
+   `+` signs, and the raw JSON is one click away), who asked (agent and chat), and
+   a countdown to its 30-minute expiry.
+3. **Approve** sends the proposal id and the content hash the card showed;
+   **Deny** takes an optional reason. **Edit** opens Settings › Agents with the
+   new-agent form prefilled from an `agent.create` change; saving applies it as
+   your own change and denies the request. Edit appears only where a form exists
+   (agents); teams, routes and session access are approved or denied as filed.
+4. The card then shows the result: **Applied** (with **Restart required** and a
+   **Restart now** button that does a safe restart, draining active chats first),
+   **Denied** with the reason, **Failed** with the cause, **Expired**, or **Out of
+   date** (the config changed after the agent asked; nothing was written, and
+   **Ask the agent to propose again** sends that into the chat).
+
+![A pending setup request in the web console: the agent's words in a set-apart box, a warning that it moves a Telegram group, the operations, the agents it affects with avatars, the exact diff and Approve / Deny](assets/setup-approvals/web-card-inline-pending-dark.png)
+
+In the web console, deciding needs an unlock: until you paste the operator secret
+(or open the link `agentos console --unlock` prints), the card shows **Approvals
+are locked in this browser** and its buttons are disabled; Settings › Agents is
+read-only with the same prompt. The desktop app holds the secret for a gateway it
+started and decides without it. See [`web-ui.md`](web-ui.md#setup-requests) and
+[`cli.md`](cli.md#setup-proposals-setupproposals).
+
 ## Use an Agent With Sessions
 
 Filter sessions by agent:

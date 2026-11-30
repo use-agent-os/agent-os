@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   Ban,
   CheckCircle2,
+  ChevronRight,
   ClipboardCheck,
   Clock,
   Hourglass,
@@ -130,6 +131,9 @@ function refusalText(error: unknown): string {
   }
 }
 
+/** A new entry with many fields starts folded (its header says what it is); a change or removal is open. */
+const FOLD_ABOVE = 6
+
 function DiffView({ entry }: { entry: DiffEntry }) {
   const kind =
     entry.kind === 'added'
@@ -138,18 +142,20 @@ function DiffView({ entry }: { entry: DiffEntry }) {
         ? t('webSetup.diffRemoved')
         : t('webSetup.diffChanged')
   return (
-    <section
+    <details
       className="sp-diff"
       data-kind={entry.kind}
-      aria-label={`${sectionLabel(entry.section)} ${entry.subject}`}
+      open={entry.kind !== 'added' || entry.lines.length <= FOLD_ABOVE}
     >
-      <header className="sp-diff-head">
+      <summary className="sp-diff-head">
+        <ChevronRight aria-hidden className="sp-diff-chevron size-3.5" />
         <span className="sp-diff-section">{sectionLabel(entry.section)}</span>
         {entry.subject ? <code className="sp-diff-subject">{entry.subject}</code> : null}
         <Badge tone={entry.kind === 'removed' ? 'danger' : entry.kind === 'added' ? 'ok' : 'info'}>
           {kind}
         </Badge>
-      </header>
+        <span className="sp-diff-count">{tPlural('webSetup.diffFields', entry.lines.length)}</span>
+      </summary>
       <ul role="list" className="sp-diff-lines">
         {entry.lines.map((line) => (
           <li key={line.key} data-mark={line.mark}>
@@ -189,7 +195,7 @@ function DiffView({ entry }: { entry: DiffEntry }) {
           </li>
         ))}
       </ul>
-    </section>
+    </details>
   )
 }
 
