@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeArtifactGateway } from '@/test/artifact-gateway'
 import { stubMatchMedia } from '@/test/web'
+import { avatarFor, avatarId } from '../panels/session/subagent-avatar'
 import {
   KEY,
   assistantRow,
@@ -273,6 +274,13 @@ describe('subagent completion card', () => {
     const link = await screen.findByRole('link', { name: 'Open session' })
     expect(link).toHaveAttribute('href', '/chat/researcher/subagent/a1b2c3d4')
     expect(screen.getByText('Three causes found.')).toBeInTheDocument()
+    // The child's own avatar, as its row in the Session tab draws it from the key.
+    const avatar = link.closest('section')!.querySelector('[data-slot="subagent-avatar"]')!
+    expect(avatar).toHaveAttribute('aria-hidden', 'true')
+    expect(avatar).toHaveAttribute(
+      'data-avatar',
+      avatarId(avatarFor('agent:researcher:subagent:a1b2c3d4')),
+    )
   })
 
   it('has no link when the completion does not name the child', async () => {
@@ -282,5 +290,6 @@ describe('subagent completion card', () => {
     )
     expect(await screen.findByText('Subagent failed')).toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'Open session' })).toBeNull()
+    expect(document.querySelector('[data-slot="subagent-avatar"]')).toBeNull()
   })
 })

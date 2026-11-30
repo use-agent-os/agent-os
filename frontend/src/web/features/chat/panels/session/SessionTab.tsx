@@ -1,5 +1,14 @@
 import { ChevronRight, Diff, Users } from 'lucide-react'
-import { lazy, Suspense, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from 'react'
 import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webSession'
 import { EmptyState, ErrorState, Skeleton } from '@/web/components/ui/states'
@@ -8,6 +17,7 @@ import '@/web/styles/workspace-panel.css'
 import type { ToolTabProps } from '../registry'
 import { changesReason, count, type ChangesSummaryWire } from './changes'
 import { isLive } from './children'
+import { avatarsFor } from './subagent-avatar'
 import { SubagentRow } from './SubagentRow'
 import {
   useNow,
@@ -146,6 +156,11 @@ function SubagentsBody({
 }) {
   const running = list.children.some((child) => child.status === 'running')
   const now = useNow(active && running)
+  // By spawn order, so a child keeps its avatar as others finish or more load.
+  const avatars = useMemo(
+    () => avatarsFor(list.children.map((child) => ({ seed: child.key, order: child.createdAt }))),
+    [list.children],
+  )
   const more = useRef<HTMLButtonElement>(null)
   const { hasMore, loadMore } = list
 
@@ -196,7 +211,7 @@ function SubagentsBody({
       >
         {list.children.map((child) => (
           <li key={child.key}>
-            <SubagentRow child={child} now={now} />
+            <SubagentRow child={child} now={now} avatar={avatars.get(child.key)} />
           </li>
         ))}
         {hasMore ? (

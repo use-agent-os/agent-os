@@ -10,6 +10,7 @@ import { RpcError } from '@/lib/ws-rpc'
 import type { ChildRowWire } from './children'
 import type { ChangesSummaryWire } from './changes'
 import { SessionTab } from './SessionTab'
+import { avatarFor, avatarId, avatarsFor } from './subagent-avatar'
 import { CHANGES_REFRESH_MS, EVENT_SETTLE_MS } from './use-session-children'
 import { SESSIONS_REFRESH_MS } from '@/web/shell/session-data'
 
@@ -997,5 +998,118 @@ describe('Session tab: bidi controls in a diff', () => {
     await waitFor(() => expect(diff.textContent).toContain('invoicefdp.exe'))
     expect(diff.textContent).not.toContain('\u202E')
     expect(diff.querySelector('.hljs-addition')).not.toBeNull()
+  })
+})
+
+/** Each row's avatar, by the child's href. */
+function avatarsShown(): Map<string, string> {
+  return new Map(
+    rows().map((row) => [
+      row.getAttribute('href')!,
+      row.querySelector('[data-slot="subagent-avatar"]')!.getAttribute('data-avatar')!,
+    ]),
+  )
+}
+
+describe('Session tab: avatars', () => {
+  const STATES = [
+    child('q', { status: 'queued', started_at: null, ended_at: null }),
+    child('r', { status: 'running', ended_at: null }),
+    child('d'),
+    child('f', { status: 'failed', task_status: 'timeout' }),
+    child('x', { status: 'cancelled', task_status: 'cancelled' }),
+  ]
+
+  it('gives each row its own decorative avatar, in every state, under the same badge', async () => {
+    renderTab(sessionRpc({ children: STATES }))
+    await waitFor(() => expect(rows()).toHaveLength(5))
+    const expected = avatarsFor(STATES.map((row, order) => ({ seed: row.key, order })))
+    for (const [i, row] of rows().entries()) {
+      const tile = row.querySelector('.ws-subagent-avatar')!
+      expect(tile).toHaveAttribute('aria-hidden', 'true')
+      const avatar = tile.querySelector('svg[data-slot="subagent-avatar"]')!
+      expect(avatar).toHaveAttribute('aria-hidden', 'true')
+      expect(avatar).toHaveAttribute('width', '24')
+      expect(avatar).toHaveAttribute('data-avatar', avatarId(expected.get(STATES[i]!.key)!))
+      // Inline shapes only: nothing to fetch, nothing animated.
+      expect(avatar.querySelector('image, use, animate, animateTransform')).toBeNull()
+      expect(tile.querySelector('.ws-subagent-badge')).toHaveAttribute(
+        'data-status',
+        STATES[i]!.status,
+      )
+      // No agent tile under it any more, and no name from the picture.
+      expect(tile.querySelector('[data-slot="agent-avatar"]')).toBeNull()
+      expect(avatar.querySelector('title')).toBeNull()
+    }
+    expect(new Set(avatarsShown().values()).size).toBe(5)
+    expect(rows()[2]).toHaveAccessibleName('Child d, Done, 2m 13s. Open session')
+  })
+
+  it('keeps a child’s avatar when it finishes and when another is spawned', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let list = [
+      child('a', { status: 'running', ended_at: null }),
+      child('b', { status: 'running', ended_at: null, created_at: T0 + 1 }),
+    ]
+    const rpc = sessionRpc({
+      children: () => ({
+        key: PARENT,
+        children: structuredClone(list),
+        total: list.length,
+        offset: 0,
+        has_more: false,
+      }),
+    })
+    renderTab(rpc)
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    const before = avatarsShown()
+    list = [
+      child('a'),
+      child('b', { status: 'failed', created_at: T0 + 1 }),
+      child('c', { status: 'running', ended_at: null, created_at: T0 + 2 }),
+    ]
+    act(() => rpc.emit('sessions.changed', { key: list[2]!.key, parent_session_key: PARENT }))
+    await act(() => vi.advanceTimersByTimeAsync(EVENT_SETTLE_MS + 50))
+    await waitFor(() => expect(rows()).toHaveLength(3))
+    const after = avatarsShown()
+    for (const [href, avatar] of before) expect(after.get(href)).toBe(avatar)
+  })
+
+  it('keeps the first page’s avatars when the next page loads, with no look-alike neighbours', async () => {
+    renderTab(sessionRpc({ children: pagedChildren(130) }))
+    await waitFor(() => expect(rows()).toHaveLength(100))
+    const first = avatarsShown()
+    await userEvent.click(screen.getByRole('button', { name: 'Show more' }))
+    await waitFor(() => expect(rows()).toHaveLength(130))
+    const all = avatarsShown()
+    for (const [href, avatar] of first) expect(all.get(href)).toBe(avatar)
+    // Colour and head: the first twenty rows are all different.
+    const looks = [...all.values()].slice(0, 20).map((id) => id.split('-').slice(0, 2).join('-'))
+    expect(new Set(looks).size).toBe(20)
+  })
+
+  it('draws the same avatars from the session list on a gateway without sessions.children', async () => {
+    const keys = ['aa', 'bb', 'cc'].map((id) => `agent:main:subagent:${id}`)
+    renderTab(
+      sessionRpc({
+        methods: ['sessions.list'],
+        sessions: [
+          { key: PARENT },
+          // Newest first, as sessions.list answers: the avatars follow spawn order.
+          ...keys
+            .map((key, i) => ({
+              key,
+              parent_session_key: PARENT,
+              origin: { task: `Task ${i}` },
+              created_at: T0 + i,
+            }))
+            .reverse(),
+        ],
+      }),
+    )
+    await waitFor(() => expect(rows()).toHaveLength(3))
+    const expected = avatarsFor(keys.map((seed, order) => ({ seed, order })))
+    expect([...avatarsShown().values()]).toEqual(keys.map((key) => avatarId(expected.get(key)!)))
+    expect(avatarId(expected.get(keys[0]!)!)).toBe(avatarId(avatarFor(keys[0]!)))
   })
 })

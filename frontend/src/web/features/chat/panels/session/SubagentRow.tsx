@@ -3,9 +3,10 @@ import { Link } from 'react-router'
 import { t } from '@/i18n'
 import '@/i18n/en/webSession'
 import { sessionKeyToPath } from '@/web/shell/session-url'
-import { AgentAvatar } from '@/web/features/chat/AgentAvatar'
 import { childDurationMs, type SubagentChild, type SubagentStatus } from './children'
 import { formatDuration } from './duration'
+import { SubagentAvatar } from './SubagentAvatar'
+import { avatarFor, type AvatarSpec } from './subagent-avatar'
 
 /** A literal key per state: the catalog check follows lookup tables, not templates. */
 const STATUS_LABEL: Record<SubagentStatus, () => string> = {
@@ -37,11 +38,20 @@ function BadgeIcon({ status }: { status: SubagentStatus }) {
 }
 
 /**
- * One subagent: the agent's avatar with a status badge, its label (cut with
- * an ellipsis, whole in the tooltip) and how long it ran. A link to the
- * child's session, so a modified click opens it in a new tab.
+ * One subagent: its own avatar with a status badge, its label (cut with an
+ * ellipsis, whole in the tooltip) and how long it ran. A link to the child's
+ * session, so a modified click opens it in a new tab.
  */
-export function SubagentRow({ child, now }: { child: SubagentChild; now: number }) {
+export function SubagentRow({
+  child,
+  now,
+  avatar,
+}: {
+  child: SubagentChild
+  now: number
+  /** The child's avatar within its list; what its key draws by itself when not given. */
+  avatar?: AvatarSpec
+}) {
   const status = statusLabel(child)
   const elapsed = childDurationMs(child, now)
   const duration = elapsed === null ? null : formatDuration(elapsed)
@@ -61,7 +71,7 @@ export function SubagentRow({ child, now }: { child: SubagentChild; now: number 
       className="ws-subagent target"
     >
       <span className="ws-subagent-avatar" aria-hidden>
-        <AgentAvatar size={24} />
+        <SubagentAvatar avatar={avatar ?? avatarFor(child.key)} />
         <span className="ws-subagent-badge motion-status" data-status={child.status}>
           {child.status === 'running' ? (
             <span className="ws-subagent-core" />
