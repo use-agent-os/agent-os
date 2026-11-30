@@ -16,6 +16,7 @@ from agentos.gateway.rpc_channels import _handle_channels_status
 from agentos.gateway.rpc_logs import _build_logs_status
 from agentos.gateway.rpc_system import _handle_doctor_memory_status
 from agentos.gateway.rpc_tools import _handle_providers_status, _handle_search_status
+from agentos.health.agent_access import agent_access_payload, evaluate_agent_access
 from agentos.health.evaluator import (
     agent_binding_findings,
     evaluate_browser,
@@ -557,6 +558,17 @@ def _agent_binding_findings(ctx: RpcContext) -> list[HealthFinding]:
         return [_collection_error("agents", exc)]
 
 
+def _agent_access_payload(ctx: RpcContext) -> dict[str, Any]:
+    loader = getattr(ctx, "skill_loader", None)
+    skill_names: list[str] | None = None
+    if loader is not None:
+        try:
+            skill_names = [s.name for s in loader.load_all()]
+        except Exception:  # noqa: BLE001 - skip the skill check, keep the pair check
+            skill_names = None
+    return agent_access_payload(getattr(ctx, "config", None), skill_names)
+
+
 async def _evaluate_collection(
     surface: str,
     collect: Collector,
@@ -857,6 +869,7 @@ async def _handle_doctor_status(params: dict | None, ctx: RpcContext) -> dict[st
         ("browser", lambda: _browser_payload(ctx), evaluate_browser),
         ("control_ui", lambda: _control_ui_payload(ctx), evaluate_control_ui),
         ("gateway", lambda: _gateway_security_payload(ctx), evaluate_gateway_security),
+        ("agents", lambda: _agent_access_payload(ctx), evaluate_agent_access),
     ]
 
     for surface, collect, evaluate in collectors:

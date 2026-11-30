@@ -341,7 +341,45 @@ def _local_config_findings(config_path: str | Path | None = None) -> list[Health
         *_local_security_findings(config),
         *_local_channel_admission_findings(config),
         *_local_agent_binding_findings(config),
+        *_local_agent_access_findings(config),
     ]
+
+
+def _local_agent_access_findings(config: Any) -> list[HealthFinding]:
+    """Unknown agents in ``allow_pairs`` and unknown skills in agent lists."""
+    try:
+        from agentos.health.agent_access import agent_access_payload, evaluate_agent_access
+
+        try:
+            skill_names: list[str] | None = [s.name for s in _local_skill_loader(config).load_all()]
+        except Exception:  # noqa: BLE001 - skip the skill check, keep the pair check
+            skill_names = None
+        return evaluate_agent_access(agent_access_payload(config, skill_names))
+    except Exception:  # noqa: BLE001 - doctor stays total on a partial config
+        return []
+
+
+def _local_skill_loader(config: Any) -> Any:
+    from agentos.skills.loader import SkillLoader
+    from agentos.skills.paths import resolve_skill_layer_dirs
+
+    workspace_root = Path(config.workspace_dir) if config.workspace_dir else None
+    workspace_override = Path(config.skills.workspace_dir) if config.skills.workspace_dir else None
+    layer_dirs = resolve_skill_layer_dirs(
+        allow_bundled=config.skills.allow_bundled,
+        workspace_root=workspace_root,
+        workspace_override=workspace_override,
+        managed_override=config.skills.managed_dir,
+        extra_dirs=[Path(d) for d in config.skills.extra_dirs],
+    )
+    return SkillLoader(
+        bundled_dir=layer_dirs.bundled_dir,
+        workspace_dir=layer_dirs.workspace_dir,
+        managed_dir=layer_dirs.managed_dir,
+        personal_agents_dir=layer_dirs.personal_agents_dir,
+        project_agents_dir=layer_dirs.project_agents_dir,
+        extra_dirs=layer_dirs.extra_dirs,
+    )
 
 
 def _local_channel_admission_findings(config: Any) -> list[HealthFinding]:
