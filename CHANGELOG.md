@@ -23,6 +23,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   (`channel.<name>.setup_approver_not_admitted`, `…_invalid_id`,
   `…setup_approvers_no_buttons`, `…setup_approvers_unsupported`).
   `setup_approvers` is operator-only: an agent's config write cannot change it.
+  A card never cuts text: when a proposal would not fit a platform's limit it has
+  no buttons and says to open the console. A proposal that widens `session_access`,
+  or where the requesting agent changes its own definition, routes or delegation
+  list (`requiresConsole`), can only be decided in the console. The one-time code
+  is for email only and is bound to one approver; any message that mentions the
+  command is answered before an agent turn and never stored.
   See [`docs/channels.md`](docs/channels.md#approve-setup-proposals-from-chat).
 - The bundled `agentos` skill teaches agents to turn "set up a research team and
   route my work group to it" into one `propose_setup` call, with six worked
