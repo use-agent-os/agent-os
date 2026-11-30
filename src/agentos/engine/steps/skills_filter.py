@@ -8,7 +8,12 @@ from typing import Any, cast
 import structlog
 
 from agentos.engine.pipeline import TurnContext
-from agentos.skills.availability import gate_skills, plan_injection, retrieval_availability
+from agentos.skills.availability import (
+    agent_allowlist_gate,
+    gate_skills,
+    plan_injection,
+    retrieval_availability,
+)
 from agentos.skills.eligibility import EligibilityContext
 from agentos.skills.injector import DEFAULT_MAX_SKILLS_PROMPT_CHARS, RENDER_MODE_FULL
 from agentos.skills.retrieval import HybridRetriever, Strategy
@@ -65,6 +70,26 @@ def _get_retriever(skills_cfg: Any) -> HybridRetriever:
         return _retriever
 
 
+def _turn_agent_id(ctx: TurnContext) -> str:
+    """The agent whose ``skills`` list applies to this turn.
+
+    The runner puts the tool context's agent in the metadata; a cron turn's
+    tool context carries the job's owner. Without it only an agent-shaped
+    session key names the agent -- any other key (``cron:<job>:run:<id>``)
+    falls back to ``main``, which is logged rather than widened silently.
+    """
+    # Imported here: agentos.session imports this package at load time.
+    from agentos.session.keys import normalize_agent_id, parse_agent_id
+
+    agent_id = ctx.metadata.get("agent_id")
+    if isinstance(agent_id, str) and agent_id.strip():
+        return normalize_agent_id(agent_id)
+    key = ctx.session_key or ""
+    if not key.startswith(("agent:", "subagent:agent:")):
+        log.warning("skills_filter.agent_unknown", session_key=key)
+    return parse_agent_id(key)
+
+
 async def filter_skills(ctx: TurnContext) -> TurnContext:
     """Gate, optionally filter, and inject skills into the system prompt."""
     skill_loader = ctx.metadata.get("skill_loader")
@@ -84,6 +109,15 @@ async def filter_skills(ctx: TurnContext) -> TurnContext:
     if not all_skills:
         return ctx
 
+    # ── per-agent allowlist (``[[agents]] skills``), before every other gate ──
+    # Imported here: agentos.session imports this package at load time.
+    from agentos.agents.scope import resolve_agent_skill_allowlist
+
+    agent_id = _turn_agent_id(ctx)
+    allowed_skills, allowlist_availability = agent_allowlist_gate(
+        all_skills, resolve_agent_skill_allowlist(ctx.config, agent_id), agent_id
+    )
+
     # ── deterministic gate (no LLM, pure Python) ──
     # gate_skills / plan_injection are shared with the RPC surface that answers
     # "why is this skill not offered?" — the engine must not compute the gate
@@ -94,7 +128,8 @@ async def filter_skills(ctx: TurnContext) -> TurnContext:
     from agentos.tools.deferred import deferred_tool_names
 
     available_tools.update(deferred_tool_names(ctx.session_key))
-    gated, availability = gate_skills(all_skills, available_tools, _eligibility_context())
+    gated, availability = gate_skills(allowed_skills, available_tools, _eligibility_context())
+    availability.update(allowlist_availability)
 
     # ── always skills bypass filter, guaranteed visibility ──
     pinned = [s for s in gated if s.always]

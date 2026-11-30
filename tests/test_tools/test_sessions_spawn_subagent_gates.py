@@ -207,6 +207,89 @@ async def test_allow_agents_wildcard_permits_any() -> None:
     assert len(rt.enqueued) == 1
 
 
+# ── session_access pair policy (checked together with allow_agents) ──────
+
+
+def _pair_config(**access: object) -> _ConfigurableConfig:
+    from agentos.gateway.config import SessionAccessConfig
+
+    config = _ConfigurableConfig()
+    config.session_access = SessionAccessConfig(**access)  # type: ignore[attr-defined]
+    return config
+
+
+async def _spawn_worker(agents: dict[str, dict]) -> _StubTaskRuntime:
+    rt = _StubTaskRuntime()
+    sessions_tool.set_session_manager(_StubSessionManager(agents))
+    sessions_tool.set_task_runtime(rt)
+    token = current_tool_context.set(_ctx())
+    try:
+        await sessions_tool.sessions_spawn(agent_id="worker", task="hi")
+    finally:
+        current_tool_context.reset(token)
+    return rt
+
+
+_AGENTS = {
+    "caller": {"id": "caller", "enabled": True},
+    "worker": {"id": "worker", "enabled": True},
+}
+
+
+@pytest.mark.asyncio
+async def test_agent_to_agent_off_blocks_cross_agent_spawn() -> None:
+    sessions_tool.set_gateway_config(_pair_config(agent_to_agent=False))
+    with pytest.raises(Exception, match=r"session_access\.agent_to_agent is false"):
+        await _spawn_worker(_AGENTS)
+
+
+@pytest.mark.asyncio
+async def test_agent_to_agent_off_still_spawns_on_own_agent() -> None:
+    sessions_tool.set_gateway_config(_pair_config(agent_to_agent=False))
+    rt = _StubTaskRuntime()
+    sessions_tool.set_session_manager(_StubSessionManager(_AGENTS))
+    sessions_tool.set_task_runtime(rt)
+    token = current_tool_context.set(_ctx())
+    try:
+        await sessions_tool.sessions_spawn(agent_id="caller", task="hi")
+    finally:
+        current_tool_context.reset(token)
+    assert len(rt.enqueued) == 1
+
+
+@pytest.mark.asyncio
+async def test_unlisted_pair_blocks_spawn_and_names_the_setting() -> None:
+    sessions_tool.set_gateway_config(_pair_config(allow_pairs=[["caller", "reviewer"]]))
+    with pytest.raises(
+        Exception, match=r"session_access\.allow_pairs does not list \['caller', 'worker'\]"
+    ):
+        await _spawn_worker(_AGENTS)
+
+
+@pytest.mark.asyncio
+async def test_listed_pair_spawns() -> None:
+    sessions_tool.set_gateway_config(_pair_config(allow_pairs=[["caller", "worker"]]))
+    rt = await _spawn_worker(_AGENTS)
+    assert len(rt.enqueued) == 1
+
+
+@pytest.mark.asyncio
+async def test_listed_pair_still_needs_allow_agents() -> None:
+    """Both must allow: a listed pair does not lift an allow_agents refusal."""
+    sessions_tool.set_gateway_config(_pair_config(allow_pairs=[["caller", "worker"]]))
+    agents = {**_AGENTS, "caller": {**_AGENTS["caller"], "subagents": {"allow_agents": []}}}
+    with pytest.raises(Exception, match=r"allow_agents=\[\]"):
+        await _spawn_worker(agents)
+
+
+@pytest.mark.asyncio
+async def test_allow_agents_does_not_lift_a_pair_refusal() -> None:
+    sessions_tool.set_gateway_config(_pair_config(allow_pairs=[["caller", "reviewer"]]))
+    agents = {**_AGENTS, "caller": {**_AGENTS["caller"], "subagents": {"allow_agents": ["*"]}}}
+    with pytest.raises(Exception, match=r"session_access\.allow_pairs"):
+        await _spawn_worker(agents)
+
+
 # ── max_children_per_session ────────────────────────────────────────────
 
 
@@ -357,6 +440,40 @@ async def test_disabled_target_rejected_when_flag_on() -> None:
         current_tool_context.reset(token)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caller_kind", [CallerKind.CLI, CallerKind.WEB])
+async def test_operator_spawn_skips_the_pair_policy_but_not_allow_agents(
+    caller_kind: CallerKind,
+) -> None:
+    from agentos.tools.types import ToolAuthority
+
+    sessions_tool.set_gateway_config(_pair_config(agent_to_agent=False))
+    rt = _StubTaskRuntime()
+    sessions_tool.set_task_runtime(rt)
+    operator = _ctx()
+    operator.caller_kind = caller_kind
+
+    async def spawn(ctx: ToolContext, agents: dict[str, dict]) -> None:
+        sessions_tool.set_session_manager(_StubSessionManager(agents))
+        token = current_tool_context.set(ctx)
+        try:
+            await sessions_tool.sessions_spawn(agent_id="worker", task="hi")
+        finally:
+            current_tool_context.reset(token)
+
+    await spawn(operator, _AGENTS)
+    assert len(rt.enqueued) == 1
+    agents = {**_AGENTS, "caller": {**_AGENTS["caller"], "subagents": {"allow_agents": []}}}
+    with pytest.raises(Exception, match=r"allow_agents=\[\]"):
+        await spawn(operator, agents)
+    # A turn someone else queued on a console session is not the operator's.
+    queued = _ctx()
+    queued.caller_kind = caller_kind
+    queued.authority_ceiling = ToolAuthority(caller_kind="channel")
+    with pytest.raises(Exception, match=r"session_access\.agent_to_agent is false"):
+        await spawn(queued, _AGENTS)
+
+
 # ── team preset wiring (coordinator + specialists) ──────────────────────
 
 
@@ -486,3 +603,28 @@ async def test_team_coordinator_may_send_to_each_specialist(tmp_path, target: st
     rt = _SendRuntime()
     await _send(_team_manager(tmp_path), rt, caller="coordinator", target=target)
     assert rt.sent == [f"agent:{target}:main"]
+
+
+@pytest.mark.asyncio
+async def test_team_specialist_is_refused_by_allow_agents_under_a_permissive_pair_policy(
+    tmp_path,
+) -> None:
+    sessions_tool.set_gateway_config(_pair_config(allow_pairs=[["researcher", "writer"]]))
+    mgr, rt = _team_manager(tmp_path), _StubTaskRuntime()
+    with pytest.raises(Exception, match=r"Cross-agent spawn not allowed.*allow_agents=\[\]"):
+        await _spawn(mgr, rt, caller="researcher", target="writer")
+    send_rt = _SendRuntime()
+    with pytest.raises(Exception, match=r"allow_agents|not allowed"):
+        await _send(mgr, send_rt, caller="researcher", target="writer")
+    assert rt.enqueued == [] and send_rt.sent == []
+
+
+@pytest.mark.asyncio
+async def test_team_coordinator_needs_both_allow_agents_and_the_pair_policy(tmp_path) -> None:
+    mgr, rt = _team_manager(tmp_path), _StubTaskRuntime()
+    sessions_tool.set_gateway_config(_pair_config(allow_pairs=[["coordinator", "writer"]]))
+    await _spawn(mgr, rt, caller="coordinator", target="writer")
+    assert len(rt.enqueued) == 1
+    with pytest.raises(Exception, match=r"session_access\.allow_pairs does not list"):
+        await _spawn(mgr, rt, caller="coordinator", target="reviewer")
+    assert len(rt.enqueued) == 1

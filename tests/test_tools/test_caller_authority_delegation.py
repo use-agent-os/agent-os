@@ -373,3 +373,112 @@ async def test_restricted_caller_cannot_drive_an_acp_harness_session(wired) -> N
     with pytest.raises(ToolError, match="cannot drive an ACP harness"):
         await _send(_support_group_caller(config), "agent:support:acp:run1")
     assert captured == []
+
+
+# ---------------------------------------------------------------------------
+# [session_access]: the operator exemption follows the requester, not the envelope
+# ---------------------------------------------------------------------------
+
+_WRITER_DM = "agent:writer:telegram:direct:dummy"
+_WRITER_CONSOLE = "agent:writer:main"
+_WRITER_CONSOLE_2 = "agent:writer:web:second"
+_COORDINATOR = "agent:coordinator:main"
+
+
+def _agent_visibility_config() -> GatewayConfig:
+    return GatewayConfig.model_validate(
+        {
+            "agents": [{"id": "writer"}, {"id": "coordinator"}],
+            "session_access": {"visibility": "agent"},
+        }
+    )
+
+
+async def _history(ctx: ToolContext, target: str) -> str:
+    token = current_tool_context.set(ctx)
+    try:
+        return await sessions_tool.sessions_history(session_key=target)
+    finally:
+        current_tool_context.reset(token)
+
+
+async def test_a_turn_queued_on_a_console_session_is_not_the_operator(wired) -> None:
+    """A channel sender cannot borrow the web console's exemption by queueing a turn there."""
+    from agentos.tools.authority import operator_caller
+    from agentos.tools.types import CallerKind, SafeToolError
+
+    config = _agent_visibility_config()
+    runtime, captured = _runtime_capturing_send()
+    for key in (_WRITER_CONSOLE, _WRITER_CONSOLE_2):
+        runtime._last_envelope_by_session[key] = build_web_route_envelope(
+            session_key=key, conn_id="c1"
+        )
+    manager = _SendManager()
+    wired(config, manager, runtime)
+    sender = _resolve(_channel_envelope("writer", _WRITER_DM), config, channel_backing=True)
+
+    # The sender's own agent's console session is visible under "agent".
+    await _send(sender, _WRITER_CONSOLE)
+    queued = _resolve(captured[-1], config)
+    assert queued.caller_kind is CallerKind.WEB
+    assert queued.authority_ceiling is not None
+    assert queued.authority_ceiling.caller_kind == "channel"
+    assert not operator_caller(queued)
+
+    # The queued turn is held to the policy like the sender would be.
+    with pytest.raises(ToolError, match="Session not found"):
+        await _history(queued, _COORDINATOR)
+    with pytest.raises(SafeToolError, match=r"session_access\.visibility is 'agent'"):
+        await _send(queued, _COORDINATOR)
+
+    # A second hop through another console session does not launder it.
+    await _send(queued, _WRITER_CONSOLE_2)
+    second = _resolve(captured[-1], config)
+    assert second.authority_ceiling is not None
+    assert second.authority_ceiling.caller_kind == "channel"
+    assert not operator_caller(second)
+    with pytest.raises(ToolError, match="Session not found"):
+        await _history(second, _COORDINATOR)
+
+
+async def test_a_turn_the_operator_queued_on_a_console_session_stays_exempt(wired) -> None:
+    from agentos.tools.authority import operator_caller
+
+    config = _agent_visibility_config()
+    runtime, captured = _runtime_capturing_send()
+    runtime._last_envelope_by_session[_WRITER_CONSOLE] = build_web_route_envelope(
+        session_key=_WRITER_CONSOLE, conn_id="c2"
+    )
+    manager = _SendManager()
+    wired(config, manager, runtime)
+    operator = _resolve(build_web_route_envelope(session_key=_COORDINATOR, conn_id="c1"), config)
+    assert operator_caller(operator)
+
+    await _send(operator, _WRITER_CONSOLE)
+    queued = _resolve(captured[-1], config)
+    assert queued.authority_ceiling is not None
+    assert queued.authority_ceiling.caller_kind == "web"
+    assert operator_caller(queued)
+    assert await sessions_tool._session_visibility_denial(manager, queued, _COORDINATOR) is None
+
+
+def test_operator_caller_needs_an_operator_envelope_and_ceiling() -> None:
+    from agentos.tools.authority import operator_caller
+    from agentos.tools.types import CallerKind, ToolAuthority
+
+    assert operator_caller(ToolContext(caller_kind=CallerKind.WEB))
+    assert operator_caller(ToolContext(caller_kind=CallerKind.CLI))
+    assert not operator_caller(None)
+    for kind in (CallerKind.CHANNEL, CallerKind.CRON, CallerKind.SUBAGENT, CallerKind.AGENT):
+        assert not operator_caller(ToolContext(caller_kind=kind))
+    # A subagent the operator spawned is still a subagent.
+    assert not operator_caller(
+        ToolContext(
+            caller_kind=CallerKind.SUBAGENT, authority_ceiling=ToolAuthority(caller_kind="web")
+        )
+    )
+    for ceiling_kind in ("channel", "cron", "subagent", "agent", None):
+        ctx = ToolContext(
+            caller_kind=CallerKind.WEB, authority_ceiling=ToolAuthority(caller_kind=ceiling_kind)
+        )
+        assert not operator_caller(ctx), ceiling_kind

@@ -97,6 +97,7 @@ class AgentRegistry:
         tools: dict[str, Any] | list[str] | str | None = None,
         enabled: bool = True,
         system_prompt: str | None = None,
+        skills: list[str] | None = None,
         subagents: AgentSubagentDefaults | dict[str, Any] | None = None,
         created_via: Literal["operator", "template"] | None = None,
         created_by: str | None = None,
@@ -114,6 +115,7 @@ class AgentRegistry:
             tools=tools,
             enabled=enabled,
             system_prompt=system_prompt or None,
+            skills=_coerce_skills(skills),
             subagents=_subagents_value(subagents),
             created_via=created_via,
             created_by=created_by or None,
@@ -164,6 +166,8 @@ class AgentRegistry:
             updates["system_prompt"] = fields["systemPrompt"]
         if "agentDir" in fields:
             updates["agent_dir"] = fields["agentDir"]
+        if "skills" in fields:
+            updates["skills"] = _coerce_skills(fields["skills"])
         if "subagents" in fields:
             updates["subagents"] = _subagents_value(fields["subagents"])
         if not updates:
@@ -442,6 +446,8 @@ class AgentRegistry:
         }
         if entry.subagents is not None:
             summary["subagents"] = entry.subagents.model_dump(exclude_none=True)
+        if entry.skills is not None:
+            summary["skills"] = list(entry.skills)
         if entry.created_via is not None:
             summary["createdVia"] = entry.created_via
         if entry.created_by is not None:
@@ -554,3 +560,25 @@ class AgentRegistry:
             return os.open(path, os.O_WRONLY | nofollow)
         except OSError as exc:
             raise ValueError("workspace agent file must not be a symlink") from exc
+
+
+def _coerce_skills(value: Any) -> list[str] | None:
+    """An agent's ``skills`` allowlist from an RPC or CLI value.
+
+    ``None`` keeps every skill; a list names the allowed ones, trimmed and
+    de-duplicated; an empty list allows none. Anything else -- a string
+    included, so ``"a,b"`` or ``""`` is never guessed at -- is rejected; the
+    CLI splits ``--skills a,b`` itself.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, list | tuple):
+        raise ValueError("skills must be a list of skill names or null")
+    names: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            raise ValueError("skills must be a list of skill names or null")
+        name = item.strip()
+        if name and name not in names:
+            names.append(name)
+    return names

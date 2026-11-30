@@ -468,6 +468,87 @@ def _skill_config_block(skill: Any) -> str:
         return ""
 
 
+#: Unwired-context warnings already emitted: with no gateway config there is
+#: no telling whether any agent has a ``skills`` list, so each warns once.
+_warned_unwired: set[str] = set()
+
+
+def _warn_skill_scope(event: str, **fields: Any) -> None:
+    """Log *event* only where it can matter: some agent has a ``skills`` list.
+
+    Under the default config (no list anywhere) nothing is narrowed, so the
+    warning is noise. With no config wired it cannot tell and warns once.
+    """
+    from agentos.agents.scope import any_agent_skill_allowlist
+    from agentos.tools.builtin.control import _gateway_config
+
+    if _gateway_config is None:
+        if event in _warned_unwired:
+            return
+        _warned_unwired.add(event)
+    elif not any_agent_skill_allowlist(_gateway_config):
+        return
+    logger.warning(event, **fields)
+
+
+def _tool_agent_id(ctx: Any) -> str:
+    """The agent a skill tool call belongs to, resolved like the skills filter.
+
+    The context's ``agent_id`` first; ``ToolContext`` defaults it to ``main``,
+    so when it is empty or ``main`` an agent-shaped session key names the agent
+    instead (the filter step does the same through ``_turn_agent_id``). Any
+    other key (``cron:<job>:run:<id>``) or no context at all cannot name one:
+    that falls back to ``main`` and is logged rather than widened silently.
+    """
+    from agentos.session.keys import normalize_agent_id, parse_agent_id
+
+    declared = normalize_agent_id(ctx.agent_id) if ctx is not None and ctx.agent_id else None
+    key = (ctx.session_key if ctx is not None else None) or ""
+    keyed = parse_agent_id(key) if key.startswith(("agent:", "subagent:agent:")) else None
+    if declared and declared != "main":
+        return declared
+    if keyed:
+        return keyed
+    if declared is None:
+        _warn_skill_scope("skill_tools.agent_unknown", session_key=key, has_context=ctx is not None)
+    return declared or "main"
+
+
+def _agent_skill_allowlist() -> tuple[str, set[str] | None]:
+    """The calling agent and the skill names its config entry allows.
+
+    ``None`` means every skill (no ``skills`` list on the entry, ``main``, or
+    no gateway config wired, which is logged).
+    """
+    from agentos.agents.scope import resolve_agent_skill_allowlist
+    from agentos.tools.builtin.control import _gateway_config
+    from agentos.tools.types import current_tool_context
+
+    agent_id = _tool_agent_id(current_tool_context.get())
+    if _gateway_config is None:
+        _warn_skill_scope("skill_tools.allowlist_unenforced", agent_id=agent_id, reason="no_config")
+    allowed = resolve_agent_skill_allowlist(_gateway_config, agent_id)
+    return agent_id, (set(allowed) if allowed is not None else None)
+
+
+def _allowlist_refusal(skill_name: str, verb: str = "available") -> str | None:
+    """The refusal for a skill outside the calling agent's ``skills`` list."""
+    agent_id, allowed = _agent_skill_allowlist()
+    if allowed is None or skill_name in allowed:
+        return None
+    if verb != "available":
+        return (
+            f"Skill '{skill_name}' cannot be {verb} by agent '{agent_id}': the skills "
+            "list in this agent's config entry does not name it."
+        )
+    return (
+        f"Skill '{skill_name}' is not available to agent '{agent_id}': the "
+        "skills list in this agent's config entry does not name it. Continue "
+        "with the skills and tools this session has, or ask the operator to "
+        "add it to the list."
+    )
+
+
 def create_skill_tools(loader: SkillLoader) -> None:
     """Register skill tools (list, view, create, edit, delete) with the global registry."""
     global _loader
@@ -493,6 +574,9 @@ def create_skill_tools(loader: SkillLoader) -> None:
             _loader,
             available_tools=set(get_default_registry().list_names()),
         )
+        _agent_id, allowed = _agent_skill_allowlist()
+        if allowed is not None:
+            rows = [row for row in rows if row.spec.name in allowed]
         if not rows:
             return "No skills installed."
 
@@ -777,7 +861,8 @@ def create_skill_tools(loader: SkillLoader) -> None:
         try:
             import difflib
 
-            names = [s.name for s in _loader.load_all()]
+            _agent_id, allowed = _agent_skill_allowlist()
+            names = [s.name for s in _loader.load_all() if allowed is None or s.name in allowed]
             wanted = name.strip().casefold()
             close = difflib.get_close_matches(wanted, [n.casefold() for n in names], n=limit)
             by_fold = {n.casefold(): n for n in names}
@@ -864,16 +949,20 @@ def create_skill_tools(loader: SkillLoader) -> None:
 
         skill_token = _current_skill_name.set(name)
         try:
-            if _global_usage_tracker is not None:
-                ctx_val = current_tool_context.get()
-                if ctx_val and ctx_val.session_key:
-                    _global_usage_tracker._session_active_skill[ctx_val.session_key] = name
-
             if _loader is None:
                 return "No skill loader available."
             skill = _loader.get_by_name(name)
             if skill is None:
                 return _skill_not_found(name)
+            refusal = _allowlist_refusal(skill.name)
+            if refusal is not None:
+                # Refused before it is recorded as the session's active skill.
+                return refusal
+
+            if _global_usage_tracker is not None:
+                ctx_val = current_tool_context.get()
+                if ctx_val and ctx_val.session_key:
+                    _global_usage_tracker._session_active_skill[ctx_val.session_key] = name
 
             from agentos.learning.curator import record_skill_use
 
@@ -1248,6 +1337,9 @@ def create_skill_tools(loader: SkillLoader) -> None:
         existing = _loader.get_by_name(name)
         if existing is None:
             raise ToolError(f"Skill not found: {name}")
+        refusal = _allowlist_refusal(existing.name, "edited")
+        if refusal is not None:
+            raise ToolError(refusal)
 
         if existing.layer not in _MUTABLE_LAYERS:
             raise ToolError(
@@ -1301,6 +1393,9 @@ def create_skill_tools(loader: SkillLoader) -> None:
         existing = _loader.get_by_name(name)
         if existing is None:
             raise ToolError(f"Skill not found: {name}")
+        refusal = _allowlist_refusal(existing.name, "deleted")
+        if refusal is not None:
+            raise ToolError(refusal)
 
         if existing.layer not in _MUTABLE_LAYERS:
             raise ToolError(
