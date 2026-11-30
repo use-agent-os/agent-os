@@ -18,6 +18,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `<state>/skills-archive` — never bundled, pinned or cron-referenced skills —
   with `agentos skills stale | archive | restore | pin`. New `[learning]` and
   `[learning.curator]` config; see `docs/features/skills.md#learned-skills-and-the-curator`.
+- `sessions_spawn` accepts an optional **`output_schema`** (JSON Schema). The
+  child is told to finish with matching JSON; the answer is validated when the
+  child completes, an invalid one gets one automatic correction turn with the
+  validation errors, and the completion, `subagents` list and `sessions_history`
+  report `schema_valid`, `structured_result` and `schema_errors`. The schema
+  (8,000 characters, local `$ref` only) and the result (12,000 characters) are
+  size-capped. `jsonschema` is now a direct dependency. See
+  `docs/sessions.md#structured-subagent-results`. (#4057)
 - Providers **`claude_cli`** and **`codex_cli`**: run AgentOS turns on the
   Claude Code or Codex CLI you are logged in to, so a turn is covered by your
   Claude or ChatGPT subscription instead of an API key
