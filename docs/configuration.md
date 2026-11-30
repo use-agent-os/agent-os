@@ -1008,19 +1008,20 @@ peer_id = "-1001234567890"     # group/channel id, or DM sender id; needs peer_k
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `agent_id` | required | Agent that answers the matched messages. An unknown or disabled agent is a doctor warning, not a startup error. |
+| `agent_id` | required | Agent that answers the matched messages. An unknown or disabled agent is a doctor warning, not a startup error; its messages go to the channel entry's `agent_id`. |
 | `match.channel` | required | Channel entry `type`. |
 | `match.account` | unset (any) | Channel entry `name`. |
 | `match.peer_kind` | unset (any) | `group` or `direct`. |
-| `match.peer_id` | unset (any) | Group/channel id or DM sender id; requires `peer_kind`. `"*"` means any. |
+| `match.peer_id` | unset (any) | Group/channel id or DM sender id; requires `peer_kind`. `"*"` means any. Upper-cased for `slack`. |
 | `match.guild_id` | unset (any) | Discord guild id. |
-| `match.team_id` | unset (any) | Slack team id. |
+| `match.team_id` | unset (any) | Slack team id. Upper-cased for `slack`. |
 | `comment` | unset | Free-form note. |
 
 The most specific matching rule wins (peer, peer kind, guild, team, account,
-channel), then the earliest in the file; with no match the entry's `agent_id`
-answers. Changes apply after a gateway restart. An agent's connection cannot
-change `bindings`. Read: [`agents.md#routing`](agents.md#routing)
+channel; inside the peer tier a rule for a Discord thread itself beats one for
+its parent channel), then the earliest in the file; with no match the entry's
+`agent_id` answers. Changes apply after a gateway restart. An agent's
+connection cannot change `bindings`, nor a channel entry's `agent_id`. Read: [`agents.md#routing`](agents.md#routing)
 
 ## MCP Configuration
 
@@ -1992,8 +1993,8 @@ calls go -- `llm.base_url`, `llm.proxy`, `agentos_router.judge_base_url`,
 audio and X search `base_url`s, `search_proxy`, `search_use_env_proxy` -- a
 provider profile's `base_url`/`proxy`/`router.judge_base_url`, a channel's
 endpoint (`api_base`, `webhook_url`, `gateway_url`, `command_request_url`,
-`imap_host`/`imap_port`, `smtp_host`/`smtp_port`; a new channel keeps the
-defaults), the spend ceilings (`budgets`), the agent definitions (`agents`,
+`imap_host`/`imap_port`, `smtp_host`/`smtp_port`, and the `agent_id` that
+answers it; a new channel keeps the defaults), the spend ceilings (`budgets`), the agent definitions (`agents`,
 and the `agents.create`/`agents.update`/`agents.delete` RPCs, which fail with
 `agent.operator_required`) or the routing bindings (`bindings`, and
 `agents.bindings.add`/`agents.bindings.remove`). Your web console (unbound on loopback), the

@@ -21,8 +21,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `agents.binding.disabled_agent`, also for a channel entry's `agent_id`),
   bindings that match no channel entry, unreachable rules, and channels that
   still answer as `main` while other agents exist. Bindings apply after a
-  gateway restart; a chat moved to another agent starts a new session. See
-  `docs/agents.md#routing`.
+  gateway restart; a chat moved to another agent starts a new session. A
+  binding to an unknown or disabled agent falls back to the channel entry's
+  `agent_id`, and `agents bind` refuses an unknown agent unless `--force`.
+  See `docs/agents.md#routing`.
+- **An agent can no longer change a channel entry's `agent_id`.** A config
+  write (`config.set` / `config.patch`) from a connection the gateway
+  recognizes as an agent's is refused when it changes `agent_id` on a
+  `[[channels.channels]]` entry, or gives a new entry one other than `main`:
+  that would route the whole account to the agent. Your console, desktop app
+  and CLI still can.
 - **Background learning review and skill curator.** Every 10 user turns (or 15
   tool calls) a background auxiliary-model call (task `learning_review`) reads a
   bounded, redacted digest of the conversation with the saved memory and skill
