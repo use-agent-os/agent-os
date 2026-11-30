@@ -6,6 +6,7 @@ import { flows } from './en/flows'
 import { jobs } from './en/jobs'
 import { notifications } from './en/notifications'
 import { projects } from './en/projects'
+import { proposal } from './en/proposal'
 import { quickAsk } from './en/quick-ask'
 import { sessionTab } from './en/session-tab'
 import { sessions } from './en/sessions'
@@ -42,6 +43,7 @@ const en = {
   ...workspace,
   ...browser,
   ...sessionTab,
+  ...proposal,
 } as const
 
 export type MessageKey = keyof typeof en

@@ -16,6 +16,7 @@ import {
 } from '@/lib/runtime-issues'
 import { useRuntimeSignals } from '@/lib/runtime-signals'
 import { useAttentionInbox } from '@/lib/useAttentionInbox'
+import { SetupProposalCard } from '~/components/setup/SetupProposalCard'
 import { approvalMonitor, useApprovals, type ApprovalAction } from '@/services/approval-monitor'
 import { useConnection } from '@/stores/connection'
 import { sessionPath } from '~/components/sidebar/SessionRow'
@@ -131,6 +132,8 @@ function AttentionPopover({ id, onClose }: { id: string; onClose: () => void }) 
             <li key={item.id}>
               {item.kind === 'approval' ? (
                 <ApprovalRow item={item} answer={answer} onNavigate={onClose} />
+              ) : item.kind === 'setup' && item.setup ? (
+                <SetupProposalCard proposal={item.setup} />
               ) : item.kind === 'question' ? (
                 <QuestionRow item={item} answer={answer} onNavigate={onClose} />
               ) : item.issue ? (

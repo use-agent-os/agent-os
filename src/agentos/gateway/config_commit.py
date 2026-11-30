@@ -515,13 +515,16 @@ def refuse_agent_entry_endpoint_change(ctx: Any, source: Any, new_config: Any) -
     existing entry must keep its value; a new entry must keep the field's
     default. Removing an entry stays allowed.
     """
-    from agentos.config_roots import OPERATOR_ONLY_ENTRY_FIELDS
-    from agentos.gateway.agent_surface import recognized_agent
+    from agentos.config_roots import OPERATOR_ONLY_ENTRY_FIELDS, UNBOUND_REFUSED_ENTRY_FIELDS
+    from agentos.gateway.agent_surface import agent_binding, recognized_agent
 
-    if recognized_agent(ctx) is None:
+    if agent_binding(ctx) is None:
         return
+    # ``unbound`` is held to the fields a setup proposal governs (a channel's
+    # ``agent_id``); a recognized agent to every endpoint field.
+    guarded = OPERATOR_ONLY_ENTRY_FIELDS if recognized_agent(ctx) else UNBOUND_REFUSED_ENTRY_FIELDS
     touched: list[str] = []
-    for collection, fields in OPERATOR_ONLY_ENTRY_FIELDS.items():
+    for collection, fields in guarded.items():
         before = _keyed_entries(source, collection)
         for key, entry in _keyed_entries(new_config, collection).items():
             old = before.get(key)
@@ -751,16 +754,38 @@ def refuse_any_agent_binding_change(ctx: Any, changed_paths: Iterable[str]) -> N
 def refuse_agent_operator_only_change(ctx: Any, changed_paths: Iterable[str]) -> None:
     """Refuse a config write from a connection the gateway recognizes as an agent's.
 
-    Applied to the *computed* diff of every config writer (``commit_config``),
+    ``unbound`` is refused the setup-proposal roots only
+    (``config_roots.UNBOUND_REFUSED_PROPOSAL_ROOTS``: ``agents``, ``bindings``,
+    ``session_access``); a connection with no binding (the operator) is not
+    refused anything here. Applied to the *computed* diff of every config writer
+    (``commit_config``),
     so a full-replace (``config.apply``), a merge patch or an onboarding
     mutation cannot carry what a ``config.set`` of the same path would be
     refused. Covers ``config_roots.AGENT_REFUSED_CONFIG_ROOTS`` too (model and
     embedding endpoints, budgets, agent definitions). ``trading`` is refused
     for an unbound connection too (``rpc_config._refuse_agent_trading_paths``).
     """
-    from agentos.gateway.agent_surface import recognized_agent
+    from agentos.config_roots import UNBOUND_REFUSED_PROPOSAL_ROOTS
+    from agentos.gateway.agent_surface import agent_binding, recognized_agent
 
+    if agent_binding(ctx) is None:
+        return
     if recognized_agent(ctx) is None:
+        # ``unbound`` (the console that proved no operator): only the roots an
+        # agent may change through a setup proposal and nowhere else.
+        gated = sorted(
+            {
+                str(p)
+                for p in changed_paths
+                if p and touches_root(str(p), UNBOUND_REFUSED_PROPOSAL_ROOTS)
+            }
+        )
+        if gated:
+            raise ValueError(
+                "these settings change through a setup proposal or the operator's own "
+                "connection; this connection has not proved the operator and cannot set "
+                + ", ".join(gated)
+            )
         return
     paths = {str(p) for p in changed_paths}
     touched = sorted(

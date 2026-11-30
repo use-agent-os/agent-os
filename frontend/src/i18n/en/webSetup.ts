@@ -1,0 +1,176 @@
+import { defineNamespace } from '../registry'
+
+/** Setup approval cards: an agent's request to change agents, routes or session access. */
+export const webSetup = defineNamespace('webSetup', {
+  cardTitle: 'Setup request',
+  cardLabel: 'Setup request from {agent}: {status}',
+  requestedBy: 'Requested by',
+  inSession: 'in chat {session}',
+  openChat: 'Open the chat',
+
+  // Status
+  statusPending: 'Waiting for you',
+  statusApproved: 'Applying…',
+  statusApplied: 'Applied',
+  statusDenied: 'Denied',
+  statusExpired: 'Expired',
+  statusFailed: 'Failed',
+  statusStale: 'Out of date',
+  expiresIn: 'Expires in {time}',
+  minutes_one: '{count} minute',
+  minutes_other: '{count} minutes',
+  expiresAt: 'Expires at {time}',
+  decidedAt: 'Decided at {time}',
+
+  // The agent's words and the facts
+  untrustedLabel: "Agent's words, not verified",
+  untrustedHint: 'Check them against the exact changes below. Only those are written.',
+  risksTitle: 'Check before approving',
+  operationsTitle: 'What it asks for',
+  affectedTitle: 'Affects',
+  affectedAgents: 'Agents',
+  affectedChannels: 'Channels',
+  changesTitle: 'Exact changes',
+  noChanges: 'No config changes.',
+  rawDiff: 'Raw diff (JSON)',
+  diffFields_one: '{count} field',
+  diffFields_other: '{count} fields',
+  diffNew: 'new',
+  diffRemoved: 'removed',
+  diffChanged: 'changed',
+  diffAddedMark: 'Added',
+  diffRemovedMark: 'Removed',
+  diffBefore: 'Before',
+  diffAfter: 'After',
+  sectionAgents: 'Agent',
+  sectionBindings: 'Chat route',
+  sectionSessionAccess: 'Session access',
+  sectionOther: 'Setting',
+  opAgentCreate: 'Create an agent',
+  opTeamCreate: 'Create a team',
+  opBindingAdd: 'Route a chat to an agent',
+  opBindingRemove: 'Remove a chat route',
+  opAgentSet: 'Change an agent',
+  opSessionAccessSet: 'Change session access',
+  opUnknown: 'Unknown operation',
+  notWritten: 'not in the exact changes',
+  notWrittenHint:
+    'The agent filed this field, but it is not part of the exact changes below (for example a role only seeds files in the new workspace).',
+
+  // Actions
+  approve: 'Approve',
+  approving: 'Applying…',
+  deny: 'Deny',
+  denyConfirm: 'Deny request',
+  denyReasonLabel: 'Reason (optional, kept in the record)',
+  cancel: 'Cancel',
+  edit: 'Edit',
+  editHint:
+    'Opens the new-agent form with these values. Saving applies it as your own change and denies this request.',
+  decisionFailed: "Couldn't decide: {message}",
+  errHash: 'This request changed after you opened it. The card was reloaded: review it again.',
+  errExpired: 'This request expired.',
+  errAlreadyDecided: 'This request was already decided.',
+  errOperator: 'This connection cannot decide. Unlock approvals first.',
+  errConsole:
+    'This request can only be decided in the console: it widens session access or changes the requesting agent itself.',
+  errNoApprovers: 'That channel has no setup approver that takes a code.',
+  errApprover: 'Choose which approver the code is for.',
+  errCodeLimit: 'Too many codes for this request. Wait for one to expire.',
+  errStale: 'The configuration changed since this was requested. Nothing was written.',
+  errDoctor: 'Applying it would leave the configuration with errors. Nothing was written.',
+
+  // Results
+  resultApplied: 'Applied',
+  resultAppliedBody: 'The changes were written.',
+  resultRestartTitle: 'Restart required',
+  resultRestartBody:
+    'The changes take effect after the gateway restarts. Active chats finish first.',
+  restartNow: 'Restart now',
+  restarting: 'Restarting…',
+  restartRequested: 'Restart requested',
+  restartFailed: "Couldn't restart: {message}",
+  resultDenied: 'Denied',
+  resultDeniedReason: 'Reason: {reason}',
+  resultFailed: 'Not applied',
+  resultFailedBody: 'Nothing was written. {reason}',
+  resultExpired: 'Nobody decided in time. Nothing was written.',
+  resultStaleTitle: 'Out of date',
+  resultStaleBody:
+    'The configuration changed after the agent asked, so the request no longer applies. Nothing was written.',
+  repropose: 'Ask the agent to propose again',
+  reproposing: 'Asking…',
+  reproposeSent: 'Asked',
+  reproposeMessage:
+    'The setup request {id} is out of date because the configuration changed. Please propose it again.',
+  reproposeFailed: "Couldn't send: {message}",
+
+  // Operator proof
+  lockedTitle: 'Approvals are locked in this browser',
+  lockedBody:
+    'You can read the request, but only the operator can decide it. Unlock approvals with the operator secret.',
+  unlock: 'Unlock approvals',
+  unlockTitle: 'Unlock approvals',
+  unlockBody:
+    'Run agentos console --unlock in your terminal and open the single-use link it prints, or paste the gateway’s operator secret. It stays in this tab (session storage) and is sent only over the WebSocket.',
+  unlockWhere:
+    'The secret is the file wallets/operator.secret in the AgentOS state folder. A link works once and for two minutes.',
+  unlockLink: 'Unlock approvals to decide this',
+  unlockHere: 'Unlock approvals above',
+  unlockLinkInvalidTitle: 'That unlock link was already used or has expired',
+  unlockLinkInvalidBody: 'Run agentos console --unlock again for a new one.',
+  unlockLinkUnusableTitle: 'That unlock link can’t be used here',
+  unlockLinkUnusableBody:
+    'This console is connected to a remote gateway, and an unlock link only works for the gateway that serves the page. Open the link on the gateway’s own machine, or paste the operator secret.',
+  unlockField: 'Operator secret',
+  unlockSubmit: 'Unlock',
+  unlockWorking: 'Unlocking…',
+  unlockRejectedTitle: 'That secret was not accepted',
+  unlockRejectedBody:
+    'The secret changes every time the gateway restarts. Copy the current one, or run agentos console --unlock again.',
+  unlockBusyTitle: 'An agent command is running',
+  unlockBusyBody:
+    'While an agent runs a command the gateway will not trust this browser as the operator. Try again when it finishes.',
+  unlockRetry: 'Try again',
+  unlockedTitle: 'Approvals are unlocked',
+  lock: 'Lock again',
+  editLocked: 'Unlock to edit',
+  editLockedAgents:
+    'Unlock approvals to edit agents: this browser has not proved it is the operator.',
+
+  // Chat channels
+  consoleOnlyTitle: 'Approve here: chat channels can’t approve this',
+  consoleOnlyBody:
+    'It widens session access or changes the requesting agent itself, so a chat button or code is refused.',
+  decidedByChannel: 'Approved by {sender} on {channel}',
+  deniedByChannel: 'Denied by {sender} on {channel}',
+  decidedByChannelCode: 'Approved by {sender} on {channel} with a one-time code',
+  codeTitle: 'Approve from email',
+  codeBody:
+    'Get a one-time code, then send /approve-setup {id} <code> from the approver’s address. It works once, for one approver.',
+  codeChannel: 'Channel',
+  codeApprover: 'Approver',
+  codeGet: 'Get a code',
+  codeGetting: 'Getting…',
+  codeShownOnce: 'Shown once. Close this and it is gone.',
+  codeExpires: 'Valid for {time} for {approver} on {channel}, {attempts} tries.',
+  codeCopy: 'Copy the command',
+  codeCopied: 'Copied',
+  codeDone: 'Done',
+  codeFailed: "Couldn't get a code: {message}",
+
+  // Lists
+  inboxKind: 'Setup request',
+  inboxRowTitle: 'Asked by {agent}',
+  inboxTitle: 'Setup requests',
+  inboxHint: 'Agents asking to change agents, routes or session access',
+  dockLabel: 'Setup requests in this chat',
+
+  // Edit form banner
+  editBannerTitle: 'Prefilled from setup request {id}',
+  editBannerBody: 'Saving applies it as your own change and denies the request.',
+  editBannerMissing: 'This form has no input for: {fields}. They are not carried over.',
+  editDenyReason: 'Edited and applied by the operator',
+  editDenyFailed:
+    'The agent was saved, but request {id} could not be closed: {message}. Deny it from its card.',
+} as const)

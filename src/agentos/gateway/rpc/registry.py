@@ -69,6 +69,9 @@ class RpcContext:
     memory_retrievers: dict[str, Any] = field(default_factory=dict)
     originating_envelope: Any = None  # Channel RouteEnvelope for RPC side effects
     model_catalog: Any = None  # Boot-fetched ModelCatalog instance
+    #: Gives the calling connection operator standing for the rest of its life
+    #: (``operator.unlock.redeem``). ``None`` where there is no live connection.
+    grant_operator: Callable[[], None] | None = None
 
 
 @dataclass

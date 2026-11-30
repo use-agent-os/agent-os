@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readTradingSessionFiled, writeTradingAgentVersion } from '~/stores/trading-ui'
+import { useOperatorStanding } from '@/lib/operator-standing'
 import { TRADING_AGENT_VERSION } from './agent'
 import { WALLET } from '../test-utils'
 import { useTradingSession } from './useTradingSession'
@@ -120,5 +121,37 @@ describe('useTradingSession filing', () => {
     expect(last.knowledge).toContain(
       `Other wallets, only when the user names them: Main (${WALLET.address})`,
     )
+  })
+})
+
+describe('useTradingSession agent registry write', () => {
+  const CTX = { wallets: [WALLET], chains: [8453], limits: null }
+  const writes = () =>
+    rpcCall.mock.calls.map(([m]) => m).filter((m) => String(m).startsWith('agents.'))
+
+  beforeEach(() => {
+    localStorage.clear() // no version stamp: the desk wants to write its agent
+    rpcCall.mockReset()
+    rpcCall.mockImplementation(async (method: string) =>
+      method === 'agents.list' ? { agents: [] } : {},
+    )
+  })
+  afterEach(() => {
+    useOperatorStanding.setState({ known: false, proved: false, via: null, presented: false })
+  })
+
+  it('leaves the registry alone when this app is not the gateway’s operator', async () => {
+    useOperatorStanding.setState({ known: true, proved: false, via: 'unbound', presented: false })
+    renderHook(() => useTradingSession(CTX), { wrapper })
+    await flush()
+    expect(writes()).toEqual([])
+  })
+
+  it('writes it when this app is the operator', async () => {
+    useOperatorStanding.setState({ known: true, proved: true, via: null, presented: true })
+    renderHook(() => useTradingSession(CTX), { wrapper })
+    await flush()
+    await flush()
+    expect(writes()).toContain('agents.create')
   })
 })

@@ -936,6 +936,14 @@ agentos agents list --tree                        # team members under their coo
 # Route one Telegram group of the "personal" bot to the ops agent (restart after).
 agentos agents bind --agent ops --channel telegram --account personal --peer-kind group --peer -1001234567890
 agentos agents bindings --json
+# The web console decides setup proposals only after an unlock: `agentos console --unlock` asks the
+# running gateway for a single-use nonce (2 minutes) and prints a link with only #unlock=<nonce>
+# (local gateway, your own terminal only; an agent session is refused). Never print it, paste it
+# or send it anywhere. Without it the console reads proposals but cannot decide them or edit
+# agents, routes and session access.
+agentos console            # the console link, no secret
+agentos console --unlock   # the unlock link (operator only; printed, never opened: --open is refused with it)
+agentos console --lock-all # revoke every console session proof (operator only)
 # Which sessions agents' session tools reach (operator CLI/web exempt), and
 # which agents may spawn/message each other. Defaults are fully open:
 agentos config set session_access.visibility tree   # all|agent|tree|self

@@ -69,7 +69,11 @@ def test_challenge_carries_nonce_and_server_timestamp_and_hello_echoes_it() -> N
         ws.send_json(_connect())
         hello = ws.receive_json()
         assert hello["type"] == "hello-ok"
-        assert hello["auth"] == {"nonce": nonce}
+        # The nonce, plus where this connection stands (no secret in it).
+        assert hello["auth"] == {
+            "nonce": nonce,
+            "operator": {"proved": False, "via": "unbound", "presented": False},
+        }
 
         # The nonce stays on the connection object for a signed-connect flow.
         conn = get_registry().get(hello["server"]["conn_id"])

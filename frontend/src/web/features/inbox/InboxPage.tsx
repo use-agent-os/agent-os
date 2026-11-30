@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   ChevronDown,
+  ClipboardCheck,
   Clock,
   CloudOff,
   Copy,
@@ -15,6 +16,7 @@ import { toast } from 'sonner'
 import { useRpc } from '@/app/providers'
 import { formatNumber, getLocale, t, tPlural } from '@/i18n'
 import '@/i18n/en/webPagesOverview'
+import '@/i18n/en/webSetup'
 import { composeAskAnswer, type AskQuestion } from '@/lib/ask-questions'
 import type { AttentionItem, AttentionKind } from '@/lib/attention-inbox'
 import { copyWithFallback } from '@/lib/clipboard'
@@ -46,6 +48,7 @@ import {
   type Presence,
 } from '@/web/features/home/overview-ui'
 import { ApprovalCard } from '@/web/shell/ApprovalTray'
+import { SetupProposalCard } from '@/web/features/setup/SetupProposalCard'
 import { sessionKeyToPath } from '@/web/shell/session-url'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import '@/web/styles/page-inbox.css'
@@ -103,6 +106,13 @@ const GROUPS: readonly {
     title: () => t('webPagesOverview.inboxApprovals'),
     hint: () => t('webPagesOverview.inboxGroupApprovalsHint'),
     icon: <ShieldAlert />,
+    tone: 'warn',
+  },
+  {
+    kind: 'setup',
+    title: () => t('webSetup.inboxTitle'),
+    hint: () => t('webSetup.inboxHint'),
+    icon: <ClipboardCheck />,
     tone: 'warn',
   },
   {
@@ -278,6 +288,24 @@ function ApprovalItem({
       >
         {t('webPagesOverview.inboxApprovalSettings')}
       </Link>
+    </ItemRow>
+  )
+}
+
+function SetupItem({ item, open, onToggle }: RowProps) {
+  const proposal = item.setup
+  if (!proposal) return null
+  return (
+    <ItemRow
+      // The row's title is ours, not the agent's words: those stay inside the card.
+      item={{ ...item, title: t('webSetup.inboxRowTitle', { agent: proposal.requester.agentId }) }}
+      icon={<ClipboardCheck />}
+      kind={t('webSetup.inboxKind')}
+      tone="warn"
+      open={open}
+      onToggle={onToggle}
+    >
+      <SetupProposalCard proposal={proposal} context="inbox" />
     </ItemRow>
   )
 }
@@ -648,6 +676,7 @@ export function InboxPage() {
     const onToggle = () => setToggled((prev) => ({ ...prev, [item.id]: !open }))
     if (item.kind === 'approval')
       return <ApprovalItem item={item} highlight={highlight} open={open} onToggle={onToggle} />
+    if (item.kind === 'setup') return <SetupItem item={item} open={open} onToggle={onToggle} />
     if (item.kind === 'question')
       return <QuestionItem item={item} answer={answer} open={open} onToggle={onToggle} />
     if (item.issue)

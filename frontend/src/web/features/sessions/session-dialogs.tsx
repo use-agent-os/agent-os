@@ -6,7 +6,9 @@ import { toast } from 'sonner'
 import { useRpc } from '@/app/providers'
 import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webPagesWork'
+import '@/i18n/en/webSetup'
 import { blockedBecause, gate, requireConnection, type Gate } from '@/lib/disabled-reason'
+import { useOperatorStanding } from '@/lib/operator-standing'
 import type { RpcState } from '@/lib/ws-rpc'
 import { Button } from '@/web/components/ui/button'
 import {
@@ -159,9 +161,12 @@ export function NewSessionDialog({
 
   const creatingAgent = agent === NEW_AGENT
   const agentId = creatingAgent ? newAgentId.trim().toLowerCase() : agent
+  // Creating an agent writes the registry: a console that proved no operator is refused.
+  const registryLocked = useOperatorStanding((s) => s.known && !s.proved)
   const startGate = gate(
     requireConnection(connection),
     !agentId ? blockedBecause(t('webPagesWork.newNeedsAgent')) : null,
+    creatingAgent && registryLocked ? blockedBecause(t('webSetup.editLockedAgents')) : null,
     creatingAgent && agentId && !AGENT_ID.test(agentId)
       ? blockedBecause(t('webPagesWork.newAgentInvalid'))
       : null,

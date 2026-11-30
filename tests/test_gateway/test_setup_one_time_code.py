@@ -506,3 +506,18 @@ async def test_only_an_email_entry_can_be_minted_a_code(rig: Rig) -> None:
             await rig.approvals.mint_code(view["id"], channel=channel)
         assert refused.value.code == "no_approvers"
     assert rig.approvals.codes._entries == {}
+
+
+async def test_the_console_lists_the_code_channels_and_their_approvers(
+    rig: Rig, installed: None
+) -> None:
+    res = await get_dispatcher().dispatch("r2", "setup.approvers.list", {}, _ctx(rig))
+
+    assert res.ok is True, res.error
+    assert res.payload == {"codeChannels": [{"channel": "mail", "approvers": [EMAIL_APPROVER]}]}
+
+
+async def test_an_agent_cannot_list_the_approvers(rig: Rig, installed: None) -> None:
+    ctx = _ctx(rig, AgentBinding(via="token", agent_id="main", session_key="agent:main:c"))
+    res = await get_dispatcher().dispatch("r2", "setup.approvers.list", {}, ctx)
+    assert res.ok is False and res.error.code == "setup.operator_required"

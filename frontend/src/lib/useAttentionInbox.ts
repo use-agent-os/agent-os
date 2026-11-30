@@ -15,6 +15,7 @@
 import { useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useApprovals } from '@/services/approval-monitor'
+import { useSetupPending } from '@/lib/useSetupPending'
 import { useConnection } from '@/stores/connection'
 import { attentionCount, buildAttentionItems, type AttentionItem } from '@/lib/attention-inbox'
 import { usePendingQuestions } from '@/lib/pending-questions'
@@ -69,9 +70,10 @@ export function useAttentionInbox(host?: AttentionHost): AttentionInbox {
   const approvals = useApprovals((s) => s.pending)
   const questions = usePendingQuestions((s) => s.items)
   const dismissed = useDismissedIssues((s) => s.ids)
+  const setups = useSetupPending()
   const issues = useRuntimeIssues(host)
   return useMemo(() => {
-    const items = buildAttentionItems({ approvals, questions, issues, dismissed })
+    const items = buildAttentionItems({ approvals, questions, issues, dismissed, setups })
     return { items, count: attentionCount(items), issues }
-  }, [approvals, questions, issues, dismissed])
+  }, [approvals, questions, issues, dismissed, setups])
 }

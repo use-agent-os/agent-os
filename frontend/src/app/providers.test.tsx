@@ -5,11 +5,19 @@ import { AppProviders } from './providers'
 // Class instance methods delegate to shared spies so tests can assert on
 // connect regardless of which WsRpcClient instance AppProviders creates.
 const connectMock = vi.fn()
+const onMock = vi.fn<(event: string, handler: (...args: unknown[]) => void) => () => void>(
+  () => () => {},
+)
+const callMock = vi.fn().mockResolvedValue({})
 vi.mock('@/lib/ws-rpc', () => ({
   WsRpcClient: class {
     connect = connectMock
     disconnect = vi.fn()
-    on = vi.fn(() => () => {})
+    on = onMock
+    call = callMock
+    currentUrl = 'ws://127.0.0.1:18791/ws'
+    methods = null
+    state = 'connected'
   },
 }))
 
@@ -50,7 +58,14 @@ function setLocation(href: string) {
   const url = new URL(href)
   Object.defineProperty(window, 'location', {
     configurable: true,
-    value: { href: url.href, protocol: url.protocol, host: url.host },
+    value: {
+      href: url.href,
+      protocol: url.protocol,
+      host: url.host,
+      hash: url.hash,
+      pathname: url.pathname,
+      search: url.search,
+    },
   })
 }
 
@@ -59,6 +74,10 @@ describe('AppProviders connection settings', () => {
     vi.unstubAllGlobals()
     localStorage.clear()
     sessionStorage.clear()
+    connectMock.mockClear()
+    callMock.mockReset()
+    callMock.mockResolvedValue({})
+    onMock.mockClear()
     setLocation('http://localhost:3000/')
   })
 
@@ -115,6 +134,59 @@ describe('AppProviders connection settings', () => {
     await waitFor(() =>
       expect(connectMock).toHaveBeenCalledWith('wss://console.example.com/ws', undefined),
     )
+  })
+
+  it('sends the operator proof to the console’s own loopback gateway, and only there', async () => {
+    stubFetchOk()
+    sessionStorage.setItem('agentos.operatorProof', 'tab-proof')
+    sessionStorage.setItem('agentos.operatorSecret', 's3cret')
+    setLocation('http://127.0.0.1:18791/control/')
+    const own = renderProviders()
+    await waitFor(() =>
+      expect(connectMock).toHaveBeenCalledWith('ws://127.0.0.1:18791/ws', undefined, {
+        operatorSecret: 's3cret',
+        operatorProof: 'tab-proof',
+      }),
+    )
+    own.unmount()
+    connectMock.mockClear()
+    // A gateway the user configured elsewhere gets neither.
+    localStorage.setItem('agentos.wsUrl', 'ws://10.0.0.5:19999/ws')
+    renderProviders()
+    await waitFor(() =>
+      expect(connectMock).toHaveBeenCalledWith('ws://10.0.0.5:19999/ws', undefined),
+    )
+    expect(JSON.stringify(connectMock.mock.calls.at(-1))).not.toMatch(/s3cret|tab-proof/)
+  })
+
+  it('does not send the proof when the page is not the gateway’s own origin', async () => {
+    stubFetchOk() // ws://127.0.0.1:18791 while the page is localhost:3000 (a dev server)
+    sessionStorage.setItem('agentos.operatorProof', 'tab-proof')
+    renderProviders()
+    await waitFor(() =>
+      expect(connectMock).toHaveBeenCalledWith('ws://127.0.0.1:18791/ws', undefined),
+    )
+  })
+
+  it('redeems an unlock link’s nonce after the first hello and removes it from the address', async () => {
+    stubFetchOk()
+    setLocation('http://127.0.0.1:18791/control/#unlock=one-shot')
+    window.history.replaceState = vi.fn()
+    callMock.mockResolvedValue({ proof: 'tab-proof' })
+    renderProviders()
+    await waitFor(() => expect(connectMock).toHaveBeenCalled())
+    // Nothing is sent before a hello; the nonce is never part of the handshake.
+    expect(callMock).not.toHaveBeenCalledWith('operator.unlock.redeem', expect.anything())
+    expect(JSON.stringify(connectMock.mock.calls)).not.toContain('one-shot')
+    const hello = onMock.mock.calls.filter(([event]) => event === '_hello').map(([, h]) => h)
+    hello.forEach((handler) => handler({ auth: { operator: { proved: false, via: 'unbound' } } }))
+    await waitFor(() =>
+      expect(callMock).toHaveBeenCalledWith('operator.unlock.redeem', { nonce: 'one-shot' }),
+    )
+    await waitFor(() => expect(sessionStorage.getItem('agentos.operatorProof')).toBe('tab-proof'))
+    expect(
+      callMock.mock.calls.filter(([method]) => method === 'operator.unlock.redeem'),
+    ).toHaveLength(1)
   })
 
   it('renders the shell and connects when bootstrap responds non-ok', async () => {

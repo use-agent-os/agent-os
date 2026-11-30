@@ -54,21 +54,23 @@ def _refuse_agent_caller(ctx: RpcContext, action: str, *, root: str = "agents") 
     ``agents`` is refused to an agent's config RPC writes
     (``agentos.config_roots.AGENT_REFUSED_CONFIG_ROOTS``); these RPCs write it
     through the registry rather than ``commit_config``, so they apply the same
-    gate themselves. A connection the gateway recognizes
-    as an agent's is refused; the user's console (``unbound``) and the
-    operator are not.
+    gate themselves. Any agent binding is refused, ``unbound`` included: the
+    console that proved no operator is read-only for these, so a setup
+    proposal cannot be walked around. The operator and a console that proved
+    the operator file (``operatorSecret``) are not.
     """
-    from agentos.gateway.agent_surface import recognized_agent
+    from agentos.gateway.agent_surface import agent_binding
     from agentos.gateway.config_commit import refuse_agent_operator_only_change
 
     try:
         refuse_agent_operator_only_change(ctx, {root})
     except ValueError as exc:
-        binding = recognized_agent(ctx)
+        binding = agent_binding(ctx)
         raise RpcHandlerError(
             "agent.operator_required",
-            f"{action} is the user's to do; an agent cannot change agent definitions or routing. "
-            "Ask the user to do it in the app or with `agentos agents`.",
+            f"{action} is the user's to do; an agent cannot change agent definitions or routing, "
+            "and a console that has not unlocked approvals cannot either. Ask the user to do it "
+            "in the app or with `agentos agents`, or to unlock the console.",
             details=binding.to_dict() if binding is not None else None,
         ) from exc
 
@@ -500,6 +502,31 @@ async def _handle_agents_files_get(params: dict | None, ctx: RpcContext) -> dict
     return cast(dict, content)
 
 
+def _refuse_foreign_agent_files(ctx: RpcContext, agent_id: str) -> None:
+    """An agent binding may write its own definition files only.
+
+    The files (``AGENTS.md``, ``SOUL.md``, ...) are another agent's system
+    prompt; rewriting them is the same widening as ``agents.update``. Any
+    binding other than the target agent itself is refused, ``unbound``
+    (a console that proved no operator) included: it has no agent of its own.
+    The operator is not refused.
+    """
+    from agentos.gateway.agent_surface import agent_binding
+
+    binding = agent_binding(ctx)
+    if binding is None:
+        return
+    if binding.agent_id and normalize_agent_id(binding.agent_id) == agent_id:
+        return
+    raise RpcHandlerError(
+        "agent.operator_required",
+        "Writing another agent's files is the user's to do; an agent cannot, and a console "
+        "that has not unlocked approvals cannot either. Ask the user to do it in the app, or "
+        "to unlock the console.",
+        details=binding.to_dict(),
+    )
+
+
 @_d.method("agents.files.set")
 async def _handle_agents_files_set(params: dict | None, ctx: RpcContext) -> dict:
     if not isinstance(params, dict):
@@ -520,6 +547,7 @@ async def _handle_agents_files_set(params: dict | None, ctx: RpcContext) -> dict
         )
 
     content = params["content"]
+    _refuse_foreign_agent_files(ctx, normalize_agent_id(params["agentId"]))
 
     agent_registry = getattr(ctx, "agent_registry", None)
     if agent_registry is None:

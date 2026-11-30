@@ -124,7 +124,12 @@ async def propose_setup(summary: str, changes: list[dict[str, Any]]) -> str:
         raise ToolError(str(exc)) from exc
     expires = datetime.fromtimestamp(int(view["expiresAt"]) / 1000, tz=UTC).isoformat()
     channels = _approval_channels(service)
-    where = "in the AgentOS console (the approval card)"
+    where = (
+        "in the AgentOS console (the approval card; the desktop app decides directly, the "
+        "web console first needs the user to run `agentos console --unlock` in their own "
+        "terminal and open the link it prints. You cannot do that for them and must never "
+        "ask for or repeat a link or secret)"
+    )
     approve_in = ["console"]
     if view.get("requiresConsole"):
         where += (

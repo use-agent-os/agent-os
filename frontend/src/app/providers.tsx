@@ -3,6 +3,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from '
 import { fallbackBootstrap, fetchBootstrap, resolveWsUrl, type Bootstrap } from '@/lib/bootstrap'
 import { WsRpcClient } from '@/lib/ws-rpc'
 import { useConnection } from '@/stores/connection'
+import { connectWithOperatorProof } from '@/lib/operator-connect'
 import { initTheme } from '@/stores/theme'
 import { initLocale, t } from '@/i18n'
 import { approvalMonitor } from '@/services/approval-monitor'
@@ -61,6 +62,16 @@ export function AppProviders({
     const unbindQuestions = bindPendingQuestions(rpc)
     // Questions asked before this connection (a reload, a reconnect).
     const offQuestionsLoad = rpc.on('_hello', () => void loadPendingQuestions(rpc))
+    // Setup proposals an agent filed, and whether this console is the operator
+    // (the gateway says so in its hello). Loaded on the first hello: the
+    // initial bundle only holds the small store the attention badge reads.
+    let stopSetup: (() => void) | null = null
+    const offSetup = rpc.on('_hello', (hello) => {
+      offSetup()
+      void import('@/lib/setup-sync').then((m) => {
+        if (!cancelled) stopSetup = m.startSetupSync(rpc, hello)
+      })
+    })
     fetchBootstrap()
       // Legacy served bootstrap inline (it could not fail): the shell always
       // rendered and _autoConnect used the location-derived default WS URL with
@@ -80,7 +91,9 @@ export function AppProviders({
         // it unchanged). Otherwise use the server-computed ws_url, but restore
         // the legacy location-derived scheme when a proxy drops x-forwarded-proto
         // and downgrades a same-host https page to ws:// (resolveWsUrl).
-        rpc.connect(storedUrl || resolveWsUrl(b.ws_url), token || undefined)
+        const url = storedUrl || resolveWsUrl(b.ws_url)
+        // The proof goes to the console's own loopback/TLS gateway only.
+        connectWithOperatorProof(rpc, url, token, () => !cancelled)
       })
     return () => {
       cancelled = true
@@ -89,6 +102,8 @@ export function AppProviders({
       unbindSignals()
       unbindQuestions()
       offQuestionsLoad()
+      offSetup()
+      stopSetup?.()
       rpc.disconnect()
     }
   }, [rpc])

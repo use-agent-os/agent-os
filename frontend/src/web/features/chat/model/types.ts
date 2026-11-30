@@ -59,6 +59,8 @@ export type Item =
   | (ItemBase & { kind: 'card'; category: string; artifact: Artifact })
   | (ItemBase & { kind: 'plan'; plan: string; toolUseId: string })
   | (ItemBase & { kind: 'ask'; toolUseId: string; payload: unknown })
+  /** The proposal a `propose_setup` call filed; the card reads it by id. */
+  | (ItemBase & { kind: 'setup'; toolUseId: string; proposalId: string })
   | (ItemBase & { kind: 'acp'; toolUseId: string; args: unknown; result: unknown })
   | (ItemBase & { kind: 'compaction'; summary: string; removedCount?: number })
   | (ItemBase & { kind: 'routerDecision'; tier: string | null; model: string })

@@ -350,6 +350,7 @@ const REPLY_KINDS = new Set<Item['kind']>([
   'thinkingRef',
   'plan',
   'ask',
+  'setup',
   'acp',
   'artifact',
   'card',

@@ -339,8 +339,8 @@ Where you can approve:
   and a free-text "yes" never approves.
 - **Email**, with a one-time code that only the console shows: send
   `/approve-setup <id> <code>` from a listed address. The code is never sent over
-  a channel. The `setup.proposals.code` RPC mints it; the console card that shows it
-  comes with the console work for setup proposals.
+  a channel. The `setup.proposals.code` RPC mints it; the card in the web console and the
+  desktop app (**Approve from email**) shows it once.
 
 Some proposals can only be decided in the console: those that widen `session_access`,
 and those where the requesting agent changes its own definition, its own routes or an
@@ -352,6 +352,45 @@ Whichever way it is decided, the other surfaces follow: the cards in chat are
 rewritten as approved, denied or expired, and an old button is refused. A decision
 from a channel is recorded on the proposal as `decidedBy` with `surface`
 `channel` (or `channel_code`), the channel entry's name and the approver's user id.
+
+### The approval card
+
+The operator decides on a card in the web console (inline in the chat that asked,
+and in the Inbox) and in the desktop app (above that chat's composer, and in
+**Needs you**). The flow, end to end:
+
+1. You ask an agent in chat: "set up a research team and send our work group to
+   it". The agent files one proposal and says it is waiting for your approval.
+2. A card appears in that chat and in the Inbox. It shows the agent's one-line
+   summary in a set-apart box marked as its own words (plain text, never rendered
+   as markdown or HTML), the risk notes (for example `moves telegram
+   group=-1001234567890 from main to research-coordinator`) in a warning box, the
+   typed operations, the agents (with their avatars) and channels it touches, the
+   exact config diff (new entries folded; changes show before and after with `−` and
+   `+` signs, and the raw JSON is one click away), who asked (agent and chat), and
+   a countdown to its 30-minute expiry.
+3. **Approve** sends the proposal id and the content hash the card showed;
+   **Deny** takes an optional reason. **Edit** opens Settings › Agents with the
+   new-agent form prefilled from an `agent.create` change; saving applies it as
+   your own change and denies the request. Edit appears only where a form exists
+   (agents); teams, routes and session access are approved or denied as filed.
+4. The card then shows the result: **Applied** (with **Restart required** and a
+   **Restart now** button that does a safe restart, draining active chats first),
+   **Denied** with the reason, **Failed** with the cause, **Expired**, or **Out of
+   date** (the config changed after the agent asked; nothing was written, and
+   **Ask the agent to propose again** sends that into the chat).
+
+![A pending setup request in the web console: the agent's words in a set-apart box, a warning that it moves a Telegram group, the operations, the agents it affects with avatars, the exact diff and Approve / Deny](assets/setup-approvals/web-card-inline-pending-dark.png)
+
+In the web console, deciding needs an unlock: until you open the single-use link
+`agentos console --unlock` prints (copy it into your browser; it is never opened for you; or paste the operator secret), the card says
+**Approvals are locked in this browser** and its buttons are disabled; the page's one
+unlock bar sits under the header. Settings › Agents is read-only the same way. `agentos console --lock-all` locks every unlocked tab again. The
+desktop app holds the secret for a gateway it started and decides without it. A
+request that only the console may decide says "Approve here: chat channels can't
+approve this"; a decided card says who decided it ("Approved by ... on <channel>").
+See [`web-ui.md`](web-ui.md#setup-requests) and
+[`cli.md`](cli.md#setup-proposals-setupproposals).
 
 ## Use an Agent With Sessions
 

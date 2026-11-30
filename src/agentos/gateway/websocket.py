@@ -8,7 +8,7 @@ import json
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import structlog
@@ -1257,7 +1257,7 @@ async def _handshake(
         limiter.record_success(client_ip, TOKEN_SCOPE, origin=origin)
     # An agent's connection is marked as such for its whole life: the trading
     # handlers read this instead of trusting an ``initiator`` param.
-    from agentos.gateway.agent_surface import get_agent_surface
+    from agentos.gateway.agent_surface import get_agent_surface, operator_standing
     from agentos.gateway.peer_process import peer_is_descendant
 
     # Which process holds the other end, where the kernel can say: one the
@@ -1313,10 +1313,18 @@ async def _handshake(
                 max(0.0, float(getattr(config, "client_ws_keepalive_timeout_s", 120.0))) * 1000
             ),
         ),
-        auth={"nonce": nonce},
+        auth={"nonce": nonce, "operator": operator_standing(access, auth_params)},
     )
     await ws.send_text(hello.model_dump_json())
     return hello
+
+
+def _grant_operator(conn: WsConnection) -> None:
+    """Make *conn* the operator's: its later requests carry no agent binding.
+
+    Only ``operator.unlock.redeem`` calls this, after it has spent a nonce.
+    """
+    conn.access = replace(conn.access, agent=None)
 
 
 # ---------------------------------------------------------------------------
@@ -1739,6 +1747,7 @@ async def _receive_loop(
                 config=config,
                 provider_selector=provider_selector,
                 model_catalog=getattr(turn_runner, "_model_catalog", None),
+                grant_operator=functools.partial(_grant_operator, conn),
                 tool_registry=tool_registry,
                 subscription_manager=subscription_manager,
                 channel_manager=channel_manager,
