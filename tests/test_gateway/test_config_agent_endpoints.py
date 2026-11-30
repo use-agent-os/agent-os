@@ -327,3 +327,47 @@ def test_the_operators_file_writes_of_them_are_not_held() -> None:
     from agentos.gateway.config_commit import operator_only_paths
 
     assert operator_only_paths(["llm.base_url", "budgets.daily_limit", "agents"]) == []
+
+
+# -- bindings (which agent answers which chat) ---------------------------------
+
+BIND = {"agentId": "helper", "match": {"channel": "telegram", "peerKind": "group"}}
+
+
+@pytest.mark.parametrize("via", RECOGNIZED)
+def test_an_agent_cannot_commit_a_binding(config: GatewayConfig, via: str) -> None:
+    from agentos.gateway.config import AgentBinding as RoutingBinding
+    from agentos.gateway.config import BindingMatch
+
+    candidate = config.model_copy(deep=True)
+    candidate.bindings = [RoutingBinding(agent_id="helper", match=BindingMatch(channel="telegram"))]
+    with pytest.raises(ValueError, match="bindings"):
+        commit_config(_ctx(config, via), candidate, changed_paths={"heartbeat.enabled"})
+    assert config.bindings == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("via", RECOGNIZED)
+async def test_an_agent_cannot_add_or_remove_bindings(config: GatewayConfig, via: str) -> None:
+    res = await _agents_rpc(config, via, "agents.bindings.add", BIND)
+    assert not res.ok and res.error.code == "agent.operator_required"
+    assert config.bindings == []
+    await _agents_rpc(config, None, "agents.bindings.add", BIND)
+    res = await _agents_rpc(config, via, "agents.bindings.remove", {"agentId": "helper"})
+    assert not res.ok and res.error.code == "agent.operator_required"
+    assert len(config.bindings) == 1
+    # Reading them is not a write.
+    res = await _agents_rpc(config, via, "agents.bindings.list", {})
+    assert res.ok and len(res.payload["bindings"]) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("via", ["unbound", None])
+async def test_the_console_and_the_operator_manage_bindings(
+    config: GatewayConfig, via: str | None
+) -> None:
+    res = await _agents_rpc(config, via, "agents.bindings.add", BIND)
+    assert res.ok, res.error
+    res = await _agents_rpc(config, via, "agents.bindings.remove", BIND)
+    assert res.ok, res.error
+    assert config.bindings == []

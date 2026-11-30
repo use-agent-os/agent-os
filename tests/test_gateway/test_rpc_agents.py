@@ -355,3 +355,81 @@ async def test_agents_rpc_update_agent_dir_camelcase_persists() -> None:
 
     assert result.error is None, result.error
     assert cfg.agents[0].agent_dir == ".agentos/ops-dir"
+
+
+# -- agents.bindings.* ---------------------------------------------------------
+
+
+async def _call(cfg: GatewayConfig, registry: AgentRegistry, method: str, params):
+    return await get_dispatcher().dispatch("r1", method, params, _ctx(cfg, registry))
+
+
+@pytest.mark.asyncio
+async def test_agents_bindings_rpc_add_list_remove() -> None:
+    cfg = GatewayConfig()
+    registry = AgentRegistry(cfg, persist_changes=False)
+    await registry.create_agent(agent_id="ops")
+
+    added = await _call(
+        cfg,
+        registry,
+        "agents.bindings.add",
+        {
+            "agentId": "ops",
+            "match": {"channel": "telegram", "peerKind": "group", "peerId": "-100"},
+            "comment": "ops room",
+        },
+    )
+    assert added.error is None, added.error
+    assert added.payload == {
+        "binding": {
+            "index": 0,
+            "agentId": "ops",
+            "match": {"channel": "telegram", "peerKind": "group", "peerId": "-100"},
+            "tier": "peer",
+            "comment": "ops room",
+        },
+        "restartRequired": True,
+        "warnings": [],
+    }
+    ghost = await _call(
+        cfg, registry, "agents.bindings.add", {"agentId": "ghost", "match": {"channel": "slack"}}
+    )
+    assert ghost.error is None, ghost.error
+    assert ghost.payload["warnings"] and "does not exist" in ghost.payload["warnings"][0]
+
+    listed = await _call(cfg, registry, "agents.bindings.list", {"agentId": "ops"})
+    assert [b["agentId"] for b in listed.payload["bindings"]] == ["ops"]
+    agents = await _call(cfg, registry, "agents.list", {"includeBindings": True})
+    by_id = {a["id"]: a for a in agents.payload["agents"]}
+    assert len(by_id["ops"]["bindings"]) == 1 and by_id["main"]["bindings"] == []
+    plain = await _call(cfg, registry, "agents.list", {})
+    assert "bindings" not in plain.payload["agents"][1]
+
+    removed = await _call(cfg, registry, "agents.bindings.remove", {"agentId": "ghost"})
+    assert removed.error is None, removed.error
+    assert [b["agentId"] for b in removed.payload["removed"]] == ["ghost"]
+    assert [b.agent_id for b in cfg.bindings] == ["ops"]
+
+
+@pytest.mark.asyncio
+async def test_agents_bindings_rpc_errors() -> None:
+    cfg = GatewayConfig()
+    registry = AgentRegistry(cfg, persist_changes=False)
+    params = {"agentId": "ops", "match": {"channel": "telegram"}}
+    assert (await _call(cfg, registry, "agents.bindings.add", params)).error is None
+
+    dup = await _call(cfg, registry, "agents.bindings.add", {**params, "agentId": "x"})
+    assert dup.error is not None and dup.error.code == "agent.binding_exists"
+    missing = await _call(cfg, registry, "agents.bindings.remove", {"agentId": "nobody"})
+    assert missing.error is not None and missing.error.code == "agent.binding_not_found"
+    for bad in (
+        {"match": {"channel": "telegram"}},
+        {"agentId": "ops"},
+        {"agentId": "ops", "match": {"channel": "telegram", "role": "admin"}},
+        {"agentId": "ops", "match": {"channel": "telegram", "peerId": "1"}},
+    ):
+        result = await _call(cfg, registry, "agents.bindings.add", bad)
+        assert result.error is not None, bad
+    empty = await _call(cfg, registry, "agents.bindings.remove", {})
+    assert empty.error is not None

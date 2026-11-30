@@ -110,6 +110,9 @@ AGENT_REFUSED_CONFIG_ROOTS: tuple[str, ...] = (
     # Agent definitions: each one's tools, model, workspace and prompt
     # (``agents.create`` / ``agents.update`` write here).
     "agents",
+    # Which agent answers which chat: an agent re-pointing a chat at itself,
+    # or at one with wider tools (``agents.bindings.add`` writes here).
+    "bindings",
 )
 
 #: Endpoint fields inside the entries of a keyed collection: a provider
