@@ -217,9 +217,11 @@ function SessionRowItem({
     <span className="mac-session-dot" data-unread={unread} aria-hidden />
   )
 
-  const kidsText = kids
-    ? subagentCount(kids.count) + (kids.running ? `, ${t('session.tree.running')}` : '')
-    : ''
+  // Open, the subagents are on screen themselves: the count is for a closed row.
+  const kidsText =
+    kids && !kids.open
+      ? subagentCount(kids.count) + (kids.running ? `, ${t('session.tree.running')}` : '')
+      : ''
   const indent = { '--tree-indent': `${depth * TREE_INDENT}px` } as CSSProperties
 
   return (

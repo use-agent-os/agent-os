@@ -680,19 +680,30 @@
   .mac-session-twist {
     position: absolute;
     top: 0;
-    left: calc(var(--tree-indent, 0px) - 6px);
+    left: calc(var(--tree-indent, 0px) + var(--twist-gutter, -6px));
     display: inline-flex;
     align-items: center;
-    justify-content: flex-end;
     width: 18px;
     height: 26px;
-    padding-right: 1px;
+    padding-left: 6px;
     border-radius: 4px;
     color: var(--dim);
   }
-  /* In a project folder the row starts 12 px further in. */
+  /* A nested row has its whole step to the left of the avatar; a row in a
+     project folder starts 12 px further in. */
+  .mac-session-item[data-depth] .mac-session-twist {
+    --twist-gutter: -10px;
+  }
   .mac-session[data-nested='true'] ~ .mac-session-twist {
-    left: calc(var(--tree-indent, 0px) + 6px);
+    --twist-gutter: 4px;
+  }
+  .mac-session-item[data-depth] .mac-session[data-nested='true'] ~ .mac-session-twist {
+    --twist-gutter: 2px;
+  }
+  /* With nothing to say, a parent's state dot steps aside for its chevron;
+     a running light, an unread dot, a pin or an archive box stays. */
+  .mac-session-item[data-parent] .mac-session-dot:not([data-live='true'], [data-unread='true']) {
+    visibility: hidden;
   }
   .mac-session-twist:hover {
     color: var(--foreground);

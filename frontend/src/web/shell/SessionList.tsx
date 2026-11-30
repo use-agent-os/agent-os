@@ -871,7 +871,7 @@ function SessionItem(props: ItemProps) {
               'session-row group relative flex items-center rounded-[10px] transition-colors duration-[var(--duration-fast)]',
               current ? 'bg-surface-3 shadow-highlight' : 'hover:bg-surface-2',
             )}
-            style={{ paddingLeft: depth * 14 }}
+            style={{ paddingLeft: depth ? 20 + depth * 14 : 0 }}
             onKeyDown={onRowKeyDown}
           >
             {pinnedIndex >= 0 ? (
@@ -886,7 +886,11 @@ function SessionItem(props: ItemProps) {
                 onClick={toggle}
                 aria-expanded={expanded}
                 aria-label={expanded ? t('webShell.sessionCollapse') : t('webShell.sessionExpand')}
-                className="target -mr-1 inline-flex shrink-0 items-center justify-center rounded text-text-muted hover:text-text"
+                className={cn(
+                  'target -mr-1 inline-flex shrink-0 items-center justify-center rounded text-text-muted hover:text-text',
+                  // A nested parent's chevron sits in the indent: siblings stay aligned.
+                  depth > 0 && 'absolute z-10 -ml-5',
+                )}
               >
                 <ChevronRight
                   className={cn(
@@ -935,6 +939,7 @@ function SessionItem(props: ItemProps) {
                   onNavigate?.()
                 }}
                 aria-current={current ? 'page' : undefined}
+                title={label ?? undefined}
                 className="target flex min-w-0 flex-1 items-center gap-2.5 rounded-[10px] py-[7px] pr-2.5 pl-2 text-ui"
               >
                 {depth > 0 ? (

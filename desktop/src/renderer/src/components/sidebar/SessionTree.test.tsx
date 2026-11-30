@@ -1,0 +1,625 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter, useLocation } from 'react-router'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { childFromSessionRow } from '@/lib/session-panel/children'
+import type { ListedSession } from '@/lib/session-panel/session-rows'
+import { avatarFor, avatarId } from '@/lib/subagent-avatar'
+import { useSessionMarks } from '~/stores/session-marks'
+import { useSessionSelection } from '~/stores/session-selection'
+import { reloadSessionTree, useSessionTree } from '~/stores/session-tree'
+import { useSessionView } from '~/stores/session-view'
+import { useUi } from '~/stores/ui'
+import { SubagentRow } from '~/views/session/SubagentRow'
+import { DEFAULT_VIEW } from './logic'
+import { SessionList } from './SessionList'
+import { sessionPath } from './SessionRow'
+
+const rpcCall = vi.fn<(...args: unknown[]) => Promise<object>>(async () => ({}))
+const rpc = { call: rpcCall, waitForConnection: async () => {}, on: () => () => {} }
+vi.mock('@/app/providers', () => ({ useRpc: () => rpc }))
+
+const NOW = Date.now()
+const MIN = 60_000
+
+const P = 'agent:main:webchat:plan'
+const C_RUN = 'agent:main:subagent:b04e55d8'
+const C_DONE = 'agent:main:subagent:7f3a91c2'
+const C_FAIL = 'agent:main:subagent:2ab87f60'
+const C_STOP = 'agent:main:subagent:e61c03ba'
+const C_WAIT = 'agent:main:subagent:4d7790af'
+const G = 'agent:main:subagent:91fe2c7d'
+const OTHER = 'agent:main:webchat:other'
+
+type Raw = Record<string, unknown> & { key: string }
+
+function sub(key: string, parent: string, task: string, status: string, ago: number): Raw {
+  const live = status === 'running' || status === 'queued'
+  return {
+    key,
+    derived_title: key.split(':').pop(),
+    updated_at: NOW - ago,
+    parent_session_key: parent,
+    origin: { kind: 'subagent', task },
+    ...(live ? { active_task: { status } } : { last_task: { status } }),
+  }
+}
+
+/**
+ * A session with five subagents in the five states and one grandchild, and a
+ * plain session below it. Newest first, as the gateway lists them.
+ */
+function family(): Raw[] {
+  return [
+    { key: P, derived_title: 'Launch plan review', updated_at: NOW },
+    sub(C_RUN, P, 'Draft the migration guide', 'running', 1 * MIN),
+    sub(G, C_RUN, 'Check the samples in the guide', 'running', 2 * MIN),
+    sub(C_WAIT, P, 'Collect screenshots', 'queued', 3 * MIN),
+    sub(C_FAIL, P, 'Benchmark cold start', 'timeout', 4 * MIN),
+    sub(C_STOP, P, 'Translate the notes', 'cancelled', 5 * MIN),
+    sub(C_DONE, P, 'Compare pricing tiers\nReturn a table.', 'succeeded', 6 * MIN),
+    { key: OTHER, derived_title: 'Weekly digest', updated_at: NOW - 30 * MIN },
+  ]
+}
+
+function Where() {
+  return <output data-testid="where">{useLocation().pathname}</output>
+}
+
+function mount(sessions: Raw[] = family(), path = '/sessions') {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity, staleTime: Infinity } },
+  })
+  client.setQueryData(['projects'], {
+    projects: [{ project_id: 'p1', name: 'Roadmap', agent_id: 'main' }],
+  })
+  client.setQueryData(['sessions'], { sessions })
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <QueryClientProvider client={client}>
+        <SessionList />
+        <Where />
+      </QueryClientProvider>
+    </MemoryRouter>,
+  )
+}
+
+/** A row's link by the name it shows (a nested row's title also says its state). */
+function link(name: string): HTMLElement {
+  return screen.getByText(name, { selector: '.mac-session-title' }).closest('a')!
+}
+const shown = (name: string) =>
+  screen.queryByText(name, { selector: '.mac-session-title' }) !== null
+const twist = (name: string, open = false) =>
+  screen.getByRole('button', { name: `${open ? 'Hide' : 'Show'} subagents of ${name}` })
+/** Every row on screen, top to bottom, with its depth. */
+function drawn(): string[] {
+  return [...document.querySelectorAll('.mac-session-item')].map((item) => {
+    const title = item.querySelector('.mac-session-title')!.firstChild!.textContent
+    return `${'  '.repeat(Number(item.getAttribute('data-depth') ?? 0))}${title}`
+  })
+}
+/** Which icon a class list names; which of lucide's aliases comes first is its business. */
+const shapeOf = (cls?: string | null) =>
+  cls
+    ? (['clock', 'ban', 'check', 'x'].find((n) => new RegExp(`lucide-${n}`).test(cls)) ?? '')
+    : 'light'
+const selected = () => [...useSessionSelection.getState().keys].sort()
+const where = () => screen.getByTestId('where').textContent
+
+beforeEach(() => {
+  localStorage.clear()
+  reloadSessionTree()
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+  useUi.setState({ openFolders: new Set(['p1']), sessionQuery: '', creatingProject: false })
+  useSessionView.setState({ view: { ...DEFAULT_VIEW } })
+  useSessionMarks.setState({ pinned: new Set(), archived: new Set(), unread: new Set() })
+  rpcCall.mockClear()
+  useSessionSelection.setState({
+    visible: [],
+    order: [],
+    keys: new Set(),
+    anchor: null,
+    pendingDelete: null,
+  })
+})
+
+describe('nesting', () => {
+  it('keeps subagents out of the list until their session is opened, with a count and a running note', () => {
+    mount()
+    expect(drawn()).toEqual(['Launch plan review', 'Weekly digest'])
+    const parent = link('Launch plan review')
+    expect(within(parent).getByText('6 subagents, one is running')).toBeInTheDocument()
+    expect(parent.querySelector('.mac-session-kids__live')).not.toBeNull()
+    expect(twist('Launch plan review')).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('group')).toBeNull()
+  })
+
+  it('opens to its subagents one step in, and theirs a step further', () => {
+    mount()
+    fireEvent.click(twist('Launch plan review'))
+    expect(drawn()).toEqual([
+      'Launch plan review',
+      '  Draft the migration guide',
+      '  Collect screenshots',
+      '  Benchmark cold start',
+      '  Translate the notes',
+      '  Compare pricing tiers',
+      'Weekly digest',
+    ])
+    const button = twist('Launch plan review', true)
+    expect(button).toHaveAttribute('aria-expanded', 'true')
+    const group = screen.getByRole('group', { name: 'Subagents of Launch plan review' })
+    expect(button).toHaveAttribute('aria-controls', group.id)
+    // Open, the count gives way to the rows themselves.
+    expect(link('Launch plan review').querySelector('.mac-session-kids')).toBeNull()
+
+    fireEvent.click(twist('Draft the migration guide'))
+    expect(drawn().slice(1, 3)).toEqual([
+      '  Draft the migration guide',
+      '    Check the samples in the guide',
+    ])
+    const inner = screen.getByRole('group', { name: 'Subagents of Draft the migration guide' })
+    expect(group).toContainElement(inner)
+    const step = (name: string) =>
+      link(name).closest<HTMLElement>('.mac-session-item')!.style.getPropertyValue('--tree-indent')
+    expect(step('Draft the migration guide')).toBe('16px')
+    expect(step('Check the samples in the guide')).toBe('32px')
+    expect(
+      link('Launch plan review').closest<HTMLElement>('.mac-session-item')!.style.cssText,
+    ).toBe('')
+  })
+
+  it('has no running note on a parent whose subagents have all finished', () => {
+    mount(family().filter((r) => ![C_RUN, G, C_WAIT].includes(r.key)))
+    const parent = link('Launch plan review')
+    expect(within(parent).getByText('3 subagents')).toBeInTheDocument()
+    expect(parent.querySelector('.mac-session-kids__live')).toBeNull()
+  })
+
+  it('draws rows without a parent link exactly as a flat list: no disclosure, no group, no avatar', () => {
+    const { container } = mount([
+      { key: 'k:a', derived_title: 'Alpha', updated_at: NOW },
+      { key: 'k:b', derived_title: 'Beta', updated_at: NOW - MIN },
+      // Its parent is outside the loaded rows: top-level, as it always was.
+      {
+        key: C_DONE,
+        derived_title: 'subagent row',
+        updated_at: NOW - 2 * MIN,
+        parent_session_key: 'agent:main:webchat:not-loaded',
+        origin: { task: 'Compare pricing tiers' },
+      },
+    ])
+    expect(drawn()).toEqual(['Alpha', 'Beta', 'subagent row'])
+    expect(container.querySelector('.mac-session-twist')).toBeNull()
+    expect(container.querySelector('.mac-session-group')).toBeNull()
+    expect(container.querySelector('[data-avatar]')).toBeNull()
+    expect(container.querySelector('[data-depth]')).toBeNull()
+    expect(container.querySelector('[data-parent]')).toBeNull()
+    expect(link('subagent row')).toHaveAttribute('title', 'subagent row')
+  })
+})
+
+describe('a nested row', () => {
+  it('shows the avatar the Session tab draws for the same subagent, and the same label', () => {
+    mount()
+    fireEvent.click(twist('Launch plan review'))
+    fireEvent.click(twist('Draft the migration guide'))
+    const rows = family().filter((r) => r.parent_session_key)
+    const inSidebar = rows.map((r) => {
+      const a = document.querySelector(`a[href="${sessionPath(r.key)}"]`)!
+      return [
+        a.querySelector('svg.sv-avatar')?.getAttribute('data-avatar'),
+        a.querySelector('.mac-session-title')!.firstChild!.textContent,
+      ]
+    })
+    cleanup()
+    const inPanel = rows.map((r) => {
+      const child = childFromSessionRow(r as ListedSession)
+      const { container, unmount } = render(
+        <MemoryRouter>
+          <SubagentRow child={child} now={NOW} />
+        </MemoryRouter>,
+      )
+      const pair = [
+        container.querySelector('svg.sv-avatar')?.getAttribute('data-avatar'),
+        container.querySelector('.sv-row__label')!.textContent,
+      ]
+      unmount()
+      return pair
+    })
+    expect(inSidebar).toEqual(inPanel)
+    expect(inSidebar.map(([avatar]) => avatar)).toEqual(rows.map((r) => avatarId(avatarFor(r.key))))
+    expect(inSidebar[0]![1]).toBe('Draft the migration guide')
+  })
+
+  it('draws the avatar small and decorative', () => {
+    mount()
+    fireEvent.click(twist('Launch plan review'))
+    const avatar = link('Compare pricing tiers').querySelector('svg.sv-avatar')!
+    expect(avatar).toHaveAttribute('aria-hidden', 'true')
+    expect(avatar).toHaveAttribute('width', '18')
+  })
+
+  it('says its state in words and as a shape, not by colour alone', () => {
+    mount()
+    fireEvent.click(twist('Launch plan review'))
+    const state = (name: string) => {
+      const a = link(name)
+      const mark = a.querySelector('.mac-session-status')!
+      return {
+        words: a.querySelector('.mac-session-title .sr-only')!.textContent,
+        tip: a.getAttribute('title'),
+        status: mark.getAttribute('data-status'),
+        shape: shapeOf(mark.querySelector('svg')?.getAttribute('class')),
+      }
+    }
+    expect(state('Draft the migration guide')).toEqual({
+      words: ', Running',
+      tip: 'Draft the migration guide\nRunning',
+      status: 'running',
+      shape: 'light',
+    })
+    expect(state('Collect screenshots')).toMatchObject({
+      words: ', Queued',
+      shape: 'clock',
+    })
+    expect(state('Benchmark cold start')).toMatchObject({
+      words: ', Failed (timed out)',
+      status: 'failed',
+      shape: 'x',
+    })
+    expect(state('Translate the notes')).toMatchObject({
+      words: ', Cancelled',
+      shape: 'ban',
+    })
+    expect(state('Compare pricing tiers')).toMatchObject({ words: ', Done', shape: 'check' })
+    // Five states, five different marks.
+    const shapes = [
+      'Draft the migration guide',
+      'Collect screenshots',
+      'Benchmark cold start',
+      'Translate the notes',
+      'Compare pricing tiers',
+    ].map((n) => state(n).shape)
+    expect(new Set(shapes).size).toBe(5)
+    expect(link('Draft the migration guide').querySelector('.mac-session-status')).toHaveAttribute(
+      'aria-hidden',
+      'true',
+    )
+  })
+
+  it('falls back to the row’s title when the gateway’s row carries no label', () => {
+    mount([
+      { key: P, derived_title: 'Parent', updated_at: NOW },
+      { key: C_DONE, derived_title: 'old-style title', updated_at: NOW - MIN, parentSessionKey: P },
+    ])
+    fireEvent.click(twist('Parent'))
+    expect(drawn()).toEqual(['Parent', '  old-style title'])
+  })
+})
+
+describe('what is open', () => {
+  it('remembers an opened session across a relaunch', () => {
+    const first = mount()
+    fireEvent.click(twist('Launch plan review'))
+    expect(shown('Collect screenshots')).toBe(true)
+    first.unmount()
+    reloadSessionTree()
+    mount()
+    expect(shown('Collect screenshots')).toBe(true)
+    expect(shown('Check the samples in the guide')).toBe(false)
+
+    fireEvent.click(twist('Launch plan review', true))
+    cleanup()
+    reloadSessionTree()
+    mount()
+    expect(drawn()).toEqual(['Launch plan review', 'Weekly digest'])
+  })
+
+  it('opens the parents of the session on screen, marks it and brings it into view', () => {
+    const scrolled: Element[] = []
+    Element.prototype.scrollIntoView = function scrollIntoView() {
+      scrolled.push(this)
+    }
+    mount(family(), sessionPath(G))
+    expect(drawn().slice(0, 3)).toEqual([
+      'Launch plan review',
+      '  Draft the migration guide',
+      '    Check the samples in the guide',
+    ])
+    const active = link('Check the samples in the guide')
+    expect(active).toHaveAttribute('aria-current', 'page')
+    expect(scrolled).toEqual([active])
+    expect([...useSessionTree.getState().open].sort()).toEqual([C_RUN, P].sort())
+  })
+
+  it('opens the parent when a subagent is opened from elsewhere, as the Session tab does', () => {
+    // The Session tab's row is a link to the child's route: the same navigation.
+    function OpenChild() {
+      return <SubagentRow child={childFromSessionRow(family()[5] as ListedSession)} now={NOW} />
+    }
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity, staleTime: Infinity } },
+    })
+    client.setQueryData(['projects'], { projects: [] })
+    client.setQueryData(['sessions'], { sessions: family() })
+    render(
+      <MemoryRouter initialEntries={[sessionPath(P)]}>
+        <QueryClientProvider client={client}>
+          <SessionList />
+          <OpenChild />
+          <Where />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    )
+    expect(shown('Translate the notes')).toBe(false)
+    fireEvent.click(document.querySelector('a.sv-subagent')!)
+    expect(where()).toBe(sessionPath(C_STOP))
+    expect(link('Translate the notes')).toHaveAttribute('aria-current', 'page')
+  })
+
+  it('lets the open child’s parent be closed again, and does not reopen it', () => {
+    mount(family(), sessionPath(C_DONE))
+    expect(shown('Compare pricing tiers')).toBe(true)
+    fireEvent.click(twist('Launch plan review', true))
+    expect(shown('Compare pricing tiers')).toBe(false)
+    act(() => useUi.getState().setSessionQuery('digest'))
+    act(() => useUi.getState().setSessionQuery(''))
+    expect(shown('Compare pricing tiers')).toBe(false)
+  })
+})
+
+describe('search and filters', () => {
+  it('finds a subagent and shows it under its parent, which opens for the search only', () => {
+    mount()
+    act(() => useUi.getState().setSessionQuery('guide'))
+    expect(drawn()).toEqual([
+      'Launch plan review',
+      '  Draft the migration guide',
+      '    Check the samples in the guide',
+    ])
+    expect(twist('Launch plan review', true)).toHaveAttribute('aria-expanded', 'true')
+    act(() => useUi.getState().setSessionQuery(''))
+    expect(drawn()).toEqual(['Launch plan review', 'Weekly digest'])
+    expect(useSessionTree.getState().open.size).toBe(0)
+  })
+
+  it('lets a parent held open by the search be closed, for that search', () => {
+    mount()
+    act(() => useUi.getState().setSessionQuery('guide'))
+    fireEvent.click(twist('Launch plan review', true))
+    expect(drawn()).toEqual(['Launch plan review'])
+    expect(useSessionTree.getState().open.size).toBe(0)
+    act(() => useUi.getState().setSessionQuery('pricing'))
+    expect(drawn()).toEqual(['Launch plan review', '  Compare pricing tiers'])
+  })
+
+  it('a status filter shows the running subagents under their idle parent', () => {
+    mount()
+    act(() => useSessionView.getState().set({ status: 'running' }))
+    // The idle parent is kept to carry them, and opened. A running subagent
+    // matches by itself, so its own disclosure is left as it was: closed,
+    // with its count and the running note.
+    expect(drawn()).toEqual([
+      'Launch plan review',
+      '  Draft the migration guide',
+      '  Collect screenshots',
+    ])
+    expect(
+      within(link('Draft the migration guide')).getByText('1 subagent, one is running'),
+    ).toBeInTheDocument()
+    // Eight rows loaded, four left (the grandchild among them): the hint counts the rest.
+    expect(document.querySelector('.mac-list-hint')!.textContent).toMatch(/^4 /)
+  })
+})
+
+describe('keyboard', () => {
+  it('Right Arrow opens a parent, then steps into it; Left Arrow steps out, then closes it', () => {
+    mount()
+    const parent = link('Launch plan review')
+    parent.focus()
+    fireEvent.keyDown(parent, { key: 'ArrowRight' })
+    expect(shown('Draft the migration guide')).toBe(true)
+    expect(document.activeElement).toBe(parent)
+    fireEvent.keyDown(parent, { key: 'ArrowRight' })
+    expect(document.activeElement).toBe(link('Draft the migration guide'))
+
+    // On a closed child with subagents of its own: open, then in.
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' })
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' })
+    expect(document.activeElement).toBe(link('Check the samples in the guide'))
+
+    // Left on a leaf goes to its parent; Left again closes that parent.
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' })
+    expect(document.activeElement).toBe(link('Draft the migration guide'))
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' })
+    expect(shown('Check the samples in the guide')).toBe(false)
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' })
+    expect(document.activeElement).toBe(parent)
+    fireEvent.keyDown(parent, { key: 'ArrowLeft' })
+    expect(drawn()).toEqual(['Launch plan review', 'Weekly digest'])
+  })
+
+  it('leaves the arrows alone on a row with no subagents and no parent, and with a modifier', () => {
+    mount()
+    const plain = link('Weekly digest')
+    expect(fireEvent.keyDown(plain, { key: 'ArrowRight' })).toBe(true)
+    expect(fireEvent.keyDown(plain, { key: 'ArrowLeft' })).toBe(true)
+    fireEvent.keyDown(link('Launch plan review'), { key: 'ArrowRight', metaKey: true })
+    expect(shown('Draft the migration guide')).toBe(false)
+  })
+
+  it('a nested row is a link like any other: Return and a click open the subagent', () => {
+    mount()
+    fireEvent.click(twist('Launch plan review'))
+    const child = link('Compare pricing tiers')
+    expect(child.tagName).toBe('A')
+    expect(child).toHaveAttribute('href', sessionPath(C_DONE))
+    fireEvent.click(child)
+    expect(where()).toBe(sessionPath(C_DONE))
+    expect(link('Compare pricing tiers')).toHaveAttribute('aria-current', 'page')
+  })
+
+  it('the disclosure is a button of its own, outside the link, named for its session', () => {
+    mount()
+    const button = twist('Launch plan review')
+    expect(button.closest('a')).toBeNull()
+    expect(button.tagName).toBe('BUTTON')
+    fireEvent.click(button)
+    // Opening does not open the chat.
+    expect(where()).toBe('/sessions')
+  })
+})
+
+describe('selection with nested rows', () => {
+  it('Shift-click ranges over the rows as drawn, the open subagents included', () => {
+    mount()
+    fireEvent.click(twist('Launch plan review'))
+    fireEvent.click(link('Draft the migration guide'), { metaKey: true })
+    fireEvent.click(link('Benchmark cold start'), { shiftKey: true })
+    expect(selected()).toEqual([C_FAIL, C_WAIT, C_RUN].sort())
+    expect(link('Collect screenshots')).toHaveAttribute('data-selected', 'true')
+  })
+
+  it('a range from a parent to a row below takes the subagents between them', () => {
+    mount()
+    fireEvent.click(twist('Launch plan review'))
+    fireEvent.click(link('Launch plan review'), { metaKey: true })
+    fireEvent.click(link('Weekly digest'), { shiftKey: true })
+    expect(selected()).toEqual([P, C_RUN, C_WAIT, C_FAIL, C_STOP, C_DONE, OTHER].sort())
+  })
+
+  it('closing a parent deselects the subagents it hides; Cmd+A takes only what is on screen', () => {
+    mount()
+    fireEvent.click(twist('Launch plan review'))
+    fireEvent.click(link('Compare pricing tiers'), { metaKey: true })
+    fireEvent.click(link('Weekly digest'), { metaKey: true })
+    expect(selected()).toEqual([C_DONE, OTHER].sort())
+    fireEvent.click(twist('Launch plan review', true))
+    expect(selected()).toEqual([OTHER])
+    fireEvent.keyDown(link('Weekly digest'), { key: 'a', metaKey: true })
+    expect(selected()).toEqual([P, OTHER].sort())
+  })
+
+  it('offers the batch menu on a selection of nested rows', () => {
+    mount()
+    fireEvent.click(twist('Launch plan review'))
+    fireEvent.click(link('Compare pricing tiers'), { metaKey: true })
+    fireEvent.click(link('Translate the notes'), { metaKey: true })
+    fireEvent.contextMenu(link('Translate the notes'))
+    expect(screen.getByRole('menuitem', { name: 'Delete 2 sessions…' })).toBeInTheDocument()
+  })
+})
+
+describe('the row’s own actions', () => {
+  it('deletes a parent alone, as before: its subagents are not sent', async () => {
+    rpcCall.mockImplementation(async (method) =>
+      method === 'sessions.delete' ? { deleted: [P], errors: [] } : {},
+    )
+    mount()
+    fireEvent.contextMenu(link('Launch plan review'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete…' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    await waitFor(() =>
+      expect(rpcCall.mock.calls.filter(([m]) => m === 'sessions.delete')).toEqual([
+        ['sessions.delete', { key: P }],
+      ]),
+    )
+  })
+
+  it('gives a nested row the same menu, and renames it from the label it shows', () => {
+    mount()
+    fireEvent.click(twist('Launch plan review'))
+    fireEvent.contextMenu(link('Compare pricing tiers'))
+    const items = screen.getAllByRole('menuitem').map((i) => i.textContent)
+    expect(items).toEqual(expect.arrayContaining(['Rename…', 'Pin', 'Delete…']))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename…' }))
+    expect(screen.getByRole('textbox', { name: 'Session name' })).toHaveValue(
+      'Compare pricing tiers',
+    )
+  })
+
+  it('pinning a subagent moves it to Pinned, out from under its parent', () => {
+    const rows = family().map((r) => (r.key === C_DONE ? { ...r, pinned: true } : r))
+    mount(rows)
+    const pinned = screen.getByRole('region', { name: 'Pinned' })
+    expect(within(pinned).getByTitle('7f3a91c2')).toBeInTheDocument()
+    fireEvent.click(twist('Launch plan review'))
+    expect(drawn()).not.toContain('  Compare pricing tiers')
+    expect(drawn().filter((t) => t.trim() === '7f3a91c2')).toHaveLength(1)
+  })
+
+  it('keeps the unread mark on a parent and on a nested row', () => {
+    useSessionMarks.setState({ unread: new Set([P, C_DONE]) })
+    mount()
+    fireEvent.click(twist('Launch plan review'))
+    expect(link('Launch plan review')).toHaveAttribute('data-unread', 'true')
+    expect(link('Launch plan review').querySelector('.mac-session-dot')).toHaveAttribute(
+      'data-unread',
+      'true',
+    )
+    expect(link('Compare pricing tiers')).toHaveAttribute('data-unread', 'true')
+  })
+})
+
+describe('project folders', () => {
+  const filed = () =>
+    family().map((r) => (r.key === P || r.key === C_DONE ? { ...r, project_id: 'p1' } : r))
+
+  it('nests the subagents under their session inside its folder, one step in from it', () => {
+    mount(filed())
+    const folder = document.querySelector('.proj-folder')!
+    // The folder counts conversations, not their subagents.
+    expect(folder.querySelector('.proj-folder__count')).toHaveTextContent('1')
+    expect(within(folder as HTMLElement).queryByText('Compare pricing tiers')).toBeNull()
+    fireEvent.click(twist('Launch plan review'))
+    const inFolder = [...folder.querySelectorAll('.mac-session-item')].map(
+      (item) => item.querySelector('.mac-session-title')!.firstChild!.textContent,
+    )
+    expect(inFolder).toEqual([
+      'Launch plan review',
+      'Draft the migration guide',
+      'Collect screenshots',
+      'Benchmark cold start',
+      'Translate the notes',
+      'Compare pricing tiers',
+    ])
+    // Folder rows keep their own inset, the tree's step on top of it.
+    expect(link('Compare pricing tiers')).toHaveAttribute('data-nested', 'true')
+    expect(drawn()).toContain('  Compare pricing tiers')
+    // Nothing of the family is left in the loose list.
+    expect(drawn().filter((t) => t.trim() === 'Launch plan review')).toHaveLength(1)
+  })
+
+  it('shows a subagent filed in another project in that folder, not under its parent', () => {
+    mount(family().map((r) => (r.key === C_DONE ? { ...r, project_id: 'p1' } : r)))
+    const folder = document.querySelector('.proj-folder') as HTMLElement
+    expect(folder.querySelector('.proj-folder__count')).toHaveTextContent('1')
+    expect(within(folder).getByTitle('7f3a91c2')).toBeInTheDocument()
+    expect(within(link('Launch plan review')).getByText('5 subagents, one is running')).toBeTruthy()
+  })
+
+  it('ranges a Shift-click from a nested row in a folder into the loose list', () => {
+    mount(filed())
+    fireEvent.click(twist('Launch plan review'))
+    fireEvent.click(link('Translate the notes'), { metaKey: true })
+    fireEvent.click(link('Weekly digest'), { shiftKey: true })
+    expect(selected()).toEqual([C_STOP, C_DONE, OTHER].sort())
+  })
+
+  it('"Move to project" on a nested row asks for that row alone', async () => {
+    mount()
+    fireEvent.click(twist('Launch plan review'))
+    fireEvent.contextMenu(link('Compare pricing tiers'))
+    fireEvent.click(screen.getByRole('menuitem', { name: /Move to project|Add to project/ }))
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Roadmap' }))
+    await waitFor(() =>
+      expect(
+        rpcCall.mock.calls.some(
+          ([m, p]) => m === 'sessions.patch' && (p as { key: string }).key === C_DONE,
+        ),
+      ).toBe(true),
+    )
+  })
+})
