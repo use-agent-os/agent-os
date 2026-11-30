@@ -170,6 +170,7 @@ The most useful ones:
 | `/use <model-id>` | Pin the route to a specific model, outside the configured tiers. The model must belong to the active provider. |
 | `/auto` | Restore automatic Pilot Router routing (clears the tier pin). |
 | `/plan [off]` | Toggle plan mode: the session becomes research-only (read, search, and analysis tools) until you approve the plan the agent presents via `exit_plan_mode`. `/plan off` leaves plan mode — from text surfaces it is also how you approve a presented plan before telling the agent to proceed. Gateway mode only. |
+| `/goal [objective]` | Set a goal the agent keeps working on turn after turn until a judge model says it is done. `/goal` shows it; `/goal pause`, `resume` and `clear` control it; `--max-turns N` (default 20) and `--budget-tokens N` bound it. Gateway mode only; see [Session goals](sessions.md#session-goals). |
 | `/help` | List the commands available on the current surface. |
 | `/exit` / `/quit` | Leave the REPL. |
 

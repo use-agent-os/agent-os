@@ -101,6 +101,61 @@ A pinned session stays listed however old it gets, and pinning is not
 activity: the session keeps its place in time. Deleting a session removes its
 pin.
 
+## Session Goals
+
+`/goal <objective>` gives a session a persistent goal. Instead of stopping after
+one reply, the agent keeps going until the goal is met:
+
+```text
+/goal get the failing tests in tests/api green --max-turns 10
+/goal                 # show the goal, turns used and the judge's last verdict
+/goal pause           # stop continuing (also happens if you abort a turn)
+/goal resume          # continue; after a limit it grants a fresh allowance
+/goal clear           # remove it
+```
+
+After every completed turn a small judge model (the auxiliary task
+`goal_judge`, which prefers the router's cheapest text tier; no tools) reads the
+goal and a bounded slice of the recent transcript and answers with strict JSON:
+`done`, `continue` (with a suggested next step) or `blocked` (with what it
+needs from you).
+
+- **continue** queues an internal turn on the same session through the normal
+  task queue. A message you send meanwhile runs first and is judged when it
+  finishes, so you can steer at any time.
+- **done** stops and posts a short status line. **blocked** stops and asks you;
+  answer, then `/goal resume`.
+- Limits: `--max-turns N` (default 20, at most 100) and an optional
+  `--budget-tokens N` measured on the session's token total. Hitting either
+  stops the goal as `exhausted`; `/goal resume` starts a new allowance.
+- Failures (a failed turn, an unparseable or unreachable judge) back off 5 s
+  then 20 s and pause the goal on the third in a row.
+- The goal is stored with the session and survives a gateway restart, but comes
+  back **paused**: nothing continues on its own after a restart. Set
+  `[goals] resume_after_restart = true` to keep it active; it then continues
+  after the session's next completed turn. `/reset` and deleting the session
+  remove the goal.
+
+The agent can also read or finish the goal itself with the deferred `goal`
+tool (`get`, `set`, `update`, `complete`); it cannot resume, un-pause or clear
+one, which stays with you.
+
+`/goal` is available in `agentos chat` against a gateway and on chat channels.
+The web console does not have it yet. The terminal chat only streams turns it
+started itself, so continuation turns run in the background there: check
+progress with `/goal` or `/history`.
+
+```toml
+[goals]
+enabled = true                  # AGENTOS_GOALS_ENABLED=false to turn the feature off
+default_max_turns = 20
+resume_after_restart = false
+judge_timeout_seconds = 45.0
+
+[auxiliary.tasks.goal_judge]
+model = "openai/gpt-4o-mini"    # or AGENTOS_GOAL_JUDGE_MODEL
+```
+
 ## Resume a Session
 
 ```sh

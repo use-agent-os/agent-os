@@ -79,8 +79,8 @@ LOADED_STATE_PROVIDER = "portable"
 #: and calling them directly once they were in the request.
 #:
 #: Deferred: tools a typical turn does not touch and whose absence the model
-#: can always repair with one ``tool_search`` call. 32 names, all visible on a
-#: stock gateway, whose request drops from 71 to 40 schemas.
+#: can always repair with one ``tool_search`` call. 33 names, all visible on a
+#: stock gateway, whose request drops from 72 to 40 schemas.
 #: ``test_deferred_tools`` pins these numbers.
 DEFERRED_BUILTIN_TOOLS: frozenset[str] = frozenset(
     {
@@ -124,6 +124,7 @@ DEFERRED_BUILTIN_TOOLS: frozenset[str] = frozenset(
         "http_request",
         "session_rename",
         "session_pin",
+        "goal",
         "x_search",
     }
 )

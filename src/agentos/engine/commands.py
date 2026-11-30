@@ -223,6 +223,12 @@ def _plan_mode(envelope: Any, args: str = "") -> dict[str, str]:
     return {"key": envelope.session_key, "mode": mode}
 
 
+def _goal_args(envelope: Any, args: str = "") -> dict[str, str]:
+    """`/goal [objective | pause | resume | clear]` — the text is parsed by the gateway."""
+
+    return {"key": envelope.session_key, "args": args.strip()}
+
+
 def _session_name(envelope: Any, args: str = "") -> dict[str, str]:
     """`/rename <name>` — label the current session so it is easy to find.
 
@@ -503,6 +509,23 @@ _COMMANDS: tuple[CommandDef, ...] = (
             _C: _rpc("plan.mode.set", _plan_mode),
         },
         argument_choices=(ArgumentChoice("off", "Leave plan mode"),),
+    ),
+    # ---- Session goals (cli-gateway + channel) ----------------------------
+    # The web console is not wired yet; the standalone CLI has no gateway
+    # task queue to continue through.
+    CommandDef(
+        name="/goal",
+        usage="/goal [objective] [--max-turns N] [--budget-tokens N]",
+        description="Set a goal the agent keeps working on; pause, resume or clear it.",
+        execution={
+            _T: _rpc("goal.command", _goal_args),
+            _C: _rpc("goal.command", _goal_args),
+        },
+        argument_choices=(
+            ArgumentChoice("pause", "Stop continuing until resumed"),
+            ArgumentChoice("resume", "Continue a paused, blocked or exhausted goal"),
+            ArgumentChoice("clear", "Remove the goal"),
+        ),
     ),
     CommandDef(
         name="/exit",

@@ -1914,6 +1914,25 @@ class SessionsConfig(BaseSettings):
     suggest_next_timeout_seconds: float = Field(default=15.0, gt=0)
 
 
+class GoalsConfig(BaseSettings):
+    """Session goals (``/goal``): the agent keeps working until a judge says done."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="AGENTOS_GOALS_",
+        env_nested_delimiter="__",
+    )
+
+    enabled: bool = True
+    #: Turn cap for a goal that does not pass ``--max-turns``.
+    default_max_turns: int = Field(default=20, ge=1, le=100)
+    #: Keep goals active across a gateway restart. Off: they come back paused
+    #: and need ``/goal resume``. Either way nothing is queued at boot.
+    resume_after_restart: bool = False
+    #: Per judge call (task ``goal_judge``; override the model with
+    #: ``[auxiliary.tasks.goal_judge]`` or ``AGENTOS_GOAL_JUDGE_MODEL``).
+    judge_timeout_seconds: float = Field(default=45.0, gt=0)
+
+
 class MCPToolFilterConfig(BaseModel):
     """Which of a server's tools get registered, by ``fnmatch`` glob on the server's name.
 
@@ -3022,6 +3041,7 @@ class GatewayConfig(BaseSettings):
     learning: LearningConfig = Field(default_factory=LearningConfig)
     cli_providers: CliProvidersConfig = Field(default_factory=CliProvidersConfig)
     sessions: SessionsConfig = Field(default_factory=SessionsConfig)
+    goals: GoalsConfig = Field(default_factory=GoalsConfig)
     mcp: MCPConfig = Field(default_factory=MCPConfig)
     heartbeat: HeartbeatConfig = Field(default_factory=HeartbeatConfig)
     image_generation: ImageGenerationConfig = Field(default_factory=ImageGenerationConfig)

@@ -537,14 +537,14 @@ malformed or repetitive tool calls terminate predictably.
 ### Deferred tools
 
 By default a request carries only the tools a typical turn needs. The long tail
-— 32 builtins: audio generation, project and skill administration, `browser`,
+— 33 builtins: audio generation, project and skill administration, `browser`,
 `x_search`, `http_request`, `subagents`, the Image Flows tools (`flow_list`,
 `flow_run`, `flow_publish`, `flow_get`, `flow_create`, `flow_update`), and a few more — is left out; the system prompt
 lists each by name with a one-line summary under "Tools that must be loaded
 first", and so does the `tool_search` tool. The model calls `tool_search` to
 load the ones a task needs, and they stay loaded for the rest of the session (a
 reset starts lean again). On a stock gateway a request carries 40 tool schemas
-instead of 71. The spreadsheet/document builders and the git tools stay loaded:
+instead of 72. The spreadsheet/document builders and the git tools stay loaded:
 with them one load away the model reached for the shell instead. Reading a skill with `skill_view` also loads the tools that skill
 lists in `requires_tools`. Policy still applies: a tool the session may not use
 is neither listed nor loadable. A surface narrowed by an allowlist (an agent's
@@ -1443,6 +1443,24 @@ model = "openai/gpt-4o-mini"      # or AGENTOS_SESSION_TITLE_MODEL
 
 If the model is unreachable the first clause of the message is used instead,
 so a session still gets a readable name.
+
+### Session goals
+
+`/goal` keeps a session working on an objective until a judge model (the
+`goal_judge` auxiliary task, preferring the router's cheapest text tier) says it
+is done. The `[goals]` section bounds it; see
+[Session goals](sessions.md#session-goals) for how it behaves.
+
+```toml
+[goals]
+enabled = true                  # AGENTOS_GOALS_ENABLED=false to turn the feature off
+default_max_turns = 20          # per goal, overridable with /goal --max-turns N
+resume_after_restart = false    # true: goals stay active across a gateway restart
+judge_timeout_seconds = 45.0
+
+[auxiliary.tasks.goal_judge]
+model = "openai/gpt-4o-mini"    # or AGENTOS_GOAL_JUDGE_MODEL
+```
 
 ### Suggested next prompt
 

@@ -21,6 +21,7 @@ _NAMES = [
     "flows",
     "flow_authoring",
     "git",
+    "goal",
     "media",
     "messaging",
     "patch",

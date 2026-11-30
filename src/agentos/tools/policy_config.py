@@ -30,6 +30,7 @@ _TOOL_GROUPS: Mapping[str, frozenset[str]] = {
             "session_status",
             "session_rename",
             "session_pin",
+            "goal",
             "projects_create",
             "projects_list",
             "projects_update",
@@ -59,6 +60,7 @@ _TOOL_GROUPS: Mapping[str, frozenset[str]] = {
             # gets a name, so the rename tool belongs on the chat layer.
             "session_rename",
             "session_pin",
+            "goal",
         }
     ),
     "channel:media": frozenset(
@@ -144,6 +146,7 @@ _TOOL_PROFILES: Mapping[str, frozenset[str] | None] = {
             "session_status",
             "session_rename",
             "session_pin",
+            "goal",
         }
     ),
 }

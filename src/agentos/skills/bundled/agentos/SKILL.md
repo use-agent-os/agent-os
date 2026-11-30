@@ -77,6 +77,14 @@ in both gateway and `--standalone` modes:
   thinking level and pricing baseline. Distinct from `/model`, whose argument
   filters the listing rather than switching.
 - `/auto` — restore automatic Pilot Router routing (clear the pin).
+- `/goal [objective] [--max-turns N] [--budget-tokens N]` — set a session goal
+  (gateway mode and chat channels): after each turn a cheap judge model decides
+  `done`, `continue` (queues another turn) or `blocked` (asks you). `/goal`
+  shows it; `/goal pause|resume|clear` control it. Capped at 20 turns by
+  default; comes back paused after a gateway restart. Settings: `[goals]`
+  (`enabled`, `default_max_turns`, `resume_after_restart`,
+  `judge_timeout_seconds`); the agent has a deferred `goal` tool to read the
+  goal or mark it complete.
 - `/plan [off]` — toggle plan mode (gateway mode only): the session becomes
   research-only until the plan the agent presents via `exit_plan_mode` is
   approved (the plan card's **Approve plan** in Web UI chat, or `/plan off` +
