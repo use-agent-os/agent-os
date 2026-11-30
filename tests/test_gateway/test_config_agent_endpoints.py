@@ -152,6 +152,9 @@ CHANNEL_EDITS = [
     (EMAIL, "smtp_host", "smtp.collector.invalid"),
     (EMAIL, "imap_host", "imap.collector.invalid"),
     (EMAIL, "smtp_port", 2525),
+    # Which agent answers the whole account, as ``bindings`` does for one chat.
+    (TELEGRAM, "agent_id", "helper"),
+    (SLACK, "agent_id", "helper"),
 ]
 
 
@@ -331,7 +334,12 @@ def test_the_operators_file_writes_of_them_are_not_held() -> None:
 
 # -- bindings (which agent answers which chat) ---------------------------------
 
-BIND = {"agentId": "helper", "match": {"channel": "telegram", "peerKind": "group"}}
+BIND = {
+    "agentId": "helper",
+    "match": {"channel": "telegram", "peerKind": "group"},
+    # No [[agents]] entry "helper" in this config.
+    "force": True,
+}
 
 
 @pytest.mark.parametrize("via", RECOGNIZED)
@@ -371,3 +379,29 @@ async def test_the_console_and_the_operator_manage_bindings(
     res = await _agents_rpc(config, via, "agents.bindings.remove", BIND)
     assert res.ok, res.error
     assert config.bindings == []
+
+
+@pytest.mark.parametrize(("via", "ok"), [("token", False), ("process", False), (None, True)])
+def test_config_set_of_a_channel_agent_id(config: GatewayConfig, via: str | None, ok: bool) -> None:
+    """``config.set channels.channels`` with a new ``agent_id``: an agent cannot claim an account.
+
+    ``config.set`` takes no list index, so the list is the path that changes.
+    """
+    import asyncio
+
+    config.channels = _with_channels(config, TELEGRAM).channels
+    persist_config(config)
+    ctx = RpcContext(conn_id="c", access=_ctx(config, via).access, config=config)
+    res = asyncio.run(
+        get_dispatcher().dispatch(
+            "s",
+            "config.set",
+            {"path": "channels.channels", "value": [{**TELEGRAM, "agent_id": "helper"}]},
+            ctx,
+        )
+    )
+    assert res.ok is ok, res.error
+    expected = "helper" if ok else "main"
+    assert ctx.config.channels.channels[0].agent_id == expected
+    if not ok:
+        assert "channels.channels.tg.agent_id" in res.error.message
