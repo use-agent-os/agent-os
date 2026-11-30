@@ -920,12 +920,15 @@ Open **Session** from the empty panel, the **+** menu or the command palette
 
 **Environment** holds one row, **Changes**, with the lines added (green) and
 removed (red, shown when there are any) in the agent's workspace since the
-session's first checkpoint (`checkpoints.summary`). The count is net: it
+session's first checkpoint (`checkpoints.summary`). A thin line separates it from Subagents. The count is net: it
 compares that checkpoint with the workspace as it is now, so edits made there
 by anyone after that point count too. A session that only read files has no
 checkpoint and says **None yet**; with checkpoints turned off it says **Off**.
 On a gateway that does not offer `checkpoints.summary` the group is not
-shown.
+shown; a refusal (the gateway may refuse an agent's connection for another
+session) is an error with **Retry**, not a hidden row. When the gateway could
+read only some of the session's workspaces, the row and the view's title add
+**may be incomplete**.
 
 The row's chevron opens the changes: the changed files with their status
 (added, modified, deleted, renamed) and per-file counts, and the selected
@@ -933,24 +936,38 @@ file's unified diff with diff colours (`checkpoints.diff`). A binary file
 says so instead of showing a diff, a diff past the gateway's cap (256 KiB)
 says it shows only the beginning, and a session without checkpoints, with
 checkpoints off, without git on the gateway's machine, or whose checkpoints
-could not be read explains which. The file list sits beside the diff when the
+could not be read explains which. When the session touched several
+workspaces, each path starts with the workspace's short name
+(`api/src/app.py`): the console shows the gateway's `display_path`, never an
+absolute host path. A cut diff says how much it shows when the gateway knows
+the whole size ("the first 256 KiB of 3 MiB"). Bidirectional control
+characters are removed from every path and label it shows. The file list sits beside the diff when the
 panel is wide enough and above it otherwise. **Refresh** asks again past the
 gateway's short cache; **Session** goes back.
 
 ![Changes view with the file list and the diff of src/ci/runner.py](assets/session-panel/session-changes-wide-light.png)
 
+![Changes of a session that used two workspaces, paths prefixed with the workspace name](assets/session-panel/session-changes-multiroot-dark.png)
+
 **Subagents** lists the runs the session spawned, in spawn order
 (`sessions.children`): the agent's avatar with a status badge (queued,
 running, done, failed, cancelled), the run's label (its session name or the
 first line of its task, cut with an ellipsis; the whole label is in the
-tooltip) and how long it ran: `48s`, `2m 13s`, `1h 04m`, counting every
-second while it runs. A failed run that timed out or was abandoned says so in
+tooltip, with the agent's name when the gateway gives one) and how long it
+ran: `48s`, `2m 13s`, `1h 04m`, counting every second while it runs and the
+page is in front (the gateway's `duration_ms` is used once it ended). Finished
+rows are drawn in the muted text colour, the running one at full contrast,
+and its badge is a filled disk with a pulsing ring (a slow breathe under
+reduced motion). A failed run that timed out or was abandoned says so in
 its name for screen readers and in the tooltip. Click a row, or focus it and
 press Enter, to open the child's session (a modified click opens it in a new
 browser tab); ↑ and ↓ move between rows. The list scrolls on its own, and more
-rows load as you reach the end of a long one.
+rows load as you reach the end of a long one: one page by itself, then
+**Show more** on request.
 
 ![Running, failed, cancelled and queued subagents](assets/session-panel/session-panel-states-dark.png)
+
+![The running subagent's badge, at twice the size](assets/session-panel/session-panel-running-dark.png)
 
 The tab updates live. While it is on screen the console asks the gateway for
 every session's `sessions.changed` events (`sessions.subscribe`, once per
@@ -958,7 +975,10 @@ connection, again after a reconnect, and `sessions.unsubscribe` when the tab
 closes or hides) and refreshes when one names this session as the parent
 (`parent_session_key`). It also refreshes when this session's turn spawns a
 subagent (the `sessions_spawn` result) or hears one finish, and every five
-seconds as a fallback. A gateway without `sessions.children` gets the
+seconds as a fallback (the first page of subagents only; a hidden page
+stops all of it, and the clock too). Each `sessions.changed` of any session
+now reaches the console, so the session list refetches once per 1.5 s burst of
+them, not per event. A gateway without `sessions.children` gets the
 subagents from the session list instead (the newest 500 sessions), and the
 tab says so.
 
