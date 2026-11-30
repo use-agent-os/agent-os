@@ -24,6 +24,9 @@
  * one is simply refused and the console says so. The desktop app proves itself
  * differently (its own in-memory spawn secret) and does not use this module.
  */
+import { readStoredToken } from '@/lib/credentials'
+import type { WsRpcClient } from '@/lib/ws-rpc'
+
 const SECRET_KEY = 'agentos.operatorSecret'
 const PROOF_KEY = 'agentos.operatorProof'
 
@@ -81,4 +84,16 @@ export function operatorAuthFor(
     ...(operatorSecret ? { operatorSecret } : {}),
     ...(operatorProof ? { operatorProof } : {}),
   }
+}
+
+/**
+ * Reconnect this console's socket with the credentials it holds now (after
+ * "Unlock approvals" stored a secret, or "Lock again" dropped it): the gateway
+ * binds a connection once, at its handshake.
+ */
+export function reauthenticate(
+  rpc: Pick<WsRpcClient, 'connect' | 'currentUrl'>,
+  auth: Record<string, string> | null,
+): void {
+  rpc.connect(rpc.currentUrl, readStoredToken() || undefined, auth)
 }

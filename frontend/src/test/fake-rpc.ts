@@ -67,14 +67,14 @@ export class FakeRpc {
     return Promise.resolve()
   }
 
-  connect(): void {}
+  /** Records the credentials of each connect (a console unlock reconnects with new ones). */
+  reauthCalls: (Record<string, string> | null)[] = []
+  connect(url?: string, _token?: string | null, auth?: Record<string, string> | null): void {
+    if (url) this.currentUrl = url
+    this.reauthCalls.push(auth ?? null)
+  }
   disconnect(): void {}
   reconnect(): void {}
-  /** Records the credentials a console unlock swapped in. */
-  reauthCalls: (Record<string, string> | null)[] = []
-  reauthenticate(auth: Record<string, string> | null): void {
-    this.reauthCalls.push(auth)
-  }
   setClientInfo(): void {}
 
   asClient(): WsRpcClient {

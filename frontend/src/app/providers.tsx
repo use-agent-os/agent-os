@@ -3,7 +3,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from '
 import { fallbackBootstrap, fetchBootstrap, resolveWsUrl, type Bootstrap } from '@/lib/bootstrap'
 import { WsRpcClient } from '@/lib/ws-rpc'
 import { useConnection } from '@/stores/connection'
-import { operatorAuthFor } from '@/lib/operator-proof'
+import { connectWithOperatorProof } from '@/lib/operator-connect'
 import { initTheme } from '@/stores/theme'
 import { initLocale, t } from '@/i18n'
 import { approvalMonitor } from '@/services/approval-monitor'
@@ -66,10 +66,8 @@ export function AppProviders({
     // (the gateway says so in its hello). Loaded on the first hello: the
     // initial bundle only holds the small store the attention badge reads.
     let stopSetup: (() => void) | null = null
-    let setupStarted = false
     const offSetup = rpc.on('_hello', (hello) => {
-      if (setupStarted) return
-      setupStarted = true
+      offSetup()
       void import('@/lib/setup-sync').then((m) => {
         if (!cancelled) stopSetup = m.startSetupSync(rpc, hello)
       })
@@ -81,7 +79,7 @@ export function AppProviders({
       // transient /api/bootstrap failure must never wedge the app on the
       // "Connecting…" placeholder.
       .catch(() => fallbackBootstrap())
-      .then(async (b) => {
+      .then((b) => {
         if (cancelled) return
         setBootstrap(b)
         // URL override from localStorage; the auth token
@@ -93,24 +91,9 @@ export function AppProviders({
         // it unchanged). Otherwise use the server-computed ws_url, but restore
         // the legacy location-derived scheme when a proxy drops x-forwarded-proto
         // and downgrades a same-host https page to ws:// (resolveWsUrl).
-        // `agentos console --unlock` carries a single-use nonce in the link's
-        // fragment; it is redeemed over this socket after the first hello.
-        if (location.hash?.includes('unlock=')) {
-          const m = await import('@/lib/operator-fragment')
-          if (cancelled) return
-          const nonce = m.takeUnlockNonce()
-          if (nonce) {
-            const off = rpc.on('_hello', (hello) => {
-              off()
-              void m.redeemUnlockNonce(rpc, nonce, hello)
-            })
-          }
-        }
         const url = storedUrl || resolveWsUrl(b.ws_url)
         // The proof goes to the console's own loopback/TLS gateway only.
-        const proof = operatorAuthFor(url)
-        if (proof) rpc.connect(url, token || undefined, proof)
-        else rpc.connect(url, token || undefined)
+        connectWithOperatorProof(rpc, url, token, () => !cancelled)
       })
     return () => {
       cancelled = true

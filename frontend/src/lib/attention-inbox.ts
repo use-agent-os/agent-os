@@ -204,16 +204,9 @@ export function buildAttentionItems(input: AttentionInput): AttentionItem[] {
 
   // Approvals block a running agent, so they lead; then setup proposals, then questions; then
   // issues, errors before warnings. Oldest first within approvals/questions.
+  const RANK: Partial<Record<AttentionKind, number>> = { approval: 0, setup: 1, question: 2 }
   const rank = (item: AttentionItem): number =>
-    item.kind === 'approval'
-      ? 0
-      : item.kind === 'setup'
-        ? 1
-        : item.kind === 'question'
-          ? 2
-          : item.severity === 'error'
-            ? 3
-            : 4
+    RANK[item.kind] ?? (item.severity === 'error' ? 3 : 4)
   return order
     .map((id, index) => ({ item: groups.get(id)!, index }))
     .sort((a, b) => {

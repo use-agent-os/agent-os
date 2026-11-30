@@ -45,9 +45,7 @@ def console_url(
     return urlunparse((scheme, ws.netloc, path, "", "", fragment))
 
 
-def _mint_nonce(
-    gateway_url: str | None, config_path: str | Path | None
-) -> tuple[str, int]:
+def _mint_nonce(gateway_url: str | None, config_path: str | Path | None) -> tuple[str, int]:
     """Ask the gateway for a single-use unlock nonce, or exit with a reason."""
     from agentos.cli.gateway_client import agent_session_marker, gateway_base_is_local
     from agentos.cli.gateway_rpc import run_gateway_sync

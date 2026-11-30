@@ -7,6 +7,7 @@ import { t } from '@/i18n'
 import '@/i18n/en/webSettings'
 import { useConnection } from '@/stores/connection'
 import { buttonVariants } from '@/web/components/ui/button'
+import { UnlockBarHost } from '@/web/features/setup/UnlockBarHost'
 import { ShellBar } from './ShellBar'
 
 const DISMISS_KEY = 'agentos.ui.setupPromptDismissed'
@@ -23,7 +24,7 @@ function dismissed(): boolean {
  * The first-run prompt (settings spec "Guided setup flow"): persistent while
  * onboarding is incomplete, dismissible for the tab, linking to the stepper.
  */
-export function SetupPrompt() {
+function FirstRunPrompt() {
   const rpc = useRpc()
   const connected = useConnection((s) => s.state === 'connected')
   const { pathname } = useLocation()
@@ -70,5 +71,15 @@ export function SetupPrompt() {
         <X className="size-4" aria-hidden />
       </button>
     </ShellBar>
+  )
+}
+
+/** The shell's setup bars: first-run guidance, then the page's one unlock bar for setup requests. */
+export function SetupPrompt() {
+  return (
+    <>
+      <FirstRunPrompt />
+      <UnlockBarHost />
+    </>
   )
 }

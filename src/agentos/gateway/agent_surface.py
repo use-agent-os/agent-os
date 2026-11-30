@@ -46,8 +46,8 @@ outranks any proof an agent could have read.** The signals, strongest first:
    human who opens the CLI in that window gets the agent's rules, which
    fail safe: their order waits for approval in the app instead of
    executing, and an approval they try to give is refused with a reason.
-6. **The operator file, or a console session proof.** The gateway writes its own secret at every boot to
-   ``<agentos home>/wallets/operator.secret`` (0600, rotated each boot); the
+6. **The operator file, or a console session proof.** The gateway writes its own
+   secret at every boot to ``<agentos home>/wallets/operator.secret`` (0600, rotated each boot); the
    CLI on the same machine reads it back, and only over the WebSocket: an
    HTTP request presenting it is not the operator (nothing first-party
    sends it there, and an in-process HTTP tool could). A **console session
@@ -479,7 +479,9 @@ class AgentSurface:
         window = self._window_binding()
         if window is not None:
             return window
-        if file_secret and (self.is_operator(secret) or self.is_session_proof(params.get("operatorProof"))):
+        if file_secret and (
+            self.is_operator(secret) or self.is_session_proof(params.get("operatorProof"))
+        ):
             return None
         return AgentBinding(via="unbound")
 

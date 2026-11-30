@@ -62,9 +62,7 @@ async def _handle_unlock_redeem(params: dict | None, ctx: RpcContext) -> dict[st
             details=agent.to_dict(),
         )
     if ctx.access.surface != ConnectionSurface.CONTROL or ctx.grant_operator is None:
-        raise RpcHandlerError(
-            "operator.unlock_unavailable", "This connection cannot be unlocked."
-        )
+        raise RpcHandlerError("operator.unlock_unavailable", "This connection cannot be unlocked.")
     proof = get_agent_surface().redeem_unlock_nonce(nonce)
     if proof is None:
         raise RpcHandlerError(

@@ -2,7 +2,7 @@ import { useEffect } from 'react'
 import { create } from 'zustand'
 import { useBootstrap } from '@/app/providers'
 import { readStoredToken, storeToken, storeWsUrl } from '@/lib/credentials'
-import { operatorAuthFor } from '@/lib/operator-proof'
+import { connectWithOperatorProof } from '@/lib/operator-connect'
 import { useRuntimeSignals } from '@/lib/runtime-signals'
 import type { WsRpcClient } from '@/lib/ws-rpc'
 import { useConnection } from '@/stores/connection'
@@ -48,7 +48,7 @@ export function cancelConnectAttempt(): void {
  * screen up for the attempt instead of the workspace.
  */
 export function connectGateway(
-  rpc: Pick<WsRpcClient, 'connect' | 'on'>,
+  rpc: Pick<WsRpcClient, 'connect' | 'on' | 'call' | 'currentUrl'>,
   opts: { url: string; token: string | null; defaultUrl: string; holdScreen: boolean },
 ): void {
   const { url, token, defaultUrl, holdScreen } = opts
@@ -76,9 +76,7 @@ export function connectGateway(
     offUnreachable()
     clearTimeout(timer)
   }
-  const proof = operatorAuthFor(url)
-  if (proof) rpc.connect(url, token || undefined, proof)
-  else rpc.connect(url, token || undefined)
+  connectWithOperatorProof(rpc, url, token)
 }
 
 /**

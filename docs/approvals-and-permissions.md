@@ -97,9 +97,10 @@ shell, background process or `execute_code` run was going. That covers
 the operator secret) is never refused. A web console that connected while an
 agent's shell was running is: reload it once the shell has finished, or answer
 in the app. Setup proposals (`setup.proposals.approve|deny`) are stricter: they
-refuse an unbound connection too. The web console unlocks them by presenting the
-operator file's secret in its WebSocket handshake (Unlock approvals, or
-`agentos console --unlock`); see [`cli.md`](cli.md#setup-proposals-setupproposals).
+refuse an unbound connection too. The web console unlocks them with a single-use
+link from `agentos console --unlock` (exchanged for a per-tab proof the gateway
+mints) or by presenting the operator file's secret in its WebSocket handshake; see
+[`cli.md`](cli.md#setup-proposals-setupproposals).
 
 The approval queue's database is not a way around this: a decision counts only
 if the gateway process that asked made it, through one of the surfaces above,

@@ -27,7 +27,7 @@ available without `uv tool list` or `pip show`.
 | `agentos config` | Get or set configuration keys (`get`/`set`); `reload [--config PATH]` applies the config file, including the operator-only settings (trading, hooks, tools, permissions, sandbox, auth, safety, workspace, ACP launch and permission settings, MCP servers, `gateway_control`, ...) that neither a file edit nor a restart applies by itself: with a gateway running it applies the file there, with none it records the file's values as approved for the next start. `reload` is refused from an agent's session. |
 | `agentos env` | Read or write `~/.agentos/.env` credentials (`list`/`get`/`set`/`import`/`unset`). |
 | `agentos gateway` | Run and manage the gateway server. |
-| `agentos console` | Print the web console's link; `--unlock` carries the operator secret in the link's fragment so the console can approve setup proposals and edit agents (local gateway, your own terminal only); `--open` opens it in the browser. |
+| `agentos console` | Print the web console's link; `--unlock` asks the running gateway for a single-use nonce (about two minutes) and carries only that in the link's fragment so the console can approve setup proposals; `--open` opens it in the browser. Local gateway and your own terminal only. |
 | `agentos chat` | Start interactive terminal chat. |
 | `agentos agent` | Run a single automation-friendly agent turn. |
 | `agentos sessions` | List, inspect, rename, pin, resume, abort, delete, or export sessions. |
@@ -1821,6 +1821,10 @@ operator decides it with these RPCs. There is no CLI command for them yet.
 | `setup.proposals.get` | `id` | `{proposal}`: `operations`, `changes` (`path`, `before`, `after`), `risks`, `requiresConsole`, `affected`, `requester`, `contentHash`, `expiresAt`, `decidedBy`, `result` |
 | `setup.proposals.approve` | `id`, `contentHash` (the value `get` returned) | `{proposal, restartRequired}`; `proposal.result` has `applied`, `restartReasons`, `warnings` |
 | `setup.proposals.deny` | `id`, `reason?` | `{proposal}` |
+| `operator.unlock.mint` | none | `{nonce, expiresInMs}`: a single-use console unlock nonce (120 s); operator only. What `agentos console --unlock` calls |
+| `operator.unlock.redeem` | `nonce` | `{proof, operator}`: spends the nonce, makes the calling connection the operator's, returns the tab's session proof; refused on an agent's connection (`operator.operator_required`) or for a spent or expired nonce (`operator.unlock_invalid`) |
+| `operator.session.revoke` | `proof` | `{revoked}`: ends a session proof (the console's **Lock again**) |
+| `setup.approvers.list` | none | `{codeChannels: [{channel, approvers}]}`: the channel entries that approve with a one-time code and who each may be given one (the console's code card; operator only) |
 | `setup.proposals.code` | `id`, `channel` (an email entry with `setup_approvers`), `approver?` (required when the entry lists several; with one it defaults to that approver) | `{code, command, expiresAt, attempts, channel, approver, proposalId}`: a one-time code for `/approve-setup` on a channel without buttons; it is shown once, is bound to that approver, and a new call voids the old code |
 
 `approve`, `deny` and `code` need a proved operator: a connection that presents the
@@ -1829,28 +1833,53 @@ is refused with `setup.operator_required`, and so is an unbound connection, sinc
 it proves nothing. Read-only calls are refused on an agent's connection the same
 way, and accepted from an unbound one.
 
-**The web console proves itself with the operator file.** The loopback console
-is unbound until it puts `auth.operatorSecret` in its WebSocket `connect`: the
-secret in `<state>/wallets/operator.secret` (mode 0600, new at every gateway
-boot). The operator gives it to the console once, either by pasting it into
-**Unlock approvals** or by opening the link `agentos console --unlock` prints,
-which carries it in the URL fragment (`#unlock=...`, never sent in an HTTP
-request; the console reads it, keeps it in this tab's `sessionStorage` only and
-removes it from the address bar). No HTTP endpoint serves the secret, and an
-HTTP request that presents it is not the operator. The same rules as for the
-CLI apply: a connection opened while an agent shell is running is the agent's
-(`via: "window"`) whatever it presents, and an agent token outranks the secret.
-The hello (`hello-ok.auth.operator`) says where the connection stands:
+**The web console proves itself, in one of two ways.** The loopback console is
+unbound until the gateway makes it the operator's:
+
+- **A single-use unlock link.** `agentos console --unlock` (your own terminal on the
+  gateway's machine; it exits 1 inside an agent's session, whether an
+  `AGENTOS_*` session variable is set or a gateway process is among its
+  ancestors, and for a remote gateway) connects with the operator file like every
+  operator command and calls `operator.unlock.mint`. The gateway returns a random
+  nonce, keeps only its digest, and the link carries just `#unlock=<nonce>`: never
+  the file secret. The nonce lives 120 seconds, works once, and only on a
+  connection the gateway does not recognize as an agent's. The console redeems it
+  with `operator.unlock.redeem` on its own WebSocket; the gateway makes that
+  connection the operator's and returns a **session proof**, a second random value it
+  minted (digest kept in memory, gone when the gateway restarts, revocable with
+  `operator.session.revoke`). The tab keeps the proof in `sessionStorage` and
+  presents it as `auth.operatorProof` when it reconnects. A replayed, expired or
+  made-up nonce is refused (`operator.unlock_invalid`), as is an agent's connection
+  (`operator.operator_required`, and the nonce stays valid for the operator).
+  With `--open` the browser is started with the link as an argument, so the nonce is
+  visible to other processes of the same user for those seconds, and the address
+  stays in the browser's history: both are dead once the nonce is spent or expired.
+- **The operator secret.** Pasting `<state>/wallets/operator.secret` (mode 0600,
+  new at every gateway boot) into **Unlock approvals** puts it in the WebSocket
+  `connect` as `auth.operatorSecret`. The secret is never in a URL.
+
+The console sends either only to the gateway it is served from: a loopback or
+`wss` URL with the page's own host and port, never a user-configured remote or
+cleartext address. No HTTP endpoint serves the secret or a proof, and an HTTP
+request that presents one is not the operator. The same rules as for the CLI apply:
+a connection opened while an agent shell is running is the agent's
+(`via: "window"`) whatever it presents, and an agent token outranks both. The
+hello (`hello-ok.auth.operator`) says where the connection stands:
 `{proved, via, presented}`, where `via` is `unbound`, `window`, `token` or
-`process` when `proved` is false and `presented` says whether a secret was sent
-(so the console can tell "paste it" from "that one is old"). It never holds a
-secret.
+`process` when `proved` is false and `presented` says whether a secret or proof was
+sent (so the console can tell "unlock it" from "that one is old"). It never holds a
+secret or a proof. A proof is as strong as the file secret and no stronger: a
+same-user process that can read the browser's session storage can use it, until
+the gateway restarts or the tab locks itself.
 
 `config.set`, `config.patch`, `config.apply` and the `agents.create|update|delete`
-and `agents.bindings.add|remove` RPCs refuse a write to `agents`, `bindings`,
-`session_access` and a channel's `agent_id` from any connection that carries an
-agent binding, **an unbound one included**: those settings change through a setup
-proposal or the operator's own connection. A console that proved the operator,
+and `agents.bindings.add|remove` RPCs refuse a write to `agents`, `agents_defaults`,
+`bindings`, `session_access` and a channel's `agent_id` and `setup_approvers` from any
+connection that carries an agent binding, **an unbound one included**: those
+settings change through a setup proposal or the operator's own connection.
+`agents.files.set` (an agent's `AGENTS.md`, `SOUL.md`, ... prompt files) is refused to
+any agent binding for another agent's files, an unbound console included; an agent
+may still write its own. A console that proved the operator,
 the desktop app and the CLI are not refused. Behaviour change: an unproved
 loopback console could write these before; it now reads them and shows
 "Unlock approvals to edit agents". Other settings (providers, channels' other

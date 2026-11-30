@@ -3,7 +3,6 @@ import { lazy, Suspense, useCallback, useEffect, useRef } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router'
 import { pendingGatewayUrlRequest } from '@/lib/credentials'
 import { t } from '@/i18n'
-import { selectWantsUnlock, useSetupProposals } from '@/lib/setup-proposals-store'
 import '@/i18n/en/webShell'
 import { listenForPushNavigation } from '@/services/web-push-navigation'
 import { Button } from '@/web/components/ui/button'
@@ -32,9 +31,6 @@ const ConnectionNotices = lazy(async () => ({
 const ApprovalTray = lazy(async () => ({ default: (await import('./ApprovalTray')).ApprovalTray }))
 
 // The first-run prompt carries the Settings copy; keep it out of the entry.
-const UnlockBar = lazy(async () => ({
-  default: (await import('../features/setup/UnlockApprovals')).UnlockBar,
-}))
 const SetupPrompt = lazy(async () => ({ default: (await import('./SetupPrompt')).SetupPrompt }))
 
 // Rare screens: only fetched when a tab actually needs them.
@@ -96,7 +92,6 @@ function Workspace() {
   const location = useLocation()
   const handle = useRouteHandle()
   const mainRef = useRef<HTMLElement>(null)
-  const wantsUnlock = useSetupProposals(selectWantsUnlock)
   useDocumentTitle()
 
   // A clicked approval notification (public/sw.js) routes this console to it.
@@ -159,11 +154,6 @@ function Workspace() {
         <Suspense fallback={null}>
           <SetupPrompt />
         </Suspense>
-        {wantsUnlock ? (
-          <Suspense fallback={null}>
-            <UnlockBar />
-          </Suspense>
-        ) : null}
         <main
           id="main-content"
           ref={mainRef}

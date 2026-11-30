@@ -10,7 +10,7 @@ import {
   noteOperatorHello,
   useOperatorStanding,
 } from '@/lib/operator-standing'
-import { proofAllowedFor, storeOperatorProof } from '@/lib/operator-proof'
+import { operatorAuthFor, proofAllowedFor, storeOperatorProof } from '@/lib/operator-proof'
 import type { WsRpcClient } from '@/lib/ws-rpc'
 
 const FRAGMENT = 'unlock'
@@ -53,4 +53,25 @@ export async function redeemUnlockNonce(
     useOperatorStanding.setState({ linkInvalid: true })
     return false
   }
+}
+
+/**
+ * Connect carrying what this tab holds. A link's nonce is taken from the
+ * address first and redeemed after the first hello, never in the handshake.
+ */
+export function connectUnlocked(
+  rpc: Pick<WsRpcClient, 'connect' | 'on' | 'call' | 'currentUrl'>,
+  url: string,
+  token: string | null | undefined,
+): void {
+  const nonce = takeUnlockNonce()
+  if (nonce) {
+    const off = rpc.on('_hello', (hello) => {
+      off()
+      void redeemUnlockNonce(rpc, nonce, hello)
+    })
+  }
+  const proof = operatorAuthFor(url)
+  if (proof) rpc.connect(url, token || undefined, proof)
+  else rpc.connect(url, token || undefined)
 }

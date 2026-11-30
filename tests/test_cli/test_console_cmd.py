@@ -1,4 +1,4 @@
-"""``agentos console``: the web console link; ``--unlock`` mints a single-use nonce, not the secret."""
+"""``agentos console``: the web console link; ``--unlock`` carries a single-use nonce."""
 
 from __future__ import annotations
 

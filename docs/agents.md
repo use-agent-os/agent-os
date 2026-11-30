@@ -339,8 +339,8 @@ Where you can approve:
   and a free-text "yes" never approves.
 - **Email**, with a one-time code that only the console shows: send
   `/approve-setup <id> <code>` from a listed address. The code is never sent over
-  a channel. The `setup.proposals.code` RPC mints it; the console card that shows it
-  comes with the console work for setup proposals.
+  a channel. The `setup.proposals.code` RPC mints it; the card in the web console and the
+  desktop app (**Approve from email**) shows it once.
 
 Some proposals can only be decided in the console: those that widen `session_access`,
 and those where the requesting agent changes its own definition, its own routes or an
@@ -382,11 +382,14 @@ and in the Inbox) and in the desktop app (above that chat's composer, and in
 
 ![A pending setup request in the web console: the agent's words in a set-apart box, a warning that it moves a Telegram group, the operations, the agents it affects with avatars, the exact diff and Approve / Deny](assets/setup-approvals/web-card-inline-pending-dark.png)
 
-In the web console, deciding needs an unlock: until you paste the operator secret
-(or open the link `agentos console --unlock` prints), the card shows **Approvals
-are locked in this browser** and its buttons are disabled; Settings › Agents is
-read-only with the same prompt. The desktop app holds the secret for a gateway it
-started and decides without it. See [`web-ui.md`](web-ui.md#setup-requests) and
+In the web console, deciding needs an unlock: until you open the single-use link
+`agentos console --unlock` prints (or paste the operator secret), the card says
+**Approvals are locked in this browser** and its buttons are disabled; the page's one
+unlock bar sits under the header. Settings › Agents is read-only the same way. The
+desktop app holds the secret for a gateway it started and decides without it. A
+request that only the console may decide says "Approve here: chat channels can't
+approve this"; a decided card says who decided it ("Approved by ... on <channel>").
+See [`web-ui.md`](web-ui.md#setup-requests) and
 [`cli.md`](cli.md#setup-proposals-setupproposals).
 
 ## Use an Agent With Sessions

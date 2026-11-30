@@ -467,7 +467,17 @@ agent to propose again**). The logic is shared with the console under
 its own operator secret, so there is no unlock step for a gateway it started. Against
 a gateway it did not start (External mode) the buttons stay disabled and say why;
 decide in the web console with `agentos console --unlock`. Edit is not offered on the
-desktop yet.
+desktop yet. The same cards show "Approve here: chat channels can't approve this", who
+decided a request from a chat, and **Approve from email** (a one-time code, shown
+once). In External mode the Trading Desk also stops writing its own agent
+(`agents.create/update` and its prompt files): that registry is the operator's, so
+the desk runs on the gateway's defaults until the gateway is one the app started.
+
+![Desktop: a request only the console may decide](assets/setup-approvals/desktop-card-console-only-dark.png)
+
+![Desktop: a request approved from Telegram](assets/setup-approvals/desktop-card-approved-from-chat-dark.png)
+
+![Desktop: Approve from email shows a one-time code once](assets/setup-approvals/desktop-card-email-code-dark.png)
 
 Nothing here was run on macOS: the screenshot is the renderer in Chromium on Linux.
 

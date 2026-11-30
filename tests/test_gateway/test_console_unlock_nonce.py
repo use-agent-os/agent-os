@@ -136,7 +136,9 @@ def test_a_proof_is_worth_what_the_file_secret_is_worth(secret: str) -> None:
     token = surface.mint_token("agent:main:chat-1", "main")
     assert _access({"agentToken": token, "operatorProof": proof}).agent.via == "token"  # type: ignore[union-attr]
     # Not for an agent's process.
-    base = AccessContext(surface=ConnectionSurface.CONTROL, admitted=True, credential_verified=False)
+    base = AccessContext(
+        surface=ConnectionSurface.CONTROL, admitted=True, credential_verified=False
+    )
     bound = surface.attach(base, {"operatorProof": proof}, agent_process=True)
     assert bound.agent is not None and bound.agent.via == "process"
 
@@ -167,7 +169,9 @@ async def test_redeeming_grants_the_calling_connection_once(secret: str) -> None
     granted: list[str] = []
     unbound = _access({})
 
-    res = await _call("operator.unlock.redeem", {"nonce": nonce}, unbound, lambda: granted.append("a"))
+    res = await _call(
+        "operator.unlock.redeem", {"nonce": nonce}, unbound, lambda: granted.append("a")
+    )
 
     assert res.ok, res.error
     assert granted == ["a"]
@@ -175,7 +179,9 @@ async def test_redeeming_grants_the_calling_connection_once(secret: str) -> None
     assert get_agent_surface().is_session_proof(res.payload["proof"])
     assert secret not in str(res.payload)
 
-    replay = await _call("operator.unlock.redeem", {"nonce": nonce}, _access({}), lambda: granted.append("b"))
+    replay = await _call(
+        "operator.unlock.redeem", {"nonce": nonce}, _access({}), lambda: granted.append("b")
+    )
     assert replay.error.code == "operator.unlock_invalid"
     assert granted == ["a"]  # a replayed nonce grants nothing, on any connection
 
@@ -189,7 +195,9 @@ async def test_an_agents_connection_cannot_redeem_and_the_nonce_survives(secret:
         _access({"agentToken": token}),
         _access({"agentToken": "made-up"}),
         surface.attach(
-            AccessContext(surface=ConnectionSurface.CONTROL, admitted=True, credential_verified=False),
+            AccessContext(
+                surface=ConnectionSurface.CONTROL, admitted=True, credential_verified=False
+            ),
             {},
             agent_process=True,
         ),
@@ -197,11 +205,15 @@ async def test_an_agents_connection_cannot_redeem_and_the_nonce_survives(secret:
     with surface.exec_window("agent:main:chat-1"):
         agent_access.append(_access({"operatorSecret": secret}))
     for access in agent_access:
-        res = await _call("operator.unlock.redeem", {"nonce": nonce}, access, lambda: granted.append("x"))
+        res = await _call(
+            "operator.unlock.redeem", {"nonce": nonce}, access, lambda: granted.append("x")
+        )
         assert res.error.code == "operator.operator_required"
     assert granted == []
     # The operator's own console can still spend it.
-    ok = await _call("operator.unlock.redeem", {"nonce": nonce}, _access({}), lambda: granted.append("o"))
+    ok = await _call(
+        "operator.unlock.redeem", {"nonce": nonce}, _access({}), lambda: granted.append("o")
+    )
     assert ok.ok and granted == ["o"]
 
 
@@ -211,13 +223,17 @@ async def test_redeem_needs_a_live_connection_and_a_string_nonce() -> None:
     assert no_conn.error.code == "operator.unlock_unavailable"
     bad = await _call("operator.unlock.redeem", {"nonce": 7}, _access({}), lambda: None)
     assert bad.error.code == "operator.unlock_invalid"
-    assert (await _call("operator.unlock.redeem", None, _access({}), lambda: None)).error is not None
+    assert (
+        await _call("operator.unlock.redeem", None, _access({}), lambda: None)
+    ).error is not None
 
 
 async def test_a_console_locks_its_own_session(secret: str) -> None:
     surface = get_agent_surface()
     proof = surface.redeem_unlock_nonce(surface.mint_unlock_nonce()[0])
-    res = await _call("operator.session.revoke", {"proof": proof}, _access({"operatorProof": proof}))
+    res = await _call(
+        "operator.session.revoke", {"proof": proof}, _access({"operatorProof": proof})
+    )
     assert res.payload == {"revoked": True}
     assert not surface.is_session_proof(proof)
     agent = await _call("operator.session.revoke", {"proof": "x"}, _access({}))
@@ -307,6 +323,8 @@ def test_an_agent_token_socket_cannot_redeem(client: TestClient, secret: str) ->
 
 
 def test_an_agents_process_presenting_the_file_secret_is_still_the_agents(secret: str) -> None:
-    base = AccessContext(surface=ConnectionSurface.CONTROL, admitted=True, credential_verified=False)
+    base = AccessContext(
+        surface=ConnectionSurface.CONTROL, admitted=True, credential_verified=False
+    )
     bound = get_agent_surface().attach(base, {"operatorSecret": secret}, agent_process=True)
     assert bound.agent is not None and bound.agent.via == "process"

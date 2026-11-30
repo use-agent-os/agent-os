@@ -514,9 +514,7 @@ async def test_the_console_lists_the_code_channels_and_their_approvers(
     res = await get_dispatcher().dispatch("r2", "setup.approvers.list", {}, _ctx(rig))
 
     assert res.ok is True, res.error
-    assert res.payload == {
-        "codeChannels": [{"channel": "mail", "approvers": [EMAIL_APPROVER]}]
-    }
+    assert res.payload == {"codeChannels": [{"channel": "mail", "approvers": [EMAIL_APPROVER]}]}
 
 
 async def test_an_agent_cannot_list_the_approvers(rig: Rig, installed: None) -> None:

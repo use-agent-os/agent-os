@@ -391,18 +391,30 @@ def test_an_agent_cannot_commit_delegation_settings_through_config(
     assert config.agents_defaults.subagents is None
 
 
-@pytest.mark.parametrize("via", ["unbound", None])
-def test_the_console_and_the_operator_may_set_fleet_delegation_defaults(
-    config: GatewayConfig, via: str | None
-) -> None:
+def test_the_operator_may_set_fleet_delegation_defaults(config: GatewayConfig) -> None:
     from agentos.gateway.config import AgentDefaults, AgentSubagentDefaults
 
     candidate = config.model_copy(deep=True)
     candidate.agents_defaults = AgentDefaults(
         subagents=AgentSubagentDefaults(delegation_mode="suggest")
     )
-    commit_config(_ctx(config, via), candidate)
+    commit_config(_ctx(config, None), candidate)
     assert config.agents_defaults.subagents.delegation_mode == "suggest"
+
+
+def test_a_console_that_proved_nothing_cannot_set_fleet_delegation_defaults(
+    config: GatewayConfig,
+) -> None:
+    """``allow_agents`` there is the same widening as an agent's own, one level up."""
+    from agentos.gateway.config import AgentDefaults, AgentSubagentDefaults
+
+    candidate = config.model_copy(deep=True)
+    candidate.agents_defaults = AgentDefaults(
+        subagents=AgentSubagentDefaults(allow_agents=["*"], delegation_mode="prefer")
+    )
+    with pytest.raises(ValueError, match="agents_defaults"):
+        commit_config(_ctx(config, "unbound"), candidate)
+    assert config.agents_defaults.subagents is None
 
 
 def test_the_operators_file_writes_of_them_are_not_held() -> None:

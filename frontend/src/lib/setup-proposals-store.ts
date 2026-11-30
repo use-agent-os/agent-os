@@ -4,7 +4,6 @@
  * initial bundle, while everything that fills or renders it (`setup-sync.ts`,
  * `setup-proposals.ts`, the cards) loads on demand.
  */
-import { useEffect } from 'react'
 import { create } from 'zustand'
 
 export type ProposalStatus = 'pending' | 'approved' | 'denied' | 'expired' | 'failed' | 'applied'
@@ -97,16 +96,6 @@ export const selectWantsUnlock = (s: {
   items: Record<string, SetupProposal>
   unlockWanted: number
 }): boolean => s.unlockWanted > 0 || Object.values(s.items).some((p) => p.status === 'pending')
-
-/** Ask for the page's unlock bar while `active` (one bar serves every card and form). */
-export function useWantUnlock(active: boolean): void {
-  useEffect(() => {
-    if (!active) return
-    useSetupProposals.setState((s) => ({ unlockWanted: s.unlockWanted + 1 }))
-    return () =>
-      useSetupProposals.setState((s) => ({ unlockWanted: Math.max(0, s.unlockWanted - 1) }))
-  }, [active])
-}
 
 /** Proposals waiting for a decision, oldest first (what the badge and the inbox count). */
 export function pendingProposals(

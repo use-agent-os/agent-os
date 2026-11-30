@@ -15,12 +15,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   restart required with a safe **Restart now**, denied, failed, expired, out of
   date with **Ask the agent to propose again**). See
   [`docs/agents.md`](docs/agents.md#the-approval-card).
-- The web console can prove it is the operator. **Unlock approvals** takes the
-  operator secret (`<state>/wallets/operator.secret`) and sends it in the WebSocket
-  handshake only; it stays in the tab's `sessionStorage`. `agentos console --unlock`
-  prints a link that carries it in the URL fragment. `hello-ok.auth.operator`
+- The web console can prove it is the operator. **Unlock approvals** (one bar per
+  page) takes the operator secret (`<state>/wallets/operator.secret`), sent in the
+  WebSocket handshake only to the console's own loopback or `wss` gateway, or a
+  single-use link: `agentos console --unlock` asks the running gateway for a
+  120-second nonce (`operator.unlock.mint`), the link carries only `#unlock=<nonce>`
+  and never the secret, and the console redeems it over its own connection
+  (`operator.unlock.redeem`) for a per-tab session proof the gateway mints (digest in
+  memory, ended by a restart or `operator.session.revoke`). `hello-ok.auth.operator`
   reports `{proved, via, presented}`.
 - `agentos console` prints (`--open`: opens) the web console link.
+- Setup cards show "Approve here: chat channels can't approve this" for
+  `requiresConsole` requests, "Approved by <sender> on <channel>" for chat deciders,
+  `setup.console_required`, and **Approve from email** (a one-time code from
+  `setup.proposals.code`, shown once; `setup.approvers.list` names the channels and
+  approvers). Web and desktop.
 - Approve setup proposals from chat. A channel entry takes `setup_approvers`, a
   list of platform user ids (empty by default: off). When an agent files a setup
   proposal, each approver gets a card in their **direct message** on Telegram
@@ -52,11 +61,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 - `config.set`, `config.patch`, `config.apply` and the `agents.*` / `agents.bindings.*`
-  RPCs now refuse writes to `agents`, `bindings`, `session_access` and a channel's
-  `agent_id` from an **unbound** connection too, so a setup proposal cannot be walked
-  around. A console that has not unlocked approvals reads them and shows "Unlock
-  approvals to edit agents"; an unlocked console, the desktop app and the CLI write
-  as before.
+  RPCs now refuse writes to `agents`, `agents_defaults`, `bindings`, `session_access`
+  and a channel's `agent_id` and `setup_approvers` from an **unbound** connection too,
+  so a setup proposal cannot be walked around. `agents.files.set` refuses any agent
+  binding (an unbound console included) writing another agent's files. A console
+  that has not unlocked approvals reads them and shows "Unlock approvals to edit
+  agents" (also when creating an agent from the new-session dialog); an unlocked
+  console, the desktop app and the CLI write as before. The desktop app's Trading
+  Desk skips writing its agent on a gateway the app did not start.
 
 ### Fixed
 - `docs/cli.md` said exec approval prompts on chat channels are sent only to

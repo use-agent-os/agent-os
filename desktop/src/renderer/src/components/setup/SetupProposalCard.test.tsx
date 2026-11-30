@@ -238,9 +238,7 @@ describe('requests from chat channels', () => {
     expect(document.querySelector('details.sp__diff, details[data-kind]')).toHaveAttribute('open')
     const ops = screen.getByRole('region', { name: 'What it asks for' })
     expect(within(ops).getByText('role').closest('.sp__chip')).toHaveAttribute('data-unwritten')
-    expect(within(ops).getByText('name').closest('.sp__chip')).not.toHaveAttribute(
-      'data-unwritten',
-    )
+    expect(within(ops).getByText('name').closest('.sp__chip')).not.toHaveAttribute('data-unwritten')
   })
 })
 

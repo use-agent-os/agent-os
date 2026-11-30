@@ -296,7 +296,9 @@ function CodeCard({ proposal }: { proposal: SetupProposal }) {
       setError(
         rpcErrorCode(e)
           ? refusalText(e)
-          : fill(t('proposal.code.failed'), { message: e instanceof Error ? e.message : String(e) }),
+          : fill(t('proposal.code.failed'), {
+              message: e instanceof Error ? e.message : String(e),
+            }),
       )
     } finally {
       setBusy(false)

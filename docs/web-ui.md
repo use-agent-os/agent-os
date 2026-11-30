@@ -471,8 +471,8 @@ When an agent files a setup proposal (`propose_setup`, see
 [`agents.md`](agents.md#set-up-agents-from-chat)) it appears in three places: as a
 card in the chat that asked, at the point of the tool call; as a **Setup requests**
 group in the Inbox, counted in the rail badge; and nowhere else. The cards
-and their unlock prompt load on demand (the initial bundle only carries the small
-store the badge reads). A gateway that predates `setup.proposals.*` does not list
+and the unlock bar load on demand (the initial bundle carries only the connect
+plumbing; the store the badge reads loads after the first paint). A gateway that predates `setup.proposals.*` does not list
 them in its hello, and the console then shows nothing.
 
 A card shows the agent's summary as plain text in a box labelled "Agent's words, not
@@ -489,18 +489,61 @@ visible and on every reconnect.
 
 ![The Inbox's Setup requests group with a pending card](assets/setup-approvals/web-pending-list-dark.png)
 
-![A card in a locked browser: the buttons are disabled and an Unlock approvals prompt asks for the operator secret](assets/setup-approvals/web-card-locked-unlock-prompt-dark.png)
+![The Inbox in a locked browser: one Unlock approvals bar under the header for every card, whose buttons are disabled](assets/setup-approvals/web-card-locked-unlock-prompt-dark.png)
+
+![Several setup requests under the page's one unlock bar](assets/setup-approvals/web-inbox-locked-one-unlock-bar-dark.png)
 
 **Unlock approvals.** The loopback console proves nothing by default, so it can
 read proposals but not decide them, and Settings › Agents is read-only ("Unlock
-approvals to edit agents"). To unlock, paste the gateway's operator secret (the file
-`wallets/operator.secret` in the state folder) into the prompt, or run
-`agentos console --unlock` and open the link it prints. The secret stays in this
-tab's `sessionStorage` (never `localStorage`), goes only in the WebSocket handshake
-and is never requested from or served by an HTTP endpoint. It changes at every
-gateway restart (the prompt then says it was not accepted), and while an agent is
-running a command the gateway will not trust the connection ("An agent command is
-running"): try again when it finishes. **Lock again** forgets it.
+approvals to edit agents"; so is creating an agent from the new-session dialog).
+The page carries **one** unlock bar for all of it, under the header, whenever a
+request waits or a page needs it; cards and forms point at it ("Unlock approvals
+above") instead of each holding a form. Two ways in:
+
+- Run `agentos console --unlock` (or `--open`) in your own terminal and open the link
+  it prints. The link carries a **single-use nonce**, not the operator secret: the
+  console redeems it over its own connection, the gateway makes that connection the
+  operator's and hands the tab a session proof (kept in `sessionStorage`, ended by a
+  gateway restart or **Lock again**). The link works once and for two minutes; the
+  address bar is cleaned at once, and the browser's history entry (and the
+  browser's argv with `--open`) is harmless once the nonce is spent or expired. A
+  link used twice, or expired, says so and asks for a new one.
+- Or paste the gateway's operator secret (the file `wallets/operator.secret` in the
+  state folder) into the bar.
+
+Either stays in this tab's `sessionStorage` (never `localStorage`), goes only in the
+WebSocket handshake, and only to the gateway the console is served from (a loopback
+or `wss` URL on the page's own host and port; never a gateway address you typed
+into Settings). The secret changes at every gateway restart and the proof ends with
+it (the bar then says it was not accepted); while an agent runs a command the
+gateway will not trust the connection ("An agent command is running"): try again
+when it finishes.
+
+![The same Inbox after opening the single-use link: the bar is gone and the cards can be decided](assets/setup-approvals/web-inbox-unlocked-by-link-dark.png)
+
+![Opening the same link a second time: it was already used](assets/setup-approvals/web-unlock-link-used-dark.png)
+
+**What the card also shows.** A request that only the console may decide
+(`requiresConsole`: it widens session access or changes the requesting agent
+itself) carries "Approve here: chat channels can't approve this". A decided card
+names who decided it: "Approved by 4242 on tg" for a chat approver, "...with a
+one-time code" for email. For email approvers the card has **Approve from email**:
+**Get a code** mints a one-time code (`setup.proposals.code`), shown once with its
+lifetime, tries and approver (a choice when the channel lists several), with a copy
+button for the `/approve-setup` command. A field the agent filed that is not in the
+exact changes (a `role` only seeds files) reads "not in the exact changes". A new
+agent's block with tools, skills, workspace, model or `allow_*` settings stays
+open while Approve is enabled. **Edit** is offered only for a request that is
+exactly one `agent.create`, lists every field the form has no input for, and says
+so if closing the request afterwards failed.
+
+![A request only the console may decide](assets/setup-approvals/web-card-console-only-dark.png)
+
+![A request approved from Telegram, in the chat that asked](assets/setup-approvals/web-card-approved-from-chat-dark.png)
+
+![Get a code for an email approver](assets/setup-approvals/web-card-email-code-dark.png)
+
+![A new team's diff: every agent block that sets a workspace stays open](assets/setup-approvals/web-card-team-sensitive-diff-open-dark.png)
 
 ## Keyboard Shortcuts
 

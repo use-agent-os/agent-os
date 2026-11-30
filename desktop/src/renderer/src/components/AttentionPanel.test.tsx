@@ -119,15 +119,17 @@ describe('AttentionPanel (desktop)', () => {
     expect(within(pop).getByTestId('attention-seen-in')).toHaveTextContent('Seen in 2 sessions')
   })
 
-  it('lists a setup request after the approvals, counted once, with its card', () => {
+  it('lists a setup request after the approvals, counted once, with its card', async () => {
     useSetupProposals.setState({
       supported: true,
       items: { sp: makeProposal({ id: 'sp', expiresAt: Date.now() + 600_000 }) },
     })
     renderPanel()
-    expect(screen.getByTestId('attention-count')).toHaveTextContent('5')
+    // The proposal store loads on demand (the badge hook does not carry it at start).
+    await waitFor(() => expect(screen.getByTestId('attention-count')).toHaveTextContent('5'))
     fireEvent.click(screen.getByRole('button', { name: 'Needs you (5)' }))
     const pop = screen.getByRole('dialog', { name: 'Needs you' })
+    await waitFor(() => expect(within(pop).getAllByRole('article')).toHaveLength(4))
     const titles = within(pop)
       .getAllByRole('article')
       .map((a) => a.getAttribute('data-kind') ?? a.getAttribute('data-state'))

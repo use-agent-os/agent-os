@@ -155,14 +155,28 @@ def test_an_agent_cannot_remove_or_swap_an_approver_either(config: GatewayConfig
     )
 
 
-@pytest.mark.parametrize("via", ["unbound", None])
 @pytest.mark.parametrize(("entry", "approvers"), EDITS)
-def test_the_console_and_the_operator_can_set_approvers(
-    config: GatewayConfig, via: str | None, entry: dict[str, Any], approvers: list[str]
+def test_the_operator_can_set_approvers(
+    config: GatewayConfig, entry: dict[str, Any], approvers: list[str]
 ) -> None:
-    commit_config(_ctx(config, via), _with(config, {**entry, "setup_approvers": approvers}))
+    commit_config(_ctx(config, None), _with(config, {**entry, "setup_approvers": approvers}))
 
     assert config.channels.channels[0].setup_approvers == approvers
+
+
+@pytest.mark.parametrize(("entry", "approvers"), EDITS)
+def test_a_console_that_proved_nothing_cannot_name_approvers(
+    config: GatewayConfig, entry: dict[str, Any], approvers: list[str]
+) -> None:
+    """An unbound writer could otherwise add itself and approve what an agent proposed."""
+    config.channels = _with(config, entry).channels
+    persist_config(config)
+    before = list(config.channels.channels[0].setup_approvers)
+    with pytest.raises(ValueError, match="setup_approvers"):
+        commit_config(
+            _ctx(config, "unbound"), _with(config, {**entry, "setup_approvers": approvers})
+        )
+    assert config.channels.channels[0].setup_approvers == before
 
 
 # ── Doctor ───────────────────────────────────────────────────────────────────

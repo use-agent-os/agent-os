@@ -191,7 +191,9 @@ async def _files_set(config: GatewayConfig, tmp_path: Path, via: str | None, **e
     registry = AgentRegistry(config, persist_changes=False)
     ctx = RpcContext(
         conn_id="c",
-        access=_access(via) if via is None else AccessContext(
+        access=_access(via)
+        if via is None
+        else AccessContext(
             surface=ConnectionSurface.CONTROL,
             admitted=True,
             credential_verified=False,

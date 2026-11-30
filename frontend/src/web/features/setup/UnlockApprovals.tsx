@@ -6,6 +6,7 @@ import '@/i18n/en/webSetup'
 import { unlockState, useOperatorStanding } from '@/lib/operator-standing'
 import {
   operatorAuthFor,
+  reauthenticate,
   readOperatorSecret,
   storeOperatorProof,
   readOperatorProof,
@@ -44,18 +45,18 @@ export function UnlockForm({ onDone }: { onDone?: () => void }) {
     if (!secret) return
     storeOperatorSecret(secret)
     setValue('')
-    rpc.reauthenticate(operatorAuthFor(rpc.currentUrl))
+    reauthenticate(rpc, operatorAuthFor(rpc.currentUrl))
     onDone?.()
   }
 
-  const retry = () => rpc.reauthenticate(held ? operatorAuthFor(rpc.currentUrl) : null)
+  const retry = () => reauthenticate(rpc, held ? operatorAuthFor(rpc.currentUrl) : null)
   const lock = () => {
     const proof = readOperatorProof()
     storeOperatorSecret(null)
     storeOperatorProof(null)
     // Revoke on the gateway too, then drop to an unproved connection.
     const revoked = proof ? rpc.call('operator.session.revoke', { proof }) : Promise.resolve()
-    void revoked.catch(() => undefined).finally(() => rpc.reauthenticate(null))
+    void revoked.catch(() => undefined).finally(() => reauthenticate(rpc, null))
   }
 
   if (state === 'proved') {
