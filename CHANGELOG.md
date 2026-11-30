@@ -7,6 +7,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- **Gateway RPCs for a session's subagents and workspace changes.**
+  `sessions.children {key, limit?, offset?}` lists the runs one session spawned
+  in spawn order (paged, at most 500 per call, not limited by the
+  `sessions.list` page): key, agent, a short label (session name or the first
+  line of the task, 80 characters; never the task prompt), `status`
+  (`queued`/`running`/`done`/`failed`/`cancelled`), `started_at`/`ended_at`,
+  model and token usage. `checkpoints.summary {key}` returns lines added and
+  removed and the changed files (status, per-file counts; binary files without
+  counts) since the session's first checkpoint, computed off the event loop and
+  cached for 10 s; `checkpoints.diff {key, path?}` returns a unified diff,
+  capped at 256 KiB by default with a `truncated` flag. A child's
+  `sessions.changed` event now carries `parent_session_key`. Control surface
+  only. See `docs/http-api.md#session-children-and-workspace-changes`. (#4076)
 - **Background learning review and skill curator.** Every 10 user turns (or 15
   tool calls) a background auxiliary-model call (task `learning_review`) reads a
   bounded, redacted digest of the conversation with the saved memory and skill

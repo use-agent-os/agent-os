@@ -258,6 +258,12 @@ in channels; the web console and desktop app do not have it yet. Restoring needs
 `--yes`, and a channel (or an agent) can list and diff but not restore: restore
 from the CLI. Configure it under [`[checkpoints]`](configuration.md#file-checkpoints).
 
+For a client, the gateway also offers a read-only, structured view of a
+session's changes: `checkpoints.summary` (lines added and removed and the
+changed files since the session's first checkpoint, to the workspace as it is
+now) and `checkpoints.diff` (one file's diff, size-capped). See
+[HTTP API](http-api.md#session-children-and-workspace-changes).
+
 ## Sandbox Commands
 
 ```sh

@@ -557,6 +557,49 @@ Refusals carry `details.code`: `workspace.*` (`denied`, `unsafe`,
 (`disabled`, `not_installed`, `attach_unconfirmed`, `not_running`,
 `blocked`, `too_large`, `failed`).
 
+### Session children and workspace changes
+
+Read-only and Control-surface only (channels and nodes are refused), like
+`sessions.list`. WebSocket only (not in the HTTP allowlist). Fields are
+snake_case; times are epoch milliseconds.
+
+| Method | Purpose |
+| --- | --- |
+| `sessions.children` | The subagent and coding-agent runs one session spawned, oldest first (spawn order; it does not move while children run). Params: `key` (the parent), `limit` (default 100, at most 500), `offset`. Answer: `{key, children, count, total, offset, has_more, ts}`. Not limited by the `sessions.list` page. |
+| `checkpoints.summary` | What the session changed in its workspaces since its first [checkpoint](tools-and-sandbox.md#file-checkpoints-and-rollback): `added`, `removed`, `files_changed`, `binary_files`, `files` (`path`, `old_path`, `status`, `added`, `removed`, `binary`, `root`), `files_truncated`, `baseline`, `roots`, `computed_at`. Params: `key`, `limit` (files listed, default 200, at most 1000; the totals count every file), `refresh`. |
+| `checkpoints.diff` | Unified diff of one file of that summary (`path`, plus `root` when the path changed in several workspaces), or of the whole summary without `path`. `maxBytes` (default 256 KiB, at most 1 MiB) caps `text`; `truncated` says it was cut. |
+
+A child row is `{key, agent_id, runtime, label, label_source, status,
+task_status, task_id, terminal_reason, created_at, started_at, ended_at,
+model, usage, spawn_depth, parent_task_id}` (plus `acp_agent` for a coding
+agent). `status` is one of `queued`, `running`, `done`, `failed` (also a
+timeout or an interrupted run; `task_status` keeps the exact one) or
+`cancelled`; `ended_at` is `null` until the child ends. `label` is the
+session's name, else the first line of its task, at most 80 characters
+(`label_source`: `name`, `task`, `label` or `key`); the task prompt itself is
+never sent. `usage` is `{input_tokens, output_tokens, total_tokens, cost_usd}`
+or `null` before the child used any. An unknown parent answers `NOT_FOUND`
+(`details.code: "session.not_found"`).
+
+The change summary compares the session's oldest checkpoint of each workspace
+with the workspace as it is now, through the checkpoint store's own shadow
+repository (the workspace's `.git` is never read). It is net, not cumulative,
+and includes edits anyone made to that workspace after the baseline. `status`
+is `added`, `modified`, `deleted` or `renamed` (`old_path` set); a binary file
+counts as changed with `added`/`removed` `null`. A summary is cached for 10 s
+and recomputed sooner when the session takes a new checkpoint; `refresh: true`
+skips the cache. A diff is taken between the same two trees as the cached
+summary, so it matches the list. When there is nothing to compare the answer
+is still `ok`, with every key present, `available: false` and `reason`:
+`no_checkpoints`, `disabled` (`[checkpoints] enabled = false`), `git_missing`
+or `error` (with `message`). A `path` outside the list answers `NOT_FOUND`
+(`details.code: "checkpoints.unknown_path"`); an absolute or `..` path is
+`INVALID_REQUEST`.
+
+A child's `sessions.changed` (`reason: task_running` / `task_terminal`) also
+carries `parent_session_key`, so a client watching a parent can update its
+child list without a lookup.
+
 ### Environment variables (`env.*`)
 
 Control-surface only. Values never appear in a listing.
