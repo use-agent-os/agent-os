@@ -19,12 +19,11 @@ def agent_access_payload(config: Any, skill_names: list[str] | None) -> dict[str
     ``skill_names`` is every installed skill, or ``None`` when no loader was
     available (the unknown-skill check is skipped then, not guessed).
     """
-    from agentos.session.keys import normalize_agent_id
-
+    # Entry ids and pair ids are normalized when the config is validated.
     agents = ["main"]
     agent_skills: dict[str, list[str]] = {}
     for entry in getattr(config, "agents", None) or []:
-        agent_id = normalize_agent_id(str(getattr(entry, "id", "") or ""))
+        agent_id = str(getattr(entry, "id", "") or "")
         agents.append(agent_id)
         skills = getattr(entry, "skills", None)
         if isinstance(skills, list):
