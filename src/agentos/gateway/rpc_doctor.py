@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import Any, cast
 
+from agentos.gateway.bindings import binding_doctor_rows
 from agentos.gateway.config import GatewayConfig
 from agentos.gateway.exposure import gateway_security_payload
 from agentos.gateway.rpc import RpcContext, get_dispatcher
@@ -547,7 +548,7 @@ def _agent_binding_findings(ctx: RpcContext) -> list[HealthFinding]:
     if config is None:
         return []
     try:
-        return agent_binding_findings(config)
+        return agent_binding_findings(**binding_doctor_rows(config))
     except Exception as exc:  # noqa: BLE001 - doctor reports partial diagnostic failures.
         return [_collection_error("agents", exc)]
 

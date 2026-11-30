@@ -57,8 +57,7 @@ def _gateway_commands(
             {
                 "label": "Repair remote deployment",
                 "detail": (
-                    "Start or repair the remote AgentOS gateway deployment, "
-                    "then rerun doctor."
+                    "Start or repair the remote AgentOS gateway deployment, then rerun doctor."
                 ),
             },
             {"label": "Inspect diagnostics", "command": "agentos diagnostics status"},
@@ -205,10 +204,7 @@ def _local_optional_env_recovery(
             steps.append(
                 FixStep(
                     label="Set search environment variable",
-                    detail=(
-                        f"Set {env_key} in the gateway environment, then start "
-                        "AgentOS."
-                    ),
+                    detail=(f"Set {env_key} in the gateway environment, then start AgentOS."),
                 )
             )
     if problem_sections.get("image_generation") == "degraded":
@@ -218,10 +214,7 @@ def _local_optional_env_recovery(
             steps.append(
                 FixStep(
                     label="Set image environment variable",
-                    detail=(
-                        f"Set {env_key} in the gateway environment, then start "
-                        "AgentOS."
-                    ),
+                    detail=(f"Set {env_key} in the gateway environment, then start AgentOS."),
                 )
             )
     return notes, steps
@@ -243,9 +236,7 @@ def _local_onboarding_findings(
     llm_cfg = getattr(config, "llm", None)
     llm_env_key = str(getattr(llm_cfg, "api_key_env", "") or "")
     provider = str(getattr(llm_cfg, "provider", "") or "openrouter")
-    section_text = ", ".join(
-        f"{name}={state}" for name, state in sorted(problem_sections.items())
-    )
+    section_text = ", ".join(f"{name}={state}" for name, state in sorted(problem_sections.items()))
     detail = f"Local configuration still needs onboarding: {section_text}."
     fix_steps: list[FixStep] = []
     env_notes: list[str] = []
@@ -254,10 +245,7 @@ def _local_onboarding_findings(
         fix_steps.append(
             FixStep(
                 label="Set LLM environment variable",
-                detail=(
-                    f"Set {llm_env_key} in the gateway environment, then start "
-                    "AgentOS."
-                ),
+                detail=(f"Set {llm_env_key} in the gateway environment, then start AgentOS."),
             )
         )
     elif llm_state:
@@ -277,9 +265,7 @@ def _local_onboarding_findings(
     env_notes.extend(optional_env_notes)
     fix_steps.extend(optional_env_steps)
     if env_notes:
-        detail = (
-            f"{detail} Missing environment references: {', '.join(env_notes)}."
-        )
+        detail = f"{detail} Missing environment references: {', '.join(env_notes)}."
     fix_steps.extend(
         [
             FixStep(
@@ -375,9 +361,10 @@ def _local_channel_admission_findings(config: Any) -> list[HealthFinding]:
 def _local_agent_binding_findings(config: Any) -> list[HealthFinding]:
     """``agents.binding.*`` / ``agents.channel.unbound_default`` from the config file."""
     try:
+        from agentos.gateway.bindings import binding_doctor_rows
         from agentos.health.evaluator import agent_binding_findings
 
-        return agent_binding_findings(config)
+        return agent_binding_findings(**binding_doctor_rows(config))
     except Exception:  # noqa: BLE001 - doctor stays total on a partial config
         return []
 
@@ -530,8 +517,10 @@ def _refresh_report_readiness(report: dict[str, Any]) -> None:
     report["counts"] = counts
     report["impactCounts"] = impact_counts
     report["findings"] = [finding for _, finding in ordered_findings]
-    report["status"] = "action_required" if impact_counts["blocks_ready"] else (
-        "degraded" if impact_counts["degrades"] else "ready"
+    report["status"] = (
+        "action_required"
+        if impact_counts["blocks_ready"]
+        else ("degraded" if impact_counts["degrades"] else "ready")
     )
     report["ready"] = impact_counts["blocks_ready"] == 0
     report["summary"] = _summary_from_impact_counts(impact_counts)
@@ -567,10 +556,7 @@ def _apply_requested_config_context(
             ),
             FixStep(
                 label="Inspect requested gateway",
-                command=(
-                    "agentos gateway status --json"
-                    f"{_config_option(requested_config_path)}"
-                ),
+                command=(f"agentos gateway status --json{_config_option(requested_config_path)}"),
             ),
         ],
         restart_required=True,
@@ -603,9 +589,7 @@ def _apply_recovery_config_context(
 
 def _visible_findings(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
     attention_findings = [
-        finding
-        for finding in findings
-        if _impact_value(finding) in {"blocks_ready", "degrades"}
+        finding for finding in findings if _impact_value(finding) in {"blocks_ready", "degrades"}
     ]
     if attention_findings:
         return attention_findings
@@ -665,7 +649,6 @@ def _render_report(report: dict[str, Any]) -> None:
     console.print(table)
 
 
-
 def _implicit_existing_config_path() -> Path | None:
     if os.environ.get("AGENTOS_GATEWAY_CONFIG_PATH"):
         return None
@@ -689,6 +672,7 @@ def _target_url_for_doctor(
     if implicit_config_path := _implicit_existing_config_path():
         return gateway_url_from_config(implicit_config_path)
     return default_gateway_url()
+
 
 def _requested_config_path(
     config_path: Path | None,

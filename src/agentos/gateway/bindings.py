@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from agentos.gateway.config import AgentBinding, BindingMatch
+from agentos.session.keys import normalize_agent_id
 
 #: Tier names, most specific first. A rule's tier is its most specific field.
 BINDING_TIERS: tuple[str, ...] = ("peer", "peer_kind", "guild", "team", "account", "channel")
@@ -227,6 +228,37 @@ def binding_summary(index: int, binding: AgentBinding) -> dict[str, Any]:
     return summary
 
 
+def binding_doctor_rows(config: Any) -> dict[str, Any]:
+    """Keyword arguments for ``agentos.health.evaluator.agent_binding_findings``.
+
+    Turns the config's agents, bindings and channel entries into the plain rows
+    the doctor reads, so the health package needs no routing or config types.
+    """
+    bindings = list(getattr(config, "bindings", None) or [])
+    agents = list(getattr(config, "agents", None) or [])
+    entries = list(getattr(getattr(config, "channels", None), "channels", None) or [])
+    return {
+        "agents": [{"id": entry.id, "enabled": entry.enabled} for entry in agents],
+        "bindings": [
+            {
+                "summary": binding_summary(index, binding),
+                "description": describe_match(binding.match),
+            }
+            for index, binding in enumerate(bindings)
+        ],
+        "channels": [
+            {
+                "name": entry.name,
+                "type": entry.type,
+                "enabled": getattr(entry, "enabled", True),
+                "agentId": normalize_agent_id(getattr(entry, "agent_id", "main")),
+            }
+            for entry in entries
+        ],
+        "shadowed": shadowed_bindings(bindings),
+    }
+
+
 def unknown_agent_ids(
     agent_ids: Iterable[str], known: Iterable[str], disabled: Iterable[str]
 ) -> tuple[list[str], list[str]]:
@@ -240,6 +272,7 @@ def unknown_agent_ids(
 __all__ = [
     "BINDING_TIERS",
     "RouteFacts",
+    "binding_doctor_rows",
     "binding_matches",
     "binding_summary",
     "binding_tier",

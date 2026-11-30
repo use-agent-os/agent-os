@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from agentos.gateway.bindings import binding_doctor_rows
 from agentos.gateway.config import (
     AgentBinding,
     AgentEntryConfig,
@@ -14,7 +15,11 @@ from agentos.gateway.config import (
     ChannelsConfig,
     GatewayConfig,
 )
-from agentos.health.evaluator import agent_binding_findings
+from agentos.health import evaluator
+
+
+def agent_binding_findings(config: GatewayConfig) -> list[Any]:
+    return evaluator.agent_binding_findings(**binding_doctor_rows(config))
 
 
 def _b(agent: str, **match: Any) -> AgentBinding:
