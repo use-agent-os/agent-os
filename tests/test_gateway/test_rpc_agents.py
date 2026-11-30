@@ -505,3 +505,40 @@ async def test_binding_writes_roll_back_when_persisting_fails(
         with pytest.raises(OSError):
             await remove
         assert cfg.bindings == before
+
+
+@pytest.mark.asyncio
+async def test_agents_rpc_create_and_update_accept_subagents() -> None:
+    cfg = GatewayConfig()
+    registry = AgentRegistry(cfg, persist_changes=False)
+    ctx = _ctx(cfg, registry)
+
+    created = await get_dispatcher().dispatch(
+        "r1",
+        "agents.create",
+        {"id": "lead", "subagents": {"allow_agents": ["helper"], "delegation_mode": "prefer"}},
+        ctx,
+    )
+    assert created.error is None, created.error
+    assert created.payload["subagents"]["allow_agents"] == ["helper"]
+    assert created.payload["createdVia"] == "operator"
+    assert cfg.agents[0].subagents.delegation_mode == "prefer"
+
+    updated = await get_dispatcher().dispatch(
+        "r2", "agents.update", {"id": "lead", "subagents": {"allow_agents": []}}, ctx
+    )
+    assert updated.error is None, updated.error
+    assert updated.payload["subagents"] == {"allow_agents": [], "cascade_on_parent_kill": True}
+    assert cfg.agents[0].subagents.delegation_mode is None
+
+
+@pytest.mark.asyncio
+async def test_agents_rpc_rejects_a_malformed_subagents_block() -> None:
+    cfg = GatewayConfig()
+    registry = AgentRegistry(cfg, persist_changes=False)
+    ctx = _ctx(cfg, registry)
+    bad = await get_dispatcher().dispatch(
+        "r1", "agents.create", {"id": "lead", "subagents": {"delegation_mode": "always"}}, ctx
+    )
+    assert bad.error is not None
+    assert cfg.agents == []

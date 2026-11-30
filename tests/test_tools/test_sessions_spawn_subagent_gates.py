@@ -92,7 +92,7 @@ class _StubTaskRuntime:
 
 def _ctx(session_key: str = "agent:caller:main", agent_id: str = "caller") -> ToolContext:
     return ToolContext(
-                caller_kind=CallerKind.AGENT,
+        caller_kind=CallerKind.AGENT,
         subagent_depth=0,
         agent_id=agent_id,
         session_key=session_key,
@@ -355,3 +355,134 @@ async def test_disabled_target_rejected_when_flag_on() -> None:
             await sessions_tool.sessions_spawn(agent_id="worker", task="hi")
     finally:
         current_tool_context.reset(token)
+
+
+# ── team preset wiring (coordinator + specialists) ──────────────────────
+
+
+class _RegistryBackedManager(_StubSessionManager):
+    """Stub manager whose agent config comes from a real ``AgentRegistry``."""
+
+    def __init__(self, registry) -> None:
+        super().__init__({})
+        self._registry = registry
+
+    async def get_agent_config(self, agent_id: str) -> dict | None:
+        for entry in await self._registry.list_agents(include_builtin=True):
+            if entry["id"] == agent_id:
+                return entry
+        return None
+
+
+def _team_manager(tmp_path) -> _RegistryBackedManager:
+    from agentos.agents import roles
+    from agentos.agents.registry import AgentRegistry
+    from agentos.gateway.config import GatewayConfig
+
+    members = roles.plan_team(roles.team_ids(), workspace_root=tmp_path)
+    cfg = GatewayConfig(agents=roles.team_entries(members))
+    return _RegistryBackedManager(AgentRegistry(cfg, persist_changes=False))
+
+
+async def _spawn(mgr, rt, *, caller: str, target: str, depth: int = 0, subagent: bool = False):
+    sessions_tool.set_session_manager(mgr)
+    sessions_tool.set_task_runtime(rt)
+    key = f"agent:{caller}:subagent:run1" if subagent else f"agent:{caller}:main"
+    token = current_tool_context.set(
+        ToolContext(
+            caller_kind=CallerKind.SUBAGENT if subagent else CallerKind.AGENT,
+            subagent_depth=depth,
+            agent_id=caller,
+            session_key=key,
+            task_id="task-parent",
+        )
+    )
+    try:
+        return await sessions_tool.sessions_spawn(agent_id=target, task="hi")
+    finally:
+        current_tool_context.reset(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["researcher", "writer", "reviewer"])
+async def test_team_coordinator_may_spawn_each_specialist(tmp_path, target: str) -> None:
+    rt = _StubTaskRuntime()
+    await _spawn(_team_manager(tmp_path), rt, caller="coordinator", target=target)
+    assert len(rt.enqueued) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caller", ["researcher", "writer", "reviewer"])
+async def test_team_specialist_cannot_spawn_another_agent(tmp_path, caller: str) -> None:
+    mgr, rt = _team_manager(tmp_path), _StubTaskRuntime()
+    for target in ("coordinator", "writer" if caller != "writer" else "researcher"):
+        with pytest.raises(Exception, match=r"Cross-agent spawn not allowed.*allow_agents=\[\]"):
+            await _spawn(mgr, rt, caller=caller, target=target)
+    assert rt.enqueued == []
+
+
+@pytest.mark.asyncio
+async def test_team_specialist_may_still_spawn_its_own_kind(tmp_path) -> None:
+    rt = _StubTaskRuntime()
+    await _spawn(_team_manager(tmp_path), rt, caller="researcher", target="researcher")
+    assert len(rt.enqueued) == 1
+
+
+@pytest.mark.asyncio
+async def test_team_specialists_own_subagent_session_cannot_reach_other_agents(tmp_path) -> None:
+    """A specialist's child (session ``agent:researcher:subagent:*``) is bound by the same list."""
+    mgr, rt = _team_manager(tmp_path), _StubTaskRuntime()
+    with pytest.raises(Exception, match="Cross-agent spawn not allowed"):
+        await _spawn(mgr, rt, caller="researcher", target="writer", depth=1, subagent=True)
+    await _spawn(mgr, rt, caller="researcher", target="researcher", depth=1, subagent=True)
+    assert len(rt.enqueued) == 1
+
+
+class _SendRuntime:
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    async def send(self, session_key, message, **_kwargs):
+        self.sent.append(session_key)
+        return type("Handle", (), {"task_id": "t-send"})()
+
+
+async def _send(mgr, rt, *, caller: str, target: str) -> str:
+    from types import SimpleNamespace
+
+    async def _get_session(key: str):
+        return SimpleNamespace(status="idle", session_key=key, spawned_by=None)
+
+    mgr.get_session = _get_session  # type: ignore[attr-defined]
+    sessions_tool.set_session_manager(mgr)
+    sessions_tool.set_task_runtime(rt)
+    token = current_tool_context.set(
+        ToolContext(
+            caller_kind=CallerKind.AGENT,
+            agent_id=caller,
+            session_key=f"agent:{caller}:main",
+            task_id="task-parent",
+        )
+    )
+    try:
+        return await sessions_tool.sessions_send(session_key=f"agent:{target}:main", message="hi")
+    finally:
+        current_tool_context.reset(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caller", ["researcher", "writer", "reviewer"])
+async def test_team_specialist_cannot_send_to_another_agent(tmp_path, caller: str) -> None:
+    mgr, rt = _team_manager(tmp_path), _SendRuntime()
+    for target in ("coordinator", "writer" if caller != "writer" else "researcher"):
+        with pytest.raises(Exception, match=r"Cross-agent send not allowed.*allow_agents=\[\]"):
+            await _send(mgr, rt, caller=caller, target=target)
+    assert rt.sent == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["researcher", "writer", "reviewer"])
+async def test_team_coordinator_may_send_to_each_specialist(tmp_path, target: str) -> None:
+    rt = _SendRuntime()
+    await _send(_team_manager(tmp_path), rt, caller="coordinator", target=target)
+    assert rt.sent == [f"agent:{target}:main"]

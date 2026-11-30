@@ -17,6 +17,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   older gateway lists the subagents from the session list and hides Changes.
   The transcript's subagent card links to the child session, and the command
   palette gains Open Session. See `docs/web-ui.md#session-tab`. (#4077)
+
+- **Agent team preset, role templates and delegation mode.** `agentos agents
+  team create [--prefix P] [--coordinator ID] [--workspace-root DIR]
+  [--non-interactive] [--json]` adds a coordinator, researcher, writer and
+  reviewer in one config write, each with its own workspace and a short role
+  contract in `AGENTS.md` (plus `SOUL.md` and `IDENTITY.md`) that requires human
+  approval before external sends, publication, purchases, deletion or
+  production changes. The coordinator gets `allow_agents` for the three
+  specialists and `delegation_mode = "prefer"`; the specialists get
+  `allow_agents = []` and return artifacts to the coordinator. All ids are
+  checked first and a failed run leaves nothing behind. `agents add <id> --role
+  <role>` seeds one bundled role without overwriting existing files.
+  `subagents.delegation_mode` (`prefer` | `suggest` | `off`, per agent or in
+  `[agents_defaults.subagents]`) adds a `## Delegation` section naming the
+  allowed target agents to the agent's system prompt; unset leaves the prompt
+  unchanged, and it never changes tool policy. Agent entries record
+  `created_via` / `created_by`, `agents list --tree` groups the team, and
+  `agents.create` / `agents.update` accept `subagents`. `agents_defaults` is now
+  operator-only for an agent's connection as a whole root (every field under it,
+  not only `subagents`), and `agents add`, `agents delete`, `agents bind`,
+  `agents unbind` and `agents team create` refuse to run inside an agent's own
+  session (`agents list` and `agents bindings` stay available). `agents add`
+  now records `created_via = "operator"` on new entries. The delegation block
+  lists only agents defined in `[[agents]]`, so it never names the built-in
+  `main` even where `allow_agents` lets `sessions_spawn` reach it.
 - **Gateway RPCs for a session's subagents and workspace changes.**
   `sessions.children {key, limit?, offset?}` lists the runs one session spawned
   in spawn order (paged, at most 500 per call, not limited by the

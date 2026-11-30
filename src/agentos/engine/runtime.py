@@ -5616,6 +5616,14 @@ class TurnRunner:
             )
             if router_block:
                 frozen_blocks.append(f"## Router Control\n\n{router_block}")
+        if tool_defs and self._config is not None and prompt_mode == "full":
+            from agentos.agents.delegation import render_delegation_block
+
+            delegation_block = render_delegation_block(
+                self._config, agent_id, (getattr(td, "name", "") for td in tool_defs)
+            )
+            if delegation_block:
+                frozen_blocks.append(delegation_block)
         if frozen_blocks:
             base_prompt = "\n\n".join([base_prompt, *frozen_blocks])
 
