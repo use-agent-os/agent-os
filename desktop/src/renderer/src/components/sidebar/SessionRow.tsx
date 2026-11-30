@@ -1,7 +1,18 @@
-import { Archive, MoreHorizontal, Pin } from 'lucide-react'
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
-import { NavLink } from 'react-router'
+import { Archive, Ban, Check, ChevronRight, Clock3, MoreHorizontal, Pin, X } from 'lucide-react'
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+} from 'react'
+import { NavLink, useMatch } from 'react-router'
 import { ModalShell } from '@/components/ModalShell'
+import { childFromSessionRow } from '@/lib/session-panel/children'
+import type { ListedSession } from '@/lib/session-panel/session-rows'
 import { PopMenu, type MenuPlace } from '~/components/menu/PopMenu'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
@@ -9,17 +20,25 @@ import { shortAge } from '~/lib/relative-time'
 import { useLive } from '~/stores/live'
 import { useSessionMarks } from '~/stores/session-marks'
 import { useSessionSelection } from '~/stores/session-selection'
+import { useSessionTree } from '~/stores/session-tree'
 import { useSessionView } from '~/stores/session-view'
 import { isPinned, type SessionRow } from '~/stores/sessions'
+import { fill } from '~/views/files/text'
 import { SESSION_DRAG_TYPE } from '~/views/projects/logic'
+import { statusLabel, subagentCount } from '~/views/session/logic'
+import { SubagentAvatar } from '~/views/session/SubagentAvatar'
 import { useSessionActions } from './session-actions'
 import { SessionBulkMenuItems } from './SessionBulk'
 import { SessionMenuItems } from './SessionMenu'
+import { childLabel, SidebarTreeContext, TREE_INDENT } from './tree'
 
 /** Route path for a session; keys carry colons, so they are encoded once. */
 export function sessionPath(key: string): string {
   return `/sessions/${encodeURIComponent(key)}`
 }
+
+/** A finished or waiting subagent's state, as a shape; a running one has the row's light. */
+const STATUS_ICON = { queued: Clock3, done: Check, failed: X, cancelled: Ban } as const
 
 /**
  * One session row. Draggable so it can be filed into a project folder;
@@ -28,8 +47,86 @@ export function sessionPath(key: string): string {
  * a pin, an archive box, a breathing light while a turn runs. Cmd-click and
  * Shift-click select rows instead of opening them; right-clicking inside a
  * selection of several opens the menu for all of them.
+ *
+ * A session with subagents has a disclosure at its left edge, their count,
+ * and a light beside the count while one of them runs; its subagents are
+ * rows of the same kind in a group beneath it, one step in (`depth`). A
+ * nested row shows the subagent's avatar where the state dot was, the label
+ * the Session tab gives it, and its state as an icon and in words. Right
+ * Arrow opens a row and then steps into it, Left Arrow closes it or steps
+ * out to its parent.
  */
-export function SessionRowLink({ row, nested = false }: { row: SessionRow; nested?: boolean }) {
+export function SessionRowLink({
+  row,
+  nested = false,
+  depth = 0,
+}: {
+  row: SessionRow
+  nested?: boolean
+  depth?: number
+}) {
+  const tree = useContext(SidebarTreeContext)
+  const node = tree?.byKey.get(row.key)
+  const held = tree?.forced.has(row.key) ?? false
+  const open = useSessionTree((s) => (held ? !s.shut.has(row.key) : s.open.has(row.key)))
+  const openRow = useSessionTree((s) => s.setOpen)
+  const shutRow = useSessionTree((s) => s.setShut)
+  const groupId = useId()
+  const name = depth > 0 ? childLabel(row) : row.title
+  const kids =
+    node && node.children.length > 0
+      ? {
+          count: node.childCount,
+          running: node.childRunning,
+          open,
+          groupId,
+          // Held open by a search or a filter, a row closes for that search only.
+          setOpen: (next: boolean) => (held ? shutRow(row.key, !next) : openRow(row.key, next)),
+        }
+      : null
+  return (
+    <>
+      <SessionRowItem row={row} nested={nested} depth={depth} name={name} kids={kids} />
+      {node && kids?.open ? (
+        <div
+          id={groupId}
+          role="group"
+          className="mac-session-group"
+          aria-label={fill(t('session.tree.group'), { name })}
+        >
+          {node.children.map((kid) => (
+            <SessionRowLink key={kid.row.key} row={kid.row} nested={nested} depth={depth + 1} />
+          ))}
+        </div>
+      ) : null}
+    </>
+  )
+}
+
+/** What a row with subagents shows of them, and how it is opened. */
+interface RowKids {
+  count: number
+  running: boolean
+  open: boolean
+  groupId: string
+  setOpen(open: boolean): void
+}
+
+/** The row itself: `SessionRowLink` without the group beneath it. */
+function SessionRowItem({
+  row,
+  nested,
+  depth,
+  name,
+  kids,
+}: {
+  row: SessionRow
+  nested: boolean
+  depth: number
+  /** The title, or a nested row's label. */
+  name: string
+  kids: RowKids | null
+}) {
   const liveLocally = useLive((s) => s.ids.has(row.key))
   const live = row.live || liveLocally
   const pinned = isPinned(row)
@@ -41,12 +138,31 @@ export function SessionRowLink({ row, nested = false }: { row: SessionRow; neste
   const several = useSessionSelection((s) => s.keys.size > 1)
   const bulk = selected && several
 
+  const child = depth > 0
+  const active = useMatch('/sessions/:key')?.params.key === row.key
+
   const [menu, setMenu] = useState<MenuPlace | null>(null)
   const [renaming, setRenaming] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const moreRef = useRef<HTMLButtonElement>(null)
   const linkRef = useRef<HTMLAnchorElement>(null)
   const closeMenu = useCallback(() => setMenu(null), [])
+
+  // A child opened from elsewhere (the Session tab's row) is brought into
+  // view once its parents have opened; a top-level row scrolls as it did.
+  useEffect(() => {
+    if (active && child) linkRef.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [active, child])
+
+  /** The row above this group, or the first row inside this row's group. */
+  function focusRow(where: 'parent' | 'first-child') {
+    const item = linkRef.current?.closest('.mac-session-item')
+    const target =
+      where === 'parent'
+        ? item?.closest('.mac-session-group')?.previousElementSibling
+        : item?.nextElementSibling
+    target?.querySelector<HTMLElement>('a.mac-session')?.focus()
+  }
 
   function openMenu(place: MenuPlace) {
     // Finder: a right-click outside the selection makes this row the selection.
@@ -71,10 +187,27 @@ export function SessionRowLink({ row, nested = false }: { row: SessionRow; neste
     } else if (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a') {
       e.preventDefault()
       selection.selectAll()
+    } else if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) {
+      return
+    } else if (e.key === 'ArrowRight' && kids) {
+      e.preventDefault()
+      if (kids.open) focusRow('first-child')
+      else kids.setOpen(true)
+    } else if (e.key === 'ArrowLeft' && (child || kids)) {
+      e.preventDefault()
+      if (kids?.open) kids.setOpen(false)
+      else if (child) focusRow('parent')
     }
   }
 
-  const stateGlyph = live ? (
+  // A nested row's state, by the Session tab's reading of the same row.
+  const status = child ? childFromSessionRow(row.raw as ListedSession) : null
+  const StatusIcon = status && status.status !== 'running' ? STATUS_ICON[status.status] : null
+  const statusText = status ? statusLabel(status) : ''
+
+  const stateGlyph = status ? (
+    <SubagentAvatar seed={row.key} size={18} />
+  ) : live ? (
     <span className="mac-session-dot" data-live="true" aria-hidden />
   ) : pinned ? (
     <Pin className="mac-session-glyph" strokeWidth={2} aria-label={t('session.pinned')} />
@@ -84,9 +217,17 @@ export function SessionRowLink({ row, nested = false }: { row: SessionRow; neste
     <span className="mac-session-dot" data-unread={unread} aria-hidden />
   )
 
+  const kidsText = kids
+    ? subagentCount(kids.count) + (kids.running ? `, ${t('session.tree.running')}` : '')
+    : ''
+  const indent = { '--tree-indent': `${depth * TREE_INDENT}px` } as CSSProperties
+
   return (
     <div
       className="mac-session-item"
+      style={child ? indent : undefined}
+      data-depth={child ? depth : undefined}
+      data-parent={kids ? true : undefined}
       data-menu={menu !== null}
       data-renaming={renaming}
       onContextMenu={(e) => {
@@ -99,7 +240,7 @@ export function SessionRowLink({ row, nested = false }: { row: SessionRow; neste
         <div className="mac-session" data-nested={nested} data-live={live}>
           {stateGlyph}
           <RenameField
-            value={row.title}
+            value={name}
             label={t('session.rename.label')}
             onDone={(next) => {
               setRenaming(false)
@@ -117,7 +258,8 @@ export function SessionRowLink({ row, nested = false }: { row: SessionRow; neste
           data-unread={unread}
           data-archived={archived}
           data-selected={selected}
-          title={row.title}
+          title={status ? `${name}\n${statusText}` : row.title}
+          data-status={status?.status}
           draggable
           onKeyDown={onKeyDown}
           onClick={(e) => {
@@ -136,12 +278,27 @@ export function SessionRowLink({ row, nested = false }: { row: SessionRow; neste
           }}
           onDragStart={(e) => {
             e.dataTransfer.setData(SESSION_DRAG_TYPE, row.key)
-            e.dataTransfer.setData('text/plain', row.title)
+            e.dataTransfer.setData('text/plain', name)
             e.dataTransfer.effectAllowed = 'move'
           }}
         >
           {stateGlyph}
-          <span className="mac-session-title">{row.title}</span>
+          <span className="mac-session-title">
+            {name}
+            {status ? <span className="sr-only">{`, ${statusText}`}</span> : null}
+          </span>
+          {kidsText ? (
+            <span className="mac-session-kids" title={kidsText}>
+              <span aria-hidden>{kids?.count}</span>
+              {kids?.running ? <span className="mac-session-kids__live" aria-hidden /> : null}
+              <span className="sr-only">{kidsText}</span>
+            </span>
+          ) : null}
+          {status ? (
+            <span className="mac-session-status" data-status={status.status} aria-hidden>
+              {StatusIcon ? <StatusIcon size={11} strokeWidth={2.5} /> : <span />}
+            </span>
+          ) : null}
           {showAge ? (
             <span className="mac-session-age">{row.updatedAt ? shortAge(row.updatedAt) : ''}</span>
           ) : (
@@ -149,6 +306,22 @@ export function SessionRowLink({ row, nested = false }: { row: SessionRow; neste
           )}
         </NavLink>
       )}
+      {kids ? (
+        <button
+          type="button"
+          className="mac-session-twist app-no-drag"
+          data-open={kids.open}
+          aria-label={fill(t(kids.open ? 'session.tree.hide' : 'session.tree.show'), { name })}
+          aria-expanded={kids.open}
+          aria-controls={kids.open ? kids.groupId : undefined}
+          onClick={(e) => {
+            e.stopPropagation()
+            kids.setOpen(!kids.open)
+          }}
+        >
+          <ChevronRight className="size-2.5" strokeWidth={2.5} aria-hidden />
+        </button>
+      ) : null}
       {renaming ? null : (
         <button
           ref={moreRef}
@@ -189,7 +362,7 @@ export function SessionRowLink({ row, nested = false }: { row: SessionRow; neste
       ) : null}
       {confirmDelete ? (
         <DeleteSessionConfirm
-          name={row.title}
+          name={name}
           onCancel={() => setConfirmDelete(false)}
           onConfirm={async () => {
             const ok = await actions.remove()

@@ -6,6 +6,11 @@ export const sessions = {
   'session.pinned': 'Pinned',
   'session.archived': 'Archived',
   'session.unread': 'Unread',
+  // A session with subagents: its disclosure, and the group beneath it
+  'session.tree.show': 'Show subagents of {name}',
+  'session.tree.hide': 'Hide subagents of {name}',
+  'session.tree.group': 'Subagents of {name}',
+  'session.tree.running': 'one is running',
 
   // Context menu
   'session.menu.label': 'Session',

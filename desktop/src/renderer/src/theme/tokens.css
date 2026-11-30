@@ -515,11 +515,16 @@
   .mac-session {
     position: relative;
     display: grid;
-    grid-template-columns: 8px 1fr auto;
+    /* State glyph and title; whatever trails (a subagent count, a state
+       icon, the age) takes its own width. --tree-indent is a nested row's
+       step in, set on the row by its depth. */
+    grid-template-columns: 8px 1fr;
+    grid-auto-columns: auto;
+    grid-auto-flow: column;
     align-items: center;
     gap: 8px;
     height: 26px;
-    padding: 0 8px 0 10px;
+    padding: 0 8px 0 calc(10px + var(--tree-indent, 0px));
     border-radius: var(--radius-control);
     font-size: 12.5px;
     color: var(--foreground);
@@ -666,6 +671,102 @@
     font-size: 10.5px;
     font-variant-numeric: tabular-nums;
     color: var(--dim);
+  }
+  /* A session with subagents: a disclosure in the gutter left of the state
+     glyph (the hit area reaches past the row's edge, the chevron stays
+     inside it), and their count before the age, with a light while one of
+     them runs. The title does not move: a parent lines up with its
+     neighbours. */
+  .mac-session-twist {
+    position: absolute;
+    top: 0;
+    left: calc(var(--tree-indent, 0px) - 6px);
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    width: 18px;
+    height: 26px;
+    padding-right: 1px;
+    border-radius: 4px;
+    color: var(--dim);
+  }
+  /* In a project folder the row starts 12 px further in. */
+  .mac-session[data-nested='true'] ~ .mac-session-twist {
+    left: calc(var(--tree-indent, 0px) + 6px);
+  }
+  .mac-session-twist:hover {
+    color: var(--foreground);
+  }
+  .mac-session-twist svg {
+    transition: transform 160ms cubic-bezier(0.32, 0.72, 0, 1);
+  }
+  .mac-session-twist[data-open='true'] svg {
+    transform: rotate(90deg);
+  }
+  .mac-session-kids {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 15px;
+    padding: 0 5px;
+    border-radius: var(--radius-pill);
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted-foreground);
+    background: color-mix(in srgb, var(--foreground) 9%, transparent);
+  }
+  .mac-session-kids__live,
+  .mac-session-status[data-status='running'] > span {
+    width: 6px;
+    height: 6px;
+    border-radius: var(--radius-pill);
+    background: var(--primary);
+    animation: mac-tree-pulse 1.8s ease-in-out infinite;
+  }
+  @keyframes mac-tree-pulse {
+    50% {
+      opacity: 0.35;
+    }
+  }
+  /* The subagents, beneath their session. A nested row carries the
+     subagent's avatar where the state dot was, and its state as a shape
+     beside the age: a tick, a cross, a barred circle, a clock, or the
+     running light. */
+  .mac-session-group,
+  .mac-session-group + .mac-session-item {
+    margin-top: 2px;
+  }
+  .mac-session-item[data-depth] .mac-session {
+    grid-template-columns: 18px 1fr;
+  }
+  .mac-session .sv-avatar {
+    display: block;
+  }
+  .mac-session:is([data-status='done'], [data-status='failed'], [data-status='cancelled'])
+    .sv-avatar {
+    filter: saturate(0.7);
+  }
+  .mac-session-status {
+    display: inline-grid;
+    width: 12px;
+    height: 12px;
+    place-items: center;
+    color: var(--dim);
+  }
+  .mac-session-status[data-status='done'] {
+    color: var(--ok);
+  }
+  .mac-session-status[data-status='failed'] {
+    color: var(--danger);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .mac-session-kids__live,
+    .mac-session-status[data-status='running'] > span {
+      animation: none;
+    }
+    .mac-session-twist svg {
+      transition: none;
+    }
   }
   /* The row's menu button: hidden until hover (or while its menu is up),
      then it takes the age's corner. */
