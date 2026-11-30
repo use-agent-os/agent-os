@@ -2,6 +2,7 @@ import { render } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { describe, expect, it } from 'vitest'
 import { avatarFor, avatarId } from '@/lib/subagent-avatar'
+import { buildSubagentAvatar } from '@/views/chat/transcript/acp'
 import {
   AVATAR_GOLDEN,
   AVATAR_GOLDEN_DIGEST,
@@ -46,6 +47,17 @@ describe('subagent avatar parity: the desktop app', () => {
     expect(drawn).toEqual(children.map((child) => referenceDrawing(avatarFor(child.key))))
     expect(drawn[0]).toBe(markupDrawing(AVATAR_GOLDEN_MARKUP))
     expect(drawingsDigest(drawn)).toBe(AVATAR_GOLDEN_DIGEST)
+  })
+
+  it('draws the transcript card and the row alike: the same tile, the same paths', () => {
+    const paths = (svg: Element) =>
+      JSON.stringify({ ...JSON.parse(avatarDrawing(svg)), transform: null })
+    const drawn = rows()
+    children.forEach((child, i) => {
+      const plate = buildSubagentAvatar(child.key)
+      expect(plate).toHaveAttribute('data-avatar', drawn[i]!.getAttribute('data-avatar'))
+      expect(paths(plate.querySelector('svg')!)).toBe(paths(drawn[i]!))
+    })
   })
 
   it('keeps the avatar decorative: hidden from assistive technology, 24 px', () => {
