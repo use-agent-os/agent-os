@@ -233,7 +233,15 @@
     height: 100%;
     min-height: 0;
   }
+  /* Back, the title and Refresh stay on one line at any width. */
+  .ws-changes > .ws-viewer-bar {
+    flex-wrap: nowrap;
+  }
+  .ws-changes .ws-viewer-title {
+    flex: 1 1 0;
+  }
   .ws-back {
+    flex-shrink: 0;
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -288,7 +296,7 @@
   }
   .ws-changes-diff-path {
     overflow: hidden;
-    padding-inline: 2px;
+    padding-inline: 8px;
     font-family: var(--font-mono);
     font-size: 12px;
     text-overflow: ellipsis;

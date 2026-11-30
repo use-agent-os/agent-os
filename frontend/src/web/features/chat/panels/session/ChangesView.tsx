@@ -109,8 +109,13 @@ function FileRow({
           <span className="ws-change-binary">{t('webSession.changesBinary')}</span>
         ) : (
           <>
-            <span className="ws-count-added">+{count(file.added)}</span>
-            <span className="ws-count-removed">−{count(file.removed)}</span>
+            {/* A zero says nothing a status letter does not. */}
+            {count(file.added) > 0 ? (
+              <span className="ws-count-added">+{count(file.added)}</span>
+            ) : null}
+            {count(file.removed) > 0 ? (
+              <span className="ws-count-removed">−{count(file.removed)}</span>
+            ) : null}
           </>
         )}
       </span>
