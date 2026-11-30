@@ -384,6 +384,9 @@ allow_pairs = [["coordinator", "researcher"], ["coordinator", "writer"]]
   the policy gates changing it. `cron` script and elevation grants still go by
   the envelope's caller kind, as before this section existed.
 
+The order of these checks is drawn in
+[`architecture.md#session-access-decision`](architecture.md#session-access-decision).
+
 An agent cannot change this section through the config RPCs; set it with
 `agentos config set session_access.visibility tree --config <path>` or by
 editing the file, then restart the gateway. `agentos doctor` reports agent ids in `allow_pairs` that
@@ -499,6 +502,7 @@ session when exact text matters.
 
 Read next:
 
+- [`architecture.md`](architecture.md)
 - [`features/compaction-and-cache.md`](features/compaction-and-cache.md)
 - [`web-ui.md`](web-ui.md)
 - [`operations.md`](operations.md)

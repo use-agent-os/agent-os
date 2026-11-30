@@ -72,6 +72,8 @@ root release README with task-oriented guides.
 - [`approvals-and-permissions.md`](approvals-and-permissions.md) - permission
   profiles, approval commands, workspace containment, and sandbox posture.
 - [`agents.md`](agents.md) - durable named agents and workspace defaults.
+- [`architecture.md`](architecture.md) - multi-agent architecture in four
+  diagrams: routing, the agent team, subagent lifecycle and session access.
 - [`scheduling.md`](scheduling.md) - recurring and one-time scheduled work.
 - [`http-api.md`](http-api.md) - REST HTTP API and WebSocket surface for
   external apps and automation.

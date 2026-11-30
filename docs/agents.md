@@ -7,6 +7,9 @@ workspace, or a channel-facing assistant.
 The built-in `main` agent is always available. Additional agents are configured
 with `agentos agents`.
 
+For diagrams of how routing, the team preset and session access fit together,
+see [`architecture.md`](architecture.md).
+
 ## When to Create an Agent
 
 Create a durable agent when you want a stable identity for:
@@ -383,6 +386,7 @@ up separately only when you are sure they are no longer needed.
 
 Read next:
 
+- [`architecture.md`](architecture.md)
 - [`sessions.md`](sessions.md)
 - [`features/skills.md`](features/skills.md)
 - [`channels.md`](channels.md)
