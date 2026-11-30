@@ -31,7 +31,7 @@ interface SessionTreeStore {
    */
   shut: ReadonlySet<string>
   setOpen(key: string, open: boolean): void
-  /** Open each of these: the parents of the session on screen. */
+  /** Open each of these, one closed for a search too: the parents of the session on screen. */
   openAll(keys: readonly string[]): void
   setShut(key: string, shut: boolean): void
   clearShut(): void
@@ -50,9 +50,13 @@ export const useSessionTree = create<SessionTreeStore>((set, get) => ({
     set({ open: next })
   },
   openAll: (keys) => {
-    const missing = keys.filter((key) => !get().open.has(key))
+    const { open, shut } = get()
+    if (keys.some((key) => shut.has(key))) {
+      set({ shut: new Set([...shut].filter((key) => !keys.includes(key))) })
+    }
+    const missing = keys.filter((key) => !open.has(key))
     if (missing.length === 0) return
-    const next = new Set([...get().open, ...missing])
+    const next = new Set([...open, ...missing])
     save(next)
     set({ open: next })
   },

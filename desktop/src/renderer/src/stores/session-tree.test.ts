@@ -51,6 +51,14 @@ describe('which sessions are disclosed', () => {
     expect(useSessionTree.getState().shut.size).toBe(0)
   })
 
+  it('opening the parents of the session on screen reopens one closed during a search', () => {
+    useSessionTree.getState().setShut('a', true)
+    useSessionTree.getState().setShut('z', true)
+    useSessionTree.getState().openAll(['a', 'b'])
+    expect([...useSessionTree.getState().shut]).toEqual(['z'])
+    expect(open()).toEqual(['a', 'b'])
+  })
+
   it('reads a corrupt or foreign value as nothing open', () => {
     localStorage.setItem(KEY, '{not json')
     reloadSessionTree()

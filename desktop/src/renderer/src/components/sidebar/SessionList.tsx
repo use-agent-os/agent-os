@@ -75,7 +75,9 @@ export function SessionList() {
   )
 
   // Opening a child (from the Session tab, a notification, a relaunch) opens
-  // the rows above it. Once per session opened: closing one by hand sticks.
+  // the rows above it. Once per session opened, so it runs again for a
+  // sibling under the same parents: closing one by hand sticks only until
+  // another session is opened.
   const activeKey = useMatch('/sessions/:key')?.params.key ?? ''
   const openAll = useSessionTree((s) => s.openAll)
   const above = useMemo(
@@ -87,7 +89,7 @@ export function SessionList() {
   ).join('\n')
   useEffect(() => {
     if (above) openAll(above.split('\n'))
-  }, [above, openAll])
+  }, [activeKey, above, openAll])
 
   // A parent closed by hand during a search is closed for that search only.
   const clearShut = useSessionTree((s) => s.clearShut)

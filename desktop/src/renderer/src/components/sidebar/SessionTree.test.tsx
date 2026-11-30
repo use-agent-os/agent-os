@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { MemoryRouter, useLocation } from 'react-router'
+import { useEffect } from 'react'
+import { MemoryRouter, useLocation, useNavigate } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { childFromSessionRow } from '@/lib/session-panel/children'
 import type { ListedSession } from '@/lib/session-panel/session-rows'
@@ -62,7 +63,13 @@ function family(): Raw[] {
   ]
 }
 
+/** Where the app is, and a way to go elsewhere as a notification or the history does. */
+let go: (path: string) => void = () => {}
 function Where() {
+  const navigate = useNavigate()
+  useEffect(() => {
+    go = (path) => act(() => void navigate(path))
+  }, [navigate])
   return <output data-testid="where">{useLocation().pathname}</output>
 }
 
@@ -411,6 +418,47 @@ describe('what is open', () => {
     act(() => useUi.getState().setSessionQuery('digest'))
     act(() => useUi.getState().setSessionQuery(''))
     expect(shown('Compare pricing tiers')).toBe(false)
+  })
+})
+
+describe('opening another subagent under a parent closed by hand', () => {
+  it('opens the parent again for a sibling opened directly', () => {
+    mount(family(), sessionPath(C_DONE))
+    fireEvent.click(twist('Launch plan review', true))
+    expect(drawn()).toEqual(['Launch plan review', 'Weekly digest'])
+    // A notification's click, or Back: straight to the sibling's route.
+    go(sessionPath(C_STOP))
+    expect(shown('Translate the notes')).toBe(true)
+    expect(link('Translate the notes')).toHaveAttribute('aria-current', 'page')
+    // And it can be closed again, for as long as that session stays open.
+    fireEvent.click(twist('Launch plan review', true))
+    act(() => useUi.getState().setSessionQuery('digest'))
+    act(() => useUi.getState().setSessionQuery(''))
+    expect(shown('Translate the notes')).toBe(false)
+  })
+
+  it('opens every parent above a deeper one, the closed one included', () => {
+    mount(family(), sessionPath(C_DONE))
+    fireEvent.click(twist('Launch plan review', true))
+    go(sessionPath(G))
+    expect(link('Check the samples in the guide')).toHaveAttribute('aria-current', 'page')
+  })
+
+  it('does not reopen it when the app goes to a session outside it', () => {
+    mount(family(), sessionPath(C_DONE))
+    fireEvent.click(twist('Launch plan review', true))
+    go(sessionPath(OTHER))
+    expect(drawn()).toEqual(['Launch plan review', 'Weekly digest'])
+  })
+
+  it('reopens a parent closed during a search when a match under it is opened', () => {
+    mount(family(), sessionPath(C_DONE))
+    act(() => useUi.getState().setSessionQuery('the'))
+    expect(shown('Translate the notes')).toBe(true)
+    fireEvent.click(twist('Launch plan review', true))
+    expect(shown('Translate the notes')).toBe(false)
+    go(sessionPath(C_STOP))
+    expect(link('Translate the notes')).toHaveAttribute('aria-current', 'page')
   })
 })
 

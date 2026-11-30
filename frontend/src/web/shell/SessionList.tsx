@@ -300,6 +300,9 @@ export function SessionList({ onNavigate }: { onNavigate?: () => void }) {
     [tree, currentKey],
   )
 
+  // What a parent closed by hand under a filter is closed for: that filter.
+  const reveal = active ? JSON.stringify(filters) : null
+
   const projectName = (id: string) => projects.data?.get(id) ?? id
   const stagger = useFirstLoadStagger(!sessions.isPending && sections.length > 0)
 
@@ -395,7 +398,7 @@ export function SessionList({ onNavigate }: { onNavigate?: () => void }) {
                     depth={0}
                     currentKey={currentKey}
                     openTo={openTo}
-                    reveal={active}
+                    reveal={reveal}
                     pins={pins}
                     setPins={setPins}
                     pinnedIndex={section.id === 'pinned' ? index : -1}
@@ -588,8 +591,11 @@ interface ItemProps {
   currentKey: string | null
   /** The open session's ancestors: each opens to show it. */
   openTo: readonly string[]
-  /** A filter is on: every parent left in the list carries a match, and is open. */
-  reveal: boolean
+  /**
+   * Set while a filter is on, and different for each filter: every parent
+   * left in the list carries a match, and is open.
+   */
+  reveal: string | null
   pins: string[]
   setPins: (next: string[]) => void
   /** Index within the Pinned section, or -1. */
@@ -622,18 +628,24 @@ function SessionItem(props: ItemProps) {
   const title = sessionTitle(row)
   const running = sessionIsRunning(row)
   const pinned = sessionPinned(row)
-  // Collapsed until asked; opened for the session on screen; while a filter
-  // is on, open unless closed by hand.
-  const onPath = openTo.includes(row.key)
-  const [opened, setOpened] = useState(onPath)
-  const [wasOnPath, setWasOnPath] = useState(onPath)
-  const [shut, setShut] = useState(false)
-  if (onPath !== wasOnPath) {
-    setWasOnPath(onPath)
-    if (onPath) setOpened(true)
+  // Collapsed until asked. Opened for the session on screen, once for each
+  // session opened under this row: closing it by hand sticks until another
+  // one is opened. While a filter is on, open unless closed by hand, and
+  // closed for that filter only: the next one's matches are not hidden.
+  const target = openTo.includes(row.key) ? currentKey : null
+  const [opened, setOpened] = useState(target !== null)
+  const [openedFor, setOpenedFor] = useState(target)
+  const [shutFor, setShutFor] = useState<string | null>(null)
+  if (target !== openedFor) {
+    setOpenedFor(target)
+    if (target !== null) {
+      setOpened(true)
+      setShutFor(null)
+    }
   }
-  const expanded = reveal ? !shut : opened
-  const toggle = () => (reveal ? setShut(!shut) : setOpened(!opened))
+  const shut = reveal !== null && shutFor === reveal
+  const expanded = reveal !== null ? !shut : opened
+  const toggle = () => (reveal !== null ? setShutFor(shut ? null : reveal) : setOpened(!opened))
   const [renaming, setRenaming] = useState(false)
   const [renameValue, setRenameValue] = useState(title)
   const [busy, setBusy] = useState(false)

@@ -257,6 +257,31 @@ describe('what is open', () => {
     await user.click(within(item(P)!).getAllByRole('button', { name: 'Hide child sessions' })[0]!)
     expect(item(C_DONE)).toBeNull()
   })
+
+  it('opens a parent closed by hand again when a sibling is opened directly', async () => {
+    const user = userEvent.setup()
+    const { router } = renderShell(sessionKeyToPath(C_DONE), shellRpc(family()))
+    await waitFor(() => expect(item(C_DONE)).not.toBeNull())
+    await user.click(within(item(P)!).getAllByRole('button', { name: 'Hide child sessions' })[0]!)
+    expect(item(C_STOP)).toBeNull()
+    // A link from elsewhere, or Back: the same parents, another session.
+    await router.navigate(sessionKeyToPath(C_STOP))
+    await waitFor(() => expect(item(C_STOP)).not.toBeNull())
+    expect(rowLink(C_STOP)).toHaveAttribute('aria-current', 'page')
+    // Closed again, it stays closed while that session is the open one.
+    await user.click(within(item(P)!).getAllByRole('button', { name: 'Hide child sessions' })[0]!)
+    expect(item(C_STOP)).toBeNull()
+  })
+
+  it('does not reopen a closed parent for a session outside it', async () => {
+    const user = userEvent.setup()
+    const { router } = renderShell(sessionKeyToPath(C_DONE), shellRpc(family()))
+    await waitFor(() => expect(item(C_DONE)).not.toBeNull())
+    await user.click(within(item(P)!).getAllByRole('button', { name: 'Hide child sessions' })[0]!)
+    await router.navigate(sessionKeyToPath(OTHER))
+    await waitFor(() => expect(rowLink(OTHER)).toHaveAttribute('aria-current', 'page'))
+    expect(item(C_DONE)).toBeNull()
+  })
 })
 
 describe('filters', () => {
@@ -286,6 +311,49 @@ describe('filters', () => {
     await waitFor(() => expect(item(C_DONE)).not.toBeNull())
     await user.click(within(item(P)!).getByRole('button', { name: 'Hide child sessions' }))
     expect(item(C_DONE)).toBeNull()
+  })
+})
+
+describe('a parent closed by hand under a filter', () => {
+  it('opens again for the next filter, whose only matches are under it', async () => {
+    const user = userEvent.setup()
+    renderShell('/home', shellRpc(family()))
+    const input = await screen.findByRole('searchbox', { name: 'Filter sessions' })
+    await screen.findByRole('link', { name: /Launch plan review/ })
+    await user.type(input, 'pricing')
+    await waitFor(() => expect(item(C_DONE)).not.toBeNull())
+    await user.click(within(item(P)!).getByRole('button', { name: 'Hide child sessions' }))
+    expect(item(C_DONE)).toBeNull()
+    await user.clear(input)
+    await user.type(input, 'samples')
+    await waitFor(() => expect(item(G)).not.toBeNull())
+    expect(within(rowLink(G)).getByText('Check the samples in the guide')).toBeInTheDocument()
+  })
+
+  it('opens again as the words of the filter change', async () => {
+    const user = userEvent.setup()
+    renderShell('/home', shellRpc(family()))
+    const input = await screen.findByRole('searchbox', { name: 'Filter sessions' })
+    await screen.findByRole('link', { name: /Launch plan review/ })
+    await user.type(input, 'pricing')
+    await waitFor(() => expect(item(C_DONE)).not.toBeNull())
+    await user.click(within(item(P)!).getByRole('button', { name: 'Hide child sessions' }))
+    await user.type(input, '{Backspace}')
+    await waitFor(() => expect(item(C_DONE)).not.toBeNull())
+  })
+
+  it('stays closed while that filter stays', async () => {
+    const user = userEvent.setup()
+    const { queryClient } = renderShell('/home', shellRpc(family()))
+    const input = await screen.findByRole('searchbox', { name: 'Filter sessions' })
+    await screen.findByRole('link', { name: /Launch plan review/ })
+    await user.type(input, 'pricing')
+    await waitFor(() => expect(item(C_DONE)).not.toBeNull())
+    await user.click(within(item(P)!).getByRole('button', { name: 'Hide child sessions' }))
+    // A refetch of the list is not a change of filter.
+    await queryClient.invalidateQueries()
+    expect(item(C_DONE)).toBeNull()
+    expect(within(item(P)!).getByRole('button', { name: 'Show child sessions' })).toBeTruthy()
   })
 })
 
