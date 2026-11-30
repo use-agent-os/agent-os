@@ -432,3 +432,17 @@ async def test_a_code_cannot_be_minted_for_a_decided_proposal(rig: Rig, installe
     res = await _call(_ctx(rig), {"id": view["id"], "channel": "mail"})
 
     assert res.ok is False and res.error.code == "setup.already_decided"
+
+
+async def test_a_non_approver_typing_in_a_group_cannot_void_a_code(rig: Rig) -> None:
+    view = await rig.file()
+    code = await _mint_for_mail(rig, view)
+
+    reply = await _type(
+        rig, f"/approve-setup {view['id']} whatever", sender="x@example.com", group=True
+    )
+
+    assert reply == "Setup proposals can only be decided in a direct message with this bot."
+    assert await _type(rig, f"/approve-setup {view['id']} {code}") == (
+        "Approved. The changes were applied."
+    )

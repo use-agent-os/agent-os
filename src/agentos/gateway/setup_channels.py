@@ -319,7 +319,20 @@ class SetupChannelApprovals:
                     card = _CardRef(entry.name, approver, str(ref))
                     self._cards.setdefault(str(view["id"]), []).append(card)
                     sent.append(card)
+        await self._close_if_decided_meanwhile(view)
         return sent
+
+    async def _close_if_decided_meanwhile(self, view: dict[str, Any]) -> None:
+        """A decision that landed while the cards were going out closed nothing; close them now."""
+        service = self._service()
+        if service is None or str(view["id"]) not in self._cards:
+            return
+        try:
+            current = await service.get(str(view["id"]))
+        except SetupProposalError:
+            return
+        if current["status"] != "pending":
+            await self.close(current)
 
     async def close(self, view: dict[str, Any]) -> None:
         """Rewrite every card of a proposal that is no longer pending (decided, failed, expired)."""
@@ -435,10 +448,14 @@ class SetupChannelApprovals:
             return None
         proposal_id, code = match.group(1), match.group(2)
         if not is_dm:
-            # The code was typed where others can read it: void it.
-            self.codes.revoke(proposal_id)
-            log.warning("setup.channel_code_in_group", channel=channel, proposal=proposal_id)
-            return _REFUSALS["code_in_group"]
+            # An approver typed the code where others can read it: void it. Anyone else
+            # typing a command in a group cannot void a code by doing so.
+            entry = self._entry(channel)
+            if entry is not None and self._is_approver(entry, sender_id):
+                self.codes.revoke(proposal_id)
+                log.warning("setup.channel_code_in_group", channel=channel, proposal=proposal_id)
+                return _REFUSALS["code_in_group"]
+            return _refuse("dm_only", channel=channel, sender=sender_id).text
         _entry, refusal = self._gate(channel, sender_id, is_dm=is_dm, admitted=admitted)
         if refusal is not None:
             return refusal.text

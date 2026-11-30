@@ -757,8 +757,8 @@ For security, interactive approvals are:
 - **Where the prompt goes (exec approvals)**: the prompt for a gated tool run is sent to the chat the
   turn came from, and a prompt for a subagent is relayed to its parent's chat, a group included. It
   is **not** limited to direct messages. Whoever the channel admits and who is in that same chat can
-  press it. Setup proposals are stricter (below). Limiting exec prompts to DMs is tracked in a
-  follow-up issue.
+  press it. Setup proposals are stricter (below). Limiting exec prompts to DMs is tracked in
+  [#4100](https://github.com/use-agent-os/agent-os/issues/4100).
 - **Setup proposals are DM-only**: the card for an agent's setup proposal goes only to the direct
   message of each `setup_approvers` entry, and a press from anywhere else is refused. See
   [`channels.md`](channels.md#approve-setup-proposals-from-chat).

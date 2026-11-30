@@ -522,3 +522,23 @@ async def test_the_proposing_tool_tells_the_agent_where_to_approve(rig: Rig) -> 
     assert reply["approve_in"] == ["telegram", "slack", "discord", "mail"]
     assert "direct message" in reply["instruction"]
     assert "does not approve anything" in reply["instruction"]
+
+
+async def test_a_decision_that_lands_while_the_cards_go_out_still_closes_them(rig: Rig) -> None:
+    from agentos.gateway.setup_proposals import EVENT_CREATED
+
+    view = await rig.file()
+    await rig.approvals.drain()
+    rig.approvals._cards.clear()
+    # The proposal is decided after the card event fired but before the cards were sent.
+    await rig.service.deny(view["id"], reason=None, decider=CONSOLE)
+    await rig.approvals.drain()
+    rig.http.calls.clear()
+    pending_view = {**view, "status": "pending"}
+
+    await rig.approvals.on_event(EVENT_CREATED, {"proposal": pending_view})
+    await rig.approvals.drain()
+
+    assert len(rig.http.of("telegram", "sendMessage")) == 1
+    assert len(rig.http.of("telegram", "editMessageText")) == 1  # closed straight away
+    assert rig.approvals._cards == {}

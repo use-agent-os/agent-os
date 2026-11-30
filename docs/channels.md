@@ -240,6 +240,10 @@ every code. A code typed where others can read it (a group message) is voided. A
 email `From:` address can be forged, which is why the code, not the address,
 is the proof.
 
+The gateway remembers the cards it sent in memory only. After a restart an old card
+still works while its proposal is pending; once the proposal is decided the next
+press is refused and removes that card's buttons.
+
 `agentos doctor` reports `channel.<name>.setup_approver_not_admitted` (an
 approver the channel does not admit), `…setup_approver_invalid_id` (not a user
 id), `…setup_approvers_no_buttons` (email: use the code) and

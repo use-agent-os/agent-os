@@ -31,7 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Fixed
 - `docs/cli.md` said exec approval prompts on chat channels are sent only to
   direct messages. They go to the chat the turn came from, a group included.
-  The text now says so; limiting them to DMs is a follow-up.
+  The text now says so; limiting them to DMs is tracked in #4100.
 
 ## [2026.11.30] - 2026-11-30
 
