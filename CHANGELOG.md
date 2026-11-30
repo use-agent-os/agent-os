@@ -232,6 +232,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   gateway, and come back by themselves when it returns.
 
 ### Changed
+- CI: pull requests type-check, lint and test the desktop app. A `desktop` job
+  in `.github/workflows/ci.yml` runs `npm --prefix desktop run check` on Ubuntu
+  (`npm ci --force --ignore-scripts`, because the app declares macOS only)
+  when `desktop/**`, the console source the desktop imports through `@/`, or
+  the console's npm manifests change; `CI result` fails when it fails. The
+  app is still packaged and signed only by the macOS release workflow.
 - **Wake and continuation turns run under the ceiling of the turn behind
   them.** A subagent-completion wake, a background-command completion wake and
   a goal continuation turn now run under the authority ceiling of the turn

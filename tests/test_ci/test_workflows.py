@@ -154,6 +154,7 @@ def test_ci_change_classifier_allows_root_and_docs_markdown_only(tmp_path: Path)
         "dependency_changed": "false",
         "release_changed": "false",
         "frontend_changed": "false",
+        "desktop_changed": "false",
     }
 
 
@@ -301,6 +302,48 @@ def test_ci_change_classifier_runs_frontend_gate_for_run_all(tmp_path: Path) -> 
     assert outputs["frontend_changed"] == "true"
 
 
+def test_ci_change_classifier_runs_desktop_check_for_desktop_and_its_console_imports(
+    tmp_path: Path,
+) -> None:
+    """The desktop check reads desktop/, the console source the renderer imports
+    through `@/` (frontend/src) and the console's npm install."""
+    for path in (
+        "desktop/package.json",
+        "desktop/src/renderer/src/main.tsx",
+        "frontend/src/lib/ws-rpc.ts",
+        "frontend/src/views/chat/logic.ts",
+        "frontend/src/i18n/index.ts",
+        "frontend/package-lock.json",
+        ".github/workflows/ci.yml",
+        ".github/scripts/classify-ci-changes.sh",
+        ".ci/run-all",
+    ):
+        outputs = _classify_changed_files(tmp_path, [path])
+        assert outputs["desktop_changed"] == "true", path
+        assert outputs["docs_only"] == "false", path
+
+    outputs = _classify_changed_files(tmp_path, ["desktop/README.md"])
+    assert outputs["frontend_changed"] == "false"
+
+
+def test_ci_change_classifier_skips_desktop_check_outside_its_closure(
+    tmp_path: Path,
+) -> None:
+    """The console's web tree, Python and other workflows never reach desktop/."""
+    outputs = _classify_changed_files(
+        tmp_path,
+        [
+            "frontend/src/web/app/WebApp.tsx",
+            "src/agentos/gateway/control_ui.py",
+            "tests/test_ci/test_workflows.py",
+            ".github/workflows/docker-image.yml",
+            ".github/workflows/desktop-release.yml",
+        ],
+    )
+
+    assert outputs["desktop_changed"] == "false"
+
+
 def test_ci_change_classifier_tracks_control_ui_release_contract_files(
     tmp_path: Path,
 ) -> None:
@@ -386,6 +429,34 @@ def test_frontend_source_gate_runs_in_its_own_node_only_job() -> None:
     quality = [step.get("run") for step in _steps("ci.yml", "ubuntu-quality")]
     assert "npm --prefix frontend run check" not in quality
     assert quality.count("python scripts/build_control_ui.py build") == 1
+
+
+def test_desktop_check_runs_on_linux_and_blocks_merge_when_it_fails() -> None:
+    """The desktop check installs both npm trees (desktop/ needs --force and
+    --ignore-scripts on Linux), runs `npm run check`, and the CI result gate
+    fails on it for desktop changes only."""
+    jobs = _workflow("ci.yml")["jobs"]
+    desktop = jobs["desktop"]
+    steps = _steps("ci.yml", "desktop")
+    commands = [step.get("run") for step in steps]
+    uses = [str(step.get("uses", "")) for step in steps]
+
+    assert desktop["runs-on"] == "ubuntu-latest"
+    assert desktop["needs"] == "classify-changes"
+    assert desktop["if"] == "needs.classify-changes.outputs.desktop_changed == 'true'"
+    assert commands.count("npm --prefix frontend ci") == 1
+    assert commands.count("npm --prefix desktop ci --force --ignore-scripts") == 1
+    assert commands.count("npm --prefix desktop run check") == 1
+    assert not any(u.startswith(("actions/setup-python", "astral-sh/setup-uv")) for u in uses)
+
+    setup_node = next(step for step in steps if step.get("uses") == "actions/setup-node@v4")
+    assert setup_node["with"]["cache"] == "npm"
+    cache_paths = set(setup_node["with"]["cache-dependency-path"].split())
+    assert cache_paths == {"desktop/package-lock.json", "frontend/package-lock.json"}
+
+    assert "desktop" in jobs["ci-result"]["needs"]
+    text = (WORKFLOW_DIR / "ci.yml").read_text(encoding="utf-8")
+    assert '"${desktop_changed}" == "true" && "${desktop_result}" != "success"' in text
 
 
 # The suite is split into timing-balanced shards; each matrix also has one

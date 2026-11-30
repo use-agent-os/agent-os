@@ -672,6 +672,14 @@ If `npm ci` did not download the Electron binary (sandboxed installs skip
 postinstall), run `node node_modules/electron/install.js` once; `npm run dev`
 then signs it on its `predev` step (see [Notifications](#notifications)).
 
+Pull requests run `npm run check` in CI too: the `desktop` job in
+`.github/workflows/ci.yml` runs on Ubuntu whenever this directory, or the
+console source it imports through `@/`, changes. The manifest's `os: darwin`
+refuses `npm ci` on Linux, so the job uses `npm ci --force --ignore-scripts`:
+enough for the type-check, lint and tests, and it skips the macOS signing
+postinstall and the Electron download. Packaging and signing still need a
+Mac: only `desktop-release.yml` runs them.
+
 ## Conventions
 
 - Renderer never imports `electron` or Node modules (eslint enforces it).

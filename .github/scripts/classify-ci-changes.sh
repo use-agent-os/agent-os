@@ -11,6 +11,7 @@ ci_changed=false
 dependency_changed=false
 release_changed=false
 frontend_changed=false
+desktop_changed=false
 seen_file=false
 
 mark_runtime_changed() {
@@ -46,6 +47,15 @@ mark_frontend_changed() {
   frontend_changed=true
 }
 
+# The desktop check (tsc, eslint, prettier, vitest) reads desktop/ and the
+# console source it imports through `@/` (frontend/src, not frontend/src/web:
+# scripts/ui-closure.mjs finds the desktop reaching no file there), plus the
+# console's npm install it installs from.
+mark_desktop_changed() {
+  docs_only=false
+  desktop_changed=true
+}
+
 while IFS= read -r path || [[ -n "${path}" ]]; do
   path="${path%$'\r'}"
   [[ -z "${path}" ]] && continue
@@ -60,6 +70,7 @@ while IFS= read -r path || [[ -n "${path}" ]]; do
       dependency_changed=true
       release_changed=true
       frontend_changed=true
+      desktop_changed=true
       ;;
     pyproject.toml | uv.lock)
       mark_dependency_changed
@@ -69,9 +80,11 @@ while IFS= read -r path || [[ -n "${path}" ]]; do
       mark_release_changed
       ;;
     .github/workflows/ci.yml | .github/scripts/classify-ci-changes.sh)
-      # The frontend gate is defined here, so a change to it must exercise it.
+      # The frontend and desktop gates are defined here, so a change to them
+      # must exercise them.
       mark_ci_changed
       mark_frontend_changed
+      mark_desktop_changed
       ;;
     .github/workflows/*)
       mark_ci_changed
@@ -90,6 +103,16 @@ while IFS= read -r path || [[ -n "${path}" ]]; do
       mark_runtime_changed
       mark_release_changed
       mark_frontend_changed
+      # The desktop installs the console's dependencies and imports its
+      # source; only the console's own web/ tree is out of its closure.
+      case "${path}" in
+        frontend/src/web/*) ;;
+        *) mark_desktop_changed ;;
+      esac
+      ;;
+    desktop/*)
+      mark_runtime_changed
+      mark_desktop_changed
       ;;
     scripts/build_control_ui.py | src/agentos/gateway/control_ui.py | src/agentos/gateway/boot.py | Dockerfile | .dockerignore | .gitignore)
       mark_runtime_changed
@@ -124,6 +147,7 @@ if [[ "${seen_file}" == "false" ]]; then
   dependency_changed=true
   release_changed=true
   frontend_changed=true
+  desktop_changed=true
 fi
 
 {
@@ -134,4 +158,5 @@ fi
   printf 'dependency_changed=%s\n' "${dependency_changed}"
   printf 'release_changed=%s\n' "${release_changed}"
   printf 'frontend_changed=%s\n' "${frontend_changed}"
+  printf 'desktop_changed=%s\n' "${desktop_changed}"
 } >> "${output_file}"
