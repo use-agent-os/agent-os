@@ -1,0 +1,4 @@
+name = "writer"
+emoji = "✍️"
+title = "Writer"
+description = "Produces drafts to a brief; returns them for review."

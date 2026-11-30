@@ -1312,6 +1312,31 @@ grace cancels it at once. See [Sessions](sessions.md).
 turn_cancel_grace_seconds = 5
 ```
 
+### Agent delegation and provenance
+
+An `[[agents]]` entry's `[agents.subagents]` block (or the global
+`[agents_defaults.subagents]`, which an entry overrides field by field) governs
+which agents it may spawn and how it is prompted to:
+
+```toml
+[[agents]]
+id = "coordinator"
+created_via = "template"        # operator | template; set by agents add / agents team create
+created_by = "team"             # the template or role name
+[agents.subagents]
+allow_agents = ["researcher", "writer", "reviewer"]   # unset = today's behaviour, [] = own kind only, ["*"] = any
+delegation_mode = "prefer"      # prefer | suggest | off; unset = no delegation guidance
+```
+
+`delegation_mode` adds a `## Delegation` section to the agent's system prompt
+naming the enabled agents in `allow_agents`; it is prompt text only and never
+changes tool policy or what `sessions_spawn` allows. `created_via` and
+`created_by` are informational. All three are optional and omitted from the file
+when unset. `agents` and `agents_defaults` are operator-only: an agent's own
+connection cannot write them (`agents_defaults` as a whole root, so no field
+under it either). `created_by` is required when `created_via = "template"`.
+The delegation block never lists the built-in `main`. See [Agents](agents.md#agent-team-preset).
+
 ### Subagent lanes
 
 At most `[subagents] max_concurrent_children` (default `2`; `0` = no

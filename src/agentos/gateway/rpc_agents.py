@@ -353,6 +353,7 @@ _UPDATE_FIELD_MAP: tuple[tuple[str, ...], ...] = (
     ("workspace",),
     ("agentDir", "agent_dir"),
     ("enabled",),
+    ("subagents",),
 )
 
 
@@ -380,6 +381,8 @@ async def _handle_agents_create(params: dict | None, ctx: RpcContext) -> dict:
             enabled=params.get("enabled", True),
             system_prompt=params.get("systemPrompt"),
             tools=params.get("tools"),
+            subagents=params.get("subagents"),
+            created_via="operator",
         )
     except ValueError as exc:
         msg = str(exc)

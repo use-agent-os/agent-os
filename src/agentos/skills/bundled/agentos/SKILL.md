@@ -790,6 +790,14 @@ agentos acp sessions                         # then: agentos acp cancel|close <f
 agentos config set acp.permission_mode approve-reads   # reads auto-allowed, rest asks
 agentos agents add research --name Research --model gpt-5.4-mini --description "research agent"
 agentos agents delete research -f
+# A team (coordinator + researcher + writer + reviewer, role contracts, one config
+# write; exits 2 and changes nothing if an id exists). Restart after. User's call:
+# from an agent's session `agents add|delete|bind|unbind` and `team create` exit 2.
+agentos agents team create --non-interactive [--prefix editorial] [--workspace-root DIR] [--json]
+agentos agents add research --role researcher    # seed one bundled role; never overwrites files
+agentos agents list --tree                        # team members under their coordinator
+# subagents.delegation_mode = "prefer"|"suggest"|"off" (per [[agents]] or agents_defaults) is
+# prompt guidance naming the allow_agents targets; it never changes tool policy.
 # Route one Telegram group of the "personal" bot to the ops agent (restart after).
 agentos agents bind --agent ops --channel telegram --account personal --peer-kind group --peer -1001234567890
 agentos agents bindings --json
