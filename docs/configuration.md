@@ -1444,6 +1444,24 @@ model = "openai/gpt-4o-mini"      # or AGENTOS_SESSION_TITLE_MODEL
 If the model is unreachable the first clause of the message is used instead,
 so a session still gets a readable name.
 
+### Session goals
+
+`/goal` keeps a session working on an objective until a judge model (the
+`goal_judge` auxiliary task, preferring the router's cheapest text tier) says it
+is done. The `[goals]` section bounds it; see
+[Session goals](sessions.md#session-goals) for how it behaves.
+
+```toml
+[goals]
+enabled = true                  # AGENTOS_GOALS_ENABLED=false to turn the feature off
+default_max_turns = 20          # per goal, overridable with /goal --max-turns N
+resume_after_restart = false    # true: goals stay active across a gateway restart
+judge_timeout_seconds = 45.0
+
+[auxiliary.tasks.goal_judge]
+model = "openai/gpt-4o-mini"    # or AGENTOS_GOAL_JUDGE_MODEL
+```
+
 ### Suggested next prompt
 
 When a turn finishes, the chat input in the web console, the desktop app and

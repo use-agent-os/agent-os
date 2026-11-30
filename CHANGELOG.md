@@ -26,6 +26,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   (8,000 characters, local `$ref` only) and the result (12,000 characters) are
   size-capped. `jsonschema` is now a direct dependency. See
   `docs/sessions.md#structured-subagent-results`. (#4057)
+- **Session goals (`/goal`)**: `/goal <objective>` gives a session a persistent
+  goal that the agent keeps working on. After each completed turn a small judge
+  model (auxiliary task `goal_judge`, no tools) reads the goal and a bounded
+  slice of the transcript and answers `done`, `continue` or `blocked`;
+  `continue` queues an internal turn through the normal task queue (a message
+  you send meanwhile runs first), `blocked` asks you. `/goal` shows the goal,
+  `/goal pause|resume|clear` control it, `--max-turns N` (default 20) and
+  `--budget-tokens N` bound it, and repeated failures back off and then pause
+  it. Goals are stored with the session and come back paused after a gateway
+  restart unless `[goals] resume_after_restart` is on. Available in
+  `agentos chat` (gateway mode) and on chat channels; the agent gets a deferred
+  `goal` tool (`get`/`set`/`update`/`complete`). New `[goals]` config section,
+  `goal.command` / `goal.get` RPC methods and a `session_goals` table
+  (migration `V017`). See `docs/sessions.md#session-goals`. (#4058)
 - Providers **`claude_cli`** and **`codex_cli`**: run AgentOS turns on the
   Claude Code or Codex CLI you are logged in to, so a turn is covered by your
   Claude or ChatGPT subscription instead of an API key
