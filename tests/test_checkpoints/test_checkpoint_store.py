@@ -108,7 +108,7 @@ def test_restore_single_path_leaves_the_rest_alone(workspace: Path, make_store) 
     cp = _snap(store)
     assert cp is not None
     for name in ("a.txt", "b.txt", "d/c.txt"):
-        (workspace / name).write_text("changed")
+        (workspace / name).write_text("changed", encoding="utf-8")
 
     store.restore(cp, "a.txt")
     assert (workspace / "a.txt").read_text() == "a1"
@@ -208,17 +208,17 @@ def test_works_in_a_plain_non_git_workspace_with_odd_names(workspace: Path, make
     for name in names:
         target = workspace / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(name)
+        target.write_text(name, encoding="utf-8")
     store = make_store()
     cp = _snap(store)
     assert cp is not None
     for name in names:
-        (workspace / name).write_text("changed")
+        (workspace / name).write_text("changed", encoding="utf-8")
 
     store.restore(cp)
 
     for name in names:
-        assert (workspace / name).read_text() == name
+        assert (workspace / name).read_text(encoding="utf-8") == name
 
 
 def test_oversize_files_are_left_out_and_stay_untouched(workspace: Path, make_store) -> None:

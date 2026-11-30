@@ -20,6 +20,7 @@ import json
 import os
 import secrets
 import shutil
+import stat
 import subprocess
 import threading
 import time
@@ -187,6 +188,17 @@ def _subprocess_kwargs() -> dict[str, Any]:
     return {}
 
 
+def _rmtree(path: Path) -> None:
+    """Remove *path*; git marks its object files read-only, which blocks deletion on Windows."""
+
+    def _force(func: Any, target: str, _exc: Any) -> None:
+        with contextlib.suppress(OSError):
+            os.chmod(target, stat.S_IWRITE)
+            func(target)
+
+    shutil.rmtree(path, onexc=_force)
+
+
 def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
@@ -222,6 +234,8 @@ class CheckpointStore:
             "core.safecrlf=false",
             "-c",
             "core.longpaths=true",
+            "-c",
+            "core.symlinks=true",
             "-c",
             "core.fsmonitor=false",
             "-c",
@@ -580,7 +594,7 @@ class CheckpointStore:
             if not doomed:
                 return 0
             if len(doomed) == len(checkpoints):
-                shutil.rmtree(self.dir, ignore_errors=True)
+                _rmtree(self.dir)
                 return len(doomed)
             for checkpoint in doomed:
                 self._git("update-ref", "-d", REF_PREFIX + checkpoint.id)
