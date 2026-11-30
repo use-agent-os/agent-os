@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from agentos.cli.gateway_rpc import default_gateway_url, gateway_url_from_config
@@ -639,12 +640,13 @@ def _render_report(report: dict[str, Any]) -> None:
     for finding in visible_findings:
         recovery = "\n".join(_fix_step_text(step) for step in finding.get("fixSteps") or [])
         restart = " Recovery requires restart." if finding.get("restartRequired") else ""
+        # Finding text is plain: ``[[agents]]`` must not be read as Rich markup.
         table.add_row(
             str(finding.get("severity") or ""),
             _impact_text(finding),
             str(finding.get("surface") or ""),
-            f"{finding.get('title')}\n{finding.get('detail')}{restart}",
-            recovery,
+            escape(f"{finding.get('title')}\n{finding.get('detail')}{restart}"),
+            escape(recovery),
         )
     console.print(table)
 

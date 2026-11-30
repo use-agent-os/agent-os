@@ -222,3 +222,15 @@ def test_doctor_status_says_restart_pending_when_running_set_differs() -> None:
     )
     # No running manager (local doctor): nothing to compare with.
     assert binding_doctor_rows(cfg)["pending"] is False
+
+
+def test_human_doctor_output_keeps_toml_table_names(capsys: pytest.CaptureFixture[str]) -> None:
+    """``[[agents]]`` in a finding's text is not swallowed as Rich markup."""
+    from agentos.cli.doctor_cmd import _render_report
+
+    finding = _by_id(_config(bindings=[_b("ghost", channel="telegram")]))[
+        "agents.binding.unknown_agent"
+    ]
+    _render_report({"summary": "s", "findings": [finding.to_dict()]})
+    out = " ".join(capsys.readouterr().out.split())
+    assert "[[agents]]" in out
