@@ -12,8 +12,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   checkpoint) and opens the changed files with a highlighted per-file diff
   (binary files, cut diffs and sessions without checkpoints say so); its
   Subagents group lists the runs the session spawned, each with its own
-  avatar (drawn from the child's session key, the same on every load), a
-  status badge, the label and a live duration, and each opening the child's
+  avatar (drawn from the child's session key alone: the same on every load,
+  in the list and on the transcript's card, whatever the other subagents are),
+  a status badge, the label and a live duration, and each opening the child's
   session. It updates from
   the children's `sessions.changed` events, with the poll as a fallback; an
   older gateway lists the subagents from the session list and hides Changes.

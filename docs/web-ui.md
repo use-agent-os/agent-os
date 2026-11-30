@@ -967,17 +967,19 @@ rows load as you reach the end of a long one: one page by itself, then
 
 ![Running, failed, cancelled and queued subagents](assets/session-panel/session-panel-states-dark.png)
 
-Each subagent has its own avatar: a small robot face on a coloured tile, drawn
-from the child's session key alone (eight tile colours, five heads, five tops,
-six kinds of eyes and four mouths: 4,800 faces). The same key draws the same
-face on every load and every machine; nothing is fetched or stored for it, and
-many children of one agent still look different. Within one list a child
-steps its tile colour, and nothing else, until no child spawned before it has
-the same colour and head and the two just before it have another colour. That
-depends only on the children spawned earlier, so a child keeps its avatar as
-others finish and as more rows load. Avatars of finished runs are slightly
-desaturated; nothing on them moves. The avatar is decorative: a row's name for
-screen readers is its label, state and duration. The generator is one
+Each subagent has its own avatar: a small robot face on a coloured tile
+(twelve tile colours, five heads, five tops, six kinds of eyes and four
+mouths: 7,200 avatars). There is one rule: the avatar is drawn from the
+child's session key and from nothing else. The same key draws the same avatar
+on every load and every machine, in the list and on the transcript's card,
+whatever the other subagents are, the order they are listed in, how many rows
+have loaded and which gateway lists them; nothing is fetched or stored for it.
+Many children of one agent still look different, but two rows can share a tile
+colour, even next to each other; their faces tell them apart. Under the status
+badge the face is drawn slightly smaller, clear of the badge. Avatars of
+finished runs are slightly desaturated; nothing on them moves. The avatar is
+decorative: a row's name for screen readers is its label, state and duration.
+The generator is one
 dependency-free file (`frontend/src/web/features/chat/panels/session/subagent-avatar.ts`),
 written so that another client can draw the same avatar for the same subagent.
 
@@ -1000,10 +1002,15 @@ them, not per event. A gateway without `sessions.children` gets the
 subagents from the session list instead (the newest 500 sessions), and the
 tab says so.
 
+When the gateway refuses the list (an agent's connection asking about another
+session), the group shows an error with **Retry** in place of the rows, also
+when the refusal comes after the list had loaded: the rows are not left on
+screen as they last were. The tab asks again only on **Retry**, or for another
+session.
+
 The transcript's subagent result card has an **Open session** link to the
-child's session and shows the child's avatar: the one its row has once the
-Session tab has listed the session's subagents, and before that the one its
-key draws by itself (the two can differ in tile colour only).
+child's session and shows the child's avatar, the same one as its row in the
+Session tab (both draw it from the child's session key).
 
 | Bottom dock | Narrow panel | No subagents yet |
 | --- | --- | --- |
