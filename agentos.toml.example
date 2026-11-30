@@ -399,6 +399,22 @@ max_pending_per_session = 64
 # behind them (at most max_concurrency - 1).
 # subagent_reserved_slots = 2
 
+# [session_access]
+# Which sessions an agent's sessions_send / sessions_list / sessions_history
+# reach. The operator's CLI and web console are exempt; a session's own
+# children stay reachable under all, agent and tree. Defaults change nothing.
+# visibility = "all"       # all | agent | tree | self
+# agent_to_agent = true    # false: no cross-agent spawn, send or read
+# [from, to] agent pairs allowed to reach each other ("*" = any agent; empty =
+# every pair). Cross-agent spawn and send need this AND subagents.allow_agents.
+# allow_pairs = [["coordinator", "researcher"], ["coordinator", "writer"]]
+
+# [[agents]]
+# id = "researcher"
+# Skills this agent is offered (omit = every skill, [] = none). Applies to the
+# injected skills section and skill_list / skill_view for this agent only.
+# skills = ["web-research", "summarize"]
+
 [agentos_router]
 enabled = true           # auto tier router
 auto_thinking = true

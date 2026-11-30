@@ -310,6 +310,53 @@ schema and the result is validated and reported the same way, but a harness
 child gets no automatic correction turn. Send a follow-up with `sessions_send`
 if the parent wants a fix.
 
+## Session Access
+
+`[session_access]` decides which sessions an agent's `sessions_send`,
+`sessions_list` and `sessions_history` tools reach, and which agents may spawn
+or message each other. The defaults are fully open, which is how AgentOS
+behaved before the section existed, and the section is not written to the
+config file while it is at its defaults.
+
+```toml
+[session_access]
+visibility = "tree"      # all (default) | agent | tree | self
+agent_to_agent = true    # false: no cross-agent spawn, send or read
+allow_pairs = [["coordinator", "researcher"], ["coordinator", "writer"]]
+```
+
+| `visibility` | An agent's session tools reach |
+|---|---|
+| `all` | Any session (subject to `agent_to_agent` and `allow_pairs`). |
+| `agent` | Sessions of the caller's own agent, plus the sessions it spawned on other agents. |
+| `tree` | The caller's session and every session it spawned, at any depth. |
+| `self` | Only the caller's session. A child's completion is still pushed to the parent, and `sessions_history(answer_offset=...)` may still page the rest of a cut-off child answer. |
+
+- `allow_pairs` lists `[from, to]` agent pairs; `*` matches any agent. An empty
+  list allows every pair. Pairs are directional: `["coordinator", "researcher"]`
+  does not let `researcher` reach `coordinator`.
+- Cross-agent `sessions_spawn` and `sessions_send` must pass both the pair
+  policy and the caller's `subagents.allow_agents`. A refusal names the setting
+  that refused it, for example
+  `session_access.allow_pairs does not list ['coordinator', 'writer']`.
+- A session the caller spawned stays reachable under `all`, `agent` and `tree`,
+  even on another agent and even with `agent_to_agent = false`, so a parent can
+  always follow up with its own children.
+- `sessions_history` answers a hidden session with `Session not found`, the
+  same as a missing one; `sessions_list` leaves hidden sessions out.
+- The operator's CLI and web console are not limited by this section.
+  Channel, cron, subagent and other agent callers are.
+- Contexts that may not read private memory (group chats, cron, subagents)
+  were already confined to their own session and its children; `self` narrows
+  them further.
+- `sessions_yield` with a `session_key` and the `subagents` tool are not
+  affected: the latter only ever reaches the caller's own children.
+
+An agent cannot change this section through the config RPCs; set it with
+`agentos config set session_access.visibility tree --config <path>` or by
+editing the file, then restart the gateway. `agentos doctor` reports agent ids in `allow_pairs` that
+match no configured agent (`session_access.unknown_agent_in_pairs`).
+
 ## Export a Transcript
 
 Export Markdown:

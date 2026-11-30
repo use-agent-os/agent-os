@@ -44,6 +44,38 @@ on the updated agent list:
 agentos gateway restart
 ```
 
+## Per-Agent Skills
+
+By default every agent is offered every installed skill. Give an agent a
+`skills` list to offer it only those, by skill name:
+
+```sh
+agentos agents add research --skills web-research,summarize
+agentos agents add drafts --skills ""     # offered no skills
+```
+
+```toml
+[[agents]]
+id = "research"
+skills = ["web-research", "summarize"]
+```
+
+- No `skills` key (the default) offers every skill; `skills = []` offers none.
+- The list narrows the skills section injected into that agent's prompt and
+  what `skill_list` and `skill_view` show it. Other agents, and the built-in
+  `main` agent, are unaffected.
+- Skills marked `always: true` are not exempt: an agent whose list leaves one
+  out is not offered it.
+- A disabled agent entry is ignored, like its other settings.
+- `agents.create` and `agents.update` accept `skills` (a list, or `null` to
+  offer every skill again).
+- `agentos doctor` reports names in a list that match no installed skill
+  (`agents.<id>.unknown_skill`).
+
+Which sessions an agent may reach, and which agents may delegate to each
+other, is set in `[session_access]`; see
+[`sessions.md`](sessions.md#session-access).
+
 ## Use an Agent With Sessions
 
 Filter sessions by agent:

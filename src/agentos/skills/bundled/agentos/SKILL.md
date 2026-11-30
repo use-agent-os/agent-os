@@ -789,10 +789,15 @@ agentos acp sessions                         # then: agentos acp cancel|close <f
 # never with this CLI.
 agentos config set acp.permission_mode approve-reads   # reads auto-allowed, rest asks
 agentos agents add research --name Research --model gpt-5.4-mini --description "research agent"
+agentos agents add writer --skills summarize,docx   # only these skills ("" = none; default all)
 agentos agents delete research -f
 # Route one Telegram group of the "personal" bot to the ops agent (restart after).
 agentos agents bind --agent ops --channel telegram --account personal --peer-kind group --peer -1001234567890
 agentos agents bindings --json
+# Which sessions agents' session tools reach (operator CLI/web exempt), and
+# which agents may spawn/message each other. Defaults are fully open:
+agentos config set session_access.visibility tree   # all|agent|tree|self
+agentos config set session_access.agent_to_agent false
 # Wallet vault + Uniswap trading (Base, Robinhood Chain). The vault password is
 # prompted or read from AGENTOS_WALLET_PASSWORD — never put it on the command
 # line. Swaps you run inside an agent turn are agent-initiated: above
