@@ -1,13 +1,21 @@
 // Pure Sessions-list derivations (overhaul-control-ui D6, shell spec "Session
 // list rows", "Child sessions nest", "Session grouping", "Session filters",
 // "Pinned sessions"). Rendering and RPC live in SessionList.tsx.
-import { sessionRunStatus, type RawSession } from '@/views/sessions/logic'
+import type { RawSession } from '@/views/sessions/logic'
 import type { SessionFilters } from './session-filters'
-import { keyLabel, sessionAgent, sessionParent } from '@/lib/session-panel/session-rows'
+import {
+  keyLabel,
+  sessionAgent,
+  sessionParent,
+  sessionRowLabel,
+} from '@/lib/session-panel/session-rows'
+import { nestSessions, sessionIsRunning, sessionUpdatedMs, type TreeNode } from '@/lib/session-tree'
 
 export { NO_FILTERS, hasActiveFilters, type SessionFilters } from './session-filters'
 // Shared with the desktop app's Session tab, which reads the same rows.
 export { keyLabel, sessionAgent, sessionParent }
+// The tree itself is shared too: the desktop's sidebar nests by the same rule.
+export { nestSessions, sessionIsRunning, sessionUpdatedMs }
 
 export interface SessionRow extends RawSession {
   key: string
@@ -46,21 +54,6 @@ export function sessionProject(row: SessionRow): string | null {
   return project ? String(project) : null
 }
 
-/** Updated time in epoch ms (sessions.list mixes seconds and ms). */
-export function sessionUpdatedMs(row: SessionRow): number {
-  const raw = row.updated_at ?? row.updatedAt
-  const numeric = typeof raw === 'number' ? raw : raw ? Number(raw) : NaN
-  if (Number.isFinite(numeric)) return Math.abs(numeric) < 10_000_000_000 ? numeric * 1000 : numeric
-  const parsed = raw ? Date.parse(String(raw)) : NaN
-  return Number.isFinite(parsed) ? parsed : 0
-}
-
-/** Running indicator, from the row's task-state summary. */
-export function sessionIsRunning(row: SessionRow): boolean {
-  const status = sessionRunStatus(row)
-  return status === 'queued' || status === 'running'
-}
-
 // ── Filters ──────────────────────────────────────────────────────────────────
 
 export function matchesFilters(row: SessionRow, filters: SessionFilters): boolean {
@@ -70,6 +63,8 @@ export function matchesFilters(row: SessionRow, filters: SessionFilters): boolea
       sessionTitle(row),
       String(row.derived_title || row.derivedTitle || ''),
       row.key,
+      // A nested row is shown by its label, so the label is searchable too.
+      (sessionParent(row) && sessionRowLabel(row)) || '',
     ]
     if (!haystack.some((value) => value.toLowerCase().includes(q))) return false
   }
@@ -81,59 +76,7 @@ export function matchesFilters(row: SessionRow, filters: SessionFilters): boolea
 
 // ── Nesting ──────────────────────────────────────────────────────────────────
 
-export interface SessionNode {
-  row: SessionRow
-  children: SessionNode[]
-  /** Descendants, at any depth. */
-  childCount: number
-  /** Whether any descendant is running. */
-  childRunning: boolean
-}
-
-/** Nest each row under its listed parent; rows without one are roots. */
-export function nestSessions(rows: readonly SessionRow[]): SessionNode[] {
-  const byKey = new Map<string, SessionNode>()
-  for (const row of rows) {
-    byKey.set(row.key, { row, children: [], childCount: 0, childRunning: false })
-  }
-  const roots: SessionNode[] = []
-  for (const node of byKey.values()) {
-    const parentKey = sessionParent(node.row)
-    const parent = parentKey && parentKey !== node.row.key ? byKey.get(parentKey) : undefined
-    if (parent && !isAncestor(node, parent, byKey)) parent.children.push(node)
-    else roots.push(node)
-  }
-  const finish = (node: SessionNode): void => {
-    node.children.sort(byUpdatedDesc)
-    for (const child of node.children) finish(child)
-    node.childCount = node.children.reduce((n, c) => n + 1 + c.childCount, 0)
-    node.childRunning = node.children.some((c) => sessionIsRunning(c.row) || c.childRunning)
-  }
-  for (const root of roots) finish(root)
-  return roots.sort(byUpdatedDesc)
-}
-
-/** Guards parent cycles: is `node` an ancestor of `candidate`? */
-function isAncestor(
-  node: SessionNode,
-  candidate: SessionNode,
-  byKey: Map<string, SessionNode>,
-): boolean {
-  let current: SessionNode | undefined = candidate
-  const seen = new Set<string>()
-  while (current) {
-    if (current === node) return true
-    if (seen.has(current.row.key)) return true
-    seen.add(current.row.key)
-    const parentKey = sessionParent(current.row)
-    current = parentKey ? byKey.get(parentKey) : undefined
-  }
-  return false
-}
-
-function byUpdatedDesc(a: SessionNode, b: SessionNode): number {
-  return sessionUpdatedMs(b.row) - sessionUpdatedMs(a.row)
-}
+export type SessionNode = TreeNode<SessionRow>
 
 // ── Pins ─────────────────────────────────────────────────────────────────────
 //
