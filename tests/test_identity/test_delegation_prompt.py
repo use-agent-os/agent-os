@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -127,11 +128,11 @@ def test_the_coordinator_prompt_carries_the_block_and_others_do_not(tmp_path: Pa
     assert "## Delegation" not in _prompt(runner, "main")
 
 
-#: sha256 / length of the plain "coordinator" prompt below (workspace path masked), taken on
-#: ``main`` before the delegation seam existed. If an unrelated change to the base prompt
+#: sha256 / length of the plain "coordinator" prompt below (working directory, OS and shell
+#: lines masked), taken on ``main`` before the delegation seam existed. If an unrelated change to the base prompt
 #: moves it, regenerate it from that change's parent; a delegation change must never move it.
-_PLAIN_PROMPT_SHA256 = "1014fae814cf0fd132b1ddcc8d8129ca4279af37cf014623140e2df794e2adf9"
-_PLAIN_PROMPT_LENGTH = 3430
+_PLAIN_PROMPT_SHA256 = "4a66517ca342166653186dc6c551a3493dd6901c04e18d69562aaab154f40c61"
+_PLAIN_PROMPT_LENGTH = 3402
 
 
 def test_prompts_without_a_delegation_mode_match_the_pre_feature_snapshot(
@@ -143,7 +144,12 @@ def test_prompts_without_a_delegation_mode_match_the_pre_feature_snapshot(
         _team(),  # allow_agents set, no mode: still the same prompt
         _team(delegation_mode="off"),
     ):
-        prompt = _prompt(_runner(tmp_path, config), "coordinator").replace(str(tmp_path), "<ws>")
+        prompt = re.sub(
+            r"^(- (?:Working directory|OS|Shell): ).*$",
+            r"\1<x>",
+            _prompt(_runner(tmp_path, config), "coordinator"),
+            flags=re.M,
+        )
         assert len(prompt) == _PLAIN_PROMPT_LENGTH
         assert hashlib.sha256(prompt.encode()).hexdigest() == _PLAIN_PROMPT_SHA256
         assert "Delegation" not in prompt

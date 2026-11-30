@@ -184,19 +184,20 @@ def test_role_files_are_written_in_binary_mode_and_survive_short_writes(
 ) -> None:
     seen_flags: list[int] = []
     real_open, real_write = os.open, os.write
-
-    monkeypatch.setattr(os, "O_BINARY", 0x8000, raising=False)
+    native = hasattr(os, "O_BINARY")  # Windows: the real flag must reach os.open
+    flag = os.O_BINARY if native else 0x8000  # type: ignore[attr-defined]
+    monkeypatch.setattr(os, "O_BINARY", flag, raising=False)
 
     def _open(path, flags, mode=0o777):
         seen_flags.append(flags)
-        return real_open(path, flags & ~0x8000, mode)
+        return real_open(path, flags if native else flags & ~flag, mode)
 
     monkeypatch.setattr(os, "open", _open)
     monkeypatch.setattr(os, "write", lambda fd, data: real_write(fd, bytes(data[:7])))
 
     roles.apply_role(tmp_path / "ws", "writer")
 
-    assert seen_flags and all(flags & 0x8000 for flags in seen_flags)
+    assert seen_flags and all(flags & flag for flags in seen_flags)
     expected = roles.load_role("writer").files["AGENTS.md"].encode("utf-8")
     assert (tmp_path / "ws" / "AGENTS.md").read_bytes() == expected
     assert b"\r" not in expected
