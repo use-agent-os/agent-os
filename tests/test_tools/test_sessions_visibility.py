@@ -19,6 +19,7 @@ from agentos.tools.builtin import sessions as sessions_tool
 from agentos.tools.types import (
     CallerKind,
     SafeToolError,
+    ToolAuthority,
     ToolContext,
     ToolError,
     current_tool_context,
@@ -649,3 +650,37 @@ async def test_acp_is_unchanged_under_the_defaults(
     assert (await _as(ctx, acp_tools._authorized_session, OPS_ACP_SIBLING)).session_key
     payload = await _as(ctx, acp_tools._sessions_payload)
     assert len(payload["live"]) == 2 and payload["live_count"] == 7
+
+
+# ── a queued console turn: defaults unchanged, policy stricter ──────────────
+
+
+def _queued_console_ctx() -> ToolContext:
+    """A turn a Telegram sender queued on ops' web console session."""
+    return ToolContext(
+        session_key=OPS_MAIN,
+        agent_id="ops",
+        caller_kind=CallerKind.WEB,
+        authority_ceiling=ToolAuthority(restricted=True, caller_kind="channel", agent_id="ops"),
+    )
+
+
+@pytest.mark.asyncio
+async def test_default_config_queued_console_turn_sends_cross_agent_like_main(
+    manager: _Manager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # On main a WEB envelope returned before any cross-agent check, whatever
+    # ceiling the queued turn carried. Under the defaults that is unchanged.
+    monkeypatch.setattr(sessions_tool, "_gateway_config", GatewayConfig())
+    await _as(_queued_console_ctx(), sessions_tool.sessions_send, RESEARCH_MAIN, "hi")
+    assert manager.injected == [RESEARCH_MAIN]
+
+
+@pytest.mark.asyncio
+async def test_non_default_policy_refuses_the_same_queued_console_turn(
+    manager: _Manager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _configure(monkeypatch, visibility="all", allow_pairs=[["ops", "research"]])
+    with pytest.raises(SafeToolError, match="allow_agents"):
+        await _as(_queued_console_ctx(), sessions_tool.sessions_send, RESEARCH_MAIN, "hi")
+    assert manager.injected == []

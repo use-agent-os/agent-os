@@ -31,6 +31,7 @@ from agentos.tools.authority import (
 from agentos.tools.policy_runtime import private_memory_read_tools_blocked
 from agentos.tools.registry import tool
 from agentos.tools.types import (
+    CallerKind,
     SafeToolError,
     ToolContext,
     ToolError,
@@ -626,10 +627,15 @@ async def _check_send_authority(ctx: ToolContext | None, session_key: str) -> No
             "From this context sessions_send can only reach this session and the "
             "sessions it spawned"
         )
-    if operator_caller(ctx):
+    if operator_caller(ctx) or (
+        ctx.caller_kind in (CallerKind.CLI, CallerKind.WEB)
+        and _access_is_default(_session_access())
+    ):
         # The operator's own console may message any session, as before;
         # the queued turn still carries the console's authority. A turn
-        # someone else queued on a console session is not the operator's.
+        # someone else queued on a console session is not the operator's, but
+        # only a non-default ``[session_access]`` treats it differently: with
+        # the defaults the console envelope keeps the exemption it always had.
         return
     denial = await _session_visibility_denial(mgr, ctx, session_key)
     if denial is not None:
