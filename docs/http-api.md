@@ -557,6 +557,69 @@ Refusals carry `details.code`: `workspace.*` (`denied`, `unsafe`,
 (`disabled`, `not_installed`, `attach_unconfirmed`, `not_running`,
 `blocked`, `too_large`, `failed`).
 
+### Session children and workspace changes
+
+Read-only and Control-surface only (channels and nodes are refused).
+WebSocket only (not in the HTTP allowlist). Fields are snake_case; times are
+epoch milliseconds. A Control connection the gateway recognises as an agent's
+(bound by the agent's token, its process or a tool-call window) reads only
+its own session:
+`sessions.children` of its own session, and `checkpoints.*` of its own session
+or of a session it spawned. Anything else answers `FORBIDDEN` with
+`details: {code: "session.read_forbidden", reason: "agent_scope"}`; the
+operator's CLI and console read any session.
+
+| Method | Purpose |
+| --- | --- |
+| `sessions.children` | The subagent and coding-agent runs one session spawned, oldest first (spawn order; it does not move while children run). Params: `key` (the parent), `limit` (default 100, at most 500), `offset`. Answer: `{key, children, count, total, offset, has_more, ts}`. Not limited by the `sessions.list` page. |
+| `checkpoints.summary` | What the session changed in its workspaces since its first [checkpoint](tools-and-sandbox.md#file-checkpoints-and-rollback): `added`, `removed`, `files_changed`, `binary_files`, `files` (`path`, `old_path`, `status`, `added`, `removed`, `binary`, `root`, `root_label`, `display_path`, `lossy_path`), `files_truncated`, `baseline`, `roots` (each with a `label`), `computed_at`, `partial`. Params: `key`, `limit` (files listed, default 200, at most 1000; the totals count every file), `refresh`. |
+| `checkpoints.diff` | Unified diff of one file of that summary (`path`, plus `root` when the path changed in several workspaces), or of the whole summary without `path`. `maxBytes` (default 256 KiB, at most 1 MiB) caps `text`; `truncated` says it was cut and `total_bytes` is the uncut size (`null` when not known). Also `root_label`. |
+
+A child row is `{key, agent_id, agent_name, runtime, label, label_source,
+status, task_status, task_id, terminal_reason, created_at, started_at,
+ended_at, duration_ms, model, usage, spawn_depth, parent_task_id}` (plus
+`acp_agent` for a coding agent). `agent_name` is the name `agents.list` shows,
+`null` for an unknown agent. `status` is one of `queued`, `running`, `done`,
+`failed` (also a timeout, an interrupted run or a status this gateway does not
+know; `task_status` keeps the exact one) or `cancelled`. `started_at` is the
+child's first task start, `ended_at` its latest turn's end, `null` until the
+child ends; so a finished child's `duration_ms` (`ended_at` or now, minus
+`started_at`; `null` before it starts) includes idle time between follow-up
+turns. `label` is the
+session's name, else the first line of its task, at most 80 characters
+(`label_source`: `name`, `task`, `label` or `key`); the task prompt itself is
+never sent. `usage` is `{input_tokens, output_tokens, total_tokens, cost_usd}`
+or `null` before the child used any. An unknown parent answers `NOT_FOUND`
+(`details.code: "session.not_found"`).
+
+The change summary compares the session's oldest checkpoint of each workspace
+with the workspace as it is now, through the checkpoint store's own shadow
+repository (the workspace's `.git` is never read). It is net, not cumulative,
+and includes edits anyone made to that workspace after the baseline. `status`
+is `added`, `modified`, `deleted` or `renamed` (`old_path` set); a binary file
+counts as changed with `added`/`removed` `null`. A summary is cached for 10 s
+and recomputed sooner when the session takes a new checkpoint; `refresh: true`
+skips the cache, but a workspace is staged again at most once every 2 s, and
+sessions sharing a workspace share one staging. `root_label` is the
+workspace directory's name (made unique with its parent's name), so a client
+need not show host paths; `display_path` is `path`, prefixed with
+`root_label/` when the summary spans several workspaces. A file name that is
+not UTF-8 is sent with U+FFFD in place of the bad bytes and `lossy_path: true`;
+`checkpoints.diff` accepts that form. `partial: true` means some workspaces
+failed (listed in `errors`) and the totals cover the others. A whole diff
+over several workspaces opens each part with a `# workspace: <root_label>`
+line and stops at the first part the cap cuts. A diff is taken between the same two trees as the cached
+summary, so it matches the list. When there is nothing to compare the answer
+is still `ok`, with every key present, `available: false` and `reason`:
+`no_checkpoints`, `disabled` (`[checkpoints] enabled = false`), `git_missing`
+or `error` (with `message`). A `path` outside the list answers `NOT_FOUND`
+(`details.code: "checkpoints.unknown_path"`); an absolute or `..` path is
+`INVALID_REQUEST`.
+
+A child's `sessions.changed` (`reason: task_running` / `task_terminal`) also
+carries `parent_session_key`, so a client watching a parent can update its
+child list without a lookup.
+
 ### Environment variables (`env.*`)
 
 Control-surface only. Values never appear in a listing.

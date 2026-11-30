@@ -61,6 +61,7 @@ _WORKSPACE_AGENT_FILE_NAMES = (
 )
 _WORKSPACE_AGENT_FILE_NAME_SET = frozenset(_WORKSPACE_AGENT_FILE_NAMES)
 _ALLOWED_FILE_EXTENSIONS = frozenset({".md", ".txt", ".yaml", ".yml", ".j2"})
+_MAIN_AGENT_NAME = "Main Agent"
 
 
 class AgentRegistry:
@@ -304,6 +305,14 @@ class AgentRegistry:
         entry = self._find_entry(normalize_agent_id(agent_id))
         return entry.model if entry is not None and entry.enabled else None
 
+    def get_agent_name(self, agent_id: str) -> str | None:
+        """The display name ``list_agents`` shows; ``None`` for an unknown agent."""
+        normalized = normalize_agent_id(agent_id)
+        if normalized == "main":
+            return _MAIN_AGENT_NAME
+        entry = self._find_entry(normalized)
+        return entry.name or None if entry is not None else None
+
     def get_agent_workspace(self, agent_id: str) -> Path:
         entry = self._find_entry(normalize_agent_id(agent_id))
         if entry is not None and entry.workspace:
@@ -408,7 +417,7 @@ class AgentRegistry:
     def _main_agent_summary(self) -> dict[str, Any]:
         return {
             "id": "main",
-            "name": "Main Agent",
+            "name": _MAIN_AGENT_NAME,
             "description": "Primary AgentOS agent",
             "model": None,
             "workspace": str(resolve_agent_workspace_dir("main", self.config)),
