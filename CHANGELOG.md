@@ -19,7 +19,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   cached for 10 s; `checkpoints.diff {key, path?}` returns a unified diff,
   capped at 256 KiB by default with a `truncated` flag. A child's
   `sessions.changed` event now carries `parent_session_key`. Control surface
-  only. See `docs/http-api.md#session-children-and-workspace-changes`. (#4076)
+  only; an agent's connection reads only its own session (and, for
+  `checkpoints.*`, the sessions it spawned). New index on
+  `sessions(spawned_by, created_at)` (migration V018). See
+  `docs/http-api.md#session-children-and-workspace-changes`. (#4076)
 - **Background learning review and skill curator.** Every 10 user turns (or 15
   tool calls) a background auxiliary-model call (task `learning_review`) reads a
   bounded, redacted digest of the conversation with the saved memory and skill
