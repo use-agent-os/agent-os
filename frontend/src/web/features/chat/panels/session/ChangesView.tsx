@@ -144,7 +144,8 @@ function DiffBody({ sessionKey, file }: { sessionKey: string; file: ChangedFileW
     retry: false,
   })
   const text = query.data?.text ?? ''
-  const html = useMemo(() => highlightSource(text, 'diff'), [text])
+  // Display only: bidi controls could make a file name in the diff read as another.
+  const html = useMemo(() => highlightSource(plain(text), 'diff'), [text])
   const shownBytes = useMemo(() => new TextEncoder().encode(text).length, [text])
   const path = shownPath(file)
   const totalBytes = query.data?.total_bytes
