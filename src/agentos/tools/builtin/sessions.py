@@ -184,6 +184,100 @@ async def _resolve_subagent_policy(mgr: object, agent_id: str) -> dict:
     return {**global_defaults, **per_agent}
 
 
+def _session_access() -> Any:
+    """The gateway's ``[session_access]`` section, or the defaults."""
+    access = getattr(_gateway_config, "session_access", None)
+    if access is None:
+        from agentos.gateway.config import SessionAccessConfig
+
+        return SessionAccessConfig()
+    return access
+
+
+def _access_is_default(access: Any) -> bool:
+    return (
+        getattr(access, "visibility", "all") == "all"
+        and getattr(access, "agent_to_agent", True) is not False
+        and not getattr(access, "allow_pairs", None)
+    )
+
+
+def _pair_denial(access: Any, caller_agent_id: str, target_agent_id: str) -> str | None:
+    """Why ``session_access`` refuses *caller* reaching *target*, or None."""
+    if caller_agent_id == target_agent_id:
+        return None
+    if getattr(access, "agent_to_agent", True) is False:
+        return "session_access.agent_to_agent is false"
+    pairs = getattr(access, "allow_pairs", None) or []
+    if not pairs:
+        return None
+    for source, dest in pairs:
+        if source in ("*", caller_agent_id) and dest in ("*", target_agent_id):
+            return None
+    return f"session_access.allow_pairs does not list ['{caller_agent_id}', '{target_agent_id}']"
+
+
+def _caller_agent_id(ctx: ToolContext) -> str:
+    return normalize_agent_id(ctx.agent_id or parse_agent_id(ctx.session_key or ""))
+
+
+async def _session_agent_id(mgr: Any, session_key: str) -> str:
+    """The agent a session belongs to: its row's ``agent_id``, else its key."""
+    try:
+        row = await mgr.get_session(session_key)
+    except (AttributeError, NotImplementedError):
+        row = None
+    agent_id = _row_field(row, "agent_id") if row is not None else None
+    if isinstance(agent_id, str) and agent_id:
+        return normalize_agent_id(agent_id)
+    return parse_agent_id(session_key)
+
+
+async def _session_visibility_denial(
+    mgr: Any,
+    ctx: ToolContext | None,
+    session_key: str,
+    *,
+    child_answer: bool = False,
+) -> str | None:
+    """Why ``[session_access]`` hides *session_key* from this caller, or None.
+
+    The one check ``sessions_send``, ``sessions_list`` and ``sessions_history``
+    share. The operator's own CLI and web console are exempt, and so is any
+    call under the default settings, which reproduce the behavior from before
+    the section existed. The caller's own session is always visible; the
+    sessions it spawned are visible under every mode but ``self``, where only
+    a page of a child's final answer (``child_answer``) is -- the rest of a
+    completion this session was already handed.
+    """
+    if ctx is None or ctx.caller_kind in (CallerKind.CLI, CallerKind.WEB):
+        return None
+    access = _session_access()
+    if _access_is_default(access):
+        return None
+    own = canonicalize_session_key(ctx.session_key)
+    target = canonicalize_session_key(session_key)
+    if own and target == own:
+        return None
+    visibility = getattr(access, "visibility", "all")
+    in_tree = await _session_in_caller_scope(mgr, ctx, target)
+    if visibility == "self":
+        if in_tree and child_answer:
+            return None
+        return "session_access.visibility is 'self'"
+    if in_tree:
+        return None
+    if visibility == "tree":
+        return "session_access.visibility is 'tree'"
+    caller_agent = _caller_agent_id(ctx)
+    target_agent = await _session_agent_id(mgr, target)
+    if visibility == "agent":
+        if target_agent == caller_agent:
+            return None
+        return "session_access.visibility is 'agent'"
+    return _pair_denial(access, caller_agent, target_agent)
+
+
 async def _check_cross_agent(
     mgr: object,
     ctx: ToolContext | None,
@@ -191,16 +285,33 @@ async def _check_cross_agent(
     caller_agent_id: str,
     target_agent_id: str,
     verb: str,
+    check_pairs: bool = True,
 ) -> None:
     """Refuse delegating to another agent unless the caller may.
 
-    ``subagents.allow_agents`` decides when it is set. When it is not, an
-    operator session may still reach any agent, but a caller whose own tool
-    surface was narrowed by policy may not: the target agent's workspace,
-    memory and credentials are outside what the operator scoped it to.
+    ``session_access`` (``agent_to_agent`` / ``allow_pairs``) is checked
+    first, then ``subagents.allow_agents``: both must allow. When
+    ``allow_agents`` is not set, an operator session may still reach any
+    agent, but a caller whose own tool surface was narrowed by policy may not:
+    the target agent's workspace, memory and credentials are outside what the
+    operator scoped it to. ``check_pairs=False`` is for a caller that already
+    ran the pair policy through :func:`_session_visibility_denial`.
     """
     if target_agent_id == caller_agent_id:
         return
+    if check_pairs:
+        denial = _pair_denial(_session_access(), caller_agent_id, target_agent_id)
+        if denial is not None:
+            _log.warning(
+                "session_access.pair_denied",
+                caller_agent_id=caller_agent_id,
+                target_agent_id=target_agent_id,
+                verb=verb,
+            )
+            raise ToolError(
+                f"Cross-agent {verb} not allowed: '{caller_agent_id}' may not {verb} "
+                f"'{target_agent_id}' ({denial})"
+            )
     caller_policy = await _resolve_subagent_policy(mgr, caller_agent_id)
     allow_agents = caller_policy.get("allow_agents")
     if allow_agents is not None:
@@ -473,6 +584,15 @@ async def _check_send_authority(ctx: ToolContext | None, session_key: str) -> No
         # The operator's own console may message any session, as before;
         # the queued turn still carries the console's authority.
         return
+    denial = await _session_visibility_denial(mgr, ctx, session_key)
+    if denial is not None:
+        _log.warning(
+            "session_access.send_denied",
+            session_key=ctx.session_key,
+            target_session_key=session_key,
+            reason=denial,
+        )
+        raise SafeToolError(f"sessions_send cannot reach '{session_key}' from here: {denial}")
     caller_agent_id = ctx.agent_id or parse_agent_id(ctx.session_key or "")
     try:
         await _check_cross_agent(
@@ -481,6 +601,9 @@ async def _check_send_authority(ctx: ToolContext | None, session_key: str) -> No
             caller_agent_id=caller_agent_id,
             target_agent_id=parse_agent_id(canonicalize_session_key(session_key)),
             verb="send",
+            # The visibility check above already applied the pair policy,
+            # with the caller's own children exempt.
+            check_pairs=False,
         )
     except ToolError as exc:
         raise SafeToolError(str(exc)) from exc
@@ -826,8 +949,19 @@ async def sessions_list(
             sessions = await _scoped_session_rows(
                 mgr, ctx, agent_id=agent_id, status=status, limit=limit
             )
+        elif _session_access_applies(ctx):
+            sessions = await _visible_session_rows(
+                mgr, ctx, agent_id=agent_id, status=status, limit=limit
+            )
         else:
             sessions = await mgr.list_sessions(agent_id=agent_id, status=status, limit=limit)
+        if _session_access_applies(ctx) and _session_access().visibility == "self":
+            own = canonicalize_session_key(ctx.session_key if ctx is not None else None)
+            sessions = [
+                row
+                for row in sessions
+                if canonicalize_session_key((_row_dict(row) or {}).get("session_key")) == own
+            ]
         return json.dumps(sessions)
     except ToolError:
         raise
@@ -897,6 +1031,55 @@ async def _scoped_session_rows(
     return filtered[:limit]
 
 
+def _session_access_applies(ctx: ToolContext | None) -> bool:
+    """Whether ``[session_access]`` narrows what this caller's tools see."""
+    if ctx is None or ctx.caller_kind in (CallerKind.CLI, CallerKind.WEB):
+        return False
+    return not _access_is_default(_session_access())
+
+
+async def _visible_session_rows(
+    mgr: Any,
+    ctx: ToolContext | None,
+    *,
+    agent_id: str | None,
+    status: str | None,
+    limit: int,
+) -> list[dict[str, Any]]:
+    """``sessions_list`` under a non-default ``[session_access]``.
+
+    The caller's own tree is always listed (``self`` narrows it to the own
+    session afterwards); ``agent`` adds the caller agent's sessions and
+    ``all`` adds every session whose agent the pair policy lets it reach.
+    """
+    assert ctx is not None
+    access = _session_access()
+    tree = await _scoped_session_rows(mgr, ctx, agent_id=agent_id, status=status, limit=limit)
+    if access.visibility in ("self", "tree"):
+        return tree
+    caller_agent = _caller_agent_id(ctx)
+    wanted_agent = normalize_agent_id(agent_id) if agent_id else None
+    if access.visibility == "agent":
+        if wanted_agent not in (None, caller_agent):
+            return tree
+        listed = await mgr.list_sessions(agent_id=caller_agent, status=status, limit=limit)
+    else:
+        listed = await mgr.list_sessions(agent_id=agent_id, status=status, limit=limit)
+    rows = list(tree)
+    seen = {canonicalize_session_key(row.get("session_key")) for row in tree}
+    for row in listed or []:
+        data = _row_dict(row)
+        key = canonicalize_session_key((data or {}).get("session_key"))
+        if data is None or not key or key in seen:
+            continue
+        row_agent = normalize_agent_id(str(data.get("agent_id") or parse_agent_id(key)))
+        if _pair_denial(access, caller_agent, row_agent) is not None:
+            continue
+        seen.add(key)
+        rows.append(data)
+    return rows[:limit]
+
+
 # ---------------------------------------------------------------------------
 # sessions_history
 # ---------------------------------------------------------------------------
@@ -945,6 +1128,17 @@ async def sessions_history(
         ):
             # Same answer as a missing session: this context may not learn
             # which other transcripts exist.
+            raise ToolError(f"Session not found: {session_key}")
+        denial = await _session_visibility_denial(
+            mgr, ctx, session_key, child_answer=answer_offset is not None
+        )
+        if denial is not None:
+            _log.info(
+                "session_access.history_denied",
+                session_key=ctx.session_key if ctx is not None else None,
+                target_session_key=session_key,
+                reason=denial,
+            )
             raise ToolError(f"Session not found: {session_key}")
         session = await mgr.get_session(session_key)
         if session is None:
