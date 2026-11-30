@@ -321,3 +321,331 @@ def test_allow_pairs_are_validated_and_normalized() -> None:
         SessionAccessConfig(allow_pairs=[["ops"]])
     with pytest.raises(ValueError):
         SessionAccessConfig(visibility="everyone")  # type: ignore[arg-type]
+
+
+def test_pair_ids_are_normalized_before_matching() -> None:
+    """A raw ``agent_id`` argument (``"Writer"``) matches the pair that names it."""
+    access = SessionAccessConfig(allow_pairs=[["ops", "writer"]])
+    assert sessions_tool._pair_denial(access, "Ops", "Writer") is None
+    assert sessions_tool._pair_denial(access, "ops", " Research ") is not None
+
+
+@pytest.mark.asyncio
+async def test_spawn_normalizes_the_target_agent_before_the_pair_policy(
+    manager: _Manager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _configure(monkeypatch, allow_pairs=[["ops", "writer"]])
+    await sessions_tool._check_cross_agent(
+        manager, _ctx(), caller_agent_id="ops", target_agent_id="Writer", verb="spawn"
+    )
+    with pytest.raises(ToolError, match=r"allow_pairs does not list \['ops', 'research'\]"):
+        await sessions_tool._check_cross_agent(
+            manager, _ctx(), caller_agent_id="Ops", target_agent_id="Research", verb="spawn"
+        )
+
+
+# ── missing and hidden look the same ────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("visibility", "hidden", "missing"),
+    [
+        ("agent", RESEARCH_MAIN, "agent:research:does-not-exist"),
+        ("tree", OPS_OTHER, "agent:ops:does-not-exist"),
+        ("self", OPS_CHILD, "agent:ops:subagent:does-not-exist"),
+    ],
+)
+async def test_a_hidden_session_answers_like_a_missing_one(
+    manager: _Manager,
+    monkeypatch: pytest.MonkeyPatch,
+    visibility: str,
+    hidden: str,
+    missing: str,
+) -> None:
+    _configure(monkeypatch, visibility=visibility)
+    ctx = _ctx()
+    errors: dict[str, list[str]] = {"history": [], "send": [], "yield": []}
+    for key in (hidden, missing):
+        with pytest.raises(ToolError) as history:
+            await _history(ctx, key)
+        errors["history"].append(str(history.value).replace(key, "<key>"))
+        with pytest.raises(SafeToolError) as send:
+            await _as(ctx, sessions_tool.sessions_send, key, "hi")
+        errors["send"].append(str(send.value).replace(key, "<key>"))
+        with pytest.raises(ToolError) as yielded:
+            await _as(ctx, sessions_tool.sessions_yield, key, timeout_seconds=0)
+        errors["yield"].append(str(yielded.value).replace(key, "<key>"))
+    for tool_name, (hidden_error, missing_error) in errors.items():
+        assert hidden_error == missing_error, tool_name
+    assert errors["send"][0] == "sessions_send cannot reach '<key>' from here: " + (
+        f"session_access.visibility is '{visibility}'"
+    )
+    assert manager.injected == []
+
+
+# ── subagent and cron callers ───────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_subagent_caller_under_self(
+    manager: _Manager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _configure(monkeypatch, visibility="self")
+    ctx = _ctx(CallerKind.SUBAGENT, session_key=OPS_CHILD)
+    assert await _listed(ctx) == {OPS_CHILD}
+    assert (await _history(ctx, OPS_CHILD))["session_key"] == OPS_CHILD
+    # Its own child's final answer pages; nothing else reads.
+    assert "answer" in await _history(ctx, OPS_GRANDCHILD, answer_offset=0)
+    for key in (OPS_GRANDCHILD, OPS_MAIN, OPS_OTHER):
+        with pytest.raises(ToolError, match="Session not found"):
+            await _history(ctx, key)
+    with pytest.raises(SafeToolError, match="sessions it spawned"):
+        await _as(ctx, sessions_tool.sessions_send, OPS_MAIN, "hi")
+
+
+@pytest.mark.asyncio
+async def test_cron_caller_under_self(manager: _Manager, monkeypatch: pytest.MonkeyPatch) -> None:
+    _configure(monkeypatch, visibility="self")
+    run_key = "cron:digest:run:abc"
+    manager.rows[run_key] = _row(run_key, "ops")
+    ctx = _ctx(CallerKind.CRON, session_key=run_key)
+    assert await _listed(ctx) == {run_key}
+    for key in (OPS_MAIN, OPS_OTHER, RESEARCH_MAIN):
+        with pytest.raises(ToolError, match="Session not found"):
+            await _history(ctx, key)
+        with pytest.raises(ToolError, match="Session not found"):
+            await _as(ctx, sessions_tool.sessions_yield, key, timeout_seconds=0)
+
+
+# ── sessions_yield ──────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_yield_status_reaches_only_visible_sessions(
+    manager: _Manager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _configure(monkeypatch, visibility="agent")
+    ctx = _ctx()
+    status = json.loads(await _as(ctx, sessions_tool.sessions_yield, OPS_OTHER, timeout_seconds=0))
+    assert status == {"session_key": OPS_OTHER, "status": "running", "waited": False}
+    with pytest.raises(ToolError, match="Session not found"):
+        await _as(ctx, sessions_tool.sessions_yield, RESEARCH_MAIN, timeout_seconds=0)
+    # Operators and the defaults are unchanged.
+    web = json.loads(
+        await _as(
+            _ctx(CallerKind.WEB), sessions_tool.sessions_yield, RESEARCH_MAIN, timeout_seconds=0
+        )
+    )
+    assert web["session_key"] == RESEARCH_MAIN
+    monkeypatch.setattr(sessions_tool, "_gateway_config", GatewayConfig())
+    default = json.loads(
+        await _as(ctx, sessions_tool.sessions_yield, RESEARCH_MAIN, timeout_seconds=0)
+    )
+    assert default["session_key"] == RESEARCH_MAIN
+
+
+# ── session_pin ─────────────────────────────────────────────────────────────
+
+
+class _PinManager(_Manager):
+    def __init__(self) -> None:
+        super().__init__()
+        self.rows[RESEARCH_MAIN]["label"] = "quarterly report"
+        self.rows[OPS_OTHER]["label"] = "quarterly plan"
+        self.pinned: list[tuple[str, bool]] = []
+
+    async def get_session(self, key: str) -> Any:
+        node = await super().get_session(key)
+        if node is not None:
+            node.pinned_at = None
+            node.derived_title = node.session_key
+        return node
+
+    async def set_session_pinned(self, key: str, pinned: bool) -> None:
+        self.pinned.append((key, pinned))
+
+
+@pytest.fixture
+def pin_manager(monkeypatch: pytest.MonkeyPatch) -> _PinManager:
+    mgr = _PinManager()
+    monkeypatch.setattr(sessions_tool, "_session_manager", mgr)
+    return mgr
+
+
+async def _pin(ctx: ToolContext, session: str) -> dict[str, Any]:
+    return json.loads(await _as(ctx, sessions_tool.session_pin, session=session))
+
+
+@pytest.mark.asyncio
+async def test_session_pin_resolves_only_visible_sessions(
+    pin_manager: _PinManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _configure(monkeypatch, visibility="agent")
+    ctx = _ctx()
+    # A name another agent's session carries is not confirmed, nor pinned.
+    with pytest.raises(ToolError, match="No session matches 'quarterly report'"):
+        await _pin(ctx, "quarterly report")
+    with pytest.raises(ToolError, match="No session matches"):
+        await _pin(ctx, RESEARCH_MAIN)
+    # The prefix now matches one visible session instead of being ambiguous.
+    assert (await _pin(ctx, "quarterly"))["session_key"] == OPS_OTHER
+    # An ambiguity error names only visible sessions.
+    with pytest.raises(ToolError, match="matches more than one session") as ambiguous:
+        await _pin(ctx, "agent:")
+    assert RESEARCH_MAIN not in str(ambiguous.value)
+    assert WRITER_MAIN not in str(ambiguous.value)
+    assert pin_manager.pinned == [(OPS_OTHER, True)]
+
+
+@pytest.mark.asyncio
+async def test_session_pin_is_unchanged_under_the_defaults(
+    pin_manager: _PinManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sessions_tool, "_gateway_config", GatewayConfig())
+    assert (await _pin(_ctx(), "quarterly report"))["session_key"] == RESEARCH_MAIN
+    with pytest.raises(ToolError, match="matches more than one session"):
+        await _pin(_ctx(), "quarterly")
+
+
+# ── sessions_list pagination ────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_visible_rows_are_not_lost_behind_hidden_ones(
+    manager: _Manager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _configure(monkeypatch, allow_pairs=[["ops", "writer"]])
+    hidden = {f"agent:research:s{i}": _row(f"agent:research:s{i}", "research") for i in range(60)}
+    manager.rows = {**hidden, **manager.rows}
+    listed = await _listed(_ctx(session_key=OPS_OTHER), limit=10)
+    assert WRITER_MAIN in listed
+    assert not any(key.startswith("agent:research:") for key in listed)
+    assert len(await _listed(_ctx(session_key=OPS_OTHER), limit=3)) == 3
+
+
+# ── session_search ──────────────────────────────────────────────────────────
+
+
+class _SearchStorage:
+    def __init__(self, manager: _Manager) -> None:
+        self._manager = manager
+        self.limits: list[int] = []
+
+    async def get_session(self, key: str) -> Any:
+        return await self._manager.get_session(key)
+
+    async def search_transcript(
+        self, query: str, session_id: str | None = None, limit: int = 20, project_id: Any = None
+    ) -> list[dict[str, Any]]:
+        self.limits.append(limit)
+        keys = [session_id] if session_id else list(self._manager.rows)
+        return [
+            {"session_key": key, "role": "user", "snippet": f"{query} in {key}", "created_at": ""}
+            for key in keys
+            if key in self._manager.rows
+        ][:limit]
+
+
+async def _search(storage: _SearchStorage, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
+    from agentos.tools.builtin.session_search import create_session_search_tool
+    from agentos.tools.registry import ToolRegistry
+
+    registry = ToolRegistry()
+    create_session_search_tool(storage, registry=registry)  # type: ignore[arg-type]
+    registered = registry.get("session_search")
+    assert registered is not None
+    return json.loads(await _as(ctx, registered.handler, query="budget", **kwargs))
+
+
+@pytest.mark.asyncio
+async def test_session_search_returns_only_visible_hits(
+    manager: _Manager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    storage = _SearchStorage(manager)
+    _configure(monkeypatch, visibility="agent")
+    found = await _search(storage, _ctx())
+    assert {r["session_key"] for r in found["results"]} == {
+        OPS_MAIN,
+        OPS_OTHER,
+        OPS_CHILD,
+        OPS_GRANDCHILD,
+        OPS_CROSS_CHILD,
+    }
+    # Naming a hidden session finds nothing, like a missing one.
+    hidden = await _search(storage, _ctx(), session_id=RESEARCH_MAIN)
+    missing = await _search(storage, _ctx(), session_id="agent:research:does-not-exist")
+    assert hidden == missing and hidden["results"] == []
+    _configure(monkeypatch, visibility="tree")
+    tree = await _search(storage, _ctx(), limit=2)
+    assert len(tree["results"]) == 2
+    assert {r["session_key"] for r in tree["results"]} <= {
+        OPS_MAIN,
+        OPS_CHILD,
+        OPS_GRANDCHILD,
+        OPS_CROSS_CHILD,
+    }
+
+
+@pytest.mark.asyncio
+async def test_session_search_is_unchanged_for_defaults_and_operators(
+    manager: _Manager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    storage = _SearchStorage(manager)
+    monkeypatch.setattr(sessions_tool, "_gateway_config", GatewayConfig())
+    assert len((await _search(storage, _ctx()))["results"]) == len(ALL_KEYS)
+    _configure(monkeypatch, visibility="self")
+    assert len((await _search(storage, _ctx(CallerKind.WEB)))["results"]) == len(ALL_KEYS)
+    # No over-fetch where nothing is filtered.
+    assert storage.limits == [20, 20]
+
+
+# ── acp ─────────────────────────────────────────────────────────────────────
+
+OPS_ACP_OWN = "agent:ops:acp:own"
+OPS_ACP_SIBLING = "agent:ops:acp:sibling"
+
+
+@pytest.fixture
+def acp_manager(manager: _Manager, monkeypatch: pytest.MonkeyPatch) -> _Manager:
+    from agentos.tools.builtin import acp_tools
+
+    for key, parent in ((OPS_ACP_OWN, OPS_MAIN), (OPS_ACP_SIBLING, OPS_OTHER)):
+        manager.rows[key] = {**_row(key, "ops", parent), "origin": {"kind": "acp"}}
+    live = [{"session_key": OPS_ACP_OWN}, {"session_key": OPS_ACP_SIBLING}]
+    harness = SimpleNamespace(
+        list_sessions=lambda: list(live), live_count=7, available=True, max_concurrent=8
+    )
+    monkeypatch.setattr(acp_tools, "_manager", lambda: harness)
+    return manager
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("visibility", ["tree", "self"])
+async def test_acp_controls_only_visible_harness_sessions(
+    acp_manager: _Manager, monkeypatch: pytest.MonkeyPatch, visibility: str
+) -> None:
+    from agentos.tools.builtin import acp_tools
+
+    _configure(monkeypatch, visibility=visibility)
+    ctx = _ctx()
+    row = await _as(ctx, acp_tools._authorized_session, OPS_ACP_OWN)
+    assert row.session_key == OPS_ACP_OWN
+    with pytest.raises(ToolError, match="Session not found"):
+        await _as(ctx, acp_tools._authorized_session, OPS_ACP_SIBLING)
+    payload = await _as(ctx, acp_tools._sessions_payload)
+    assert [entry["session_key"] for entry in payload["live"]] == [OPS_ACP_OWN]
+    assert payload["live_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_acp_is_unchanged_under_the_defaults(
+    acp_manager: _Manager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentos.tools.builtin import acp_tools
+
+    monkeypatch.setattr(sessions_tool, "_gateway_config", GatewayConfig())
+    ctx = _ctx()
+    assert (await _as(ctx, acp_tools._authorized_session, OPS_ACP_SIBLING)).session_key
+    payload = await _as(ctx, acp_tools._sessions_payload)
+    assert len(payload["live"]) == 2 and payload["live_count"] == 7

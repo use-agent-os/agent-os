@@ -187,6 +187,19 @@ def _operator_caller(ctx: Any) -> bool:
     return caller_kind in (CallerKind.CLI, CallerKind.WEB)
 
 
+async def _check_cron_target_session(ctx: Any, session_key: str) -> None:
+    """A job bound to another session queues turns there, like ``sessions_send``.
+
+    So ``[session_access]`` decides which sessions it may name, with the same
+    check and refusal ``sessions_send`` gives.
+    """
+    from agentos.tools.builtin.sessions import session_access_denial
+
+    denial = await session_access_denial(session_key, ctx=ctx)
+    if denial is not None:
+        raise SafeToolError(f"cron cannot target session '{session_key}' from here: {denial}")
+
+
 def _delegating_caller(ctx: Any) -> bool:
     """True for a known caller that is not the operator's CLI/Web session.
 
@@ -1284,6 +1297,8 @@ async def cron(
             raise SafeToolError("session_target=current requires a caller session context")
         if session_target == "session" and not target_session_key:
             raise SafeToolError("target_session_key is required when session_target=session")
+        if session_target == "session" and target_session_key:
+            await _check_cron_target_session(ctx, target_session_key)
         if wake_mode not in ("now", "next-heartbeat"):
             raise SafeToolError("wake_mode must be now or next-heartbeat")
 
@@ -1780,6 +1795,7 @@ async def cron(
                     raise SafeToolError(
                         "target_session_key is required when session_target=session"
                     )
+                await _check_cron_target_session(ctx, bound_key)
                 patch["session_key"] = bound_key
             else:
                 patch["session_key"] = ""

@@ -573,3 +573,52 @@ async def test_control_list_is_current_profile_scoped(fake_scheduler) -> None:
         raw = await cron_tool(action="list")
     ids = {j["job_id"] for j in json.loads(raw)["jobs"]}
     assert ids == {"ch1", "own1"}
+
+
+# --- [session_access] ------------------------------------------------------
+
+
+async def test_a_job_bound_to_a_session_obeys_session_access(fake_scheduler, monkeypatch) -> None:
+    """``session_target=session`` queues turns there, so it is gated like sessions_send."""
+    from agentos.gateway.config import GatewayConfig, SessionAccessConfig
+    from agentos.tools.builtin import sessions as sessions_mod
+    from agentos.tools.types import ToolAuthority
+
+    monkeypatch.setattr(
+        sessions_mod,
+        "_gateway_config",
+        GatewayConfig(session_access=SessionAccessConfig(visibility="agent")),
+    )
+    # A turn a channel sender queued on the main agent's web console.
+    queued = ToolContext(
+        caller_kind=CallerKind.WEB,
+        interaction_mode=InteractionMode.INTERACTIVE,
+        session_key="agent:main:main",
+        agent_id="main",
+        authority_ceiling=ToolAuthority(caller_kind="channel"),
+    )
+    add = {
+        "action": "add",
+        "schedule": {"kind": "cron", "expr": "0 9 * * *"},
+        "task": "Morning brief",
+        "job_kind": "agent_turn",
+        "session_target": "session",
+    }
+    with _with_ctx(queued):
+        with pytest.raises(Exception, match=r"session_access\.visibility is 'agent'"):
+            await cron_tool(**add, target_session_key="agent:research:main")
+        raw = await cron_tool(**add, target_session_key="agent:main:custom:report")
+    assert json.loads(raw)["status"] == "scheduled"
+    job_id = json.loads(raw)["job_id"]
+    with _with_ctx(queued):
+        with pytest.raises(Exception, match=r"session_access\.visibility is 'agent'"):
+            await cron_tool(
+                action="update",
+                job_id=job_id,
+                session_target="session",
+                target_session_key="agent:research:main",
+            )
+    # The operator's own console is exempt.
+    with _with_ctx(_control_ctx()):
+        raw = await cron_tool(**add, target_session_key="agent:research:main")
+    assert json.loads(raw)["status"] == "scheduled"

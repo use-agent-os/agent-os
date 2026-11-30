@@ -23,11 +23,14 @@ from agentos.session.keys import (
 )
 from agentos.session.naming import normalize_session_name
 from agentos.tools import output_schema as output_schema_mod
-from agentos.tools.authority import authority_from_context, authority_restricted
+from agentos.tools.authority import (
+    authority_from_context,
+    authority_restricted,
+    operator_caller,
+)
 from agentos.tools.policy_runtime import private_memory_read_tools_blocked
 from agentos.tools.registry import tool
 from agentos.tools.types import (
-    CallerKind,
     SafeToolError,
     ToolContext,
     ToolError,
@@ -203,7 +206,13 @@ def _access_is_default(access: Any) -> bool:
 
 
 def _pair_denial(access: Any, caller_agent_id: str, target_agent_id: str) -> str | None:
-    """Why ``session_access`` refuses *caller* reaching *target*, or None."""
+    """Why ``session_access`` refuses *caller* reaching *target*, or None.
+
+    Both ids are normalized here, like the configured pairs, so a raw
+    ``agent_id`` argument (``"Writer"``) matches the pair that names it.
+    """
+    caller_agent_id = normalize_agent_id(caller_agent_id)
+    target_agent_id = normalize_agent_id(target_agent_id)
     if caller_agent_id == target_agent_id:
         return None
     if getattr(access, "agent_to_agent", True) is False:
@@ -242,15 +251,19 @@ async def _session_visibility_denial(
 ) -> str | None:
     """Why ``[session_access]`` hides *session_key* from this caller, or None.
 
-    The one check ``sessions_send``, ``sessions_list`` and ``sessions_history``
-    share. The operator's own CLI and web console are exempt, and so is any
+    The one check every session tool shares (``sessions_send``,
+    ``sessions_list``, ``sessions_history``, ``sessions_yield``,
+    ``session_pin``; ``session_search``, ``acp`` and ``cron`` through
+    :func:`session_access_denial`). The operator's own CLI and web console
+    are exempt (:func:`~agentos.tools.authority.operator_caller`: not a turn
+    someone else queued on a console session), and so is any
     call under the default settings, which reproduce the behavior from before
     the section existed. The caller's own session is always visible; the
     sessions it spawned are visible under every mode but ``self``, where only
     a page of a child's final answer (``child_answer``) is -- the rest of a
     completion this session was already handed.
     """
-    if ctx is None or ctx.caller_kind in (CallerKind.CLI, CallerKind.WEB):
+    if ctx is None or operator_caller(ctx):
         return None
     access = _session_access()
     if _access_is_default(access):
@@ -276,6 +289,36 @@ async def _session_visibility_denial(
             return None
         return "session_access.visibility is 'agent'"
     return _pair_denial(access, caller_agent, target_agent)
+
+
+def session_access_applies(ctx: ToolContext | None) -> bool:
+    """Whether ``[session_access]`` narrows what *ctx*'s tools may reach."""
+    return _session_access_applies(ctx)
+
+
+async def session_access_denial(
+    session_key: str,
+    *,
+    ctx: ToolContext | None = None,
+    mgr: Any = None,
+    child_answer: bool = False,
+) -> str | None:
+    """:func:`_session_visibility_denial` for tools outside this module.
+
+    *ctx* defaults to the current tool context and *mgr* to the session
+    manager (anything with ``get_session`` will do, e.g. session storage).
+    Returns ``None`` without a lookup when the policy does not apply.
+    """
+    if ctx is None:
+        ctx = current_tool_context.get()
+    if not _session_access_applies(ctx):
+        return None
+    if mgr is None:
+        try:
+            mgr = _get_session_manager()
+        except ToolError:
+            mgr = None
+    return await _session_visibility_denial(mgr, ctx, session_key, child_answer=child_answer)
 
 
 async def _check_cross_agent(
@@ -580,9 +623,10 @@ async def _check_send_authority(ctx: ToolContext | None, session_key: str) -> No
             "From this context sessions_send can only reach this session and the "
             "sessions it spawned"
         )
-    if ctx.caller_kind in (CallerKind.CLI, CallerKind.WEB):
+    if operator_caller(ctx):
         # The operator's own console may message any session, as before;
-        # the queued turn still carries the console's authority.
+        # the queued turn still carries the console's authority. A turn
+        # someone else queued on a console session is not the operator's.
         return
     denial = await _session_visibility_denial(mgr, ctx, session_key)
     if denial is not None:
@@ -955,13 +999,9 @@ async def sessions_list(
             )
         else:
             sessions = await mgr.list_sessions(agent_id=agent_id, status=status, limit=limit)
-        if _session_access_applies(ctx) and _session_access().visibility == "self":
-            own = canonicalize_session_key(ctx.session_key if ctx is not None else None)
-            sessions = [
-                row
-                for row in sessions
-                if canonicalize_session_key((_row_dict(row) or {}).get("session_key")) == own
-            ]
+        if _session_access_applies(ctx):
+            assert ctx is not None
+            sessions = _own_session_only(ctx, sessions)
         return json.dumps(sessions)
     except ToolError:
         raise
@@ -1031,9 +1071,21 @@ async def _scoped_session_rows(
     return filtered[:limit]
 
 
+def _own_session_only(ctx: ToolContext, rows: list[Any]) -> list[Any]:
+    """*rows* narrowed to the caller's own session under ``visibility = "self"``."""
+    if _session_access().visibility != "self":
+        return rows
+    own = canonicalize_session_key(ctx.session_key)
+    return [
+        row
+        for row in rows
+        if canonicalize_session_key((_row_dict(row) or {}).get("session_key")) == own
+    ]
+
+
 def _session_access_applies(ctx: ToolContext | None) -> bool:
     """Whether ``[session_access]`` narrows what this caller's tools see."""
-    if ctx is None or ctx.caller_kind in (CallerKind.CLI, CallerKind.WEB):
+    if ctx is None or operator_caller(ctx):
         return False
     return not _access_is_default(_session_access())
 
@@ -1059,12 +1111,15 @@ async def _visible_session_rows(
         return tree
     caller_agent = _caller_agent_id(ctx)
     wanted_agent = normalize_agent_id(agent_id) if agent_id else None
+    # Rows are filtered after the fetch, so fetch past ``limit``: visible
+    # rows must not be lost behind hidden ones.
+    scan = max(limit, _SCOPED_LIST_SCAN_CAP)
     if access.visibility == "agent":
         if wanted_agent not in (None, caller_agent):
             return tree
-        listed = await mgr.list_sessions(agent_id=caller_agent, status=status, limit=limit)
+        listed = await mgr.list_sessions(agent_id=caller_agent, status=status, limit=scan)
     else:
-        listed = await mgr.list_sessions(agent_id=agent_id, status=status, limit=limit)
+        listed = await mgr.list_sessions(agent_id=agent_id, status=status, limit=scan)
     rows = list(tree)
     seen = {canonicalize_session_key(row.get("session_key")) for row in tree}
     for row in listed or []:
@@ -1305,6 +1360,18 @@ async def sessions_yield(
     session_status = "running"
     try:
         mgr = _get_session_manager()
+        ctx = current_tool_context.get()
+        denial = await _session_visibility_denial(mgr, ctx, session_key)
+        if denial is not None:
+            # Same answer as a missing session: a status wait must not tell
+            # which hidden sessions exist or how they are doing.
+            _log.info(
+                "session_access.yield_denied",
+                session_key=ctx.session_key if ctx is not None else None,
+                target_session_key=session_key,
+                reason=denial,
+            )
+            raise ToolError(f"Session not found: {session_key}")
         session = await mgr.get_session(session_key)
         if session is None:
             raise ToolError(f"Session not found: {session_key}")
@@ -1516,19 +1583,34 @@ async def session_rename(name: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-async def _find_session_to_pin(mgr: Any, target: str) -> Any:
+async def _find_session_to_pin(mgr: Any, target: str, ctx: ToolContext | None = None) -> Any:
     """Resolve ``target`` (key, session id, name, or a unique prefix) to a session.
 
     Same targeting ``sessions.rename`` and ``agentos sessions pin`` accept, so
     "pin the session called X" works with whatever the user can see in the
     list. An exact hit wins over prefix hits; an ambiguous prefix is an error
-    that names the candidates instead of pinning an arbitrary one.
+    that names the candidates instead of pinning an arbitrary one. Under a
+    non-default ``[session_access]`` only sessions this caller may see are
+    candidates, so neither a hit nor the ambiguity error names a hidden one.
     """
     direct = await mgr.get_session(target)
-    if direct is not None:
+    if (
+        direct is not None
+        and await _session_visibility_denial(mgr, ctx, str(getattr(direct, "session_key", "")))
+        is None
+    ):
         return direct
     # ``SessionManager.list_sessions`` returns plain row dicts, not nodes.
-    rows = await mgr.list_sessions(limit=500)
+    if _session_access_applies(ctx):
+        assert ctx is not None
+        rows = _own_session_only(
+            ctx,
+            await _visible_session_rows(
+                mgr, ctx, agent_id=None, status=None, limit=_SCOPED_LIST_SCAN_CAP
+            ),
+        )
+    else:
+        rows = await mgr.list_sessions(limit=500)
     exact: list[str] = []
     partial: list[str] = []
     needle = target.casefold()
@@ -1593,7 +1675,7 @@ async def session_pin(pinned: bool = True, session: str | None = None) -> str:
             raise ToolError("pinned must be true or false")
         target = (session or "").strip()
         if target:
-            node = await _find_session_to_pin(mgr, target)
+            node = await _find_session_to_pin(mgr, target, current_tool_context.get())
         else:
             ctx = current_tool_context.get()
             session_key = ctx.session_key if ctx is not None else None
