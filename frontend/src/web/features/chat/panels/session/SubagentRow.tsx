@@ -3,8 +3,12 @@ import { Link } from 'react-router'
 import { t } from '@/i18n'
 import '@/i18n/en/webSession'
 import { sessionKeyToPath } from '@/web/shell/session-url'
-import { childDurationMs, type SubagentChild, type SubagentStatus } from './children'
-import { formatDuration } from './duration'
+import {
+  childDurationMs,
+  type SubagentChild,
+  type SubagentStatus,
+} from '@/lib/session-panel/children'
+import { formatDuration } from '@/lib/session-panel/duration'
 import { SubagentAvatar } from './SubagentAvatar'
 
 /** A literal key per state: the catalog check follows lookup tables, not templates. */

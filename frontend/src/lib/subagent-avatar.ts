@@ -4,8 +4,8 @@
 //
 // Pure and self-contained on purpose (no React, no DOM, no imports), so
 // another client can copy this one file and show the same avatar for the same
-// subagent. `SubagentAvatar.tsx` is the React renderer; `avatarSvg` is the
-// markup for a client without one.
+// subagent. The web console and the desktop app each draw it with a small
+// component of their own; `avatarSvg` is the markup for a client without one.
 
 /** Bump when a seed would draw differently (traits, palette, hashing). */
 export const AVATAR_VERSION = 2

@@ -7,13 +7,13 @@ import { useLocation } from 'react-router'
 import { FakeRpc } from '@/test/fake-rpc'
 import { renderRoutes } from '@/test/render-web'
 import { RpcError } from '@/lib/ws-rpc'
-import type { ChildRowWire } from './children'
-import type { ChangesSummaryWire } from './changes'
+import type { ChildRowWire } from '@/lib/session-panel/children'
+import type { ChangesSummaryWire } from '@/lib/session-panel/changes'
 import type { Item } from '../../model/types'
 import { CardItem } from '../../cards/CoreCards'
 import { SessionTab } from './SessionTab'
-import { AVATAR_BADGE_TRANSFORM, avatarFor, avatarId } from './subagent-avatar'
-import { CHANGES_REFRESH_MS, EVENT_SETTLE_MS } from './use-session-children'
+import { AVATAR_BADGE_TRANSFORM, avatarFor, avatarId } from '@/lib/subagent-avatar'
+import { CHANGES_REFRESH_MS, EVENT_SETTLE_MS } from '@/lib/session-panel/use-session-children'
 import { SESSIONS_REFRESH_MS } from '@/web/shell/session-data'
 
 // The rows and payloads follow the real examples of sessions.children,
@@ -321,6 +321,34 @@ describe('Session tab: subagents', () => {
     fail = false
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(rows()).toHaveLength(1))
+  })
+
+  it('reads a session the gateway has not seen yet as one with no subagents, without retrying', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let known = false
+    const rpc = sessionRpc({
+      children: () => {
+        if (!known) {
+          throw Object.assign(new RpcError('unknown session'), {
+            code: 'NOT_FOUND',
+            details: { code: 'session.not_found' },
+          })
+        }
+        return { key: PARENT, children: [child('a1')], total: 1, offset: 0, has_more: false }
+      },
+    })
+    renderTab(rpc)
+    // Asked once, answered at once: an empty page, not an error behind two retries.
+    await act(() => vi.advanceTimersByTimeAsync(50))
+    expect(screen.getByRole('heading', { name: 'No subagents yet' })).toBeInTheDocument()
+    expect(rpc.callsTo('sessions.children')).toHaveLength(1)
+    expect(screen.queryByText('Couldn’t load the subagents')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+
+    // Its first turn runs and spawns a child: the next poll lists it.
+    known = true
+    await act(() => vi.advanceTimersByTimeAsync(SESSIONS_REFRESH_MS))
+    expect(rows()).toHaveLength(1)
   })
 })
 

@@ -184,6 +184,15 @@ describe('workspace panel persistence', () => {
     })
   })
 
+  it('restart: open on Session, the third tab', async () => {
+    panel().show('files')
+    panel().selectTab('session')
+    expect(localStorage.getItem(WORKSPACE_PANEL_KEYS.tab)).toBe('session')
+    vi.resetModules()
+    const fresh = await import('./workspace-panel')
+    expect(fresh.useWorkspacePanel.getState()).toMatchObject({ open: true, tab: 'session' })
+  })
+
   it('clamps a stored width on load, and ignores one it cannot read', async () => {
     localStorage.setItem(WORKSPACE_PANEL_KEYS.width, '9999')
     localStorage.setItem(WORKSPACE_PANEL_KEYS.tab, 'nonsense')

@@ -3,7 +3,8 @@
 // Two cards, both imperative DOM like the rest of the transcript region:
 //
 //   1. The completion card (`buildCompletionCard`): a `subagent_completion`
-//      system row. Replaces the raw-JSON disclosure with a harness badge, a
+//      system row. Replaces the raw-JSON disclosure with a harness badge (a
+//      plain subagent's own avatar, the one its Session tab row shows), a
 //      title, a status pill, stat chips, the reply (clamped, "Show more"), an
 //      "Open session" action and a small "Details" toggle that still shows the
 //      raw payload for debugging.
@@ -24,6 +25,7 @@
 
 import { t, tPlural } from '@/i18n'
 import '@/i18n/en/chat'
+import { avatarFor, avatarId, avatarSvg } from '@/lib/subagent-avatar'
 
 import { agentIdFromSessionKey } from '../logic'
 import type { MarkdownDep } from './stream'
@@ -341,6 +343,23 @@ export function buildHarnessBadge(agentId: string, name: string): HTMLSpanElemen
   return badge
 }
 
+/** The Session tab's row is 24 px; the card's plate is the harness badge's size. */
+const CARD_AVATAR_PX = 28
+
+/**
+ * A plain subagent's own face, where a harness has its badge: the avatar its
+ * row in the Session tab shows, drawn from the child's session key alone.
+ */
+export function buildSubagentAvatar(childKey: string): HTMLSpanElement {
+  const spec = avatarFor(childKey)
+  const plate = el('span', 'acp-avatar')
+  plate.dataset.avatar = avatarId(spec)
+  plate.setAttribute('aria-hidden', 'true')
+  // The generator's own markup: shapes and palette colours, nothing of the key.
+  plate.innerHTML = avatarSvg(spec, { size: CARD_AVATAR_PX })
+  return plate
+}
+
 function chip(kind: string, label: string, title = ''): HTMLSpanElement {
   const c = el('span', 'acp-chip', label)
   c.dataset.kind = kind
@@ -646,7 +665,11 @@ export function buildCompletionCard(
   card.setAttribute('aria-labelledby', titleId)
 
   const head = el('div', 'acp-done__head')
-  head.appendChild(buildHarnessBadge(subject.agentId, subject.name))
+  head.appendChild(
+    !subject.acp && childKey
+      ? buildSubagentAvatar(childKey)
+      : buildHarnessBadge(subject.agentId, subject.name),
+  )
   const titles = el('div', 'acp-done__titles')
   const title = el('div', 'acp-done__title', outcomeTitle(outcome, subject.name))
   title.id = titleId

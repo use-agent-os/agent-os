@@ -279,7 +279,7 @@
   background: transparent;
 }
 
-/* Two fixed segments on the system's own segmented control. The control is
+/* Three fixed segments on the system's own segmented control. The control is
    a tablist, so selection is aria-selected; the recipe is .mac-segment's. */
 .wsp-tabs {
   flex-shrink: 0;
@@ -349,6 +349,28 @@
 @container wsp (width < 520px) {
   .wsp-scope__what {
     display: none;
+  }
+}
+/* The narrowest panel (340 px) has three segments and two buttons to seat:
+   what is left would cut the id to a letter and push the mark against the
+   expand button. There the segments close up a little and the id leaves the
+   picture: the mark stands for the agent, with the id in its tooltip and
+   still read out. Nothing a pointer aims at gets smaller than it was. */
+@container wsp (width < 400px) {
+  .wsp-tabs .mac-segment {
+    padding: 0 7px;
+  }
+  .wsp-scope {
+    flex: 0 0 auto;
+    margin-right: auto;
+  }
+  .wsp-scope__id {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 }
 .wsp-head__actions {

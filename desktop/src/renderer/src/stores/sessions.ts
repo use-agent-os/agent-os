@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo } from 'react'
 import { useRpc } from '@/app/providers'
+import type { WsRpcClient } from '@/lib/ws-rpc'
 import { sessionName, sessionRunStatus, type RawSession } from '@/views/sessions/logic'
 import { useConnection } from '@/stores/connection'
 import { t } from '~/i18n'
@@ -20,6 +21,29 @@ export interface SessionRow {
   /** A turn is queued or running in this session right now. */
   live: boolean
   raw: RawSession
+}
+
+/** The session list's query: the sidebar's, and whoever else reads the same rows. */
+export const SESSIONS_QUERY_KEY = ['sessions'] as const
+/** How many sessions the list holds: the newest, plus every pinned one. */
+export const SESSIONS_LIST_WINDOW = 200
+const SESSIONS_POLL_MS = 30_000
+
+/** The options every reader of the list shares, so they share one cache entry. */
+export function sessionsQuery(rpc: Pick<WsRpcClient, 'call' | 'waitForConnection'>) {
+  return {
+    queryKey: SESSIONS_QUERY_KEY,
+    queryFn: async (): Promise<SessionsList> => {
+      await rpc.waitForConnection()
+      // includePinned: a pinned session stays listed however old it is.
+      return rpc.call<SessionsList>('sessions.list', {
+        limit: SESSIONS_LIST_WINDOW,
+        includePinned: true,
+      })
+    },
+    refetchInterval: SESSIONS_POLL_MS,
+    refetchOnWindowFocus: true,
+  } as const
 }
 
 /** Events after which the list is stale: rows appear, rename, or change run state. */
@@ -82,20 +106,13 @@ export function useSessions(): {
   const queryClient = useQueryClient()
   const connected = useConnection((s) => s.state === 'connected')
 
-  const query = useQuery<SessionsList>({
-    queryKey: ['sessions'],
-    enabled: connected,
-    queryFn: async () => {
-      await rpc.waitForConnection()
-      // includePinned: a pinned session stays listed however old it is.
-      return rpc.call<SessionsList>('sessions.list', { limit: 200, includePinned: true })
-    },
-    refetchInterval: 30_000,
-    refetchOnWindowFocus: true,
-  })
+  const query = useQuery<SessionsList>({ ...sessionsQuery(rpc), enabled: connected })
 
   // `sessions.changed` for sessions other than the one on screen only reaches
-  // connections that asked for the list topic. Ask on every (re)connect.
+  // connections that asked for the list topic. Ask on every (re)connect, and
+  // never unsubscribe: notifications and this list need the events for as long
+  // as the app runs. The workspace panel's Session tab listens to this same
+  // subscription (views/session/host.ts) and must not manage one of its own.
   useEffect(() => {
     if (!connected) return
     let cancelled = false
@@ -115,7 +132,7 @@ export function useSessions(): {
       if (timer) return
       timer = setTimeout(() => {
         timer = null
-        void queryClient.invalidateQueries({ queryKey: ['sessions'] })
+        void queryClient.invalidateQueries({ queryKey: SESSIONS_QUERY_KEY })
       }, 150)
     }
     const offs = INVALIDATING_EVENTS.map((event) => rpc.on(event, invalidate))

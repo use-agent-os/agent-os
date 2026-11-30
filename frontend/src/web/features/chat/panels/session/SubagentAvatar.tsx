@@ -7,7 +7,7 @@ import {
   avatarHue,
   avatarId,
   avatarShapes,
-} from './subagent-avatar'
+} from '@/lib/subagent-avatar'
 
 export interface SubagentAvatarProps {
   /** The child's session key: the one thing the avatar is drawn from. */

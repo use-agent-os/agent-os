@@ -3,9 +3,11 @@
 // "Pinned sessions"). Rendering and RPC live in SessionList.tsx.
 import { sessionRunStatus, type RawSession } from '@/views/sessions/logic'
 import type { SessionFilters } from './session-filters'
-import { agentOfSessionKey } from './session-url'
+import { keyLabel, sessionAgent, sessionParent } from '@/lib/session-panel/session-rows'
 
 export { NO_FILTERS, hasActiveFilters, type SessionFilters } from './session-filters'
+// Shared with the desktop app's Session tab, which reads the same rows.
+export { keyLabel, sessionAgent, sessionParent }
 
 export interface SessionRow extends RawSession {
   key: string
@@ -21,14 +23,6 @@ export interface SessionRow extends RawSession {
 
 // ── Row fields ───────────────────────────────────────────────────────────────
 
-/** A readable label from the key alone: `agent:main:webchat:abc` -> `abc`. */
-export function keyLabel(key: string): string {
-  const parts = key.split(':')
-  const rest = parts[0] === 'agent' ? parts.slice(2) : parts
-  if (rest[0] === 'webchat' && rest.length > 1) rest.shift()
-  return rest.join(' · ') || key
-}
-
 /** Title precedence: display name, then derived title, then the key label. */
 export function sessionTitle(row: SessionRow): string {
   const display = String(row.display_name || row.displayName || '').trim()
@@ -36,10 +30,6 @@ export function sessionTitle(row: SessionRow): string {
   const derived = String(row.derived_title || row.derivedTitle || '').trim()
   if (derived) return derived
   return keyLabel(row.key)
-}
-
-export function sessionAgent(row: SessionRow): string {
-  return String(row.agent_id || row.agentId || agentOfSessionKey(row.key) || '')
 }
 
 /** The source channel: the row's channel, else the key's channel segment. */
@@ -54,11 +44,6 @@ export function sessionChannel(row: SessionRow): string {
 export function sessionProject(row: SessionRow): string | null {
   const project = row.project_id ?? row.projectId
   return project ? String(project) : null
-}
-
-export function sessionParent(row: SessionRow): string | null {
-  const parent = row.parent_session_key ?? row.parentSessionKey
-  return parent ? String(parent) : null
 }
 
 /** Updated time in epoch ms (sessions.list mixes seconds and ms). */

@@ -980,8 +980,8 @@ badge the face is drawn slightly smaller, clear of the badge. Avatars of
 finished runs are slightly desaturated; nothing on them moves. The avatar is
 decorative: a row's name for screen readers is its label, state and duration.
 The generator is one
-dependency-free file (`frontend/src/web/features/chat/panels/session/subagent-avatar.ts`),
-written so that another client can draw the same avatar for the same subagent.
+dependency-free file (`frontend/src/lib/subagent-avatar.ts`), shared with the
+desktop app: both draw the same avatar for the same subagent.
 
 | Nine subagents in mixed states, dark | Light |
 | --- | --- |
@@ -1018,8 +1018,9 @@ Session tab (both draw it from the child's session key).
 
 The tab and its changes view are loaded only when opened, with their own
 styles (`web/styles/session-panel.css`) and copy (`i18n/en/webSession.ts`).
-Its code lives in `frontend/src/web/features/chat/panels/session/`; the
-desktop app does not show it.
+Its components live in `frontend/src/web/features/chat/panels/session/`; the
+logic and the data hooks are in `frontend/src/lib/session-panel/`, shared with
+the desktop app's own Session tab (see `docs/desktop-app.md#session`).
 
 ### Approvals
 

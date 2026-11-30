@@ -1,4 +1,5 @@
 import {
+  keepPreviousData,
   useInfiniteQuery,
   useQuery,
   useQueryClient,
@@ -9,25 +10,37 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useRpc } from '@/app/providers'
 import { usePageVisible, useGatewayMethods } from '@/lib/gateway-methods'
 import type { WsRpcClient } from '@/lib/ws-rpc'
-import { SESSIONS_QUERY_KEY, SESSIONS_REFRESH_MS, useSessionsList } from '@/web/shell/session-data'
 import {
   childFromWire,
   childrenFromSessionList,
   type ChildrenPageWire,
   type SubagentChild,
 } from './children'
-import type { ChangesSummaryWire } from './changes'
+import type { ListedSession } from './session-rows'
+import {
+  fileId,
+  fileSignature,
+  type ChangedFileWire,
+  type ChangesSummaryWire,
+  type FileDiffWire,
+} from './changes'
 
 // The Session tab's data: the session's subagents (`sessions.children`, paged;
 // the session list on a gateway without it) and its workspace changes
 // (`checkpoints.summary`). Both refresh on the events that change them and on
 // a poll while the tab is on screen.
+//
+// Shared by the web console and the desktop app. What differs between them
+// is passed in (`SessionPanelHost`): where the session list comes from, and
+// who owns the connection's `sessions.subscribe`.
 
 export const CHILDREN_PAGE = 100
 /** How often the changes summary is asked again while the tab is on screen. */
 export const CHANGES_REFRESH_MS = 10_000
 /** Events arrive in bursts (a child starting, its task rows); one refetch per burst. */
 export const EVENT_SETTLE_MS = 250
+/** How often the first page of children is read again while the tab is on screen. */
+export const CHILDREN_REFRESH_MS = 5_000
 
 export const childrenQueryKey = (key: string) => ['session-panel', 'children', key] as const
 export const changesQueryKey = (key: string) => ['session-panel', 'changes', key] as const
@@ -44,6 +57,33 @@ export function methodMissing(error: unknown): boolean {
  */
 function refused(error: unknown): boolean {
   return methodMissing(error) || (error as { code?: unknown } | null)?.code === 'FORBIDDEN'
+}
+
+/**
+ * The gateway does not know the session (`session.not_found`): a conversation
+ * the panel is bound to before its first message is sent. Nothing is wrong and
+ * nothing will change by asking again; it has no subagents yet.
+ */
+function sessionMissing(error: unknown): boolean {
+  return (error as { details?: { code?: unknown } } | null)?.details?.code === 'session.not_found'
+}
+
+/** One page of `sessions.children`; a session the gateway has not seen yet has an empty one. */
+export async function childrenPage(
+  rpc: WsRpcClient,
+  sessionKey: string,
+  offset: number,
+): Promise<ChildrenPageWire> {
+  try {
+    return await rpc.call<ChildrenPageWire>('sessions.children', {
+      key: sessionKey,
+      limit: CHILDREN_PAGE,
+      offset,
+    })
+  } catch (error) {
+    if (!sessionMissing(error)) throw error
+    return { key: sessionKey, children: [], total: 0, offset, has_more: false }
+  }
 }
 
 function offers(methods: readonly string[] | null, method: string): boolean {
@@ -114,6 +154,61 @@ export function retainSessionsSubscription(rpc: WsRpcClient): () => void {
     held.offHello = null
     reconcile(rpc, held)
   }
+}
+
+/**
+ * Who asks the gateway for every session's `sessions.changed` (a child's
+ * events reach only a connection that subscribed), and for how long.
+ */
+export interface SessionsSubscription {
+  /**
+   * Called while a Session tab is on screen and wants the events; the
+   * function it returns is called when that tab no longer does.
+   */
+  retain(rpc: WsRpcClient): () => void
+}
+
+/**
+ * The web console's: the tab itself subscribes while it is on screen and
+ * unsubscribes when the last one lets go, so a console with no Session tab
+ * open does not receive every session's events.
+ */
+export const heldSessionsSubscription: SessionsSubscription = {
+  retain: retainSessionsSubscription,
+}
+
+/**
+ * The desktop app's: the app subscribes for its whole life (its sidebar and
+ * notifications need the events), so the tab only listens. It sends neither
+ * `sessions.subscribe` nor, above all, `sessions.unsubscribe`: that would
+ * silence the app's own subscription.
+ */
+export const ambientSessionsSubscription: SessionsSubscription = {
+  retain: () => () => undefined,
+}
+
+/**
+ * The client's own session list, for a gateway without `sessions.children`:
+ * the rows it already holds and the query they came from.
+ */
+export interface SessionListSource {
+  rows: readonly ListedSession[]
+  isPending: boolean
+  /** The list failed and there are no rows from before. */
+  failed: boolean
+  error: unknown
+  isFetching: boolean
+  refetch(): void
+  /** The list's query key: invalidated when a child's event arrives. */
+  queryKey: readonly unknown[]
+}
+
+/** What a client supplies to the Session tab's hooks. */
+export interface SessionPanelHost {
+  list: SessionListSource
+  subscription: SessionsSubscription
+  /** How often the first page of children is read again (default `CHILDREN_REFRESH_MS`). */
+  pollMs?: number
 }
 
 /* ── Clock ────────────────────────────────────────────────────────────── */
@@ -191,13 +286,18 @@ export interface SessionChildren {
  * `parent_session_key`, or by a key already listed), when this session's turn
  * spawns a child or hears one finish, and every few seconds while `active`.
  */
-export function useSessionChildren(sessionKey: string, active: boolean): SessionChildren {
+export function useSessionChildren(
+  sessionKey: string,
+  active: boolean,
+  host: SessionPanelHost,
+): SessionChildren {
   const rpc = useRpc()
   const queryClient = useQueryClient()
   const methods = useGatewayMethods()
   const visible = usePageVisible()
   const live = active && visible
-  const list = useSessionsList()
+  const { list, subscription, pollMs = CHILDREN_REFRESH_MS } = host
+  const listKey = list.queryKey
   // What a poll was refused with: an error to show, and no more asks until
   // Retry (or another session).
   const [pollRefusal, setPollRefusal] = useState<unknown>(null)
@@ -208,11 +308,7 @@ export function useSessionChildren(sessionKey: string, active: boolean): Session
     initialPageParam: 0,
     queryFn: async ({ pageParam }) => {
       await rpc.waitForConnection()
-      return rpc.call<ChildrenPageWire>('sessions.children', {
-        key: sessionKey,
-        limit: CHILDREN_PAGE,
-        offset: pageParam,
-      })
+      return childrenPage(rpc, sessionKey, pageParam)
     },
     getNextPageParam: (last) =>
       last?.has_more ? (last.offset ?? 0) + (last.children?.length ?? 0) : undefined,
@@ -242,16 +338,22 @@ export function useSessionChildren(sessionKey: string, active: boolean): Session
     known.current = new Set(children.map((child) => child.key))
   }, [children])
 
+  // A client may build the key anew each render; the listeners read the latest.
+  const listKeyRef = useRef(listKey)
+  useEffect(() => {
+    listKeyRef.current = listKey
+  })
+
   // Refused on the first load, on a refetch or on a poll: the rows on screen
   // are no longer this caller's to see, so the error replaces them.
   const refusal = viaRpc ? (pollRefusal ?? (refused(query.error) ? query.error : null)) : null
   const blocked = refusal !== null
   useEffect(() => {
     if (!live || blocked) return
-    const release = offers(methods, 'sessions.subscribe') ? retainSessionsSubscription(rpc) : null
+    const release = offers(methods, 'sessions.subscribe') ? subscription.retain(rpc) : null
     const settle = settler(queryClient, () => [
       childrenQueryKey(sessionKey),
-      ...(viaRpc ? [] : [SESSIONS_QUERY_KEY]),
+      ...(viaRpc ? [] : [listKeyRef.current]),
     ])
     const offs = [
       rpc.on('sessions.changed', (payload) => {
@@ -273,7 +375,7 @@ export function useSessionChildren(sessionKey: string, active: boolean): Session
       for (const off of offs) off()
       release?.()
     }
-  }, [live, blocked, rpc, queryClient, sessionKey, methods, viaRpc])
+  }, [live, blocked, rpc, queryClient, sessionKey, methods, viaRpc, subscription])
 
   // A poll asks for the first page only and swaps it in: the later pages are
   // read when they are asked for and when an event invalidates the lot.
@@ -283,12 +385,7 @@ export function useSessionChildren(sessionKey: string, active: boolean): Session
     if (!polling) return
     const id = window.setInterval(() => {
       if (queryClient.isFetching({ queryKey: childrenQueryKey(sessionKey) }) > 0) return
-      void rpc
-        .call<ChildrenPageWire>('sessions.children', {
-          key: sessionKey,
-          limit: CHILDREN_PAGE,
-          offset: 0,
-        })
+      void childrenPage(rpc, sessionKey, 0)
         .then((page) =>
           queryClient.setQueryData<InfiniteData<ChildrenPageWire, number>>(
             childrenQueryKey(sessionKey),
@@ -298,9 +395,9 @@ export function useSessionChildren(sessionKey: string, active: boolean): Session
         .catch((error: unknown) => {
           if (refused(error)) setPollRefusal(error)
         })
-    }, SESSIONS_REFRESH_MS)
+    }, pollMs)
     return () => window.clearInterval(id)
-  }, [polling, rpc, queryClient, sessionKey])
+  }, [polling, rpc, queryClient, sessionKey, pollMs])
 
   // One function for the life of the hook, so an observer on it is not rebuilt each render.
   const more = useRef({ viaRpc, hasNextPage, isFetchingNextPage, fetchNextPage })
@@ -314,7 +411,7 @@ export function useSessionChildren(sessionKey: string, active: boolean): Session
 
   const first = query.data?.pages[0]
   let phase: LoadPhase
-  if (!viaRpc) phase = list.isPending ? 'loading' : list.isError && !list.data ? 'error' : 'ready'
+  if (!viaRpc) phase = list.isPending ? 'loading' : list.failed ? 'error' : 'ready'
   else if (query.isPending) phase = 'loading'
   else phase = blocked || (query.isError && !query.data) ? 'error' : 'ready'
 
@@ -348,6 +445,8 @@ export interface SessionChanges {
   retrying: boolean
   /** Ask again past the gateway's short cache (the Refresh button). */
   refresh(): void
+  /** A `refresh()` is under way: the user's own ask, never a poll or an event's refetch. */
+  refreshing: boolean
 }
 
 /**
@@ -362,6 +461,7 @@ export function useSessionChanges(sessionKey: string, active: boolean): SessionC
   const visible = usePageVisible()
   const live = active && visible
   const offered = offers(methods, 'checkpoints.summary')
+  const [refreshing, setRefreshing] = useState(false)
 
   const query = useQuery({
     queryKey: changesQueryKey(sessionKey),
@@ -396,7 +496,9 @@ export function useSessionChanges(sessionKey: string, active: boolean): SessionC
     error: query.error,
     retry: () => void query.refetch(),
     retrying: query.isFetching,
+    refreshing,
     refresh: () => {
+      setRefreshing(true)
       void queryClient
         .fetchQuery({
           queryKey: changesQueryKey(sessionKey),
@@ -409,7 +511,10 @@ export function useSessionChanges(sessionKey: string, active: boolean): SessionC
         })
         .catch(() => undefined)
         // The open diff is read again too, though its key (status and counts) did not change.
-        .finally(() => queryClient.invalidateQueries({ queryKey: diffQueriesKey(sessionKey) }))
+        .finally(() => {
+          setRefreshing(false)
+          return queryClient.invalidateQueries({ queryKey: diffQueriesKey(sessionKey) })
+        })
     },
   }
 }
@@ -423,3 +528,34 @@ const diffQueriesKey = (key: string) => ['session-panel', 'diff', key] as const
  */
 export const diffQueryKey = (key: string, file: string, signature: string) =>
   [...diffQueriesKey(key), file, signature] as const
+
+/**
+ * One changed file's unified diff (`checkpoints.diff`), between the same two
+ * trees as the summary. A binary file is not asked for. The diff on screen
+ * stays, scroll and all, while a changed file's is read again.
+ */
+export function useFileDiff(sessionKey: string, file: ChangedFileWire) {
+  const rpc = useRpc()
+  return useQuery({
+    queryKey: diffQueryKey(sessionKey, fileId(file), fileSignature(file)),
+    enabled: !file.binary,
+    queryFn: async () => {
+      await rpc.waitForConnection()
+      return rpc.call<FileDiffWire>('checkpoints.diff', {
+        key: sessionKey,
+        path: file.path,
+        ...(file.root ? { root: file.root } : {}),
+      })
+    },
+    placeholderData: keepPreviousData,
+    staleTime: 30_000,
+    retry: false,
+  })
+}
+
+/** The gateway no longer counts this file among the changes (`checkpoints.unknown_path`). */
+export function diffGone(error: unknown): boolean {
+  return (
+    (error as { details?: { code?: unknown } } | null)?.details?.code === 'checkpoints.unknown_path'
+  )
+}

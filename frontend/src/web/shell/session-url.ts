@@ -7,6 +7,7 @@
 // Each part is percent-encoded on its own, so `/`, `%`, `?`, `#` and spaces in
 // a part never change the path structure. `~` is not a valid normalized agent
 // id, so the reserved form can never collide with a real agent.
+import { agentOfSessionKey } from '@/lib/session-panel/session-rows'
 
 export const RESERVED_AGENT_SEGMENT = '~'
 const AGENT_ID = /^[a-z0-9_-]+$/
@@ -66,11 +67,7 @@ export function pathToSessionKey(path: string): string | null {
   return ['agent', agent, ...(decoded as string[])].join(':')
 }
 
-/** The agent id of an `agent:<id>:…` key, if it has one. */
-export function agentOfSessionKey(key: string): string | null {
-  const parts = key.split(':')
-  return parts[0] === 'agent' && parts[1] ? parts[1] : null
-}
+export { agentOfSessionKey }
 
 /** The default webchat session key of an agent. */
 export function defaultSessionKey(agent: string): string {

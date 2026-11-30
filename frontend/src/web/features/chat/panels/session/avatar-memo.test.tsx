@@ -4,11 +4,11 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { FakeRpc } from '@/test/fake-rpc'
 import { renderRoutes } from '@/test/render-web'
 import { SessionTab } from './SessionTab'
-import * as avatar from './subagent-avatar'
+import * as avatar from '@/lib/subagent-avatar'
 
 // The generator, counted: every call below is one avatar being built.
-vi.mock('./subagent-avatar', async (original) => {
-  const actual = await original<typeof import('./subagent-avatar')>()
+vi.mock('@/lib/subagent-avatar', async (original) => {
+  const actual = await original<typeof import('@/lib/subagent-avatar')>()
   return { ...actual, avatarFor: vi.fn(actual.avatarFor), avatarShapes: vi.fn(actual.avatarShapes) }
 })
 

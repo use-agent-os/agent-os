@@ -6,8 +6,9 @@ import { EmptyState, ErrorState, Skeleton } from '@/web/components/ui/states'
 import '@/web/styles/session-panel.css'
 import '@/web/styles/workspace-panel.css'
 import type { ToolTabProps } from '../registry'
-import { changesReason, count, type ChangesSummaryWire } from './changes'
-import { isLive } from './children'
+import { changesReason, count, type ChangesSummaryWire } from '@/lib/session-panel/changes'
+import { isLive } from '@/lib/session-panel/children'
+import { useWebSessionPanelHost } from './host'
 import { SubagentRow } from './SubagentRow'
 import {
   useNow,
@@ -15,7 +16,7 @@ import {
   useSessionChildren,
   type SessionChanges,
   type SessionChildren,
-} from './use-session-children'
+} from '@/lib/session-panel/use-session-children'
 
 // The diff view pulls in the source highlighter: its own chunk, loaded when opened.
 const ChangesView = lazy(async () => ({ default: (await import('./ChangesView')).ChangesView }))
@@ -235,7 +236,7 @@ export function SessionTab(props: ToolTabProps) {
 
 function SessionTabBody({ sessionKey, active }: ToolTabProps) {
   const changes = useSessionChanges(sessionKey, active)
-  const list = useSessionChildren(sessionKey, active)
+  const list = useSessionChildren(sessionKey, active, useWebSessionPanelHost())
   const [view, setView] = useState<'overview' | 'changes'>('overview')
   const changesRow = useRef<HTMLButtonElement>(null)
   const root = useRef<HTMLDivElement>(null)

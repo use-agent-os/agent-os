@@ -16,6 +16,7 @@ import {
   parseAcpStats,
   type AcpSpawnSpec,
 } from './acp'
+import { avatarFor, avatarId, avatarSvg } from '@/lib/subagent-avatar'
 import { createToolRenderer, toolDisplayName, toolIconName } from './tools'
 
 const markdown = {
@@ -317,6 +318,35 @@ describe('completion card', () => {
     )
     expect(card).toHaveAttribute('data-runtime', 'subagent')
     expect(card.querySelector('.acp-done__title')).toHaveTextContent('Subagent research finished')
+  })
+
+  it('gives a plain subagent the avatar its key draws, and a harness its badge', () => {
+    const key = 'agent:research:subagent:1'
+    const payload = { type: 'subagent_completion', status: 'succeeded', runtime: 'subagent' }
+    const card = buildCompletionCard({ ...payload, child_session_key: key }, { markdown })
+    const plate = card.querySelector('.acp-done__head > .acp-avatar')!
+    expect(plate).toHaveAttribute('aria-hidden', 'true')
+    expect(plate).toHaveAttribute('data-avatar', avatarId(avatarFor(key)))
+    // Unbadged, so the character is drawn whole: the generator's own markup.
+    expect(plate.innerHTML).toBe(
+      new DOMParser().parseFromString(avatarSvg(avatarFor(key), { size: 28 }), 'text/html').body
+        .innerHTML,
+    )
+    expect(card.querySelector('.acp-badge')).toBeNull()
+
+    // Nothing but the key decides it: another parent's card, another status.
+    const again = buildCompletionCard(
+      { ...payload, status: 'failed', child_session_key: key, agent_id: 'other' },
+      { markdown },
+    )
+    expect(again.querySelector('.acp-avatar')!.innerHTML).toBe(plate.innerHTML)
+
+    // No child key to draw from, or a coding harness: the badge, as before.
+    expect(buildCompletionCard(payload, { markdown }).querySelector('.acp-avatar')).toBeNull()
+    expect(buildCompletionCard(payload, { markdown }).querySelector('.acp-badge')).not.toBeNull()
+    const harness = buildCompletionCard(fullPayload(), { markdown })
+    expect(harness.querySelector('.acp-avatar')).toBeNull()
+    expect(harness.querySelector('.acp-badge')).toHaveAttribute('data-acp-agent', 'claude')
   })
 
   it('shows the failure message instead of the reply on a failed run', () => {

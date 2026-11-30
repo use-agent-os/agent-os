@@ -7,6 +7,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- **Desktop app: a Session tab in the workspace panel.** Next to Files and
+  Browser (⌘\ opens the panel): the conversation's workspace changes
+  ("Changes +N −M", opening the changed files and a highlighted per-file
+  diff) and its subagents, each with the same avatar the web console shows
+  for it (also on the transcript's card for a finished subagent), a status
+  badge, the label and a live duration; a row opens the subagent's
+  conversation. A conversation not sent yet shows no subagents at once, in
+  the web console too (it used to wait behind two retries). An older gateway lists the subagents from the
+  recent conversations and has no Changes. The Session panel's logic and
+  data hooks now live in `frontend/src/lib/session-panel/` and are shared by
+  both apps. See `docs/desktop-app.md#session`. (#4085)
+
 - **Web console: a Session tab in the workspace panel.** Its Environment group
   shows the session's workspace changes ("Changes +N −M" since its first
   checkpoint) and opens the changed files with a highlighted per-file diff

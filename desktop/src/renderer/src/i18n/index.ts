@@ -7,6 +7,7 @@ import { jobs } from './en/jobs'
 import { notifications } from './en/notifications'
 import { projects } from './en/projects'
 import { quickAsk } from './en/quick-ask'
+import { sessionTab } from './en/session-tab'
 import { sessions } from './en/sessions'
 import { settings } from './en/settings'
 import { capabilities } from './en/settings-capabilities'
@@ -40,6 +41,7 @@ const en = {
   ...files,
   ...workspace,
   ...browser,
+  ...sessionTab,
 } as const
 
 export type MessageKey = keyof typeof en
