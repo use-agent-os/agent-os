@@ -29,6 +29,7 @@ export const webPalette = defineNamespace('webPalette', {
   actionTogglePanel: 'Toggle workspace panel',
   actionOpenFiles: 'Open Files in the workspace panel',
   actionOpenBrowser: 'Open Browser in the workspace panel',
+  actionOpenSession: 'Open Session in the workspace panel',
   reasonNoSession: 'Open a session first.',
   reasonTurnRunning: 'A turn is running in this session.',
   compactStarted: 'Compacting the session…',
