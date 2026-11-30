@@ -200,6 +200,22 @@ async def _check_cron_target_session(ctx: Any, session_key: str) -> None:
         raise SafeToolError(f"cron cannot target session '{session_key}' from here: {denial}")
 
 
+async def _check_stored_cron_session(ctx: Any, job: Any, job_id: str) -> None:
+    """Refuse touching a job whose bound session ``[session_access]`` hides.
+
+    Changing, running, toggling or removing a bound job drives turns on that
+    session, so it needs the same reach as naming the session. The refusal is
+    the one for a missing job, so it does not confirm the session exists.
+    """
+    bound = str(getattr(job, "session_key", "") or "")
+    if not bound:
+        return
+    from agentos.tools.builtin.sessions import session_access_denial
+
+    if await session_access_denial(bound, ctx=ctx) is not None:
+        raise SafeToolError(f"Job not found: {job_id}")
+
+
 def _delegating_caller(ctx: Any) -> bool:
     """True for a known caller that is not the operator's CLI/Web session.
 
@@ -1579,6 +1595,7 @@ async def cron(
             raise SafeToolError(f"Job not found: {job_id}")
         if _cron_job_agent_id(target_job) != current_agent_id:
             raise SafeToolError("cron job belongs to a different profile")
+        await _check_stored_cron_session(ctx, target_job, job_id)
 
         current_payload: dict[str, Any] = (
             target_job.payload if isinstance(getattr(target_job, "payload", None), dict) else {}
@@ -1821,6 +1838,7 @@ async def cron(
             raise SafeToolError(f"Job not found: {job_id}")
         if _cron_job_agent_id(target_job) != current_agent_id:
             raise SafeToolError("cron job belongs to a different profile")
+        await _check_stored_cron_session(ctx, target_job, job_id)
         removed = await sched.remove_job(job_id)
         if not removed:
             raise SafeToolError(f"Job not found: {job_id}")
@@ -1833,6 +1851,7 @@ async def cron(
         raise SafeToolError(f"Job not found: {job_id}")
     if _cron_job_agent_id(target_job) != current_agent_id:
         raise SafeToolError("cron job belongs to a different profile")
+    await _check_stored_cron_session(ctx, target_job, job_id)
     result = await sched.run_job_now(job_id)
     status = getattr(result, "status", "")
     status_str = status.value if hasattr(status, "value") else str(status)

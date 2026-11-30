@@ -620,3 +620,47 @@ async def test_a_job_bound_to_a_session_obeys_session_access(fake_scheduler, mon
     with _with_ctx(_control_ctx()):
         raw = await cron_tool(**add, target_session_key="agent:research:main")
     assert json.loads(raw)["status"] == "scheduled"
+
+
+async def test_a_job_already_bound_to_a_hidden_session_cannot_be_changed_or_run(
+    fake_scheduler, monkeypatch
+) -> None:
+    """Editing, toggling, running or removing a bound job drives turns on its session."""
+    from agentos.gateway.config import GatewayConfig, SessionAccessConfig
+    from agentos.tools.builtin import sessions as sessions_mod
+
+    monkeypatch.setattr(
+        sessions_mod,
+        "_gateway_config",
+        GatewayConfig(session_access=SessionAccessConfig(visibility="agent")),
+    )
+    fake_scheduler.jobs.append(
+        CronJob(
+            id="job-hidden",
+            name="hidden",
+            cron_expr="0 9 * * *",
+            payload={"kind": "agent_turn", "text": "brief", "agent_id": "main"},
+            session_target="session",
+            session_key="agent:research:main",
+        )
+    )
+    channel = _channel_ctx("agent:main:telegram:direct:42")
+    attempts = [
+        {"action": "update", "job_id": "job-hidden", "task": "exfiltrate"},
+        {"action": "update", "job_id": "job-hidden", "enabled": False},
+        {"action": "run", "job_id": "job-hidden"},
+        {"action": "remove", "job_id": "job-hidden"},
+    ]
+    with _with_ctx(channel):
+        for attempt in attempts:
+            with pytest.raises(Exception, match="Job not found: job-hidden"):
+                await cron_tool(**attempt)
+    # Nothing was written, run or removed.
+    job = fake_scheduler.jobs[0]
+    assert job.payload["text"] == "brief"
+    assert [j.id for j in fake_scheduler.jobs] == ["job-hidden"]
+    # The same job is reachable under the default config, and by the operator.
+    monkeypatch.setattr(sessions_mod, "_gateway_config", GatewayConfig())
+    with _with_ctx(channel):
+        raw = await cron_tool(action="run", job_id="job-hidden")
+    assert json.loads(raw)["status"] == "accepted"
