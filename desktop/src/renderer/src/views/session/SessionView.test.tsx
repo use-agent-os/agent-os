@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChangesSummaryWire } from '@/lib/session-panel/changes'
 import type { ChildRowWire } from '@/lib/session-panel/children'
 import { CHILDREN_PAGE, EVENT_SETTLE_MS } from '@/lib/session-panel/use-session-children'
-import { avatarId, avatarsFor } from '@/lib/subagent-avatar'
+import { avatarFor, avatarId } from '@/lib/subagent-avatar'
 import { useConnection } from '@/stores/connection'
 import { FakeRpc } from '@/test/fake-rpc'
 import { STOPPED_GATEWAY } from '@shared/gateway'
@@ -287,15 +287,13 @@ describe('Session tab: overview', () => {
     expect(rpc.callsTo('sessions.children')).toHaveLength(asked)
   })
 
-  it('gives each row the avatar the shared generator gives its place in the list', async () => {
+  it('gives each row the avatar the shared generator draws from its key', async () => {
     mount()
     await row(/Map the billing module/)
-    const expected = avatarsFor(THREE.map((c) => ({ seed: c.key, order: c.created_at })))
     const shown = screen
       .getAllByRole('link')
       .map((link) => link.querySelector('svg.sv-avatar')!.getAttribute('data-avatar'))
-    expect(shown).toEqual(THREE.map((c) => avatarId(expected.get(c.key)!)))
-    expect(new Set(shown).size).toBe(3)
+    expect(shown).toEqual(THREE.map((c) => avatarId(avatarFor(c.key))))
   })
 
   it('says so when the session has no subagents and no checkpoints', async () => {

@@ -1,8 +1,7 @@
 import './session.css'
 import { ChevronRight, Diff, MessagesSquare, Users } from 'lucide-react'
-import { useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react'
+import { useEffect, useId, useRef, useState, type RefObject } from 'react'
 import { changesReason, count } from '@/lib/session-panel/changes'
-import { childAvatars } from '@/lib/session-panel/child-avatars'
 import { isLive } from '@/lib/session-panel/children'
 import {
   useNow,
@@ -225,8 +224,6 @@ function Subagents({
   const running = list.children.some((child) => child.status === 'running')
   // One tick a second, only while a row is running and the tab is in front.
   const now = useNow(active && running)
-  // By spawn order, so a child keeps its avatar as others finish or more load.
-  const avatars = useMemo(() => childAvatars(list.children), [list.children])
   const more = useRef<HTMLButtonElement>(null)
   const { hasMore, loadMore } = list
 
@@ -283,7 +280,7 @@ function Subagents({
       >
         {list.children.map((child) => (
           <li key={child.key}>
-            <SubagentRow child={child} now={now} avatar={avatars.get(child.key)} />
+            <SubagentRow child={child} now={now} />
           </li>
         ))}
         {hasMore ? (

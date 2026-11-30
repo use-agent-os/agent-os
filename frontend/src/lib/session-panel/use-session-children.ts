@@ -24,7 +24,6 @@ import {
   type ChangesSummaryWire,
   type FileDiffWire,
 } from './changes'
-import { childrenQueryKey } from './child-avatars'
 
 // The Session tab's data: the session's subagents (`sessions.children`, paged;
 // the session list on a gateway without it) and its workspace changes
@@ -43,7 +42,7 @@ export const EVENT_SETTLE_MS = 250
 /** How often the first page of children is read again while the tab is on screen. */
 export const CHILDREN_REFRESH_MS = 5_000
 
-export { childrenQueryKey }
+export const childrenQueryKey = (key: string) => ['session-panel', 'children', key] as const
 export const changesQueryKey = (key: string) => ['session-panel', 'changes', key] as const
 
 /** A gateway from before a method answers METHOD_NOT_FOUND. */
@@ -272,8 +271,9 @@ export function useSessionChildren(
   const live = active && visible
   const { list, subscription, pollMs = CHILDREN_REFRESH_MS } = host
   const listKey = list.queryKey
-  // A poll the gateway refused: no more asks until Retry (or another session).
-  const [pollRefused, setPollRefused] = useState(false)
+  // What a poll was refused with: an error to show, and no more asks until
+  // Retry (or another session).
+  const [pollRefusal, setPollRefusal] = useState<unknown>(null)
 
   const query = useInfiniteQuery({
     queryKey: childrenQueryKey(sessionKey),
@@ -321,7 +321,10 @@ export function useSessionChildren(
     listKeyRef.current = listKey
   })
 
-  const blocked = viaRpc && (pollRefused || refused(query.error))
+  // Refused on the first load, on a refetch or on a poll: the rows on screen
+  // are no longer this caller's to see, so the error replaces them.
+  const refusal = viaRpc ? (pollRefusal ?? (refused(query.error) ? query.error : null)) : null
+  const blocked = refusal !== null
   useEffect(() => {
     if (!live || blocked) return
     const release = offers(methods, 'sessions.subscribe') ? subscription.retain(rpc) : null
@@ -354,7 +357,7 @@ export function useSessionChildren(
   // A poll asks for the first page only and swaps it in: the later pages are
   // read when they are asked for and when an event invalidates the lot.
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = query
-  const polling = live && viaRpc && !pollRefused && !refused(query.error)
+  const polling = live && viaRpc && !blocked
   useEffect(() => {
     if (!polling) return
     const id = window.setInterval(() => {
@@ -372,7 +375,7 @@ export function useSessionChildren(
           ),
         )
         .catch((error: unknown) => {
-          if (refused(error)) setPollRefused(true)
+          if (refused(error)) setPollRefusal(error)
         })
     }, pollMs)
     return () => window.clearInterval(id)
@@ -391,7 +394,8 @@ export function useSessionChildren(
   const first = query.data?.pages[0]
   let phase: LoadPhase
   if (!viaRpc) phase = list.isPending ? 'loading' : list.failed ? 'error' : 'ready'
-  else phase = query.isPending ? 'loading' : query.isError && !query.data ? 'error' : 'ready'
+  else if (query.isPending) phase = 'loading'
+  else phase = blocked || (query.isError && !query.data) ? 'error' : 'ready'
 
   return {
     children,
@@ -400,10 +404,11 @@ export function useSessionChildren(
     loadingMore: viaRpc && query.isFetchingNextPage,
     loadMore,
     phase,
-    error: viaRpc ? query.error : list.error,
+    error: viaRpc ? (refusal ?? query.error) : list.error,
     retry: () => {
-      setPollRefused(false)
-      void (viaRpc ? query.refetch() : list.refetch())
+      if (!viaRpc) return void list.refetch()
+      // The refusal stays on screen until the gateway has answered again.
+      void query.refetch().then(() => setPollRefusal(null))
     },
     retrying: viaRpc ? query.isFetching : list.isFetching,
     source: viaRpc ? 'rpc' : 'list',

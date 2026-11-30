@@ -41,7 +41,7 @@ const DataCard = lazy(async () => ({ default: (await import('./DataCards')).Data
 const TradingCard = lazy(async () => ({ default: (await import('./TradingCards')).TradingCard }))
 // With the Session tab's chunk: a transcript without subagents never loads it.
 const SubagentAvatar = lazy(async () => ({
-  default: (await import('../panels/session/SubagentAvatar')).ListedSubagentAvatar,
+  default: (await import('../panels/session/SubagentAvatar')).SubagentAvatar,
 }))
 
 const TRADING = new Set(['dca', 'lp', 'markets', 'trigger'])
@@ -97,12 +97,6 @@ function CardShell({
       {children}
     </section>
   )
-}
-
-/** The child's avatar as its row in this session's Session tab shows it. */
-function SubagentCardAvatar({ child }: { child: string }) {
-  const { sessionKey } = useChatActions()
-  return <SubagentAvatar parent={sessionKey} seed={child} size={30} className="shrink-0" />
 }
 
 export function PlanCard({ plan, locked }: { plan: string; locked: boolean }) {
@@ -394,7 +388,7 @@ export function CardItem({ item, answered }: { item: Item; answered: boolean }) 
                   </span>
                 }
               >
-                <SubagentCardAvatar child={child} />
+                <SubagentAvatar seed={child} size={30} className="shrink-0" />
               </Suspense>
             ) : undefined
           }
