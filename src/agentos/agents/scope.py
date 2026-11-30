@@ -75,6 +75,18 @@ def _configured_agent_field(
     return None
 
 
+def resolve_agent_skill_allowlist(config: object | None, agent_id: str | None) -> list[str] | None:
+    """Skill names an agent entry restricts itself to, or ``None`` for all.
+
+    ``main``, unknown and disabled agents get ``None``, like every other
+    per-agent field. ``[]`` means the agent is offered no skills.
+    """
+    skills = _configured_agent_field(config, normalize_agent_id(agent_id), "skills")
+    if not isinstance(skills, list | tuple):
+        return None
+    return [str(name) for name in skills]
+
+
 def _configured_agent_workspace(config: object | None, normalized_agent_id: str) -> Path | None:
     workspace = _configured_agent_field(config, normalized_agent_id, "workspace")
     return Path(str(workspace)).expanduser() if workspace else None

@@ -113,6 +113,9 @@ AGENT_REFUSED_CONFIG_ROOTS: tuple[str, ...] = (
     # Which agent answers which chat: an agent re-pointing a chat at itself,
     # or at one with wider tools (``agents.bindings.add`` writes here).
     "bindings",
+    # Which sessions an agent may reach: an agent widening it reads or drives
+    # every other agent's conversations.
+    "session_access",
 )
 
 #: Endpoint fields inside the entries of a keyed collection: a provider
