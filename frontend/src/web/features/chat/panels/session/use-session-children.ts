@@ -198,6 +198,8 @@ export function useSessionChildren(sessionKey: string, active: boolean): Session
   const visible = usePageVisible()
   const live = active && visible
   const list = useSessionsList()
+  // A poll the gateway refused: no more asks until Retry (or another session).
+  const [pollRefused, setPollRefused] = useState(false)
 
   const query = useInfiniteQuery({
     queryKey: childrenQueryKey(sessionKey),
@@ -239,8 +241,9 @@ export function useSessionChildren(sessionKey: string, active: boolean): Session
     known.current = new Set(children.map((child) => child.key))
   }, [children])
 
+  const blocked = viaRpc && (pollRefused || refused(query.error))
   useEffect(() => {
-    if (!live) return
+    if (!live || blocked) return
     const release = offers(methods, 'sessions.subscribe') ? retainSessionsSubscription(rpc) : null
     const settle = settler(queryClient, () => [
       childrenQueryKey(sessionKey),
@@ -266,12 +269,12 @@ export function useSessionChildren(sessionKey: string, active: boolean): Session
       for (const off of offs) off()
       release?.()
     }
-  }, [live, rpc, queryClient, sessionKey, methods, viaRpc])
+  }, [live, blocked, rpc, queryClient, sessionKey, methods, viaRpc])
 
   // A poll asks for the first page only and swaps it in: the later pages are
   // read when they are asked for and when an event invalidates the lot.
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = query
-  const polling = live && viaRpc && !methodMissing(query.error)
+  const polling = live && viaRpc && !pollRefused && !refused(query.error)
   useEffect(() => {
     if (!polling) return
     const id = window.setInterval(() => {
@@ -288,7 +291,9 @@ export function useSessionChildren(sessionKey: string, active: boolean): Session
             (old) => (old ? { ...old, pages: [page, ...old.pages.slice(1)] } : old),
           ),
         )
-        .catch(() => undefined)
+        .catch((error: unknown) => {
+          if (refused(error)) setPollRefused(true)
+        })
     }, SESSIONS_REFRESH_MS)
     return () => window.clearInterval(id)
   }, [polling, rpc, queryClient, sessionKey])
@@ -316,7 +321,10 @@ export function useSessionChildren(sessionKey: string, active: boolean): Session
     loadMore,
     phase,
     error: viaRpc ? query.error : list.error,
-    retry: () => void (viaRpc ? query.refetch() : list.refetch()),
+    retry: () => {
+      setPollRefused(false)
+      void (viaRpc ? query.refetch() : list.refetch())
+    },
     retrying: viaRpc ? query.isFetching : list.isFetching,
     source: viaRpc ? 'rpc' : 'list',
   }
@@ -357,12 +365,12 @@ export function useSessionChanges(sessionKey: string, active: boolean): SessionC
       return rpc.call<ChangesSummaryWire>('checkpoints.summary', { key: sessionKey })
     },
     retry: (count, error) => !refused(error) && count < 2,
-    refetchInterval: (q) => (live && !methodMissing(q.state.error) ? CHANGES_REFRESH_MS : false),
+    refetchInterval: (q) => (live && !refused(q.state.error) ? CHANGES_REFRESH_MS : false),
     refetchIntervalInBackground: false,
   })
 
   useEffect(() => {
-    if (!live || !offered) return
+    if (!live || !offered || refused(query.error)) return
     const settle = settler(queryClient, () => [changesQueryKey(sessionKey)])
     const offs = ['session.event.tool_result', 'session.event.done'].map((event) =>
       rpc.on(event, (payload) => {
@@ -373,7 +381,7 @@ export function useSessionChanges(sessionKey: string, active: boolean): SessionC
       settle.cancel()
       for (const off of offs) off()
     }
-  }, [live, offered, rpc, queryClient, sessionKey])
+  }, [live, offered, query.error, rpc, queryClient, sessionKey])
 
   return {
     supported: offered && !(query.isError && methodMissing(query.error)),
@@ -394,9 +402,13 @@ export function useSessionChanges(sessionKey: string, active: boolean): SessionC
           staleTime: 0,
         })
         .catch(() => undefined)
+        // The open diff is read again too, though its key (status and counts) did not change.
+        .finally(() => queryClient.invalidateQueries({ queryKey: diffQueriesKey(sessionKey) }))
     },
   }
 }
+
+const diffQueriesKey = (key: string) => ['session-panel', 'diff', key] as const
 
 /**
  * A file's diff, keyed by what it depends on (the file and its status and
@@ -404,4 +416,4 @@ export function useSessionChanges(sessionKey: string, active: boolean): SessionC
  * every few seconds and the open diff must not reload each time.
  */
 export const diffQueryKey = (key: string, file: string, signature: string) =>
-  ['session-panel', 'diff', key, file, signature] as const
+  [...diffQueriesKey(key), file, signature] as const
