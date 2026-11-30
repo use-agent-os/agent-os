@@ -66,11 +66,11 @@ See [Telegram Account Pairing](channels.md#telegram-account-pairing).
 In the Telegram chat with your bot, send:
 
 ```text
-Every day at 8:00 Asia/Ho_Chi_Minh, search the web for the top 3 AI news headlines and send me a short summary.
+Every day at 8 AM, search the web for the top 3 AI news headlines and send me a short summary.
 ```
 
-Replace `Asia/Ho_Chi_Minh` with your own timezone. Without a timezone, 8:00
-means 08:00 UTC.
+Add your own timezone to the request, for example "8 AM Europe/London".
+Without a timezone, 8 AM means 08:00 UTC.
 
 By default, a job created from a chat delivers its results to that same chat
 (`mode: origin`, see [Asking the agent for a specific destination](scheduling.md#asking-the-agent-for-a-specific-destination)). You can
