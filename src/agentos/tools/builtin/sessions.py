@@ -333,7 +333,8 @@ async def _check_cross_agent(
     """Refuse delegating to another agent unless the caller may.
 
     ``session_access`` (``agent_to_agent`` / ``allow_pairs``) is checked
-    first, then ``subagents.allow_agents``: both must allow. When
+    first, except for the operator's own turns, then
+    ``subagents.allow_agents``: both must allow. When
     ``allow_agents`` is not set, an operator session may still reach any
     agent, but a caller whose own tool surface was narrowed by policy may not:
     the target agent's workspace, memory and credentials are outside what the
@@ -342,7 +343,9 @@ async def _check_cross_agent(
     """
     if target_agent_id == caller_agent_id:
         return
-    if check_pairs:
+    # The operator's own turns are exempt from ``session_access`` (not from
+    # ``allow_agents``), like every other check of that section.
+    if check_pairs and not operator_caller(ctx):
         denial = _pair_denial(_session_access(), caller_agent_id, target_agent_id)
         if denial is not None:
             _log.warning(

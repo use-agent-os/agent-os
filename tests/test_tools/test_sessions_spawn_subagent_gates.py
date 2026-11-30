@@ -438,3 +438,37 @@ async def test_disabled_target_rejected_when_flag_on() -> None:
             await sessions_tool.sessions_spawn(agent_id="worker", task="hi")
     finally:
         current_tool_context.reset(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caller_kind", [CallerKind.CLI, CallerKind.WEB])
+async def test_operator_spawn_skips_the_pair_policy_but_not_allow_agents(
+    caller_kind: CallerKind,
+) -> None:
+    from agentos.tools.types import ToolAuthority
+
+    sessions_tool.set_gateway_config(_pair_config(agent_to_agent=False))
+    rt = _StubTaskRuntime()
+    sessions_tool.set_task_runtime(rt)
+    operator = _ctx()
+    operator.caller_kind = caller_kind
+
+    async def spawn(ctx: ToolContext, agents: dict[str, dict]) -> None:
+        sessions_tool.set_session_manager(_StubSessionManager(agents))
+        token = current_tool_context.set(ctx)
+        try:
+            await sessions_tool.sessions_spawn(agent_id="worker", task="hi")
+        finally:
+            current_tool_context.reset(token)
+
+    await spawn(operator, _AGENTS)
+    assert len(rt.enqueued) == 1
+    agents = {**_AGENTS, "caller": {**_AGENTS["caller"], "subagents": {"allow_agents": []}}}
+    with pytest.raises(Exception, match=r"allow_agents=\[\]"):
+        await spawn(operator, agents)
+    # A turn someone else queued on a console session is not the operator's.
+    queued = _ctx()
+    queued.caller_kind = caller_kind
+    queued.authority_ceiling = ToolAuthority(caller_kind="channel")
+    with pytest.raises(Exception, match=r"session_access\.agent_to_agent is false"):
+        await spawn(queued, _AGENTS)
