@@ -75,6 +75,11 @@ skills = ["web-research", "summarize"]
 - `skill_edit` and `skill_delete` refuse a skill outside the caller's list.
   The list shapes what an agent is offered; it is not a filesystem sandbox.
   Skill files stay readable and writable to an agent that has file tools.
+- The list does not stop an agent from adding skills: `skill_create` and
+  `skill_install_community` are not checked against it (a new skill is not
+  offered to the agent unless its name is in the list), and the background
+  learning review and the skill curator patch or create skills whatever any
+  agent's list says.
 - `agents.create` and `agents.update` accept `skills` as a list of names, or
   `null` to offer every skill again; any other value, a string included, is
   rejected. The CLI's `--skills a,b` is split by the CLI.
