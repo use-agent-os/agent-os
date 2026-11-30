@@ -24,6 +24,15 @@ from agentos.cli.ui import ACCENT, console
 skills_app = typer.Typer(help="Skill management - list, search, install, uninstall.")
 
 
+def _register_learning_commands() -> None:
+    from agentos.cli.learning_cmd import register
+
+    register(skills_app)
+
+
+_register_learning_commands()
+
+
 def _install_result_payload(result: Any) -> dict[str, Any]:
     payload = dict(result) if isinstance(result, dict) else asdict(result)
     scan = payload.get("scan")
