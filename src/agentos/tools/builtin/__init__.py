@@ -30,6 +30,7 @@ _NAMES = [
     "router_control",
     "sessions",
     "session_search",
+    "setup",
     "shell",
     "tool_search",
     "web",

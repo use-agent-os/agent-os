@@ -156,12 +156,21 @@ class ConfigWatcher:
         return True
 
     async def reload(self) -> None:
-        from agentos.gateway.config_commit import ConfigReloadError, reload_config_from_disk
+        from agentos.gateway.config_commit import (
+            ConfigReloadError,
+            ConfigWriteBusyError,
+            reload_config_from_disk,
+        )
 
         global _last_status
         ctx = self._ctx_factory()
         try:
             result = reload_config_from_disk(ctx)
+        except ConfigWriteBusyError as exc:
+            # The file is fine; forget that it was seen so the next poll retries.
+            self._signature = None
+            log.info("config.reload_deferred", path=str(self._path), reason=str(exc))
+            return
         except ConfigReloadError as exc:
             _last_status = ReloadStatus(status="invalid", at=time.time(), error=str(exc))
             log.warning("config.reload_skipped", path=str(self._path), error=str(exc))

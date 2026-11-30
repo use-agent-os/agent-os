@@ -9,6 +9,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [2026.11.30] - 2026-11-30
 
 ### Added
+- Agents propose setup changes from chat. The `propose_setup` tool files one
+  proposal of typed changes (`agent.create`, `team.create`, `binding.add`,
+  `binding.remove`, `agent.set`, `session_access.set`). Nothing is written until
+  the operator approves it through the `setup.proposals.list|get|approve|deny`
+  RPCs (approve takes the proposal's content hash; agent connections are
+  refused). Approval runs through the agent registry with
+  `created_via = "agent_proposal"`, `created_by` = the requesting agent, a
+  structured log entry and a notice in the requesting chat. Proposals expire
+  after 30 minutes; an agent holds at most five pending. See
+  [`docs/agents.md`](docs/agents.md#set-up-agents-from-chat).
 - Docs: `docs/architecture.md`, an overview of the multi-agent architecture
   with four diagrams (routing through `[[bindings]]`, the agent team's
   delegation edges, the subagent lifecycle with the Session panel, and the
@@ -277,6 +287,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   "each buy waits for you" warnings and stamps are gone
   (`guards.buysNeedApproval` and `action.needsApproval` are now always
   `false`).
+
+### Fixed
+- Registry writes to agents, bindings and session access now record a pending
+  restart reason. Before, a route or agent change made through the registry
+  was saved without noting that a restart was needed, so the config RPCs and
+  `agentos doctor` did not report it. The registry batches several writes into
+  one config write that is rolled back as a whole. The agents root is covered
+  too: the gateway's `agents.create`, `agents.update` and `agents.delete` RPCs,
+  the binding RPCs and an approved setup proposal now leave a pending restart,
+  until the gateway restarts; `agentos doctor` reports it as
+  `gateway.config.restart_pending` with `agents` among its reasons, and the
+  config RPCs report `restartRequired`. Scripts that read doctor's output may
+  see one new warning after such a write. `agentos agents add` and
+  `agents delete` behave as before: the CLI writes the config file itself, so
+  it does not mark the running gateway. No command or flag changed.
 
 ## [2026.11.28] - 2026-11-28
 
@@ -781,9 +806,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   states what the wallet holds.
 
 ### Changed
-- Deferred tool loading. `session_pin` and `goal` join the deferred set, which
-  now holds 33 rarely used builtins; deferral cuts a stock request from 72 to
-  40 tool schemas.
+- Deferred tool loading. `session_pin`, `goal` and `propose_setup` join the
+  deferred set, which now holds 34 rarely used builtins; deferral cuts a stock
+  request from 73 to 40 tool schemas.
 - The periodic memory review saves far more of what the user tells the
   agent. It now goes through every message the user sent, lists the durable
   facts (including ones mentioned in passing while asking for something

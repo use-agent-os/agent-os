@@ -156,6 +156,14 @@ def _make_channel_rpc_context_factory(svc: ServiceContainer, config: GatewayConf
 # fmt: on
 
 
+async def reconcile_setup_proposals(setup_service: Any) -> None:
+    """Fail the setup proposals the last process left half-approved; never block boot."""
+    try:
+        await setup_service.reconcile_interrupted()
+    except Exception as exc:  # noqa: BLE001 - a storage error must not abort boot
+        log.warning("setup_proposals.reconcile_failed", error=str(exc))
+
+
 def _interval_h_to_schedule(interval_h: int) -> tuple[Any, str]:
     """Map an hour interval to a structured (kind, value) schedule pair.
 
@@ -2418,6 +2426,26 @@ async def build_services(
 
     _set_projects_session_manager(session_manager)
     session_storage = get_session_storage(session_manager)
+
+    # Setup proposals: an agent files them, the operator decides (gateway/setup_proposals.py).
+    if session_storage is not None:
+        from agentos.gateway.setup_proposals import (
+            SetupProposalService,
+            broadcast_to_operators,
+            set_setup_service,
+        )
+        from agentos.tools.builtin.setup import set_setup_proposals
+
+        setup_service = SetupProposalService(
+            storage=session_storage,
+            registry=agent_registry,
+            session_manager=session_manager,
+            emit=broadcast_to_operators,
+        )
+        # A proposal approved by the last gateway process, and cut off before its write.
+        await reconcile_setup_proposals(setup_service)
+        set_setup_service(setup_service)
+        set_setup_proposals(setup_service)
 
     # Wire agent registry into the agents_list tool surface.
     from agentos.tools.builtin.agents import set_agent_registry as _set_agent_registry_tool

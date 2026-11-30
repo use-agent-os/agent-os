@@ -1801,6 +1801,45 @@ RPC: `agents.bindings.list|add|remove` (operator only; `add` takes `force`,
 `remove` takes `index`). Read:
 [`agents.md#routing`](agents.md#routing)
 
+### Setup proposals (`setup.proposals.*`)
+
+An agent asks for agent, team and routing changes by filing a proposal with the
+`propose_setup` tool; see [`agents.md`](agents.md#set-up-agents-from-chat). The
+operator decides it with these RPCs. There is no CLI command for them yet.
+
+| RPC | Params | Result |
+|---|---|---|
+| `setup.proposals.list` | `status?` (`pending`, `approved`, `denied`, `expired`, `failed`, `applied`), `limit?` (1-200, default 50) | `{proposals: [...]}`, newest first |
+| `setup.proposals.get` | `id` | `{proposal}`: `operations`, `changes` (`path`, `before`, `after`), `risks`, `affected`, `requester`, `contentHash`, `expiresAt`, `decidedBy`, `result` |
+| `setup.proposals.approve` | `id`, `contentHash` (the value `get` returned) | `{proposal, restartRequired}`; `proposal.result` has `applied`, `restartReasons`, `warnings` |
+| `setup.proposals.deny` | `id`, `reason?` | `{proposal}` |
+
+`approve` and `deny` need a proved operator: a connection that presents the
+desktop app's secret or the gateway's operator file. A connection an agent holds
+is refused with `setup.operator_required`, and so is an unbound connection, since
+it proves nothing (the loopback web console is unbound, so it can read proposals
+but not decide them until it presents a proof). Read-only calls are refused on
+an agent's connection the same way.
+
+Refusals carry `details.reason`: `setup.hash_mismatch`, `setup.already_decided`,
+`setup.expired` (30 minutes after filing; a claim at or after the expiry instant
+is refused), `setup.stale_revision` (the config changed since filing, or while the
+proposal was being applied; the proposal becomes `failed` and the agent proposes
+again), `setup.doctor_error`, `setup.apply_failed` (the write failed and nothing
+changed; a gateway that stopped mid-apply marks the proposal `failed` with
+`result.error.code` `interrupted` at its next start, and the config may need a
+look),
+`setup.invalid_operation`, `setup.invalid_summary` (also when the summary holds a
+credential), `setup.invalid_reason` (a deny reason that holds a credential),
+`setup.too_many_pending`. Not a refusal but a proposal result: `interrupted` in
+`result.error.code` (see below).
+
+Events: `setup.proposal.created` and `setup.proposal.decided`, each `{proposal}`
+with the same shape as `get`. They go only to operator connections: Control
+connections with no agent binding. A Control connection that proves no operator
+secret (`unbound`, the loopback console today) does not receive them, because it
+cannot decide a proposal either.
+
 `--job-kind` picks what fires: `reminder` (delivers `--text` verbatim, no LLM),
 `script` (runs a file, no LLM), `agent_turn` (the agent runs `--text` as a
 prompt), or `system_event`. It defaults to `auto`, which is `reminder` for normal

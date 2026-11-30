@@ -276,6 +276,31 @@ async def test_fixing_an_invalid_file_is_announced(tmp_path: Path) -> None:
     assert last_reload_status().status == "unchanged"
 
 
+@pytest.mark.asyncio
+async def test_an_edit_during_an_agent_batch_is_reloaded_on_a_later_poll(tmp_path: Path) -> None:
+    from agentos.agents.registry import AgentRegistry
+
+    path, running = _running(tmp_path)
+    registry = AgentRegistry(running, persist_changes=False)
+    watcher = ConfigWatcher(lambda: _ctx(running), sleep=_Sleeper())
+    watcher.start()
+    await watcher.stop()
+    _edit(path, updates={"notify": False})
+
+    async with registry.batch():
+        assert await watcher.poll_once() is True
+        assert running.updates.notify is True  # refused while the batch was open
+
+    assert await watcher.poll_once() is True
+    assert running.updates.notify is False
+
+
+def test_the_batch_guard_is_a_reload_error_the_watcher_handles() -> None:
+    from agentos.gateway.config_commit import ConfigReloadError, ConfigWriteBusyError
+
+    assert issubclass(ConfigWriteBusyError, ConfigReloadError)
+
+
 def test_doctor_wording_does_not_claim_old_values(tmp_path: Path) -> None:
     from agentos.gateway.config_commit import _record_pending_restart
     from agentos.gateway.rpc_doctor import _config_reload_findings

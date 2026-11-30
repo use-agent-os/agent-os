@@ -802,6 +802,12 @@ agentos agents list --tree                        # team members under their coo
 # Route one Telegram group of the "personal" bot to the ops agent (restart after).
 agentos agents bind --agent ops --channel telegram --account personal --peer-kind group --peer -1001234567890
 agentos agents bindings --json
+# Setting up agents from chat: an agent never runs the commands above. Asked for a team,
+# a route or an agent, it calls the propose_setup tool once with typed changes (agent.create,
+# team.create, binding.add, binding.remove, agent.set, session_access.set). Nothing is written
+# until the operator approves it: setup.proposals.list|get|approve|deny (approve needs the
+# contentHash that get returned; agent connections are refused). A proposal waits 30 minutes.
+# Tell the user it is waiting for their approval; the outcome comes back as a chat notice.
 # Which sessions agents' session tools reach (operator CLI/web exempt), and
 # which agents may spawn/message each other. Defaults are fully open:
 agentos config set session_access.visibility tree   # all|agent|tree|self

@@ -2487,11 +2487,13 @@ class AgentEntryConfig(BaseModel):
     """Skills this agent is offered, by name. ``None`` = every installed skill
     (current behavior); ``[]`` = none. Applies to the injected skills section
     and to ``skill_list`` / ``skill_view`` for this agent only."""
-    created_via: Literal["operator", "template"] | None = None
-    """How the entry came to be: typed by the operator or written by a bundled
-    template. ``None`` for entries that predate the field."""
+    created_via: Literal["operator", "template", "agent_proposal"] | None = None
+    """How the entry came to be: typed by the operator, written by a bundled
+    template, or applied from an agent's setup proposal the operator approved.
+    ``None`` for entries that predate the field."""
     created_by: str | None = None
-    """Name of the template that wrote the entry (``team``, or the role name)."""
+    """Name of the template that wrote the entry (``team``, or the role name), or
+    for ``agent_proposal`` the id of the agent that filed the approved proposal."""
 
     @model_validator(mode="after")
     def _template_entries_name_their_template(self) -> AgentEntryConfig:
