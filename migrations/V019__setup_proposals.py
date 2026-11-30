@@ -1,6 +1,6 @@
 """V019 - setup proposals an agent filed for the operator to approve.
 
-One row per proposal (``agentos.application.setup_proposals``): the typed
+One row per proposal (``agentos.gateway.setup_proposals``): the typed
 operations, the config diff and risk notes computed when it was filed, the
 requesting agent and session, the base config revision and content hash an
 approval must present, the TTL, and the decision and result. A proposal never

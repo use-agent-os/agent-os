@@ -252,6 +252,10 @@ def expected_revision(params: Any) -> str | None:
     return value.strip()
 
 
+class ConfigRevisionMismatchError(ValueError):
+    """The config changed since the revision a write was based on."""
+
+
 def _assert_expected_revision(config: Any, expected: str | None) -> None:
     state = config_disk_state(config)
     if state.write_blocked:
@@ -263,7 +267,21 @@ def _assert_expected_revision(config: Any, expected: str | None) -> None:
         return
     current = state.revision
     if expected != current:
-        raise ValueError(
+        raise ConfigRevisionMismatchError(
+            f"config revision mismatch: expected {expected}, current {current}; refresh and retry"
+        )
+
+
+def assert_base_revision(config: Any, expected: str) -> None:
+    """Refuse when *config* is no longer the revision *expected* was read from.
+
+    Unlike :func:`_assert_expected_revision` this does not compare the runtime
+    payload with the disk, so it can run in the middle of an in-place batch.
+    The revision is the file bytes when the config has a path.
+    """
+    current = config_revision(config)
+    if current != expected:
+        raise ConfigRevisionMismatchError(
             f"config revision mismatch: expected {expected}, current {current}; refresh and retry"
         )
 
@@ -577,6 +595,7 @@ def commit_config(
     from agentos.gateway.config import enforce_public_bind_auth_guard
 
     running_config = getattr(ctx, "config", None)
+    refuse_during_agent_batch(running_config)
     model_copy = getattr(new_config, "model_copy", None)
     if running_config is new_config and callable(model_copy):
         candidate = model_copy(deep=True)
@@ -792,6 +811,20 @@ def _leaf_paths(paths: set[str]) -> set[str]:
     }
 
 
+def refuse_during_agent_batch(config: Any) -> None:
+    """Refuse a config write while an approved setup proposal is writing *config*.
+
+    The registry batch changes the running config in place and writes it once
+    at its end; a write that lands in between would be rolled back with it.
+    """
+    from agentos.agents.registry import agent_batch_open
+
+    if config is not None and agent_batch_open(config):
+        raise ValueError(
+            "an approved setup proposal is being written to the config; retry in a moment"
+        )
+
+
 def reload_config_from_disk(
     ctx: RpcContext, *, include_operator_only: bool = False
 ) -> ConfigReloadResult:
@@ -835,6 +868,7 @@ def reload_config_from_disk(
     )
 
     running = getattr(ctx, "config", None)
+    refuse_during_agent_batch(running)
     path = _resolved_config_path(running)
     if running is None or path is None:
         raise ConfigReloadError("no active config file")

@@ -6,9 +6,9 @@ from typing import Any
 
 import pytest
 
-from agentos.agents.registry import AgentRegistry
+from agentos.agents.registry import AgentRegistry, agent_batch_open
 from agentos.gateway.config import GatewayConfig
-from agentos.gateway.config_commit import pending_restart_metadata
+from agentos.gateway.config_commit import ConfigRevisionMismatchError, pending_restart_metadata
 
 
 def _recording_persist(monkeypatch: pytest.MonkeyPatch, *, fail: bool = False) -> list[set[str]]:
@@ -112,3 +112,40 @@ async def test_nested_batches_are_refused() -> None:
         with pytest.raises(RuntimeError, match="already open"):
             async with registry.batch():
                 pass
+
+
+async def test_an_agents_write_records_an_agents_restart_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _recording_persist(monkeypatch)
+    cfg = GatewayConfig()
+
+    await AgentRegistry(cfg).create_agent(agent_id="research")
+
+    assert pending_restart_metadata(cfg) == (True, ["agents"])
+
+
+async def test_a_batch_refuses_a_base_revision_that_is_not_current(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _recording_persist(monkeypatch)
+    cfg = GatewayConfig()
+    registry = AgentRegistry(cfg)
+
+    with pytest.raises(ConfigRevisionMismatchError):
+        async with registry.batch(expected_revision="sha256:not-this-config"):
+            await registry.create_agent(agent_id="research")  # pragma: no cover
+
+    assert cfg.agents == []
+    assert calls == []
+
+
+async def test_a_batch_is_open_only_while_it_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    _recording_persist(monkeypatch)
+    cfg = GatewayConfig()
+    registry = AgentRegistry(cfg)
+
+    assert agent_batch_open(cfg) is False
+    async with registry.batch():
+        assert agent_batch_open(cfg) is True
+    assert agent_batch_open(cfg) is False

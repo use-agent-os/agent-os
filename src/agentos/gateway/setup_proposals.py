@@ -42,7 +42,11 @@ from agentos.agents.setup_ops import (
 )
 from agentos.gateway.bindings import binding_doctor_rows
 from agentos.gateway.config import GatewayConfig
-from agentos.gateway.config_commit import config_revision, pending_restart_metadata
+from agentos.gateway.config_commit import (
+    ConfigRevisionMismatchError,
+    config_revision,
+    pending_restart_metadata,
+)
 from agentos.health.evaluator import agent_binding_findings
 from agentos.health.model import HealthFinding
 
@@ -55,6 +59,8 @@ STATUSES: tuple[str, ...] = ("pending", "approved", "denied", "expired", "failed
 
 EVENT_CREATED = "setup.proposal.created"
 EVENT_DECIDED = "setup.proposal.decided"
+
+STALE_MESSAGE = "the config changed after this was filed; ask the agent to propose again"
 
 #: ``emit(event, payload)``; may be a coroutine function. The gateway wires it to
 #: the Control connections; a channel worker can add its own listener here.
@@ -137,8 +143,23 @@ def _view(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+#: Why a proposal failed, in fixed words. The notice never repeats the error
+#: message, which can echo what the agent wrote.
+_FAILURE_REASONS: dict[str, str] = {
+    "stale_revision": "the config changed after it was filed",
+    "doctor_error": "applying it would leave the routing config with errors",
+    "apply_failed": "applying it failed",
+    "invalid_operation": "a change in it no longer applies",
+}
+
+
 def _notice(row: dict[str, Any]) -> str:
-    """The message posted into the requesting session. It states a fact; it asks for nothing."""
+    """The message posted into the requesting session. It states a fact; it asks for nothing.
+
+    The text is fixed wording plus the proposal id, its status and counts. The
+    summary and every error message are left out: the agent wrote them, and this
+    notice is read back to the agent as a user-side transcript entry.
+    """
     pid = row["id"]
     status = row["status"]
     result = row.get("result") or {}
@@ -148,9 +169,10 @@ def _notice(row: dict[str, Any]) -> str:
             if result.get("restartRequired")
             else ""
         )
+        count = len(result.get("applied") or [])
         return (
             f"AgentOS notice, not a request: the operator approved setup proposal {pid} "
-            f'("{row["summary"]}") and it was applied.{restart} Tell the user the outcome.'
+            f"and {count} change(s) were applied.{restart} Tell the user the outcome."
         )
     if status == "denied":
         return (
@@ -162,9 +184,15 @@ def _notice(row: dict[str, Any]) -> str:
             f"AgentOS notice, not a request: setup proposal {pid} expired without a decision. "
             "Nothing changed. File a new proposal only if the user still wants it."
         )
-    error = (result.get("error") or {}).get("message") or "it could not be applied"
+    code = (result.get("error") or {}).get("code")
+    if code == "interrupted":
+        return (
+            f"AgentOS notice, not a request: setup proposal {pid} was not confirmed. The gateway "
+            "stopped while applying it, so check the config before you tell the user what changed."
+        )
+    reason = _FAILURE_REASONS.get(str(code), "it could not be applied")
     return (
-        f"AgentOS notice, not a request: setup proposal {pid} was not applied ({error}). "
+        f"AgentOS notice, not a request: setup proposal {pid} was not applied ({reason}). "
         "Nothing changed. Tell the user why."
     )
 
@@ -257,7 +285,16 @@ class SetupProposalService:
             "result": {"warnings": preview.warnings},
             "updated_at": now,
         }
-        await self._storage.insert_setup_proposal(row)
+        inserted = await self._storage.insert_setup_proposal_if_room(
+            row, agent_id=agent_id, now_ms=now, limit=MAX_PENDING_PER_AGENT
+        )
+        if not inserted:
+            # Another filing took the last place while this one was being checked.
+            raise SetupProposalError(
+                "too_many_pending",
+                f"{agent_id} already has {MAX_PENDING_PER_AGENT} pending proposals (the limit is "
+                f"{MAX_PENDING_PER_AGENT}); wait for the operator to decide one",
+            )
         view = _view(row)
         await self._emit(EVENT_CREATED, {"proposal": view})
         log.info(
@@ -318,37 +355,37 @@ class SetupProposalService:
             )
 
         requester = _requester_of(row)
-        if config_revision(self.registry.config) != row["base_revision"]:
-            message = "the config changed after this was filed; ask the agent to propose again"
-            await self._fail(row, now, "stale_revision", message)
-            raise SetupProposalError("stale_revision", message)
-        try:
-            preview = await self._preview(row["operations"], requester)
-        except SetupProposalError as exc:
-            await self._fail(row, now, exc.code, exc.message)
-            raise
-        if preview.new_errors:
-            message = "applying this would leave the routing config with errors"
-            await self._fail(row, now, "doctor_error", message, {"findings": preview.new_errors})
-            raise SetupProposalError(
-                "doctor_error", message, details={"findings": preview.new_errors}
-            )
+        await self._verified_preview(row, requester, from_status="pending")
 
+        # The claim is the decision: one conditional write that also requires the
+        # TTL to run past the claim time, so a late approval cannot claim a dead row.
+        claim_at = self._now()
         claimed = await self._storage.transition_setup_proposal(
             proposal_id,
             from_status="pending",
             to_status="approved",
-            now_ms=now,
-            fields={"decided_at": now, "decided_by": decider.to_dict()},
+            now_ms=claim_at,
+            fields={"decided_at": claim_at, "decided_by": decider.to_dict()},
+            expires_after=claim_at,
         )
         if not claimed:
+            await self._sweep(self._now())
+            if (await self._load(proposal_id))["status"] == "expired":
+                raise SetupProposalError(
+                    "expired", f"proposal {proposal_id} expired; file it again"
+                )
             raise SetupProposalError("already_decided", f"proposal {proposal_id} was just decided")
+
+        # The config may have moved while the claim was in flight. Check again on
+        # the base that is current now; the batch below checks it once more, right
+        # before the write.
+        preview = await self._verified_preview(row, requester, from_status="approved")
 
         seeded: list[RoleApplication] = []
         try:
             # The batch restores the config if its write fails; rollback_seeded
             # removes the role workspaces the same failure would otherwise leave.
-            async with self.registry.batch():
+            async with self.registry.batch(expected_revision=row["base_revision"]):
                 applied = await apply_operations(
                     self.registry,
                     row["operations"],
@@ -359,9 +396,12 @@ class SetupProposalService:
         except Exception as exc:
             rollback_seeded(seeded)
             log.warning("setup.proposal.apply_failed", proposal_id=proposal_id, error=str(exc))
-            message = str(exc) or type(exc).__name__
-            await self._fail(row, self._now(), "apply_failed", message, from_status="approved")
-            raise SetupProposalError("apply_failed", message) from exc
+            if isinstance(exc, ConfigRevisionMismatchError):
+                code, message = "stale_revision", STALE_MESSAGE
+            else:
+                code, message = "apply_failed", str(exc) or type(exc).__name__
+            await self._fail(row, self._now(), code, message, from_status="approved")
+            raise SetupProposalError(code, message) from exc
 
         restart_required, reasons = pending_restart_metadata(self.registry.config)
         result = {
@@ -456,6 +496,57 @@ class SetupProposalService:
             new_errors=new_errors,
         )
 
+    async def _verified_preview(
+        self, row: dict[str, Any], requester: Requester, *, from_status: str
+    ) -> _Preview:
+        """Refuse, and record the refusal as a failure, unless the change still applies.
+
+        Checks the config revision the proposal was filed on, re-runs the dry run
+        and the doctor gate. A refusal moves the row from *from_status* to failed.
+        """
+        if config_revision(self.registry.config) != row["base_revision"]:
+            await self._fail(
+                row, self._now(), "stale_revision", STALE_MESSAGE, from_status=from_status
+            )
+            raise SetupProposalError("stale_revision", STALE_MESSAGE)
+        try:
+            preview = await self._preview(row["operations"], requester)
+        except SetupProposalError as exc:
+            await self._fail(row, self._now(), exc.code, exc.message, from_status=from_status)
+            raise
+        if preview.new_errors:
+            message = "applying this would leave the routing config with errors"
+            await self._fail(
+                row,
+                self._now(),
+                "doctor_error",
+                message,
+                {"findings": preview.new_errors},
+                from_status=from_status,
+            )
+            raise SetupProposalError(
+                "doctor_error", message, details={"findings": preview.new_errors}
+            )
+        return preview
+
+    async def reconcile_interrupted(self) -> list[str]:
+        """Fail the proposals a stopped gateway left ``approved`` (run once, at boot).
+
+        A row is claimed ``approved`` before its write, so a crash in between
+        leaves it there. Nothing else can finish it, so it is marked failed with
+        the reason ``interrupted`` and the requester is told to check the config.
+        """
+        rows = await self._storage.list_setup_proposals(status="approved", limit=1000)
+        for row in rows:
+            await self._fail(
+                row,
+                self._now(),
+                "interrupted",
+                "the gateway stopped while applying it",
+                from_status="approved",
+            )
+        return [row["id"] for row in rows]
+
     async def _fail(
         self,
         row: dict[str, Any],
@@ -543,6 +634,28 @@ class SetupProposalService:
             log.warning("setup.proposal.emit_failed", event_name=event, error=str(exc))
 
 
+async def broadcast_to_operators(event: str, payload: dict[str, Any]) -> None:
+    """Send *event* to the proved operator connections, and to no other.
+
+    A Control connection with any agent binding, ``unbound`` included, is not
+    the operator: :mod:`agentos.gateway.rpc_setup` refuses it a decision, so it
+    does not get the events that describe what it may decide.
+    """
+    from agentos.gateway.access import ConnectionSurface
+    from agentos.gateway.websocket import get_registry
+
+    for conn in get_registry().all():
+        access = conn.access
+        if not access.admitted or access.surface is not ConnectionSurface.CONTROL:
+            continue
+        if access.agent is not None:
+            continue
+        try:
+            await conn.send_event(event, payload)
+        except Exception:  # noqa: BLE001 - one closed socket must not stop the rest
+            continue
+
+
 def _requester_of(row: dict[str, Any]) -> Requester:
     requester = row["requester"] or {}
     return Requester(
@@ -574,6 +687,7 @@ __all__ = [
     "Decider",
     "SetupProposalError",
     "SetupProposalService",
+    "broadcast_to_operators",
     "get_setup_service",
     "proposal_hash",
     "set_setup_service",

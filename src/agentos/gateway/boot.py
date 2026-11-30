@@ -2421,16 +2421,21 @@ async def build_services(
 
     # Setup proposals: an agent files them, the operator decides (gateway/setup_proposals.py).
     if session_storage is not None:
-        from agentos.gateway.config_watcher import broadcast_to_control
-        from agentos.gateway.setup_proposals import SetupProposalService, set_setup_service
+        from agentos.gateway.setup_proposals import (
+            SetupProposalService,
+            broadcast_to_operators,
+            set_setup_service,
+        )
         from agentos.tools.builtin.setup import set_setup_proposals
 
         setup_service = SetupProposalService(
             storage=session_storage,
             registry=agent_registry,
             session_manager=session_manager,
-            emit=broadcast_to_control,
+            emit=broadcast_to_operators,
         )
+        # A proposal approved by the last gateway process, and cut off before its write.
+        await setup_service.reconcile_interrupted()
         set_setup_service(setup_service)
         set_setup_proposals(setup_service)
 

@@ -18,6 +18,7 @@ from agentos.gateway.config import (
     GatewayConfig,
     SessionAccessConfig,
 )
+from agentos.gateway.config_commit import assert_base_revision
 from agentos.identity.bootstrap import (
     CORE_BOOTSTRAP_TEMPLATE_FILENAMES,
     ONE_SHOT_BOOTSTRAP_FILENAME,
@@ -79,6 +80,15 @@ class _Batch:
         self.paths: set[str] = set()
 
 
+#: ``id()`` of each config an :meth:`AgentRegistry.batch` is writing right now.
+_OPEN_BATCH_CONFIGS: set[int] = set()
+
+
+def agent_batch_open(config: object) -> bool:
+    """True while a registry batch is writing *config*; config writes wait for it."""
+    return id(config) in _OPEN_BATCH_CONFIGS
+
+
 class AgentRegistry:
     """Durable agent registry backed by ``GatewayConfig.agents``."""
 
@@ -95,30 +105,39 @@ class AgentRegistry:
         self._batch: _Batch | None = None
 
     @contextlib.asynccontextmanager
-    async def batch(self) -> AsyncIterator[None]:
+    async def batch(self, *, expected_revision: str | None = None) -> AsyncIterator[None]:
         """Make the registry writes in the block one config write: all of them or none.
 
         Each method still validates against the config as the earlier writes in
         the block left it, so a later write can name an agent an earlier one
         created. If the block raises, or the one write at its end fails, the
         agents, bindings and session access go back to what they were.
+
+        With *expected_revision* the config must still be the revision the
+        caller based its writes on: checked before the block changes anything,
+        and again just before the write, so a write that landed in the file
+        during the block fails the batch instead of being written over. While
+        the batch is open :func:`agent_batch_open` is true, and the config RPCs
+        refuse to write that config.
         """
         if self._batch is not None:
             raise RuntimeError("an agent registry batch is already open")
+        if expected_revision is not None:
+            assert_base_revision(self.config, expected_revision)
         snapshot = self._snapshot()
+        key = id(self.config)
         self._batch = batch = _Batch()
+        _OPEN_BATCH_CONFIGS.add(key)
         try:
             yield
+            self._batch = None
+            await self._write(batch.paths, expected_revision=expected_revision)
         except BaseException:
             self._batch = None
             self._restore(snapshot)
             raise
-        self._batch = None
-        try:
-            await self._write(batch.paths)
-        except BaseException:
-            self._restore(snapshot)
-            raise
+        finally:
+            _OPEN_BATCH_CONFIGS.discard(key)
 
     def _snapshot(self) -> tuple[list[AgentEntryConfig], list[AgentBinding], SessionAccessConfig]:
         return (
@@ -455,8 +474,12 @@ class AgentRegistry:
             return
         await self._write(paths)
 
-    async def _write(self, paths: set[str]) -> None:
+    async def _write(self, paths: set[str], *, expected_revision: str | None = None) -> None:
         if self.persist_changes:
+            if expected_revision is not None and getattr(self.config, "config_path", None):
+                # The batch's own changes live in memory until this write, so the
+                # file is what still says whether another writer got in first.
+                assert_base_revision(self.config, expected_revision)
             # Route through the override-aware gateway writer (NOT the onboarding
             # writer directly) so a one-off CLI --listen/--port/--debug that
             # run_gateway injected into this in-memory config is never frozen into

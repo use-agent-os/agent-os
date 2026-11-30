@@ -409,7 +409,7 @@ ON subagent_wakes(state, next_attempt_at)
 """
 
 # Setup proposals an agent filed for the operator to approve (agents/setup_ops.py,
-# application/setup_proposals.py). Same DDL as migrations/V019__setup_proposals.py.
+# gateway/setup_proposals.py). Same DDL as migrations/V019__setup_proposals.py.
 # JSON columns hold the operations, the diff, the risk notes, the requester, the
 # decider and the result; ``content_hash`` is what an approval must present.
 _CREATE_SETUP_PROPOSALS = """
@@ -1852,6 +1852,28 @@ class SessionStorage:
         )
         await self.conn.commit()
 
+    @_serialized_write
+    async def insert_setup_proposal_if_room(
+        self, record: dict[str, Any], *, agent_id: str, now_ms: int, limit: int
+    ) -> bool:
+        """Store a new proposal unless *agent_id* already has *limit* pending ones.
+
+        The count and the insert are one statement, so two filings that race
+        cannot both see room. Returns ``False`` when the agent is at the limit.
+        """
+
+        values = [_setup_proposal_value(name, record.get(name)) for name in _SETUP_PROPOSAL_COLUMNS]
+        cursor = await self.conn.execute(
+            f"INSERT INTO setup_proposals ({', '.join(_SETUP_PROPOSAL_COLUMNS)}) "
+            f"SELECT {', '.join('?' for _ in _SETUP_PROPOSAL_COLUMNS)} "
+            "WHERE (SELECT COUNT(*) FROM setup_proposals "
+            "WHERE requester_agent_id = ? AND status = 'pending' AND expires_at > ?) < ?",
+            [*values, agent_id, now_ms, limit],
+        )
+        inserted = bool(cursor.rowcount)
+        await self.conn.commit()
+        return inserted
+
     async def get_setup_proposal(self, proposal_id: str) -> dict[str, Any] | None:
         async with self.conn.execute(
             f"SELECT {', '.join(_SETUP_PROPOSAL_COLUMNS)} FROM setup_proposals WHERE id = ?",
@@ -1914,11 +1936,15 @@ class SessionStorage:
         to_status: str,
         now_ms: int,
         fields: dict[str, Any] | None = None,
+        expires_after: int | None = None,
     ) -> bool:
         """Move a proposal from *from_status* to *to_status* in one conditional write.
 
         Returns ``False`` when the row is not in *from_status* any more, so two
-        decisions on one proposal cannot both win.
+        decisions on one proposal cannot both win. With *expires_after* the
+        move also needs the proposal's TTL to run past that time (``expires_at >
+        expires_after``), so an approval cannot claim a proposal that expired
+        while it was being checked.
         """
 
         assignments = ["status = ?", "updated_at = ?"]
@@ -1928,9 +1954,13 @@ class SessionStorage:
                 raise ValueError(f"unknown setup_proposals field: {name}")
             assignments.append(f"{name} = ?")
             params.append(_setup_proposal_value(name, value))
+        where = "WHERE id = ? AND status = ?"
         params.extend([proposal_id, from_status])
+        if expires_after is not None:
+            where += " AND expires_at > ?"
+            params.append(expires_after)
         cur = await self.conn.execute(
-            f"UPDATE setup_proposals SET {', '.join(assignments)} WHERE id = ? AND status = ?",
+            f"UPDATE setup_proposals SET {', '.join(assignments)} {where}",
             params,
         )
         await self.conn.commit()
