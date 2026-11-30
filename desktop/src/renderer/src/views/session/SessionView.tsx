@@ -17,7 +17,7 @@ import { OfflineScreen, useWorkspaceOffline } from '~/views/workspace/offline'
 import { Banner, StateScreen, Wait } from '~/views/workspace/parts'
 import { ChangesView } from './ChangesView'
 import { useDesktopSessionPanelHost } from './host'
-import { errorText, idleChanges, rovingRow, subagentCount } from './logic'
+import { errorText, idleChanges, rovingRow, sessionMissing, subagentCount } from './logic'
 import { SubagentRow } from './SubagentRow'
 
 export interface SessionViewProps {
@@ -245,7 +245,7 @@ function Subagents({
   }, [hasMore, loadMore, autoLoaded])
 
   if (list.phase === 'loading') return <Wait label={t('sessionTab.subagents.loading')} />
-  if (list.phase === 'error') {
+  if (list.phase === 'error' && !sessionMissing(list.error)) {
     return (
       <Banner
         tone="danger"
