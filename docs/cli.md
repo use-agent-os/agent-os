@@ -1852,9 +1852,12 @@ unbound until the gateway makes it the operator's:
   presents it as `auth.operatorProof` when it reconnects. A replayed, expired or
   made-up nonce is refused (`operator.unlock_invalid`), as is an agent's connection
   (`operator.operator_required`, and the nonce stays valid for the operator).
-  With `--open` the browser is started with the link as an argument, so the nonce is
-  visible to other processes of the same user for those seconds, and the address
-  stays in the browser's history: both are dead once the nonce is spent or expired.
+  `--unlock` only prints the link (it never opens a browser, and `--unlock --open` is
+  refused), so the nonce travels only through the terminal output you copy and the
+  browser's address bar. The history entry is dead once the nonce is spent or
+  expired; an unbound agent process that could read your terminal or the address bar
+  within the ~2-minute window could race it, and `agentos console --lock-all`
+  revokes every session proof.
 - **The operator secret.** Pasting `<state>/wallets/operator.secret` (mode 0600,
   new at every gateway boot) into **Unlock approvals** puts it in the WebSocket
   `connect` as `auth.operatorSecret`. The secret is never in a URL.
