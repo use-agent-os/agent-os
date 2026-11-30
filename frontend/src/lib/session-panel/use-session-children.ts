@@ -445,6 +445,8 @@ export interface SessionChanges {
   retrying: boolean
   /** Ask again past the gateway's short cache (the Refresh button). */
   refresh(): void
+  /** A `refresh()` is under way: the user's own ask, never a poll or an event's refetch. */
+  refreshing: boolean
 }
 
 /**
@@ -459,6 +461,7 @@ export function useSessionChanges(sessionKey: string, active: boolean): SessionC
   const visible = usePageVisible()
   const live = active && visible
   const offered = offers(methods, 'checkpoints.summary')
+  const [refreshing, setRefreshing] = useState(false)
 
   const query = useQuery({
     queryKey: changesQueryKey(sessionKey),
@@ -493,7 +496,9 @@ export function useSessionChanges(sessionKey: string, active: boolean): SessionC
     error: query.error,
     retry: () => void query.refetch(),
     retrying: query.isFetching,
+    refreshing,
     refresh: () => {
+      setRefreshing(true)
       void queryClient
         .fetchQuery({
           queryKey: changesQueryKey(sessionKey),
@@ -506,7 +511,10 @@ export function useSessionChanges(sessionKey: string, active: boolean): SessionC
         })
         .catch(() => undefined)
         // The open diff is read again too, though its key (status and counts) did not change.
-        .finally(() => queryClient.invalidateQueries({ queryKey: diffQueriesKey(sessionKey) }))
+        .finally(() => {
+          setRefreshing(false)
+          return queryClient.invalidateQueries({ queryKey: diffQueriesKey(sessionKey) })
+        })
     },
   }
 }

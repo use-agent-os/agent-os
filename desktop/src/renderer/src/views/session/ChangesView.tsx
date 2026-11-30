@@ -318,8 +318,9 @@ export function ChangesView({
         <IconButton
           icon={RefreshCw}
           label={t('sessionTab.diff.refresh')}
-          busy={changes.retrying}
-          data-spinning={changes.retrying ? 'true' : undefined}
+          // The user's own refresh only: a background poll does not spin it.
+          busy={changes.refreshing}
+          data-spinning={changes.refreshing ? 'true' : undefined}
           onClick={changes.refresh}
         />
       </div>

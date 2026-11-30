@@ -737,6 +737,31 @@ describe('Session tab: changes', () => {
     )
   })
 
+  it('spins Refresh for the user’s own refresh only, never for a background poll', async () => {
+    const { user } = await openChanges()
+    await screen.findByRole('list', { name: 'Changed files' })
+    const button = screen.getByRole('button', { name: 'Refresh' })
+    let answer: (value: unknown) => void = () => undefined
+    rpc.handle('checkpoints.summary', () => new Promise((resolve) => (answer = resolve)))
+
+    // A poll (or an event's refetch) is in flight: the button is as it was, and usable.
+    act(() => void client.refetchQueries({ queryKey: ['session-panel', 'changes', PARENT] }))
+    await waitFor(() => expect(rpc.callsTo('checkpoints.summary').at(-1)).toEqual({ key: PARENT }))
+    expect(client.isFetching({ queryKey: ['session-panel', 'changes', PARENT] })).toBe(1)
+    expect(button).not.toHaveAttribute('data-spinning')
+    expect(button).not.toHaveAttribute('aria-disabled')
+    await act(async () => answer(SUMMARY))
+
+    // The user's refresh: spinning and busy until the engine has answered.
+    await user.click(button)
+    await waitFor(() => expect(button).toHaveAttribute('data-spinning', 'true'))
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    expect(rpc.callsTo('checkpoints.summary').at(-1)).toEqual({ key: PARENT, refresh: true })
+    await act(async () => answer(SUMMARY))
+    await waitFor(() => expect(button).not.toHaveAttribute('data-spinning'))
+    expect(button).not.toHaveAttribute('aria-disabled')
+  })
+
   it('lands on the overview when the engine stops answering for the changes', async () => {
     await openChanges()
     await screen.findByRole('list', { name: 'Changed files' })
