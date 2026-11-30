@@ -342,6 +342,12 @@ Where you can approve:
   a channel. The `setup.proposals.code` RPC mints it; the console card that shows it
   comes with the console work for setup proposals.
 
+Some proposals can only be decided in the console: those that widen `session_access`,
+and those where the requesting agent changes its own definition, its own routes or an
+`allow_agents` list that names it (`requiresConsole`, set when the proposal is filed).
+Their cards in chat have no buttons and say where to go. A card that would not fit the
+platform's size limit has no buttons either; nothing on a card is ever cut.
+
 Whichever way it is decided, the other surfaces follow: the cards in chat are
 rewritten as approved, denied or expired, and an old button is refused. A decision
 from a channel is recorded on the proposal as `decidedBy` with `surface`

@@ -1817,10 +1817,10 @@ operator decides it with these RPCs. There is no CLI command for them yet.
 | RPC | Params | Result |
 |---|---|---|
 | `setup.proposals.list` | `status?` (`pending`, `approved`, `denied`, `expired`, `failed`, `applied`), `limit?` (1-200, default 50) | `{proposals: [...]}`, newest first |
-| `setup.proposals.get` | `id` | `{proposal}`: `operations`, `changes` (`path`, `before`, `after`), `risks`, `affected`, `requester`, `contentHash`, `expiresAt`, `decidedBy`, `result` |
+| `setup.proposals.get` | `id` | `{proposal}`: `operations`, `changes` (`path`, `before`, `after`), `risks`, `requiresConsole`, `affected`, `requester`, `contentHash`, `expiresAt`, `decidedBy`, `result` |
 | `setup.proposals.approve` | `id`, `contentHash` (the value `get` returned) | `{proposal, restartRequired}`; `proposal.result` has `applied`, `restartReasons`, `warnings` |
 | `setup.proposals.deny` | `id`, `reason?` | `{proposal}` |
-| `setup.proposals.code` | `id`, `channel` (a channel entry with `setup_approvers`), `approver?` | `{code, command, expiresAt, attempts, channel, approver, proposalId}`: a one-time code for `/approve-setup` on a channel without buttons; it is shown once and a new call voids the old code |
+| `setup.proposals.code` | `id`, `channel` (an email entry with `setup_approvers`), `approver?` (required when the entry lists several; with one it defaults to that approver) | `{code, command, expiresAt, attempts, channel, approver, proposalId}`: a one-time code for `/approve-setup` on a channel without buttons; it is shown once, is bound to that approver, and a new call voids the old code |
 
 `approve`, `deny` and `code` need a proved operator: a connection that presents the
 desktop app's secret or the gateway's operator file. A connection an agent holds
@@ -1839,9 +1839,19 @@ changed; a gateway that stopped mid-apply marks the proposal `failed` with
 look),
 `setup.invalid_operation`, `setup.invalid_summary` (also when the summary holds a
 credential), `setup.invalid_reason` (a deny reason that holds a credential),
-`setup.too_many_pending`. `setup.proposals.code` adds `setup.no_approvers` (the
-channel has no `setup_approvers`; `details.channels` lists those that do) and
-`setup.code_limit` (three codes per proposal). Not a refusal but a proposal result: `interrupted` in
+`setup.too_many_pending`. `setup.console_required`: the proposal has
+`requiresConsole: true` (below) and a chat channel, or a connection that is not the
+console, tried to decide it. `setup.proposals.code` adds `setup.no_approvers` (the
+channel is not an email entry with `setup_approvers`; `details.channels` lists
+those that are), `setup.approver_required` (several approvers, none named;
+`details.approvers` lists them) and `setup.code_limit` (three codes per proposal).
+
+`requiresConsole` is set when the proposal is filed, from its typed operations and the
+config (not from the agent's words), and is part of the content hash. It is `true`
+when an operation widens `session_access`, or when the requesting agent is the target
+of `agent.set` or `binding.add`/`binding.remove`, or is named in an `allow_agents`
+list being set: an agent changing its own access or routing. Chat channels show such a
+proposal without buttons and refuse presses and codes for it; the console decides it. Not a refusal but a proposal result: `interrupted` in
 `result.error.code` (see below).
 
 A decision can also come from a chat channel (see

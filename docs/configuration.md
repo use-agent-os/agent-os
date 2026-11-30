@@ -1004,7 +1004,7 @@ setup_approvers = ["123456789012345678"]
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `setup_approvers` | `[]` | Platform user ids (Telegram numeric id, Slack member id, Discord snowflake, email address). Empty turns channel approval off for the entry. A comma-separated string is accepted; blanks and duplicates are dropped, and email addresses are lower-cased. An approver must also be an admitted sender of the channel. A group, channel or chat id is never sent a card. |
+| `setup_approvers` | `[]` | Platform user ids (Telegram numeric id, Slack member id, Discord snowflake, email address). Empty turns channel approval off for the entry. A comma-separated string is accepted; blanks and duplicates are dropped, email addresses are lower-cased and Slack member ids upper-cased. An approver must also be an admitted sender of the channel. A group, channel or chat id is never sent a card. |
 
 An agent's connection cannot set or change it (same rule as a channel's `agent_id`);
 your console, the desktop app and your own CLI can. `agentos doctor` reports an

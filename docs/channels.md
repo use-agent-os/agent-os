@@ -194,10 +194,18 @@ agentos channels edit team --field setup_approvers=U012ABCDEF
 | Discord | numeric user ids (Developer Mode › Copy User ID) | message with buttons in a DM the bot opens | be in `allowed_user_ids` (or paired), share a server with the bot and allow DMs from it |
 | Email | addresses (lower case) | no card: use the one-time code below | be in `allowed_senders` |
 
+Slack member ids are upper-cased when the config loads, so `u012abcdef` and
+`U012ABCDEF` are the same approver. Telegram, Discord and email ids are compared as
+written (email addresses lower-cased).
+
 **What an approver sees.** When a proposal is filed, each approver gets one card
 in their direct message: the proposal id, the list of changes, the risk notes, the
-expiry, and the agent's summary last, quoted and labelled as untrusted text. The
-text is plain: nothing in it renders as markup, a link or a mention on any
+expiry, and the agent's summary last, quoted and labelled as untrusted text. Nothing
+on the card is cut: every field of every change is its own line and every risk note
+is listed. If the card would not fit the platform's limit (4,096 characters on
+Telegram, 3,000 in a Slack section, 2,000 on Discord), it carries no buttons and says
+"too large for chat", with the id and the number of changes: open it in the console.
+The text is plain: nothing in it renders as markup, a link or a mention on any
 platform. Pressing **Approve** or **Deny** decides it; the gateway then rewrites
 every card ("Approved by telegram user 123456789", "Denied", "Expired"), also when
 the decision was made in the console. A person who has not started the bot or
@@ -207,7 +215,11 @@ others still get their card.
 **What is refused.**
 
 - A press anywhere but a direct message: a group, a channel, a thread, a guild
-  channel. Cards are never sent there either, and an id in `setup_approvers` that
+  channel, a Slack multi-person DM (its conversation id is not a `D…` one), a
+  Discord group DM (channel type 3) or any interaction that is not a one-to-one DM
+  (channel type 1 or the bot-DM context). A Slack press from a different workspace
+  than the bot's own is refused. A Telegram press needs a private chat whose id is
+  the presser's own. Cards are never sent there either, and an id in `setup_approvers` that
   is not a user id (a group id, a Slack channel id) gets no card.
 - A press by someone who is not in `setup_approvers` of that channel entry, or
   whom the channel does not admit (not paired, not in `allowed_user_ids`).
@@ -215,37 +227,52 @@ others still get their card.
   once.
 - A press on a proposal that was already decided, expired or does not match the
   card's content hash. A button carries the proposal id and the first 16 hex
-  characters of the content hash, and the gateway recomputes the hash from the
-  stored proposal before it applies anything. A replayed button is refused: the
-  first press wins, once.
+  characters of the content hash as a short reference only; the protection is on the
+  gateway, which re-reads the stored proposal, recomputes its full hash and
+  approves that, not what the button says. A replayed button is refused: the first
+  press wins, once.
+- A proposal that only the console may decide (`requiresConsole`): it widens
+  `session_access`, or the requesting agent is changing its own definition, its own
+  routes or an `allow_agents` list that names it. Its cards have no buttons and say
+  "approve in the console"; a forged press, or a code, is refused with fixed wording,
+  and the service refuses a channel decision for it whatever the caller did. Everything
+  else is approvable from a DM.
 - Free text. "yes", "approve" or a reply to the card does nothing. Neither does
   anything an agent writes or runs: no agent turn, queued or woken, reaches the
   code that takes a press.
 
 **Channels without buttons (email).** The console or desktop app shows a one-time
-code for the proposal (the `setup.proposals.code` RPC; the card in the app arrives
-with the console cards for setup proposals). The approver sends
+code for the proposal (the `setup.proposals.code` RPC; the code card in the app arrives
+with the console cards for setup proposals, not with this change). The approver sends
+`/approve-setup`, the proposal id and the code, alone in one message from a listed
+address. The code is shown only in the console and is never sent over a channel, so
+only someone who holds the console can approve. It is single use, bound to that
+proposal, that channel and one approver (the console's mint binds it to the entry's
+only approver, or to the one it is asked for when there are several), valid for 10
+minutes or until the proposal expires, locked after five wrong tries, and at most
+three are issued per proposal. Only a salted hash is kept, in the gateway's memory,
+so a restart voids every code.
 
-```text
-/approve-setup sp_0123456789abcdef ABCD-EFGH
-```
+Only email takes a code; Telegram, Slack and Discord decide with the card's buttons.
+A message that contains `/approve-setup` anywhere, from anyone, never reaches an agent
+turn, a transcript or a slash command: the dispatcher answers it first, before the
+mention gate. An approver gets a fixed reply; anyone else gets none. The command is
+accepted only in a direct message that says so positively (the adapter reports
+`is_group: false` and the session is a direct one; a message with no `is_group` at all
+is not). Typed anywhere else, with a second line, trailing text or a mistyped id, it is
+refused and the channel's codes are voided.
 
-as the first line of an email from a listed address. The code is shown only in the
-console and is never sent over a channel, so only someone who holds the console
-can approve. It is single use, bound to that proposal and channel (and, if the
-operator asked for one, to one approver), valid for 10 minutes or until the
-proposal expires, locked after five wrong tries, and at most three are issued per
-proposal. Only a salted hash is kept, in the gateway's memory, so a restart voids
-every code. A code typed where others can read it (a group message) is voided. An
-email `From:` address can be forged, which is why the code, not the address,
-is the proof.
+An email `From:` address can be forged. The gateway relies on the mail provider's
+sender authentication (DKIM/SPF) for who sent a message; the code, not the address, is
+the proof, and a code is bound to one approver.
 
 The gateway remembers the cards it sent in memory only. After a restart an old card
 still works while its proposal is pending; once the proposal is decided the next
 press is refused and removes that card's buttons.
 
 `agentos doctor` reports `channel.<name>.setup_approver_not_admitted` (an
-approver the channel does not admit), `…setup_approver_invalid_id` (not a user
+approver the channel does not admit; it stays quiet when the pairing store cannot be
+read, since that is not evidence of a refusal), `…setup_approver_invalid_id` (not a user
 id), `…setup_approvers_no_buttons` (email: use the code) and
 `…setup_approvers_unsupported` (a channel type that cannot approve).
 
