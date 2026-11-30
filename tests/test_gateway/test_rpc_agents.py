@@ -403,6 +403,27 @@ async def test_agents_rpc_rejects_a_malformed_skills_value() -> None:
     assert cfg.agents[0].skills is None
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["web-research,summarize", "", {"a": 1}, 3])
+async def test_agents_rpc_rejects_a_skills_value_that_is_not_a_list(value: object) -> None:
+    """A string is not split over RPC: ``""`` must not silently mean "no skills"."""
+    cfg = GatewayConfig()
+    registry = AgentRegistry(cfg, persist_changes=False)
+    await registry.create_agent(agent_id="ops")
+
+    updated = await get_dispatcher().dispatch(
+        "r1", "agents.update", {"id": "ops", "skills": value}, _ctx(cfg, registry)
+    )
+    created = await get_dispatcher().dispatch(
+        "r2", "agents.create", {"id": "writer", "skills": value}, _ctx(cfg, registry)
+    )
+
+    assert updated.error is not None and created.error is not None
+    assert "list of skill names or null" in str(updated.error)
+    assert cfg.agents[0].skills is None
+    assert [entry.id for entry in cfg.agents] == ["ops"]
+
+
 # -- agents.bindings.* ---------------------------------------------------------
 
 
