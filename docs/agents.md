@@ -224,7 +224,9 @@ delegation_mode = "suggest"   # prefer | suggest | off
 
 Agent definitions, `subagents` and `[agents_defaults]` are the operator's: an
 agent cannot create agents, edit `subagents` / `allow_agents` /
-`delegation_mode`, or run the preset. `agents.create` and `agents.update`
+`delegation_mode`, or run the preset. It can ask for those changes with the
+`propose_setup` tool; nothing is written until the operator approves the request
+(see [Set up agents from chat](#set-up-agents-from-chat)). `agents.create` and `agents.update`
 accept a `subagents` object (operator and console only; an agent caller gets
 `agent.operator_required`), and `agentos agents add`, `delete`, `bind`,
 `unbind` and `team create` refuse to run inside an agent's own session (they
@@ -235,6 +237,52 @@ is refused as a whole root to an agent's connection, so no field under it
 Which sessions an agent may reach, and which agents may delegate to each
 other, is set in `[session_access]`; see
 [`sessions.md`](sessions.md#session-access).
+
+## Set up agents from chat
+
+When the user asks an agent to set up a team, a route or an agent, the agent does
+not change the config. It calls the `propose_setup` tool once with the whole plan:
+a list of typed changes that are applied together or not at all.
+
+| Change (`op`) | Fields | What it does |
+|---|---|---|
+| `agent.create` | `agent_id`, `name?`, `role?`, `description?`, `model?` | adds an `[[agents]]` entry; `role` seeds the bundled role files |
+| `team.create` | `prefix?`, `coordinator?` | the four-agent team preset, as `agentos agents team create` |
+| `binding.add` | `agent_id`, `match`, `comment?` | routes a chat to an agent |
+| `binding.remove` | `match`, `agent_id?` | stops a route |
+| `agent.set` | `agent_id`, `skills?`, `model?`, `delegation_mode?`, `allow_agents?` | changes an existing agent |
+| `session_access.set` | `visibility?`, `agent_to_agent?`, `allow_pairs?` | changes `[session_access]` |
+
+`match` takes `channel` (required), `account`, `peer_kind` (`direct` or `group`),
+`peer_id`, `guild_id` and `team_id`. A proposal holds at most 10 changes.
+
+Filing never writes config. The change is checked against a copy of the config:
+an unknown agent, a taken id, a route another rule already has, an unknown role
+or a field outside the list is refused at once. The exact diff and plain-language
+risk notes are computed from the config, not from the agent's words; for example
+`moves telegram group=-100 from main to ops` or `widens session access: visibility
+self -> all`. The proposal then waits as `pending` for 30 minutes, and an agent has
+at most five pending at a time. The agent tells the user it is waiting for their
+approval; the user decides it in the app or the web console.
+
+The operator sees the summary, the diff, the risks, the agents and channels
+affected, and the requesting agent and session. Approving applies the change
+through the same registry that `agentos agents` uses, records
+`created_via = "agent_proposal"` and `created_by` = the requesting agent, and
+keeps the decision on the proposal. Agent and routing changes take effect after a
+gateway restart; the result says so. Approval is refused when the content hash
+does not match, the proposal expired or was already decided, the config changed
+since it was filed (the proposal fails and the agent must propose again), or the
+change would leave an error-level doctor finding. A failed write changes nothing.
+
+The outcome is posted into the requesting chat as a notice. The notice asks for
+nothing and cannot decide anything: a decision is an operator RPC (see
+[`cli.md`](cli.md#setup-proposals-setupproposals)), refused on every connection an
+agent holds, including the exec window of a turn that a wake, a cron job or a
+queued message started. `propose_setup` is not available to subagents.
+
+Each proposal is approved on its own. Standing grants (approving a class of changes
+once) are not part of this.
 
 ## Use an Agent With Sessions
 
