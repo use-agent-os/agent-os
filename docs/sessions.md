@@ -363,7 +363,11 @@ allow_pairs = [["coordinator", "researcher"], ["coordinator", "writer"]]
   is kept with the task record and the goal, so it survives a gateway
   restart; a wake for a child an operator turn spawned stays the operator's.
   Text queued in `collect` mode with a different ceiling is never merged into
-  a pending turn.
+  a pending turn. A wake or continuation turn never starts from more than the
+  turn behind it, and one whose origin carried no ceiling carries none.
+  A turn an inbound hook starts (`/api/v1/hooks/agent`) is operator-class
+  under `[session_access]`: it runs as a web turn with no ceiling, on the
+  strength of the operator-issued hooks token.
 - Contexts that may not read private memory (group chats, cron, subagents)
   were already confined to their own session and its children; `self` narrows
   them further.

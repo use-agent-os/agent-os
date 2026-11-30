@@ -136,6 +136,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   gateway, and come back by themselves when it returns.
 
 ### Changed
+- **Wake and continuation turns run under the ceiling of the turn behind
+  them.** A subagent-completion wake, a background-command completion wake and
+  a goal continuation turn now run under the authority ceiling of the turn
+  that caused them, and `collect` queue mode no longer merges turns that carry
+  different ceilings. Only turns whose origin already carried a ceiling are
+  affected: spawned children (every one carries its spawner's, an operator's
+  included, so its own wakes now take it) and turns queued by `sessions_send`
+  or steer. Plain channel, web and cron turns carry no ceiling and are
+  unchanged. If the origin task row is gone the lookup finds no ceiling, as
+  before.
 - Desktop Files moved from a dialog over the window into the workspace
   panel, beside the chat. It now shows the workspace of the session's agent
   (it always showed `main`'s), refreshes by itself when the agent writes a
