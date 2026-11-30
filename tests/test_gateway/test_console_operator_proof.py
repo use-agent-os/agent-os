@@ -12,6 +12,7 @@ which the operator pastes into the console or carries in a link fragment) in its
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -258,4 +259,5 @@ def test_the_state_directory_is_the_only_place_the_secret_is_served_from(
 ) -> None:
     path = get_agent_surface().operator_file
     assert path is not None and path.read_text(encoding="utf-8").strip() == secret
-    assert oct(path.stat().st_mode & 0o777) == "0o600"
+    if sys.platform != "win32":  # POSIX modes do not apply on Windows
+        assert oct(path.stat().st_mode & 0o777) == "0o600"
