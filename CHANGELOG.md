@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- Approve setup proposals from chat. A channel entry takes `setup_approvers`, a
+  list of platform user ids (empty by default: off). When an agent files a setup
+  proposal, each approver gets a card in their **direct message** on Telegram
+  (inline keyboard), Slack (Block Kit buttons) or Discord (components): fixed
+  wording, the proposal id, the changes, the risk notes, the expiry, and the
+  agent's summary last as quoted plain text that renders no markup, link or
+  mention. Approve and Deny are accepted only from an approver the channel
+  admits, in a DM, once, before the proposal expires and only for the content
+  hash on the card; a free-text "yes" never approves. After a decision on any
+  surface the cards are rewritten as approved, denied or expired. Channels
+  without buttons (email) approve with `/approve-setup <id> <code>` and a
+  one-time code that only the console shows (`setup.proposals.code` RPC; hashed,
+  single use, 10 minutes, five tries). `agentos doctor` checks the approvers
+  (`channel.<name>.setup_approver_not_admitted`, `…_invalid_id`,
+  `…setup_approvers_no_buttons`, `…setup_approvers_unsupported`).
+  `setup_approvers` is operator-only: an agent's config write cannot change it.
+  See [`docs/channels.md`](docs/channels.md#approve-setup-proposals-from-chat).
+- The bundled `agentos` skill teaches agents to turn "set up a research team and
+  route my work group to it" into one `propose_setup` call, with six worked
+  examples, and to tell the user where to approve it.
+
+### Fixed
+- `docs/cli.md` said exec approval prompts on chat channels are sent only to
+  direct messages. They go to the chat the turn came from, a group included.
+  The text now says so; limiting them to DMs is a follow-up.
+
 ## [2026.11.30] - 2026-11-30
 
 ### Added

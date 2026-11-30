@@ -155,6 +155,96 @@ any config write (`config.set` / `patch` / `apply`, `onboarding.channel.upsert`)
 that adds an id to a channel's `allowed_user_ids`. It may still deny, revoke,
 or remove ids.
 
+## Approve Setup Proposals From Chat
+
+An agent that is asked to set up agents or routes files a *setup proposal* (see
+[Set up agents from chat](agents.md#set-up-agents-from-chat)). The operator
+normally approves it in the console or the desktop app. If you run AgentOS from a
+messaging app you can also approve it there, from a direct message with the bot.
+It is off until you list who may approve.
+
+Set `setup_approvers` on the channel entry: the platform user ids of the people
+who may approve or deny. Empty (the default) means no approval from that
+channel. It is your setting: an agent's config write cannot add, remove or change
+an approver (the same rule as `agent_id` or `api_base`).
+
+```toml
+[[channels.channels]]
+type = "telegram"
+name = "personal"
+token = "..."
+setup_approvers = ["123456789"]
+
+[[channels.channels]]
+type = "slack"
+name = "team"
+token = "xoxb-..."
+allowed_user_ids = ["U012ABCDEF"]
+setup_approvers = ["U012ABCDEF"]
+```
+
+```sh
+agentos channels edit team --field setup_approvers=U012ABCDEF
+```
+
+| Platform | `setup_approvers` holds | The card | The user must |
+| --- | --- | --- | --- |
+| Telegram | numeric user ids (message `@userinfobot`) | message with an inline keyboard in the private chat | have paired and started the bot once |
+| Slack | member ids such as `U012ABCDEF` (profile › ⋯ › Copy member ID) | Block Kit message with buttons in the app's direct message | be in `allowed_user_ids` (or paired); Interactivity must be on for the app |
+| Discord | numeric user ids (Developer Mode › Copy User ID) | message with buttons in a DM the bot opens | be in `allowed_user_ids` (or paired), share a server with the bot and allow DMs from it |
+| Email | addresses (lower case) | no card: use the one-time code below | be in `allowed_senders` |
+
+**What an approver sees.** When a proposal is filed, each approver gets one card
+in their direct message: the proposal id, the list of changes, the risk notes, the
+expiry, and the agent's summary last, quoted and labelled as untrusted text. The
+text is plain: nothing in it renders as markup, a link or a mention on any
+platform. Pressing **Approve** or **Deny** decides it; the gateway then rewrites
+every card ("Approved by telegram user 123456789", "Denied", "Expired"), also when
+the decision was made in the console. A person who has not started the bot or
+blocks DMs from it is skipped (the gateway logs `setup.channel_card_skipped`); the
+others still get their card.
+
+**What is refused.**
+
+- A press anywhere but a direct message: a group, a channel, a thread, a guild
+  channel. Cards are never sent there either, and an id in `setup_approvers` that
+  is not a user id (a group id, a Slack channel id) gets no card.
+- A press by someone who is not in `setup_approvers` of that channel entry, or
+  whom the channel does not admit (not paired, not in `allowed_user_ids`).
+  The list is read again at every press, so removing an approver takes effect at
+  once.
+- A press on a proposal that was already decided, expired or does not match the
+  card's content hash. A button carries the proposal id and the first 16 hex
+  characters of the content hash, and the gateway recomputes the hash from the
+  stored proposal before it applies anything. A replayed button is refused: the
+  first press wins, once.
+- Free text. "yes", "approve" or a reply to the card does nothing. Neither does
+  anything an agent writes or runs: no agent turn, queued or woken, reaches the
+  code that takes a press.
+
+**Channels without buttons (email).** The console or desktop app shows a one-time
+code for the proposal (the `setup.proposals.code` RPC; the card in the app arrives
+with the console cards for setup proposals). The approver sends
+
+```text
+/approve-setup sp_0123456789abcdef ABCD-EFGH
+```
+
+as the first line of an email from a listed address. The code is shown only in the
+console and is never sent over a channel, so only someone who holds the console
+can approve. It is single use, bound to that proposal and channel (and, if the
+operator asked for one, to one approver), valid for 10 minutes or until the
+proposal expires, locked after five wrong tries, and at most three are issued per
+proposal. Only a salted hash is kept, in the gateway's memory, so a restart voids
+every code. A code typed where others can read it (a group message) is voided. An
+email `From:` address can be forged, which is why the code, not the address,
+is the proof.
+
+`agentos doctor` reports `channel.<name>.setup_approver_not_admitted` (an
+approver the channel does not admit), `…setup_approver_invalid_id` (not a user
+id), `…setup_approvers_no_buttons` (email: use the code) and
+`…setup_approvers_unsupported` (a channel type that cannot approve).
+
 ## Email (IMAP/SMTP)
 
 The email channel needs no platform app registration — only IMAP and SMTP
