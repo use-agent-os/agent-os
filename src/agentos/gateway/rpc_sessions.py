@@ -2172,7 +2172,10 @@ async def _handle_sessions_reset(params: dict | None, ctx: RpcContext) -> dict[s
     # A reset starts a fresh conversation: the goal belongs to the old one.
     goal_service = get_goal_service()
     if goal_service is not None:
-        await goal_service.clear(key)
+        try:
+            await goal_service.clear(key)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("sessions.reset.goal_clear_failed", session_key=key, error=str(exc))
 
     turn_runner = ctx.turn_runner
     lock = get_session_lock(turn_runner, key)
