@@ -413,8 +413,9 @@ async def test_a_denial_in_the_console_closes_the_cards(rig: Rig) -> None:
     await rig.service.deny(view["id"], reason=None, decider=CONSOLE)
     await rig.approvals.drain()
 
-    assert "Denied by the operator in the console. Nothing changed." in (
-        rig.http.of("telegram", "editMessageText")[0]["json"]["text"]
+    assert (
+        "Denied by the operator in the console. Nothing changed."
+        in (rig.http.of("telegram", "editMessageText")[0]["json"]["text"])
     )
 
 
@@ -425,8 +426,9 @@ async def test_an_expired_proposal_closes_its_cards(rig: Rig) -> None:
     await rig.service.get(view["id"])  # any read sweeps the expired
     await rig.approvals.drain()
 
-    assert "Expired without a decision. Nothing changed." in (
-        rig.http.of("telegram", "editMessageText")[0]["json"]["text"]
+    assert (
+        "Expired without a decision. Nothing changed."
+        in (rig.http.of("telegram", "editMessageText")[0]["json"]["text"])
     )
     assert len(rig.http.of("discord", "message_edit")) == 1
 
@@ -442,7 +444,9 @@ async def test_a_proposal_that_fails_to_apply_closes_the_cards_with_a_fixed_reas
     assert (await rig.service.get(view["id"]))["status"] == "failed"
     text = rig.http.of("telegram", "editMessageText")[0]["json"]["text"]
     assert "Not applied: the config changed after it was filed. Nothing changed." in text
-    assert rig.answers("telegram") == ["The config changed after it was filed. Nothing was applied."]
+    assert rig.answers("telegram") == [
+        "The config changed after it was filed. Nothing was applied."
+    ]
 
 
 # ── Free text and agents never decide ────────────────────────────────────────

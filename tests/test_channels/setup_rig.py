@@ -122,9 +122,7 @@ class Rig:
         email_approvers: list[str] | None = None,
     ) -> Rig:
         rig = cls()
-        monkeypatch.setattr(
-            "agentos.gateway.config_persist.persist_config", lambda *a, **k: None
-        )
+        monkeypatch.setattr("agentos.gateway.config_persist.persist_config", lambda *a, **k: None)
         rig.cfg = GatewayConfig(
             channels={
                 "channels": [
@@ -133,7 +131,9 @@ class Rig:
                         "name": "telegram",
                         "token": "tg-test-token",
                         "setup_approvers": (
-                            [TELEGRAM_APPROVER] if telegram_approvers is None else telegram_approvers
+                            [TELEGRAM_APPROVER]
+                            if telegram_approvers is None
+                            else telegram_approvers
                         ),
                     },
                     {
@@ -213,7 +213,9 @@ class Rig:
         monkeypatch.setattr(
             slack_module.httpx,
             "AsyncClient",
-            lambda *a, **k: _REAL_CLIENT(transport=httpx.MockTransport(self._handler("slack_hook"))),
+            lambda *a, **k: _REAL_CLIENT(
+                transport=httpx.MockTransport(self._handler("slack_hook"))
+            ),
         )
 
         discord = DiscordChannel(
@@ -288,7 +290,10 @@ class Rig:
                     200,
                     json={
                         "ok": True,
-                        "result": {"message_id": 500 + self._counter, "chat": {"id": body["chat_id"]}},
+                        "result": {
+                            "message_id": 500 + self._counter,
+                            "chat": {"id": body["chat_id"]},
+                        },
                     },
                 )
             return httpx.Response(200, json={"ok": True, "result": True})
@@ -335,7 +340,11 @@ class Rig:
         return {"approve": row[0]["custom_id"], "deny": row[1]["custom_id"]}
 
     async def press_telegram(
-        self, token: str, *, user: str = TELEGRAM_APPROVER, chat_id: str | None = None,
+        self,
+        token: str,
+        *,
+        user: str = TELEGRAM_APPROVER,
+        chat_id: str | None = None,
         chat_type: str = "private",
     ) -> None:
         await self.telegram._handle_telegram_callback(
@@ -367,7 +376,11 @@ class Rig:
         await self.approvals.drain()
 
     async def press_discord(
-        self, token: str, *, user: str = DISCORD_APPROVER, guild_id: str | None = None,
+        self,
+        token: str,
+        *,
+        user: str = DISCORD_APPROVER,
+        guild_id: str | None = None,
         interaction_id: str = "int-1",
     ) -> None:
         data: dict[str, Any] = {

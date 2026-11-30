@@ -19,8 +19,8 @@ from agentos.gateway.access import ConnectionSurface
 from agentos.gateway.agent_surface import AgentBinding
 from agentos.gateway.auth import AccessContext
 from agentos.gateway.channel_dispatch import _answer_setup_code_command
-from agentos.gateway.rpc import RpcContext, get_dispatcher
 from agentos.gateway.routing import build_channel_route_envelope
+from agentos.gateway.rpc import RpcContext, get_dispatcher
 from tests.test_channels.setup_rig import EMAIL_APPROVER, Rig
 
 PID = "sp_0123456789abcdef"
@@ -285,7 +285,7 @@ async def test_a_sender_who_is_not_an_approver_is_refused_even_with_the_code(rig
     assert (await rig.service.get(view["id"]))["status"] == "pending"
 
 
-async def test_a_code_minted_for_one_approver_is_refused_for_another(
+async def test_a_code_minted_for_one_email_approver_is_refused_for_the_other(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     rig = await Rig.create(

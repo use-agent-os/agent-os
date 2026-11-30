@@ -65,8 +65,17 @@ def test_a_button_token_round_trips_and_fits_telegrams_limit() -> None:
 
 @pytest.mark.parametrize(
     "value",
-    [None, "", "approve:sp_x", f"setup:a:{PID}", f"setup:z:{PID}:{'0' * 16}", f"setup:a:{PID}:XYZ",
-     f"setup:a:sp_short:{'0' * 16}", f"setup:a:{PID}:{'0' * 16}:extra", 12],
+    [
+        None,
+        "",
+        "approve:sp_x",
+        f"setup:a:{PID}",
+        f"setup:z:{PID}:{'0' * 16}",
+        f"setup:a:{PID}:XYZ",
+        f"setup:a:sp_short:{'0' * 16}",
+        f"setup:a:{PID}:{'0' * 16}:extra",
+        12,
+    ],
 )
 def test_anything_but_a_strict_token_is_not_a_press(value: Any) -> None:
     assert cards.parse_button_token(value) is None

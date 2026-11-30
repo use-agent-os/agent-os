@@ -139,15 +139,15 @@ def test_an_agent_cannot_add_itself_as_an_approver(
 
 
 @pytest.mark.parametrize("via", RECOGNIZED)
-def test_an_agent_cannot_remove_or_swap_an_approver_either(
-    config: GatewayConfig, via: str
-) -> None:
+def test_an_agent_cannot_remove_or_swap_an_approver_either(config: GatewayConfig, via: str) -> None:
     config.channels = _with(config, {**TELEGRAM, "setup_approvers": ["111"]}).channels
     persist_config(config)
 
     for approvers in ([], ["222"], ["111", "222"]):
         with pytest.raises(ValueError, match="setup_approvers"):
-            commit_config(_ctx(config, via), _with(config, {**TELEGRAM, "setup_approvers": approvers}))
+            commit_config(
+                _ctx(config, via), _with(config, {**TELEGRAM, "setup_approvers": approvers})
+            )
     assert config.channels.channels[0].setup_approvers == ["111"]
     # Unrelated edits to the same entry stay allowed.
     commit_config(
