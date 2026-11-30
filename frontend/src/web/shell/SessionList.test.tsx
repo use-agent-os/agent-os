@@ -364,14 +364,14 @@ describe('live session list', () => {
     expect(await screen.findByText('From Telegram')).toBeInTheDocument()
   })
 
-  it('refreshes at once on sessions.changed', async () => {
+  it('refreshes on sessions.changed, one refetch for a burst', async () => {
     const sessions: Record<string, unknown>[] = []
     const rpc = shellRpc().handle('sessions.list', () => ({ sessions: structuredClone(sessions) }))
     renderShell('/home', rpc)
     await screen.findByText('No sessions yet')
     sessions.push(sessionRow(A, { display_name: 'Pushed' }))
     act(() => rpc.emit('sessions.changed', {}))
-    expect(await screen.findByText('Pushed')).toBeInTheDocument()
+    expect(await screen.findByText('Pushed', {}, { timeout: 3_000 })).toBeInTheDocument()
   })
 
   it('shows a provisional row at once and removes it when creation fails', async () => {

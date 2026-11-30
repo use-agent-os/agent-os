@@ -15,6 +15,12 @@ import type { SessionRow } from './session-list'
 
 export const SESSIONS_QUERY_KEY = ['sessions', 'list'] as const
 export const SESSIONS_REFRESH_MS = 5_000
+/**
+ * `sessions.changed` of any session reaches a connection that subscribed to
+ * all of them (the Session tab does), and each refetch is the whole list: a
+ * burst of events asks for one refetch, a moment after the last quiet one.
+ */
+export const SESSIONS_CHANGED_THROTTLE_MS = 1_500
 /** Slack for a session created while a list was in flight. */
 const LIST_RACE_MS = 10_000
 
@@ -31,6 +37,27 @@ export async function fetchSessions(rpc: WsRpcClient): Promise<SessionRow[]> {
     includePinned: true,
   })
   return (data?.sessions ?? []).filter((row): row is SessionRow => typeof row?.key === 'string')
+}
+
+/**
+ * Run `run` once, `SESSIONS_CHANGED_THROTTLE_MS` after the first of a burst
+ * of `sessions.changed` events (trailing: an event never waits longer).
+ * Returns the unsubscribe, which also drops a pending run.
+ */
+export function onSessionsChanged(rpc: WsRpcClient, run: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const off = rpc.on('sessions.changed', () => {
+    if (timer) return
+    timer = setTimeout(() => {
+      timer = null
+      run()
+    }, SESSIONS_CHANGED_THROTTLE_MS)
+  })
+  return () => {
+    off()
+    if (timer) clearTimeout(timer)
+    timer = null
+  }
 }
 
 function subscribeVisibility(onChange: () => void): () => void {
@@ -83,7 +110,7 @@ export function useSessionsList() {
 
   useEffect(
     () =>
-      rpc.on('sessions.changed', () => {
+      onSessionsChanged(rpc, () => {
         void queryClient.invalidateQueries({ queryKey: SESSIONS_QUERY_KEY })
       }),
     [rpc, queryClient],
