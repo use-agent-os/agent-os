@@ -216,7 +216,9 @@ types.
 - **Which agent.** The panel follows the conversation on screen, including a
   new one not sent yet, and that conversation's agent: a chat with the
   `research` agent shows `research`'s workspace and that chat's browser. The
-  agent's id is in the panel's header. With no conversation open, Files
+  agent's id is in the panel's header; in a panel narrower than about
+  410 px only the agent's mark is left there, with the id in its tooltip.
+  With no conversation open, Files
   shows the `main` agent, and Browser and Session ask you to open a
   conversation.
 - **Other sheets.** Opening Scheduled jobs, Skills or Settings closes the
@@ -267,7 +269,9 @@ What the conversation did beyond its transcript, in two groups. It is the
 same view as the web console's [Session tab](web-ui.md#session-tab), drawn
 with the desktop's own controls.
 
-![The Session tab beside a chat: Changes +83 −6 and three finished subagents](assets/desktop-session-panel/desktop-session-panel-dark.png)
+![The Session tab beside a chat whose transcript shows the three finished subagents' cards: Changes +83 −6 and the same three subagents, each with the avatar its card has](assets/desktop-session-panel/desktop-session-panel-dark.png)
+
+![The same window in the light appearance](assets/desktop-session-panel/desktop-session-panel-light.png)
 
 - **Environment.** One row, **Changes**, with the lines added and removed in
   the agent's workspace since this conversation's first checkpoint
@@ -293,10 +297,14 @@ with the desktop's own controls.
   one you came from. Up, Down, Home and End move between rows. A long list
   loads 100 at a time: the next page loads by itself once when **Show more**
   scrolls into view, and after that on a press.
-- **The avatar** is a small robot face drawn from the subagent's session
-  key, so the same subagent has the same face every time, here and in the
-  web console. Nothing is downloaded for it. It is decoration: VoiceOver
-  reads a row as its label, its status and its duration.
+- **The avatar** is a small robot face on a coloured tile, drawn from the
+  subagent's session key and from nothing else: the same subagent has the
+  same face every time, whatever the other subagents are and however many
+  have loaded, here, on the card the transcript shows when it finishes, and
+  in the web console. Two subagents can share a tile colour; their faces
+  tell them apart. Nothing is downloaded for it. It is decoration: VoiceOver
+  reads a row as its label, its status and its duration. (A coding harness's
+  card in the transcript keeps the harness's own mark.)
 - **It keeps up.** The list refreshes when a subagent starts, changes state
   or finishes, and the changes after each of the agent's tool calls, with a
   slow poll behind both while the tab is showing. Nothing is polled and
@@ -309,7 +317,7 @@ with the desktop's own controls.
 | --- | --- | --- |
 | ![Nine subagents: done, failed, cancelled, running and queued, dark](assets/desktop-session-panel/desktop-session-avatars-dark.png) | ![The same list in the light appearance](assets/desktop-session-panel/desktop-session-avatars-light.png) | ![The changed files above the selected file's diff](assets/desktop-session-panel/desktop-session-changes-dark.png) |
 
-| No subagents yet | A 340 px panel | Changes at 340 px | Two workspaces |
+| No subagents yet | A 340 px panel (the agent's mark stands for its id) | Changes at 340 px | Two workspaces |
 | --- | --- | --- | --- |
 | ![Empty Session tab](assets/desktop-session-panel/desktop-session-empty-dark.png) | ![The list in the narrowest panel](assets/desktop-session-panel/desktop-session-narrow-dark.png) | ![The changes view in the narrowest panel](assets/desktop-session-panel/desktop-session-narrow-changes-dark.png) | ![Changes of a conversation with two workspaces](assets/desktop-session-panel/desktop-session-changes-multiroot-dark.png) |
 
