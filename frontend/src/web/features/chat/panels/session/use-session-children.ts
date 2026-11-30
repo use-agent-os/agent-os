@@ -1,5 +1,11 @@
-import { useInfiniteQuery, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+  type QueryClient,
+} from '@tanstack/react-query'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useRpc } from '@/app/providers'
 import { usePageVisible, useGatewayMethods } from '@/lib/gateway-methods'
 import type { WsRpcClient } from '@/lib/ws-rpc'
@@ -31,6 +37,15 @@ export function methodMissing(error: unknown): boolean {
   return (error as { code?: unknown } | null)?.code === 'METHOD_NOT_FOUND'
 }
 
+/**
+ * A caller refused for this session (FORBIDDEN: an agent's connection asking
+ * about another's). The method exists; it is an error to show, never a gap
+ * to hide, and asking again will not change the answer.
+ */
+function refused(error: unknown): boolean {
+  return methodMissing(error) || (error as { code?: unknown } | null)?.code === 'FORBIDDEN'
+}
+
 function offers(methods: readonly string[] | null, method: string): boolean {
   return methods ? methods.includes(method) : true
 }
@@ -39,60 +54,86 @@ function offers(methods: readonly string[] | null, method: string): boolean {
 
 interface Subscription {
   count: number
-  release(): void
+  /** The gateway holds a subscription for this connection (as far as we know). */
+  subscribed: boolean
+  /** Every subscribe and unsubscribe runs in this order, one at a time. */
+  chain: Promise<void>
+  offHello: (() => void) | null
 }
 
 const subscriptions = new WeakMap<object, Subscription>()
+
+function reconcile(rpc: WsRpcClient, entry: Subscription): void {
+  entry.chain = entry.chain.then(async () => {
+    if (entry.count > 0) {
+      if (entry.subscribed) return
+      await rpc.waitForConnection()
+      // The last holder may have let go while the connection was coming up.
+      if (entry.count === 0) return
+      await rpc.call('sessions.subscribe', {})
+      entry.subscribed = true
+    } else if (entry.subscribed) {
+      entry.subscribed = false
+      await rpc.call('sessions.unsubscribe', {})
+    }
+  })
+  entry.chain = entry.chain.catch(() => undefined)
+}
 
 /**
  * `sessions.changed` for a session other than the open one (its children)
  * only reaches connections that asked for every session's changes. Ask once
  * per connection while any holder needs it, again after a reconnect, and
- * stop asking when the last holder lets go.
+ * stop asking when the last holder lets go. The two calls never overtake each
+ * other, so letting go before the connection is up sends no unsubscribe ahead
+ * of its subscribe, and a first hello does not subscribe twice.
  */
 export function retainSessionsSubscription(rpc: WsRpcClient): () => void {
   let entry = subscriptions.get(rpc)
   if (!entry) {
-    const ask = () => {
-      void rpc
-        .waitForConnection()
-        .then(() => rpc.call('sessions.subscribe', {}))
-        .catch(() => undefined)
-    }
-    const offHello = rpc.on('_hello', ask)
-    ask()
-    entry = {
-      count: 0,
-      release: () => {
-        offHello()
-        void Promise.resolve(rpc.call('sessions.unsubscribe', {})).catch(() => undefined)
-      },
-    }
+    entry = { count: 0, subscribed: false, chain: Promise.resolve(), offHello: null }
     subscriptions.set(rpc, entry)
   }
   const held = entry
   held.count += 1
+  if (held.count === 1) {
+    // A new connection starts with no subscription.
+    held.offHello = rpc.on('_hello', () => {
+      held.subscribed = false
+      reconcile(rpc, held)
+    })
+    reconcile(rpc, held)
+  }
   let released = false
   return () => {
     if (released) return
     released = true
     held.count -= 1
     if (held.count > 0) return
-    subscriptions.delete(rpc)
-    held.release()
+    held.offHello?.()
+    held.offHello = null
+    reconcile(rpc, held)
   }
 }
 
 /* ── Clock ────────────────────────────────────────────────────────────── */
 
-/** Now, in epoch ms, ticking every `stepMs` while `enabled`; frozen otherwise. */
+/**
+ * Now, in epoch ms, ticking every `stepMs` while `enabled` and the page is in
+ * front; frozen (and no timer at all) otherwise. It reads the clock again when
+ * it starts, so a value left from before is never shown.
+ */
 export function useNow(enabled: boolean, stepMs = 1000): number {
   const [now, setNow] = useState(() => Date.now())
+  const visible = usePageVisible()
+  const ticking = enabled && visible
   useEffect(() => {
-    if (!enabled) return
+    if (!ticking) return
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- re-read the external clock when ticking resumes, so a stale value is never shown
+    setNow(Date.now())
     const id = window.setInterval(() => setNow(Date.now()), stepMs)
     return () => window.clearInterval(id)
-  }, [enabled, stepMs])
+  }, [ticking, stepMs])
   return now
 }
 
@@ -172,9 +213,7 @@ export function useSessionChildren(sessionKey: string, active: boolean): Session
     },
     getNextPageParam: (last) =>
       last?.has_more ? (last.offset ?? 0) + (last.children?.length ?? 0) : undefined,
-    retry: (count, error) => !methodMissing(error) && count < 2,
-    refetchInterval: (q) => (live && !methodMissing(q.state.error) ? SESSIONS_REFRESH_MS : false),
-    refetchIntervalInBackground: false,
+    retry: (count, error) => !refused(error) && count < 2,
   })
 
   const viaRpc =
@@ -229,6 +268,41 @@ export function useSessionChildren(sessionKey: string, active: boolean): Session
     }
   }, [live, rpc, queryClient, sessionKey, methods, viaRpc])
 
+  // A poll asks for the first page only and swaps it in: the later pages are
+  // read when they are asked for and when an event invalidates the lot.
+  const { hasNextPage, isFetchingNextPage, fetchNextPage } = query
+  const polling = live && viaRpc && !methodMissing(query.error)
+  useEffect(() => {
+    if (!polling) return
+    const id = window.setInterval(() => {
+      if (queryClient.isFetching({ queryKey: childrenQueryKey(sessionKey) }) > 0) return
+      void rpc
+        .call<ChildrenPageWire>('sessions.children', {
+          key: sessionKey,
+          limit: CHILDREN_PAGE,
+          offset: 0,
+        })
+        .then((page) =>
+          queryClient.setQueryData<InfiniteData<ChildrenPageWire, number>>(
+            childrenQueryKey(sessionKey),
+            (old) => (old ? { ...old, pages: [page, ...old.pages.slice(1)] } : old),
+          ),
+        )
+        .catch(() => undefined)
+    }, SESSIONS_REFRESH_MS)
+    return () => window.clearInterval(id)
+  }, [polling, rpc, queryClient, sessionKey])
+
+  // One function for the life of the hook, so an observer on it is not rebuilt each render.
+  const more = useRef({ viaRpc, hasNextPage, isFetchingNextPage, fetchNextPage })
+  useEffect(() => {
+    more.current = { viaRpc, hasNextPage, isFetchingNextPage, fetchNextPage }
+  })
+  const loadMore = useCallback(() => {
+    const m = more.current
+    if (m.viaRpc && m.hasNextPage && !m.isFetchingNextPage) void m.fetchNextPage()
+  }, [])
+
   const first = query.data?.pages[0]
   let phase: LoadPhase
   if (!viaRpc) phase = list.isPending ? 'loading' : list.isError && !list.data ? 'error' : 'ready'
@@ -239,9 +313,7 @@ export function useSessionChildren(sessionKey: string, active: boolean): Session
     total: viaRpc ? Math.max(Number(first?.total ?? 0), children.length) : children.length,
     hasMore: viaRpc && query.hasNextPage,
     loadingMore: viaRpc && query.isFetchingNextPage,
-    loadMore: () => {
-      if (viaRpc && query.hasNextPage && !query.isFetchingNextPage) void query.fetchNextPage()
-    },
+    loadMore,
     phase,
     error: viaRpc ? query.error : list.error,
     retry: () => void (viaRpc ? query.refetch() : list.refetch()),
@@ -284,7 +356,7 @@ export function useSessionChanges(sessionKey: string, active: boolean): SessionC
       await rpc.waitForConnection()
       return rpc.call<ChangesSummaryWire>('checkpoints.summary', { key: sessionKey })
     },
-    retry: (count, error) => !methodMissing(error) && count < 2,
+    retry: (count, error) => !refused(error) && count < 2,
     refetchInterval: (q) => (live && !methodMissing(q.state.error) ? CHANGES_REFRESH_MS : false),
     refetchIntervalInBackground: false,
   })
@@ -326,5 +398,10 @@ export function useSessionChanges(sessionKey: string, active: boolean): SessionC
   }
 }
 
-export const diffQueryKey = (key: string, file: string, computedAt: unknown) =>
-  ['session-panel', 'diff', key, file, computedAt ?? null] as const
+/**
+ * A file's diff, keyed by what it depends on (the file and its status and
+ * counts), not by when the summary was computed: the summary is recomputed
+ * every few seconds and the open diff must not reload each time.
+ */
+export const diffQueryKey = (key: string, file: string, signature: string) =>
+  ['session-panel', 'diff', key, file, signature] as const
