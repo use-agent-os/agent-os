@@ -625,7 +625,12 @@ function SessionItem(props: ItemProps) {
   const rpc = useRpc()
   const queryClient = useQueryClient()
   const navigate = useNavigate()
-  const title = sessionTitle(row)
+  // A subagent's row, wherever it is drawn (nested, or at the top level when
+  // its parent is not loaded): its label, as the Session tab names it. That
+  // is what the row is called in its menu, its dialogs and its rename field.
+  const subagent = sessionParent(row) !== null
+  const label = subagent ? sessionRowLabel(row) : null
+  const title = label ?? sessionTitle(row)
   const running = sessionIsRunning(row)
   const pinned = sessionPinned(row)
   // Collapsed until asked. Opened for the session on screen, once for each
@@ -678,6 +683,13 @@ function SessionItem(props: ItemProps) {
 
   const submitRename = async () => {
     const name = renameValue.trim()
+    // Saved as it was opened, the field holds what the row shows, which for
+    // a subagent is its label and not its name: nothing to send.
+    if (name === title.trim()) {
+      setRenaming(false)
+      setError(null)
+      return
+    }
     setBusy(true)
     setError(null)
     try {
@@ -850,10 +862,6 @@ function SessionItem(props: ItemProps) {
   const current = currentKey === row.key
   // An unnamed session reads "New conversation" with its short id beside the
   // agent, as the chat header does; the id is never the headline.
-  // A subagent's row, wherever it is drawn (nested, or at the top level when
-  // its parent is not loaded): its label, as the Session tab names it.
-  const subagent = sessionParent(row) !== null
-  const label = subagent ? sessionRowLabel(row) : null
   const headline = label ? { title: label, id: keyLabel(row.key) } : sessionHeadline(row)
   const channel = sessionChannel(row)
   const agent = sessionAgent(row)

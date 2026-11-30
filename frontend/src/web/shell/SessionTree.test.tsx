@@ -1,6 +1,6 @@
 import '@/test/web'
 import { readFileSync } from 'node:fs'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import { beforeEach, describe, expect, it } from 'vitest'
@@ -10,6 +10,7 @@ import { avatarFor, avatarId } from '@/lib/subagent-avatar'
 import { renderShell, resetShellState, sessionRow, shellRpc, NOW } from '@/test/web-shell'
 import { SubagentRow } from '@/web/features/chat/panels/session/SubagentRow'
 import { sessionKeyToPath } from './session-url'
+import { useShell } from './shell-store'
 
 beforeEach(resetShellState)
 
@@ -333,6 +334,113 @@ describe('filters', () => {
     await waitFor(() => expect(item(C_DONE)).not.toBeNull())
     await user.click(within(item(P)!).getByRole('button', { name: 'Hide child sessions' }))
     expect(item(C_DONE)).toBeNull()
+  })
+})
+
+describe('renaming a subagent', () => {
+  async function openRename(user: ReturnType<typeof userEvent.setup>) {
+    await openParent(user)
+    // The row's menu and dialogs call it what the row shows.
+    await user.click(screen.getByRole('button', { name: 'Actions for Compare pricing tiers' }))
+    await user.click(
+      within(await screen.findByRole('menu')).getByRole('menuitem', { name: 'Rename' }),
+    )
+    return screen.getByRole('textbox', { name: 'Session name' })
+  }
+
+  it('starts from the label the row shows and sends nothing when saved untouched', async () => {
+    const user = userEvent.setup()
+    const rpc = shellRpc(family()).handle('sessions.rename', { ok: true })
+    renderShell('/home', rpc)
+    const field = await openRename(user)
+    expect(field).toHaveValue('Compare pricing tiers')
+    await user.type(field, '{Enter}')
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Session name' })).toBeNull())
+    expect(rpc.callsTo('sessions.rename')).toEqual([])
+    expect(within(rowLink(C_DONE)).getByText('Compare pricing tiers')).toBeInTheDocument()
+  })
+
+  it('sends what was typed over the label', async () => {
+    const user = userEvent.setup()
+    const rpc = shellRpc(family()).handle('sessions.rename', { ok: true })
+    renderShell('/home', rpc)
+    const field = await openRename(user)
+    await user.clear(field)
+    await user.type(field, 'Pricing table{Enter}')
+    await waitFor(() =>
+      expect(rpc.callsTo('sessions.rename')).toEqual([{ key: C_DONE, name: 'Pricing table' }]),
+    )
+  })
+})
+
+describe('the filter menu’s facets', () => {
+  const C_OTHER_AGENT = 'agent:research:subagent:5c2e11d9'
+  const rows = () => [
+    ...family().map((r) => (r.key === C_DONE ? { ...r, project_id: 'p1' } : r)),
+    sub(C_OTHER_AGENT, P, 'Survey the field', 'succeeded', 8 * MIN),
+  ]
+  const nestedUnder = (parent: string) =>
+    [...item(parent)!.querySelectorAll(':scope > ul > li')].map((li) =>
+      li.getAttribute('data-session-key'),
+    )
+
+  it('an agent filter keeps that agent’s subagent under its parent, kept to carry it', async () => {
+    renderShell('/home', shellRpc(rows()))
+    await screen.findByRole('link', { name: /Launch plan review/ })
+    act(() => useShell.getState().setFilters({ agent: 'research' }))
+    await waitFor(() => expect(item(C_OTHER_AGENT)).not.toBeNull())
+    // The parent is another agent's: there for context, opened, with only the match.
+    expect(nestedUnder(P)).toEqual([C_OTHER_AGENT])
+    expect(within(rowLink(C_OTHER_AGENT)).getByText('Survey the field')).toBeInTheDocument()
+    expect(item(OTHER)).toBeNull()
+    expect(document.querySelectorAll('li[data-session-key]')).toHaveLength(2)
+  })
+
+  it('a project filter keeps the subagent filed there under its parent', async () => {
+    renderShell('/home', shellRpc(rows()))
+    await screen.findByRole('link', { name: /Launch plan review/ })
+    act(() => useShell.getState().setFilters({ project: 'p1' }))
+    await waitFor(() => expect(item(C_DONE)).not.toBeNull())
+    expect(nestedUnder(P)).toEqual([C_DONE])
+    expect(item(OTHER)).toBeNull()
+    // With the words of a search on top, both must hold.
+    act(() => useShell.getState().setFilters({ text: 'guide' }))
+    await waitFor(() => expect(item(P)).toBeNull())
+    act(() => useShell.getState().setFilters({ text: 'pricing' }))
+    await waitFor(() => expect(item(C_DONE)).not.toBeNull())
+  })
+})
+
+describe('a parent that is deleted', () => {
+  it('leaves its subagents as rows of their own, still told as subagents', async () => {
+    const user = userEvent.setup()
+    const sessions = family()
+    const rpc = shellRpc()
+      .handle('sessions.list', () => ({ sessions: structuredClone(sessions) }))
+      .handle('sessions.delete', (p: { key?: string }) => {
+        sessions.splice(
+          sessions.findIndex((s) => s.key === p.key),
+          1,
+        )
+        return { deleted: [p.key], errors: [] }
+      })
+    renderShell('/home', rpc)
+    await user.click(await screen.findByRole('button', { name: 'Actions for Launch plan review' }))
+    await user.click(
+      within(await screen.findByRole('menu')).getByRole('menuitem', { name: 'Delete' }),
+    )
+    const dialog = await screen.findByRole('alertdialog')
+    await user.click(within(dialog).getByRole('button', { name: /Delete/ }))
+    await waitFor(() => expect(item(P)).toBeNull())
+    await waitFor(() => expect(avatarOf(C_DONE)).not.toBeNull())
+    const top = [...document.querySelectorAll('section > ul > li')].map((li) =>
+      li.getAttribute('data-session-key'),
+    )
+    // Newest first like any session; the grandchild still under its own parent.
+    expect(top).toEqual([C_RUN, C_WAIT, C_FAIL, C_STOP, C_DONE, OTHER])
+    expect(within(rowLink(C_DONE)).getByText('Compare pricing tiers')).toBeInTheDocument()
+    expect(rowLink(C_RUN)).toHaveTextContent('1')
+    expect(item(G)).toBeNull()
   })
 })
 
