@@ -37,6 +37,18 @@ TEAM_PRESET = "team"
 
 _ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
+#: Windows device names: a directory called one of these cannot be created there.
+_RESERVED_NAMES = frozenset(
+    {
+        "con",
+        "prn",
+        "aux",
+        "nul",
+        *(f"com{i}" for i in range(1, 10)),
+        *(f"lpt{i}" for i in range(1, 10)),
+    }
+)
+
 
 class UnknownRoleError(ValueError):
     """Raised for a role name the package does not bundle."""
@@ -109,13 +121,21 @@ def _write_new_file(path: Path, text: str) -> bool:
     ``O_NOFOLLOW`` a symlink planted between the check and the open, so the
     write can only ever create a regular file at exactly *path*.
     """
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_BINARY", 0)  # Windows: no CRLF translation
+    )
     try:
         fd = os.open(path, flags, 0o644)
     except FileExistsError:
         return False
     try:
-        os.write(fd, text.encode("utf-8"))
+        data = memoryview(text.encode("utf-8"))
+        while data:
+            data = data[os.write(fd, data) :]
     finally:
         os.close(fd)
     return True
@@ -231,6 +251,8 @@ def validate_team_id(agent_id: str) -> str:
             f"Invalid agent id {agent_id!r}: use lowercase letters, digits, '-' and '_' "
             "(and not 'main')"
         )
+    if normalized.split(".")[0] in _RESERVED_NAMES:
+        raise ValueError(f"Invalid agent id {agent_id!r}: {normalized!r} is a reserved device name")
     return normalized
 
 
