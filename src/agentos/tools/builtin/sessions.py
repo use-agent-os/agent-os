@@ -274,7 +274,9 @@ async def _session_visibility_denial(
     if own and target == own:
         return None
     visibility = getattr(access, "visibility", "all")
-    in_tree = await _session_in_caller_scope(mgr, ctx, target)
+    # The same ``spawned_by`` link ``sessions_list`` walks, so what a caller can
+    # read is what it is listed.
+    in_tree = await _session_in_caller_scope(mgr, ctx, target, legacy_parent=False)
     if visibility == "self":
         if in_tree and child_answer:
             return None
@@ -391,8 +393,14 @@ def _row_field(row: object, name: str) -> Any:
     return getattr(row, name, None)
 
 
-async def _session_in_caller_scope(mgr: Any, ctx: ToolContext | None, session_key: str) -> bool:
+async def _session_in_caller_scope(
+    mgr: Any, ctx: ToolContext | None, session_key: str, *, legacy_parent: bool = True
+) -> bool:
     """Whether *session_key* is the caller's own session or one it spawned.
+
+    A row with no ``spawned_by`` falls back to ``parent_session_key`` unless
+    *legacy_parent* is off (``[session_access]`` is, as the listing only
+    follows ``spawned_by``).
 
     Contexts that may not read private memory (group/channel chats, cron,
     subagents) are confined to this scope by the transcript and send tools,
@@ -412,7 +420,9 @@ async def _session_in_caller_scope(mgr: Any, ctx: ToolContext | None, session_ke
             return False
         if row is None:
             return False
-        parent = _row_field(row, "spawned_by") or _row_field(row, "parent_session_key")
+        parent = _row_field(row, "spawned_by") or (
+            _row_field(row, "parent_session_key") if legacy_parent else None
+        )
         if not isinstance(parent, str) or not parent:
             return False
         current = canonicalize_session_key(parent)

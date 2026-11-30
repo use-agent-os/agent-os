@@ -684,3 +684,24 @@ async def test_non_default_policy_refuses_the_same_queued_console_turn(
     with pytest.raises(SafeToolError, match="allow_agents"):
         await _as(_queued_console_ctx(), sessions_tool.sessions_send, RESEARCH_MAIN, "hi")
     assert manager.injected == []
+
+
+@pytest.mark.asyncio
+async def test_listing_and_reading_agree_on_what_a_caller_spawned(
+    manager: _Manager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A row that only carries ``parent_session_key`` is not in the listed tree
+    # (listing follows ``spawned_by``), so it is not readable through the tree
+    # either; one with ``spawned_by`` is both.
+    manager.rows["agent:research:subagent:legacy"] = {
+        **_row("agent:research:subagent:legacy", "research"),
+        "parent_session_key": OPS_MAIN,
+    }
+    _configure(monkeypatch, visibility="tree")
+    ctx = _ctx()
+    listed = await _listed(ctx)
+    assert "agent:research:subagent:legacy" not in listed
+    with pytest.raises(ToolError, match="Session not found"):
+        await _history(ctx, "agent:research:subagent:legacy")
+    assert OPS_CROSS_CHILD in listed
+    assert (await _history(ctx, OPS_CROSS_CHILD))["session_key"] == OPS_CROSS_CHILD
