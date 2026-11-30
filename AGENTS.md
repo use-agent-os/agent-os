@@ -40,7 +40,8 @@ RAM; cap it with `-n <k>` (e.g. `-n 6`).
 ### CI layout
 
 - `ubuntu-quality` (ruff, mypy, metric-name and leak smoke checks, wheel
-  build), `frontend-check` (`npm --prefix frontend run check`),
+  build), `frontend-check` (`npm --prefix frontend run check`), `desktop`
+  (`npm --prefix desktop run check`, see the desktop lane below),
   `release-packaging`, and `workflow-lint` run as separate jobs.
 - Tests run as timing-balanced shards: 3 on Ubuntu (`--shard 1/3` … `3/3`)
   and 4 on Windows (`1/4` … `4/4`, pull requests only), each with
@@ -134,8 +135,9 @@ Layout:
   `frontend/src/views/**` are shared with the desktop app, which imports them
   through its `@/` alias: `views/**` keeps the `logic.ts` helpers and the
   legacy chat components only the desktop still renders. Changing any of them
-  means also running `npm --prefix desktop run check`. New web UI goes under
-  `web/`, not `views/`.
+  means also running `npm --prefix desktop run check`; CI's `desktop` job runs
+  it on every pull request that changes them. New web UI goes under `web/`,
+  not `views/`.
 - `node frontend/scripts/ui-closure.mjs` lists files neither the web console
   nor the desktop reaches; delete those with their tests rather than keep them.
 - `docs/web-ui.md` is pinned by `*-doc.test.ts` files under `frontend/src/web`
@@ -190,6 +192,11 @@ and must not end up looking like the web console.
 - Touched `desktop/**`? Run `cd desktop && npm run check` (tsc for node + web
   targets, eslint, prettier, vitest) before committing. Touching
   `frontend/src` from a desktop change means running the frontend gate too.
+- CI's `desktop` job runs that check on Ubuntu whenever `desktop/**`, the
+  console source outside `frontend/src/web/`, or the console's `package*.json`
+  changes. It installs with `npm ci --force --ignore-scripts` because the
+  manifest declares `os: darwin`. It is a check only: the app still ships from
+  the macOS release workflow.
 - Not part of the Python wheel or `build_control_ui.py`; packaging is
   `cd desktop && npm run package:mac`.
 - The renderer must never import `electron` or Node APIs; everything crosses

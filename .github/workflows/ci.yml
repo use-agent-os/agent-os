@@ -32,6 +32,7 @@ jobs:
       dependency_changed: ${{ steps.classify.outputs.dependency_changed }}
       release_changed: ${{ steps.classify.outputs.release_changed }}
       frontend_changed: ${{ steps.classify.outputs.frontend_changed }}
+      desktop_changed: ${{ steps.classify.outputs.desktop_changed }}
     steps:
       # Full history keeps the PR merge base reachable; blob:none skips file
       # contents, which a name-only diff does not read.
@@ -252,6 +253,46 @@ jobs:
       - name: Check frontend source
         shell: bash
         run: npm --prefix frontend run check
+
+  # The desktop check (tsc for the node and web targets, eslint, prettier,
+  # vitest) runs on Linux although the app is macOS-only: desktop/ declares
+  # `"os": ["darwin"]`, which npm refuses to install here, so --force skips
+  # that check, and --ignore-scripts skips the macOS signing postinstall and
+  # the Electron binary download, which type-checking and vitest do not need.
+  # The renderer imports the console's source through `@/` (frontend/src), so
+  # the console's own dependencies are installed first.
+  desktop:
+    name: Desktop app check
+    needs: classify-changes
+    if: needs.classify-changes.outputs.desktop_changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          lfs: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            desktop/package-lock.json
+            frontend/package-lock.json
+
+      - name: Install console dependencies
+        shell: bash
+        run: npm --prefix frontend ci
+
+      - name: Install desktop dependencies
+        shell: bash
+        run: npm --prefix desktop ci --force --ignore-scripts
+
+      - name: Check desktop app
+        shell: bash
+        run: npm --prefix desktop run check
 
   # The suite is split into timing-balanced shards (tests/ci_shard.py, timings
   # in .github/ci-test-timings.json), one runner each. Within a shard it is
@@ -641,6 +682,7 @@ jobs:
       - workflow-lint
       - ubuntu-quality
       - frontend-check
+      - desktop
       - ubuntu-tests
       - windows-compat
       - release-packaging
@@ -677,6 +719,7 @@ jobs:
           workflow_lint_result="${{ needs.workflow-lint.result }}"
           ubuntu_result="${{ needs.ubuntu-quality.result }}"
           frontend_result="${{ needs.frontend-check.result }}"
+          desktop_result="${{ needs.desktop.result }}"
           ubuntu_tests_result="${{ needs.ubuntu-tests.result }}"
           windows_result="${{ needs.windows-compat.result }}"
           release_result="${{ needs.release-packaging.result }}"
@@ -687,16 +730,18 @@ jobs:
           dependency_changed="${{ needs.classify-changes.outputs.dependency_changed }}"
           release_changed="${{ needs.classify-changes.outputs.release_changed }}"
           frontend_changed="${{ needs.classify-changes.outputs.frontend_changed }}"
+          desktop_changed="${{ needs.classify-changes.outputs.desktop_changed }}"
 
           printf 'classify-changes: %s\n' "${classify_result}"
           printf 'workflow-lint: %s\n' "${workflow_lint_result}"
           printf 'ubuntu-quality: %s\n' "${ubuntu_result}"
           printf 'frontend-check: %s\n' "${frontend_result}"
+          printf 'desktop: %s\n' "${desktop_result}"
           printf 'ubuntu-tests: %s\n' "${ubuntu_tests_result}"
           printf 'windows-compat: %s\n' "${windows_result}"
           printf 'release-packaging: %s\n' "${release_result}"
-          printf 'event=%s docs_only=%s runtime_changed=%s test_changed=%s ci_changed=%s dependency_changed=%s release_changed=%s frontend_changed=%s\n' \
-            "${EVENT_NAME}" "${docs_only}" "${runtime_changed}" "${test_changed}" "${ci_changed}" "${dependency_changed}" "${release_changed}" "${frontend_changed}"
+          printf 'event=%s docs_only=%s runtime_changed=%s test_changed=%s ci_changed=%s dependency_changed=%s release_changed=%s frontend_changed=%s desktop_changed=%s\n' \
+            "${EVENT_NAME}" "${docs_only}" "${runtime_changed}" "${test_changed}" "${ci_changed}" "${dependency_changed}" "${release_changed}" "${frontend_changed}" "${desktop_changed}"
 
           if [[ "${classify_result}" != "success" ]]; then
             echo "Classify changed files must succeed."
@@ -715,6 +760,11 @@ jobs:
 
           if [[ "${frontend_changed}" == "true" && "${frontend_result}" != "success" ]]; then
             echo "Frontend source check must succeed for frontend changes."
+            exit 1
+          fi
+
+          if [[ "${desktop_changed}" == "true" && "${desktop_result}" != "success" ]]; then
+            echo "Desktop app check must succeed for desktop changes."
             exit 1
           fi
 
