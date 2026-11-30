@@ -950,7 +950,7 @@ gateway's short cache; **Session** goes back.
 ![Changes of a session that used two workspaces, paths prefixed with the workspace name](assets/session-panel/session-changes-multiroot-dark.png)
 
 **Subagents** lists the runs the session spawned, in spawn order
-(`sessions.children`): the agent's avatar with a status badge (queued,
+(`sessions.children`): the run's own avatar with a status badge (queued,
 running, done, failed, cancelled), the run's label (its session name or the
 first line of its task, cut with an ellipsis; the whole label is in the
 tooltip, with the agent's name when the gateway gives one) and how long it
@@ -966,6 +966,24 @@ rows load as you reach the end of a long one: one page by itself, then
 **Show more** on request.
 
 ![Running, failed, cancelled and queued subagents](assets/session-panel/session-panel-states-dark.png)
+
+Each subagent has its own avatar: a small robot face on a coloured tile, drawn
+from the child's session key alone (eight tile colours, five heads, five tops,
+six kinds of eyes and four mouths: 4,800 faces). The same key draws the same
+face on every load and every machine; nothing is fetched or stored for it, and
+many children of one agent still look different. Within one list a child
+steps its tile colour, and nothing else, until no child spawned before it has
+the same colour and head and the two just before it have another colour. That
+depends only on the children spawned earlier, so a child keeps its avatar as
+others finish and as more rows load. Avatars of finished runs are slightly
+desaturated; nothing on them moves. The avatar is decorative: a row's name for
+screen readers is its label, state and duration. The generator is one
+dependency-free file (`frontend/src/web/features/chat/panels/session/subagent-avatar.ts`),
+written so that another client can draw the same avatar for the same subagent.
+
+| Nine subagents in mixed states, dark | Light |
+| --- | --- |
+| ![Nine subagents with different avatars, dark theme](assets/session-panel/session-panel-avatars-dark.png) | ![The same list in the light theme](assets/session-panel/session-panel-avatars-light.png) |
 
 ![The running subagent's badge, at twice the size](assets/session-panel/session-panel-running-dark.png)
 
@@ -983,7 +1001,9 @@ subagents from the session list instead (the newest 500 sessions), and the
 tab says so.
 
 The transcript's subagent result card has an **Open session** link to the
-child's session.
+child's session and shows the child's avatar: the one its row has once the
+Session tab has listed the session's subagents, and before that the one its
+key draws by itself (the two can differ in tile colour only).
 
 | Bottom dock | Narrow panel | No subagents yet |
 | --- | --- | --- |
