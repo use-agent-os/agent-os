@@ -987,6 +987,41 @@ agentos channels status <name> --json
 
 See [`channels.md`](channels.md) for details.
 
+### Agent routing bindings
+
+`[[bindings]]` sends part of a channel's inbound traffic to another agent
+than the entry's `agent_id`. Manage them with `agentos agents bind` /
+`unbind` / `bindings`, or edit the file:
+
+```toml
+[[bindings]]
+agent_id = "ops"
+comment = "Ops group"          # optional note
+[bindings.match]
+channel = "telegram"           # entry type, required
+account = "personal"           # entry name; omit for every entry of the type
+peer_kind = "group"            # group or direct
+peer_id = "-1001234567890"     # group/channel id, or DM sender id; needs peer_kind
+# guild_id = "..."             # Discord guild
+# team_id = "T012345"          # Slack workspace
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `agent_id` | required | Agent that answers the matched messages. An unknown or disabled agent is a doctor warning, not a startup error. |
+| `match.channel` | required | Channel entry `type`. |
+| `match.account` | unset (any) | Channel entry `name`. |
+| `match.peer_kind` | unset (any) | `group` or `direct`. |
+| `match.peer_id` | unset (any) | Group/channel id or DM sender id; requires `peer_kind`. `"*"` means any. |
+| `match.guild_id` | unset (any) | Discord guild id. |
+| `match.team_id` | unset (any) | Slack team id. |
+| `comment` | unset | Free-form note. |
+
+The most specific matching rule wins (peer, peer kind, guild, team, account,
+channel), then the earliest in the file; with no match the entry's `agent_id`
+answers. Changes apply after a gateway restart. An agent's connection cannot
+change `bindings`. Read: [`agents.md#routing`](agents.md#routing)
+
 ## MCP Configuration
 
 Use **Settings › MCP** in the Web UI for normal MCP setup. It supports
@@ -1958,9 +1993,10 @@ audio and X search `base_url`s, `search_proxy`, `search_use_env_proxy` -- a
 provider profile's `base_url`/`proxy`/`router.judge_base_url`, a channel's
 endpoint (`api_base`, `webhook_url`, `gateway_url`, `command_request_url`,
 `imap_host`/`imap_port`, `smtp_host`/`smtp_port`; a new channel keeps the
-defaults), the spend ceilings (`budgets`) or the agent definitions (`agents`,
+defaults), the spend ceilings (`budgets`), the agent definitions (`agents`,
 and the `agents.create`/`agents.update`/`agents.delete` RPCs, which fail with
-`agent.operator_required`). Your web console (unbound on loopback), the
+`agent.operator_required`) or the routing bindings (`bindings`, and
+`agents.bindings.add`/`agents.bindings.remove`). Your web console (unbound on loopback), the
 desktop app and your own CLI keep them, and a file edit of them applies as
 before.
 

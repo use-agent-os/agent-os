@@ -7,6 +7,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- **Agent routing bindings.** Top-level `[[bindings]]` rules route inbound
+  channel messages to an agent by `channel` (entry type), `account` (entry
+  name; omitted = every entry of that type), `peer_kind` + `peer_id`,
+  `guild_id` (Discord) and `team_id` (Slack), so one bot or workspace can
+  serve several agents. The most specific rule wins (peer, peer kind, guild,
+  team, account, channel), config order breaks ties, and the channel entry's
+  `agent_id` stays the fallback: with no bindings, routing and session keys
+  are unchanged. Manage them with `agentos agents bind | unbind | bindings`,
+  `agents list --bindings` and `agents add --bind`, or the operator-only RPCs
+  `agents.bindings.list|add|remove`. `agentos doctor` reports bindings to
+  unknown or disabled agents (`agents.binding.unknown_agent`,
+  `agents.binding.disabled_agent`, also for a channel entry's `agent_id`),
+  bindings that match no channel entry, unreachable rules, and channels that
+  still answer as `main` while other agents exist. Bindings apply after a
+  gateway restart; a chat moved to another agent starts a new session. See
+  `docs/agents.md#routing`.
 - **Background learning review and skill curator.** Every 10 user turns (or 15
   tool calls) a background auxiliary-model call (task `learning_review`) reads a
   bounded, redacted digest of the conversation with the saved memory and skill

@@ -87,6 +87,11 @@ agentos channels remove <name>
 Use `gateway restart` after config changes. Use `channels restart <name>` only
 for an already-loaded live adapter.
 
+Each channel entry answers as its `agent_id` (default `main`). To send one
+group, the DMs, a Discord guild or a Slack workspace of an entry to another
+agent, add a binding (`agentos agents bind`); see
+[`agents.md#routing`](agents.md#routing).
+
 ## Sender Admission
 
 Every channel that can start an agent turn admits only senders the operator
