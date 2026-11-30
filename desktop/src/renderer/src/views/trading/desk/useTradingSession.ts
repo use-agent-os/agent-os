@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { useRpc } from '@/app/providers'
+import { useOperatorStanding } from '@/lib/operator-standing'
 import { sessionPath } from '~/components/sidebar/SessionRow'
 import type { RawProject } from '@/views/projects/logic'
 import { projectId, projectName } from '@/views/projects/logic'
@@ -58,9 +59,15 @@ export function useTradingSession(
   // registry read-only) leaves the stamp alone so the next launch retries.
   // The chat still works meanwhile: the gateway runs an unregistered agent
   // id with default tools, and the entry takes effect on the next turn.
+  //
+  // The registry is the operator's to write: a desktop that proved no operator
+  // (it attached to a gateway it did not start, on this machine) is refused
+  // `agents.create/update/files.set`, so it does not try. The desk then runs on
+  // the gateway's defaults until the gateway is one this app started.
+  const registryLocked = useOperatorStanding((s) => s.known && !s.proved)
   const syncingRef = useRef(false)
   useEffect(() => {
-    if (!active || syncingRef.current) return
+    if (!active || registryLocked || syncingRef.current) return
     if (readTradingAgentVersion() >= TRADING_AGENT_VERSION) return
     syncingRef.current = true
     void (async () => {
@@ -74,7 +81,7 @@ export function useTradingSession(
         syncingRef.current = false
       }
     })()
-  }, [rpc, active])
+  }, [rpc, active, registryLocked])
 
   // The desk project: found or created on demand, its knowledge brought up
   // to the current wallets and limits. Returns the project id.

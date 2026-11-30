@@ -53,6 +53,9 @@ export const webSetup = defineNamespace('webSetup', {
   opAgentSet: 'Change an agent',
   opSessionAccessSet: 'Change session access',
   opUnknown: 'Unknown operation',
+  notWritten: 'not in the exact changes',
+  notWrittenHint:
+    'The agent filed this field, but it is not part of the exact changes below (for example a role only seeds files in the new workspace).',
 
   // Actions
   approve: 'Approve',
@@ -69,6 +72,11 @@ export const webSetup = defineNamespace('webSetup', {
   errExpired: 'This request expired.',
   errAlreadyDecided: 'This request was already decided.',
   errOperator: 'This connection cannot decide. Unlock approvals first.',
+  errConsole:
+    'This request can only be decided in the console: it widens session access or changes the requesting agent itself.',
+  errNoApprovers: 'That channel has no setup approver that takes a code.',
+  errApprover: 'Choose which approver the code is for.',
+  errCodeLimit: 'Too many codes for this request. Wait for one to expire.',
   errStale: 'The configuration changed since this was requested. Nothing was written.',
   errDoctor: 'Applying it would leave the configuration with errors. Nothing was written.',
 
@@ -104,9 +112,13 @@ export const webSetup = defineNamespace('webSetup', {
   unlock: 'Unlock approvals',
   unlockTitle: 'Unlock approvals',
   unlockBody:
-    'Paste the gateway’s operator secret. It stays in this tab (session storage), is sent only over the WebSocket, and is never saved to disk by the console.',
+    'Run agentos console --unlock in your terminal and open the single-use link it prints, or paste the gateway’s operator secret. It stays in this tab (session storage) and is sent only over the WebSocket.',
   unlockWhere:
-    'Find it in the file wallets/operator.secret in the AgentOS state folder, or run agentos console --unlock to open an unlocked link.',
+    'The secret is the file wallets/operator.secret in the AgentOS state folder. A link works once and for two minutes.',
+  unlockLink: 'Unlock approvals to decide this',
+  unlockHere: 'Unlock approvals above',
+  unlockLinkInvalidTitle: 'That unlock link was already used or has expired',
+  unlockLinkInvalidBody: 'Run agentos console --unlock again for a new one.',
   unlockField: 'Operator secret',
   unlockSubmit: 'Unlock',
   unlockWorking: 'Unlocking…',
@@ -123,6 +135,27 @@ export const webSetup = defineNamespace('webSetup', {
   editLockedAgents:
     'Unlock approvals to edit agents: this browser has not proved it is the operator.',
 
+  // Chat channels
+  consoleOnlyTitle: 'Approve here: chat channels can’t approve this',
+  consoleOnlyBody:
+    'It widens session access or changes the requesting agent itself, so a chat button or code is refused.',
+  decidedByChannel: 'Approved by {sender} on {channel}',
+  deniedByChannel: 'Denied by {sender} on {channel}',
+  decidedByChannelCode: 'Approved by {sender} on {channel} with a one-time code',
+  codeTitle: 'Approve from email',
+  codeBody:
+    'Get a one-time code, then send /approve-setup {id} <code> from the approver’s address. It works once, for one approver.',
+  codeChannel: 'Channel',
+  codeApprover: 'Approver',
+  codeGet: 'Get a code',
+  codeGetting: 'Getting…',
+  codeShownOnce: 'Shown once. Close this and it is gone.',
+  codeExpires: 'Valid for {time} for {approver} on {channel}, {attempts} tries.',
+  codeCopy: 'Copy the command',
+  codeCopied: 'Copied',
+  codeDone: 'Done',
+  codeFailed: "Couldn't get a code: {message}",
+
   // Lists
   inboxKind: 'Setup request',
   inboxRowTitle: 'Asked by {agent}',
@@ -135,4 +168,6 @@ export const webSetup = defineNamespace('webSetup', {
   editBannerBody: 'Saving applies it as your own change and denies the request.',
   editBannerMissing: 'This form has no input for: {fields}. They are not carried over.',
   editDenyReason: 'Edited and applied by the operator',
+  editDenyFailed:
+    'The agent was saved, but request {id} could not be closed: {message}. Deny it from its card.',
 } as const)

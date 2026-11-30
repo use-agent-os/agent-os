@@ -149,15 +149,60 @@ export function rawDiff(changes: readonly SetupChange[]): string {
 
 export interface OperationLine {
   op: string
-  /** Field/value pairs, in the order the agent filed them. */
-  fields: Array<{ key: string; value: string }>
+  /**
+   * Field/value pairs, in the order the agent filed them. `written` is false for
+   * a field of an agent operation that appears nowhere in the exact changes
+   * (`role` only seeds files in the workspace): it must not read as a setting.
+   */
+  fields: Array<{ key: string; value: string; written: boolean }>
 }
 
-export function operationLines(operations: readonly SetupOperation[]): OperationLine[] {
+/** Operations whose fields are checked against the exact changes (the rest are shown as filed). */
+const CHECKED_OPS = new Set(['agent.create', 'agent.set'])
+
+export function operationLines(
+  operations: readonly SetupOperation[],
+  changes: readonly SetupChange[] = [],
+): OperationLine[] {
+  const inChanges = new Set<string>()
+  for (const c of changes) {
+    for (const v of flattenValue(c.after).values()) inChanges.add(v)
+    for (const v of flattenValue(c.before).values()) inChanges.add(v)
+  }
   return operations.map(({ op, ...rest }) => ({
     op,
-    fields: [...flattenValue(rest)].map(([key, value]) => ({ key, value })),
+    fields: [...flattenValue(rest)].map(([key, value]) => ({
+      key,
+      value,
+      written:
+        !CHECKED_OPS.has(op) || changes.length === 0 || key === 'agent_id' || inChanges.has(value),
+    })),
   }))
+}
+
+/** Settings that widen what an agent can do or reach: a new agent's block must not hide them. */
+const SENSITIVE =
+  /(^|\.)(tools|skills|workspace|agent_dir|model|permissions|sandbox|allow_\w+)(\.|\[|$)/
+
+export function hasSensitiveLines(entry: DiffEntry): boolean {
+  return entry.lines.some((l) => SENSITIVE.test(l.key) && l.mark !== 'same')
+}
+
+/** Who decided, in the words a card shows: a chat approver or the operator. */
+export interface DecidedBy {
+  channel: string | null
+  sender: string | null
+  viaCode: boolean
+}
+
+export function decidedByChannel(proposal: SetupProposal): DecidedBy | null {
+  const by = proposal.decidedBy
+  if (!by || (by.surface !== 'channel' && by.surface !== 'channel_code')) return null
+  return {
+    channel: by.channel ?? null,
+    sender: by.senderId ?? null,
+    viaCode: by.surface === 'channel_code',
+  }
 }
 
 /** Risk notes that must read as a warning: every one the gateway computes does. */
@@ -171,29 +216,32 @@ export interface EditTarget {
   agentId: string
   name: string
   description: string
-  /** Fields the proposal sets that the agent form has no input for (`role`, `model`). */
+  /** Fields the proposal sets that the agent form has no input for (`role`, `model`, ...). */
   notCarried: string[]
 }
 
+/** What the new-agent form takes from a request: the id and the name, nothing else. */
+const FORM_FIELDS = new Set(['op', 'agent_id', 'name'])
+
 /**
- * The existing form that matches the proposal, or null. Agents are the only
- * setup with a form to prefill (Settings → Agents → New agent): the first
- * `agent.create` fills in the proposed id, name and description. Teams, routes,
- * agent settings and session access have no form yet, so their cards offer no
- * Edit and the operator approves or denies them as filed.
+ * The existing form that matches the proposal, or null. Only a proposal that
+ * is exactly one `agent.create` has a form to prefill (Settings → Agents → New
+ * agent): with a second operation (a route, a team, a setting) the form would
+ * hide part of what the agent asked for, so those are approved or denied as
+ * filed. `notCarried` lists every field of the request the form has no input
+ * for (`role`, `model`, `description`, ...).
  */
 export function editTarget(proposal: SetupProposal): EditTarget | null {
-  for (const op of proposal.operations) {
-    const agentId = typeof op.agent_id === 'string' ? op.agent_id : ''
-    if (op.op !== 'agent.create' || !agentId) continue
-    return {
-      agentId,
-      name: typeof op.name === 'string' ? op.name : '',
-      description: typeof op.description === 'string' ? op.description : '',
-      notCarried: ['role', 'model'].filter((f) => typeof op[f] === 'string' && op[f] !== ''),
-    }
+  const [op, ...rest] = proposal.operations
+  if (rest.length > 0 || !op || op.op !== 'agent.create') return null
+  const agentId = typeof op.agent_id === 'string' ? op.agent_id : ''
+  if (!agentId) return null
+  return {
+    agentId,
+    name: typeof op.name === 'string' ? op.name : '',
+    description: typeof op.description === 'string' ? op.description : '',
+    notCarried: Object.keys(op).filter((k) => !FORM_FIELDS.has(k) && op[k] != null && op[k] !== ''),
   }
-  return null
 }
 
 /** Proposals the requesting chat owns, newest last. */

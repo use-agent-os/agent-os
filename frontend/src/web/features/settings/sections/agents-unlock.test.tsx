@@ -12,7 +12,13 @@ import { renderShell, resetShellState, shellRpc } from '@/test/web-shell'
 beforeEach(() => {
   resetShellState()
   useSetupProposals.getState().reset()
-  useOperatorStanding.setState({ known: false, proved: false, via: null, presented: false })
+  useOperatorStanding.setState({
+    known: false,
+    proved: false,
+    via: null,
+    presented: false,
+    linkInvalid: false,
+  })
 })
 
 const agents = () =>
@@ -27,7 +33,8 @@ describe('Agents without operator proof', () => {
     renderShell('/settings/agents', agents())
     expect(await screen.findByRole('button', { name: 'New agent' })).toBeDisabled()
     expect(screen.getAllByText(/Unlock approvals to edit agents/).length).toBeGreaterThan(0)
-    expect(screen.getByLabelText('Operator secret')).toBeInTheDocument()
+    // The page's one unlock bar (the shell mounts it), not a form of the section's own.
+    expect(await screen.findAllByLabelText('Operator secret')).toHaveLength(1)
   })
 
   it('writes as before on a console that proved the operator, and on a gateway that does not report it', async () => {
@@ -72,5 +79,55 @@ describe('Edit from a setup request', () => {
         { id: 'sp_demo0001', reason: 'Edited and applied by the operator' },
       ]),
     )
+  })
+})
+
+describe('Edit when the deny does not land', () => {
+  it('tells the operator the request is still open, and re-reads it', async () => {
+    noteOperatorHello({ auth: { operator: { proved: true, via: null, presented: true } } })
+    const proposal = makeProposal({
+      operations: [{ op: 'agent.create', agent_id: 'scout', name: 'Scout' }],
+    })
+    useSetupProposals.setState({ supported: true, items: { [proposal.id]: proposal } })
+    const rpc = shellRpc()
+      .handle('agents.list', { agents: [{ id: 'main', name: 'main', type: 'builtin' }] })
+      .handle('agents.create', {})
+      .handle('setup.proposals.deny', () => {
+        throw Object.assign(new Error('already decided'), { code: 'setup.already_decided' })
+      })
+      .handle('setup.proposals.get', { proposal: { ...proposal, status: 'denied' } })
+    renderShell(`/settings/agents?proposal=${proposal.id}`, rpc)
+    const user = userEvent.setup()
+    await screen.findByRole('dialog')
+    await user.click(screen.getByRole('button', { name: /create/i }))
+    await waitFor(() => expect(rpc.callsTo('setup.proposals.get')).toHaveLength(1))
+    expect(await screen.findByText(/could not be closed/)).toBeInTheDocument()
+  })
+
+  it('opens no prefilled form for a request with a second operation', async () => {
+    noteOperatorHello({ auth: { operator: { proved: true, via: null, presented: true } } })
+    const proposal = makeProposal({
+      operations: [
+        { op: 'agent.create', agent_id: 'scout', name: 'Scout' },
+        { op: 'binding.add', agent_id: 'scout', match: { channel: 'telegram' } },
+      ],
+    })
+    useSetupProposals.setState({ supported: true, items: { [proposal.id]: proposal } })
+    renderShell(`/settings/agents?proposal=${proposal.id}`, agents())
+    expect(await screen.findByRole('button', { name: 'New agent' })).toBeEnabled()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('lists every field of the request the form cannot carry', async () => {
+    noteOperatorHello({ auth: { operator: { proved: true, via: null, presented: true } } })
+    const proposal = makeProposal({
+      operations: [
+        { op: 'agent.create', agent_id: 'scout', name: 'Scout', description: 'd', model: 'm' },
+      ],
+    })
+    useSetupProposals.setState({ supported: true, items: { [proposal.id]: proposal } })
+    renderShell(`/settings/agents?proposal=${proposal.id}`, agents())
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent('no input for: description, model')
   })
 })

@@ -292,6 +292,14 @@ class SetupChannelApprovals:
             "codes": self.code_channels(),
         }
 
+    def code_approvers(self) -> list[dict[str, Any]]:
+        """Per code channel, who may be given a code: what the console's code card offers."""
+        return [
+            {"channel": entry.name, "approvers": list(dict.fromkeys(entry.setup_approvers))}
+            for entry in self._entries()
+            if entry.type in SETUP_CODE_CHANNEL_TYPES and entry.setup_approvers
+        ]
+
     def code_channels(self) -> list[str]:
         """Names of the enabled channel entries whose approvers decide with a code."""
         return [entry.name for entry in self._entries() if entry.type in SETUP_CODE_CHANNEL_TYPES]

@@ -1,11 +1,13 @@
 import './setup-proposal.css'
 import { AlertTriangle, ChevronRight, ClipboardCheck, Clock, Lock } from 'lucide-react'
-import { useId, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { useRpc } from '@/app/providers'
 import { unlockState, useOperatorStanding } from '@/lib/operator-standing'
 import {
+  decidedByChannel,
   diffEntries,
   formatCountdown,
+  hasSensitiveLines,
   operationLines,
   proposalView,
   rawDiff,
@@ -15,7 +17,16 @@ import {
   type ProposalState,
 } from '@/lib/setup-proposals'
 import type { SetupProposal } from '@/lib/setup-proposals-store'
-import { approveProposal, denyProposal, restartGatewaySafely, rpcErrorCode } from '@/lib/setup-sync'
+import {
+  approveProposal,
+  denyProposal,
+  loadCodeChannels,
+  mintApprovalCode,
+  restartGatewaySafely,
+  rpcErrorCode,
+  type ApprovalCode,
+  type CodeChannel,
+} from '@/lib/setup-sync'
 import { useNow } from '@/lib/useNow'
 import { Button } from '~/components/ui/button'
 import { t, type MessageKey } from '~/i18n'
@@ -51,6 +62,14 @@ function refusalText(error: unknown): string {
       return t('proposal.error.decided')
     case 'setup.operator_required':
       return t('proposal.error.operator')
+    case 'setup.console_required':
+      return t('proposal.error.console')
+    case 'setup.no_approvers':
+      return t('proposal.error.noApprovers')
+    case 'setup.approver_required':
+      return t('proposal.error.approver')
+    case 'setup.code_limit':
+      return t('proposal.error.codeLimit')
     case 'setup.stale_revision':
       return t('proposal.error.stale')
     case 'setup.doctor_error':
@@ -65,13 +84,19 @@ function refusalText(error: unknown): string {
 /** A new entry with many fields starts folded (its header says what it is); a change or removal is open. */
 const FOLD_ABOVE = 6
 
-function DiffView({ entry }: { entry: DiffEntry }) {
+function DiffView({ entry, pinOpen }: { entry: DiffEntry; pinOpen: boolean }) {
   const kind = t(`proposal.diff.${entry.kind === 'added' ? 'new' : entry.kind}` as MessageKey)
   return (
     <details
       className="sp__diff"
       data-kind={entry.kind}
-      open={entry.kind !== 'added' || entry.lines.length <= FOLD_ABOVE}
+      // Approve is enabled: a block that sets tools, skills, a workspace, a model or an
+      // allow-list is never folded away.
+      open={
+        (pinOpen && hasSensitiveLines(entry)) ||
+        entry.kind !== 'added' ||
+        entry.lines.length <= FOLD_ABOVE
+      }
     >
       <summary className="sp__diff-head">
         <ChevronRight className="sp__chevron size-3" strokeWidth={1.75} aria-hidden />
@@ -171,6 +196,15 @@ function Actions({ proposal }: { proposal: SetupProposal }) {
 
   return (
     <div className="sp__actions">
+      {proposal.requiresConsole ? (
+        <div className="sp__locked" role="note">
+          <AlertTriangle className="size-3.5" strokeWidth={1.75} aria-hidden />
+          <div>
+            <p className="sp__strong">{t('proposal.consoleOnly.title')}</p>
+            <p className="sp__muted">{t('proposal.consoleOnly.body')}</p>
+          </div>
+        </div>
+      ) : null}
       {!proved ? (
         <div className="sp__locked" role="note">
           <Lock className="size-3.5" strokeWidth={1.75} aria-hidden />
@@ -221,7 +255,115 @@ function Actions({ proposal }: { proposal: SetupProposal }) {
           {error}
         </p>
       ) : null}
+      {proved && !proposal.requiresConsole ? <CodeCard proposal={proposal} /> : null}
     </div>
+  )
+}
+
+/** Email approvers decide with a one-time code the operator mints here; shown once, never kept. */
+function CodeCard({ proposal }: { proposal: SetupProposal }) {
+  const rpc = useRpc()
+  const [channels, setChannels] = useState<CodeChannel[] | null>(null)
+  const [channel, setChannel] = useState('')
+  const [approver, setApprover] = useState('')
+  const [code, setCode] = useState<ApprovalCode | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const now = useNow(1000, code !== null, code?.expiresAt)
+
+  useEffect(() => {
+    let live = true
+    void loadCodeChannels(rpc).then((list) => {
+      if (!live) return
+      setChannels(list)
+      setChannel((c) => c || list[0]?.channel || '')
+    })
+    return () => {
+      live = false
+    }
+  }, [rpc])
+
+  const approvers = channels?.find((c) => c.channel === channel)?.approvers ?? []
+  const chosen = approver && approvers.includes(approver) ? approver : (approvers[0] ?? '')
+  if (!channels || channels.length === 0) return null
+
+  const get = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      setCode(await mintApprovalCode(rpc, proposal.id, channel, chosen))
+    } catch (e) {
+      setError(
+        rpcErrorCode(e)
+          ? refusalText(e)
+          : fill(t('proposal.code.failed'), { message: e instanceof Error ? e.message : String(e) }),
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const left = code ? Math.max(0, code.expiresAt - now) : 0
+  return (
+    <section className="sp__block" aria-label={t('proposal.code.title')}>
+      <h4 className="sp__label">{t('proposal.code.title')}</h4>
+      <p className="sp__muted">{fill(t('proposal.code.body'), { id: proposal.id })}</p>
+      {code && left > 0 ? (
+        <div className="sp__buttons">
+          <code className="sp__chip" data-testid="approval-code">
+            {code.code}
+          </code>
+          <Button onClick={() => void navigator.clipboard?.writeText(code.command)}>
+            {t('proposal.code.copy')}
+          </Button>
+          <Button variant="ghost" onClick={() => setCode(null)}>
+            {t('proposal.code.done')}
+          </Button>
+          <p className="sp__muted">
+            {t('proposal.code.once')}{' '}
+            {fill(t('proposal.code.expires'), {
+              time: formatCountdown(left),
+              approver: code.approver,
+              channel: code.channel,
+              attempts: code.attempts,
+            })}
+          </p>
+        </div>
+      ) : (
+        <div className="sp__buttons">
+          {channels.length > 1 ? (
+            <select
+              aria-label={t('proposal.code.channel')}
+              value={channel}
+              onChange={(e) => setChannel(e.target.value)}
+            >
+              {channels.map((c) => (
+                <option key={c.channel}>{c.channel}</option>
+              ))}
+            </select>
+          ) : null}
+          {approvers.length > 1 ? (
+            <select
+              aria-label={t('proposal.code.approver')}
+              value={chosen}
+              onChange={(e) => setApprover(e.target.value)}
+            >
+              {approvers.map((a) => (
+                <option key={a}>{a}</option>
+              ))}
+            </select>
+          ) : null}
+          <Button disabled={busy || !chosen} onClick={() => void get()}>
+            {busy ? t('proposal.code.getting') : t('proposal.code.get')}
+          </Button>
+        </div>
+      )}
+      {error ? (
+        <p role="alert" className="sp__error">
+          {error}
+        </p>
+      ) : null}
+    </section>
   )
 }
 
@@ -275,8 +417,23 @@ function Result({
   }
 
   const retryable = view.state === 'stale' || view.state === 'expired'
+  const channelDecision = decidedByChannel(proposal)
   return (
     <div className="sp__result" data-state={view.state}>
+      {channelDecision ? (
+        <p className="sp__strong" data-testid="decided-by">
+          {fill(
+            t(
+              channelDecision.viaCode
+                ? 'proposal.decidedBy.channelCode'
+                : view.state === 'denied'
+                  ? 'proposal.decidedBy.denied'
+                  : 'proposal.decidedBy.channel',
+            ),
+            { sender: channelDecision.sender ?? '?', channel: channelDecision.channel ?? '?' },
+          )}
+        </p>
+      ) : null}
       {view.state === 'applied' ? <p>{t('proposal.result.applied')}</p> : null}
       {view.restartRequired ? (
         <div className="sp__restart" role="status">
@@ -394,13 +551,21 @@ export function SetupProposalCard({ proposal }: { proposal: SetupProposal }) {
       <section className="sp__block" aria-label={t('proposal.operations')}>
         <h4 className="sp__label">{t('proposal.operations')}</h4>
         <ol className="sp__ops">
-          {operationLines(proposal.operations).map((op, i) => (
+          {operationLines(proposal.operations, proposal.changes).map((op, i) => (
             <li key={`${op.op}:${i}`}>
               <span className="sp__strong">{opLabel(op.op)}</span>
               <span className="sp__chips">
                 {op.fields.map((f) => (
-                  <span key={f.key} className="sp__chip">
+                  <span
+                    key={f.key}
+                    className="sp__chip"
+                    data-unwritten={f.written ? undefined : true}
+                    title={f.written ? undefined : t('proposal.notWritten.hint')}
+                  >
                     <span className="sp__muted">{f.key}</span> {f.value}
+                    {f.written ? null : (
+                      <em className="sp__muted"> ({t('proposal.notWritten')})</em>
+                    )}
                   </span>
                 ))}
               </span>
@@ -436,7 +601,9 @@ export function SetupProposalCard({ proposal }: { proposal: SetupProposal }) {
         {entries.length === 0 ? (
           <p className="sp__muted">{t('proposal.changes.none')}</p>
         ) : (
-          entries.map((entry) => <DiffView key={entry.path} entry={entry} />)
+          entries.map((entry) => (
+            <DiffView key={entry.path} entry={entry} pinOpen={view.state === 'pending'} />
+          ))
         )}
         <details className="sp__raw">
           <summary>{t('proposal.raw')}</summary>

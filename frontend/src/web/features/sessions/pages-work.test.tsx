@@ -2,6 +2,7 @@ import '@/test/web'
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { useOperatorStanding } from '@/lib/operator-standing'
 import { usePendingQuestions } from '@/lib/pending-questions'
 import { renderShell, resetShellState, sessionRow, shellRpc } from '@/test/web-shell'
 
@@ -201,6 +202,28 @@ describe('Sessions page', () => {
     await waitFor(() => expect(router.state.location.pathname).toBe('/chat/scout/webchat/n1'))
     expect(rpc.callsTo('agents.create')).toEqual([{ id: 'scout', name: 'scout' }])
     expect(rpc.callsTo('sessions.create')).toEqual([{ agentId: 'scout' }])
+  })
+
+  it('does not create an agent from a console that has not unlocked approvals', async () => {
+    const user = userEvent.setup()
+    const rpc = withChat(sessionsRpc()).handle('agents.create', { ok: true })
+    useOperatorStanding.setState({ known: true, proved: false, via: 'unbound', presented: false })
+    renderShell('/sessions', rpc)
+    await table()
+    await user.click(within(main()).getByRole('button', { name: 'New session' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.selectOptions(
+      within(dialog).getByRole('combobox', { name: 'Agent' }),
+      'Create a new agent…',
+    )
+    await user.type(within(dialog).getByRole('textbox', { name: 'New agent id' }), 'scout')
+    expect(within(dialog).getByRole('button', { name: 'Create agent and start' })).toBeDisabled()
+    expect(dialog).toHaveTextContent('Unlock approvals to edit agents')
+    expect(rpc.callsTo('agents.create')).toEqual([])
+    // An existing agent still starts a session.
+    await user.selectOptions(within(dialog).getByRole('combobox', { name: 'Agent' }), 'main')
+    expect(within(dialog).getByRole('button', { name: /start/i })).toBeEnabled()
+    useOperatorStanding.setState({ known: false })
   })
 
   it('offers New session in the empty state', async () => {

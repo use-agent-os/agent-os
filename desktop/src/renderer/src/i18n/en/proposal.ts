@@ -52,6 +52,11 @@ export const proposal = {
   'proposal.error.expired': 'This request expired.',
   'proposal.error.decided': 'This request was already decided.',
   'proposal.error.operator': 'This connection cannot decide this request.',
+  'proposal.error.console':
+    'This request can only be decided in the console: it widens session access or changes the requesting agent itself.',
+  'proposal.error.noApprovers': 'That channel has no setup approver that takes a code.',
+  'proposal.error.approver': 'Choose which approver the code is for.',
+  'proposal.error.codeLimit': 'Too many codes for this request. Wait for one to expire.',
   'proposal.error.stale':
     'The configuration changed since this was requested. Nothing was written.',
   'proposal.error.doctor':
@@ -60,7 +65,7 @@ export const proposal = {
 
   'proposal.locked.title': 'This app is not the operator of this gateway',
   'proposal.locked.body':
-    'You can read the request, but deciding needs the operator. Use the app with a gateway it started, or open the web console with `agentos console --unlock`.',
+    'You can read the request, but deciding needs the operator. Use the app with a gateway it started, or unlock the web console with the single-use link `agentos console --unlock` prints.',
 
   'proposal.result.applied': 'Applied. The changes were written.',
   'proposal.result.restart': 'Restart required',
@@ -76,6 +81,27 @@ export const proposal = {
   'proposal.result.expired': 'Nobody decided in time. Nothing was written.',
   'proposal.result.stale':
     'Out of date. The configuration changed after the agent asked, so the request no longer applies. Nothing was written.',
+  'proposal.notWritten': 'not in the exact changes',
+  'proposal.notWritten.hint':
+    'The agent filed this field, but it is not part of the exact changes below (for example a role only seeds files in the new workspace).',
+  'proposal.consoleOnly.title': 'Approve here: chat channels can’t approve this',
+  'proposal.consoleOnly.body':
+    'It widens session access or changes the requesting agent itself, so a chat button or code is refused.',
+  'proposal.decidedBy.channel': 'Approved by {sender} on {channel}',
+  'proposal.decidedBy.denied': 'Denied by {sender} on {channel}',
+  'proposal.decidedBy.channelCode': 'Approved by {sender} on {channel} with a one-time code',
+  'proposal.code.title': 'Approve from email',
+  'proposal.code.body':
+    'Get a one-time code, then send /approve-setup {id} <code> from the approver’s address. It works once, for one approver.',
+  'proposal.code.channel': 'Channel',
+  'proposal.code.approver': 'Approver',
+  'proposal.code.get': 'Get a code',
+  'proposal.code.getting': 'Getting…',
+  'proposal.code.once': 'Shown once. Close this and it is gone.',
+  'proposal.code.expires': 'Valid for {time} for {approver} on {channel}, {attempts} tries.',
+  'proposal.code.copy': 'Copy the command',
+  'proposal.code.done': 'Done',
+  'proposal.code.failed': 'Could not get a code: {message}',
   'proposal.repropose': 'Ask the agent to propose again',
   'proposal.repropose.busy': 'Asking…',
   'proposal.repropose.done': 'Asked',

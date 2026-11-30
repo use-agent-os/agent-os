@@ -14,8 +14,10 @@ export interface OperatorStanding {
   proved: boolean
   /** Why not: `unbound` (no or a stale secret), `window` (an agent command is running), … */
   via: string | null
-  /** The console presented a secret (so `unbound` means it was not accepted). */
+  /** The console presented a secret or proof (so `unbound` means it was not accepted). */
   presented: boolean
+  /** An unlock link's nonce was refused: already used or expired. */
+  linkInvalid: boolean
 }
 
 export const useOperatorStanding = create<OperatorStanding>(() => ({
@@ -23,10 +25,31 @@ export const useOperatorStanding = create<OperatorStanding>(() => ({
   proved: false,
   via: null,
   presented: false,
+  linkInvalid: false,
 }))
+
+/** The hello whose connection a redeemed unlock nonce made the operator's. */
+let grantedHello: unknown = null
+let lastHello: unknown = null
+
+/** A redeemed nonce made the current connection the operator's (no reconnect needed). */
+export function noteOperatorGranted(): void {
+  grantedHello = lastHello
+  useOperatorStanding.setState({
+    known: true,
+    proved: true,
+    via: null,
+    presented: true,
+    linkInvalid: false,
+  })
+}
 
 /** Record the standing from a hello frame; a gateway without the field leaves it unknown. */
 export function noteOperatorHello(hello: unknown): void {
+  lastHello = hello
+  // The same hello again (a late listener) must not undo a grant made since.
+  if (hello != null && hello === grantedHello) return
+  grantedHello = null
   const op = (hello as { auth?: { operator?: Partial<OperatorStanding> } } | null)?.auth?.operator
   useOperatorStanding.setState(
     op && typeof op.proved === 'boolean'
@@ -35,8 +58,9 @@ export function noteOperatorHello(hello: unknown): void {
           proved: op.proved,
           via: typeof op.via === 'string' ? op.via : null,
           presented: op.presented === true,
+          linkInvalid: useOperatorStanding.getState().linkInvalid,
         }
-      : { known: false, proved: false, via: null, presented: false },
+      : { known: false, proved: false, via: null, presented: false, linkInvalid: false },
   )
 }
 

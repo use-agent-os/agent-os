@@ -40,6 +40,7 @@ function normalise(raw: SetupProposal): SetupProposal {
       sessionKey: raw.requester?.sessionKey ?? null,
       callerKind: raw.requester?.callerKind ?? null,
     },
+    requiresConsole: raw.requiresConsole === true,
     decidedAt: raw.decidedAt ?? null,
     decidedBy: raw.decidedBy ?? null,
     result: raw.result ?? null,
@@ -175,4 +176,47 @@ export async function refresh(rpc: SetupRpc, id: string): Promise<void> {
 export async function ensureProposal(rpc: SetupRpc, id: string): Promise<void> {
   if (useSetupProposals.getState().items[id]) return
   await refresh(rpc, id)
+}
+
+// ── approving from a chat channel ────────────────────────────────────────────
+
+/** A channel whose approvers decide with a one-time code, and who may be given one. */
+export interface CodeChannel {
+  channel: string
+  approvers: string[]
+}
+
+/** The one-time code for one approver on one channel: shown once, never stored. */
+export interface ApprovalCode {
+  proposalId: string
+  channel: string
+  approver: string
+  code: string
+  command: string
+  expiresAt: number
+  attempts: number
+}
+
+/** Channels that approve with a code (email). Empty on a gateway without them. */
+export async function loadCodeChannels(rpc: SetupRpc): Promise<CodeChannel[]> {
+  try {
+    const res = await rpc.call<{ codeChannels?: CodeChannel[] }>('setup.approvers.list', {})
+    return (res?.codeChannels ?? []).filter((c) => c.channel && c.approvers?.length > 0)
+  } catch {
+    return []
+  }
+}
+
+/** Mint the code (the gateway binds it to one approver and the proposal's content hash). */
+export async function mintApprovalCode(
+  rpc: SetupRpc,
+  proposalId: string,
+  channel: string,
+  approver?: string,
+): Promise<ApprovalCode> {
+  return rpc.call<ApprovalCode>('setup.proposals.code', {
+    id: proposalId,
+    channel,
+    ...(approver ? { approver } : {}),
+  })
 }

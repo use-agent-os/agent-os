@@ -10,7 +10,7 @@ import '@/i18n/en/webSetAccess'
 import '@/i18n/en/webSetup'
 import { blockedBecause, gate, requireConnection, type Gate } from '@/lib/disabled-reason'
 import { editTarget } from '@/lib/setup-proposals'
-import { useSetupProposals, type SetupProposal } from '@/lib/setup-proposals-store'
+import { useSetupProposals, useWantUnlock, type SetupProposal } from '@/lib/setup-proposals-store'
 import { denyProposal } from '@/lib/setup-sync'
 import { cn } from '@/lib/utils'
 import {
@@ -50,7 +50,7 @@ import { Input } from '@/web/components/ui/input'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
 import { Switch } from '@/web/components/ui/switch'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
-import { UnlockForm, useUnlock } from '@/web/features/setup/UnlockApprovals'
+import { useUnlock } from '@/web/features/setup/UnlockApprovals'
 import { useRegisterFields } from '../fields'
 import { Notice } from '../ui'
 
@@ -185,7 +185,11 @@ function AgentDialog({
     void queryClient.invalidateQueries({ queryKey: ['agents'] })
     // The request is answered by the operator's own change: close it in the record.
     if (proposal) {
-      void denyProposal(rpc, proposal, t('webSetup.editDenyReason')).catch(() => undefined)
+      // A failed deny leaves a request open for an agent that now exists: say so
+      // (denyProposal has already re-read it, so its card shows the truth).
+      void denyProposal(rpc, proposal, t('webSetup.editDenyReason')).catch((e: unknown) =>
+        toast.error(t('webSetup.editDenyFailed', { id: proposal.id, message: errorMessage(e) })),
+      )
     }
     onClose()
   }
@@ -501,6 +505,7 @@ export function AgentsSection() {
   const [deleting, setDeleting] = useState<string | null>(null)
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const { state: unlock } = useUnlock()
+  useWantUnlock(unlock !== 'proved' && unlock !== 'unknown')
 
   // "Edit" on a setup request lands here with ?proposal=<id>: the new-agent
   // form opens with what the agent asked for (once unlocked), and closing it
@@ -586,9 +591,6 @@ export function AgentsSection() {
         </Button>
         <GateReason gate={write} />
       </div>
-      {unlock === 'needs-secret' || unlock === 'rejected' || unlock === 'busy' ? (
-        <UnlockForm />
-      ) : null}
 
       {deleteError ? (
         <Notice role="alert" tone="danger" className="anim-fade-in text-small">

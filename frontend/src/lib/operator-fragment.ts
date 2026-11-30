@@ -1,23 +1,26 @@
 /**
- * The link `agentos console --unlock` prints carries the operator secret in its
- * fragment (`#unlock=<secret>`). A fragment is never sent in an HTTP request.
- * This is loaded only when the address has one; the secret
- * is kept the way a pasted one is (`operator-proof.ts`).
+ * The link `agentos console --unlock` prints carries a single-use nonce in its
+ * fragment (`#unlock=<nonce>`), never the operator secret. A fragment is not
+ * sent in an HTTP request, but the browser's history keeps the address: the
+ * nonce is dead once redeemed or after two minutes, so that entry is harmless.
+ * This is loaded only when the address has one.
  */
-import { storeOperatorSecret } from '@/lib/operator-proof'
+import {
+  noteOperatorGranted,
+  noteOperatorHello,
+  useOperatorStanding,
+} from '@/lib/operator-standing'
+import { proofAllowedFor, storeOperatorProof } from '@/lib/operator-proof'
+import type { WsRpcClient } from '@/lib/ws-rpc'
 
 const FRAGMENT = 'unlock'
 
-/**
- * Take `#unlock=<secret>` from the address bar: keep it for this tab and
- * remove it from the URL (and the history entry). Call before the first connect.
- */
-export function takeUnlockFragment(): void {
+/** Take `#unlock=<nonce>` from the address bar and remove it from the URL. */
+export function takeUnlockNonce(): string | null {
   const raw = (location.hash ?? '').replace(/^#/, '')
-  if (!raw.includes(`${FRAGMENT}=`)) return
+  if (!raw.includes(`${FRAGMENT}=`)) return null
   const params = new URLSearchParams(raw)
-  const secret = params.get(FRAGMENT)
-  if (secret) storeOperatorSecret(secret.trim())
+  const nonce = params.get(FRAGMENT)?.trim() || null
   params.delete(FRAGMENT)
   const rest = params.toString()
   history.replaceState(
@@ -25,4 +28,29 @@ export function takeUnlockFragment(): void {
     '',
     `${location.pathname}${location.search}${rest ? `#${rest}` : ''}`,
   )
+  return nonce
+}
+
+/**
+ * Spend the nonce on this connection: the gateway makes it the operator's and
+ * returns the session proof this tab keeps for reconnects. Never sent to a
+ * gateway other than the console's own.
+ */
+export async function redeemUnlockNonce(
+  rpc: Pick<WsRpcClient, 'call' | 'currentUrl'>,
+  nonce: string,
+  hello?: unknown,
+): Promise<boolean> {
+  // Record the hello first so the grant below is tied to this connection's hello.
+  if (hello !== undefined) noteOperatorHello(hello)
+  if (!proofAllowedFor(rpc.currentUrl, location)) return false
+  try {
+    const res = await rpc.call<{ proof?: string }>('operator.unlock.redeem', { nonce })
+    if (typeof res?.proof === 'string' && res.proof) storeOperatorProof(res.proof)
+    noteOperatorGranted()
+    return true
+  } catch {
+    useOperatorStanding.setState({ linkInvalid: true })
+    return false
+  }
 }

@@ -29,6 +29,19 @@ _ERROR_CODES: dict[str, str] = {
 }
 
 
+@_d.method("setup.approvers.list")
+async def _handle_setup_approvers_list(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
+    """The channels that approve with a one-time code and who each may give one to."""
+    from agentos.gateway.rpc_setup import require_operator
+    from agentos.gateway.setup_channels import get_setup_channel_approvals
+
+    require_operator(ctx, "Listing setup approvers")
+    approvals = get_setup_channel_approvals()
+    if approvals is None:
+        raise RpcUnavailableError("Channel approvals are not available in this gateway")
+    return {"codeChannels": approvals.code_approvers()}
+
+
 @_d.method("setup.proposals.code")
 async def _handle_setup_proposals_code(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     """Mint a one-time code. Params: ``id``, ``channel`` (with setup approvers), ``approver?``."""

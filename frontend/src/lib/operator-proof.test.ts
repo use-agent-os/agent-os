@@ -1,47 +1,139 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { noteOperatorHello, unlockState, useOperatorStanding } from './operator-standing'
-import { operatorAuth, readOperatorSecret, storeOperatorSecret } from './operator-proof'
-import { takeUnlockFragment } from './operator-fragment'
+import {
+  noteOperatorGranted,
+  noteOperatorHello,
+  unlockState,
+  useOperatorStanding,
+} from './operator-standing'
+import {
+  operatorAuthFor,
+  proofAllowedFor,
+  readOperatorProof,
+  readOperatorSecret,
+  storeOperatorProof,
+  storeOperatorSecret,
+} from './operator-proof'
+import { redeemUnlockNonce, takeUnlockNonce } from './operator-fragment'
+
+const PAGE = { protocol: 'http:', host: '127.0.0.1:18791' }
 
 beforeEach(() => {
   sessionStorage.clear()
   localStorage.clear()
   history.replaceState(null, '', '/control/')
   noteOperatorHello(undefined)
+  useOperatorStanding.setState({ linkInvalid: false })
 })
 afterEach(() => history.replaceState(null, '', '/'))
 
-describe('the operator secret in this tab', () => {
-  it('lives in sessionStorage only, and is offered to the handshake', () => {
-    expect(operatorAuth()).toBeNull()
+describe('what this tab holds', () => {
+  it('keeps the secret and the session proof in sessionStorage only', () => {
     storeOperatorSecret('s3cret')
+    storeOperatorProof('proof-1')
     expect(sessionStorage.getItem('agentos.operatorSecret')).toBe('s3cret')
-    expect(JSON.stringify({ ...localStorage })).not.toContain('s3cret')
-    expect(operatorAuth()).toEqual({ operatorSecret: 's3cret' })
+    expect(sessionStorage.getItem('agentos.operatorProof')).toBe('proof-1')
+    expect(JSON.stringify({ ...localStorage })).not.toMatch(/s3cret|proof-1/)
+    expect(operatorAuthFor('ws://127.0.0.1:18791/ws', PAGE)).toEqual({
+      operatorSecret: 's3cret',
+      operatorProof: 'proof-1',
+    })
     storeOperatorSecret(null)
+    storeOperatorProof(null)
     expect(readOperatorSecret()).toBeNull()
+    expect(operatorAuthFor('ws://127.0.0.1:18791/ws', PAGE)).toBeNull()
+  })
+})
+
+describe('where a proof may be sent', () => {
+  it('only to a loopback or wss gateway that is the console’s own origin', () => {
+    const ok = (url: string, page = PAGE) => proofAllowedFor(url, page)
+    expect(ok('ws://127.0.0.1:18791/ws')).toBe(true)
+    expect(ok('ws://localhost:18791/ws', { protocol: 'http:', host: 'localhost:18791' })).toBe(true)
+    expect(ok('ws://[::1]:18791/ws', { protocol: 'http:', host: '[::1]:18791' })).toBe(true)
+    expect(ok('wss://gw.example.com/ws', { protocol: 'https:', host: 'gw.example.com' })).toBe(true)
+    // A user-configured remote or cleartext gateway: never.
+    expect(ok('ws://10.0.0.5:18791/ws')).toBe(false)
+    expect(ok('ws://gw.example.com/ws', { protocol: 'http:', host: 'gw.example.com' })).toBe(false)
+    expect(ok('wss://evil.example/ws', { protocol: 'https:', host: 'gw.example.com' })).toBe(false)
+    // Loopback but not the page's own origin (another port, another local service).
+    expect(ok('ws://127.0.0.1:9999/ws')).toBe(false)
+    expect(ok('ws://localhost:18791/ws')).toBe(false)
+    expect(ok('')).toBe(false)
+    expect(ok('not a url')).toBe(false)
   })
 
-  it('takes #unlock=<secret> from the link, keeps it for the tab and cleans the address bar', () => {
+  it('hands nothing to a URL it must not, even with a secret and a proof stored', () => {
+    storeOperatorSecret('s3cret')
+    storeOperatorProof('proof-1')
+    expect(operatorAuthFor('ws://10.0.0.5:18791/ws', PAGE)).toBeNull()
+    expect(operatorAuthFor('wss://other.example/ws', PAGE)).toBeNull()
+  })
+})
+
+describe('the unlock link', () => {
+  it('takes #unlock=<nonce>, never stores it, and cleans the address bar', () => {
     history.replaceState(null, '', '/control/inbox?x=1#unlock=ab%2Bcd_9')
-    takeUnlockFragment()
-    expect(readOperatorSecret()).toBe('ab+cd_9')
+    expect(takeUnlockNonce()).toBe('ab+cd_9')
     expect(location.hash).toBe('')
     expect(location.pathname + location.search).toBe('/control/inbox?x=1')
+    expect(JSON.stringify({ ...sessionStorage, ...localStorage })).not.toContain('ab+cd_9')
   })
 
-  it('leaves other fragments alone', () => {
+  it('leaves other fragments alone, and keeps the rest of a mixed one', () => {
     history.replaceState(null, '', '/control/#section')
-    takeUnlockFragment()
+    expect(takeUnlockNonce()).toBeNull()
     expect(location.hash).toBe('#section')
-    expect(readOperatorSecret()).toBeNull()
+    history.replaceState(null, '', '/control/#a=1&unlock=zz')
+    expect(takeUnlockNonce()).toBe('zz')
+    expect(location.hash).toBe('#a=1')
   })
 
-  it('keeps the rest of a mixed fragment', () => {
-    history.replaceState(null, '', '/control/#a=1&unlock=zz')
-    takeUnlockFragment()
-    expect(location.hash).toBe('#a=1')
-    expect(readOperatorSecret()).toBe('zz')
+  const rpcFor = (url: string, answer: () => unknown) => {
+    const calls: unknown[] = []
+    return {
+      calls,
+      currentUrl: url,
+      call: async (method: string, params: unknown) => {
+        calls.push([method, params])
+        return answer()
+      },
+    }
+  }
+
+  it('redeems the nonce on the console’s own socket and keeps the session proof, not the nonce', async () => {
+    const rpc = rpcFor(`ws://${location.host}/ws`, () => ({ proof: 'tab-proof' }))
+    const hello = { auth: { operator: { proved: false, via: 'unbound', presented: false } } }
+    expect(await redeemUnlockNonce(rpc as never, 'nonce-1', hello)).toBe(true)
+    expect(rpc.calls).toEqual([['operator.unlock.redeem', { nonce: 'nonce-1' }]])
+    expect(readOperatorProof()).toBe('tab-proof')
+    expect(JSON.stringify({ ...sessionStorage })).not.toContain('nonce-1')
+    expect(unlockState(useOperatorStanding.getState())).toBe('proved')
+    // A late listener re-reading the same hello must not undo the grant.
+    noteOperatorHello(hello)
+    expect(unlockState(useOperatorStanding.getState())).toBe('proved')
+    // A new connection's hello is the gateway's word again.
+    noteOperatorHello({ auth: { operator: { proved: false, via: 'unbound', presented: true } } })
+    expect(unlockState(useOperatorStanding.getState())).toBe('rejected')
+  })
+
+  it('never sends a nonce to a gateway that is not the console’s own', async () => {
+    const rpc = rpcFor('ws://10.0.0.5:18791/ws', () => ({ proof: 'x' }))
+    expect(await redeemUnlockNonce(rpc as never, 'nonce-1')).toBe(false)
+    expect(rpc.calls).toEqual([])
+    expect(readOperatorProof()).toBeNull()
+  })
+
+  it('says the link is spent when the gateway refuses it, and stores nothing', async () => {
+    const rpc = rpcFor(`ws://${location.host}/ws`, () => {
+      throw Object.assign(new Error('used'), { code: 'operator.unlock_invalid' })
+    })
+    expect(await redeemUnlockNonce(rpc as never, 'old')).toBe(false)
+    expect(useOperatorStanding.getState().linkInvalid).toBe(true)
+    expect(readOperatorProof()).toBeNull()
+    expect(unlockState(useOperatorStanding.getState())).not.toBe('proved')
+    // A later successful grant clears the notice.
+    noteOperatorGranted()
+    expect(useOperatorStanding.getState().linkInvalid).toBe(false)
   })
 })
 

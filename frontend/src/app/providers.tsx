@@ -3,7 +3,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from '
 import { fallbackBootstrap, fetchBootstrap, resolveWsUrl, type Bootstrap } from '@/lib/bootstrap'
 import { WsRpcClient } from '@/lib/ws-rpc'
 import { useConnection } from '@/stores/connection'
-import { operatorAuth } from '@/lib/operator-proof'
+import { operatorAuthFor } from '@/lib/operator-proof'
 import { initTheme } from '@/stores/theme'
 import { initLocale, t } from '@/i18n'
 import { approvalMonitor } from '@/services/approval-monitor'
@@ -93,14 +93,22 @@ export function AppProviders({
         // it unchanged). Otherwise use the server-computed ws_url, but restore
         // the legacy location-derived scheme when a proxy drops x-forwarded-proto
         // and downgrades a same-host https page to ws:// (resolveWsUrl).
-        // `agentos console --unlock` carries the operator secret in the link's
-        // fragment; it is taken once, kept for this tab and sent on the socket only.
+        // `agentos console --unlock` carries a single-use nonce in the link's
+        // fragment; it is redeemed over this socket after the first hello.
         if (location.hash?.includes('unlock=')) {
-          await import('@/lib/operator-fragment').then((m) => m.takeUnlockFragment())
+          const m = await import('@/lib/operator-fragment')
           if (cancelled) return
+          const nonce = m.takeUnlockNonce()
+          if (nonce) {
+            const off = rpc.on('_hello', (hello) => {
+              off()
+              void m.redeemUnlockNonce(rpc, nonce, hello)
+            })
+          }
         }
         const url = storedUrl || resolveWsUrl(b.ws_url)
-        const proof = operatorAuth()
+        // The proof goes to the console's own loopback/TLS gateway only.
+        const proof = operatorAuthFor(url)
         if (proof) rpc.connect(url, token || undefined, proof)
         else rpc.connect(url, token || undefined)
       })

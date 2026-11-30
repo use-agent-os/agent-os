@@ -10,16 +10,19 @@ import {
   Pencil,
   RefreshCw,
   RotateCw,
+  ShieldAlert,
   XCircle,
 } from 'lucide-react'
-import { useId, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { useRpc } from '@/app/providers'
 import { getLocale, t, tPlural } from '@/i18n'
 import '@/i18n/en/webSetup'
 import {
+  decidedByChannel,
   diffEntries,
   editTarget,
+  hasSensitiveLines,
   formatCountdown,
   operationLines,
   proposalView,
@@ -30,7 +33,17 @@ import {
   type ProposalState,
 } from '@/lib/setup-proposals'
 import type { SetupProposal } from '@/lib/setup-proposals-store'
-import { approveProposal, denyProposal, restartGatewaySafely, rpcErrorCode } from '@/lib/setup-sync'
+import {
+  approveProposal,
+  denyProposal,
+  loadCodeChannels,
+  mintApprovalCode,
+  restartGatewaySafely,
+  rpcErrorCode,
+  type ApprovalCode,
+  type CodeChannel,
+} from '@/lib/setup-sync'
+import { copyWithFallback } from '@/lib/clipboard'
 import { useNow } from '@/lib/useNow'
 import { cn } from '@/lib/utils'
 import { Badge } from '@/web/components/ui/badge'
@@ -40,7 +53,7 @@ import { sendOnce } from '@/web/features/chat/send'
 import { SubagentAvatar } from '@/web/features/chat/panels/session/SubagentAvatar'
 import { sessionKeyToPath } from '@/web/shell/session-url'
 import '@/web/styles/setup-proposal.css'
-import { UnlockForm, useUnlock } from './UnlockApprovals'
+import { focusUnlockBar, useUnlock } from './UnlockApprovals'
 
 const STATUS_TONE: Record<ProposalState, 'warn' | 'ok' | 'danger' | 'neutral' | 'info'> = {
   pending: 'warn',
@@ -120,6 +133,14 @@ function refusalText(error: unknown): string {
       return t('webSetup.errAlreadyDecided')
     case 'setup.operator_required':
       return t('webSetup.errOperator')
+    case 'setup.console_required':
+      return t('webSetup.errConsole')
+    case 'setup.no_approvers':
+      return t('webSetup.errNoApprovers')
+    case 'setup.approver_required':
+      return t('webSetup.errApprover')
+    case 'setup.code_limit':
+      return t('webSetup.errCodeLimit')
     case 'setup.stale_revision':
       return t('webSetup.errStale')
     case 'setup.doctor_error':
@@ -134,7 +155,7 @@ function refusalText(error: unknown): string {
 /** A new entry with many fields starts folded (its header says what it is); a change or removal is open. */
 const FOLD_ABOVE = 6
 
-function DiffView({ entry }: { entry: DiffEntry }) {
+function DiffView({ entry, pinOpen }: { entry: DiffEntry; pinOpen: boolean }) {
   const kind =
     entry.kind === 'added'
       ? t('webSetup.diffNew')
@@ -145,7 +166,13 @@ function DiffView({ entry }: { entry: DiffEntry }) {
     <details
       className="sp-diff"
       data-kind={entry.kind}
-      open={entry.kind !== 'added' || entry.lines.length <= FOLD_ABOVE}
+      // Approve is enabled: a block that sets tools, skills, a workspace, a model or an
+      // allow-list is never folded away, whatever its size.
+      open={
+        (pinOpen && hasSensitiveLines(entry)) ||
+        entry.kind !== 'added' ||
+        entry.lines.length <= FOLD_ABOVE
+      }
     >
       <summary className="sp-diff-head">
         <ChevronRight aria-hidden className="sp-diff-chevron size-3.5" />
@@ -226,16 +253,27 @@ function Actions({ proposal, editable }: { proposal: SetupProposal; editable: bo
 
   return (
     <div className="sp-actions">
-      {!proved ? (
-        <div className="sp-locked" role="note">
-          <Lock aria-hidden className="size-4 shrink-0" />
+      {proposal.requiresConsole ? (
+        <div className="sp-console-only" role="note">
+          <ShieldAlert aria-hidden className="size-4 shrink-0" />
           <div className="min-w-0">
-            <p className="font-medium">{t('webSetup.lockedTitle')}</p>
-            <p className="text-small text-text-muted">{t('webSetup.lockedBody')}</p>
+            <p className="font-medium">{t('webSetup.consoleOnlyTitle')}</p>
+            <p className="text-small text-text-muted">{t('webSetup.consoleOnlyBody')}</p>
           </div>
         </div>
       ) : null}
-      {!proved ? <UnlockForm /> : null}
+      {!proved ? (
+        <div className="sp-locked" role="note">
+          <Lock aria-hidden className="size-4 shrink-0" />
+          <div className="min-w-0 flex-1">
+            <p className="font-medium">{t('webSetup.lockedTitle')}</p>
+            <p className="text-small text-text-muted">{t('webSetup.lockedBody')}</p>
+          </div>
+          <Button size="sm" variant="outline" onClick={focusUnlockBar}>
+            {t('webSetup.unlockHere')}
+          </Button>
+        </div>
+      ) : null}
 
       {denying ? (
         <div className="sp-deny">
@@ -294,7 +332,133 @@ function Actions({ proposal, editable }: { proposal: SetupProposal; editable: bo
           {error}
         </p>
       ) : null}
+      {proved && !proposal.requiresConsole ? <CodeCard proposal={proposal} /> : null}
     </div>
+  )
+}
+
+/**
+ * Email approvers have no buttons: the operator mints a one-time code here and
+ * the approver sends `/approve-setup <id> <code>` from their address. The code
+ * is shown once, kept in this component only, and gone when it is closed.
+ */
+function CodeCard({ proposal }: { proposal: SetupProposal }) {
+  const rpc = useRpc()
+  const [channels, setChannels] = useState<CodeChannel[] | null>(null)
+  const [channel, setChannel] = useState('')
+  const [approver, setApprover] = useState('')
+  const [code, setCode] = useState<ApprovalCode | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const now = useNow(1000, code !== null, code?.expiresAt)
+  const id = useId()
+
+  useEffect(() => {
+    let live = true
+    void loadCodeChannels(rpc).then((list) => {
+      if (!live) return
+      setChannels(list)
+      setChannel((c) => c || list[0]?.channel || '')
+    })
+    return () => {
+      live = false
+    }
+  }, [rpc])
+
+  const current = channels?.find((c) => c.channel === channel)
+  const approvers = current?.approvers ?? []
+  const chosen = approver && approvers.includes(approver) ? approver : (approvers[0] ?? '')
+  if (!channels || channels.length === 0) return null
+
+  const get = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      setCode(await mintApprovalCode(rpc, proposal.id, channel, chosen))
+    } catch (e) {
+      setError(rpcErrorCode(e) ? refusalText(e) : t('webSetup.codeFailed', { message: String(e) }))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const left = code ? Math.max(0, code.expiresAt - now) : 0
+  return (
+    <section className="sp-code" aria-labelledby={`${id}-t`}>
+      <h4 id={`${id}-t`} className="sp-h">
+        {t('webSetup.codeTitle')}
+      </h4>
+      <p className="text-small text-text-muted">{t('webSetup.codeBody', { id: proposal.id })}</p>
+      {code && left > 0 ? (
+        <div className="sp-code-shown">
+          <code className="sp-code-value" data-testid="approval-code">
+            {code.code}
+          </code>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() =>
+              void copyWithFallback(code.command).then(() => {
+                setCopied(true)
+              })
+            }
+          >
+            {copied ? t('webSetup.codeCopied') : t('webSetup.codeCopy')}
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              setCode(null)
+              setCopied(false)
+            }}
+          >
+            {t('webSetup.codeDone')}
+          </Button>
+          <p className="text-small text-text-muted w-full">
+            {t('webSetup.codeShownOnce')}{' '}
+            {t('webSetup.codeExpires', {
+              time: formatCountdown(left),
+              approver: code.approver,
+              channel: code.channel,
+              attempts: code.attempts,
+            })}
+          </p>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-end gap-2">
+          {channels.length > 1 ? (
+            <label className="sp-code-field">
+              <span className="text-small text-text-muted">{t('webSetup.codeChannel')}</span>
+              <select value={channel} onChange={(e) => setChannel(e.target.value)}>
+                {channels.map((c) => (
+                  <option key={c.channel}>{c.channel}</option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+          {approvers.length > 1 ? (
+            <label className="sp-code-field">
+              <span className="text-small text-text-muted">{t('webSetup.codeApprover')}</span>
+              <select value={chosen} onChange={(e) => setApprover(e.target.value)}>
+                {approvers.map((a) => (
+                  <option key={a}>{a}</option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+          <Button variant="outline" disabled={busy || !chosen} onClick={() => void get()}>
+            {busy ? t('webSetup.codeGetting') : t('webSetup.codeGet')}
+          </Button>
+        </div>
+      )}
+      {error ? (
+        <p role="alert" className="sp-error">
+          {error}
+        </p>
+      ) : null}
+    </section>
   )
 }
 
@@ -343,9 +507,22 @@ function Result({
     }
   }
 
+  const channelDecision = decidedByChannel(proposal)
   const retryable = state.state === 'stale' || state.state === 'expired'
   return (
     <div className="sp-result" data-state={state.state}>
+      {channelDecision ? (
+        <p className="sp-decided-by" data-testid="decided-by">
+          {t(
+            channelDecision.viaCode
+              ? 'webSetup.decidedByChannelCode'
+              : state.state === 'denied'
+                ? 'webSetup.deniedByChannel'
+                : 'webSetup.decidedByChannel',
+            { sender: channelDecision.sender ?? '?', channel: channelDecision.channel ?? '?' },
+          )}
+        </p>
+      ) : null}
       {state.state === 'applied' ? (
         <p className="sp-result-line">
           <CheckCircle2 aria-hidden className="size-4 text-ok" />
@@ -531,13 +708,21 @@ export function SetupProposalCard({
       <section aria-label={t('webSetup.operationsTitle')} className="sp-block">
         <h4 className="sp-h">{t('webSetup.operationsTitle')}</h4>
         <ol role="list" className="sp-ops">
-          {operationLines(proposal.operations).map((op, i) => (
+          {operationLines(proposal.operations, proposal.changes).map((op, i) => (
             <li key={`${op.op}:${i}`}>
               <span className="sp-op">{opLabel(op.op)}</span>
               <span className="sp-op-fields">
                 {op.fields.map((f) => (
-                  <span key={f.key} className="sp-chip">
+                  <span
+                    key={f.key}
+                    className="sp-chip"
+                    data-unwritten={f.written ? undefined : true}
+                    title={f.written ? undefined : t('webSetup.notWrittenHint')}
+                  >
                     <span className="sp-chip-key">{f.key}</span> {f.value}
+                    {f.written ? null : (
+                      <em className="sp-chip-note"> ({t('webSetup.notWritten')})</em>
+                    )}
                   </span>
                 ))}
               </span>
@@ -573,7 +758,9 @@ export function SetupProposalCard({
         {entries.length === 0 ? (
           <p className="text-small text-text-muted">{t('webSetup.noChanges')}</p>
         ) : (
-          entries.map((entry) => <DiffView key={entry.path} entry={entry} />)
+          entries.map((entry) => (
+            <DiffView key={entry.path} entry={entry} pinOpen={view.state === 'pending'} />
+          ))
         )}
         <details className="sp-raw">
           <summary>{t('webSetup.rawDiff')}</summary>

@@ -3,6 +3,7 @@ import { makeProposal, NOW } from '@/test/setup-proposals'
 import {
   diffEntry,
   editTarget,
+  hasSensitiveLines,
   flattenValue,
   formatCountdown,
   operationLines,
@@ -91,13 +92,37 @@ describe('the config diff', () => {
 describe('operations, risks, edit', () => {
   it('lists each operation with its fields', () => {
     const lines = operationLines(makeProposal().operations)
-    expect(lines[0]).toEqual({ op: 'team.create', fields: [{ key: 'prefix', value: 'research' }] })
+    expect(lines[0]).toEqual({
+      op: 'team.create',
+      fields: [{ key: 'prefix', value: 'research', written: true }],
+    })
     expect(lines[1]!.fields.map((f) => f.key)).toEqual([
       'agent_id',
       'match.channel',
       'match.peer_kind',
       'match.peer_id',
     ])
+  })
+
+  it('marks an agent field that is nowhere in the exact changes as not written', () => {
+    const [op] = operationLines(
+      [{ op: 'agent.create', agent_id: 'scout', name: 'Scout', role: 'researcher', model: 'm' }],
+      [{ path: 'agents.scout', before: null, after: { id: 'scout', name: 'Scout', model: 'm' } }],
+    )
+    expect(Object.fromEntries(op!.fields.map((f) => [f.key, f.written]))).toEqual({
+      agent_id: true,
+      name: true,
+      role: false,
+      model: true,
+    })
+  })
+
+  it('finds sensitive settings in a diff block, not harmless ones', () => {
+    const entry = (after: unknown) => diffEntry({ path: 'agents.a', before: null, after })
+    expect(hasSensitiveLines(entry({ tools: ['bash'] }))).toBe(true)
+    expect(hasSensitiveLines(entry({ subagents: { allow_agents: ['*'] } }))).toBe(true)
+    expect(hasSensitiveLines(entry({ workspace: '/w', skills: ['x'], model: 'm' }))).toBe(true)
+    expect(hasSensitiveLines(entry({ name: 'A', description: 'd', enabled: true }))).toBe(false)
   })
 
   it('passes the risks the gateway computed and nothing else', () => {
@@ -117,6 +142,20 @@ describe('operations, risks, edit', () => {
       description: '',
       notCarried: ['role', 'model'],
     })
+  })
+
+  it('offers no Edit when the request has another operation, or a description to lose', () => {
+    const create = { op: 'agent.create', agent_id: 'scout', name: 'Scout' }
+    expect(
+      editTarget(makeProposal({ operations: [create, { op: 'binding.add', agent_id: 'scout' }] })),
+    ).toBeNull()
+    expect(
+      editTarget(makeProposal({ operations: [{ op: 'agent.set', agent_id: 'x' }] })),
+    ).toBeNull()
+    expect(
+      editTarget(makeProposal({ operations: [{ ...create, description: 'd', tools: ['bash'] }] }))
+        ?.notCarried,
+    ).toEqual(['description', 'tools'])
   })
 })
 
