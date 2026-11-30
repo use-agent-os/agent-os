@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import stat
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, Literal
 
@@ -14,6 +16,7 @@ from agentos.gateway.config import (
     AgentSubagentDefaults,
     BindingMatch,
     GatewayConfig,
+    SessionAccessConfig,
 )
 from agentos.identity.bootstrap import (
     CORE_BOOTSTRAP_TEMPLATE_FILENAMES,
@@ -63,6 +66,18 @@ _WORKSPACE_AGENT_FILE_NAME_SET = frozenset(_WORKSPACE_AGENT_FILE_NAMES)
 _ALLOWED_FILE_EXTENSIONS = frozenset({".md", ".txt", ".yaml", ".yml", ".j2"})
 _MAIN_AGENT_NAME = "Main Agent"
 
+#: Config roots the registry writes. None is hot-applied (see
+#: ``gateway.rpc_config._has_unproven_live_change``), so each write records its
+#: root as a pending restart reason (``config_commit.pending_restart_metadata``).
+_RESTART_ROOTS = ("agents", "bindings", "session_access")
+
+
+class _Batch:
+    """Config paths written inside :meth:`AgentRegistry.batch`, persisted once at its end."""
+
+    def __init__(self) -> None:
+        self.paths: set[str] = set()
+
 
 class AgentRegistry:
     """Durable agent registry backed by ``GatewayConfig.agents``."""
@@ -77,6 +92,43 @@ class AgentRegistry:
         self.config = config
         self.config_path = config_path
         self.persist_changes = persist_changes
+        self._batch: _Batch | None = None
+
+    @contextlib.asynccontextmanager
+    async def batch(self) -> AsyncIterator[None]:
+        """Make the registry writes in the block one config write: all of them or none.
+
+        Each method still validates against the config as the earlier writes in
+        the block left it, so a later write can name an agent an earlier one
+        created. If the block raises, or the one write at its end fails, the
+        agents, bindings and session access go back to what they were.
+        """
+        if self._batch is not None:
+            raise RuntimeError("an agent registry batch is already open")
+        snapshot = self._snapshot()
+        self._batch = batch = _Batch()
+        try:
+            yield
+        except BaseException:
+            self._batch = None
+            self._restore(snapshot)
+            raise
+        self._batch = None
+        try:
+            await self._write(batch.paths)
+        except BaseException:
+            self._restore(snapshot)
+            raise
+
+    def _snapshot(self) -> tuple[list[AgentEntryConfig], list[AgentBinding], SessionAccessConfig]:
+        return (
+            list(self.config.agents),
+            list(self.config.bindings),
+            self.config.session_access.model_copy(deep=True),
+        )
+
+    def _restore(self, snapshot: tuple[list[AgentEntryConfig], list[AgentBinding], Any]) -> None:
+        self.config.agents, self.config.bindings, self.config.session_access = snapshot
 
     async def list_agents(self, *, include_builtin: bool = True) -> list[dict[str, Any]]:
         agents: list[dict[str, Any]] = []
@@ -99,7 +151,7 @@ class AgentRegistry:
         system_prompt: str | None = None,
         skills: list[str] | None = None,
         subagents: AgentSubagentDefaults | dict[str, Any] | None = None,
-        created_via: Literal["operator", "template"] | None = None,
+        created_via: Literal["operator", "template", "agent_proposal"] | None = None,
         created_by: str | None = None,
     ) -> dict[str, Any]:
         normalized = self._normalize_user_agent_id(agent_id)
@@ -305,6 +357,27 @@ class AgentRegistry:
             self.config.bindings = previous
             raise
 
+    def agent_entry(self, agent_id: str) -> AgentEntryConfig | None:
+        """The ``[[agents]]`` entry for *agent_id*, or ``None`` (``main`` has none)."""
+        return self._find_entry(normalize_agent_id(agent_id))
+
+    async def set_session_access(self, updates: dict[str, Any]) -> dict[str, Any]:
+        """Change the ``[session_access]`` fields named in *updates*; others stay.
+
+        Raises ``ValueError`` for a field or value the model rejects.
+        """
+        previous = self.config.session_access
+        merged = {**previous.model_dump(), **updates}
+        self.config.session_access = SessionAccessConfig.model_validate(merged)
+        try:
+            toml = self.config.to_toml_dict() if hasattr(self.config, "to_toml_dict") else {}
+            paths = {"session_access"} | _dotted_paths(toml.get("session_access"), "session_access")
+            await self._persist(paths)
+        except BaseException:
+            self.config.session_access = previous
+            raise
+        return self.config.session_access.model_dump()
+
     def get_agent_model(self, agent_id: str) -> str | None:
         entry = self._find_entry(normalize_agent_id(agent_id))
         return entry.model if entry is not None and entry.enabled else None
@@ -376,26 +449,29 @@ class AgentRegistry:
         return normalized
 
     async def _persist(self, explicit_paths: set[str] | None = None) -> None:
-        if not self.persist_changes:
+        paths = explicit_paths if explicit_paths is not None else self._agents_explicit_paths()
+        if self._batch is not None:
+            self._batch.paths.update(paths)
             return
-        # Route through the override-aware gateway writer (NOT the onboarding
-        # writer directly) so a one-off CLI --listen/--port/--debug that
-        # run_gateway injected into this in-memory config is never frozen into
-        # config.toml by an agents.* mutation. The registry only ever mutates
-        # ``agents``, so ``agents`` (and its dotted descendants) are the sole
-        # explicit paths — the runtime-override map restores everything else to
-        # its on-disk original. Imported lazily to avoid an import cycle.
-        from agentos.gateway.config_persist import persist_config
+        await self._write(paths)
 
-        target = self.config_path or self.config.config_path
-        if target is not None and not getattr(self.config, "config_path", None):
-            self.config.config_path = str(target)
-        persist_config(
-            self.config,
-            explicit_paths=(
-                explicit_paths if explicit_paths is not None else self._agents_explicit_paths()
-            ),
-        )
+    async def _write(self, paths: set[str]) -> None:
+        if self.persist_changes:
+            # Route through the override-aware gateway writer (NOT the onboarding
+            # writer directly) so a one-off CLI --listen/--port/--debug that
+            # run_gateway injected into this in-memory config is never frozen into
+            # config.toml by an agents.* mutation. The registry only ever mutates
+            # ``agents``, ``bindings`` and ``session_access``, and those dotted
+            # paths are the explicit paths — the runtime-override map restores
+            # everything else to its on-disk original. Imported lazily to avoid an
+            # import cycle.
+            from agentos.gateway.config_persist import persist_config
+
+            target = self.config_path or self.config.config_path
+            if target is not None and not getattr(self.config, "config_path", None):
+                self.config.config_path = str(target)
+            persist_config(self.config, explicit_paths=paths)
+        _record_restart_reasons(self.config, paths)
 
     def _agents_explicit_paths(self) -> set[str]:
         """Every dotted path under ``agents`` this registry may have changed.
@@ -560,6 +636,20 @@ class AgentRegistry:
             return os.open(path, os.O_WRONLY | nofollow)
         except OSError as exc:
             raise ValueError("workspace agent file must not be a symlink") from exc
+
+
+def _record_restart_reasons(config: GatewayConfig, paths: set[str]) -> None:
+    """Note on *config* that a restart is needed for the registry roots *paths* touch.
+
+    A running gateway keeps the bindings and agents it started with, so the
+    write is not live until the restart; ``config_commit`` keeps the reason, and
+    the config RPCs and ``doctor`` read it back through ``pending_restart_metadata``.
+    """
+    from agentos.gateway.config_commit import _record_pending_restart
+
+    roots = {path.split(".", 1)[0] for path in paths} & set(_RESTART_ROOTS)
+    if roots:
+        _record_pending_restart(config, roots)
 
 
 def _coerce_skills(value: Any) -> list[str] | None:
