@@ -199,6 +199,11 @@ def agents_add(
         "--bind",
         help="Route a channel to this agent: TYPE[:ACCOUNT][:group=ID|:direct=ID]. Repeatable.",
     ),
+    skills: str | None = typer.Option(
+        None,
+        "--skills",
+        help='Comma-separated skills this agent is offered (default: all); "" for none.',
+    ),
     json_output: bool = typer.Option(False, "--json", help="Print machine-readable JSON."),
     config_path: Path | None = typer.Option(None, "--config"),
 ) -> None:
@@ -213,6 +218,7 @@ def agents_add(
                 description=description,
                 model=model,
                 workspace=str(workspace) if workspace is not None else None,
+                skills=skills,
             )
         )
         bindings = [

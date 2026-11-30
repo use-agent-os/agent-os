@@ -306,3 +306,39 @@ def test_bind_spec_rejects_malformed(spec):
 
     with pytest.raises(ValueError, match="Invalid --bind"):
         _parse_bind_spec(spec)
+
+
+def test_agents_add_skills_persists_allowlist(tmp_path, monkeypatch):
+    target = _setenv(monkeypatch, tmp_path)
+
+    result = runner.invoke(
+        app, ["agents", "add", "researcher", "--skills", "web-research, summarize", "--json"]
+    )
+
+    assert result.exit_code == 0, result.stdout
+    assert json.loads(result.stdout)["skills"] == ["web-research", "summarize"]
+    cfg = load_config(target)
+    assert cfg.agents[0].skills == ["web-research", "summarize"]
+
+
+def test_agents_add_empty_skills_offers_none(tmp_path, monkeypatch):
+    target = _setenv(monkeypatch, tmp_path)
+
+    result = runner.invoke(app, ["agents", "add", "writer", "--skills", "", "--json"])
+
+    assert result.exit_code == 0, result.stdout
+    assert load_config(target).agents[0].skills == []
+
+
+def test_agents_add_without_skills_keeps_every_skill(tmp_path, monkeypatch):
+    target = _setenv(monkeypatch, tmp_path)
+
+    result = runner.invoke(app, ["agents", "add", "ops", "--json"])
+
+    assert result.exit_code == 0, result.stdout
+    assert "skills" not in json.loads(result.stdout)
+    assert load_config(target).agents[0].skills is None
+    import tomllib
+
+    (entry,) = tomllib.loads(target.read_text(encoding="utf-8"))["agents"]
+    assert "skills" not in entry

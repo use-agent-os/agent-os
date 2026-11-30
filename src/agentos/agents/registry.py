@@ -81,6 +81,7 @@ class AgentRegistry:
         tools: dict[str, Any] | list[str] | str | None = None,
         enabled: bool = True,
         system_prompt: str | None = None,
+        skills: list[str] | str | None = None,
     ) -> dict[str, Any]:
         normalized = self._normalize_user_agent_id(agent_id)
         if self._find_index(normalized) >= 0:
@@ -95,6 +96,7 @@ class AgentRegistry:
             tools=tools,
             enabled=enabled,
             system_prompt=system_prompt or None,
+            skills=_coerce_skills(skills),
         )
         self.config.agents.append(entry)
         await self._persist()
@@ -121,6 +123,8 @@ class AgentRegistry:
             updates["system_prompt"] = fields["systemPrompt"]
         if "agentDir" in fields:
             updates["agent_dir"] = fields["agentDir"]
+        if "skills" in fields:
+            updates["skills"] = _coerce_skills(fields["skills"])
         if not updates:
             raise ValueError("No fields to update")
         next_entry = entry.model_copy(update=updates)
@@ -389,6 +393,8 @@ class AgentRegistry:
         }
         if entry.subagents is not None:
             summary["subagents"] = entry.subagents.model_dump(exclude_none=True)
+        if entry.skills is not None:
+            summary["skills"] = list(entry.skills)
         return summary
 
     @staticmethod
@@ -497,3 +503,25 @@ class AgentRegistry:
             return os.open(path, os.O_WRONLY | nofollow)
         except OSError as exc:
             raise ValueError("workspace agent file must not be a symlink") from exc
+
+
+def _coerce_skills(value: Any) -> list[str] | None:
+    """An agent's ``skills`` allowlist from an RPC or CLI value.
+
+    ``None`` keeps every skill; a list (or a comma-separated string) names the
+    allowed ones, de-duplicated; an empty list allows none.
+    """
+    if value is None:
+        return None
+    if isinstance(value, str):
+        value = value.split(",")
+    if not isinstance(value, list | tuple):
+        raise ValueError("skills must be a list of skill names or null")
+    names: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            raise ValueError("skills must be a list of skill names or null")
+        name = item.strip()
+        if name and name not in names:
+            names.append(name)
+    return names
