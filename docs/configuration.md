@@ -987,6 +987,31 @@ agentos channels status <name> --json
 
 See [`channels.md`](channels.md) for details.
 
+### Setup approvers
+
+`setup_approvers` is a key of every `[[channels.channels]]` entry. It lists the
+platform user ids that may approve or deny an agent's setup proposal from this
+channel, in a direct message with the bot.
+
+```toml
+[[channels.channels]]
+type = "discord"
+name = "my-discord"
+token = "..."
+allowed_user_ids = ["123456789012345678"]
+setup_approvers = ["123456789012345678"]
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `setup_approvers` | `[]` | Platform user ids (Telegram numeric id, Slack member id, Discord snowflake, email address). Empty turns channel approval off for the entry. A comma-separated string is accepted; blanks and duplicates are dropped, email addresses are lower-cased and Slack member ids upper-cased. An approver must also be an admitted sender of the channel. A group, channel or chat id is never sent a card. |
+
+An agent's connection cannot set or change it (same rule as a channel's `agent_id`);
+your console, the desktop app and your own CLI can. `agentos doctor` reports an
+approver that is not admitted, one that is not a user id, and the channel types
+that cannot approve. See
+[`channels.md`](channels.md#approve-setup-proposals-from-chat).
+
 ### Agent routing bindings
 
 `[[bindings]]` sends part of a channel's inbound traffic to another agent
@@ -2037,8 +2062,9 @@ calls go -- `llm.base_url`, `llm.proxy`, `agentos_router.judge_base_url`,
 audio and X search `base_url`s, `search_proxy`, `search_use_env_proxy` -- a
 provider profile's `base_url`/`proxy`/`router.judge_base_url`, a channel's
 endpoint (`api_base`, `webhook_url`, `gateway_url`, `command_request_url`,
-`imap_host`/`imap_port`, `smtp_host`/`smtp_port`, and the `agent_id` that
-answers it; a new channel keeps the defaults), the spend ceilings (`budgets`), the agent definitions (`agents`,
+`imap_host`/`imap_port`, `smtp_host`/`smtp_port`, the `agent_id` that
+answers it, and `setup_approvers`, who may approve a setup proposal from it; a new
+channel keeps the defaults), the spend ceilings (`budgets`), the agent definitions (`agents`,
 and the `agents.create`/`agents.update`/`agents.delete` RPCs, which fail with
 `agent.operator_required`) or the routing bindings (`bindings`, and
 `agents.bindings.add`/`agents.bindings.remove`). Your web console (unbound on loopback), the

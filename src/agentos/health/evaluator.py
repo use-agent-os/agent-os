@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+from collections.abc import Callable
 from typing import Any
 
 from agentos.cli_quoting import quote_cli_arg
@@ -1464,6 +1466,174 @@ def channel_admission_findings(rows: list[dict[str, Any]]) -> list[HealthFinding
                 restart_required=True,
             )
         )
+    return findings
+
+
+#: Channel types that put Approve / Deny buttons on a setup proposal's card.
+SETUP_BUTTON_CHANNEL_TYPES = frozenset({"telegram", "slack", "discord"})
+#: Channel types without buttons that accept the one-time code command instead.
+SETUP_CODE_CHANNEL_TYPES = frozenset({"email"})
+
+
+_SETUP_APPROVER_ID = {
+    # A user id, never a chat id: a Telegram group id is negative, a Slack channel id starts
+    # with C or G, and a card sent to one of those would land in a shared conversation.
+    "telegram": re.compile(r"\d{1,20}"),
+    "slack": re.compile(r"[UW][A-Z0-9]{2,}"),
+    "discord": re.compile(r"\d{15,25}"),
+    "email": re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+"),
+}
+
+
+def valid_setup_approver_id(kind: str, value: str) -> bool:
+    """Whether *value* has the shape of a user id on a *kind* channel."""
+    pattern = _SETUP_APPROVER_ID.get(kind)
+    return pattern is not None and pattern.fullmatch(value) is not None
+
+
+def _is_admitted_sender(
+    entry: dict[str, Any], sender: str, paired: Callable[[str, str], bool | None]
+) -> bool:
+    """Whether *sender* passes the channel's own sender admission.
+
+    ``True`` also when that cannot be told: a pairing store that failed to answer is not
+    evidence that the sender is refused, and a warning built on it would be a false one.
+    """
+    kind = entry.get("type")
+    if kind == "email":
+        return sender.lower() in {
+            str(item).strip().lower() for item in entry.get("allowed_senders") or ()
+        }
+    if sender in {str(item).strip() for item in entry.get("allowed_user_ids") or ()}:
+        return True
+    pairing = kind == "telegram" or entry.get("pairing_enabled") is True
+    if not pairing:
+        return False
+    answer = paired(str(entry.get("name") or ""), sender)
+    return answer is None or answer
+
+
+def pairing_grant_lookup() -> Callable[[str, str], bool | None]:
+    """A ``paired(channel, sender)`` check over the shared pairing store.
+
+    ``None`` when the store cannot be read: the caller must not take that for "not paired".
+    """
+    from agentos.channel_pairing import ChannelPairingStore, PairingStoreError
+
+    store = ChannelPairingStore()
+
+    def paired(channel: str, sender: str) -> bool | None:
+        try:
+            return store.admission(channel, sender) is not None
+        except PairingStoreError:
+            return None
+
+    return paired
+
+
+def setup_approver_findings(
+    entries: list[dict[str, Any]], *, paired: Callable[[str, str], bool | None]
+) -> list[HealthFinding]:
+    """Warn about ``setup_approvers`` that cannot work as written.
+
+    *entries* are the channel entries as plain dicts; *paired* says whether a
+    sender holds a pairing grant on a channel. Three findings, each per channel:
+
+    * ``setup_approvers_unsupported``: the type has neither buttons nor the
+      one-time code command, so the list does nothing;
+    * ``setup_approvers_no_buttons``: the type has no buttons (email); the
+      approver must use ``/approve-setup <id> <code>`` with a code from the console;
+    * ``setup_approver_not_admitted``: an approver is not an admitted sender of
+      the channel, so every press and command from them is refused.
+    """
+    findings: list[HealthFinding] = []
+    for entry in entries:
+        approvers = [str(item) for item in entry.get("setup_approvers") or ()]
+        if not approvers or entry.get("enabled") is False:
+            continue
+        name = str(entry.get("name") or "unnamed")
+        kind = str(entry.get("type") or "")
+        evidence: dict[str, Any] = {"name": name, "type": kind, "approvers": approvers}
+        if kind not in SETUP_BUTTON_CHANNEL_TYPES | SETUP_CODE_CHANNEL_TYPES:
+            findings.append(
+                HealthFinding(
+                    id=f"channel.{name}.setup_approvers_unsupported",
+                    severity="warn",
+                    surface="channels",
+                    title=f"Channel {name} cannot approve setup proposals",
+                    detail=(
+                        f"setup_approvers is set on a {kind} channel, which has neither "
+                        "approval buttons nor the /approve-setup command. The list is ignored; "
+                        "approve setup proposals in the console or on a Telegram, Slack or "
+                        "Discord channel."
+                    ),
+                    evidence=evidence,
+                    fix_steps=[
+                        FixStep(
+                            label="Clear the list",
+                            command=f"agentos channels edit {_command_arg(name)} "
+                            "--field setup_approvers=",
+                        )
+                    ],
+                )
+            )
+            continue
+        if kind in SETUP_CODE_CHANNEL_TYPES:
+            findings.append(
+                HealthFinding(
+                    id=f"channel.{name}.setup_approvers_no_buttons",
+                    severity="info",
+                    surface="channels",
+                    title=f"Channel {name} has no approval buttons",
+                    detail=(
+                        f"A {kind} channel cannot show Approve / Deny buttons. An approver "
+                        "sends `/approve-setup <proposal id> <code>` in a direct message; the "
+                        "one-time code is shown only in the console, never on the channel."
+                    ),
+                    evidence=evidence,
+                )
+            )
+        malformed = [item for item in approvers if not valid_setup_approver_id(kind, item)]
+        if malformed:
+            findings.append(
+                HealthFinding(
+                    id=f"channel.{name}.setup_approver_invalid_id",
+                    severity="warn",
+                    surface="channels",
+                    title=f"Channel {name} has setup approvers that are not user ids",
+                    detail=(
+                        "A setup approver must be a person's user id on this platform, not a "
+                        "group, channel or chat id. The gateway never sends a card to these: "
+                        + ", ".join(malformed)
+                        + "."
+                    ),
+                    evidence={**evidence, "invalid": malformed},
+                )
+            )
+        missing = [item for item in approvers if not _is_admitted_sender(entry, item, paired)]
+        if missing:
+            findings.append(
+                HealthFinding(
+                    id=f"channel.{name}.setup_approver_not_admitted",
+                    severity="warn",
+                    surface="channels",
+                    title=f"Channel {name} has setup approvers it does not admit",
+                    detail=(
+                        "These setup approvers are not admitted senders of the channel, so "
+                        "every button press and command from them is refused: "
+                        + ", ".join(missing)
+                        + ". Admit them (allowed_user_ids, allowed_senders or a pairing "
+                        "grant) or remove them from setup_approvers."
+                    ),
+                    evidence={**evidence, "notAdmitted": missing},
+                    fix_steps=[
+                        FixStep(
+                            label="Show who is admitted",
+                            command=f"agentos channels status {_command_arg(name)} --json",
+                        )
+                    ],
+                )
+            )
     return findings
 
 

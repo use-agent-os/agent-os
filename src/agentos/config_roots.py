@@ -140,6 +140,9 @@ OPERATOR_ONLY_ENTRY_FIELDS: dict[str, tuple[str, ...]] = {
         # Which agent answers the whole account: an agent pointing it at
         # itself is the same change ``bindings`` refuses for one chat.
         "agent_id",
+        # Who may approve a setup proposal from this channel: an agent adding
+        # its own sender here could approve what it proposed.
+        "setup_approvers",
     ),
 }
 
