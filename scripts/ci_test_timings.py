@@ -129,3 +129,5 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+# Throwaway: exercises the desktop-check skip path. Not for merge.
