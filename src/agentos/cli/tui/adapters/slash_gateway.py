@@ -51,6 +51,7 @@ GATEWAY_SLASH_HANDLER_WORDS = frozenset(
         "/new",
         "/path",
         "/permissions",
+        "/goal",
         "/plan",
         "/quit",
         "/rename",
@@ -428,6 +429,19 @@ async def handle_gateway_slash_command(
             console.print(f"[{ACCENT}]plan mode on[/] — research only until the plan is approved")
         else:
             console.print(f"[{ACCENT}]plan mode off[/]")
+        return True
+
+    if cmd == "/goal" or cmd.startswith("/goal "):
+        try:
+            res = await client.call(
+                "goal.command",
+                {"key": state.session_key, "args": cmd[len("/goal") :].strip()},
+            )
+        except Exception as exc:  # noqa: BLE001 - keep chat alive on RPC error
+            console.print(f"[yellow]{exc}[/yellow]")
+            return True
+        message = str(res.get("message") or "") if isinstance(res, dict) else ""
+        console.print(markup_escape(message), style=ACCENT, highlight=False)
         return True
 
     if cmd == "/auto":

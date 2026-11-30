@@ -37,6 +37,7 @@ import structlog
 import uvicorn
 from starlette.applications import Starlette
 
+from agentos import run_kinds
 from agentos.agents.scope import resolve_agent_model, resolve_agent_workspace_dir
 from agentos.asyncio_utils import create_background_task
 from agentos.engine.types import ArtifactEvent
@@ -61,9 +62,11 @@ from agentos.gateway.session_services import get_session_storage
 from agentos.gateway.session_streams import get_session_streams
 from agentos.gateway.websocket import get_registry
 from agentos.gateway.ws_transport import GatewayWebSocketProtocol
+from agentos.goals import get_goal_service, set_goal_service
 from agentos.paths import default_agentos_home
 from agentos.permissions import configured_cron_default_elevated, configured_default_elevated
 from agentos.router_tiers import DEFAULT_ROUTER_STRATEGY
+from agentos.session.models import AgentTaskStatus
 from agentos.session.terminal_reply import build_terminal_reply, sanitize_agent_error
 from agentos.tools.ssrf import clear_gateway_listener, set_gateway_listener
 
@@ -977,6 +980,7 @@ def _make_task_session_lifecycle_listener(
     *,
     session_manager: Any,
     event_emitter: Any,
+    goal_service_ref: Callable[[], Any] = lambda: None,
 ) -> Any:
     async def _listener(event: TaskLifecycleEvent) -> None:
         if event.run_kind in ("subagent", "acp"):
@@ -987,6 +991,19 @@ def _make_task_session_lifecycle_listener(
             # ended -- so publish it, scoped to the child session.
             await _emit_child_run_state(event, event_emitter=event_emitter)
             return
+        goal_service = goal_service_ref()
+        if (
+            goal_service is not None
+            and event.phase == "terminal"
+            and event.run_kind in run_kinds.INTERACTIVE_RUN_KINDS
+        ):
+            # Judged off the turn path: the hook only schedules the work.
+            goal_service.on_turn_finished(
+                event.session_key,
+                succeeded=event.task_status == AgentTaskStatus.SUCCEEDED,
+                cancelled=event.task_status == AgentTaskStatus.CANCELLED,
+                has_followup=event.has_followup,
+            )
         if event.phase == "terminal" and event.has_followup:
             # More work is queued on the session (an interrupt's replacement
             # turn): marking the row terminal now left it "killed" while the
@@ -3315,6 +3332,7 @@ async def start_gateway_server(
         lifecycle_listener=_make_task_session_lifecycle_listener(
             session_manager=svc.session_manager,
             event_emitter=runtime_event_bridge.emit,
+            goal_service_ref=get_goal_service,
         ),
         max_concurrency=_task_runtime_max_concurrency(config),
         max_pending_per_session=_task_runtime_max_pending_per_session(config),
@@ -3340,6 +3358,24 @@ async def start_gateway_server(
     from agentos.tools.builtin.sessions import set_task_runtime
 
     set_task_runtime(task_runtime)
+
+    if config.goals.enabled:
+        from agentos.gateway.goal_wiring import build_goal_service
+
+        goal_storage = get_session_storage(svc.session_manager)
+        if goal_storage is not None:
+            goal_service = build_goal_service(
+                config=config,
+                storage=goal_storage,
+                session_manager=svc.session_manager,
+                task_runtime_ref=lambda: task_runtime,
+                event_emitter=runtime_event_bridge.emit,
+                channel_manager_ref=lambda: _cm_holder[0],
+            )
+            await goal_service.restore()
+            set_goal_service(goal_service)
+    else:
+        set_goal_service(None)
 
     # Turns a restart or crash cut short: found and resumed once channels are
     # up (started below). Listening from now on, so a user message that

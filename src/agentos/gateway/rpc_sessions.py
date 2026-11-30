@@ -49,6 +49,7 @@ from agentos.gateway.session_services import (
 )
 from agentos.gateway.session_streams import get_session_streams
 from agentos.gateway.terminal_events import mark_aborted_done
+from agentos.goals import get_goal_service
 from agentos.paths import media_root_from_config
 from agentos.session.compaction import (
     build_compaction_config_from_provider,
@@ -2167,6 +2168,11 @@ async def _handle_sessions_reset(params: dict | None, ctx: RpcContext) -> dict[s
             log.debug("sessions.reset.drain_cancelled", session_key=key)
         except Exception as exc:  # noqa: BLE001
             log.warning("sessions.reset.drain_failed", session_key=key, error=str(exc))
+
+    # A reset starts a fresh conversation: the goal belongs to the old one.
+    goal_service = get_goal_service()
+    if goal_service is not None:
+        await goal_service.clear(key)
 
     turn_runner = ctx.turn_runner
     lock = get_session_lock(turn_runner, key)

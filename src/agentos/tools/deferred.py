@@ -124,6 +124,7 @@ DEFERRED_BUILTIN_TOOLS: frozenset[str] = frozenset(
         "http_request",
         "session_rename",
         "session_pin",
+        "goal",
         "x_search",
     }
 )

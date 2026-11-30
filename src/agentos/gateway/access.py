@@ -42,6 +42,7 @@ CHANNEL_RPC_METHODS: frozenset[str] = frozenset(
         # channel callers unless ``[gateway_control] chat_restart`` is on.
         "gateway.restart",
         "models.list",
+        "goal.command",
         "plan.mode.set",
         "router.hold.clear",
         "router.hold.set",
