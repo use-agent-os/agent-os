@@ -367,7 +367,7 @@ class Rig:
     ) -> None:
         await self.slack._handle_slack_interactive(
             {
-                "user": {"id": user},
+                "user": {"id": user, "team_id": "T1"},
                 "channel": {"id": channel or f"D{user}"},
                 "team": {"id": "T1"},
                 "response_url": "https://hooks.slack.test/actions/1",

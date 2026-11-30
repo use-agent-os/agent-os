@@ -1105,8 +1105,11 @@ class SlackChannel:
         is_dm = channel_id.startswith("D") and bool(user_id)
         # The press must come from this bot's own workspace: with Slack Connect a user id
         # from another workspace can collide with an approver's.
+        # (the payload's ``user.team_id`` is the user's own workspace, which for a Slack
+        # Connect user is another one).
         press_team = str((payload.get("team") or {}).get("id") or "")
-        if not self.team_id or press_team != self.team_id:
+        user_team = str((payload.get("user") or {}).get("team_id") or "")
+        if not self.team_id or press_team != self.team_id or user_team != self.team_id:
             log.warning("slack.setup_press_wrong_team", user_id=user_id)
             is_dm = False
         admitted = self.evaluate_access(

@@ -129,16 +129,17 @@ def proposal_hash(
     It covers the summary, the operations, the diff, the risk notes, the base
     config revision and the whole requester (agent, session, caller kind), so
     the approval names exactly what was read, and whether it may be decided from a
-    chat. It is a staleness and tamper check on the stored row. It is not
-    authentication: anyone who can read the proposal can compute it.
+    chat. A proposal that may be decided anywhere hashes as it did before the flag
+    existed (``requiresConsole`` is added to the payload only when true), so a row
+    filed before the upgrade still verifies. It is a staleness and tamper check on the
+    stored row. It is not authentication: anyone who can read the proposal can compute it.
     """
-    payload = {
+    payload: dict[str, Any] = {
         "id": proposal_id,
         "summary": summary,
         "operations": operations,
         "changes": changes,
         "risks": risks,
-        "requiresConsole": requires_console,
         "baseRevision": base_revision,
         "requester": {
             "agentId": requester.get("agentId"),
@@ -146,6 +147,8 @@ def proposal_hash(
             "callerKind": requester.get("callerKind"),
         },
     }
+    if requires_console:
+        payload["requiresConsole"] = True
     text = json.dumps(payload, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 

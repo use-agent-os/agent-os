@@ -28,7 +28,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   or where the requesting agent changes its own definition, routes or delegation
   list (`requiresConsole`), can only be decided in the console. The one-time code
   is for email only and is bound to one approver; any message that mentions the
-  command is answered before an agent turn and never stored.
+  command (in any letter case) is answered before an agent turn and never stored,
+  and a live code typed into any other message voids the channel's codes. Existing
+  databases gain `setup_proposals.requires_console` through migration V020.
   See [`docs/channels.md`](docs/channels.md#approve-setup-proposals-from-chat).
 - The bundled `agentos` skill teaches agents to turn "set up a research team and
   route my work group to it" into one `propose_setup` call, with six worked

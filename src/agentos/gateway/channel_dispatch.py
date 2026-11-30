@@ -1982,14 +1982,17 @@ async def _answer_setup_code_command(
     ``False`` and the session key is a direct one. A Slack multi-person DM, or a message
     with no ``is_group`` at all, is not.
     """
-    from agentos.gateway.setup_channels import COMMAND, get_setup_channel_approvals
+    from agentos.gateway.setup_channels import get_setup_channel_approvals, mentions_command
     from agentos.session.keys import derive_chat_type
 
     text = msg.content or ""
-    if COMMAND not in text:
-        return False
     approvals = get_setup_channel_approvals()
     if approvals is None:
+        return False
+    if not mentions_command(text):
+        # A live code typed into any other message is readable by others: void it. The
+        # message itself carries on; the code in it is dead.
+        approvals.void_leaked_codes(_channel_config_name(channel), text)
         return False
     is_dm = (msg.metadata or {}).get("is_group") is False and derive_chat_type(
         session_key

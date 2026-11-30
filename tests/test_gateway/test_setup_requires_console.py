@@ -316,3 +316,55 @@ async def test_the_tool_tells_the_agent_which_proposals_only_the_console_can_dec
     assert reply["console_only"] is True and reply["approve_in"] == ["console"]
     assert "cannot be approved from a chat" in reply["instruction"]
     assert "telegram" not in reply["instruction"]
+
+
+async def test_removing_the_requesters_own_route_without_an_agent_id_needs_the_console(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("agentos.gateway.config_persist.persist_config", lambda *a, **k: None)
+    storage = await SessionStorage.open(str(tmp_path / "sessions.db"))
+    other = {"channel": "telegram", "peer_kind": "group", "peer_id": "-200"}
+    cfg = GatewayConfig(
+        agents=[{"id": "ops"}, {"id": "editor"}],
+        bindings=[
+            {"agent_id": "ops", "match": GROUP},
+            {"agent_id": "editor", "match": other},
+        ],
+    )
+    service = sp.SetupProposalService(
+        storage=storage,
+        registry=AgentRegistry(cfg),
+        session_manager=SimpleNamespace(inject_message=lambda *a, **k: _true()),
+        workspace_root=tmp_path / "workspaces",
+    )
+    try:
+        own = await service.propose(
+            summary="Drop a route",
+            changes=[{"op": "binding.remove", "match": GROUP}],
+            agent_id="ops",
+            session_key="agent:ops:chat-1",
+            caller_kind="agent",
+        )
+        theirs = await service.propose(
+            summary="Drop a route",
+            changes=[{"op": "binding.remove", "match": other}],
+            agent_id="ops",
+            session_key="agent:ops:chat-1",
+            caller_kind="agent",
+        )
+        moved = await service.propose(
+            summary="Move a route",
+            changes=[
+                {"op": "binding.remove", "match": GROUP},
+                {"op": "binding.add", "agent_id": "editor", "match": GROUP},
+            ],
+            agent_id="ops",
+            session_key="agent:ops:chat-1",
+            caller_kind="agent",
+        )
+    finally:
+        await storage.close()
+
+    assert own["requiresConsole"] is True
+    assert theirs["requiresConsole"] is False
+    assert moved["requiresConsole"] is True

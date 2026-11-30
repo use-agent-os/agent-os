@@ -217,8 +217,10 @@ others still get their card.
 - A press anywhere but a direct message: a group, a channel, a thread, a guild
   channel, a Slack multi-person DM (its conversation id is not a `D…` one), a
   Discord group DM (channel type 3) or any interaction that is not a one-to-one DM
-  (channel type 1 or the bot-DM context). A Slack press from a different workspace
-  than the bot's own is refused. A Telegram press needs a private chat whose id is
+  (channel type 1 or the bot-DM context). A Slack press needs the workspace id the
+  adapter reads with `auth.test` at startup (an adapter that failed auth has no
+  working card buttons), and is refused unless both the press and the presser (a
+  Slack Connect user carries their own workspace) belong to the bot's workspace. A Telegram press needs a private chat whose id is
   the presser's own. Cards are never sent there either, and an id in `setup_approvers` that
   is not a user id (a group id, a Slack channel id) gets no card.
 - A press by someone who is not in `setup_approvers` of that channel entry, or
@@ -254,7 +256,8 @@ three are issued per proposal. Only a salted hash is kept, in the gateway's memo
 so a restart voids every code.
 
 Only email takes a code; Telegram, Slack and Discord decide with the card's buttons.
-A message that contains `/approve-setup` anywhere, from anyone, never reaches an agent
+The command is matched in any letter case. A live code typed into any other message,
+from anyone, voids the channel's codes. A message that contains `/approve-setup` anywhere, from anyone, never reaches an agent
 turn, a transcript or a slash command: the dispatcher answers it first, before the
 mention gate. An approver gets a fixed reply; anyone else gets none. The command is
 accepted only in a direct message that says so positively (the adapter reports

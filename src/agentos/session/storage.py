@@ -409,7 +409,8 @@ ON subagent_wakes(state, next_attempt_at)
 """
 
 # Setup proposals an agent filed for the operator to approve (agents/setup_ops.py,
-# gateway/setup_proposals.py). Same DDL as migrations/V019__setup_proposals.py.
+# gateway/setup_proposals.py). Same DDL as migrations/V019__setup_proposals.py plus
+# V020's ``requires_console`` column.
 # JSON columns hold the operations, the diff, the risk notes, the requester, the
 # decider and the result; ``content_hash`` is what an approval must present.
 _CREATE_SETUP_PROPOSALS = """
@@ -722,6 +723,7 @@ class SessionStorage:
         await self._migrate_memory_durable_receipt_coverage_columns()
         await self._migrate_session_project_id_column()
         await self._migrate_session_pinned_at_column()
+        await self._migrate_setup_proposals_requires_console_column()
         await self._conn.execute(_CREATE_IDX_SESSIONS_PROJECT)
         async with self._conn.execute("PRAGMA table_info(sessions)") as cur:
             session_columns = {row[1] for row in await cur.fetchall()}
@@ -907,6 +909,17 @@ class SessionStorage:
             columns = [row[1] for row in await cur.fetchall()]
         if "project_id" not in columns:
             await self._conn.execute("ALTER TABLE sessions ADD COLUMN project_id TEXT")
+            await self._conn.commit()
+
+    async def _migrate_setup_proposals_requires_console_column(self) -> None:
+        """Idempotently add ``requires_console`` to a table V019 created without it."""
+        assert self._conn is not None
+        async with self._conn.execute("PRAGMA table_info(setup_proposals)") as cur:
+            columns = [row[1] for row in await cur.fetchall()]
+        if columns and "requires_console" not in columns:
+            await self._conn.execute(
+                "ALTER TABLE setup_proposals ADD COLUMN requires_console INTEGER NOT NULL DEFAULT 0"
+            )
             await self._conn.commit()
 
     async def _migrate_session_pinned_at_column(self) -> None:

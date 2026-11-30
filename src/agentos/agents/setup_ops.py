@@ -631,6 +631,19 @@ def requires_console(
     operations and the configs, never from the agent's words.
     """
     me = requester.agent_id
+    # A remove without an agent_id, or an add that replaces a rule, can take the
+    # requester's own route; the config diff names every rule that changed hands.
+    old_rules = {
+        _match_key(b.match.model_dump(exclude_none=True)): b.agent_id for b in before.bindings
+    }
+    new_rules = {
+        _match_key(b.match.model_dump(exclude_none=True)): b.agent_id for b in after.bindings
+    }
+    if any(
+        old_rules.get(key) != new_rules.get(key) and me in (old_rules.get(key), new_rules.get(key))
+        for key in old_rules.keys() | new_rules.keys()
+    ):
+        return True
     for operation in operations:
         kind = operation["op"]
         if kind == "session_access.set" and _session_access_risks(before, after):

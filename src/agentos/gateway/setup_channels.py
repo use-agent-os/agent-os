@@ -58,8 +58,18 @@ _CODE_LENGTH = 8
 COMMAND = "/approve-setup"
 _COMMAND_RE = re.compile(
     r"^/approve-setup(?:@\w+)?[ \t]+(sp_[0-9a-f]{16})"
-    r"[ \t]+([A-Za-z0-9]{4}[- ]?[A-Za-z0-9]{4})[ \t]*$"
+    r"[ \t]+([A-Za-z0-9]{4}[- ]?[A-Za-z0-9]{4})[ \t]*$",
+    re.IGNORECASE,
 )
+
+#: Longest message scanned for a leaked code (longer text is scanned up to here).
+_LEAK_SCAN_CHARS = 4000
+
+
+def mentions_command(text: str | None) -> bool:
+    """Whether *text* mentions ``/approve-setup``, in any letter case."""
+    return COMMAND in str(text or "").casefold()
+
 
 #: What the sender is told. Fixed wording: no proposal text, no internal detail.
 _REFUSALS: dict[str, str] = {
@@ -177,6 +187,25 @@ class SetupCodeStore:
 
     def revoke(self, proposal_id: str) -> None:
         self._entries.pop(proposal_id, None)
+
+    def contains_code(self, channel: str, text: str) -> bool:
+        """Whether *text* contains a live code for *channel*, however it is spaced or cased."""
+        live = [
+            (pid, e)
+            for pid, e in self._entries.items()
+            if e.channel == channel and not e.consumed and self._clock_ms() < e.expires_at
+        ]
+        if not live:
+            return False
+        flat = normalize_code(text[:_LEAK_SCAN_CHARS])
+        found = False
+        for start in range(max(len(flat) - _CODE_LENGTH + 1, 0)):
+            window = flat[start : start + _CODE_LENGTH]
+            for pid, entry in live:
+                given = _digest(entry.salt, pid, channel, window)
+                if hmac.compare_digest(given.encode(), entry.digest.encode()):
+                    found = True
+        return found
 
     def revoke_channel(self, channel: str) -> None:
         """Void every code minted for *channel* (one of them was typed where it can be read)."""
@@ -481,7 +510,7 @@ class SetupChannelApprovals:
         Only an approver can void codes by typing the command: anyone else's message is
         dropped. *is_dm* must be a positive direct-message signal from the caller.
         """
-        if COMMAND not in str(text or ""):
+        if not mentions_command(text):
             return None
         entry = self._entry(channel)
         if entry is None or not self._is_approver(entry, sender_id):
@@ -503,7 +532,7 @@ class SetupChannelApprovals:
             # it, if any, is spent.
             self.codes.revoke_channel(channel)
             return _refuse("code_usage", channel=channel, sender=sender_id).text
-        proposal_id, code = match.group(1), match.group(2)
+        proposal_id, code = match.group(1).lower(), match.group(2)
         _entry, refusal = self._gate(channel, sender_id, is_dm=is_dm, admitted=admitted)
         if refusal is not None:
             return refusal.text
@@ -543,6 +572,18 @@ class SetupChannelApprovals:
         )
         result = await self._decide(service, view, True, decider, channel=channel, sender=sender_id)
         return result.text
+
+    def void_leaked_codes(self, channel: str, text: str | None) -> bool:
+        """Void the channel's codes when *text*, from anyone, contains one of them.
+
+        A code typed anywhere but the approver's own command (a group, a quote, a paste in
+        another message) is readable by others, so it is spent. ``True`` when one was.
+        """
+        if not text or not self.codes.contains_code(channel, str(text)):
+            return False
+        self.codes.revoke_channel(channel)
+        log.warning("setup.channel_code_leaked", channel=channel)
+        return True
 
     # ── Codes (the operator RPC) ─────────────────────────────────────────────
 
@@ -640,6 +681,7 @@ __all__ = [
     "CODE_MAX_MINTS",
     "CODE_TTL_MS",
     "COMMAND",
+    "mentions_command",
     "DENY",
     "PressResult",
     "SetupChannelApprovals",

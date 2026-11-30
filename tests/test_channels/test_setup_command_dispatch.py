@@ -316,6 +316,22 @@ async def test_a_slack_press_from_another_workspace_is_refused(rig: Rig) -> None
     assert await _status(rig, view) == "pending"
 
 
+async def test_a_slack_connect_user_from_another_workspace_cannot_press(rig: Rig) -> None:
+    view = await rig.file()
+    token = rig.tokens("slack", "chat.postMessage")["approve"]
+
+    await rig.slack._handle_slack_interactive(
+        {
+            "user": {"id": SLACK_APPROVER, "team_id": "T0EXTERNAL"},
+            "channel": {"id": f"D{SLACK_APPROVER}"},
+            "team": {"id": "T1"},
+            "actions": [{"action_id": "setup_approve", "value": token}],
+        }
+    )
+
+    assert await _status(rig, view) == "pending"
+
+
 async def test_a_slack_press_is_refused_when_the_adapter_does_not_know_its_workspace(
     rig: Rig,
 ) -> None:
@@ -447,3 +463,50 @@ def test_the_message_tool_has_no_way_to_set_buttons() -> None:
 
     for value in metadata.values():
         assert not {"reply_markup", "components", "blocks"} & set(value)
+
+
+async def test_the_command_is_recognised_in_any_letter_case(rig: Rig) -> None:
+    view, code = await _armed(rig)
+    channel = _mail()
+
+    await drive(channel, [message(EMAIL_APPROVER, f"/APPROVE-SETUP {view['id'].upper()} {code}")])
+
+    assert channel.replies == [APPLIED]
+    assert await _status(rig, view) == "applied"
+
+
+async def test_a_mixed_case_command_in_a_group_still_voids_the_code(rig: Rig) -> None:
+    view, code = await _armed(rig)
+    channel = _mail()
+
+    await drive(
+        channel,
+        [message(EMAIL_APPROVER, f"/Approve-Setup {view['id']} {code}", group=True)],
+    )
+    await drive(channel, [message(EMAIL_APPROVER, f"/approve-setup {view['id']} {code}")])
+
+    assert channel.replies[-1] == VOID
+    assert await _status(rig, view) == "pending"
+
+
+async def test_a_live_code_in_any_other_message_is_voided(rig: Rig) -> None:
+    view, code = await _armed(rig)
+    compact = code.replace("-", "").lower()
+
+    assert rig.approvals.void_leaked_codes("mail", f"is it {compact[:4]} {compact[4:]}?") is True
+
+    channel = _mail()
+    await drive(channel, [message(EMAIL_APPROVER, f"/approve-setup {view['id']} {code}")])
+    assert channel.replies == [VOID]
+    assert await _status(rig, view) == "pending"
+
+
+async def test_a_message_without_a_code_leaves_codes_alone(rig: Rig) -> None:
+    view, code = await _armed(rig)
+
+    assert rig.approvals.void_leaked_codes("mail", "hello there, nothing to see") is False
+    assert rig.approvals.void_leaked_codes("telegram", code) is False
+
+    channel = _mail()
+    await drive(channel, [message(EMAIL_APPROVER, f"/approve-setup {view['id']} {code}")])
+    assert channel.replies == [APPLIED]
