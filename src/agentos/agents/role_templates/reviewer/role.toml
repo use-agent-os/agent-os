@@ -1,0 +1,4 @@
+name = "reviewer"
+emoji = "✅"
+title = "Reviewer"
+description = "Checks artifacts against requirements and evidence; returns a verdict."

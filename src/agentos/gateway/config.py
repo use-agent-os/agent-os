@@ -2462,6 +2462,13 @@ class AgentSubagentDefaults(BaseModel):
     spawns wait, in spawn order, instead of being rejected. ``None`` → the
     gateway-level ``subagents.max_concurrent_children``."""
 
+    delegation_mode: Literal["prefer", "suggest", "off"] | None = None
+    """System-prompt guidance on handing work to the agents ``allow_agents``
+    names: ``prefer`` tells the agent to delegate suitable work, ``suggest`` to
+    consider it, ``off`` switches a global default off. Prompt text only: it
+    never changes which tools or agents the agent may use. ``None`` → no
+    guidance (current behavior)."""
+
 
 class AgentEntryConfig(BaseModel):
     """Gateway config entry for a durable, user-managed agent."""
@@ -2476,6 +2483,11 @@ class AgentEntryConfig(BaseModel):
     enabled: bool = True
     system_prompt: str | None = None
     subagents: AgentSubagentDefaults | None = None
+    created_via: Literal["operator", "template"] | None = None
+    """How the entry came to be: typed by the operator or written by a bundled
+    template. ``None`` for entries that predate the field."""
+    created_by: str | None = None
+    """Name of the template that wrote the entry (``team``, or the role name)."""
 
     @field_validator("id")
     @classmethod
