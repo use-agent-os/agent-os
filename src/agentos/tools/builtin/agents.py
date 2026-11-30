@@ -242,7 +242,17 @@ async def subagents(
             subs = await _list_children(mgr, current_key)
             from agentos.tools.builtin.acp_spawn import annotate_acp_rows
 
-            rows = [_compact_child(row) for row in _by_relevance(annotate_acp_rows(subs))]
+            ordered = _by_relevance(annotate_acp_rows(subs))
+            rows = [_compact_child(row) for row in ordered]
+            from agentos.gateway.subagent_announce import structured_output_fields
+
+            for compact, raw in zip(rows, ordered, strict=True):
+                if isinstance(compact, dict):
+                    compact.update(
+                        await structured_output_fields(
+                            raw, session_manager=mgr, acp=compact.get("runtime") == "acp"
+                        )
+                    )
             return json.dumps(
                 {"action": "list", "total": len(rows), "subagents": rows}, ensure_ascii=False
             )

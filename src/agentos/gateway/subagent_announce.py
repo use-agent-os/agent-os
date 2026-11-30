@@ -16,6 +16,8 @@ from agentos.gateway.subagent_wakes import Report, get_wake_outbox, wake_idempot
 from agentos.gateway.task_runtime import SubagentCompletionEvent
 from agentos.session.models import AgentTaskStatus
 from agentos.session.terminal_reply import is_context_payload_too_large, sanitize_agent_error
+from agentos.tools import output_schema as output_schema_mod
+from agentos.tools.types import ToolAuthority
 
 log = structlog.get_logger(__name__)
 
@@ -169,6 +171,16 @@ async def announce_subagent_completion(
         # replacement turn announces; this one stays silent and leaves the
         # child running.
         return
+    schema_fields: dict[str, Any] = {}
+    if session_manager is not None:
+        # Before the child is marked finished: a correction turn keeps it running.
+        evaluation = await _evaluate_child_output(
+            event, session_manager=session_manager, task_runtime=task_runtime
+        )
+        if evaluation is _RETRY_QUEUED:
+            return
+        if isinstance(evaluation, output_schema_mod.OutputEvaluation):
+            schema_fields = evaluation.fields()
     if session_manager is not None:
         await _mark_child_terminal(event, session_manager=session_manager)
         if parent_task_id is None:
@@ -184,6 +196,7 @@ async def announce_subagent_completion(
             session_manager=session_manager,
             final_answer=_origin_from_session(child_row).get("kind") == "acp",
         )
+        payload.update(schema_fields)
         stats = _stats_for_row(child_row) if child_row is not None else None
         if stats:
             payload["stats"] = stats
@@ -857,6 +870,142 @@ def _only_agent_stops(payloads: list[dict[str, Any]] | None) -> bool:
     return bool(payloads) and all(p.get("stopped_by") == "agent" for p in payloads or [])
 
 
+def _output_schema_of(row: Any) -> dict[str, Any] | None:
+    schema = _origin_from_session(row).get(output_schema_mod.ORIGIN_KEY)
+    return schema if isinstance(schema, dict) and schema else None
+
+
+async def structured_output_fields(
+    row: Any, *, session_manager: Any, acp: bool = False
+) -> dict[str, Any]:
+    """``schema_valid`` / ``structured_result`` / ``schema_errors`` for a child
+    spawned with ``output_schema``; empty for any other session, and for a
+    child still running (its answer is not final)."""
+    schema = _output_schema_of(row)
+    status = _session_status(row)
+    if schema is None or status not in _TERMINAL_SESSION_STATUSES:
+        return {}
+    if status != "done":
+        return output_schema_mod.failed_run_evaluation(status).fields()
+    text = await read_child_answer(
+        _session_key(row), session_manager=session_manager, final_answer=acp
+    )
+    return output_schema_mod.evaluate_output(schema, text).fields()
+
+
+#: Returned by :func:`_evaluate_child_output` when a correction turn was queued
+#: and the completion must not be announced yet.
+_RETRY_QUEUED = object()
+#: Children whose one correction turn was sent by this process (the transcript
+#: marker covers a restart).
+_schema_retried: set[str] = set()
+
+
+async def _evaluate_child_output(
+    event: SubagentCompletionEvent,
+    *,
+    session_manager: Any,
+    task_runtime: Any | None,
+) -> output_schema_mod.OutputEvaluation | object | None:
+    """Check a finished child's answer against its ``output_schema``.
+
+    ``None``: the child has no schema. :data:`_RETRY_QUEUED`: the answer was
+    invalid and the one correction turn is now running. Otherwise the verdict.
+    """
+    child_row = await _read_child_row(event.child_session_key, session_manager=session_manager)
+    schema = _output_schema_of(child_row)
+    if schema is None:
+        return None
+    if event.status != AgentTaskStatus.SUCCEEDED:
+        return output_schema_mod.failed_run_evaluation(event.status.value)
+    acp = _origin_from_session(child_row).get("kind") == "acp"
+    text = await read_child_answer(
+        event.child_session_key, session_manager=session_manager, final_answer=acp
+    )
+    verdict = output_schema_mod.evaluate_output(schema, text)
+    if verdict.valid or acp or task_runtime is None:
+        return verdict
+    if event.child_session_key in _schema_retried or await _schema_retry_in_transcript(
+        event.child_session_key, session_manager=session_manager
+    ):
+        return verdict
+    if await _queue_schema_retry(
+        event,
+        child_row,
+        verdict.errors,
+        session_manager=session_manager,
+        task_runtime=task_runtime,
+    ):
+        return _RETRY_QUEUED
+    return verdict
+
+
+async def _schema_retry_in_transcript(child_session_key: str, *, session_manager: Any) -> bool:
+    read_recent = getattr(session_manager, "read_recent_transcript", None)
+    if not callable(read_recent):
+        return False
+    try:
+        rows = await read_recent(child_session_key, 50)
+    except Exception:
+        return False
+    return any(
+        _row_value(row, "role") == "user"
+        and output_schema_mod.RETRY_MARKER in _content_to_text(_row_value(row, "content"))
+        for row in rows or []
+    )
+
+
+async def _queue_schema_retry(
+    event: SubagentCompletionEvent,
+    child_row: Any,
+    errors: list[str],
+    *,
+    session_manager: Any,
+    task_runtime: Any,
+) -> bool:
+    """Queue the correction turn on the child; ``False`` when it cannot be."""
+    from agentos.gateway.routing import build_subagent_route_envelope
+
+    depth = _int_value(_row_value(child_row, "spawn_depth"))
+    # The correction reply needs no tools: an empty allowlist keeps it from
+    # doing (or redoing) anything beyond answering.
+    envelope = build_subagent_route_envelope(
+        session_key=event.child_session_key,
+        parent_session_key=event.parent_session_key,
+        agent_id=event.agent_id,
+        parent_task_id=event.parent_task_id
+        or _origin_from_session(child_row).get("parent_task_id"),
+        spawn_depth=depth,
+        origin="output_schema_retry",
+        authority=ToolAuthority(allowed_tools=frozenset(), restricted=True),
+    )
+    message = output_schema_mod.retry_message(errors)
+    _schema_retried.add(event.child_session_key)
+    try:
+        # A child turn assumes its user message is already in the transcript
+        # (spawn writes the task itself), so write the correction request too.
+        entry = await session_manager.append_message(
+            event.child_session_key, role="user", content=message
+        )
+        message_id = getattr(entry, "message_id", None)
+        await task_runtime.enqueue(
+            envelope,
+            message,
+            mode="followup",
+            run_kind=run_kinds.SUBAGENT,
+            update_envelope_cache=False,
+            persisted_user_message_id=message_id if isinstance(message_id, str) else None,
+        )
+    except Exception:
+        log.warning(
+            "subagent.output_schema_retry_failed",
+            child_session_key=event.child_session_key,
+            exc_info=True,
+        )
+        return False
+    return True
+
+
 def _stats_for_row(row: Any) -> str | None:
     if _origin_from_session(row).get("kind") != "acp":
         return None
@@ -1076,6 +1225,13 @@ async def _build_terminal_group_payloads(
                 session_manager=session_manager,
             ),
         }
+        payload.update(
+            await structured_output_fields(
+                row,
+                session_manager=session_manager,
+                acp=_origin_from_session(row).get("kind") == "acp",
+            )
+        )
         payload = _enrich_payload_from_task_row(payload, task_row)
         stats = _stats_for_row(row)
         if stats:
@@ -1537,6 +1693,10 @@ def _format_parent_wake_message(
         raw_text = result.get("text") if isinstance(result, dict) else ""
         has_answer = isinstance(raw_text, str) and bool(raw_text)
         text: str = raw_text if isinstance(raw_text, str) and raw_text else "[no assistant output]"
+        schema_valid = payload.get("schema_valid")
+        if schema_valid is True:
+            # The validated value, not the prose around it.
+            text = json.dumps(payload.get("structured_result"), ensure_ascii=False)
         child_session_key = str(payload.get("child_session_key", ""))
         remaining_payloads = max(1, len(payloads) - index)
         child_budget = result_budget_remaining // remaining_payloads
@@ -1571,6 +1731,13 @@ def _format_parent_wake_message(
                     "copy files out of a harness's own directories (~/.claude, ~/.codex) or "
                     "into another agent's workspace."
                 )
+        if isinstance(schema_valid, bool):
+            lines.append(f"schema_valid={str(schema_valid).lower()}")
+            if schema_valid:
+                lines.append("structured_result=the validated JSON below")
+            schema_errors = payload.get("schema_errors")
+            if isinstance(schema_errors, list) and schema_errors:
+                lines.append("schema_errors=" + "; ".join(str(e) for e in schema_errors))
         error_class, error_message = _sanitized_failure_fields(payload)
         if error_class:
             lines.append(f"error_class={error_class}")
