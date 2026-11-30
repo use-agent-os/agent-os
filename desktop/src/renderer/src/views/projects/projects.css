@@ -207,7 +207,7 @@ a.proj-folder__link:focus-visible::after {
 }
 /* A chat filed in a folder sits one step in, under the folder's name. */
 .mac-session[data-nested='true'] {
-  padding-left: 22px;
+  padding-left: calc(22px + var(--tree-indent, 0px));
 }
 .mac-session[draggable='true'] {
   cursor: default;

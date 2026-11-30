@@ -12,6 +12,8 @@ import {
 } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -28,6 +30,14 @@ import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webCommon'
 import '@/i18n/en/webShell'
 import { usePendingQuestions } from '@/lib/pending-questions'
+import { sessionParent, sessionRowLabel } from '@/lib/session-panel/session-rows'
+import {
+  filterSessionTree,
+  indexSessionTree,
+  LISTED_SESSION_ACCESS,
+  nestSessions,
+  sessionAncestors,
+} from '@/lib/session-tree'
 import { cn } from '@/lib/utils'
 import { relTimeLabel } from '@/views/sessions/logic'
 import {
@@ -73,7 +83,6 @@ import {
   matchesFilters,
   movePin,
   orderPins,
-  nestSessions,
   parsePins,
   reorderPins,
   sessionAgent,
@@ -91,6 +100,13 @@ import {
 } from './session-list'
 import { pathToSessionKey, sessionKeyToPath } from './session-url'
 import { useShell } from './shell-store'
+
+// A subagent row's avatar and status come with the avatar generator: loaded
+// when the first such row is drawn (as a rule, when a parent opens), not with
+// the console.
+const childMark = () => import('./SessionChildMark')
+const ChildAvatar = lazy(() => childMark().then((m) => ({ default: m.ChildAvatar })))
+const ChildStatus = lazy(() => childMark().then((m) => ({ default: m.ChildStatus })))
 
 // ── Row titles ──────────────────────────────────────────────────────────────
 
@@ -266,17 +282,28 @@ export function SessionList({ onNavigate }: { onNavigate?: () => void }) {
   useAdoptLocalPins(rows, sessions.isSuccess, pinOrder)
   const pins = useMemo(() => orderPins(rows, pinOrder), [rows, pinOrder])
   const options = useMemo(() => filterOptions(rows), [rows])
+  const active = hasActiveFilters(filters)
+  const tree = useMemo(() => nestSessions(rows), [rows])
+  // A match stays under its parent: the parent is kept to carry it, and opened.
   const sections = useMemo(() => {
-    const visible = rows.filter((row) => matchesFilters(row, filters))
-    return groupSessions(nestSessions(visible), {
-      grouping,
-      pins,
-      projects: projects.data,
-    })
-  }, [rows, filters, grouping, pins, projects.data])
+    const shown = active
+      ? filterSessionTree(tree, (row) => matchesFilters(row, filters), LISTED_SESSION_ACCESS)
+      : tree
+    return groupSessions(shown, { grouping, pins, projects: projects.data })
+  }, [tree, active, filters, grouping, pins, projects.data])
+  // The open session's parents, so a child opened from anywhere shows in place.
+  const openTo = useMemo(
+    () =>
+      currentKey
+        ? sessionAncestors(indexSessionTree(tree, (row) => row.key).parentOf, currentKey)
+        : [],
+    [tree, currentKey],
+  )
+
+  // What a parent closed by hand under a filter is closed for: that filter.
+  const reveal = active ? JSON.stringify(filters) : null
 
   const projectName = (id: string) => projects.data?.get(id) ?? id
-  const active = hasActiveFilters(filters)
   const stagger = useFirstLoadStagger(!sessions.isPending && sections.length > 0)
 
   return (
@@ -370,6 +397,8 @@ export function SessionList({ onNavigate }: { onNavigate?: () => void }) {
                     node={node}
                     depth={0}
                     currentKey={currentKey}
+                    openTo={openTo}
+                    reveal={reveal}
                     pins={pins}
                     setPins={setPins}
                     pinnedIndex={section.id === 'pinned' ? index : -1}
@@ -560,6 +589,13 @@ interface ItemProps {
   node: SessionNode
   depth: number
   currentKey: string | null
+  /** The open session's ancestors: each opens to show it. */
+  openTo: readonly string[]
+  /**
+   * Set while a filter is on, and different for each filter: every parent
+   * left in the list carries a match, and is open.
+   */
+  reveal: string | null
   pins: string[]
   setPins: (next: string[]) => void
   /** Index within the Pinned section, or -1. */
@@ -583,15 +619,38 @@ export function openInNewTab(url: string): void {
 }
 
 function SessionItem(props: ItemProps) {
-  const { node, depth, currentKey, pins, setPins, pinnedIndex, projects, onNavigate } = props
+  const { node, depth, currentKey, openTo, reveal, pins, setPins, pinnedIndex, projects } = props
+  const { onNavigate } = props
   const row = node.row
   const rpc = useRpc()
   const queryClient = useQueryClient()
   const navigate = useNavigate()
-  const title = sessionTitle(row)
+  // A subagent's row, wherever it is drawn (nested, or at the top level when
+  // its parent is not loaded): its label, as the Session tab names it. That
+  // is what the row is called in its menu, its dialogs and its rename field.
+  const subagent = sessionParent(row) !== null
+  const label = subagent ? sessionRowLabel(row) : null
+  const title = label ?? sessionTitle(row)
   const running = sessionIsRunning(row)
   const pinned = sessionPinned(row)
-  const [expanded, setExpanded] = useState(false)
+  // Collapsed until asked. Opened for the session on screen, once for each
+  // session opened under this row: closing it by hand sticks until another
+  // one is opened. While a filter is on, open unless closed by hand, and
+  // closed for that filter only: the next one's matches are not hidden.
+  const target = openTo.includes(row.key) ? currentKey : null
+  const [opened, setOpened] = useState(target !== null)
+  const [openedFor, setOpenedFor] = useState(target)
+  const [shutFor, setShutFor] = useState<string | null>(null)
+  if (target !== openedFor) {
+    setOpenedFor(target)
+    if (target !== null) {
+      setOpened(true)
+      setShutFor(null)
+    }
+  }
+  const shut = reveal !== null && shutFor === reveal
+  const expanded = reveal !== null ? !shut : opened
+  const toggle = () => (reveal !== null ? setShutFor(shut ? null : reveal) : setOpened(!opened))
   const [renaming, setRenaming] = useState(false)
   const [renameValue, setRenameValue] = useState(title)
   const [busy, setBusy] = useState(false)
@@ -624,6 +683,13 @@ function SessionItem(props: ItemProps) {
 
   const submitRename = async () => {
     const name = renameValue.trim()
+    // Saved as it was opened, the field holds what the row shows, which for
+    // a subagent is its label and not its name: nothing to send.
+    if (name === title.trim()) {
+      setRenaming(false)
+      setError(null)
+      return
+    }
     setBusy(true)
     setError(null)
     try {
@@ -796,9 +862,28 @@ function SessionItem(props: ItemProps) {
   const current = currentKey === row.key
   // An unnamed session reads "New conversation" with its short id beside the
   // agent, as the chat header does; the id is never the headline.
-  const headline = sessionHeadline(row)
+  const headline = label ? { title: label, id: keyLabel(row.key) } : sessionHeadline(row)
   const channel = sessionChannel(row)
   const agent = sessionAgent(row)
+  const tile = (
+    <span
+      className={cn(
+        'session-tile relative grid size-7 shrink-0 place-items-center rounded-[9px]',
+        current && 'session-tile-current',
+      )}
+    >
+      <ChannelIcon channel={channel} className="flex" />
+      {running ? (
+        <span
+          role="img"
+          aria-label={t('webShell.sessionRunning')}
+          className="absolute -top-0.5 -right-0.5 flex rounded-full bg-surface-1 p-[3px] text-accent"
+        >
+          <span data-live data-status-icon className="status-dot motion-status size-1.5" />
+        </span>
+      ) : null}
+    </span>
+  )
   return (
     <li data-session-key={row.key} {...dragProps}>
       <ContextMenu>
@@ -809,7 +894,7 @@ function SessionItem(props: ItemProps) {
               'session-row group relative flex items-center rounded-[10px] transition-colors duration-[var(--duration-fast)]',
               current ? 'bg-surface-3 shadow-highlight' : 'hover:bg-surface-2',
             )}
-            style={{ paddingLeft: depth * 14 }}
+            style={{ paddingLeft: depth ? 20 + depth * 14 : 0 }}
             onKeyDown={onRowKeyDown}
           >
             {pinnedIndex >= 0 ? (
@@ -821,10 +906,14 @@ function SessionItem(props: ItemProps) {
             {node.children.length > 0 ? (
               <button
                 type="button"
-                onClick={() => setExpanded((v) => !v)}
+                onClick={toggle}
                 aria-expanded={expanded}
                 aria-label={expanded ? t('webShell.sessionCollapse') : t('webShell.sessionExpand')}
-                className="target -mr-1 inline-flex shrink-0 items-center justify-center rounded text-text-muted hover:text-text"
+                className={cn(
+                  'target -mr-1 inline-flex shrink-0 items-center justify-center rounded text-text-muted hover:text-text',
+                  // A nested parent's chevron sits in the indent: siblings stay aligned.
+                  depth > 0 && 'absolute z-10 -ml-5',
+                )}
               >
                 <ChevronRight
                   className={cn(
@@ -873,29 +962,16 @@ function SessionItem(props: ItemProps) {
                   onNavigate?.()
                 }}
                 aria-current={current ? 'page' : undefined}
+                title={label ?? undefined}
                 className="target flex min-w-0 flex-1 items-center gap-2.5 rounded-[10px] py-[7px] pr-2.5 pl-2 text-ui"
               >
-                <span
-                  className={cn(
-                    'session-tile relative grid size-7 shrink-0 place-items-center rounded-[9px]',
-                    current && 'session-tile-current',
-                  )}
-                >
-                  <ChannelIcon channel={channel} className="flex" />
-                  {running ? (
-                    <span
-                      role="img"
-                      aria-label={t('webShell.sessionRunning')}
-                      className="absolute -top-0.5 -right-0.5 flex rounded-full bg-surface-1 p-[3px] text-accent"
-                    >
-                      <span
-                        data-live
-                        data-status-icon
-                        className="status-dot motion-status size-1.5"
-                      />
-                    </span>
-                  ) : null}
-                </span>
+                {subagent ? (
+                  <Suspense fallback={tile}>
+                    <ChildAvatar row={row} />
+                  </Suspense>
+                ) : (
+                  tile
+                )}
                 <span className="flex min-w-0 flex-1 flex-col gap-px">
                   <span className="flex min-w-0 items-baseline gap-2">
                     <span
@@ -918,6 +994,11 @@ function SessionItem(props: ItemProps) {
                           {headline.id}
                           <span aria-hidden>{' · '}</span>
                         </span>
+                      ) : null}
+                      {subagent ? (
+                        <Suspense>
+                          <ChildStatus row={row} />
+                        </Suspense>
                       ) : null}
                       {agent}
                       <span className="sr-only">

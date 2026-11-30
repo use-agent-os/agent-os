@@ -7,6 +7,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- **Subagent sessions nest under their session in the sidebar.** In the
+  desktop app a session that spawned subagents is one row with a chevron, the
+  number of sessions under it and a light while any of them runs; opened, its
+  subagents (and theirs) are rows beneath it, in the order they were spawned
+  (the Session tab's order). Closed by default and remembered across a
+  relaunch; opening a subagent's conversation opens the rows above it, and a
+  search or a filter shows a match under its session. Right and Left Arrow
+  open, close and step between a session and its subagents. In both the
+  desktop app and the web console a subagent's row now shows its avatar (the
+  Session tab's), its label instead of the raw key and its state as a shape
+  and in words, also when it is drawn away from its parent (pinned, filed in
+  another project, parent not loaded); the web console also opens the parents
+  of the open session, keeps a filter's matches under their parent and lists
+  nested rows in spawn order instead of newest first. On the desktop a
+  subagent's row has no age column (the age is in its tooltip), an unread
+  subagent keeps its dot and tints its closed session's count, and archiving
+  a session hides its subagents with it: they are not rows and are not found
+  by a search until archived sessions are shown. Counts are of the rows a
+  list has loaded (200 on the desktop, 500 in the web console) and can be
+  lower than the Session tab's. Sessions without a parent link stay as they
+  were. The nesting rule is shared (`frontend/src/lib/session-tree.ts`). See
+  `docs/desktop-app.md#subagents-under-their-session`. (#4087)
+
 - **Desktop app: a Session tab in the workspace panel.** Next to Files and
   Browser (⌘\ opens the panel): the conversation's workspace changes
   ("Changes +N −M", opening the changed files and a highlighted per-file

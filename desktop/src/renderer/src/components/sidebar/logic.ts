@@ -79,6 +79,14 @@ export function matchesStatus(row: SessionRow, status: StatusFilter, liveLocally
   }
 }
 
+/** The status, agent and project filters, for one row (archived rows are the caller's). */
+export function matchesView(row: SessionRow, view: SessionView, liveLocally = false): boolean {
+  if (!matchesStatus(row, view.status, liveLocally)) return false
+  if (view.agent !== null && rowAgentId(row) !== view.agent) return false
+  if (view.project !== null && sessionProjectId(row.raw) !== view.project) return false
+  return true
+}
+
 /**
  * The rows the view lets through. Archived rows are out unless asked for;
  * the status, agent and project filters each narrow further.
@@ -89,13 +97,11 @@ export function filterRows(
   marks: Pick<SessionMarks, 'archived'>,
   liveIds: ReadonlySet<string> = new Set(),
 ): SessionRow[] {
-  return rows.filter((row) => {
-    if (!view.archived && marks.archived.has(row.key)) return false
-    if (!matchesStatus(row, view.status, liveIds.has(row.key))) return false
-    if (view.agent !== null && rowAgentId(row) !== view.agent) return false
-    if (view.project !== null && sessionProjectId(row.raw) !== view.project) return false
-    return true
-  })
+  return rows.filter(
+    (row) =>
+      (view.archived || !marks.archived.has(row.key)) &&
+      matchesView(row, view, liveIds.has(row.key)),
+  )
 }
 
 /** Sort a section's rows: the ordering, then unread first when inbox-style. */

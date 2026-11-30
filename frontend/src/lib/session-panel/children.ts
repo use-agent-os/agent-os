@@ -5,7 +5,13 @@
 // the desktop app, each with its own components.
 import { sessionRunStatus } from '@/views/sessions/logic'
 import { plain } from './text'
-import { keyLabel, sessionAgent, sessionParent, type ListedSession } from './session-rows'
+import {
+  keyLabel,
+  sessionAgent,
+  sessionParent,
+  sessionRowLabel,
+  type ListedSession,
+} from './session-rows'
 
 /** The five states a row renders (the gateway folds timeout and abandoned into failed). */
 export type SubagentStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled'
@@ -105,13 +111,6 @@ function duration(value: unknown): number | null {
   return Number.isFinite(n) && n >= 0 ? n : null
 }
 
-const LABEL_CHARS = 80
-
-function clip(text: string): string {
-  const flat = text.split(/\s+/).join(' ').trim()
-  return flat.length <= LABEL_CHARS ? flat : `${flat.slice(0, LABEL_CHARS - 1).trimEnd()}…`
-}
-
 export function childFromWire(row: ChildRowWire): SubagentChild {
   const status = subagentStatus(row.status ?? row.task_status)
   const task = String(row.task_status ?? '').toLowerCase()
@@ -143,16 +142,7 @@ interface TaskSummary {
  * row's task summaries.
  */
 export function childFromSessionRow(row: ListedSession): SubagentChild {
-  const name = String(row.display_name || row.displayName || '').trim()
-  const origin = (row.origin && typeof row.origin === 'object' ? row.origin : {}) as {
-    task?: unknown
-    label?: unknown
-  }
-  const firstLine =
-    typeof origin.task === 'string'
-      ? (origin.task.split('\n').find((line) => line.trim()) ?? '')
-      : ''
-  const label = clip(plain(name || firstLine || String(origin.label ?? ''))) || keyLabel(row.key)
+  const label = sessionRowLabel(row) ?? keyLabel(row.key)
   const raw = sessionRunStatus(row)
   const status = subagentStatus(raw)
   const active = (row.active_task || row.activeTask || null) as TaskSummary | null

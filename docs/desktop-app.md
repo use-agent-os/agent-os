@@ -156,12 +156,89 @@ with project folders above them.
   appears both on top and in its folder. See
   [Pin a Session](sessions.md#pin-a-session).
 
+### Subagents under their session
+
+A session that spawned subagents is one row, not one row per subagent. It has
+a chevron at its left edge and, while closed, the number of sessions under it,
+with a light beside the number while any of them is queued or running.
+
+| Closed: the count and the running light | Opened: six subagents and one of theirs | A search that matches a subagent |
+| --- | --- | --- |
+| ![Two sessions with a chevron; the first shows 7 and a light](assets/session-tree/desktop-session-tree-collapsed-dark.png) | ![The subagents under their session, each with an avatar, a label and a state icon](assets/session-tree/desktop-session-tree-expanded-dark.png) | ![The search "guide" showing two matching subagents under their parent, the word visible in both labels](assets/session-tree/desktop-session-tree-search-dark.png) |
+| ![The same, light](assets/session-tree/desktop-session-tree-collapsed-light.png) | ![The same, light](assets/session-tree/desktop-session-tree-expanded-light.png) | ![The same, light](assets/session-tree/desktop-session-tree-search-light.png) |
+
+The pictures in this section are Chromium renders of the app's interface on
+Linux, not captures from a macOS build: the window's vibrancy, the system
+font and native scrollbars are not in them.
+
+- **Opened, the subagents are rows beneath it**, one step in, and a
+  subagent's own subagents a step further, in the order they were spawned:
+  the order the [Session tab](#session) lists them in, whatever the view menu
+  sorts the sessions by. A subagent's row shows its avatar (the one the
+  Session tab and the web console draw for it) in place of the state dot, the
+  label the Session tab gives it (the session name, else the first line of
+  its task) and, where a session shows its age, its state as a shape: a tick
+  for done, a cross for failed, a barred circle for cancelled, a clock for
+  queued, the running light. It has no age column, so the label has the
+  room; the tooltip gives the whole label, the state in words and the age,
+  and VoiceOver the label and the state. A row the gateway lists with
+  neither a name nor a task keeps its title.
+- **Closed until you open it, and remembered.** What you opened stays open
+  across a relaunch. Opening a subagent's conversation from anywhere (the
+  Session tab's row, a transcript card, a notification, the last chat on
+  launch) opens the rows above it, highlights it and scrolls it into view.
+  You can close them again, and they stay closed until you open another
+  session under them: going from one subagent straight to its sibling opens
+  the parent again, so the open conversation always has its row.
+
+  ![A subagent of a subagent, open and highlighted in the sidebar](assets/session-tree/desktop-session-tree-active-dark.png)
+
+- **Unread.** An unread subagent has the unread dot on the corner of its
+  avatar and its label in bold. While its session is closed, the session's
+  count is set in bold on the accent's tint (and reads "…, unread"), at
+  whatever depth the unread subagent is.
+
+  ![A closed session whose count is tinted, and an open one with an unread subagent](assets/session-tree/desktop-session-tree-unread-dark.png)
+
+- **Search and the view menu's filters keep the tree.** A subagent that
+  matches (its label is searched too) is shown under its session, which is
+  kept to carry it and opened for as long as the search lasts; closing it by
+  hand lasts for that search.
+- **Archiving a session hides its subagents with it.** They are not rows and
+  a search does not find them until **Archived** is switched on in the view
+  menu, the open one included: its conversation stays on screen without a
+  row in the list.
+- **Counts are of the rows the sidebar has loaded** (the newest 200
+  sessions) and of what a search or a filter leaves, so a session's count
+  can be lower than the number of subagents its Session tab lists.
+- **Keys.** With a row focused, Right Arrow opens it, and pressed again moves
+  to its first subagent; Left Arrow closes an open row, or moves from a
+  subagent to its session. Return opens the conversation, as on any row. The
+  chevron is a button of its own ("Show subagents of …") that Tab reaches
+  just before its row, and the rows beneath are a group named after the
+  session.
+- **Everything else works on a nested row as on any other**: the right-click
+  menu, renaming (the field starts from the label the row shows; leaving it
+  as it is renames nothing), dragging onto a project folder, ⌘- and ⇧-click
+  (a range runs over the rows as drawn, open subagents included; closing a
+  session deselects the subagents it hides). Deleting a session deletes that
+  session only, as before: its subagents become rows of their own.
+- **Where a family is listed** follows its top-level session: its date
+  section, its project folder (a folder counts conversations, not their
+  subagents). A subagent you pin, or file in a different project, is shown
+  there instead of under its session, and one whose session is not among the
+  200 the sidebar loads is a row of its own; each still shows its avatar, its
+  label and its state. Dragging a subagent that sits under its session onto
+  "Sessions" leaves it where it is.
+
+  ![A pinned subagent under Pinned, with its avatar, label and state](assets/session-tree/desktop-session-tree-pinned-dark.png)
+
 ### Selecting several sessions
 
 | Action | Effect |
 | --- | --- |
 | ⌘-click | Add or remove one row from the selection. |
-| ⇧-click | Select the range from the last row clicked, in the order shown (chats inside open project folders included). |
+| ⇧-click | Select the range from the last row clicked, in the order shown (chats inside open project folders and under open sessions included). |
 | ⌘A | Select every row shown. |
 | Escape | Clear the selection. |
 
