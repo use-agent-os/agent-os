@@ -8,7 +8,6 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from functools import partial
 from typing import Any
 
 import structlog
@@ -17,8 +16,19 @@ from starlette.routing import Route
 from agentos.channels.registry import build_managed_channel
 from agentos.channels.types import ChannelHealth, DeliveryTargetResolution, ManagedChannel
 from agentos.gateway._debounce import _DefaultDebounceCoordinator
+from agentos.gateway.bindings import (
+    BindingTable,
+    is_group_message,
+    unknown_agent_ids,
+)
 from agentos.gateway.channel_dispatch import run_channel_dispatch
-from agentos.session.keys import DmScope, build_direct_key, build_group_key, build_thread_key
+from agentos.session.keys import (
+    DmScope,
+    build_direct_key,
+    build_group_key,
+    build_thread_key,
+    normalize_agent_id,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -93,6 +103,12 @@ class ChannelManager:
     _debounce_coordinator: Any = field(default_factory=_DefaultDebounceCoordinator)
     _agent_ids: dict[str, str] = field(default_factory=dict)
     _channel_types: dict[str, str] = field(default_factory=dict)
+    # ``[[bindings]]`` as the gateway started with them: a later config edit
+    # (or a channel restart) does not re-route until the gateway restarts.
+    _bindings: tuple[Any, ...] = ()
+    # Binding targets that are unknown or disabled at startup: a message a
+    # binding routes to one of them falls back to the entry's agent_id.
+    _unusable_binding_agents: frozenset[str] = frozenset()
     _tasks: dict[str, asyncio.Task] = field(default_factory=dict)
     # Per-channel in-flight reply task sets.
     # Keyed by channel name; populated in _safe_start and consumed in stop_channel.
@@ -205,6 +221,7 @@ class ChannelManager:
             setattr(adapter, "debounce_window_s", getattr(entry, "debounce_window_s", 0.0))
             log.info("channel.adapter_created", name=entry.name, type=entry.type)
 
+        bindings, unusable = _startup_bindings(config, agent_ids, channel_types)
         return cls(
             _channels=channels,
             _turn_runner=turn_runner,
@@ -216,7 +233,14 @@ class ChannelManager:
             _channel_rpc_context_factory=channel_rpc_context_factory,
             _agent_ids=agent_ids,
             _channel_types=channel_types,
+            _bindings=bindings,
+            _unusable_binding_agents=unusable,
         )
+
+    @property
+    def running_bindings(self) -> tuple[Any, ...]:
+        """The ``[[bindings]]`` this manager routes with (read at startup)."""
+        return self._bindings
 
     @staticmethod
     def _register_tool_channel(name: str, adapter: ManagedChannel) -> None:
@@ -359,13 +383,27 @@ class ChannelManager:
             self._unregister_tool_channel(name, adapter)
             raise
         entry_agent_id = self._agent_ids.get(name, "main")
-        build_key = partial(self._build_session_key, name, agent_id=entry_agent_id)
+        channel_type = self._channel_types.get(name, "")
+        # Ranked once here, not per message.
+        table = BindingTable(self._bindings)
+        unusable = self._unusable_binding_agents
 
         def key_builder(msg: Any) -> str:
             # Called once per inbound event the dispatch loop receives: the
             # cheapest place to know a socket still delivers.
             self._last_event_at[name] = self._clock()
-            return build_key(msg)
+            # A matching binding picks the agent; the entry's agent_id stays
+            # the fallback. Everything downstream reads the agent off the key.
+            agent_id = entry_agent_id
+            if table:
+                try:
+                    bound = table.agent_for(channel_type=channel_type, account=name, msg=msg)
+                except Exception:  # noqa: BLE001 - a routing bug must not drop the message
+                    log.exception("routing.binding_resolve_failed", channel=name)
+                    bound = None
+                if bound is not None and bound not in unusable:
+                    agent_id = bound
+            return self._build_session_key(name, msg, agent_id=agent_id)
 
         self._started_at[name] = self._clock()
         cap = _compute_channel_cap(self._config)
@@ -812,18 +850,7 @@ class ChannelManager:
         ``metadata['dm_thread_scoped']``.
         """
         meta = getattr(msg, "metadata", {}) or {}
-        flag = meta.get("is_group")
-        if flag is not None:
-            is_group = bool(flag)
-        else:
-            # Adapter metadata fallback for events that do not yet carry the
-            # ``metadata['is_group']`` contract documented in ``channels/types.py``.
-            is_group = (
-                meta.get("guild_id") is not None  # Discord
-                or meta.get("channel_type") in ("channel", "group")  # Slack
-            )
-
-        if is_group:
+        if is_group_message(msg):
             base_key = build_group_key(
                 agent_id=agent_id,
                 channel=channel_name,
@@ -850,3 +877,43 @@ class ChannelManager:
         if meta.get("dm_thread_scoped") and isinstance(dm_thread_id, str) and dm_thread_id:
             return build_thread_key(direct_key, dm_thread_id, channel_hint=channel_name)
         return direct_key
+
+
+def _startup_bindings(
+    config: Any, agent_ids: dict[str, str], channel_types: dict[str, str]
+) -> tuple[tuple[Any, ...], frozenset[str]]:
+    """Snapshot ``config.bindings`` and log, once, what will not route as meant.
+
+    Returns the bindings and the agent ids they name that are unknown or
+    disabled. Never refuses to start: a message a binding routes to such an
+    agent goes to the channel entry's ``agent_id`` instead (an unknown agent
+    would run with no per-agent tool policy, a disabled one without its
+    workspace and model), and ``agentos doctor`` reports the binding.
+    """
+    bindings = tuple(getattr(config, "bindings", None) or ())
+    agents = list(getattr(config, "agents", None) or ())
+    known = [str(getattr(entry, "id", "")) for entry in agents]
+    disabled = [str(getattr(entry, "id", "")) for entry in agents if not entry.enabled]
+    unknown, off = unknown_agent_ids(
+        [binding.agent_id for binding in bindings], known=known, disabled=disabled
+    )
+    for agent_id in unknown:
+        log.warning("routing.binding_unknown_agent", agent_id=agent_id, fallback="entry agent_id")
+    for agent_id in off:
+        log.warning("routing.binding_disabled_agent", agent_id=agent_id, fallback="entry agent_id")
+    if any(entry.enabled for entry in agents):
+        # Several agents, yet a channel no binding covers still answers as
+        # ``main``: likely an oversight, but today's behaviour, so only noted.
+        defaulted = sorted(
+            name
+            for name, agent_id in agent_ids.items()
+            if normalize_agent_id(agent_id) == "main"
+            and not any(
+                binding.match.channel == channel_types.get(name)
+                and binding.match.account in (None, name)
+                for binding in bindings
+            )
+        )
+        if defaulted:
+            log.info("routing.channels_default_to_main", channels=defaulted)
+    return bindings, frozenset((*unknown, *off))

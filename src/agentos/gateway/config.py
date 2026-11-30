@@ -2494,6 +2494,88 @@ class AgentDefaults(BaseModel):
     subagents: AgentSubagentDefaults | None = None
 
 
+def _optional_match_value(value: Any) -> str | None:
+    """Blank or ``"*"`` means "any"; numbers (a Telegram chat id) become text."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    return None if text in {"", "*"} else text
+
+
+class BindingMatch(BaseModel):
+    """What an inbound channel message must carry for a binding to apply.
+
+    Every field that is set must match; an unset field matches anything.
+    ``channel`` is the channel entry's ``type``; ``account`` its ``name`` (unset
+    = any account of that type). ``peer_id`` is the chat or channel id of a
+    group and the sender id of a direct message, and needs ``peer_kind``;
+    ``peer_kind`` alone matches every peer of that kind. Slack ``peer_id`` and
+    ``team_id`` are stored upper-case.
+    """
+
+    channel: str
+    account: str | None = None
+    peer_kind: Literal["direct", "group"] | None = None
+    peer_id: str | None = None
+    guild_id: str | None = None
+    team_id: str | None = None
+
+    @field_validator("channel", mode="before")
+    @classmethod
+    def _normalize_channel(cls, value: Any) -> str:
+        text = str(value or "").strip().lower()
+        if not text:
+            raise ValueError("binding match.channel must be non-empty")
+        return text
+
+    @field_validator("account", "peer_id", "guild_id", "team_id", mode="before")
+    @classmethod
+    def _normalize_optional(cls, value: Any) -> str | None:
+        return _optional_match_value(value)
+
+    @field_validator("peer_kind", mode="before")
+    @classmethod
+    def _normalize_peer_kind(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        text = str(value).strip().lower()
+        return text or None
+
+    @model_validator(mode="after")
+    def _peer_id_needs_kind(self) -> BindingMatch:
+        if self.peer_id is not None and self.peer_kind is None:
+            raise ValueError("binding match.peer_id requires match.peer_kind (direct or group)")
+        if self.channel == "slack":
+            # Slack ids (T…, C…, U…) are upper-case on the wire; ``t012`` would
+            # otherwise never match.
+            if self.peer_id is not None:
+                self.peer_id = self.peer_id.upper()
+            if self.team_id is not None:
+                self.team_id = self.team_id.upper()
+        return self
+
+
+class AgentBinding(BaseModel):
+    """Route inbound channel messages that match ``match`` to ``agent_id``.
+
+    Read once when the gateway starts its channels: a change needs a restart.
+    """
+
+    agent_id: str
+    match: BindingMatch
+    comment: str | None = None
+
+    @field_validator("agent_id")
+    @classmethod
+    def _normalize_agent_id(cls, value: str) -> str:
+        raw = str(value or "").strip()
+        if not raw:
+            raise ValueError("binding agent_id must be non-empty")
+        from agentos.session.keys import normalize_agent_id
+
+        return normalize_agent_id(raw)
+
+
 class SubagentsGatewayConfig(BaseModel):
     """Gateway-level subagent governance knobs."""
 
@@ -3088,6 +3170,9 @@ class GatewayConfig(BaseSettings):
     channels: ChannelsConfig = Field(default_factory=ChannelsConfig)
     agents: list[AgentEntryConfig] = Field(default_factory=list)
     agents_defaults: AgentDefaults = Field(default_factory=AgentDefaults)
+    # Route inbound channel messages to agents; most specific match wins and
+    # the channel entry's ``agent_id`` stays the fallback (gateway/bindings.py).
+    bindings: list[AgentBinding] = Field(default_factory=list)
     subagents: SubagentsGatewayConfig = Field(default_factory=SubagentsGatewayConfig)
     acp: AcpConfig = Field(default_factory=AcpConfig)
     observability: ObservabilityConfig = Field(default_factory=ObservabilityConfig)
@@ -3439,6 +3524,8 @@ class GatewayConfig(BaseSettings):
         data: dict[str, Any] = self.model_dump(exclude_none=True, exclude_defaults=False)
         if not data.get("agents"):
             data.pop("agents", None)
+        if not data.get("bindings"):
+            data.pop("bindings", None)
         skills = data.get("skills")
         if isinstance(skills, dict) and not skills.get("config"):
             # Only skills declare keys here, so an install that uses none should

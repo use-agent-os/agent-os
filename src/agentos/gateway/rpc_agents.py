@@ -47,9 +47,10 @@ def _get_agent_registry(ctx: RpcContext):
     return agent_registry
 
 
-def _refuse_agent_caller(ctx: RpcContext, action: str) -> None:
+def _refuse_agent_caller(ctx: RpcContext, action: str, *, root: str = "agents") -> None:
     """Agent definitions are the operator's: an agent cannot add or rewrite one.
 
+    The same holds for ``bindings`` (which agent answers which chat; *root*).
     ``agents`` is refused to an agent's config RPC writes
     (``agentos.config_roots.AGENT_REFUSED_CONFIG_ROOTS``); these RPCs write it
     through the registry rather than ``commit_config``, so they apply the same
@@ -61,12 +62,12 @@ def _refuse_agent_caller(ctx: RpcContext, action: str) -> None:
     from agentos.gateway.config_commit import refuse_agent_operator_only_change
 
     try:
-        refuse_agent_operator_only_change(ctx, {"agents"})
+        refuse_agent_operator_only_change(ctx, {root})
     except ValueError as exc:
         binding = recognized_agent(ctx)
         raise RpcHandlerError(
             "agent.operator_required",
-            f"{action} is the user's to do; an agent cannot change agent definitions. "
+            f"{action} is the user's to do; an agent cannot change agent definitions or routing. "
             "Ask the user to do it in the app or with `agentos agents`.",
             details=binding.to_dict() if binding is not None else None,
         ) from exc
@@ -204,9 +205,143 @@ async def _handle_agents_list(params: dict | None, ctx: RpcContext) -> dict:
     agent_registry = getattr(ctx, "agent_registry", None)
     if agent_registry is not None:
         agents = await agent_registry.list_agents(include_builtin=include_builtin)
+        if (params or {}).get("includeBindings"):
+            bindings = await agent_registry.list_bindings()
+            for agent in agents:
+                agent["bindings"] = [b for b in bindings if b["agentId"] == agent.get("id")]
         return {"agents": agents}
 
     return {"agents": []}
+
+
+#: Wire spellings of a binding's ``match`` fields -> config field names.
+_BINDING_MATCH_FIELDS: dict[str, str] = {
+    "channel": "channel",
+    "account": "account",
+    "peerKind": "peer_kind",
+    "peer_kind": "peer_kind",
+    "peerId": "peer_id",
+    "peer_id": "peer_id",
+    "guildId": "guild_id",
+    "guild_id": "guild_id",
+    "teamId": "team_id",
+    "team_id": "team_id",
+}
+
+
+def _binding_match_param(params: dict) -> dict[str, Any]:
+    raw = params.get("match")
+    if not isinstance(raw, dict):
+        raise ValueError("params.match must be an object with at least match.channel")
+    unknown = sorted(set(raw) - set(_BINDING_MATCH_FIELDS))
+    if unknown:
+        raise ValueError(f"Unknown binding match field(s): {', '.join(unknown)}")
+    return {_BINDING_MATCH_FIELDS[key]: value for key, value in raw.items()}
+
+
+def _binding_agent_param(params: dict) -> str | None:
+    raw = params.get("agentId") or params.get("agent_id")
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("params.agentId must be a non-empty string")
+    return normalize_agent_id(raw)
+
+
+def _binding_warnings(ctx: RpcContext, agent_id: str) -> list[str]:
+    config = getattr(ctx, "config", None)
+    if agent_id == "main" or config is None:
+        return []
+    entry = next((a for a in getattr(config, "agents", []) or [] if a.id == agent_id), None)
+    if entry is None:
+        return [
+            f'Agent "{agent_id}" does not exist yet; until it is added the matched chats stay '
+            "with the channel entry's agent_id."
+        ]
+    if not entry.enabled:
+        return [
+            f'Agent "{agent_id}" is disabled; while it is, the matched chats stay with the '
+            "channel entry's agent_id."
+        ]
+    return []
+
+
+@_d.method("agents.bindings.list")
+async def _handle_agents_bindings_list(params: dict | None, ctx: RpcContext) -> dict:
+    if params is not None and not isinstance(params, dict):
+        raise ValueError("params must be an object")
+    agent_id = _binding_agent_param(params or {})
+    agent_registry = _get_agent_registry(ctx)
+    return {"bindings": await agent_registry.list_bindings(agent_id=agent_id)}
+
+
+@_d.method("agents.bindings.add")
+async def _handle_agents_bindings_add(params: dict | None, ctx: RpcContext) -> dict:
+    if not isinstance(params, dict):
+        raise ValueError("params required: agentId, match")
+    agent_id = _binding_agent_param(params)
+    if agent_id is None:
+        raise ValueError("params.agentId is required")
+    match = _binding_match_param(params)
+    comment = params.get("comment")
+    if comment is not None and not isinstance(comment, str):
+        raise ValueError("params.comment must be a string")
+    force = params.get("force", False)
+    if not isinstance(force, bool):
+        raise ValueError("params.force must be a boolean")
+    _refuse_agent_caller(ctx, "Routing a channel to an agent", root="bindings")
+
+    from agentos.gateway.bindings import BindingExistsError, UnknownBindingAgentError
+
+    agent_registry = _get_agent_registry(ctx)
+    try:
+        binding = await agent_registry.add_binding(
+            agent_id=agent_id, match=match, comment=comment, force=force
+        )
+    except BindingExistsError as exc:
+        raise RpcHandlerError("agent.binding_exists", str(exc)) from exc
+    except UnknownBindingAgentError as exc:
+        raise RpcHandlerError(
+            "agent.not_found",
+            f"{exc} (force: true)",
+            details={"agentId": agent_id},
+        ) from exc
+    return {
+        "binding": binding,
+        "restartRequired": True,
+        "warnings": _binding_warnings(ctx, agent_id),
+    }
+
+
+@_d.method("agents.bindings.remove")
+async def _handle_agents_bindings_remove(params: dict | None, ctx: RpcContext) -> dict:
+    if not isinstance(params, dict):
+        raise ValueError("params required: agentId and/or match")
+    agent_id = _binding_agent_param(params)
+    match = _binding_match_param(params) if "match" in params else None
+    index = params.get("index")
+    if index is not None and (isinstance(index, bool) or not isinstance(index, int)):
+        raise ValueError("params.index must be an integer")
+    if agent_id is None and match is None and index is None:
+        raise ValueError("params.agentId, params.match or params.index is required")
+    _refuse_agent_caller(ctx, "Changing agent routing", root="bindings")
+
+    agent_registry = _get_agent_registry(ctx)
+    try:
+        if index is not None:
+            # agentId / match, when sent, must be the indexed rule's.
+            removed = [
+                await agent_registry.remove_binding_at(index, agent_id=agent_id, match=match)
+            ]
+        else:
+            removed = await agent_registry.remove_bindings(agent_id=agent_id, match=match)
+    except KeyError as exc:
+        raise RpcHandlerError(
+            "agent.binding_not_found",
+            "No binding matches",
+            details={"agentId": agent_id, "match": params.get("match"), "index": index},
+        ) from exc
+    return {"removed": removed, "restartRequired": True}
 
 
 _UPDATE_FIELD_MAP: tuple[tuple[str, ...], ...] = (
