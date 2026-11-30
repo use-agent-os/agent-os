@@ -544,6 +544,19 @@ def _gateway_security_payload(ctx: RpcContext) -> dict[str, Any]:
     return gateway_security_payload(config)
 
 
+def _setup_approver_findings(ctx: RpcContext) -> list[HealthFinding]:
+    config = getattr(ctx, "config", None)
+    if config is None:
+        return []
+    try:
+        from agentos.health.evaluator import pairing_grant_lookup, setup_approver_findings
+
+        entries = [entry.model_dump(mode="python") for entry in config.channels.channels]
+        return setup_approver_findings(entries, paired=pairing_grant_lookup())
+    except Exception as exc:  # noqa: BLE001 - doctor reports partial diagnostic failures.
+        return [_collection_error("channels", exc)]
+
+
 def _agent_binding_findings(ctx: RpcContext) -> list[HealthFinding]:
     config = getattr(ctx, "config", None)
     if config is None:
@@ -875,6 +888,7 @@ async def _handle_doctor_status(params: dict | None, ctx: RpcContext) -> dict[st
     for surface, collect, evaluate in collectors:
         findings.extend(await _evaluate_collection(surface, collect, evaluate))
     findings.extend(_agent_binding_findings(ctx))
+    findings.extend(_setup_approver_findings(ctx))
     findings.extend(_config_reload_findings(ctx))
 
     config_path = _config_path(ctx)

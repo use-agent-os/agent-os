@@ -2247,6 +2247,11 @@ class ConfiguredChannelEntry(BaseModel):
     agent_id: str = "main"
     debounce_window_s: float = 0.0
     status_reactions_enabled: bool = False
+    #: Platform user ids that may approve or deny a setup proposal from this
+    #: channel, in a direct message. Empty (the default) turns channel approval
+    #: off for the entry. Operator-only: an agent's config write cannot change it
+    #: (``config_roots.OPERATOR_ONLY_ENTRY_FIELDS``).
+    setup_approvers: list[str] = Field(default_factory=list)
 
     @field_validator("debounce_window_s")
     @classmethod
@@ -2254,6 +2259,15 @@ class ConfiguredChannelEntry(BaseModel):
         if value != 0.0 and not 0.1 <= value <= 30.0:
             raise ValueError("debounce_window_s must be 0 or in [0.1, 30.0]")
         return value
+
+    @field_validator("setup_approvers", mode="before")
+    @classmethod
+    def _normalize_setup_approvers(cls, value: Any, info: ValidationInfo) -> list[str]:
+        values = value.split(",") if isinstance(value, str) else (value or [])
+        # An email address is case-insensitive; every other platform id is exact.
+        fold = info.data.get("type") == "email"
+        normalized = (str(item).strip() for item in values)
+        return list(dict.fromkeys(item.lower() if fold else item for item in normalized if item))
 
 
 class SenderAdmissionEntry(ConfiguredChannelEntry):

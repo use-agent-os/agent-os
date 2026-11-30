@@ -76,6 +76,16 @@ def _sender_admission_fields(id_hint: str) -> tuple[ChannelSetupField, ...]:
     )
 
 
+def _setup_approver_field(id_hint: str) -> ChannelSetupField:
+    return ChannelSetupField(
+        "setup_approvers", "Setup approvers", "text", required=False, default="",
+        group="access", advanced=True,
+        description=f"Comma-separated {id_hint} who may approve or deny an agent's setup "
+        "proposal in a direct message with the bot. Blank turns channel approval off. "
+        "They must also be admitted senders.",
+    )
+
+
 def _slack_spec() -> ChannelSetupSpec:
     return ChannelSetupSpec(
         type="slack",
@@ -129,6 +139,7 @@ def _slack_spec() -> ChannelSetupSpec:
                               required=False, default="webhook",
                               choices=("webhook", "socket")),
             *_sender_admission_fields("Slack member ids (U…)"),
+            _setup_approver_field("Slack member ids (U…)"),
         ),
     )
 
@@ -157,6 +168,7 @@ def _discord_spec() -> ChannelSetupSpec:
             ChannelSetupField("intents", "Intents bitmask", "int",
                               required=False, default=33281),
             *_sender_admission_fields("Discord user ids"),
+            _setup_approver_field("Discord user ids"),
         ),
     )
 
@@ -249,6 +261,7 @@ def _email_spec() -> ChannelSetupSpec:
                               required=False, default=True, group="polling"),
             ChannelSetupField("connect_timeout_s", "Connect timeout (s)", "float",
                               required=False, default=30.0, advanced=True),
+            _setup_approver_field("email addresses"),
         ),
     )
 
@@ -284,6 +297,7 @@ def _telegram_spec() -> ChannelSetupSpec:
                               required=False, default=False,
                               description="Edit the reply live as it is written. "
                               "Off: show typing, then send the full reply at once."),
+            _setup_approver_field("Telegram user ids"),
             ChannelSetupField("api_base", "API base", "text",
                               required=False, default="https://api.telegram.org"),
             ChannelSetupField("transport_name", "Transport", "select",
