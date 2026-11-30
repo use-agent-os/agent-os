@@ -7,6 +7,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- **Web console: a Session tab in the workspace panel.** Its Environment group
+  shows the session's workspace changes ("Changes +N −M" since its first
+  checkpoint) and opens the changed files with a highlighted per-file diff
+  (binary files, cut diffs and sessions without checkpoints say so); its
+  Subagents group lists the runs the session spawned with a status badge, the
+  label and a live duration, each opening the child's session. It updates from
+  the children's `sessions.changed` events, with the poll as a fallback; an
+  older gateway lists the subagents from the session list and hides Changes.
+  The transcript's subagent card links to the child session, and the command
+  palette gains Open Session. See `docs/web-ui.md#session-tab`. (#4077)
 - **Gateway RPCs for a session's subagents and workspace changes.**
   `sessions.children {key, limit?, offset?}` lists the runs one session spawned
   in spawn order (paged, at most 500 per call, not limited by the

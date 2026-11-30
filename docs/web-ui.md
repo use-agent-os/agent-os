@@ -429,7 +429,7 @@ shortcut overview, which shows the keys for your platform.
 `Mod+K`, or the rail's **Search** button, opens the command palette. Type to
 search, in labelled groups, across **Sessions** (titles and keys), **Pages**,
 **Settings** sections and **Actions**: New session, Toggle sidebar, Switch to
-system / light / dark theme, Open keyboard shortcuts, Retry connection, Open Inbox, Compact current session, Export current session, Toggle workspace panel, and Open Files or Open Browser in the workspace panel. An
+system / light / dark theme, Open keyboard shortcuts, Retry connection, Open Inbox, Compact current session, Export current session, Toggle workspace panel, and Open Files, Open Browser or Open Session in the workspace panel. An
 action that cannot run right now is listed as disabled with its reason (for
 example, Compact while a turn is running). Arrow keys move, `Enter` runs,
 `Escape` closes and returns focus to where it was. If sessions cannot be
@@ -878,6 +878,9 @@ one strip:
   address is not captured. Clicks and typing on the page stay with the
   agent: the view does not forward input. A browser tool row offers **Show
   browser**.
+- **Session** shows what the session did beyond its transcript (see
+  [Session tab](#session-tab) below): its workspace changes and the
+  subagents it spawned.
 - **Tool output**, **artifact** and **reasoning** tabs open from the
   transcript (**Open in side panel** on a long result, an artifact card).
   An artifact tab shows an image, or Markdown, plain text or an HTML page
@@ -907,6 +910,69 @@ wire shapes and query hooks (`workspace-files.ts`,
 (`workspace-files-view.ts`), the Browser view's state machine
 (`use-browser-view.ts`), paths in tool calls (`workspace-paths.ts`), method
 gating (`gateway-methods.ts`) and source highlighting (`code-highlight.ts`).
+
+#### Session tab
+
+Open **Session** from the empty panel, the **+** menu or the command palette
+(**Open Session in the workspace panel**). It has two groups.
+
+![Session tab with three finished subagents and Changes +83 −6](assets/session-panel/session-panel-dark.png)
+
+**Environment** holds one row, **Changes**, with the lines added (green) and
+removed (red, shown when there are any) in the agent's workspace since the
+session's first checkpoint (`checkpoints.summary`). The count is net: it
+compares that checkpoint with the workspace as it is now, so edits made there
+by anyone after that point count too. A session that only read files has no
+checkpoint and says **None yet**; with checkpoints turned off it says **Off**.
+On a gateway that does not offer `checkpoints.summary` the group is not
+shown.
+
+The row's chevron opens the changes: the changed files with their status
+(added, modified, deleted, renamed) and per-file counts, and the selected
+file's unified diff with diff colours (`checkpoints.diff`). A binary file
+says so instead of showing a diff, a diff past the gateway's cap (256 KiB)
+says it shows only the beginning, and a session without checkpoints, with
+checkpoints off, without git on the gateway's machine, or whose checkpoints
+could not be read explains which. The file list sits beside the diff when the
+panel is wide enough and above it otherwise. **Refresh** asks again past the
+gateway's short cache; **Session** goes back.
+
+![Changes view with the file list and the diff of src/ci/runner.py](assets/session-panel/session-changes-wide-light.png)
+
+**Subagents** lists the runs the session spawned, in spawn order
+(`sessions.children`): the agent's avatar with a status badge (queued,
+running, done, failed, cancelled), the run's label (its session name or the
+first line of its task, cut with an ellipsis; the whole label is in the
+tooltip) and how long it ran: `48s`, `2m 13s`, `1h 04m`, counting every
+second while it runs. A failed run that timed out or was abandoned says so in
+its name for screen readers and in the tooltip. Click a row, or focus it and
+press Enter, to open the child's session (a modified click opens it in a new
+browser tab); ↑ and ↓ move between rows. The list scrolls on its own, and more
+rows load as you reach the end of a long one.
+
+![Running, failed, cancelled and queued subagents](assets/session-panel/session-panel-states-dark.png)
+
+The tab updates live. While it is on screen the console asks the gateway for
+every session's `sessions.changed` events (`sessions.subscribe`, once per
+connection, again after a reconnect, and `sessions.unsubscribe` when the tab
+closes or hides) and refreshes when one names this session as the parent
+(`parent_session_key`). It also refreshes when this session's turn spawns a
+subagent (the `sessions_spawn` result) or hears one finish, and every five
+seconds as a fallback. A gateway without `sessions.children` gets the
+subagents from the session list instead (the newest 500 sessions), and the
+tab says so.
+
+The transcript's subagent result card has an **Open session** link to the
+child's session.
+
+| Bottom dock | Narrow panel | No subagents yet |
+| --- | --- | --- |
+| ![Session tab docked at the bottom](assets/session-panel/session-panel-bottom-dark.png) | ![Changes view in a 300 px panel](assets/session-panel/session-panel-narrow-dark.png) | ![Empty Session tab](assets/session-panel/session-panel-empty-dark.png) |
+
+The tab and its changes view are loaded only when opened, with their own
+styles (`web/styles/session-panel.css`) and copy (`i18n/en/webSession.ts`).
+Its code lives in `frontend/src/web/features/chat/panels/session/`; the
+desktop app does not show it.
 
 ### Approvals
 

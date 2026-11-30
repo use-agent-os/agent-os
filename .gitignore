@@ -63,6 +63,8 @@ GEMINI.md
 !/desktop/src/renderer/src/assets/*.png
 !/desktop/src/renderer/src/assets/providers/*.png
 !/desktop/resources/*.png
+# Screenshots the docs show (one folder per feature).
+!/docs/assets/*/*.png
 
 site/
 /plugins/
