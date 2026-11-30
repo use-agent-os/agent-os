@@ -321,6 +321,24 @@ def test_agents_add_skills_persists_allowlist(tmp_path, monkeypatch):
     assert cfg.agents[0].skills == ["web-research", "summarize"]
 
 
+def test_agents_add_bind_and_skills_together(tmp_path, monkeypatch):
+    target = _setenv(monkeypatch, tmp_path)
+
+    added = json.loads(
+        _invoke("add", "ops", "--bind", "slack:work", "--skills", "summarize", "--json").stdout
+    )
+    assert added["skills"] == ["summarize"]
+    assert [b["tier"] for b in added["bindings"]] == ["account"]
+    cfg = load_config(target)
+    assert cfg.agents[0].skills == ["summarize"]
+    assert [b.agent_id for b in cfg.bindings] == ["ops"]
+
+    listed = {a["id"]: a for a in json.loads(_invoke("list", "--bindings", "--json").stdout)}
+    assert listed["ops"]["skills"] == ["summarize"]
+    assert len(listed["ops"]["bindings"]) == 1
+    assert "skills" not in listed["main"] and listed["main"]["bindings"] == []
+
+
 def test_agents_add_empty_skills_offers_none(tmp_path, monkeypatch):
     target = _setenv(monkeypatch, tmp_path)
 
