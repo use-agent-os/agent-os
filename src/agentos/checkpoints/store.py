@@ -22,6 +22,7 @@ import secrets
 import shutil
 import stat
 import subprocess
+import tempfile
 import threading
 import time
 from collections.abc import Iterable, Sequence
@@ -44,6 +45,8 @@ _MAX_DETAIL_CHARS = 160
 _COOLDOWN_SECONDS = 60.0
 _TOO_BIG_COOLDOWN_SECONDS = 300.0
 _PRUNE_INTERVAL_SECONDS = 3600.0
+#: How far past its cap a capped diff is still counted for ``total_bytes``.
+_PATCH_COUNT_CEILING = 16 * 1024 * 1024
 
 #: Directory names git is told to ignore on top of the workspace's own
 #: ``.gitignore``: dependency and build trees nobody wants to roll back.
@@ -133,6 +136,21 @@ class RestoreResult:
     undo: Checkpoint | None
     restored: tuple[str, ...] = ()
     deleted: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class FileChange:
+    """One file that differs between two snapshot trees (paths use ``/``)."""
+
+    path: str
+    status: str  # "added" | "modified" | "deleted" | "renamed"
+    old_path: str | None = None
+    added: int | None = None  # None for a binary file
+    removed: int | None = None
+    binary: bool = False
+
+
+_STATUS_NAMES = {"A": "added", "D": "deleted", "M": "modified", "T": "modified", "R": "renamed"}
 
 
 @dataclass
@@ -509,6 +527,127 @@ class CheckpointStore:
             text = text[:max_chars].rstrip() + "\n… (diff truncated)"
         return text
 
+    def current_tree(self) -> str:
+        """Snapshot the workspace into the shadow index (no commit); return its tree."""
+        deadline = time.monotonic() + self.policy.timeout_seconds
+        with _lock_for(self.key):
+            self._ensure_repo()
+            return self._stage(deadline)
+
+    def changes(self, base_tree: str, now_tree: str) -> tuple[FileChange, ...]:
+        """Files that differ from *base_tree* to *now_tree*, with line counts.
+
+        Renames are detected (``-M``); a binary file has no line counts.
+        Submodule entries are left out, as a restore leaves them alone.
+        """
+        deadline = time.monotonic() + self.policy.timeout_seconds
+        with _lock_for(self.key):
+            raw = self._git(
+                "diff-tree", "-r", "-z", "-M", "--raw", base_tree, now_tree, deadline=deadline
+            )
+            numstat = self._git(
+                "diff-tree", "-r", "-z", "-M", "--numstat", base_tree, now_tree, deadline=deadline
+            )
+        counts = _parse_numstat(numstat)
+        return tuple(
+            _file_change(path, old_path, status, counts.get(path))
+            for path, old_path, status in _parse_raw(raw)
+        )
+
+    def patch(
+        self,
+        base_tree: str,
+        now_tree: str,
+        paths: Sequence[str] = (),
+        *,
+        max_bytes: int,
+    ) -> tuple[str, bool, int | None]:
+        """Unified diff *base_tree* -> *now_tree* (optionally for *paths*), capped.
+
+        Returns ``(text, truncated, total_bytes)``. Git's output is kept only
+        up to the cap; past it the rest is counted, not stored, so
+        ``total_bytes`` is the size of the whole diff, or ``None`` when it is
+        over :data:`_PATCH_COUNT_CEILING` or the count ran out of time.
+        """
+        args: tuple[str, ...] = ("diff", "--no-color", "--no-ext-diff", "-M", base_tree, now_tree)
+        if paths:
+            args += ("--", *(":(literal)" + p.replace("\\", "/") for p in paths))
+        deadline = time.monotonic() + self.policy.timeout_seconds
+        with _lock_for(self.key):
+            data, truncated, total = self._git_capped(args, max_bytes, deadline)
+        if truncated:
+            cut = data.rfind(b"\n")
+            data = data[: cut + 1] if cut > 0 else data
+        return data.decode("utf-8", "replace"), truncated, total
+
+    def _git_capped(
+        self, args: tuple[str, ...], limit: int, deadline: float
+    ) -> tuple[bytes, bool, int | None]:
+        """Run git, keep at most *limit* bytes of its output and count the rest.
+
+        A timer kills git at *deadline* even while it prints nothing (a read
+        alone would block past it, holding the store lock). stderr goes to a
+        temporary file, so a chatty git cannot fill a pipe nobody reads.
+        """
+        with tempfile.TemporaryFile() as errors:
+            try:
+                proc = subprocess.Popen(  # noqa: S603 - fixed argv, no shell
+                    self._argv(*args),
+                    stdout=subprocess.PIPE,
+                    stderr=errors,
+                    cwd=self.root,
+                    env=_git_env(),
+                    **_subprocess_kwargs(),
+                )
+            except OSError as exc:
+                raise CheckpointError(f"git is not usable: {exc}") from exc
+            expired = threading.Event()
+
+            def _expire() -> None:
+                expired.set()
+                with contextlib.suppress(OSError):
+                    proc.kill()
+
+            timer = threading.Timer(max(0.0, deadline - time.monotonic()), _expire)
+            timer.daemon = True
+            timer.start()
+            stream = proc.stdout
+            assert isinstance(stream, io.BufferedReader)
+            data = bytearray()
+            truncated = False
+            total: int | None = 0
+            try:
+                while chunk := stream.read1(65536):
+                    if not truncated:
+                        data += chunk
+                        if len(data) > limit:
+                            truncated = True
+                            total = len(data)
+                            del data[limit:]
+                    elif total is not None:
+                        total += len(chunk)
+                        if total > _PATCH_COUNT_CEILING:
+                            total = None
+                            break
+            finally:
+                timer.cancel()
+                if proc.poll() is None:
+                    proc.kill()
+                with contextlib.suppress(Exception):
+                    stream.close()
+                proc.wait()
+            if expired.is_set():
+                if not truncated:
+                    raise CheckpointError(f"git {args[0]} timed out")
+                total = None  # the text is complete up to the cap; the count is not
+            elif not truncated and proc.returncode != 0:
+                errors.seek(0)
+                message = errors.read().decode("utf-8", "replace").strip().splitlines()
+                raise CheckpointError(f"git {args[0]} failed: {message[-1] if message else '?'}")
+        if not truncated:
+            total = len(data)
+        return bytes(data), truncated, total
+
     def restore(self, checkpoint: Checkpoint, path: str | None = None) -> RestoreResult:
         """Put the workspace (or one path of it) back to *checkpoint*.
 
@@ -640,6 +779,79 @@ def _split_changes(raw: bytes, path: str | None) -> tuple[list[str], list[str]]:
     return restore, delete
 
 
+def _file_change(
+    path: str, old_path: str | None, status: str, counts: tuple[int | None, int | None] | None
+) -> FileChange:
+    added, removed = counts if counts is not None else (None, None)
+    return FileChange(
+        path=path,
+        status=status,
+        old_path=old_path,
+        added=added,
+        removed=removed,
+        binary=added is None or removed is None,
+    )
+
+
+def _parse_raw(raw: bytes) -> list[tuple[str, str | None, str]]:
+    """Parse ``diff-tree --raw -z -M`` into ``(path, old_path, status)`` rows."""
+    rows: list[tuple[str, str | None, str]] = []
+    fields = raw.split(b"\0")
+    index = 0
+    while index + 1 < len(fields):
+        header = fields[index].decode("ascii", "replace")
+        if not header.startswith(":"):
+            index += 1
+            continue
+        meta = header[1:].split()
+        letter = meta[4][:1] if len(meta) >= 5 else ""
+        if letter in {"R", "C"}:
+            if index + 2 >= len(fields):
+                break
+            old: str | None = os.fsdecode(fields[index + 1])
+            rel = os.fsdecode(fields[index + 2])
+            index += 3
+        else:
+            old, rel = None, os.fsdecode(fields[index + 1])
+            index += 2
+        if len(meta) < 5 or _GITLINK_MODE in (meta[0], meta[1]):
+            continue
+        if letter == "C":  # only with -C, which is not asked for; report the copy as new
+            rows.append((rel, None, "added"))
+            continue
+        rows.append((rel, old, _STATUS_NAMES.get(letter, "modified")))
+    return rows
+
+
+def _parse_numstat(raw: bytes) -> dict[str, tuple[int | None, int | None]]:
+    """Parse ``diff-tree --numstat -z -M`` into ``{path: (added, removed)}``.
+
+    A binary file reads ``-\\t-``: both counts are ``None``. A rename is
+    ``added\\tremoved\\t\\0old\\0new``; it is keyed by the new path.
+    """
+    counts: dict[str, tuple[int | None, int | None]] = {}
+    fields = raw.split(b"\0")
+    index = 0
+    while index < len(fields):
+        entry = fields[index]
+        index += 1
+        if not entry:
+            continue
+        parts = entry.split(b"\t", 2)
+        if len(parts) != 3:
+            continue
+        added_raw, removed_raw, rel_raw = parts
+        if not rel_raw:  # a rename: the old and new paths follow as their own fields
+            if index + 1 >= len(fields):
+                break
+            rel_raw = fields[index + 1]
+            index += 2
+        added = int(added_raw) if added_raw.isdigit() else None
+        removed = int(removed_raw) if removed_raw.isdigit() else None
+        counts[os.fsdecode(rel_raw)] = (added, removed)
+    return counts
+
+
 def _from_meta(meta: Any, ref_id: str, commit: str, key: str) -> Checkpoint | None:
     if not isinstance(meta, dict) or not isinstance(meta.get("tree"), str):
         return None
@@ -741,6 +953,7 @@ __all__ = [
     "CheckpointPolicy",
     "CheckpointStore",
     "DEFAULT_EXCLUDE_DIRS",
+    "FileChange",
     "RestoreResult",
     "WorkspaceTooLargeError",
     "checkpoints_base",

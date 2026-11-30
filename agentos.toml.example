@@ -851,6 +851,19 @@ cron_default_mode = "bypass"            # off | bypass | full
 # id = "ops"
 # workspace = "~/agents/ops"
 #
+# A coordinator that hands work to specialists: `agentos agents team create`
+# writes this for you, with a role contract in each workspace. allow_agents is
+# what sessions_spawn enforces ([] = own kind only); delegation_mode is prompt
+# guidance only (prefer | suggest | off; unset = none). created_via /
+# created_by record where the entry came from.
+# [[agents]]
+# id = "coordinator"
+# created_via = "template"
+# created_by = "team"
+# [agents.subagents]
+# allow_agents = ["researcher", "writer", "reviewer"]
+# delegation_mode = "prefer"
+#
 # A binding sends part of a channel's traffic to an agent. Every match field
 # that is set must match; the most specific rule wins (peer, peer_kind,
 # guild_id, team_id, account, channel), then the first in this file.

@@ -25,7 +25,12 @@ conversation continuity.
 ```sh
 agentos agents list
 agentos agents list --json
+agentos agents list --tree      # template-made agents under the agent that delegates to them
 ```
+
+`--json` carries `createdVia` (`operator` or `template`) and `createdBy` (the
+template or role name) for agents that have them, and the agent's `subagents`
+block.
 
 ## Add an Agent
 
@@ -86,6 +91,143 @@ skills = ["web-research", "summarize"]
 - `agentos doctor` reports names in a list that match no installed skill
   (`agents.<id>.unknown_skill`) and lists that leave out `agentos`
   (`agents.<id>.no_agentos_skill`), both as info findings.
+
+## Agent Team Preset
+
+A small team of agents that hand work to each other: a **coordinator** that
+you talk to, and a **researcher**, **writer** and **reviewer** it delegates
+to. One command creates all four, each with its own workspace and a written
+operating contract:
+
+```sh
+agentos agents team create                      # asks to confirm
+agentos agents team create --non-interactive    # no prompt
+agentos agents team create --prefix editorial   # editorial-coordinator, editorial-researcher, ...
+agentos agents team create --coordinator chief  # name the coordinator yourself
+agentos agents team create --workspace-root ~/teams/news --json
+```
+
+Every id is checked against the config before anything is written; if one is
+taken the command exits 2 and changes nothing. The four entries go into the
+config in one write, and the workspaces are seeded first and removed again if
+that write fails, so a failed run leaves no partial team behind. Workspaces
+default to the agents workspace directory (one folder per id); a workspace
+that already holds files keeps them (see below), and one that holds an
+unfinished `BOOTSTRAP.md` or a symlinked bootstrap file is refused.
+
+The preset writes:
+
+```toml
+[[agents]]
+id = "coordinator"
+name = "Chief of staff"
+created_via = "template"
+created_by = "team"
+[agents.subagents]
+allow_agents = ["researcher", "writer", "reviewer"]
+delegation_mode = "prefer"
+
+[[agents]]
+id = "researcher"          # writer and reviewer likewise
+created_via = "template"
+created_by = "team"
+[agents.subagents]
+allow_agents = []
+```
+
+It does not touch `tools.*`, `agents_defaults` or models: set `model` per agent
+with `agentos agents add`-style edits if you want different ones. Restart the
+gateway afterwards.
+
+**Talk to the coordinator**, or route a channel to it with a binding (see
+[Routing](#routing)); the command prints both:
+
+```sh
+agentos agent --agent coordinator --message "Research our top three competitors and draft a one-page summary."
+agentos agents bind --agent coordinator --channel telegram --account personal
+```
+
+```mermaid
+flowchart LR
+  H([You]) <--> C[coordinator]
+  C -->|sessions_spawn| R[researcher]
+  C -->|sessions_spawn| W[writer]
+  C -->|sessions_spawn| V[reviewer]
+  R -. artifacts and evidence .-> C
+  W -. artifacts and evidence .-> C
+  V -. artifacts and evidence .-> C
+```
+
+### Role contracts
+
+Each role is a bundled `AGENTS.md` (the file spawned sessions always load),
+plus `SOUL.md` and `IDENTITY.md`, written into the agent's workspace. They are
+short, plain markdown meant to be edited. All four say the same first thing:
+get **human approval** before any external send, publication, purchase,
+deletion or change to a production system.
+
+- **coordinator**: stays your point of contact; splits a request into bounded
+  tasks (goal, inputs, expected result), hands each to the best-suited
+  specialist, checks what comes back, and reports one coherent result.
+- **researcher, writer, reviewer**: do the bounded task, return artifacts and
+  evidence to the coordinator, never act externally, do not delegate further,
+  and do not contact you directly.
+
+To use one role on its own:
+
+```sh
+agentos agents add research --role researcher
+```
+
+`--role` (coordinator, researcher, writer or reviewer; an unknown name lists the
+valid ones) seeds `AGENTS.md`, `SOUL.md` and `IDENTITY.md` into the workspace,
+fills the other bootstrap files as usual and records `created_via = "template"`
+and `created_by = "<role>"`. It never overwrites a file that exists: those are
+reported as kept. `--name` and `--description` still win over the role's.
+`--role` does not set `allow_agents`: a single role agent has no team; add
+`[agents.subagents]` yourself (see below).
+
+### Delegation mode
+
+`subagents.delegation_mode` tells an agent, in its system prompt, that it works
+with other agents and which ones:
+
+| Mode | Prompt guidance |
+| --- | --- |
+| `prefer` | Hand work to a listed agent when it fits better than doing it yourself. |
+| `suggest` | Consider handing larger or specialised work to a listed agent. |
+| `off` | None; switches a global default off for this agent. |
+
+The listed agents are the agent's `subagents.allow_agents` entries that exist
+and are enabled (`["*"]` lists every other enabled agent). Only agents defined
+in `[[agents]]` are listed: the built-in `main` is never advertised, even when
+`allow_agents` lets `sessions_spawn` reach it. The block appears
+only when the mode is set (per agent, else `[agents_defaults.subagents]`), the
+agent has targets, and `sessions_spawn` is among its tools. Unset leaves the
+prompt exactly as it was. It is guidance only: it never changes which tools or
+agents the agent may use. `allow_agents` is what `sessions_spawn` enforces, so a
+specialist with `allow_agents = []` can still spawn helpers of its own kind but
+no other agent, however it is prompted.
+
+```toml
+[[agents]]
+id = "lead"
+[agents.subagents]
+allow_agents = ["analyst"]
+delegation_mode = "suggest"   # prefer | suggest | off
+```
+
+### Who may change this
+
+Agent definitions, `subagents` and `[agents_defaults]` are the operator's: an
+agent cannot create agents, edit `subagents` / `allow_agents` /
+`delegation_mode`, or run the preset. `agents.create` and `agents.update`
+accept a `subagents` object (operator and console only; an agent caller gets
+`agent.operator_required`), and `agentos agents add`, `delete`, `bind`,
+`unbind` and `team create` refuse to run inside an agent's own session (they
+write the config file directly; `list` and `bindings` only read). `agents_defaults`
+is refused as a whole root to an agent's connection, so no field under it
+(not just `subagents`) can be changed by an agent.
 
 Which sessions an agent may reach, and which agents may delegate to each
 other, is set in `[session_access]`; see

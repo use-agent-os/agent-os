@@ -5,16 +5,19 @@ from pathlib import Path
 
 import pytest
 
+from agentos.checkpoints import summary
 from agentos.checkpoints.store import CheckpointPolicy, CheckpointStore, reset_runtime_state
 
 
 @pytest.fixture(autouse=True)
 def _isolated_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Each test gets its own state dir (shadow stores) and clean cooldown/prune timers."""
+    """Each test gets its own state dir (shadow stores), clean timers and no cached summary."""
     monkeypatch.setenv("AGENTOS_STATE_DIR", str(tmp_path / "state"))
     reset_runtime_state()
+    summary.clear_cache()
     yield
     reset_runtime_state()
+    summary.clear_cache()
 
 
 @pytest.fixture

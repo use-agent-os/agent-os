@@ -148,6 +148,12 @@ _CREATE_IDX_SESSIONS_PROJECT = (
     "CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_id)"
 )
 
+# ``sessions.children``: one parent's children in spawn order. Same DDL as
+# migrations/V018__sessions_spawned_by_index.py.
+_CREATE_IDX_SESSIONS_SPAWNED_BY = (
+    "CREATE INDEX IF NOT EXISTS idx_sessions_spawned_by ON sessions(spawned_by, created_at)"
+)
+
 _CREATE_TRANSCRIPT = """
 CREATE TABLE IF NOT EXISTS transcript_entries (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -659,6 +665,10 @@ class SessionStorage:
         await self._migrate_session_project_id_column()
         await self._migrate_session_pinned_at_column()
         await self._conn.execute(_CREATE_IDX_SESSIONS_PROJECT)
+        async with self._conn.execute("PRAGMA table_info(sessions)") as cur:
+            session_columns = {row[1] for row in await cur.fetchall()}
+        if {"spawned_by", "created_at"} <= session_columns:
+            await self._conn.execute(_CREATE_IDX_SESSIONS_SPAWNED_BY)
         await self._conn.execute(_CREATE_IDX_MEMORY_DURABLE_RECEIPTS_COVERAGE)
         await self._conn.commit()
         await self._ensure_projects_name_index()
@@ -972,6 +982,30 @@ class SessionStorage:
         async with self.conn.execute(sql, params) as cur:
             rows = await cur.fetchall()
         return [SessionNode(**_deserialize_row(dict(r))) for r in rows]
+
+    async def list_child_sessions(
+        self, parent_key: str, *, limit: int = 100, offset: int = 0
+    ) -> list[SessionNode]:
+        """Sessions spawned by ``parent_key`` in spawn order (oldest first).
+
+        Unlike :meth:`list_sessions` (newest ``updated_at`` first) the order
+        does not move while children run, so ``offset`` pages are stable.
+        """
+        sql = (
+            "SELECT * FROM sessions WHERE spawned_by = ? "
+            "ORDER BY created_at ASC, session_key ASC LIMIT ? OFFSET ?"
+        )
+        params = (canonicalize_session_key(parent_key), limit, offset)
+        async with self.conn.execute(sql, params) as cur:
+            rows = await cur.fetchall()
+        return [SessionNode(**_deserialize_row(dict(r))) for r in rows]
+
+    async def count_child_sessions(self, parent_key: str) -> int:
+        """How many sessions ``parent_key`` spawned."""
+        sql = "SELECT COUNT(*) FROM sessions WHERE spawned_by = ?"
+        async with self.conn.execute(sql, (canonicalize_session_key(parent_key),)) as cur:
+            row = await cur.fetchone()
+        return int(row[0]) if row else 0
 
     async def list_pinned_sessions(self, project_id: str | None = None) -> list[SessionNode]:
         """Every pinned session, oldest pin first (the order they were pinned)."""
@@ -1453,6 +1487,23 @@ class SessionStorage:
                 if len(bucket) < limit_per_session:
                     bucket.append(task)
         return grouped
+
+    async def first_agent_task_starts(self, session_keys: list[str]) -> dict[str, int]:
+        """Earliest ``started_at`` per session over all its task rows (started ones only)."""
+        keys = list(dict.fromkeys(canonicalize_session_key(key) for key in session_keys))
+        found: dict[str, int] = {}
+        for index in range(0, len(keys), _SQLITE_VARIABLE_CHUNK_SIZE):
+            chunk = keys[index : index + _SQLITE_VARIABLE_CHUNK_SIZE]
+            placeholders = ", ".join("?" for _ in chunk)
+            sql = (
+                f"SELECT session_key, MIN(started_at) FROM agent_tasks "
+                f"WHERE session_key IN ({placeholders}) AND started_at IS NOT NULL "
+                "GROUP BY session_key"
+            )
+            async with self.conn.execute(sql, chunk) as cur:
+                for row in await cur.fetchall():
+                    found[str(row[0])] = int(row[1])
+        return found
 
     @_serialized_write
     async def mark_abandoned_agent_tasks(self, now_ms: int | None = None) -> int:

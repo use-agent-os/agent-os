@@ -5,10 +5,16 @@ from __future__ import annotations
 import os
 import stat
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from agentos.agents.scope import resolve_agent_workspace_dir
-from agentos.gateway.config import AgentBinding, AgentEntryConfig, BindingMatch, GatewayConfig
+from agentos.gateway.config import (
+    AgentBinding,
+    AgentEntryConfig,
+    AgentSubagentDefaults,
+    BindingMatch,
+    GatewayConfig,
+)
 from agentos.identity.bootstrap import (
     CORE_BOOTSTRAP_TEMPLATE_FILENAMES,
     ONE_SHOT_BOOTSTRAP_FILENAME,
@@ -38,6 +44,15 @@ def _dotted_paths(payload: Any, prefix: str) -> set[str]:
     return paths
 
 
+def _subagents_value(value: Any) -> AgentSubagentDefaults | None:
+    """A ``subagents`` block from a model, a mapping or ``None`` (which clears it)."""
+    if value is None or isinstance(value, AgentSubagentDefaults):
+        return value
+    if not isinstance(value, dict):
+        raise ValueError("subagents must be an object")
+    return AgentSubagentDefaults.model_validate(value)
+
+
 _WORKSPACE_AGENT_FILE_NAMES = (
     *CORE_BOOTSTRAP_TEMPLATE_FILENAMES,
     ONE_SHOT_BOOTSTRAP_FILENAME,
@@ -46,6 +61,7 @@ _WORKSPACE_AGENT_FILE_NAMES = (
 )
 _WORKSPACE_AGENT_FILE_NAME_SET = frozenset(_WORKSPACE_AGENT_FILE_NAMES)
 _ALLOWED_FILE_EXTENSIONS = frozenset({".md", ".txt", ".yaml", ".yml", ".j2"})
+_MAIN_AGENT_NAME = "Main Agent"
 
 
 class AgentRegistry:
@@ -82,6 +98,9 @@ class AgentRegistry:
         enabled: bool = True,
         system_prompt: str | None = None,
         skills: list[str] | None = None,
+        subagents: AgentSubagentDefaults | dict[str, Any] | None = None,
+        created_via: Literal["operator", "template"] | None = None,
+        created_by: str | None = None,
     ) -> dict[str, Any]:
         normalized = self._normalize_user_agent_id(agent_id)
         if self._find_index(normalized) >= 0:
@@ -97,10 +116,34 @@ class AgentRegistry:
             enabled=enabled,
             system_prompt=system_prompt or None,
             skills=_coerce_skills(skills),
+            subagents=_subagents_value(subagents),
+            created_via=created_via,
+            created_by=created_by or None,
         )
         self.config.agents.append(entry)
         await self._persist()
         return self._entry_summary(entry)
+
+    async def create_agents(self, entries: list[AgentEntryConfig]) -> list[dict[str, Any]]:
+        """Add several entries in one config write, all or none.
+
+        Every id is checked (against the config and against each other) before
+        anything changes; if persisting fails the config is left as it was.
+        """
+        seen: set[str] = set()
+        for entry in entries:
+            normalized = self._normalize_user_agent_id(entry.id)
+            if normalized in seen or self._find_index(normalized) >= 0:
+                raise ValueError(f'Agent "{normalized}" already exists')
+            seen.add(normalized)
+        previous = self.config.agents
+        self.config.agents = [*previous, *entries]
+        try:
+            await self._persist()
+        except BaseException:
+            self.config.agents = previous
+            raise
+        return [self._entry_summary(entry) for entry in entries]
 
     async def update_agent(self, agent_id: str, **fields: Any) -> dict[str, Any]:
         normalized = self._normalize_user_agent_id(agent_id)
@@ -125,6 +168,8 @@ class AgentRegistry:
             updates["agent_dir"] = fields["agentDir"]
         if "skills" in fields:
             updates["skills"] = _coerce_skills(fields["skills"])
+        if "subagents" in fields:
+            updates["subagents"] = _subagents_value(fields["subagents"])
         if not updates:
             raise ValueError("No fields to update")
         next_entry = entry.model_copy(update=updates)
@@ -264,6 +309,14 @@ class AgentRegistry:
         entry = self._find_entry(normalize_agent_id(agent_id))
         return entry.model if entry is not None and entry.enabled else None
 
+    def get_agent_name(self, agent_id: str) -> str | None:
+        """The display name ``list_agents`` shows; ``None`` for an unknown agent."""
+        normalized = normalize_agent_id(agent_id)
+        if normalized == "main":
+            return _MAIN_AGENT_NAME
+        entry = self._find_entry(normalized)
+        return entry.name or None if entry is not None else None
+
     def get_agent_workspace(self, agent_id: str) -> Path:
         entry = self._find_entry(normalize_agent_id(agent_id))
         if entry is not None and entry.workspace:
@@ -368,7 +421,7 @@ class AgentRegistry:
     def _main_agent_summary(self) -> dict[str, Any]:
         return {
             "id": "main",
-            "name": "Main Agent",
+            "name": _MAIN_AGENT_NAME,
             "description": "Primary AgentOS agent",
             "model": None,
             "workspace": str(resolve_agent_workspace_dir("main", self.config)),
@@ -395,6 +448,10 @@ class AgentRegistry:
             summary["subagents"] = entry.subagents.model_dump(exclude_none=True)
         if entry.skills is not None:
             summary["skills"] = list(entry.skills)
+        if entry.created_via is not None:
+            summary["createdVia"] = entry.created_via
+        if entry.created_by is not None:
+            summary["createdBy"] = entry.created_by
         return summary
 
     @staticmethod

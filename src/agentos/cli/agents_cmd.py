@@ -1,4 +1,4 @@
-"""CLI: agentos agents list/add/delete/bind/unbind/bindings."""
+"""CLI: agentos agents list/add/delete/bind/unbind/bindings/team."""
 
 from __future__ import annotations
 
@@ -12,8 +12,11 @@ from typing import Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
+from rich.tree import Tree
 
+from agentos.agents import roles as agent_roles
 from agentos.agents.registry import AgentRegistry
 from agentos.gateway.bindings import UnknownBindingAgentError, describe_match
 from agentos.gateway.config import BindingMatch
@@ -124,6 +127,76 @@ def _agent_warning(cfg: Any, agent_id: str) -> str | None:
     return None
 
 
+def _agents_tree(agents: list[dict[str, Any]], title: str) -> Tree:
+    """Agents as a tree: a delegating agent with the agents it created beside it.
+
+    An edge is an ``allow_agents`` entry naming an agent written by the same
+    template (same ``createdBy``), so a hand-written allow list does not
+    reshape the tree. Everything else is a root.
+    """
+    by_id = {str(a.get("id")): a for a in agents}
+    parent_of: dict[str, str] = {}
+    for agent in agents:
+        group = agent.get("createdBy")
+        allowed = (agent.get("subagents") or {}).get("allow_agents") or []
+        for child_id in allowed:
+            child = by_id.get(str(child_id))
+            if (
+                group
+                and child is not None
+                and child.get("createdBy") == group
+                and child_id != agent.get("id")
+                and child_id not in parent_of
+            ):
+                parent_of[str(child_id)] = str(agent.get("id"))
+
+    def _label(agent: dict[str, Any]) -> str:
+        text = f"{agent.get('id')}  ({agent.get('name') or agent.get('id')})"
+        if agent.get("createdBy"):
+            text += f"  [{agent.get('createdVia', 'template')}: {agent['createdBy']}]"
+        return escape(text)
+
+    def _attach(node: Tree, agent_id: str, seen: set[str]) -> None:
+        for child_id, parent in parent_of.items():
+            if parent == agent_id and child_id not in seen:
+                seen.add(child_id)
+                _attach(node.add(_label(by_id[child_id])), child_id, seen)
+
+    root = Tree(title)
+    seen: set[str] = set()
+    for agent in agents:
+        agent_id = str(agent.get("id"))
+        if agent_id in parent_of or agent_id in seen:
+            continue
+        seen.add(agent_id)
+        _attach(root.add(_label(agent)), agent_id, seen)
+    for agent in agents:  # a delegation cycle leaves no root; show its members anyway
+        agent_id = str(agent.get("id"))
+        if agent_id not in seen:
+            seen.add(agent_id)
+            _attach(root.add(_label(agent)), agent_id, seen)
+    return root
+
+
+def _refuse_agent_session(action: str) -> None:
+    """Agents are the operator's to define: refuse from inside an agent's own session.
+
+    The CLI writes the config file directly, so the gateway's RPC gate never
+    sees it; this is the same check ``gateway_client`` uses to decide that a
+    process is an agent's (its session variables, or a running gateway among
+    its ancestors).
+    """
+    from agentos.cli.gateway_client import agent_session_marker
+
+    if agent_session_marker() is not None:
+        _fail(
+            ValueError(
+                f"{action} is the user's to do; an agent cannot change agent definitions. "
+                "Ask the user to run it in their own terminal."
+            )
+        )
+
+
 def _load_registry(config_path: Path | None) -> tuple[Path, Any, AgentRegistry]:
     target = config_path or default_config_path()
     cfg = load_config(target)
@@ -147,6 +220,14 @@ def agents_list(
     show_bindings: bool = typer.Option(
         False, "--bindings", help="Also show the routing bindings of each agent."
     ),
+    tree: bool = typer.Option(
+        False,
+        "--tree",
+        help=(
+            "Show template-made agents under the agent that delegates to them "
+            "(ignores --bindings; --json takes precedence)."
+        ),
+    ),
     json_output: bool = typer.Option(False, "--json", help="Print machine-readable JSON."),
     config_path: Path | None = typer.Option(None, "--config"),
 ) -> None:
@@ -163,6 +244,9 @@ def agents_list(
         return
 
     console = Console(width=200, force_terminal=False)
+    if tree:
+        console.print(_agents_tree(agents, f"Agents in {target}"))
+        return
     table = Table(title=f"Agents in {target}")
     table.add_column("id", no_wrap=True)
     table.add_column("name", no_wrap=True)
@@ -204,38 +288,67 @@ def agents_add(
         "--skills",
         help='Comma-separated skills this agent is offered (default: all); "" for none.',
     ),
+    role: str | None = typer.Option(
+        None,
+        "--role",
+        help=f"Seed a bundled role into the workspace ({', '.join(agent_roles.ROLE_NAMES)}).",
+    ),
     json_output: bool = typer.Option(False, "--json", help="Print machine-readable JSON."),
     config_path: Path | None = typer.Option(None, "--config"),
 ) -> None:
     """Add a durable agent entry to config."""
+    _refuse_agent_session("Adding an agent")
     target, cfg, registry = _load_registry(config_path)
+    application: agent_roles.RoleApplication | None = None
     try:
         matches = [_parse_bind_spec(spec) for spec in bind or []]
+        template = agent_roles.load_role(role) if role else None
         agent = asyncio.run(
             registry.create_agent(
                 agent_id=agent_id,
-                name=name,
-                description=description,
+                name=name or (template.title if template else None),
+                description=description or (template.description if template else None),
                 model=model,
                 workspace=str(workspace) if workspace is not None else None,
                 skills=None if skills is None else skills.split(","),
+                created_via="template" if template else "operator",
+                created_by=template.name if template else None,
             )
         )
         bindings = [
             asyncio.run(registry.add_binding(agent_id=agent["id"], match=match))
             for match in matches
         ]
+        if template is not None:
+            application = agent_roles.apply_role(
+                registry.get_agent_workspace(agent["id"]), template
+            )
     except (ValueError, KeyError) as exc:
         _fail(exc)
     if bindings:
         agent["bindings"] = bindings
+    if application is not None:
+        agent["role"] = {
+            "name": role,
+            "written": list(application.written),
+            "kept": list(application.kept),
+        }
 
-    persist = _persist_agents_config(cfg, target, quiet=json_output)
+    try:
+        persist = _persist_agents_config(cfg, target, quiet=json_output)
+    except BaseException:
+        if application is not None:
+            agent_roles.rollback_role(application)
+        raise
     if json_output:
         _print_json(agent)
         return
 
     typer.echo(f"Agent saved: {agent['id']}")
+    if application is not None:
+        typer.echo(f"Role {role}: wrote {', '.join(application.written) or 'nothing'}")
+        if application.kept:
+            typer.echo(f"Kept existing: {', '.join(application.kept)}")
     for binding in bindings:
         typer.echo(f"Bound: {_match_text(binding)} -> {agent['id']}")
     typer.echo(f"Config: {persist.path}")
@@ -252,6 +365,7 @@ def agents_delete(
     config_path: Path | None = typer.Option(None, "--config"),
 ) -> None:
     """Delete a durable agent entry from config."""
+    _refuse_agent_session("Deleting an agent")
     target, cfg, registry = _load_registry(config_path)
     if not force:
         typer.confirm(f"Delete agent {agent_id!r} from config?", abort=True)
@@ -335,6 +449,7 @@ def agents_bind(
     config_path: Path | None = typer.Option(None, "--config"),
 ) -> None:
     """Route matching inbound channel messages to an agent."""
+    _refuse_agent_session("Binding a channel to an agent")
     target, cfg, registry = _load_registry(config_path)
     try:
         match = _match_from_options(
@@ -391,6 +506,7 @@ def agents_unbind(
     config_path: Path | None = typer.Option(None, "--config"),
 ) -> None:
     """Remove a routing binding (the rule with exactly these match fields)."""
+    _refuse_agent_session("Removing a routing binding")
     target, cfg, registry = _load_registry(config_path)
     match_flags = {
         "--account": account,
@@ -443,3 +559,108 @@ def agents_unbind(
         typer.echo(f"Unbound: {_match_text(binding)} -> {binding['agentId']}")
     typer.echo(f"Config: {persist.path}")
     _print_routing_restart_notice()
+
+
+team_app = typer.Typer(help="Set up a coordinator with researcher, writer and reviewer agents.")
+agents_app.add_typer(team_app, name="team")
+
+
+@team_app.command("create")
+def team_create(
+    prefix: str | None = typer.Option(
+        None, "--prefix", help="Prefix the ids: --prefix editorial -> editorial-coordinator, ..."
+    ),
+    coordinator: str | None = typer.Option(
+        None, "--coordinator", help="Id of the coordinator (default: coordinator)."
+    ),
+    workspace_root: Path | None = typer.Option(
+        None,
+        "--workspace-root",
+        help="Directory holding one workspace per agent (default: the agents workspace dir).",
+    ),
+    non_interactive: bool = typer.Option(
+        False, "--non-interactive", help="Do not ask for confirmation."
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Print machine-readable JSON."),
+    config_path: Path | None = typer.Option(None, "--config"),
+) -> None:
+    """Create a coordinator, researcher, writer and reviewer in one config write.
+
+    Every id is checked before anything is written; if any step fails nothing
+    is left behind, neither config nor workspaces.
+    """
+    from agentos.agents.scope import resolve_agent_workspace_dir
+
+    _refuse_agent_session("Creating a team")
+
+    target, cfg, registry = _load_registry(config_path)
+    applications: list[agent_roles.RoleApplication] = []
+    try:
+        ids = agent_roles.team_ids(prefix, coordinator)
+        taken = [i for i in ids.values() if any(a.id == i for a in cfg.agents)]
+        if taken:
+            raise ValueError(
+                f"Agent id(s) already exist: {', '.join(taken)}. Nothing was changed; "
+                "choose another --prefix or --coordinator."
+            )
+        root = workspace_root or resolve_agent_workspace_dir("team", cfg).parent
+        members = agent_roles.plan_team(ids, workspace_root=root)
+        for member in members:
+            agent_roles.check_workspace(member.workspace)
+    except (ValueError, KeyError) as exc:
+        _fail(exc)
+
+    if not (non_interactive or json_output):
+        typer.echo("This will create:")
+        for member in members:
+            typer.echo(f"  {member.agent_id:<24} {member.role:<11} {member.workspace}")
+        typer.confirm("Create these agents?", abort=True)
+
+    try:
+        for member in members:
+            applications.append(agent_roles.apply_role(member.workspace, member.role))
+        created = asyncio.run(registry.create_agents(agent_roles.team_entries(members)))
+        persist = _persist_agents_config(cfg, target, quiet=json_output)
+    except BaseException as exc:
+        for application in reversed(applications):
+            agent_roles.rollback_role(application)
+        if isinstance(exc, ValueError | KeyError | OSError):
+            _fail(exc)
+        raise
+
+    coordinator_id = ids[agent_roles.COORDINATOR_ROLE]
+    hint_message = "Research our top three competitors and draft a one-page summary."
+    hints = {
+        "talk": f'agentos agent --agent {coordinator_id} --message "{hint_message}"',
+        "bind": f"agentos agents bind --agent {coordinator_id} --channel <type> [--account NAME]",
+    }
+    if json_output:
+        _print_json(
+            {
+                "coordinator": coordinator_id,
+                "agents": created,
+                "kept": {
+                    member.agent_id: list(application.kept)
+                    for member, application in zip(members, applications, strict=True)
+                    if application.kept
+                },
+                "config": str(persist.path),
+                "hints": hints,
+                "restartRequired": True,
+            }
+        )
+        return
+
+    typer.echo(f"Team created: {len(created)} agents")
+    for member in members:
+        typer.echo(f"  {member.agent_id:<24} {member.role:<11} {member.workspace}")
+    for member, application in zip(members, applications, strict=True):
+        if application.kept:
+            typer.echo(f"Kept existing in {member.agent_id}: {', '.join(application.kept)}")
+    typer.echo(f"Config: {persist.path}")
+    if persist.backup_path:
+        typer.echo(f"Backup: {persist.backup_path}")
+    typer.echo("")
+    typer.echo(f"Talk to the coordinator:\n  {hints['talk']}")
+    typer.echo(f"Route a channel to it:\n  {hints['bind']}")
+    _print_restart_notice()
