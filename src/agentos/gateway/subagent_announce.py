@@ -14,6 +14,7 @@ from agentos import run_kinds
 from agentos.gateway.session_lifecycle import session_status_for_task_status
 from agentos.gateway.subagent_wakes import Report, get_wake_outbox, wake_idempotency_key
 from agentos.gateway.task_runtime import SubagentCompletionEvent
+from agentos.session.keys import is_acp_key
 from agentos.session.models import AgentTaskStatus
 from agentos.session.terminal_reply import is_context_payload_too_large, sanitize_agent_error
 from agentos.tools import output_schema as output_schema_mod
@@ -594,7 +595,17 @@ async def _mark_child_terminal(
     if session_status is None:
         return
     try:
-        await finish(event.child_session_key, status=session_status)
+        # ``finish`` rewrites the whole row: for an ACP child it shares the
+        # manager's row guard, or a racing ``close`` loses its ``closed`` flag.
+        from agentos.acp.manager import get_acp_manager
+
+        manager = get_acp_manager()
+        guard = getattr(manager, "row_guard", None)
+        if callable(guard) and is_acp_key(event.child_session_key):
+            async with guard(event.child_session_key):
+                await finish(event.child_session_key, status=session_status)
+        else:
+            await finish(event.child_session_key, status=session_status)
     except Exception:
         return
 
