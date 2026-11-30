@@ -1207,6 +1207,46 @@ timeout_seconds = 90.0         # also the most a manual compaction waits for its
 before_compaction = true       # review once before a proactive or manual compaction
 ```
 
+### Learning review and skill curator
+
+`[learning]` runs a background review that proposes memory and skill changes,
+and a curator that archives skills nobody uses. It is separate from
+`[memory.nudge]` above: the review is one auxiliary-model call (task
+`learning_review`, so `AGENTOS_LEARNING_REVIEW_MODEL` /
+`[auxiliary.tasks.learning_review]` point it at a cheap model) that reads a
+bounded digest of the conversation, the saved memory and the skill list, and
+answers with strict JSON. It has no tools and never blocks the reply. Its calls
+show up under `aux:learning_review` in `agentos cost`.
+
+```toml
+[learning]
+mode = "propose"                    # off | propose (drafts only) | auto (apply at once)
+review_interval_turns = 10          # user turns between reviews; 0 disables this trigger
+review_interval_tool_iterations = 15  # tool calls since the last review; 0 disables
+max_digest_chars = 12000
+max_proposals_per_review = 5
+max_pending = 50                    # drafts kept; the oldest are dropped past this
+timeout_seconds = 90.0
+excluded_run_kinds = ["memory_nudge", "cron", "heartbeat", "subagent", "recall"]
+
+[learning.curator]
+enabled = true
+stale_days = 30                     # unused this long: archived (a move, never a delete)
+interval_hours = 24.0               # one pass a day, only while no turn is running
+```
+
+With `mode = "propose"` nothing is written to memory or skills until
+`agentos skills learned apply <id>`. With `auto`, a proposal is applied at once
+through the same checks the tools use (a skill the scanner merely warns about
+stays a draft). Every applied change keeps its previous version, so
+`agentos skills learned undo <id>` reverts it. Set `mode = "off"` to stop the
+review (and its auxiliary-model cost); the curator has its own `enabled`. The
+review only runs for private conversations, never for group chats, cron,
+heartbeat or sub-agent sessions. The turn counters live in the process, so a
+one-shot `agentos agent` run never reaches the interval; the review is meant
+for the gateway and interactive sessions. See
+[`features/skills.md`](features/skills.md#learned-skills-and-the-curator).
+
 ### Turn setup concurrency
 
 Before a turn's first model request AgentOS reads several independent things:
@@ -1359,6 +1399,10 @@ model = "openai/gpt-4o-mini"
 
 Point it at something cheap when these tasks do not need your main model. Tasks
 currently in use are `document`, `vision`, `session_title`, `suggest_next`,
+`learning_review` (the background learning review; see
+[Learning review](#learning-review-and-skill-curator)),
+`learning_review` (the background learning review; see
+[Learning review](#learning-review-and-skill-curator)),
 `compaction` (the in-turn context summary; it defaults to the router's cheapest
 text tier and is bounded by `[compaction] summary_timeout_seconds`) and
 `memory_recall` (proactive recall's deep lane, which inherits the chat model

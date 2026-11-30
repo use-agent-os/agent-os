@@ -7,6 +7,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- **Background learning review and skill curator.** Every 10 user turns (or 15
+  tool calls) a background auxiliary-model call (task `learning_review`) reads a
+  bounded, redacted digest of the conversation with the saved memory and skill
+  list and proposes memory saves, new skills and skill patches as strict JSON.
+  `[learning] mode` is `propose` (default: drafts only, listed by
+  `agentos skills learned` and applied with `apply`), `auto` or `off`; every
+  applied change keeps the previous version and `undo` restores it. A daily,
+  idle-only curator archives workspace skills unused for `stale_days` (30) to
+  `<state>/skills-archive` — never bundled, pinned or cron-referenced skills —
+  with `agentos skills stale | archive | restore | pin`. New `[learning]` and
+  `[learning.curator]` config; see `docs/features/skills.md#learned-skills-and-the-curator`.
 - Providers **`claude_cli`** and **`codex_cli`**: run AgentOS turns on the
   Claude Code or Codex CLI you are logged in to, so a turn is covered by your
   Claude or ChatGPT subscription instead of an API key

@@ -381,6 +381,62 @@ For ordinary skill content, use:
 agentos skills view <skill-name>
 ```
 
+## Learned Skills and the Curator
+
+AgentOS can learn from your conversations in the background and keep its local
+skills tidy. Both halves are configured under `[learning]`
+([reference](../configuration.md#learning-review-and-skill-curator)).
+
+### Learning review
+
+Every 10 user turns, or 15 tool calls since the last review, one call to the
+auxiliary model (task `learning_review`) reads a bounded, secret-redacted digest
+of the conversation (user and assistant text; tool output is reduced to tool
+names), the saved memory and the skill list. It returns strict JSON proposals:
+
+| Kind | Meaning |
+| --- | --- |
+| `memory_add` | save a durable fact to `memory` or `user` |
+| `memory_replace` | rewrite an existing entry that is now wrong |
+| `skill_create` | a new workspace skill for a reusable procedure |
+| `skill_patch` | a correction to an existing workspace skill |
+
+The review has no tools and never delays a reply. The default `mode = "propose"`
+only stores drafts:
+
+```sh
+agentos skills learned                 # drafts awaiting a decision
+agentos skills learned show <id>
+agentos skills learned apply <id>      # written through the memory / skill checks
+agentos skills learned reject <id>
+agentos skills learned undo <id>       # restore the version from before the change
+```
+
+`mode = "auto"` applies proposals immediately (a skill the scanner warns about
+stays a draft); `mode = "off"` turns the review off. Applying goes through the
+same validation as the tools: memory entries pass the curated-memory scan and
+size limit, skill text passes the install scanner, and only workspace-layer
+skills can be created or patched. Bundled and installed skills are never
+modified. `undo` restores the exact previous memory entry or `SKILL.md`, and
+refuses if the skill was edited afterwards unless `--force`.
+
+### Curator
+
+`skill_view` records when a skill was last used. Once a day, while no turn is
+running, the gateway archives workspace skills unused for `stale_days` (30) by
+moving them to `<state>/skills-archive`. A skill the curator has not seen
+before starts its clock when first seen, so enabling it never archives skills
+that were already in use. Never archived: bundled, installed and other
+read-only skills, skills you pinned, and any skill whose name appears in a
+scheduled job (if the scheduler database cannot be read, nothing is archived).
+
+```sh
+agentos skills stale                   # what the next pass would archive
+agentos skills archive <name> [--force]
+agentos skills restore <name>
+agentos skills pin <name> [--unpin]
+```
+
 ## How to Ask for a Skill
 
 Ask for the outcome:
