@@ -1467,6 +1467,249 @@ def channel_admission_findings(rows: list[dict[str, Any]]) -> list[HealthFinding
     return findings
 
 
+def _unbind_command(binding: Any) -> str:
+    match = binding.match
+    parts = [
+        "agentos agents unbind",
+        f"--agent {_command_arg(binding.agent_id)}",
+        f"--channel {_command_arg(match.channel)}",
+    ]
+    for flag, value in (
+        ("--account", match.account),
+        ("--peer-kind", match.peer_kind),
+        ("--peer", match.peer_id),
+        ("--guild", match.guild_id),
+        ("--team", match.team_id),
+    ):
+        if value is not None:
+            parts.append(f"{flag} {_command_arg(value)}")
+    return " ".join(parts)
+
+
+def _binding_summaries(bindings: list[Any], chosen: list[Any]) -> list[dict[str, Any]]:
+    from agentos.gateway.bindings import binding_summary
+
+    ids = {id(binding) for binding in chosen}
+    return [binding_summary(i, b) for i, b in enumerate(bindings) if id(b) in ids]
+
+
+def agent_binding_findings(config: Any) -> list[HealthFinding]:
+    """Routing problems in ``[[bindings]]`` and channel entries' ``agent_id``.
+
+    Read from config alone, so the CLI reports them with or without a running
+    gateway. None of them stops a message: an unknown or disabled agent still
+    answers with default settings, as a channel entry's ``agent_id`` always has.
+    """
+    from agentos.gateway.bindings import binding_summary, describe_match, shadowed_bindings
+    from agentos.session.keys import normalize_agent_id
+
+    bindings = list(getattr(config, "bindings", None) or [])
+    agents = list(getattr(config, "agents", None) or [])
+    entries = list(getattr(getattr(config, "channels", None), "channels", None) or [])
+    known = {"main", *(entry.id for entry in agents)}
+    disabled = {entry.id for entry in agents if not entry.enabled}
+    findings: list[HealthFinding] = []
+
+    unknown_bindings = [b for b in bindings if b.agent_id not in known]
+    unknown_entries = [
+        e for e in entries if normalize_agent_id(getattr(e, "agent_id", "main")) not in known
+    ]
+    if unknown_bindings or unknown_entries:
+        ids = sorted(
+            {b.agent_id for b in unknown_bindings}
+            | {normalize_agent_id(e.agent_id) for e in unknown_entries}
+        )
+        steps = [
+            FixStep(label=f"Create agent {agent_id}", command=f"agentos agents add {agent_id}")
+            for agent_id in ids
+        ]
+        steps += [
+            FixStep(
+                label=f"Remove the binding for {describe_match(b.match)}",
+                command=_unbind_command(b),
+            )
+            for b in unknown_bindings
+        ]
+        steps += [
+            FixStep(
+                label=f"Point channel {e.name} at main",
+                command=f"agentos channels edit {_command_arg(e.name)} --field agent_id=main",
+            )
+            for e in unknown_entries
+        ]
+        findings.append(
+            HealthFinding(
+                id="agents.binding.unknown_agent",
+                severity="warn",
+                surface="agents",
+                title="Routing names an agent that does not exist",
+                detail=(
+                    f"Messages are routed to {', '.join(ids)}, which no [[agents]] entry "
+                    "defines, so they run with default settings (model, tools, workspace). "
+                    "Create the agent or change the routing. See docs/agents.md#routing."
+                ),
+                evidence={
+                    "agentIds": ids,
+                    "bindings": _binding_summaries(bindings, unknown_bindings),
+                    "channels": [e.name for e in unknown_entries],
+                },
+                fix_steps=steps,
+                restart_required=True,
+            )
+        )
+
+    disabled_bindings = [b for b in bindings if b.agent_id in disabled]
+    disabled_entries = [
+        e for e in entries if normalize_agent_id(getattr(e, "agent_id", "main")) in disabled
+    ]
+    if disabled_bindings or disabled_entries:
+        ids = sorted(
+            {b.agent_id for b in disabled_bindings}
+            | {normalize_agent_id(e.agent_id) for e in disabled_entries}
+        )
+        findings.append(
+            HealthFinding(
+                id="agents.binding.disabled_agent",
+                severity="warn",
+                surface="agents",
+                title="Routing names a disabled agent",
+                detail=(
+                    f"Messages are routed to {', '.join(ids)}, which is disabled, so its "
+                    "per-agent settings are not applied. Enable it (enabled = true in its "
+                    "[[agents]] entry) or route the chats elsewhere."
+                ),
+                evidence={
+                    "agentIds": ids,
+                    "bindings": _binding_summaries(bindings, disabled_bindings),
+                    "channels": [e.name for e in disabled_entries],
+                },
+                fix_steps=[
+                    FixStep(
+                        label=f"Remove the binding for {describe_match(b.match)}",
+                        command=_unbind_command(b),
+                    )
+                    for b in disabled_bindings
+                ],
+                restart_required=True,
+            )
+        )
+
+    types = {str(e.type).lower() for e in entries}
+    accounts = {(str(e.type).lower(), e.name) for e in entries}
+    no_channel = [
+        b
+        for b in bindings
+        if b.match.channel not in types
+        or (b.match.account is not None and (b.match.channel, b.match.account) not in accounts)
+    ]
+    if no_channel:
+        findings.append(
+            HealthFinding(
+                id="agents.binding.unknown_channel",
+                severity="warn",
+                surface="agents",
+                title="A binding matches no configured channel",
+                detail=(
+                    "No [[channels.channels]] entry has the type (and name, when the binding "
+                    "sets account) these bindings match, so they never route anything: "
+                    + "; ".join(describe_match(b.match) for b in no_channel)
+                    + ". Check the spelling with agentos channels list."
+                ),
+                evidence={"bindings": _binding_summaries(bindings, no_channel)},
+                fix_steps=[
+                    FixStep(label="List channel entries", command="agentos channels list"),
+                    *(
+                        FixStep(
+                            label=f"Remove the binding for {describe_match(b.match)}",
+                            command=_unbind_command(b),
+                        )
+                        for b in no_channel
+                    ),
+                ],
+                restart_required=True,
+            )
+        )
+
+    shadowed = shadowed_bindings(bindings)
+    if shadowed:
+        findings.append(
+            HealthFinding(
+                id="agents.binding.shadowed",
+                severity="info",
+                surface="agents",
+                title="A binding can never match",
+                detail=(
+                    "An earlier rule of the same tier already matches everything these "
+                    "match, so they are never used: "
+                    + "; ".join(
+                        f"#{index} ({describe_match(bindings[index].match)}) by #{winner}"
+                        for index, winner in shadowed
+                    )
+                    + ". Remove them, or narrow the earlier rule."
+                ),
+                evidence={
+                    "shadowed": [
+                        {
+                            "binding": binding_summary(index, bindings[index]),
+                            "shadowedBy": winner,
+                        }
+                        for index, winner in shadowed
+                    ]
+                },
+                fix_steps=[
+                    FixStep(
+                        label=f"Remove binding #{index}",
+                        command=_unbind_command(bindings[index]),
+                    )
+                    for index, _ in shadowed
+                ],
+                restart_required=True,
+            )
+        )
+
+    if any(entry.enabled for entry in agents):
+        defaulted = [
+            e
+            for e in entries
+            if getattr(e, "enabled", True)
+            and normalize_agent_id(getattr(e, "agent_id", "main")) == "main"
+            and not any(
+                b.match.channel == str(e.type).lower() and b.match.account in (None, e.name)
+                for b in bindings
+            )
+        ]
+        if defaulted:
+            first = defaulted[0]
+            findings.append(
+                HealthFinding(
+                    id="agents.channel.unbound_default",
+                    severity="info",
+                    surface="agents",
+                    title="Channels still answer as main",
+                    detail=(
+                        "Several agents are configured, but no binding covers "
+                        + ", ".join(e.name for e in defaulted)
+                        + ", so every message there goes to main. That is fine if intended; "
+                        "otherwise bind the channel (or a group in it) to an agent."
+                    ),
+                    evidence={"channels": [e.name for e in defaulted]},
+                    fix_steps=[
+                        FixStep(
+                            label="Bind a channel to an agent",
+                            command=(
+                                "agentos agents bind --agent AGENT_ID "
+                                f"--channel {_command_arg(str(first.type))} "
+                                f"--account {_command_arg(first.name)}"
+                            ),
+                            detail="Replace AGENT_ID; add --peer-kind/--peer for one chat.",
+                        )
+                    ],
+                    restart_required=True,
+                )
+            )
+    return findings
+
+
 def evaluate_channels(payload: dict[str, Any]) -> list[HealthFinding]:
     if "channels" not in payload:
         return _diagnostic_incomplete(

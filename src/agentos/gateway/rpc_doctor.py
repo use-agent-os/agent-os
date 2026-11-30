@@ -16,6 +16,7 @@ from agentos.gateway.rpc_logs import _build_logs_status
 from agentos.gateway.rpc_system import _handle_doctor_memory_status
 from agentos.gateway.rpc_tools import _handle_providers_status, _handle_search_status
 from agentos.health.evaluator import (
+    agent_binding_findings,
     evaluate_browser,
     evaluate_channels,
     evaluate_control_ui,
@@ -541,6 +542,16 @@ def _gateway_security_payload(ctx: RpcContext) -> dict[str, Any]:
     return gateway_security_payload(config)
 
 
+def _agent_binding_findings(ctx: RpcContext) -> list[HealthFinding]:
+    config = getattr(ctx, "config", None)
+    if config is None:
+        return []
+    try:
+        return agent_binding_findings(config)
+    except Exception as exc:  # noqa: BLE001 - doctor reports partial diagnostic failures.
+        return [_collection_error("agents", exc)]
+
+
 async def _evaluate_collection(
     surface: str,
     collect: Collector,
@@ -845,6 +856,7 @@ async def _handle_doctor_status(params: dict | None, ctx: RpcContext) -> dict[st
 
     for surface, collect, evaluate in collectors:
         findings.extend(await _evaluate_collection(surface, collect, evaluate))
+    findings.extend(_agent_binding_findings(ctx))
     findings.extend(_config_reload_findings(ctx))
 
     config_path = _config_path(ctx)

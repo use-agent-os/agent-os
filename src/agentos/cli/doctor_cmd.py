@@ -353,6 +353,7 @@ def _local_config_findings(config_path: str | Path | None = None) -> list[Health
         *_local_onboarding_findings(config, config_path=config_path),
         *_local_security_findings(config),
         *_local_channel_admission_findings(config),
+        *_local_agent_binding_findings(config),
     ]
 
 
@@ -367,6 +368,16 @@ def _local_channel_admission_findings(config: Any) -> list[HealthFinding]:
             data = entry.model_dump(mode="python")
             rows.append({**data, "admission": admission_payload(data)})
         return channel_admission_findings(rows)
+    except Exception:  # noqa: BLE001 - doctor stays total on a partial config
+        return []
+
+
+def _local_agent_binding_findings(config: Any) -> list[HealthFinding]:
+    """``agents.binding.*`` / ``agents.channel.unbound_default`` from the config file."""
+    try:
+        from agentos.health.evaluator import agent_binding_findings
+
+        return agent_binding_findings(config)
     except Exception:  # noqa: BLE001 - doctor stays total on a partial config
         return []
 
