@@ -663,6 +663,36 @@ describe('Session tab: Show more', () => {
       vi.unstubAllGlobals()
     }
   })
+
+  it('keeps the one-page cap after leaving and re-entering the changes view', async () => {
+    const instances: { cb: (entries: { isIntersecting: boolean }[]) => void }[] = []
+    class FakeObserver {
+      constructor(public cb: (entries: { isIntersecting: boolean }[]) => void) {
+        instances.push(this)
+      }
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+    }
+    vi.stubGlobal('IntersectionObserver', FakeObserver)
+    try {
+      const rpc = sessionRpc({ children: pagedChildren(350) })
+      renderTab(rpc)
+      await waitFor(() => expect(rows()).toHaveLength(100))
+      act(() => instances.at(-1)!.cb([{ isIntersecting: true }]))
+      await waitFor(() => expect(rows()).toHaveLength(200))
+      const user = userEvent.setup()
+      await user.click(await screen.findByRole('button', { name: /^Changes / }))
+      await user.click(await screen.findByRole('button', { name: 'Session' }))
+      await waitFor(() => expect(rows()).toHaveLength(200))
+      act(() => instances.at(-1)!.cb([{ isIntersecting: true }]))
+      await new Promise((r) => setTimeout(r, 50))
+      expect(rows()).toHaveLength(200)
+      expect(rpc.callsTo('sessions.children').filter((p) => p.offset === 200)).toHaveLength(0)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })
 
 describe('Session tab: gateway fields', () => {
@@ -881,5 +911,91 @@ describe('Session tab: the changes go away under the open view', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Session' })).toBeNull())
     expect(screen.queryByRole('heading', { name: 'Environment' })).toBeNull()
     expect(screen.getByRole('heading', { name: /^Subagents/ }).closest('.ws-session')).toHaveFocus()
+  })
+})
+
+describe('Session tab: Refresh re-reads the open diff', () => {
+  it('shows the new text when the counts are unchanged, with no skeleton', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let text = DIFF_TEXT
+    const rpc = sessionRpc({
+      diff: (p) => ({ available: true, path: p.path, binary: false, text, truncated: false }),
+    })
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderTab(rpc)
+    await user.click(await screen.findByRole('button', { name: /^Changes / }))
+    const diff = await screen.findByRole('region', { name: 'Diff of src/app.py' })
+    await waitFor(() => expect(diff.textContent).toContain("print('hi')"))
+    text = DIFF_TEXT.replace("print('hi')", 'print("size=30")')
+    await user.click(screen.getByRole('button', { name: 'Refresh' }))
+    await waitFor(() => expect(diff.textContent).toContain('size=30'))
+    expect(screen.getByRole('region', { name: 'Diff of src/app.py' })).toBe(diff)
+    expect(document.querySelector('[aria-busy="true"]')).toBeNull()
+    expect(rpc.callsTo('checkpoints.diff')).toHaveLength(2)
+  })
+})
+
+describe('Session tab: a refused method is not polled', () => {
+  it('stops asking after FORBIDDEN until Retry', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let refuse = true
+    const forbid = () => {
+      if (refuse) throw rpcError('FORBIDDEN', { code: 'session.read_forbidden' })
+      return { key: PARENT, children: [], total: 0, offset: 0, has_more: false }
+    }
+    const rpc = sessionRpc({
+      children: forbid,
+      summary: () => {
+        if (refuse) throw rpcError('FORBIDDEN', { code: 'session.read_forbidden' })
+        return structuredClone(SUMMARY)
+      },
+    })
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderTab(rpc)
+    expect(await screen.findByText('Couldn’t load the subagents')).toBeInTheDocument()
+    await act(() => vi.advanceTimersByTimeAsync(CHANGES_REFRESH_MS * 3))
+    expect(rpc.callsTo('sessions.children')).toHaveLength(1)
+    expect(rpc.callsTo('checkpoints.summary')).toHaveLength(1)
+    refuse = false
+    const retries = screen.getAllByRole('button', { name: /retry/i })
+    for (const retry of retries) await user.click(retry)
+    await waitFor(() => expect(screen.queryByText('Couldn’t load the subagents')).toBeNull())
+    const before = rpc.callsTo('checkpoints.summary').length
+    await act(() => vi.advanceTimersByTimeAsync(CHANGES_REFRESH_MS + 100))
+    expect(rpc.callsTo('checkpoints.summary').length).toBeGreaterThan(before)
+  })
+
+  it('stops the children poll when a poll is refused', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let refuse = false
+    const rpc = sessionRpc({
+      children: () => {
+        if (refuse) throw rpcError('FORBIDDEN', { code: 'session.read_forbidden' })
+        return { key: PARENT, children: [child('a')], total: 1, offset: 0, has_more: false }
+      },
+    })
+    renderTab(rpc)
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    refuse = true
+    await act(() => vi.advanceTimersByTimeAsync(SESSIONS_REFRESH_MS + 100))
+    const asked = rpc.callsTo('sessions.children').length
+    await act(() => vi.advanceTimersByTimeAsync(SESSIONS_REFRESH_MS * 3))
+    expect(rpc.callsTo('sessions.children')).toHaveLength(asked)
+  })
+})
+
+describe('Session tab: bidi controls in a diff', () => {
+  it('are not shown', async () => {
+    const text = DIFF_TEXT.replace("print('hi')", 'name = "invoice\u202Efdp.exe"')
+    renderTab(
+      sessionRpc({
+        diff: (p) => ({ available: true, path: p.path, binary: false, text, truncated: false }),
+      }),
+    )
+    await userEvent.click(await screen.findByRole('button', { name: /^Changes / }))
+    const diff = await screen.findByRole('region', { name: 'Diff of src/app.py' })
+    await waitFor(() => expect(diff.textContent).toContain('invoicefdp.exe'))
+    expect(diff.textContent).not.toContain('\u202E')
+    expect(diff.querySelector('.hljs-addition')).not.toBeNull()
   })
 })

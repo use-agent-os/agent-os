@@ -134,12 +134,20 @@ function onListKeyDown(e: KeyboardEvent<HTMLUListElement>) {
   rows[next]?.focus()
 }
 
-function SubagentsBody({ list, active }: { list: SessionChildren; active: boolean }) {
+function SubagentsBody({
+  list,
+  active,
+  autoLoaded,
+}: {
+  list: SessionChildren
+  active: boolean
+  /** Owned by the tab, so leaving and re-entering the changes view does not reset it. */
+  autoLoaded: { current: boolean }
+}) {
   const running = list.children.some((child) => child.status === 'running')
   const now = useNow(active && running)
   const more = useRef<HTMLButtonElement>(null)
   const { hasMore, loadMore } = list
-  const autoLoaded = useRef(false)
 
   // The page after the first loads as its button scrolls into view; after
   // that one, it takes a press (a long list does not read itself in whole).
@@ -153,7 +161,7 @@ function SubagentsBody({ list, active }: { list: SessionChildren; active: boolea
     })
     observer.observe(node)
     return () => observer.disconnect()
-  }, [hasMore, loadMore])
+  }, [hasMore, loadMore, autoLoaded])
 
   if (list.phase === 'loading') return <SubagentsSkeleton />
   if (list.phase === 'error') {
@@ -232,6 +240,7 @@ function SessionTabBody({ sessionKey, active }: ToolTabProps) {
   const changesRow = useRef<HTMLButtonElement>(null)
   const root = useRef<HTMLDivElement>(null)
   const returning = useRef(false)
+  const autoLoaded = useRef(false)
   const envHeading = useId()
   const subHeading = useId()
 
@@ -298,7 +307,7 @@ function SessionTabBody({ sessionKey, active }: ToolTabProps) {
             </>
           ) : null}
         </h3>
-        <SubagentsBody list={list} active={active} />
+        <SubagentsBody list={list} active={active} autoLoaded={autoLoaded} />
       </section>
     </div>
   )
