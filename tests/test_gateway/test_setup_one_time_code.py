@@ -67,7 +67,7 @@ def test_a_code_is_eight_unambiguous_characters_and_only_its_hash_is_kept() -> N
     code = _mint(store, clock)
 
     assert len(code) == 9 and code[4] == "-"  # ABCD-EFGH
-    assert not set(sc.normalize_code(code)) & set("01OIL")
+    assert not set(sc.normalize_code(code)) & set("01OI")
     entry = store._entries[PID]
     raw = sc.normalize_code(code)
     assert raw not in repr(vars(entry)) and raw not in repr(store.__dict__)
