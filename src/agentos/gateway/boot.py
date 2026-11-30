@@ -156,6 +156,14 @@ def _make_channel_rpc_context_factory(svc: ServiceContainer, config: GatewayConf
 # fmt: on
 
 
+async def reconcile_setup_proposals(setup_service: Any) -> None:
+    """Fail the setup proposals the last process left half-approved; never block boot."""
+    try:
+        await setup_service.reconcile_interrupted()
+    except Exception as exc:  # noqa: BLE001 - a storage error must not abort boot
+        log.warning("setup_proposals.reconcile_failed", error=str(exc))
+
+
 def _interval_h_to_schedule(interval_h: int) -> tuple[Any, str]:
     """Map an hour interval to a structured (kind, value) schedule pair.
 
@@ -2435,7 +2443,7 @@ async def build_services(
             emit=broadcast_to_operators,
         )
         # A proposal approved by the last gateway process, and cut off before its write.
-        await setup_service.reconcile_interrupted()
+        await reconcile_setup_proposals(setup_service)
         set_setup_service(setup_service)
         set_setup_proposals(setup_service)
 

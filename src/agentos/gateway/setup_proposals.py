@@ -378,8 +378,8 @@ class SetupProposalService:
         recomputed = _hash_of_row(row)
         if not (
             isinstance(content_hash, str)
-            and hmac.compare_digest(content_hash, row["content_hash"])
-            and hmac.compare_digest(recomputed, row["content_hash"])
+            and hmac.compare_digest(content_hash.encode(), row["content_hash"].encode())
+            and hmac.compare_digest(recomputed.encode(), row["content_hash"].encode())
         ):
             raise SetupProposalError(
                 "hash_mismatch",

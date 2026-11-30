@@ -286,12 +286,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   was saved without noting that a restart was needed, so the config RPCs and
   `agentos doctor` did not report it. The registry batches several writes into
   one config write that is rolled back as a whole. The agents root is covered
-  too: `agentos agents add` and `agentos agents delete` now leave a pending
-  restart, until the gateway restarts. `agentos doctor` reports it as
+  too: the gateway's `agents.create`, `agents.update` and `agents.delete` RPCs,
+  the binding RPCs and an approved setup proposal now leave a pending restart,
+  until the gateway restarts; `agentos doctor` reports it as
   `gateway.config.restart_pending` with `agents` among its reasons, and the
-  config RPCs report `restartRequired`. Before, those writes did not leave
-  that finding; scripts that read doctor's output may see one new warning
-  after an agent write. No command or flag changed.
+  config RPCs report `restartRequired`. Scripts that read doctor's output may
+  see one new warning after such a write. `agentos agents add` and
+  `agents delete` behave as before: the CLI writes the config file itself, so
+  it does not mark the running gateway. No command or flag changed.
 
 ## [2026.11.28] - 2026-11-28
 

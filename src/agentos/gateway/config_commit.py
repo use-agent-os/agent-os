@@ -687,6 +687,15 @@ class ConfigReloadError(ValueError):
     """The file on disk cannot become the running config (it stays as it was)."""
 
 
+class ConfigWriteBusyError(ConfigReloadError):
+    """An approved setup proposal is writing the config; the file is fine, try again.
+
+    A :class:`ConfigReloadError` so every reload caller already handles it; the
+    config watcher also keeps the file's change unseen, so the next poll
+    reloads it instead of dropping the edit.
+    """
+
+
 #: Settings that are the operator's alone (``agentos.config_roots``, the one
 #: list every gate reads). An agent-bound connection may not write them
 #: through any config RPC (:func:`refuse_agent_operator_only_change`), an edit
@@ -820,7 +829,7 @@ def refuse_during_agent_batch(config: Any) -> None:
     from agentos.agents.registry import agent_batch_open
 
     if config is not None and agent_batch_open(config):
-        raise ValueError(
+        raise ConfigWriteBusyError(
             "an approved setup proposal is being written to the config; retry in a moment"
         )
 
@@ -1017,6 +1026,7 @@ __all__ = [
     "OPERATOR_ONLY_CONFIG_ROOTS",
     "ConfigCommitResult",
     "ConfigReloadError",
+    "ConfigWriteBusyError",
     "ConfigReloadResult",
     "reload_config_from_disk",
     "ConfigDiskState",

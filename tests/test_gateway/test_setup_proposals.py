@@ -638,7 +638,52 @@ async def test_concurrent_filings_cannot_exceed_the_pending_limit(env: SimpleNam
     assert pending == sp.MAX_PENDING_PER_AGENT
 
 
-# ── Boot: an approval cut off before its write (F10) ────────────────────────
+async def test_a_non_ascii_hash_is_a_mismatch_not_a_crash(env: SimpleNamespace) -> None:
+    view = await _file(env, [await _create_ops()])
+
+    with pytest.raises(sp.SetupProposalError) as bad:
+        await _approve(env, view, content_hash="é" * 64)
+
+    assert bad.value.code == "hash_mismatch"
+    assert not env.writes
+
+
+async def test_the_batch_block_never_yields_to_the_event_loop(env: SimpleNamespace) -> None:
+    """The write guard relies on it: no other task runs between the first change and the write."""
+    import asyncio
+
+    from agentos.agents.registry import agent_batch_open
+    from agentos.agents.setup_ops import Requester, apply_operations
+
+    ticks = 0
+    seen_open = 0
+
+    async def ticker() -> None:
+        nonlocal ticks, seen_open
+        while True:
+            ticks += 1
+            seen_open += agent_batch_open(env.cfg)
+            await asyncio.sleep(0)
+
+    task = asyncio.create_task(ticker())
+    await asyncio.sleep(0)
+    try:
+        async with env.registry.batch():
+            before = ticks
+            await apply_operations(
+                env.registry,
+                [{"op": "agent.create", "agent_id": "research"}],
+                requester=Requester("main", None, "agent"),
+                seeded=[],
+                workspace_root=env.service._workspace_root,
+            )
+            assert ticks == before, "the block let another task run"
+        assert seen_open == 0
+    finally:
+        task.cancel()
+
+
+# ── Boot: an approval cut off before its write ────────────────────────
 
 
 async def test_a_proposal_left_approved_by_a_stopped_gateway_is_failed_at_boot(

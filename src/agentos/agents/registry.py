@@ -119,6 +119,12 @@ class AgentRegistry:
         during the block fails the batch instead of being written over. While
         the batch is open :func:`agent_batch_open` is true, and the config RPCs
         refuse to write that config.
+
+        The block must not yield to the event loop: the write guard is only
+        sound while nothing else runs between the first change and the write,
+        so the registry methods awaited in it may not suspend. A config write
+        that does meet the open guard fails with a retryable error, never a
+        silent loss.
         """
         if self._batch is not None:
             raise RuntimeError("an agent registry batch is already open")
