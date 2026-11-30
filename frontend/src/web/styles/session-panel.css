@@ -4,7 +4,7 @@
  * .ws-viewer-bar, .ws-code, .ws-state, .ws-note).
  *
  * Motion: the running badge pulses a ring outward; under reduced motion the
- * ring is dropped and the disk breathes slowly (status, not decoration). */
+ * ring is dropped and its core breathes slowly (status, not decoration). */
 
 @layer components {
   /* ---- Session: environment and subagents --------------------------- */
@@ -191,12 +191,12 @@
       opacity: 0;
     }
   }
-  /* Reduced motion: no ring, a slow breathe of the disk instead. */
+  /* Reduced motion: no ring; the core breathes slowly and the disk stays solid. */
   @media (prefers-reduced-motion: reduce) {
     .ws-subagent-badge[data-status='running']::after {
       display: none;
     }
-    .ws-subagent-badge[data-status='running'] {
+    .ws-subagent-badge[data-status='running'] .ws-subagent-core {
       animation: agentos-breathe 2s ease-in-out infinite !important;
     }
   }
