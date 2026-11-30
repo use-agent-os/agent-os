@@ -37,6 +37,7 @@ AUTHORITY_METADATA_KEY = "caller_authority"
 
 _ELEVATION_RANK: dict[str, int] = {"on": 1, "bypass": 2, "full": 3}
 _OPERATOR_CALLERS: frozenset[CallerKind] = frozenset({CallerKind.CLI, CallerKind.WEB})
+_OPERATOR_CALLER_VALUES: frozenset[str] = frozenset(kind.value for kind in _OPERATOR_CALLERS)
 _DENY_ALL = ToolAuthority(allowed_tools=frozenset(), restricted=True)
 
 
@@ -68,6 +69,33 @@ def context_elevated(ctx: ToolContext) -> str | None:
             if candidate in _ELEVATION_RANK:
                 mode = candidate
     return cap_elevated(mode, ctx.authority_ceiling)
+
+
+def operator_caller(ctx: ToolContext | None) -> bool:
+    """Whether *ctx* speaks for the operator's own CLI/Web session.
+
+    The envelope kind alone is not enough: a turn ``sessions_send`` queues on
+    a web console session runs in that session's WEB envelope, but carries
+    the ceiling of whoever sent it. It is the operator's only when it has no
+    ceiling, or the ceiling was itself captured from a CLI/Web caller. A
+    ceiling without a recorded caller kind is not the operator's.
+    """
+    if ctx is None or ctx.caller_kind not in _OPERATOR_CALLERS:
+        return False
+    ceiling = ctx.authority_ceiling
+    return ceiling is None or ceiling.caller_kind in _OPERATOR_CALLER_VALUES
+
+
+def _requester_kind(ctx: ToolContext) -> str | None:
+    """The caller kind to record for work *ctx* starts.
+
+    A turn running in an operator envelope on someone else's behalf keeps
+    the original requester's kind, so a second hop cannot launder it.
+    """
+    if ctx.caller_kind in _OPERATOR_CALLERS and not operator_caller(ctx):
+        ceiling = ctx.authority_ceiling
+        return ceiling.caller_kind if ceiling is not None else None
+    return str(ctx.caller_kind.value)
 
 
 def authority_restricted(ctx: ToolContext | None) -> bool:
@@ -117,7 +145,7 @@ def authority_from_context(ctx: ToolContext | None) -> ToolAuthority | None:
         denied_tools=frozenset(ctx.denied_tools),
         elevated=context_elevated(ctx),
         restricted=authority_restricted(ctx),
-        caller_kind=str(ctx.caller_kind.value),
+        caller_kind=_requester_kind(ctx),
         agent_id=ctx.agent_id,
         session_key=ctx.session_key,
     )
@@ -210,4 +238,5 @@ __all__ = [
     "cap_elevated",
     "context_elevated",
     "narrow_authority",
+    "operator_caller",
 ]
