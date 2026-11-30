@@ -156,12 +156,65 @@ with project folders above them.
   appears both on top and in its folder. See
   [Pin a Session](sessions.md#pin-a-session).
 
+### Subagents under their session
+
+A session that spawned subagents is one row, not one row per subagent. It has
+a chevron at its left edge and, while closed, the number of sessions under it,
+with a light beside the number while one of them is queued or running.
+
+| Closed: the count and the running light | Opened: six subagents and one of theirs | A search that matches a subagent |
+| --- | --- | --- |
+| ![Two sessions with a chevron; the first shows 7 and a light](assets/session-tree/desktop-session-tree-collapsed-dark.png) | ![The subagents under their session, each with an avatar, a label, a state icon and an age](assets/session-tree/desktop-session-tree-expanded-dark.png) | ![The search "guide" showing two matching subagents under their parent](assets/session-tree/desktop-session-tree-search-dark.png) |
+| ![The same, light](assets/session-tree/desktop-session-tree-collapsed-light.png) | ![The same, light](assets/session-tree/desktop-session-tree-expanded-light.png) | ![The same, light](assets/session-tree/desktop-session-tree-search-light.png) |
+
+These seven pictures are Chromium renders of the app's interface on Linux,
+not captures from a macOS build: the window's vibrancy, the system font and
+native scrollbars are not in them.
+
+- **Opened, the subagents are rows beneath it**, one step in, and a
+  subagent's own subagents a step further. A nested row shows the subagent's
+  avatar (the one the [Session tab](#session) and the web console draw for
+  it) in place of the state dot, the label the Session tab gives it (the
+  session name, else the first line of its task) and, before its age, its
+  state as a shape: a tick for done, a cross for failed, a barred circle for
+  cancelled, a clock for queued, the running light. The tooltip and VoiceOver
+  give the whole label and the state in words. A row the gateway lists with
+  neither a name nor a task keeps its title.
+- **Closed until you open it, and remembered.** What you opened stays open
+  across a relaunch. Opening a subagent's conversation from anywhere (the
+  Session tab's row, a transcript card, a notification, the last chat on
+  launch) opens the rows above it, highlights it and scrolls it into view;
+  you can close them again.
+
+  ![A subagent of a subagent, open and highlighted in the sidebar](assets/session-tree/desktop-session-tree-active-dark.png)
+
+- **Search and the view menu's filters keep the tree.** A subagent that
+  matches (its label is searched too) is shown under its session, which is
+  kept to carry it and opened for as long as the search lasts; closing it by
+  hand lasts for that search. An archived session takes its subagents with
+  it.
+- **Keys.** With a row focused, Right Arrow opens it, and pressed again moves
+  to its first subagent; Left Arrow closes an open row, or moves from a
+  subagent to its session. Return opens the conversation, as on any row. The
+  chevron is a button of its own ("Show subagents of …"), and the rows
+  beneath are a group named after the session.
+- **Everything else works on a nested row as on any other**: the right-click
+  menu, renaming, dragging onto a project folder, ⌘- and ⇧-click (a range
+  runs over the rows as drawn, open subagents included; closing a session
+  deselects the subagents it hides). Deleting a session deletes that session
+  only, as before: its subagents become ordinary rows.
+- **Where a family is listed** follows its top-level session: its date
+  section, its project folder (a folder counts conversations, not their
+  subagents). A subagent you pin, or file in a different project, is shown
+  there instead of under its session. A subagent whose session is not among
+  the 200 the sidebar loads is an ordinary row, as before.
+
 ### Selecting several sessions
 
 | Action | Effect |
 | --- | --- |
 | ⌘-click | Add or remove one row from the selection. |
-| ⇧-click | Select the range from the last row clicked, in the order shown (chats inside open project folders included). |
+| ⇧-click | Select the range from the last row clicked, in the order shown (chats inside open project folders and under open sessions included). |
 | ⌘A | Select every row shown. |
 | Escape | Clear the selection. |
 
