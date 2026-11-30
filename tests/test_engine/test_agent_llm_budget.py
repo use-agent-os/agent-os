@@ -767,11 +767,13 @@ async def test_iteration_timeout_does_not_interrupt_active_tool_argument_stream(
             content="written",
         )
 
+    # Each gap stays under the timeout while the whole stream outlasts it. The
+    # margin covers Windows' ~15.6 ms timer tick, where a 20 ms sleep can take 31 ms.
     provider = _ActiveLongToolArgumentProvider(fragment_delay=0.02)
     agent = Agent(
         provider=provider,
         config=AgentConfig(
-            iteration_timeout=0.03,
+            iteration_timeout=0.045,
             timeout=1.0,
             max_provider_retries=0,
         ),
