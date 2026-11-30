@@ -59,6 +59,33 @@ function refused(error: unknown): boolean {
   return methodMissing(error) || (error as { code?: unknown } | null)?.code === 'FORBIDDEN'
 }
 
+/**
+ * The gateway does not know the session (`session.not_found`): a conversation
+ * the panel is bound to before its first message is sent. Nothing is wrong and
+ * nothing will change by asking again; it has no subagents yet.
+ */
+function sessionMissing(error: unknown): boolean {
+  return (error as { details?: { code?: unknown } } | null)?.details?.code === 'session.not_found'
+}
+
+/** One page of `sessions.children`; a session the gateway has not seen yet has an empty one. */
+export async function childrenPage(
+  rpc: WsRpcClient,
+  sessionKey: string,
+  offset: number,
+): Promise<ChildrenPageWire> {
+  try {
+    return await rpc.call<ChildrenPageWire>('sessions.children', {
+      key: sessionKey,
+      limit: CHILDREN_PAGE,
+      offset,
+    })
+  } catch (error) {
+    if (!sessionMissing(error)) throw error
+    return { key: sessionKey, children: [], total: 0, offset, has_more: false }
+  }
+}
+
 function offers(methods: readonly string[] | null, method: string): boolean {
   return methods ? methods.includes(method) : true
 }
@@ -281,11 +308,7 @@ export function useSessionChildren(
     initialPageParam: 0,
     queryFn: async ({ pageParam }) => {
       await rpc.waitForConnection()
-      return rpc.call<ChildrenPageWire>('sessions.children', {
-        key: sessionKey,
-        limit: CHILDREN_PAGE,
-        offset: pageParam,
-      })
+      return childrenPage(rpc, sessionKey, pageParam)
     },
     getNextPageParam: (last) =>
       last?.has_more ? (last.offset ?? 0) + (last.children?.length ?? 0) : undefined,
@@ -362,12 +385,7 @@ export function useSessionChildren(
     if (!polling) return
     const id = window.setInterval(() => {
       if (queryClient.isFetching({ queryKey: childrenQueryKey(sessionKey) }) > 0) return
-      void rpc
-        .call<ChildrenPageWire>('sessions.children', {
-          key: sessionKey,
-          limit: CHILDREN_PAGE,
-          offset: 0,
-        })
+      void childrenPage(rpc, sessionKey, 0)
         .then((page) =>
           queryClient.setQueryData<InfiniteData<ChildrenPageWire, number>>(
             childrenQueryKey(sessionKey),

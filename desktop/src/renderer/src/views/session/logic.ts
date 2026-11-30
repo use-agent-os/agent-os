@@ -101,15 +101,6 @@ export function errorText(error: unknown): string | undefined {
 }
 
 /**
- * The engine does not know the session yet: a new conversation the panel is
- * bound to before its first message is sent. Nothing is wrong, and it has no
- * subagents.
- */
-export function sessionMissing(error: unknown): boolean {
-  return (error as { details?: { code?: unknown } } | null)?.details?.code === 'session.not_found'
-}
-
-/**
  * Up and Down move between the `selector` rows of a list, Home and End to its
  * ends: the same keys the Files tree answers to.
  */

@@ -322,6 +322,34 @@ describe('Session tab: subagents', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(rows()).toHaveLength(1))
   })
+
+  it('reads a session the gateway has not seen yet as one with no subagents, without retrying', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let known = false
+    const rpc = sessionRpc({
+      children: () => {
+        if (!known) {
+          throw Object.assign(new RpcError('unknown session'), {
+            code: 'NOT_FOUND',
+            details: { code: 'session.not_found' },
+          })
+        }
+        return { key: PARENT, children: [child('a1')], total: 1, offset: 0, has_more: false }
+      },
+    })
+    renderTab(rpc)
+    // Asked once, answered at once: an empty page, not an error behind two retries.
+    await act(() => vi.advanceTimersByTimeAsync(50))
+    expect(screen.getByRole('heading', { name: 'No subagents yet' })).toBeInTheDocument()
+    expect(rpc.callsTo('sessions.children')).toHaveLength(1)
+    expect(screen.queryByText('Couldn’t load the subagents')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+
+    // Its first turn runs and spawns a child: the next poll lists it.
+    known = true
+    await act(() => vi.advanceTimersByTimeAsync(SESSIONS_REFRESH_MS))
+    expect(rows()).toHaveLength(1)
+  })
 })
 
 describe('Session tab: live updates', () => {

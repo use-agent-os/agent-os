@@ -473,10 +473,19 @@ describe('Session tab: refused, missing and failed', () => {
     rpc
       .handle('sessions.children', coded('NOT_FOUND', { code: 'session.not_found' }))
       .handle('checkpoints.summary', { key: PARENT, available: false, reason: 'no_checkpoints' })
+    vi.useFakeTimers({ shouldAdvanceTime: true })
     mount()
-    expect(await screen.findByText('No subagents yet', {}, { timeout: 4_000 })).toBeVisible()
+    // Asked once and answered at once: no retry, so no wait behind a spinner.
+    await act(() => vi.advanceTimersByTimeAsync(50))
+    expect(screen.getByText('No subagents yet')).toBeVisible()
+    expect(rpc.callsTo('sessions.children')).toHaveLength(1)
     expect(screen.queryByText('Could not load the subagents.')).toBeNull()
     expect(screen.queryByRole('alert')).toBeNull()
+
+    // The first message is sent and spawns a child: the next poll lists it.
+    rpc.handle('sessions.children', children([THREE[0]!]))
+    await act(() => vi.advanceTimersByTimeAsync(5_000))
+    expect(screen.getAllByRole('link')).toHaveLength(1)
   })
 
   it('falls back to the session list when the engine answers METHOD_NOT_FOUND, and hides Changes', async () => {
