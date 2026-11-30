@@ -25,7 +25,7 @@ import { matchesView, orderRows, type SessionView } from './logic'
 export type SessionNode = TreeNode<SessionRow>
 
 /** Each step of nesting moves a row this far in (px). */
-export const TREE_INDENT = 16
+export const TREE_INDENT = 12
 
 const listed = (row: SessionRow) => row.raw as ListedSession
 

@@ -753,15 +753,17 @@
     }
   }
   /* The subagents, beneath their session. A subagent's row carries its
-     avatar where the state dot was, and its state as a shape beside the
-     age: a tick, a cross, a barred circle, a clock, or the running light.
-     The same where the row is drawn alone (pinned, filed elsewhere). */
+     avatar where the state dot was, and its state as a shape where the
+     age was: a tick, a cross, a barred circle, a clock, or the running
+     light. The age is in the tooltip: in a sidebar this narrow the label
+     needs the room. The same where the row is drawn alone (pinned, filed
+     elsewhere). */
   .mac-session-group,
   .mac-session-group + .mac-session-item {
     margin-top: 2px;
   }
   .mac-session-item[data-subagent] .mac-session {
-    grid-template-columns: 18px 1fr;
+    grid-template-columns: 16px 1fr;
   }
   .mac-session .sv-avatar {
     display: block;
@@ -828,8 +830,8 @@
   .mac-session-item[data-menu='true'] .mac-session-more {
     display: inline-flex;
   }
-  .mac-session-item:hover .mac-session-age,
-  .mac-session-item[data-menu='true'] .mac-session-age {
+  .mac-session-item:hover :is(.mac-session-age, .mac-session-status),
+  .mac-session-item[data-menu='true'] :is(.mac-session-age, .mac-session-status) {
     visibility: hidden;
   }
   /* Rename in place: the title becomes a field of the same size. */

@@ -54,7 +54,8 @@ const STATUS_ICON = { queued: Clock3, done: Check, failed: X, cancelled: Ban } a
  * rows of the same kind in a group beneath it, one step in (`depth`). A
  * subagent's row shows the subagent's avatar where the state dot was, the
  * label the Session tab gives it, its state as an icon and in words, and
- * the unread dot on the avatar's corner:
+ * the unread dot on the avatar's corner; its age is in the tooltip, the
+ * room it took is the label's:
  * under its parent, and just the same where it is drawn alone (pinned, filed
  * in another project, its parent not loaded). Right Arrow opens a row and
  * then steps into it, Left Arrow closes it or steps out to its parent.
@@ -211,10 +212,11 @@ function SessionRowItem({
   const status = isSubagentRow(row) ? childFromSessionRow(row.raw as ListedSession) : null
   const StatusIcon = status && status.status !== 'running' ? STATUS_ICON[status.status] : null
   const statusText = status ? statusLabel(status) : ''
+  const age = row.updatedAt ? shortAge(row.updatedAt) : ''
 
   const stateGlyph = status ? (
     <span className="mac-session-face">
-      <SubagentAvatar seed={row.key} size={18} />
+      <SubagentAvatar seed={row.key} size={16} />
       {unread ? <span className="mac-session-unread" aria-hidden /> : null}
     </span>
   ) : live ? (
@@ -275,7 +277,7 @@ function SessionRowItem({
           data-unread={unread}
           data-archived={archived}
           data-selected={selected}
-          title={status ? `${name}\n${statusText}` : row.title}
+          title={status ? `${name}\n${[statusText, age].filter(Boolean).join(' · ')}` : row.title}
           data-status={status?.status}
           draggable
           onKeyDown={onKeyDown}
@@ -322,11 +324,7 @@ function SessionRowItem({
               {StatusIcon ? <StatusIcon size={11} strokeWidth={2.5} /> : <span />}
             </span>
           ) : null}
-          {showAge ? (
-            <span className="mac-session-age">{row.updatedAt ? shortAge(row.updatedAt) : ''}</span>
-          ) : (
-            <span />
-          )}
+          {status ? null : showAge ? <span className="mac-session-age">{age}</span> : <span />}
         </NavLink>
       )}
       {kids ? (

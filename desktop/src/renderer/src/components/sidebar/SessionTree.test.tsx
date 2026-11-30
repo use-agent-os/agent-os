@@ -170,8 +170,8 @@ describe('nesting', () => {
     expect(group).toContainElement(inner)
     const step = (name: string) =>
       link(name).closest<HTMLElement>('.mac-session-item')!.style.getPropertyValue('--tree-indent')
-    expect(step('Draft the migration guide')).toBe('16px')
-    expect(step('Check the samples in the guide')).toBe('32px')
+    expect(step('Draft the migration guide')).toBe('12px')
+    expect(step('Check the samples in the guide')).toBe('24px')
     expect(
       link('Launch plan review').closest<HTMLElement>('.mac-session-item')!.style.cssText,
     ).toBe('')
@@ -239,7 +239,43 @@ describe('a nested row', () => {
     fireEvent.click(twist('Launch plan review'))
     const avatar = link('Compare pricing tiers').querySelector('svg.sv-avatar')!
     expect(avatar).toHaveAttribute('aria-hidden', 'true')
-    expect(avatar).toHaveAttribute('width', '18')
+    expect(avatar).toHaveAttribute('width', '16')
+  })
+
+  it('gives the age’s room to the label: the age is in the tooltip, the state icon stays', () => {
+    mount()
+    fireEvent.click(twist('Launch plan review'))
+    const row = link('Compare pricing tiers')
+    expect(row.querySelector('.mac-session-age')).toBeNull()
+    expect(row).toHaveAttribute('title', 'Compare pricing tiers\nDone · 6m')
+    expect(row.querySelector('.mac-session-status')).not.toBeNull()
+    // Title, state icon: nothing else takes a column. A parent adds its count.
+    expect([...row.children].map((el) => el.className)).toEqual([
+      'mac-session-face',
+      'mac-session-title',
+      'mac-session-status',
+    ])
+    expect([...link('Draft the migration guide').children].map((el) => el.className)).toEqual([
+      'mac-session-face',
+      'mac-session-title',
+      'mac-session-kids',
+      'mac-session-status',
+    ])
+    // A session of the user's own keeps its age.
+    expect(link('Weekly digest').querySelector('.mac-session-age')).toHaveTextContent('30m')
+    expect(link('Launch plan review').querySelector('.mac-session-age')).toHaveTextContent('now')
+  })
+
+  it('has no age column with ages switched off either, and still says the age in the tooltip', () => {
+    useSessionView.setState({ view: { ...DEFAULT_VIEW, ages: false } })
+    mount()
+    fireEvent.click(twist('Launch plan review'))
+    expect(document.querySelector('.mac-session-age')).toBeNull()
+    expect(link('Translate the notes')).toHaveAttribute(
+      'title',
+      'Translate the notes\nCancelled · 5m',
+    )
+    expect(link('Translate the notes').children).toHaveLength(3)
   })
 
   it('says its state in words and as a shape, not by colour alone', () => {
@@ -257,7 +293,7 @@ describe('a nested row', () => {
     }
     expect(state('Draft the migration guide')).toEqual({
       words: ', Running',
-      tip: 'Draft the migration guide\nRunning',
+      tip: 'Draft the migration guide\nRunning · 1m',
       status: 'running',
       shape: 'light',
     })
