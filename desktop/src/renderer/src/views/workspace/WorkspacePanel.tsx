@@ -3,6 +3,7 @@ import { AnimatePresence, useIsPresent } from 'motion/react'
 import {
   FolderOpen,
   Globe,
+  ListTree,
   Maximize2,
   Minimize2,
   PanelRight,
@@ -24,11 +25,12 @@ import { useLocation } from 'react-router'
 import { formatCombo, useKeyboardShortcut } from '@/components/KeyboardShortcuts'
 import { ModalShell, setModalFocusFallback } from '@/components/ModalShell'
 import { Button } from '~/components/ui/button'
-import { t } from '~/i18n'
+import { t, type MessageKey } from '~/i18n'
 import { useUi } from '~/stores/ui'
 import { selectLayout, useWorkspacePanel, type WorkspaceTab } from '~/stores/workspace-panel'
 import { BrowserView } from '~/views/browser/BrowserView'
 import { FilesView } from '~/views/files/FilesView'
+import { SessionView } from '~/views/session/SessionView'
 import { isDockRoute } from './dock-route'
 import { claimHost, createPanelHost, markCard, PANEL_ID, trapTab } from './host'
 import {
@@ -45,7 +47,7 @@ import { IconButton } from './parts'
 
 /**
  * The workspace panel's shell (design.md D1–D3, design-ui.md sections 3, 9
- * and 10): one header and two tab bodies, rendered once into one host
+ * and 10): one header and the tab bodies, rendered once into one host
  * element that moves between two cards.
  *
  * - `WorkspacePanelHost` (AppShell) owns the content and the sheet card.
@@ -72,9 +74,27 @@ const LINGER_MS = 400
 const ARRIVE_MS = 560
 const SWAP_MS = 400
 
-const TABS: readonly { id: WorkspaceTab; icon: LucideIcon }[] = [
-  { id: 'files', icon: FolderOpen },
-  { id: 'browser', icon: Globe },
+const TABS: readonly {
+  id: WorkspaceTab
+  icon: LucideIcon
+  /** The segment's word. */
+  label: MessageKey
+  /** What the tab shows of the agent, after its id in the scope. */
+  scope: MessageKey
+}[] = [
+  { id: 'files', icon: FolderOpen, label: 'workspace.tab.files', scope: 'workspace.scope.files' },
+  {
+    id: 'browser',
+    icon: Globe,
+    label: 'workspace.tab.browser',
+    scope: 'workspace.scope.browser',
+  },
+  {
+    id: 'session',
+    icon: ListTree,
+    label: 'workspace.tab.session',
+    scope: 'workspace.scope.session',
+  },
 ]
 
 let sharedHost: HTMLDivElement | null = null
@@ -93,7 +113,7 @@ function tabActive(open: boolean, tab: WorkspaceTab, selected: WorkspaceTab): bo
 /* ── The content and the sheet (AppShell) ─────────────────────────────────── */
 
 /**
- * Mounted once, in the shell. Renders the header and both tab bodies into
+ * Mounted once, in the shell. Renders the header and the tab bodies into
  * the host while the panel is open (and for a moment after, so the content
  * leaves with its card), and the sheet card while the panel is presented as
  * a sheet.
@@ -321,6 +341,9 @@ function PanelContent({
         <Pane tab="browser" selected={tab}>
           <BrowserView sessionKey={sessionKey} active={tabActive(open, 'browser', tab)} />
         </Pane>
+        <Pane tab="session" selected={tab}>
+          <SessionView sessionKey={sessionKey} active={tabActive(open, 'session', tab)} />
+        </Pane>
       </div>
     </>
   )
@@ -370,7 +393,7 @@ function PanelHeader({
   const setExpanded = useWorkspacePanel((s) => s.setExpanded)
   const close = useWorkspacePanel((s) => s.close)
 
-  // Selection follows focus: switching is free (both bodies are mounted).
+  // Selection follows focus: switching is free (every body is mounted).
   const onTabKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     const order = TABS.map((x) => x.id)
     const at = order.indexOf(tab)
@@ -388,7 +411,7 @@ function PanelHeader({
   const scopeTitle = bound
     ? t('workspace.scope.title').replace('{agent}', agentId)
     : t('workspace.scope.unbound')
-  const what = tab === 'files' ? t('workspace.scope.files') : t('workspace.scope.browser')
+  const what = t(TABS.find((x) => x.id === tab)!.scope)
 
   return (
     <header className="wsp-head">
@@ -401,7 +424,7 @@ function PanelHeader({
         aria-label={t('workspace.region')}
         onKeyDown={onTabKey}
       >
-        {TABS.map(({ id, icon: Icon }) => {
+        {TABS.map(({ id, icon: Icon, label }) => {
           const selected = id === tab
           return (
             <button
@@ -419,7 +442,7 @@ function PanelHeader({
               onClick={() => selectTab(id)}
             >
               <Icon size={14} strokeWidth={1.75} aria-hidden />
-              <span>{t(id === 'files' ? 'workspace.tab.files' : 'workspace.tab.browser')}</span>
+              <span>{t(label)}</span>
             </button>
           )
         })}

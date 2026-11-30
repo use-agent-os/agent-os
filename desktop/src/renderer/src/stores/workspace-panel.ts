@@ -12,12 +12,14 @@ import {
 import { useUi } from './ui'
 
 /**
- * The workspace panel (design.md D2): one Files tab and one Browser tab,
- * beside the chat or over the window. Open, tab and preferred width survive
+ * The workspace panel (design.md D2): a Files tab, a Browser tab and a Session
+ * tab, beside the chat or over the window. Open, tab and preferred width survive
  * a relaunch; the rest is for this run of the app.
  */
 
-export type WorkspaceTab = 'files' | 'browser'
+export type WorkspaceTab = 'files' | 'browser' | 'session'
+
+const WORKSPACE_TABS: readonly WorkspaceTab[] = ['files', 'browser', 'session']
 
 const OPEN_KEY = 'agentos-desktop.workspacePanel.open'
 const TAB_KEY = 'agentos-desktop.workspacePanel.tab'
@@ -47,7 +49,8 @@ function loadOpen(): boolean {
 }
 
 function loadTab(): WorkspaceTab {
-  return read(TAB_KEY) === 'browser' ? 'browser' : 'files'
+  const stored = read(TAB_KEY)
+  return WORKSPACE_TABS.find((tab) => tab === stored) ?? 'files'
 }
 
 function loadWidth(): number {

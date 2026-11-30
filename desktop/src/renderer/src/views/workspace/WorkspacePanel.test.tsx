@@ -31,7 +31,9 @@ type ViewProps = {
 const seen = vi.hoisted(() => ({
   files: [] as ViewProps[],
   browser: [] as ViewProps[],
+  session: [] as ViewProps[],
   mounts: { files: 0, browser: 0 },
+  sessionMounts: 0,
 }))
 vi.mock('~/views/files/FilesView', () => ({
   FilesView: (props: ViewProps) => {
@@ -63,6 +65,16 @@ vi.mock('~/views/browser/BrowserView', () => ({
       seen.mounts.browser += 1
     }, [])
     return <div data-testid="browser-view" />
+  },
+}))
+
+vi.mock('~/views/session/SessionView', () => ({
+  SessionView: (props: ViewProps) => {
+    seen.session.push(props)
+    useEffect(() => {
+      seen.sessionMounts += 1
+    }, [])
+    return <div data-testid="session-view" />
   },
 }))
 
@@ -145,9 +157,10 @@ const host = () => document.getElementById('workspace-panel')!
 const sideCard = () => document.querySelector<HTMLElement>('.wsp[data-presentation="side"]')
 const column = () => document.querySelector<HTMLElement>('.wsp-col')
 const separator = () => screen.getByRole('separator', { name: 'Resize workspace panel' })
-const tab = (name: 'Files' | 'Browser') => screen.getByRole('tab', { name })
+const tab = (name: 'Files' | 'Browser' | 'Session') => screen.getByRole('tab', { name })
 const lastFiles = () => seen.files.at(-1)!
 const lastBrowser = () => seen.browser.at(-1)!
+const lastSession = () => seen.session.at(-1)!
 
 beforeEach(() => {
   resetWorkspacePanelForTests()
@@ -157,6 +170,8 @@ beforeEach(() => {
   seen.browser.length = 0
   seen.mounts.files = 0
   seen.mounts.browser = 0
+  seen.session.length = 0
+  seen.sessionMounts = 0
   vi.stubGlobal('ResizeObserver', FakeResizeObserver)
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
     this: HTMLElement,
@@ -478,7 +493,42 @@ describe('workspace panel tabs', () => {
     fireEvent.keyDown(tab('Browser'), { key: 'Home' })
     expect(panel().tab).toBe('files')
     fireEvent.keyDown(tab('Files'), { key: 'End' })
+    expect(panel().tab).toBe('session')
+    expect(document.activeElement).toBe(tab('Session'))
+    // Files, Browser, Session, and round again.
+    fireEvent.keyDown(tab('Session'), { key: 'ArrowLeft' })
     expect(panel().tab).toBe('browser')
+    fireEvent.keyDown(tab('Browser'), { key: 'ArrowRight' })
+    fireEvent.keyDown(tab('Session'), { key: 'ArrowRight' })
+    expect(panel().tab).toBe('files')
+  })
+
+  it('has a third tab, Session: mounted once with the others, active only when selected', () => {
+    mount()
+    act(() => panel().show('files'))
+    act(() => panel().bind('agent:research:webchat:r1', 'research'))
+    expect(lastSession()).toMatchObject({ sessionKey: 'agent:research:webchat:r1', active: false })
+    const pane = document.getElementById('wsp-pane-session')!
+    expect(pane).toHaveAttribute('role', 'tabpanel')
+    expect(pane).toHaveAttribute('aria-labelledby', 'wsp-tab-session')
+    expect(pane).toHaveAttribute('inert')
+
+    fireEvent.click(tab('Session'))
+    expect(panel().tab).toBe('session')
+    expect(localStorage.getItem(WORKSPACE_PANEL_KEYS.tab)).toBe('session')
+    expect(tab('Session')).toHaveAttribute('aria-selected', 'true')
+    expect(tab('Session')).toHaveAttribute('aria-controls', 'wsp-pane-session')
+    expect(pane).not.toHaveAttribute('inert')
+    expect(lastSession().active).toBe(true)
+    expect(lastFiles().active).toBe(false)
+    expect(lastBrowser().active).toBe(false)
+    const scope = screen.getByText('research').closest('.wsp-scope')!
+    expect(within(scope as HTMLElement).getByText('subagents and changes')).toBeInTheDocument()
+
+    // Closed: no tab is active, so the Session tab stops polling and ticking.
+    act(() => panel().close())
+    expect(lastSession().active).toBe(false)
+    expect(seen.sessionMounts).toBe(1)
   })
 
   it('follows the session on screen and its agent; with none, main and no session', () => {

@@ -23,8 +23,8 @@ interface Action {
   to?: string
   /** Or open a panel over the window instead of navigating. */
   panel?: 'jobs' | 'skills'
-  /** Or show a tab of the workspace panel (beside the chat, or over the window). */
-  workspace?: WorkspaceTab
+  /** Or show a tab of the workspace panel that has a row and a shortcut of its own. */
+  workspace?: Exclude<WorkspaceTab, 'session'>
 }
 
 /** Trading is not here on purpose: it is a mode of the chat (the pill at the top). */

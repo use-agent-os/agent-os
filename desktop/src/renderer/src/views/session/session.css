@@ -1,0 +1,499 @@
+/* Session tab — what the bound conversation did beyond its transcript.
+
+   Two groups under each other: Environment (one Changes row) and Subagents
+   (the runs it spawned). The Changes row opens the changed files and the
+   selected file's diff in place. The tab is `.sv`, the only child of its
+   `.wsp-pane` (a container named `wsp-pane`); the one width rule queries
+   that container, never the window. State screens, banners, notes and waits
+   are the panel's shared parts (workspace-panel.css).
+
+   Colours are the palette's tokens only, so every palette and both themes
+   work; the one exception is the avatar, whose colours are the shared
+   generator's own (the same picture in the web console).
+
+   Every box that holds session-supplied text (labels, paths, diff lines) has
+   a width it cannot exceed: an ellipsis for one-liners, a scrollbar of its
+   own for the diff. Nothing a session contains can widen the panel. */
+
+.sv {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  outline: none;
+}
+
+/* ── Groups ───────────────────────────────────────────────────────────────── */
+
+.sv-group {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-shrink: 0;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 8px 8px;
+}
+/* A hairline between Environment and Subagents. */
+.sv-group + .sv-group {
+  border-top: 1px solid var(--hairline);
+}
+/* The list takes the room left and scrolls on its own. */
+.sv-group[data-fill='true'] {
+  flex: 1;
+}
+.sv-heading {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 7px;
+  height: 22px;
+  padding: 0 8px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted-foreground);
+}
+.sv-count {
+  min-width: 17px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  font-size: 10.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+  text-align: center;
+  color: var(--muted-foreground);
+}
+/* Something is still running: the count wears the signal colour. */
+.sv-count[data-live='true'] {
+  background: color-mix(in srgb, var(--primary) 16%, transparent);
+  color: var(--primary);
+}
+
+/* ── Rows ─────────────────────────────────────────────────────────────────── */
+
+/* 32 px rows on the Files tree's recipe: 6 px radius, foreground 6 % on
+   hover, the ring inside the row. */
+.sv-row {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 9px;
+  min-height: 32px;
+  padding: 4px 8px;
+  border-radius: var(--radius-control);
+  font-size: 12.5px;
+  text-align: left;
+  color: var(--foreground);
+  transition: background-color 80ms ease-out;
+}
+:is(.sv-row--action, .sv-subagent, .sv-file):hover {
+  background: color-mix(in srgb, var(--foreground) 6%, transparent);
+}
+.sv-row:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.sv-row__icon {
+  flex-shrink: 0;
+  color: var(--muted-foreground);
+}
+.sv-row__label {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sv-row__note {
+  flex-shrink: 0;
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.sv-row__chevron {
+  flex-shrink: 0;
+  color: var(--wsp-faint);
+}
+.sv-row:hover .sv-row__chevron {
+  color: var(--muted-foreground);
+}
+
+/* Line counts: machine data, so mono and tabular. */
+.sv-counts {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: baseline;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.sv-added {
+  color: var(--ok);
+}
+.sv-removed {
+  color: var(--danger);
+}
+
+.sv-list {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+
+/* ── Subagents ────────────────────────────────────────────────────────────── */
+
+.sv-subagent__avatar {
+  position: relative;
+  display: inline-grid;
+  flex-shrink: 0;
+}
+.sv-avatar {
+  display: block;
+}
+/* A finished child's avatar steps back, like its label. Nothing on an
+   avatar moves. */
+.sv-subagent:is([data-status='done'], [data-status='failed'], [data-status='cancelled'])
+  .sv-avatar {
+  filter: saturate(0.7);
+}
+
+/* The status badge on the avatar's lower right corner, cut out of the
+   panel's ground by a 2 px ring of it. */
+.sv-badge {
+  position: absolute;
+  right: -4px;
+  bottom: -3px;
+  display: grid;
+  width: 13px;
+  height: 13px;
+  place-items: center;
+  border-radius: var(--radius-pill);
+  background: var(--muted-foreground);
+  box-shadow: 0 0 0 2px var(--wsp-bg, var(--surface));
+  color: var(--wsp-bg, var(--surface));
+}
+.sv-badge[data-status='done'] {
+  background: var(--ok);
+}
+.sv-badge[data-status='failed'] {
+  background: var(--danger);
+}
+.sv-badge[data-status='queued'] {
+  background: var(--wsp-bg, var(--surface));
+  box-shadow:
+    inset 0 0 0 1px var(--muted-foreground),
+    0 0 0 2px var(--wsp-bg, var(--surface));
+  color: var(--muted-foreground);
+}
+/* Running: a filled disk in the signal colour with a pale core, and a ring
+   that pulses out from it. */
+.sv-badge[data-status='running'] {
+  width: 14px;
+  height: 14px;
+  background: var(--primary);
+}
+.sv-badge__core {
+  width: 5px;
+  height: 5px;
+  border-radius: var(--radius-pill);
+  background: var(--wsp-bg, var(--surface));
+}
+.sv-badge[data-status='running']::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: 0 0 0 0 var(--primary);
+  opacity: 0.55;
+  animation: sv-badge-ping 1.8s ease-out infinite;
+}
+@keyframes sv-badge-ping {
+  to {
+    box-shadow: 0 0 0 6px var(--primary);
+    opacity: 0;
+  }
+}
+
+/* Finished rows sit back; the ones still going keep full contrast. */
+.sv-subagent .sv-row__label {
+  color: var(--muted-foreground);
+}
+.sv-subagent:is([data-status='running'], [data-status='queued']) .sv-row__label {
+  color: var(--foreground);
+}
+.sv-subagent__time {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
+}
+.sv-subagent[data-status='running'] .sv-subagent__time {
+  color: var(--foreground);
+}
+
+.sv-more {
+  width: 100%;
+  flex-shrink: 0;
+  margin-top: 2px;
+  padding: 6px 8px;
+  border-radius: var(--radius-control);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--primary);
+}
+.sv-more:hover {
+  background: color-mix(in srgb, var(--foreground) 6%, transparent);
+}
+.sv-more[aria-disabled='true'] {
+  cursor: default;
+  background: transparent;
+  color: var(--muted-foreground);
+}
+.sv-more:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.sv-note {
+  flex-shrink: 0;
+  margin: 0;
+  padding: 6px 8px 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted-foreground);
+}
+
+/* ── Session › Changes ────────────────────────────────────────────────────── */
+
+/* Back, the title and Refresh stay on one line at any width. */
+.sv-bar {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  height: 40px;
+  padding: 0 5px;
+  border-bottom: 1px solid var(--hairline);
+}
+.sv-bar__title {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: baseline;
+  gap: 8px;
+  padding: 0 4px;
+}
+.sv-bar__name {
+  flex-shrink: 0;
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.sv-bar__meta {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+}
+.sv-bar [data-spinning='true'] svg {
+  animation: sv-spin 0.9s linear infinite;
+}
+@keyframes sv-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Under 620 px of tab the list sits above the diff; from there, beside it. */
+.sv-changes {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+.sv-changes__files {
+  display: flex;
+  min-height: 0;
+  max-height: 38%;
+  flex-shrink: 0;
+  flex-direction: column;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--hairline);
+}
+.sv-changes__diff {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+@container wsp-pane (width >= 620px) {
+  .sv-changes {
+    flex-direction: row;
+  }
+  .sv-changes__files {
+    width: clamp(220px, 40%, 320px);
+    max-height: none;
+    border-right: 1px solid var(--hairline);
+    border-bottom: 0;
+  }
+}
+.sv-changes__path {
+  flex-shrink: 0;
+  margin: 0;
+  padding: 8px 12px 7px;
+  overflow: hidden;
+  border-bottom: 1px solid var(--hairline);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sv-file {
+  min-height: 28px;
+  gap: 8px;
+}
+.sv-file[aria-current='true'] {
+  background: color-mix(in srgb, var(--primary) 16%, transparent);
+}
+.sv-file__status {
+  display: grid;
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  place-items: center;
+  border-radius: var(--radius-compact);
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+.sv-file__status[data-status='added'] {
+  background: color-mix(in srgb, var(--ok) 16%, transparent);
+  color: var(--ok);
+}
+.sv-file__status[data-status='deleted'] {
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+  color: var(--danger);
+}
+.sv-file__status[data-status='renamed'] {
+  background: color-mix(in srgb, var(--info) 16%, transparent);
+  color: var(--info);
+}
+.sv-file__path {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+/* The folder gives way first; the file name stays readable. */
+.sv-file__dir {
+  min-width: 0;
+  flex-shrink: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted-foreground);
+}
+.sv-file__name {
+  max-width: 100%;
+  flex-shrink: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sv-file__binary {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+/* The diff keeps its lines and scrolls both ways inside its own box. */
+.sv-diff {
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 19px;
+}
+.sv-diff:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.sv-diff__src {
+  width: max-content;
+  min-width: 100%;
+  margin: 0;
+  padding: 8px 0 20px;
+  font: inherit;
+  white-space: pre;
+  tab-size: 4;
+}
+.sv-diff .hljs {
+  display: block;
+  padding: 0 12px;
+  overflow: visible;
+  background: transparent;
+  color: var(--foreground);
+}
+/* Added and removed lines as full-width bands in the palette's own ok and
+   danger, in both themes (the highlighter's stock theme is dark only). */
+.sv-diff .hljs :is(.hljs-addition, .hljs-deletion) {
+  display: inline-block;
+  min-width: 100%;
+  margin: 0 -12px;
+  padding: 0 12px;
+  font-style: normal;
+}
+.sv-diff .hljs .hljs-addition {
+  background: color-mix(in srgb, var(--ok) 13%, transparent);
+  color: var(--ok);
+}
+.sv-diff .hljs .hljs-deletion {
+  background: color-mix(in srgb, var(--danger) 13%, transparent);
+  color: var(--danger);
+}
+.sv-diff .hljs :is(.hljs-meta, .hljs-comment) {
+  font-style: normal;
+  color: var(--info);
+}
+
+/* ── Motion off ───────────────────────────────────────────────────────────── */
+
+/* The running badge stays a solid disk with its core: status, not motion. */
+@media (prefers-reduced-motion: reduce) {
+  .sv-badge[data-status='running']::after {
+    display: none;
+    animation: none;
+  }
+  .sv-bar [data-spinning='true'] svg {
+    animation: none;
+  }
+  .sv-row {
+    transition: none;
+  }
+}
