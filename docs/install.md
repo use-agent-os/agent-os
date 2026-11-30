@@ -241,7 +241,8 @@ restores it with `python -m ensurepip` first):
 # pip install
 python -m pip install --user --upgrade "use-agent-os[recommended]"
 
-# install from source
+# install from source (inside your clone of
+# https://github.com/use-agent-os/agent-os.git)
 cd agent-os
 git pull
 git lfs pull --include="src/agentos/memory/models/**"
