@@ -48,28 +48,19 @@ export async function fetchSessions(rpc: WsRpcClient): Promise<SessionRow[]> {
 export function onSessionsChanged(rpc: WsRpcClient, run: () => void): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined
   let pending = false
-  const open = () => {
-    timer = setTimeout(() => {
-      timer = undefined
-      if (!pending) return
-      pending = false
-      run()
-      open()
-    }, SESSIONS_CHANGED_THROTTLE_MS)
+  // Runs for what arrived, and keeps a window open only while something did.
+  const tick = () => {
+    timer = pending ? setTimeout(tick, SESSIONS_CHANGED_THROTTLE_MS) : undefined
+    if (pending) run()
+    pending = false
   }
   const off = rpc.on('sessions.changed', () => {
-    if (timer) {
-      pending = true
-      return
-    }
-    run()
-    open()
+    pending = true
+    if (!timer) tick()
   })
   return () => {
     off()
     clearTimeout(timer)
-    timer = undefined
-    pending = false
   }
 }
 
