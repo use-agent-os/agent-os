@@ -754,6 +754,140 @@ time 4 images, 16:9") is `flow_run(flow, overrides={"gen": {"count": 4,
 estimate; do not save it into the flow. `count` is at most 4 per image node:
 for "6 images", run twice (each run is cost-gated) or ask whether 4 will do.
 
+### Setting up agents and routes from chat (`propose_setup`)
+
+When the user asks in prose for a team, an agent, a route or a permission change, you do
+not run `agentos agents ...` (those exit 2 from an agent's session) and you do not edit
+config. You call the `propose_setup` tool (one `tool_search` away) **once** with the whole
+plan. It files a proposal; nothing changes until the user approves it.
+
+1. **Ask first for what is missing**, with `ask_user`: which chat (the id), which team, which
+   agent. Never guess a chat id or an agent id.
+2. **One call for the whole plan.** A team plus its routes is one proposal, not two. Up to 10
+   typed changes; each is applied together or not at all.
+3. **Use only the typed ops**: `agent.create`, `team.create`, `binding.add`, `binding.remove`,
+   `agent.set`, `session_access.set`. There is no op for tools, models' endpoints, budgets or
+   secrets; do not look for one.
+4. **Tell the user where to approve it.** The tool's reply says where: the approval card in
+   the AgentOS console or desktop app, and, when the operator set approvers for a chat channel,
+   a card with Approve / Deny buttons in their **direct message** with the bot. Say the proposal
+   id and what it changes. Never ask them to reply "yes" to you: a reply to you approves nothing,
+   and neither does anything you write. Channels without buttons (email) approve with
+   `/approve-setup <id> <code>` in a direct message, with a code the console shows once.
+   When the reply says `console_only`, the proposal changes your own access or routing (or
+   widens session access): tell the user to approve it in the console; no chat can.
+5. **Do not call it done.** The outcome comes back to this chat as an "AgentOS notice". Until it
+   does, say the proposal is waiting (it expires after 30 minutes). If it is denied or expires,
+   file a new one only if the user asks again.
+
+The `summary` is one sentence the user reads, quoted as untrusted text on the card: it is not what
+gets applied. The typed changes are.
+
+Worked examples. Each is the full argument object of one `propose_setup` call. Ids in the
+examples (`-1001234567890`, `U0123ABCD`, `editorial-*`) are placeholders: use the user's own,
+and check an existing agent's id with `agentos agents list`.
+
+**"Set up a research team and route my Telegram work group to it."** Ask for the group id, then:
+
+```json
+{
+  "summary": "Set up a research team and route the Telegram work group to its coordinator",
+  "changes": [
+    {"op": "team.create", "prefix": "research"},
+    {
+      "op": "binding.add",
+      "agent_id": "research-coordinator",
+      "match": {"channel": "telegram", "peer_kind": "group", "peer_id": "-1001234567890"}
+    }
+  ]
+}
+```
+
+**"Give the writer only the docs skills."** Take the skill names from `agentos skills list`;
+`skills: []` would mean none and `null` all.
+
+```json
+{
+  "summary": "Limit the editorial writer to the docx and summarize skills",
+  "changes": [
+    {"op": "agent.set", "agent_id": "editorial-writer", "skills": ["docx", "summarize"]}
+  ]
+}
+```
+
+**"Let the coordinator delegate to the reviewer."**
+
+```json
+{
+  "summary": "Let the editorial coordinator hand work to the editorial reviewer",
+  "changes": [
+    {
+      "op": "agent.set",
+      "agent_id": "editorial-coordinator",
+      "allow_agents": ["editorial-reviewer"],
+      "delegation_mode": "prefer"
+    }
+  ]
+}
+```
+
+**"Add an ops agent that answers my Slack DMs."**
+
+```json
+{
+  "summary": "Create an ops agent and route the user's Slack direct messages to it",
+  "changes": [
+    {"op": "agent.create", "agent_id": "ops", "name": "Ops", "description": "operations helper"},
+    {
+      "op": "binding.add",
+      "agent_id": "ops",
+      "match": {"channel": "slack", "peer_kind": "direct", "peer_id": "U0123ABCD"}
+    }
+  ]
+}
+```
+
+**"Send my Telegram group to the writer instead of the coordinator."** A move is a remove and an
+add of the same match.
+
+```json
+{
+  "summary": "Route the Telegram work group to the editorial writer instead of the coordinator",
+  "changes": [
+    {
+      "op": "binding.remove",
+      "match": {"channel": "telegram", "peer_kind": "group", "peer_id": "-100222"}
+    },
+    {
+      "op": "binding.add",
+      "agent_id": "editorial-writer",
+      "match": {"channel": "telegram", "peer_kind": "group", "peer_id": "-100222"}
+    }
+  ]
+}
+```
+
+**"Only let each agent see its own sessions."**
+
+```json
+{
+  "summary": "Make each agent see only its own sessions",
+  "changes": [{"op": "session_access.set", "visibility": "self"}]
+}
+```
+
+After any of these, answer along the lines of: "I filed proposal sp_… : <what it changes>. It is
+waiting for you: approve it in the AgentOS console, or in the direct message the bot sent you.
+Nothing changes until then."
+
+Operators: `setup_approvers` on a channel entry (a list of platform user ids, empty by default)
+turns on Approve / Deny cards in those users' direct messages on Telegram, Slack and Discord.
+It is the operator's setting: an agent's config write cannot change it. `agentos doctor` flags an
+approver the channel does not admit. Apps decide with `setup.proposals.list|get|approve|deny`
+(approve needs the `contentHash` that `get` returned; agent connections are refused) and mint
+the email code with `setup.proposals.code` (`id`, `channel`, `approver` when the channel lists
+several). A proposal's `requiresConsole` is true when only the console may decide it.
+
 ### Day-two operations
 
 ```sh
@@ -802,12 +936,6 @@ agentos agents list --tree                        # team members under their coo
 # Route one Telegram group of the "personal" bot to the ops agent (restart after).
 agentos agents bind --agent ops --channel telegram --account personal --peer-kind group --peer -1001234567890
 agentos agents bindings --json
-# Setting up agents from chat: an agent never runs the commands above. Asked for a team,
-# a route or an agent, it calls the propose_setup tool once with typed changes (agent.create,
-# team.create, binding.add, binding.remove, agent.set, session_access.set). Nothing is written
-# until the operator approves it: setup.proposals.list|get|approve|deny (approve needs the
-# contentHash that get returned; agent connections are refused). A proposal waits 30 minutes.
-# Tell the user it is waiting for their approval; the outcome comes back as a chat notice.
 # Which sessions agents' session tools reach (operator CLI/web exempt), and
 # which agents may spawn/message each other. Defaults are fully open:
 agentos config set session_access.visibility tree   # all|agent|tree|self

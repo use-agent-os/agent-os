@@ -754,9 +754,16 @@ Telegram channel and any Discord or Slack channel with pairing enabled. See
 Platform-native interactive tool approvals (such as Slack block actions, Telegram inline keyboard callbacks, and Discord message components) allow operators to approve or deny gated tool executions directly using interactive buttons in their messaging app.
 
 For security, interactive approvals are:
-- **Restricted to Direct Messages (DMs)**: Interactive approval prompts are only sent in channel DMs, not group/channel chats, ensuring they cannot be triggered or visible to unauthorized participants in a shared room.
+- **Where the prompt goes (exec approvals)**: the prompt for a gated tool run is sent to the chat the
+  turn came from, and a prompt for a subagent is relayed to its parent's chat, a group included. It
+  is **not** limited to direct messages. Whoever the channel admits and who is in that same chat can
+  press it. Setup proposals are stricter (below). Limiting exec prompts to DMs is tracked in
+  [#4100](https://github.com/use-agent-os/agent-os/issues/4100).
+- **Setup proposals are DM-only**: the card for an agent's setup proposal goes only to the direct
+  message of each `setup_approvers` entry, and a press from anywhere else is refused. See
+  [`channels.md`](channels.md#approve-setup-proposals-from-chat).
 - **Access Gated**: Each button click/interaction verifies that the clicker's sender ID is admitted by the channel (paired, or listed in `allowed_user_ids` on Discord/Slack). Clicking by an unadmitted user is dropped and rejected.
-- **Session Bound**: Approval tokens are strictly bound to their originating chat session key. A click received from a different chat context or user session will mismatch and be ignored.
+- **Session Bound** (exec approvals): Approval tokens are strictly bound to their originating chat session key. A click received from a different chat context or user session will mismatch and be ignored.
 
 Raw config (`agentos config`):
 
@@ -1810,11 +1817,12 @@ operator decides it with these RPCs. There is no CLI command for them yet.
 | RPC | Params | Result |
 |---|---|---|
 | `setup.proposals.list` | `status?` (`pending`, `approved`, `denied`, `expired`, `failed`, `applied`), `limit?` (1-200, default 50) | `{proposals: [...]}`, newest first |
-| `setup.proposals.get` | `id` | `{proposal}`: `operations`, `changes` (`path`, `before`, `after`), `risks`, `affected`, `requester`, `contentHash`, `expiresAt`, `decidedBy`, `result` |
+| `setup.proposals.get` | `id` | `{proposal}`: `operations`, `changes` (`path`, `before`, `after`), `risks`, `requiresConsole`, `affected`, `requester`, `contentHash`, `expiresAt`, `decidedBy`, `result` |
 | `setup.proposals.approve` | `id`, `contentHash` (the value `get` returned) | `{proposal, restartRequired}`; `proposal.result` has `applied`, `restartReasons`, `warnings` |
 | `setup.proposals.deny` | `id`, `reason?` | `{proposal}` |
+| `setup.proposals.code` | `id`, `channel` (an email entry with `setup_approvers`), `approver?` (required when the entry lists several; with one it defaults to that approver) | `{code, command, expiresAt, attempts, channel, approver, proposalId}`: a one-time code for `/approve-setup` on a channel without buttons; it is shown once, is bound to that approver, and a new call voids the old code |
 
-`approve` and `deny` need a proved operator: a connection that presents the
+`approve`, `deny` and `code` need a proved operator: a connection that presents the
 desktop app's secret or the gateway's operator file. A connection an agent holds
 is refused with `setup.operator_required`, and so is an unbound connection, since
 it proves nothing (the loopback web console is unbound, so it can read proposals
@@ -1831,8 +1839,27 @@ changed; a gateway that stopped mid-apply marks the proposal `failed` with
 look),
 `setup.invalid_operation`, `setup.invalid_summary` (also when the summary holds a
 credential), `setup.invalid_reason` (a deny reason that holds a credential),
-`setup.too_many_pending`. Not a refusal but a proposal result: `interrupted` in
+`setup.too_many_pending`. `setup.console_required`: the proposal has
+`requiresConsole: true` (below) and a chat channel, or a connection that is not the
+console, tried to decide it. `setup.proposals.code` adds `setup.no_approvers` (the
+channel is not an email entry with `setup_approvers`; `details.channels` lists
+those that are), `setup.approver_required` (several approvers, none named;
+`details.approvers` lists them) and `setup.code_limit` (three codes per proposal).
+
+`requiresConsole` is set when the proposal is filed, from its typed operations and the
+config (not from the agent's words), and is part of the content hash. It is `true`
+when an operation widens `session_access`, or when the requesting agent is the target
+of `agent.set` or `binding.add`/`binding.remove`, or is named in an `allow_agents`
+list being set: an agent changing its own access or routing. Chat channels show such a
+proposal without buttons and refuse presses and codes for it; the console decides it. Not a refusal but a proposal result: `interrupted` in
 `result.error.code` (see below).
+
+A decision can also come from a chat channel (see
+[`channels.md`](channels.md#approve-setup-proposals-from-chat)): the channel worker
+checks that the sender is a `setup_approvers` entry of that channel, admitted by it,
+and in a direct message, then calls the same approve path. `decidedBy` then reads
+`{kind: "operator", connId: "channel:<name>:<user id>", surface: "channel" |
+"channel_code", channel, senderId}`.
 
 Events: `setup.proposal.created` and `setup.proposal.decided`, each `{proposal}`
 with the same shape as `get`. They go only to operator connections: Control

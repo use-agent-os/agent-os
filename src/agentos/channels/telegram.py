@@ -967,9 +967,83 @@ class TelegramChannel:
             metadata={**attachment.metadata, "telegram_file_path": file_path},
         )
 
+    async def send_setup_card(self, user_id: str, view: dict[str, Any]) -> str | None:
+        """Send a setup proposal's card to *user_id*'s private chat; return its edit handle.
+
+        A private chat's id is the user's id, so the card can only land in that user's
+        DM. Raises when Telegram refuses (the user never started the bot).
+        """
+        from agentos.channels._setup_cards import telegram_card
+
+        result = await self._api("sendMessage", telegram_card(view, str(user_id)))
+        message_id = result.get("message_id") if isinstance(result, dict) else None
+        return f"{user_id}|{message_id}" if message_id is not None else None
+
+    async def update_setup_card(self, ref: str, view: dict[str, Any]) -> None:
+        """Rewrite a setup card (``<chat_id>|<message_id>``) as closed, with no keyboard."""
+        from agentos.channels._setup_cards import telegram_closed
+
+        chat_id, _, raw_message_id = ref.partition("|")
+        await self._api(
+            "editMessageText", telegram_closed(view, chat_id, _coerce_telegram_int(raw_message_id))
+        )
+
+    async def _handle_setup_callback(self, cb: dict[str, Any]) -> None:
+        """A press on a setup card. Authenticated by Telegram's ``from``; decided by the gateway."""
+        from agentos.gateway.setup_channels import get_setup_channel_approvals
+
+        cb_id = cb.get("id")
+        sender_id = str((cb.get("from") or {}).get("id") or "")
+        msg = cb.get("message") or {}
+        chat = msg.get("chat") or {}
+        chat_id = str(chat.get("id") or "")
+        # A private chat's id is the user's id: anything else is a group, a channel
+        # or somebody else's chat.
+        is_dm = chat.get("type") == "private" and bool(sender_id) and chat_id == sender_id
+        admitted = self.evaluate_access(
+            IncomingMessage(sender_id=sender_id, channel_id=chat_id, content=""),
+            is_group=not is_dm,
+            mentioned=True,
+        ).admit
+        approvals = get_setup_channel_approvals()
+        if approvals is None:
+            text, ok, reason = "Setup proposals are not available right now.", False, "unavailable"
+        else:
+            result = await approvals.handle_press(
+                self.config.name,
+                sender_id=sender_id,
+                is_dm=is_dm,
+                admitted=admitted,
+                token=str(cb.get("data") or ""),
+            )
+            text, ok, reason = result.text, result.ok, result.reason
+        try:
+            await self._api(
+                "answerCallbackQuery",
+                {"callback_query_id": cb_id, "text": text, "show_alert": not ok},
+            )
+        except Exception as exc:
+            log.warning("telegram.setup_callback_answer_failed", error=str(exc))
+        if reason in {"not_pending", "expired", "already_decided", "not_found"} and is_dm:
+            # The proposal is over; take the buttons off a card the gateway no longer tracks.
+            try:
+                await self._api(
+                    "editMessageReplyMarkup",
+                    {
+                        "chat_id": chat_id,
+                        "message_id": msg.get("message_id"),
+                        "reply_markup": {"inline_keyboard": []},
+                    },
+                )
+            except Exception as exc:
+                log.warning("telegram.setup_markup_clear_failed", error=str(exc))
+
     async def _handle_telegram_callback(self, cb: dict[str, Any]) -> None:
         cb_id = cb.get("id")
         data = cb.get("data", "")
+        if data.startswith("setup:"):
+            await self._handle_setup_callback(cb)
+            return
         if not data.startswith("approve:") and not data.startswith("deny:"):
             return
 
@@ -1678,7 +1752,13 @@ class TelegramChannel:
             payload["text"] = render_telegram_html(message.content)
             payload["parse_mode"] = "HTML"
         if "reply_markup" in metadata:
-            payload["reply_markup"] = metadata["reply_markup"]
+            from agentos.channels._setup_cards import carries_setup_token
+
+            # A setup button is the gateway's: it is sent only by ``send_setup_card``.
+            if carries_setup_token(metadata["reply_markup"]):
+                log.warning("telegram.setup_button_dropped")
+            else:
+                payload["reply_markup"] = metadata["reply_markup"]
         return payload
 
     async def edit(self, message_id: str, content: str) -> None:

@@ -35,6 +35,7 @@ _ERROR_CODES: dict[str, str] = {
     "invalid_reason": "setup.invalid_reason",
     "too_many_pending": "setup.too_many_pending",
     "invalid_status": "setup.invalid_status",
+    "console_required": "setup.console_required",
 }
 
 
@@ -48,7 +49,8 @@ def _refuse_agent_read(ctx: RpcContext, action: str) -> None:
         )
 
 
-def _decider(ctx: RpcContext, action: str) -> Any:
+def require_operator(ctx: RpcContext, action: str) -> Any:
+    """The :class:`Decider` for a proved operator; refuse an agent or an unproved connection."""
     from agentos.gateway.setup_proposals import Decider
 
     binding = agent_binding(ctx)
@@ -81,7 +83,8 @@ async def _run(call: Callable[[Any], Awaitable[Any]]) -> Any:
         ) from exc
 
 
-def _proposal_id(params: dict | None) -> str:
+def proposal_id_param(params: dict | None) -> str:
+    """``params.id`` as a proposal id string; ``ValueError`` when absent or not a string."""
     if not isinstance(params, dict):
         raise ValueError("params.id is required")
     value = params.get("id")
@@ -108,15 +111,15 @@ async def _handle_setup_proposals_list(params: dict | None, ctx: RpcContext) -> 
 @_d.method("setup.proposals.get")
 async def _handle_setup_proposals_get(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     _refuse_agent_read(ctx, "Reading a setup proposal")
-    proposal_id = _proposal_id(params)
+    proposal_id = proposal_id_param(params)
     return {"proposal": await _run(lambda s: s.get(proposal_id))}
 
 
 @_d.method("setup.proposals.approve")
 async def _handle_setup_proposals_approve(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     """Approve and apply. Needs the proposal id and the ``contentHash`` that ``get`` returned."""
-    decider = _decider(ctx, "Approving a setup proposal")
-    proposal_id = _proposal_id(params)
+    decider = require_operator(ctx, "Approving a setup proposal")
+    proposal_id = proposal_id_param(params)
     content_hash = params.get("contentHash") if isinstance(params, dict) else None
     if not isinstance(content_hash, str) or not content_hash:
         raise ValueError("params.contentHash is required: the hash setup.proposals.get returned")
@@ -128,8 +131,8 @@ async def _handle_setup_proposals_approve(params: dict | None, ctx: RpcContext) 
 
 @_d.method("setup.proposals.deny")
 async def _handle_setup_proposals_deny(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
-    decider = _decider(ctx, "Denying a setup proposal")
-    proposal_id = _proposal_id(params)
+    decider = require_operator(ctx, "Denying a setup proposal")
+    proposal_id = proposal_id_param(params)
     reason = params.get("reason") if isinstance(params, dict) else None
     if reason is not None and not isinstance(reason, str):
         raise ValueError("params.reason must be a string")

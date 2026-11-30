@@ -340,6 +340,7 @@ def _local_config_findings(config_path: str | Path | None = None) -> list[Health
         *_local_onboarding_findings(config, config_path=config_path),
         *_local_security_findings(config),
         *_local_channel_admission_findings(config),
+        *_local_setup_approver_findings(config),
         *_local_agent_binding_findings(config),
         *_local_agent_access_findings(config),
     ]
@@ -393,6 +394,17 @@ def _local_channel_admission_findings(config: Any) -> list[HealthFinding]:
             data = entry.model_dump(mode="python")
             rows.append({**data, "admission": admission_payload(data)})
         return channel_admission_findings(rows)
+    except Exception:  # noqa: BLE001 - doctor stays total on a partial config
+        return []
+
+
+def _local_setup_approver_findings(config: Any) -> list[HealthFinding]:
+    """``channel.<name>.setup_approver*`` findings from the config file alone."""
+    try:
+        from agentos.health.evaluator import pairing_grant_lookup, setup_approver_findings
+
+        entries = [entry.model_dump(mode="python") for entry in config.channels.channels]
+        return setup_approver_findings(entries, paired=pairing_grant_lookup())
     except Exception:  # noqa: BLE001 - doctor stays total on a partial config
         return []
 

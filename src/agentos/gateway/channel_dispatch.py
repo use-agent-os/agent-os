@@ -495,6 +495,12 @@ async def run_channel_dispatch(
             session_prefix=session_prefix,
         )
 
+        # A message that mentions ``/approve-setup`` carries a secret, or looks like it does:
+        # it is answered here and goes no further, whoever sent it and wherever it was sent,
+        # before the mention gate, a slash command, a debounce batch or an agent turn.
+        if await _answer_setup_code_command(channel, msg, session_key, route_envelope):
+            continue
+
         # Access/mention policy must run before slash-command interception and
         # debounce. Otherwise an unapproved account could still execute a
         # channel command even though normal chat turns were gated.
@@ -1957,6 +1963,60 @@ def _channel_kind(channel: Any) -> str:
     if isinstance(channel_type, str) and channel_type:
         return channel_type.lower()
     return type(channel).__name__.removesuffix("Channel").lower()
+
+
+def _channel_config_name(channel: Any) -> str:
+    name = getattr(channel, "name", None) or getattr(getattr(channel, "config", None), "name", "")
+    return str(name or "")
+
+
+async def _answer_setup_code_command(
+    channel: Any, msg: IncomingMessage, session_key: str, route_envelope: Any
+) -> bool:
+    """Take any message that mentions ``/approve-setup``; ``True`` when it was taken.
+
+    The approver list, the code, the direct-message rule and the proposal checks are the
+    gateway's (``gateway.setup_channels``); this decides only whether the message is a
+    direct message, and carries the text in and the reply out. A direct message is a
+    positive signal, not the absence of a group one: the adapter said ``is_group`` is
+    ``False`` and the session key is a direct one. A Slack multi-person DM, or a message
+    with no ``is_group`` at all, is not.
+    """
+    from agentos.gateway.setup_channels import get_setup_channel_approvals, mentions_command
+    from agentos.session.keys import derive_chat_type
+
+    text = msg.content or ""
+    approvals = get_setup_channel_approvals()
+    if approvals is None:
+        return False
+    if not mentions_command(text):
+        # A live code typed into any other message is readable by others: void it. The
+        # message itself carries on; the code in it is dead.
+        approvals.void_leaked_codes(_channel_config_name(channel), text)
+        return False
+    is_dm = (msg.metadata or {}).get("is_group") is False and derive_chat_type(
+        session_key
+    ) == "direct"
+    name = _channel_config_name(channel)
+    sender = str(msg.sender_id or "")
+    admitted = False
+    if is_dm and approvals.is_approver(name, sender):
+        # Only an approver's admission is looked at: a stranger's message is dropped without
+        # the denial record or pairing request the mention gate would make.
+        admitted = not _should_skip_unmentioned(channel, msg, session_key, route_envelope)
+    reply = await approvals.handle_command(
+        name,
+        sender_id=sender,
+        is_dm=is_dm,
+        admitted=admitted,
+        text=text,
+    )
+    if reply:
+        try:
+            await channel.send(_route_envelope_reply_message(reply, route_envelope))
+        except Exception as exc:  # noqa: BLE001 - the decision stands; the reply is a courtesy
+            log.warning("channel_dispatch.setup_command_reply_failed", error=str(exc))
+    return True
 
 
 def _channel_approval_prompt_text(pending: dict[str, Any]) -> str:

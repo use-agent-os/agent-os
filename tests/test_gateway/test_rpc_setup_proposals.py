@@ -235,3 +235,47 @@ async def test_the_rpcs_report_unavailable_without_a_service(env: SimpleNamespac
     res = await _call(_ctx(env.cfg, env.registry), "setup.proposals.list", {})
 
     assert not res.ok
+
+
+def test_the_operator_helpers_are_public_names_of_rpc_setup() -> None:
+    from agentos.gateway import rpc_setup
+
+    assert callable(rpc_setup.require_operator) and callable(rpc_setup.proposal_id_param)
+    assert not hasattr(rpc_setup, "_decider") and not hasattr(rpc_setup, "_proposal_id")
+
+
+@pytest.mark.parametrize("binding", AGENT_BINDINGS)
+def test_require_operator_refuses_an_agent_and_names_the_action(binding: AgentBinding) -> None:
+    from agentos.gateway.rpc import RpcHandlerError
+    from agentos.gateway.rpc_setup import require_operator
+
+    cfg = GatewayConfig()
+    with pytest.raises(RpcHandlerError) as refused:
+        require_operator(_ctx(cfg, AgentRegistry(cfg), binding), "Deciding a thing")
+
+    assert refused.value.code == "setup.operator_required"
+    assert "Deciding a thing" in refused.value.message
+
+
+def test_require_operator_returns_the_decider_for_a_proved_operator() -> None:
+    from agentos.gateway.rpc_setup import require_operator
+
+    cfg = GatewayConfig()
+
+    decider = require_operator(_ctx(cfg, AgentRegistry(cfg)), "Deciding a thing")
+
+    assert decider.conn_id == "conn-1" and decider.surface == "control"
+
+
+@pytest.mark.parametrize("params", [None, {}, {"id": ""}, {"id": 3}, {"id": "  "}, []])
+def test_proposal_id_param_rejects_what_is_not_an_id(params: Any) -> None:
+    from agentos.gateway.rpc_setup import proposal_id_param
+
+    with pytest.raises(ValueError):
+        proposal_id_param(params)
+
+
+def test_proposal_id_param_strips_the_id() -> None:
+    from agentos.gateway.rpc_setup import proposal_id_param
+
+    assert proposal_id_param({"id": " sp_0123456789abcdef "}) == "sp_0123456789abcdef"

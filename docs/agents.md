@@ -270,7 +270,8 @@ proposal; the note then says it moves the chat. Clearing an agent's `allow_agent
 pairs it allows: an empty list allows every pair, so naming one narrows it. The
 proposal then waits as `pending` for 30 minutes, and an agent has at most five
 pending at a time. The agent tells the user it is waiting for their
-approval; the operator decides it through the `setup.proposals.*` RPCs (see
+approval and where to give it; the operator decides it in the console or desktop
+app, from a chat channel (below), or through the `setup.proposals.*` RPCs (see
 [`cli.md`](cli.md#setup-proposals-setupproposals)).
 
 The operator sees the summary, the diff, the risks, the agents and channels
@@ -300,6 +301,57 @@ queued message started. `propose_setup` is not available to subagents.
 
 Each proposal is approved on its own. Standing grants (approving a class of changes
 once) are not part of this.
+
+### Ask in chat, approve where you are
+
+A request such as "set up a research team and route my Telegram work group to it",
+"give the writer only the docs skills" or "let the coordinator delegate to the
+reviewer" becomes one `propose_setup` call. The bundled `agentos` skill has worked
+examples for it; the agent asks for what is missing first (which chat, which
+team), files the proposal, and tells you the id, what it changes and where to
+approve it. It does not report the setup as done until the outcome notice arrives.
+
+```mermaid
+sequenceDiagram
+    participant U as You (chat)
+    participant A as Agent
+    participant G as Gateway
+    participant C as Approver DM / console
+    U->>A: "set up a research team and route this group to it"
+    A->>G: propose_setup(one proposal, typed changes)
+    G-->>A: pending, id, where to approve
+    A->>U: "Filed sp_..., approve it in the console or your DM"
+    G->>C: card with Approve / Deny (approvers only, DM only)
+    C->>G: press (id + content hash), or the console decision
+    G->>G: approver, DM, hash, TTL, revision checks, then apply
+    G-->>C: every card closed ("Approved by ...")
+    G-->>A: notice: approved / denied / expired
+    A->>U: reports the outcome
+```
+
+Where you can approve:
+
+- **The console or desktop app** (the operator's own surfaces).
+- **A direct message with the bot** on Telegram, Slack or Discord, if the channel
+  entry lists you in `setup_approvers` (see
+  [Approve setup proposals from chat](channels.md#approve-setup-proposals-from-chat)).
+  The card has Approve and Deny buttons; it is never sent to a group or a thread,
+  and a free-text "yes" never approves.
+- **Email**, with a one-time code that only the console shows: send
+  `/approve-setup <id> <code>` from a listed address. The code is never sent over
+  a channel. The `setup.proposals.code` RPC mints it; the console card that shows it
+  comes with the console work for setup proposals.
+
+Some proposals can only be decided in the console: those that widen `session_access`,
+and those where the requesting agent changes its own definition, its own routes or an
+`allow_agents` list that names it (`requiresConsole`, set when the proposal is filed).
+Their cards in chat have no buttons and say where to go. A card that would not fit the
+platform's size limit has no buttons either; nothing on a card is ever cut.
+
+Whichever way it is decided, the other surfaces follow: the cards in chat are
+rewritten as approved, denied or expired, and an old button is refused. A decision
+from a channel is recorded on the proposal as `decidedBy` with `surface`
+`channel` (or `channel_code`), the channel entry's name and the approver's user id.
 
 ## Use an Agent With Sessions
 

@@ -82,6 +82,7 @@ import agentos.gateway.rpc_secrets  # noqa: E402, F401
 import agentos.gateway.rpc_session_children  # noqa: E402, F401
 import agentos.gateway.rpc_sessions  # noqa: E402, F401
 import agentos.gateway.rpc_setup  # noqa: E402, F401
+import agentos.gateway.rpc_setup_channels  # noqa: E402, F401
 import agentos.gateway.rpc_skills  # noqa: E402, F401
 import agentos.gateway.rpc_system  # noqa: E402, F401
 import agentos.gateway.rpc_tools  # noqa: E402, F401
