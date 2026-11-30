@@ -291,7 +291,9 @@ describe('Session tab: overview', () => {
   it('asks the engine nothing until the tab has been shown for the conversation', async () => {
     vi.useFakeTimers()
     const asked = () =>
-      rpc.calls.filter((c) => c.method === 'sessions.children' || c.method.startsWith('checkpoints.'))
+      rpc.calls.filter(
+        (c) => c.method === 'sessions.children' || c.method.startsWith('checkpoints.'),
+      )
     // The panel is open on Files: conversations come and go behind it.
     const { show } = mount(PARENT, false)
     await act(() => vi.advanceTimersByTimeAsync(50))
