@@ -468,6 +468,29 @@ def _skill_config_block(skill: Any) -> str:
         return ""
 
 
+#: Unwired-context warnings already emitted: with no gateway config there is
+#: no telling whether any agent has a ``skills`` list, so each warns once.
+_warned_unwired: set[str] = set()
+
+
+def _warn_skill_scope(event: str, **fields: Any) -> None:
+    """Log *event* only where it can matter: some agent has a ``skills`` list.
+
+    Under the default config (no list anywhere) nothing is narrowed, so the
+    warning is noise. With no config wired it cannot tell and warns once.
+    """
+    from agentos.agents.scope import any_agent_skill_allowlist
+    from agentos.tools.builtin.control import _gateway_config
+
+    if _gateway_config is None:
+        if event in _warned_unwired:
+            return
+        _warned_unwired.add(event)
+    elif not any_agent_skill_allowlist(_gateway_config):
+        return
+    logger.warning(event, **fields)
+
+
 def _tool_agent_id(ctx: Any) -> str:
     """The agent a skill tool call belongs to, resolved like the skills filter.
 
@@ -487,7 +510,9 @@ def _tool_agent_id(ctx: Any) -> str:
     if keyed:
         return keyed
     if declared is None:
-        logger.warning("skill_tools.agent_unknown", session_key=key, has_context=ctx is not None)
+        _warn_skill_scope(
+            "skill_tools.agent_unknown", session_key=key, has_context=ctx is not None
+        )
     return declared or "main"
 
 
@@ -503,7 +528,9 @@ def _agent_skill_allowlist() -> tuple[str, set[str] | None]:
 
     agent_id = _tool_agent_id(current_tool_context.get())
     if _gateway_config is None:
-        logger.warning("skill_tools.allowlist_unenforced", agent_id=agent_id, reason="no_config")
+        _warn_skill_scope(
+            "skill_tools.allowlist_unenforced", agent_id=agent_id, reason="no_config"
+        )
     allowed = resolve_agent_skill_allowlist(_gateway_config, agent_id)
     return agent_id, (set(allowed) if allowed is not None else None)
 

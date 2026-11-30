@@ -387,7 +387,22 @@ async def test_skill_tools_log_when_the_gateway_config_is_not_wired(
     from structlog.testing import capture_logs
 
     monkeypatch.setattr(control, "_gateway_config", None)
+    monkeypatch.setattr(skill_tools_module, "_warned_unwired", set())
     with capture_logs() as logs:
         listing = await _call("researcher", "skill_list")
+        await _call("researcher", "skill_list")
     assert "beta" in listing
-    assert any(e["event"] == "skill_tools.allowlist_unenforced" for e in logs)
+    # With no config there is no telling whether it matters: once per process.
+    assert [e["event"] for e in logs].count("skill_tools.allowlist_unenforced") == 1
+
+
+@pytest.mark.asyncio
+async def test_skill_tool_warnings_are_silent_when_no_agent_has_a_skills_list(
+    skill_tools: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from structlog.testing import capture_logs
+
+    monkeypatch.setattr(control, "_gateway_config", _config(AgentEntryConfig(id="plain")))
+    with capture_logs() as logs:
+        await _call_with(None, "skill_list")  # unresolvable agent
+    assert not [e for e in logs if e["event"].startswith("skill_tools.")]

@@ -75,6 +75,18 @@ def _configured_agent_field(
     return None
 
 
+def any_agent_skill_allowlist(config: object | None) -> bool:
+    """Whether any agent entry in *config* carries a ``skills`` list."""
+    agents = getattr(config, "agents", None)
+    if isinstance(agents, Mapping):
+        entries: list[object] = list(agents.values())
+    elif isinstance(agents, list | tuple):
+        entries = list(agents)
+    else:
+        return False
+    return any(isinstance(_field_value(e, "skills"), list | tuple) for e in entries)
+
+
 def resolve_agent_skill_allowlist(config: object | None, agent_id: str | None) -> list[str] | None:
     """Skill names an agent entry restricts itself to, or ``None`` for all.
 
