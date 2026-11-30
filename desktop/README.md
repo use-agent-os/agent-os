@@ -83,19 +83,26 @@ desktop/
             ├── views/jobs/   #   Scheduled jobs panel (a layer over the window, not a
             │                 #   route): job list + blueprints, detail pane, create/edit
             │                 #   sheet with the natural schedule builder
-            ├── views/workspace/ # The workspace panel (⌘\): Files and Browser beside the
-            │                 #   chat (the session route's column) or as a sheet over the
-            │                 #   window. layout.ts picks side or sheet and the width
-            │                 #   (pure); WorkspacePanel.tsx renders the header and both
-            │                 #   tab bodies once into one host element that moves between
-            │                 #   the two cards (host.ts); parts.tsx holds what both tabs
-            │                 #   share. State: stores/workspace-panel.ts
+            ├── views/workspace/ # The workspace panel (⌘\): Files, Browser and Session
+            │                 #   beside the chat (the session route's column) or as a
+            │                 #   sheet over the window. layout.ts picks side or sheet and
+            │                 #   the width (pure); WorkspacePanel.tsx renders the header
+            │                 #   and the tab bodies once into one host element that moves
+            │                 #   between the two cards (host.ts); parts.tsx holds what
+            │                 #   the tabs share. State: stores/workspace-panel.ts
             ├── views/files/  #   The panel's Files tab (⌘⇧E): the session agent's
             │                 #   workspace, read-only, over `workspace.files.*`. render.ts
             │                 #   is the only place file content becomes markup; PdfView
             │                 #   (pdf.js, lazy chunk) draws PDFs to canvas
             ├── views/browser/ #  The panel's Browser tab (⌘⇧B): the session's browser,
             │                 #   view and navigate only, over `browser.*`
+            ├── views/session/ #  The panel's Session tab: the session's workspace changes
+            │                 #   (`checkpoints.summary` / `checkpoints.diff`) and its
+            │                 #   subagents (`sessions.children`). Data and refresh rules
+            │                 #   are the hooks shared with the web console
+            │                 #   (`@/lib/session-panel`); host.ts gives them the
+            │                 #   sidebar's session list and tells them the app owns
+            │                 #   `sessions.subscribe` (the tab never unsubscribes)
             ├── views/flows/  #   Image Flows: home (`/flows`, list + templates) and the
             │                 #   node editor (`/flows/:id`, @xyflow/react) over `flows.*`
             ├── views/projects/ # Project page (`/projects/:id`): renamable title,

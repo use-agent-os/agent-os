@@ -93,6 +93,16 @@ describe('session.css', () => {
     expect(rule('.sv-subagent__time')).toMatch(/flex-shrink:\s*0/)
   })
 
+  it('runs an added or removed line’s band from edge to edge, gutters included', () => {
+    const band = rule('.sv-diff .hljs :is(.hljs-addition, .hljs-deletion)')
+    expect(band).toMatch(/display:\s*inline-block/)
+    // Preflight sets border-box: 100 % would stop 24 px short of the right edge.
+    expect(band).toMatch(/box-sizing:\s*content-box/)
+    expect(band).toMatch(/min-width:\s*100%/)
+    expect(band).toMatch(/margin:\s*0 -12px/)
+    expect(band).toMatch(/padding:\s*0 12px/)
+  })
+
   it('puts the file list beside the diff from 620 px of tab, measured on the pane', () => {
     expect(css).toMatch(/@container wsp-pane \(width >= 620px\)/)
     expect(css).not.toMatch(/@media[^{]*width/)

@@ -460,10 +460,12 @@
   background: transparent;
   color: var(--foreground);
 }
-/* Added and removed lines as full-width bands in the palette's own ok and
-   danger, in both themes (the highlighter's stock theme is dark only). */
+/* Added and removed lines as bands from edge to edge (the 12 px gutters
+   included, whatever the box sizing) in the palette's own ok and danger, in
+   both themes (the highlighter's stock theme is dark only). */
 .sv-diff .hljs :is(.hljs-addition, .hljs-deletion) {
   display: inline-block;
+  box-sizing: content-box;
   min-width: 100%;
   margin: 0 -12px;
   padding: 0 12px;

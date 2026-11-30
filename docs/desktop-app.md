@@ -181,10 +181,12 @@ skills; see [Skills](features/skills.md).
 ## Workspace panel
 
 The **workspace panel** shows the agent's work while the conversation stays
-on screen: **Files**, the agent's workspace, and **Browser**, the agent's
-browser for this conversation. Both are for looking, not touching: nothing
-in the panel creates, changes or deletes a file, and the browser page is a
-picture you watch while the agent clicks and types.
+on screen: **Files**, the agent's workspace, **Browser**, the agent's
+browser for this conversation, and **Session**, the subagents this
+conversation spawned and what it changed in its workspace. All three are for
+looking, not touching: nothing in the panel creates, changes or deletes a
+file, and the browser page is a picture you watch while the agent clicks and
+types.
 
 - **Where it sits.** In a chat (Chat mode) the panel is a column to the
   right of the conversation, and the composer keeps working beside it. Drag
@@ -201,8 +203,10 @@ picture you watch while the agent clicks and types.
 - **How to open it.** The panel button at the right end of the chat's session
   actions, **Files** and **Browser** in the sidebar, ⌘\ (the panel on its
   last tab), ⌘⇧E (Files) and ⌘⇧B (Browser). Pressing a tab's key while that
-  tab is showing closes the panel. Whether it is open, the tab and the width
-  are kept across restarts.
+  tab is showing closes the panel. **Session** is the third tab in the
+  panel's header; it has no key or sidebar row of its own, so open the panel
+  and pick it (or use the arrow keys on the tabs). Whether the panel is open,
+  the tab and the width are kept across restarts.
 - **From the transcript.** A finished tool row that read or wrote workspace
   files has a line under it: **Open in Files** and one chip per file (up to
   five), there whether the row is open or closed. A chip opens that file, or
@@ -213,7 +217,8 @@ picture you watch while the agent clicks and types.
   new one not sent yet, and that conversation's agent: a chat with the
   `research` agent shows `research`'s workspace and that chat's browser. The
   agent's id is in the panel's header. With no conversation open, Files
-  shows the `main` agent and Browser asks you to open a conversation.
+  shows the `main` agent, and Browser and Session ask you to open a
+  conversation.
 - **Other sheets.** Opening Scheduled jobs, Skills or Settings closes the
   panel when it is a sheet, and leaves it where it is when it is beside the
   chat.
@@ -256,11 +261,75 @@ command to install it), attach mode is waiting for your consent in the
 gateway configuration, no browser is running yet (with **Start browser**),
 or the page is on a private address and is not pictured.
 
-The files and the browser come from the gateway, so against a
+### Session
+
+What the conversation did beyond its transcript, in two groups. It is the
+same view as the web console's [Session tab](web-ui.md#session-tab), drawn
+with the desktop's own controls.
+
+![The Session tab beside a chat: Changes +83 −6 and three finished subagents](assets/desktop-session-panel/desktop-session-panel-dark.png)
+
+- **Environment.** One row, **Changes**, with the lines added and removed in
+  the agent's workspace since this conversation's first checkpoint
+  (`+83 −6`; the removed count is left out when it is zero). It reads
+  **None yet** before the first change, **Off** when checkpoints are turned
+  off and **Unavailable** when the gateway could not count them. Press it to
+  see the changed files (added, modified, deleted, renamed; binary files are
+  marked) and the selected file's diff, with added and removed lines
+  coloured. The file list sits above the diff beside the chat and next to it
+  when the panel is 620 px or wider (the sheet). A diff too long to show in
+  full says so, a binary file has no lines to compare, and a conversation
+  that changed files in several workspaces shows each file with its
+  workspace's short name in front (`api/src/app.py`), never a path on the
+  gateway's machine. **Refresh** recomputes the changes; the back arrow
+  returns to the overview.
+- **Subagents.** One row per run the conversation spawned, in the order they
+  were spawned: the subagent's own avatar with a status badge (queued,
+  running, done, failed, cancelled), its label (cut with an ellipsis; hover
+  for the whole label, the status and the agent), and how long it ran. A
+  running subagent's badge pulses and its time counts up by itself; finished
+  rows are dimmer than the ones still going. Click a row, or focus it and
+  press Return, to open that subagent's conversation; Back returns to the
+  one you came from. Up, Down, Home and End move between rows. A long list
+  loads 100 at a time: the next page loads by itself once when **Show more**
+  scrolls into view, and after that on a press.
+- **The avatar** is a small robot face drawn from the subagent's session
+  key, so the same subagent has the same face every time, here and in the
+  web console. Nothing is downloaded for it. It is decoration: VoiceOver
+  reads a row as its label, its status and its duration.
+- **It keeps up.** The list refreshes when a subagent starts, changes state
+  or finishes, and the changes after each of the agent's tool calls, with a
+  slow poll behind both while the tab is showing. Nothing is polled and
+  nothing ticks while the tab, the panel or the window is hidden. With
+  **Reduce motion** on in System Settings the running badge does not pulse.
+- **When something is wrong.** A failed load says so with **Try again**. A
+  conversation not sent yet simply has no subagents and no changes.
+
+| Nine subagents in mixed states | The same list, light | Changes with a diff open |
+| --- | --- | --- |
+| ![Nine subagents: done, failed, cancelled, running and queued, dark](assets/desktop-session-panel/desktop-session-avatars-dark.png) | ![The same list in the light appearance](assets/desktop-session-panel/desktop-session-avatars-light.png) | ![The changed files above the selected file's diff](assets/desktop-session-panel/desktop-session-changes-dark.png) |
+
+| No subagents yet | A 340 px panel | Changes at 340 px | Two workspaces |
+| --- | --- | --- | --- |
+| ![Empty Session tab](assets/desktop-session-panel/desktop-session-empty-dark.png) | ![The list in the narrowest panel](assets/desktop-session-panel/desktop-session-narrow-dark.png) | ![The changes view in the narrowest panel](assets/desktop-session-panel/desktop-session-narrow-changes-dark.png) | ![Changes of a conversation with two workspaces](assets/desktop-session-panel/desktop-session-changes-multiroot-dark.png) |
+
+Expanded over the window, the file list and the diff sit side by side:
+
+![The changes view as a sheet, light appearance](assets/desktop-session-panel/desktop-session-changes-wide-light.png)
+
+These pictures are the app's interface rendered in Chromium on Linux against
+a scratch gateway with seeded sessions, not captures of the macOS app: they
+do not show the window's vibrancy, the traffic lights and their inset, the
+system font (San Francisco) or macOS scrollbars.
+
+The files, the browser and the session come from the gateway, so against a
 [gateway on another machine](#using-a-gateway-on-another-machine) you see
-that machine's workspace and browser. Files needs a gateway from 2026.11.26
-on and Browser one from 2026.11.27 on; an older gateway shows a note asking
-for an update instead of a broken view.
+that machine's workspace, browser and subagents. Files needs a gateway from
+2026.11.26 on and Browser one from 2026.11.27 on; an older gateway shows a
+note asking for an update instead of a broken view. Session works with an
+older gateway too: one that cannot list a conversation's subagents has them
+listed from the 200 most recent conversations (with a line saying so), and
+one that cannot count workspace changes has no Environment group.
 
 ## Quick Ask
 
