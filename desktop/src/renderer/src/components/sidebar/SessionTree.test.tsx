@@ -644,6 +644,60 @@ describe('the row’s own actions', () => {
   })
 })
 
+describe('unread subagents', () => {
+  const unreadDot = (name: string) => link(name).querySelector('.mac-session-unread')
+
+  it('puts the unread dot on the avatar of an unread subagent, and says so', () => {
+    useSessionMarks.setState({ unread: new Set([C_DONE]) })
+    mount()
+    fireEvent.click(twist('Launch plan review'))
+    // The avatar stands where the state dot was: the mark is drawn on it.
+    const dot = unreadDot('Compare pricing tiers')
+    expect(dot).not.toBeNull()
+    expect(dot!.parentElement!.querySelector('.sv-avatar')).not.toBeNull()
+    const said = (name: string) => link(name).querySelector('.mac-session-title')!.textContent
+    expect(said('Compare pricing tiers')).toBe('Compare pricing tiers, Done, Unread')
+    // The rows beside it have none.
+    expect(unreadDot('Translate the notes')).toBeNull()
+    expect(said('Translate the notes')).toBe('Translate the notes, Cancelled')
+    // Marked read from the row's menu, the dot goes.
+    fireEvent.contextMenu(link('Compare pricing tiers'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Mark as read' }))
+    expect(unreadDot('Compare pricing tiers')).toBeNull()
+  })
+
+  it('shows on the closed parent that a subagent under it is unread, at any depth', () => {
+    useSessionMarks.setState({ unread: new Set([G]) })
+    mount()
+    const pill = () => link('Launch plan review').querySelector('.mac-session-kids')!
+    expect(pill().querySelector('.mac-session-kids__unread')).not.toBeNull()
+    expect(pill()).toHaveAttribute('title', '6 subagents, one is running, unread')
+    expect(
+      within(link('Launch plan review')).getByText('6 subagents, one is running, unread'),
+    ).toBeInTheDocument()
+    // The parent itself is read: its own dot and title stay as they were.
+    expect(link('Launch plan review')).toHaveAttribute('data-unread', 'false')
+    // Opened, the mark moves down to the closed row that still hides it.
+    fireEvent.click(twist('Launch plan review'))
+    expect(link('Launch plan review').querySelector('.mac-session-kids')).toBeNull()
+    const inner = link('Draft the migration guide').querySelector('.mac-session-kids')!
+    expect(inner.querySelector('.mac-session-kids__unread')).not.toBeNull()
+    expect(inner).toHaveAttribute('title', '1 subagent, one is running, unread')
+    // Opened in turn, it is on the unread row itself and nowhere above it.
+    fireEvent.click(twist('Draft the migration guide'))
+    expect(document.querySelectorAll('.mac-session-kids__unread')).toHaveLength(0)
+    expect(unreadDot('Check the samples in the guide')).not.toBeNull()
+  })
+
+  it('has no unread mark on a closed parent whose subagents are all read', () => {
+    useSessionMarks.setState({ unread: new Set([OTHER]) })
+    mount()
+    const pill = link('Launch plan review').querySelector('.mac-session-kids')!
+    expect(pill.querySelector('.mac-session-kids__unread')).toBeNull()
+    expect(pill).toHaveAttribute('title', '6 subagents, one is running')
+  })
+})
+
 describe('project folders', () => {
   const filed = () =>
     family().map((r) => (r.key === P || r.key === C_DONE ? { ...r, project_id: 'p1' } : r))

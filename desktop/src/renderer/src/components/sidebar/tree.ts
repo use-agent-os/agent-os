@@ -71,6 +71,11 @@ export function matchesQuery(row: SessionRow, query: string): boolean {
   return (sessionRowLabel(listed(row)) ?? '').toLowerCase().includes(query.trim().toLowerCase())
 }
 
+/** Whether any of these rows, or any row under them, is among `keys`. */
+export function treeHolds(nodes: readonly SessionNode[], keys: ReadonlySet<string>): boolean {
+  return nodes.some((node) => keys.has(node.row.key) || treeHolds(node.children, keys))
+}
+
 function size(nodes: readonly SessionNode[]): number {
   return nodes.reduce((n, node) => n + 1 + size(node.children), 0)
 }

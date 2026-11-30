@@ -726,6 +726,19 @@
     color: var(--muted-foreground);
     background: color-mix(in srgb, var(--foreground) 9%, transparent);
   }
+  /* A closed parent speaks for the unread rows it hides: a still dot before
+     the count (the running light pulses, after it). */
+  .mac-session-kids[data-unread='true'] {
+    font-weight: 600;
+    color: var(--foreground);
+  }
+  .mac-session-kids__unread,
+  .mac-session-unread {
+    width: 6px;
+    height: 6px;
+    border-radius: var(--radius-pill);
+    background: var(--primary);
+  }
   .mac-session-kids__live,
   .mac-session-status[data-status='running'] > span {
     width: 6px;
@@ -752,6 +765,17 @@
   }
   .mac-session .sv-avatar {
     display: block;
+  }
+  /* The avatar took the state dot's place: an unread subagent carries the
+     dot on the avatar's corner. */
+  .mac-session-face {
+    position: relative;
+    display: block;
+  }
+  .mac-session-unread {
+    position: absolute;
+    top: -2px;
+    right: -2px;
   }
   .mac-session:is([data-status='done'], [data-status='failed'], [data-status='cancelled'])
     .sv-avatar {

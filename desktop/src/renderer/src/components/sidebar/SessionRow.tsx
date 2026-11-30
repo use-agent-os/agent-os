@@ -30,7 +30,7 @@ import { SubagentAvatar } from '~/views/session/SubagentAvatar'
 import { useSessionActions } from './session-actions'
 import { SessionBulkMenuItems } from './SessionBulk'
 import { SessionMenuItems } from './SessionMenu'
-import { childLabel, isSubagentRow, SidebarTreeContext, TREE_INDENT } from './tree'
+import { childLabel, isSubagentRow, SidebarTreeContext, TREE_INDENT, treeHolds } from './tree'
 
 /** Route path for a session; keys carry colons, so they are encoded once. */
 export function sessionPath(key: string): string {
@@ -49,10 +49,12 @@ const STATUS_ICON = { queued: Clock3, done: Check, failed: X, cancelled: Ban } a
  * selection of several opens the menu for all of them.
  *
  * A session with subagents has a disclosure at its left edge, their count,
- * and a light beside the count while one of them runs; its subagents are
+ * a light beside the count while one of them runs and a dot in it while one
+ * of them is unread (closed, it speaks for what it hides); its subagents are
  * rows of the same kind in a group beneath it, one step in (`depth`). A
  * subagent's row shows the subagent's avatar where the state dot was, the
- * label the Session tab gives it, and its state as an icon and in words:
+ * label the Session tab gives it, its state as an icon and in words, and
+ * the unread dot on the avatar's corner:
  * under its parent, and just the same where it is drawn alone (pinned, filed
  * in another project, its parent not loaded). Right Arrow opens a row and
  * then steps into it, Left Arrow closes it or steps out to its parent.
@@ -72,6 +74,7 @@ export function SessionRowLink({
   const open = useSessionTree((s) => (held ? !s.shut.has(row.key) : s.open.has(row.key)))
   const openRow = useSessionTree((s) => s.setOpen)
   const shutRow = useSessionTree((s) => s.setShut)
+  const unreadBelow = useSessionMarks((s) => (node ? treeHolds(node.children, s.unread) : false))
   const groupId = useId()
   const name = isSubagentRow(row) ? childLabel(row) : row.title
   const kids =
@@ -79,6 +82,7 @@ export function SessionRowLink({
       ? {
           count: node.childCount,
           running: node.childRunning,
+          unread: unreadBelow,
           open,
           groupId,
           // Held open by a search or a filter, a row closes for that search only.
@@ -108,6 +112,8 @@ export function SessionRowLink({
 interface RowKids {
   count: number
   running: boolean
+  /** One of them is unread. */
+  unread: boolean
   open: boolean
   groupId: string
   setOpen(open: boolean): void
@@ -207,7 +213,10 @@ function SessionRowItem({
   const statusText = status ? statusLabel(status) : ''
 
   const stateGlyph = status ? (
-    <SubagentAvatar seed={row.key} size={18} />
+    <span className="mac-session-face">
+      <SubagentAvatar seed={row.key} size={18} />
+      {unread ? <span className="mac-session-unread" aria-hidden /> : null}
+    </span>
   ) : live ? (
     <span className="mac-session-dot" data-live="true" aria-hidden />
   ) : pinned ? (
@@ -221,7 +230,9 @@ function SessionRowItem({
   // Open, the subagents are on screen themselves: the count is for a closed row.
   const kidsText =
     kids && !kids.open
-      ? subagentCount(kids.count) + (kids.running ? `, ${t('session.tree.running')}` : '')
+      ? subagentCount(kids.count) +
+        (kids.running ? `, ${t('session.tree.running')}` : '') +
+        (kids.unread ? `, ${t('session.tree.unread')}` : '')
       : ''
   const indent = { '--tree-indent': `${depth * TREE_INDENT}px` } as CSSProperties
 
@@ -291,10 +302,16 @@ function SessionRowItem({
           {stateGlyph}
           <span className="mac-session-title">
             {name}
-            {status ? <span className="sr-only">{`, ${statusText}`}</span> : null}
+            {status ? (
+              <span className="sr-only">
+                {`, ${statusText}`}
+                {unread ? `, ${t('session.unread')}` : ''}
+              </span>
+            ) : null}
           </span>
           {kidsText ? (
-            <span className="mac-session-kids" title={kidsText}>
+            <span className="mac-session-kids" title={kidsText} data-unread={kids?.unread}>
+              {kids?.unread ? <span className="mac-session-kids__unread" aria-hidden /> : null}
               <span aria-hidden>{kids?.count}</span>
               {kids?.running ? <span className="mac-session-kids__live" aria-hidden /> : null}
               <span className="sr-only">{kidsText}</span>
