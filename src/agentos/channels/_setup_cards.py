@@ -187,8 +187,10 @@ def build_card_text(
     risks = [str(item) for item in (view.get("risks") or [])]
     requester = view.get("requester") or {}
     facts: list[str] = [f"Requested by agent: {sanitize(requester.get('agentId') or 'unknown')}"]
-    facts.append(f"Changes ({len(operations)}):")
-    if not short:
+    if short:
+        facts.append(f"Changes: {len(operations)}")
+    else:
+        facts.append(f"Changes ({len(operations)}):")
         for index, operation in enumerate(operations, start=1):
             first, *rest = format_operation_lines(operation)
             facts.append(f"{index}. {first}")
@@ -198,8 +200,8 @@ def build_card_text(
             facts.extend(f"- {sanitize(item)}" for item in risks)
         else:
             facts.append("Risk notes: none flagged.")
-    else:
-        facts.append(f"Risk notes: {len(risks)}.")
+    if short:
+        facts.append(f"Risk notes: {len(risks)}")
     pending = decision_line is None
     if not pending:
         intro = "This proposal is closed. The buttons are gone."
