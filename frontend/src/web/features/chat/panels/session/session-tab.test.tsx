@@ -692,7 +692,7 @@ describe('Session tab: gateway fields', () => {
         added: 1,
         removed: 0,
         binary: false,
-        root: '/home/op/api',
+        root: '/srv/ws/api',
         root_label: 'api',
         display_path: 'api/src/a.py',
       },
@@ -702,7 +702,7 @@ describe('Session tab: gateway fields', () => {
         added: 3,
         removed: 0,
         binary: false,
-        root: '/home/op/web',
+        root: '/srv/ws/web',
         root_label: 'web',
         display_path: 'web/src/a.py',
       },
@@ -719,12 +719,12 @@ describe('Session tab: gateway fields', () => {
     ])
     await user.click(buttons[1]!)
     expect(await screen.findByRole('region', { name: 'Diff of web/src/a.py' })).toBeInTheDocument()
-    expect(document.body.textContent).not.toContain('/home/op')
+    expect(document.body.textContent).not.toContain('/srv/ws')
     // The request keeps the bare path and the root.
     expect(rpc.callsTo('checkpoints.diff').at(-1)).toEqual({
       key: PARENT,
       path: 'src/a.py',
-      root: '/home/op/web',
+      root: '/srv/ws/web',
     })
   })
 
