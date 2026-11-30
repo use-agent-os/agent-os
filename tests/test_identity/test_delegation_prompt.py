@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from agentos.agents import delegation
 from agentos.agents.delegation import delegation_targets, render_delegation_block
 from agentos.engine.runtime import TurnRunner
 from agentos.gateway.config import (
@@ -127,15 +127,26 @@ def test_the_coordinator_prompt_carries_the_block_and_others_do_not(tmp_path: Pa
     assert "## Delegation" not in _prompt(runner, "main")
 
 
-def test_prompts_without_a_delegation_mode_are_byte_identical(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+#: sha256 / length of the plain "coordinator" prompt below (workspace path masked), taken on
+#: ``main`` before the delegation seam existed. If an unrelated change to the base prompt
+#: moves it, regenerate it from that change's parent; a delegation change must never move it.
+_PLAIN_PROMPT_SHA256 = "1014fae814cf0fd132b1ddcc8d8129ca4279af37cf014623140e2df794e2adf9"
+_PLAIN_PROMPT_LENGTH = 3430
+
+
+def test_prompts_without_a_delegation_mode_match_the_pre_feature_snapshot(
+    tmp_path: Path,
 ) -> None:
-    """With no mode the block code is a no-op: same bytes as with it disabled outright."""
-    without_mode = _prompt(_runner(tmp_path, _team()), "coordinator")
-    monkeypatch.setattr(delegation, "render_delegation_block", lambda *a, **k: None)
-    disabled = _prompt(_runner(tmp_path, _team()), "coordinator")
-    assert without_mode == disabled
-    assert "Delegation" not in without_mode
+    """Pinned against bytes produced without any of the new code, not against itself."""
+    for config in (
+        GatewayConfig(agents=[AgentEntryConfig(id="coordinator")]),
+        _team(),  # allow_agents set, no mode: still the same prompt
+        _team(delegation_mode="off"),
+    ):
+        prompt = _prompt(_runner(tmp_path, config), "coordinator").replace(str(tmp_path), "<ws>")
+        assert len(prompt) == _PLAIN_PROMPT_LENGTH
+        assert hashlib.sha256(prompt.encode()).hexdigest() == _PLAIN_PROMPT_SHA256
+        assert "Delegation" not in prompt
 
 
 def test_the_block_is_the_only_difference_a_mode_makes(tmp_path: Path) -> None:

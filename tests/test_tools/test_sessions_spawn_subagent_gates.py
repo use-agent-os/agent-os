@@ -92,7 +92,7 @@ class _StubTaskRuntime:
 
 def _ctx(session_key: str = "agent:caller:main", agent_id: str = "caller") -> ToolContext:
     return ToolContext(
-                caller_kind=CallerKind.AGENT,
+        caller_kind=CallerKind.AGENT,
         subagent_depth=0,
         agent_id=agent_id,
         session_key=session_key,
@@ -436,3 +436,53 @@ async def test_team_specialists_own_subagent_session_cannot_reach_other_agents(t
         await _spawn(mgr, rt, caller="researcher", target="writer", depth=1, subagent=True)
     await _spawn(mgr, rt, caller="researcher", target="researcher", depth=1, subagent=True)
     assert len(rt.enqueued) == 1
+
+
+class _SendRuntime:
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    async def send(self, session_key, message, **_kwargs):
+        self.sent.append(session_key)
+        return type("Handle", (), {"task_id": "t-send"})()
+
+
+async def _send(mgr, rt, *, caller: str, target: str) -> str:
+    from types import SimpleNamespace
+
+    async def _get_session(key: str):
+        return SimpleNamespace(status="idle", session_key=key, spawned_by=None)
+
+    mgr.get_session = _get_session  # type: ignore[attr-defined]
+    sessions_tool.set_session_manager(mgr)
+    sessions_tool.set_task_runtime(rt)
+    token = current_tool_context.set(
+        ToolContext(
+            caller_kind=CallerKind.AGENT,
+            agent_id=caller,
+            session_key=f"agent:{caller}:main",
+            task_id="task-parent",
+        )
+    )
+    try:
+        return await sessions_tool.sessions_send(session_key=f"agent:{target}:main", message="hi")
+    finally:
+        current_tool_context.reset(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caller", ["researcher", "writer", "reviewer"])
+async def test_team_specialist_cannot_send_to_another_agent(tmp_path, caller: str) -> None:
+    mgr, rt = _team_manager(tmp_path), _SendRuntime()
+    for target in ("coordinator", "writer" if caller != "writer" else "researcher"):
+        with pytest.raises(Exception, match=r"Cross-agent send not allowed.*allow_agents=\[\]"):
+            await _send(mgr, rt, caller=caller, target=target)
+    assert rt.sent == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["researcher", "writer", "reviewer"])
+async def test_team_coordinator_may_send_to_each_specialist(tmp_path, target: str) -> None:
+    rt = _SendRuntime()
+    await _send(_team_manager(tmp_path), rt, caller="coordinator", target=target)
+    assert rt.sent == [f"agent:{target}:main"]
