@@ -10,6 +10,7 @@ root release README with task-oriented guides.
 ## Read First
 
 1. [`quickstart.md`](quickstart.md) - install, configure, run, and open the Web UI.
+   First job after install: [`first-job-telegram.md`](first-job-telegram.md).
 2. [`use-cases.md`](use-cases.md) - task-oriented recipes for common goals.
 3. [`gateway.md`](gateway.md) - gateway lifecycle, host/port, safety, and status.
 4. [`configuration.md`](configuration.md) - provider, router, search, channel,
