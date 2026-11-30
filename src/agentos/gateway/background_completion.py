@@ -301,6 +301,9 @@ class BackgroundCompletionManager:
             send_kwargs: dict[str, Any] = {
                 "provenance": provenance,
                 "stream_event_sink": stream_collector,
+                # The wake runs under the ceiling of the turn that started
+                # the background work, not the session's own envelope.
+                "origin_task_id": parent_task_id,
             }
             if idempotency_key:
                 send_kwargs["idempotency_key"] = idempotency_key

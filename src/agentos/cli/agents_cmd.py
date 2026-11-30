@@ -283,6 +283,11 @@ def agents_add(
         "--bind",
         help="Route a channel to this agent: TYPE[:ACCOUNT][:group=ID|:direct=ID]. Repeatable.",
     ),
+    skills: str | None = typer.Option(
+        None,
+        "--skills",
+        help='Comma-separated skills this agent is offered (default: all); "" for none.',
+    ),
     role: str | None = typer.Option(
         None,
         "--role",
@@ -305,6 +310,7 @@ def agents_add(
                 description=description or (template.description if template else None),
                 model=model,
                 workspace=str(workspace) if workspace is not None else None,
+                skills=None if skills is None else skills.split(","),
                 created_via="template" if template else "operator",
                 created_by=template.name if template else None,
             )

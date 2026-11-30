@@ -1532,6 +1532,7 @@ async def _dispatch_parent_wake(
             parent_session_key,
             wake.message,
             provenance=wake.provenance,
+            origin_task_id=parent_task_id,
         )
     except Exception:
         if group is not None:
@@ -1587,7 +1588,13 @@ async def _deliver_wake(
             idempotency_key=key,
         )
         return
-    await task_runtime.send(parent_session_key, message, provenance=provenance, idempotency_key=key)
+    await task_runtime.send(
+        parent_session_key,
+        message,
+        provenance=provenance,
+        idempotency_key=key,
+        origin_task_id=parent_task_id,
+    )
     await report(None)
 
 

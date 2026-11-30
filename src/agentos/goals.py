@@ -98,6 +98,10 @@ class Goal:
     next_step: str | None = None
     #: Why the goal is not active (``user``, ``gateway_restart``, ``errors`` ...).
     stop_reason: str | None = None
+    #: The authority ceiling (JSON route-metadata form) of the turn that set or
+    #: last refined the goal, when that turn ran on someone else's behalf. The
+    #: continuation turns run under it; ``None`` for a goal the operator set.
+    origin_authority: dict[str, Any] | None = None
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
 
@@ -339,7 +343,7 @@ class GoalStorage(Protocol):
 Judge = Callable[[Goal, str, str], Awaitable[str]]
 """``(goal, transcript_text, session_key) -> raw judge reply``."""
 Send = Callable[[str, str, dict[str, Any], str], Awaitable[Any]]
-"""``(session_key, text, provenance, idempotency_key)`` queues a turn."""
+"""``(session_key, text, provenance, idempotency_key[, authority=...])`` queues a turn."""
 Notify = Callable[[str, str, Goal], Awaitable[None]]
 """``(session_key, text, goal)`` posts a status message to the session."""
 ReadTranscript = Callable[[str, int], Awaitable[list[dict[str, Any]]]]
@@ -452,6 +456,7 @@ class GoalService:
         max_turns: int | None = None,
         budget_tokens: int | None = None,
         start: bool = True,
+        origin_authority: dict[str, Any] | None = None,
     ) -> Goal:
         """Replace the session's goal and (by default) queue its first turn."""
         objective = clean_objective(objective)
@@ -462,6 +467,7 @@ class GoalService:
                 max_turns=clamp_turns(max_turns, self._default_max_turns),
                 budget_tokens=budget_tokens,
                 token_baseline=await self._tokens_now(session_key) or 0,
+                origin_authority=origin_authority,
             )
             await self._save(session_key, goal)
         if start:
@@ -509,9 +515,21 @@ class GoalService:
             return existed
 
     async def agent_update(
-        self, session_key: str, *, objective: str | None = None, note: str | None = None
+        self,
+        session_key: str,
+        *,
+        objective: str | None = None,
+        note: str | None = None,
+        origin_authority: dict[str, Any] | None = None,
+        narrow: Callable[[dict[str, Any] | None, dict[str, Any]], dict[str, Any] | None]
+        | None = None,
     ) -> Goal:
-        """The agent's ``goal`` tool: refine the objective or leave a progress note."""
+        """The agent's ``goal`` tool: refine the objective or leave a progress note.
+
+        A refinement from a turn that carries a ceiling narrows the goal's own
+        (``narrow(current, new)``): text a restricted turn wrote never
+        continues with more authority.
+        """
         async with self._lock(session_key):
             goal = await self.get(session_key)
             if goal is None:
@@ -520,6 +538,12 @@ class GoalService:
                 goal.objective = clean_objective(objective)
             if note:
                 goal.next_step = " ".join(note.split())[:MAX_NOTE_CHARS]
+            if origin_authority is not None:
+                goal.origin_authority = (
+                    narrow(goal.origin_authority, origin_authority)
+                    if narrow is not None
+                    else origin_authority
+                )
             await self._save(session_key, goal)
             return goal
 
@@ -714,8 +738,11 @@ class GoalService:
             return
         text = build_continuation_message(goal, first=first)
         key = f"goal:{session_key}:{goal.created_at}:{goal.turns_used}:{goal.consecutive_errors}"
+        # Only a goal born in a delegated turn passes a ceiling, so a send hook
+        # that predates it keeps working.
+        extra = {"authority": goal.origin_authority} if goal.origin_authority else {}
         try:
-            await self._send(session_key, text, dict(CONTINUATION_PROVENANCE), key)
+            await self._send(session_key, text, dict(CONTINUATION_PROVENANCE), key, **extra)
         except Exception as exc:
             log.warning("goal.continuation_failed", session_key=session_key, error=str(exc))
             goal.status = PAUSED

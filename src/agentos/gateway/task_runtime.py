@@ -872,6 +872,7 @@ class TaskRuntime:
         *,
         idempotency_key: str | None = None,
         authority: ToolAuthority | None = None,
+        origin_task_id: str | None = None,
     ) -> TaskHandle:
         """Queue a follow-up turn on *session_key*.
 
@@ -882,8 +883,16 @@ class TaskRuntime:
         *authority* is the sending context's tool authority. The queued turn
         is clipped to it -- tools and elevation -- whatever the target
         session's own route would grant (see :mod:`agentos.tools.authority`).
+
+        *origin_task_id* names the turn this one is a consequence of (a
+        subagent or background-command wake wakes its parent's session): with
+        no explicit *authority*, the turn takes the ceiling that turn ran
+        under, from memory or the task ledger, so a wake never runs with more
+        than the turn that caused it. A turn without a ceiling adds none.
         """
         session_key = canonicalize_session_key(session_key)
+        if authority is None and origin_task_id:
+            authority = await self._task_ceiling(origin_task_id)
         if idempotency_key is None:
             return await self._send(
                 session_key, message, provenance, stream_event_sink, authority=authority
@@ -900,6 +909,23 @@ class TaskRuntime:
                 idempotency_key=idempotency_key,
                 authority=authority,
             )
+
+    async def _task_ceiling(self, task_id: str) -> ToolAuthority | None:
+        """The authority ceiling task *task_id* ran under, if it had one.
+
+        Read from the live task's route metadata, else from the ledger row's
+        stored metadata (the task may have finished, or the gateway restarted).
+        """
+        live = self._tasks.get(task_id)
+        if live is not None:
+            return authority_from_metadata(live.envelope.metadata)
+        # A ledger error propagates: the wake is retried (outbox) rather than
+        # sent without the ceiling it may owe.
+        row = await self._storage.get_agent_task(task_id)
+        details = getattr(row, "details", None)
+        if not isinstance(details, dict):
+            return None
+        return authority_from_metadata(details.get("metadata"))
 
     async def _send(
         self,
@@ -1572,6 +1598,15 @@ class TaskRuntime:
                 None,
             )
             if candidate is None:
+                return None
+            if authority_from_metadata(candidate.envelope.metadata) != authority_from_metadata(
+                envelope.metadata
+            ):
+                # Text from a turn with a different authority ceiling never
+                # joins a pending turn: the merged turn would run under the
+                # first one's ceiling (an operator's, or none) whoever wrote it.
+                # Turns without a ceiling (plain channel, web, cron) compare
+                # equal (None == None) and keep merging as before.
                 return None
             if (
                 no_memory_capture

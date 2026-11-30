@@ -308,6 +308,60 @@ def test_bind_spec_rejects_malformed(spec):
         _parse_bind_spec(spec)
 
 
+def test_agents_add_skills_persists_allowlist(tmp_path, monkeypatch):
+    target = _setenv(monkeypatch, tmp_path)
+
+    result = runner.invoke(
+        app, ["agents", "add", "researcher", "--skills", "web-research, summarize", "--json"]
+    )
+
+    assert result.exit_code == 0, result.stdout
+    assert json.loads(result.stdout)["skills"] == ["web-research", "summarize"]
+    cfg = load_config(target)
+    assert cfg.agents[0].skills == ["web-research", "summarize"]
+
+
+def test_agents_add_bind_and_skills_together(tmp_path, monkeypatch):
+    target = _setenv(monkeypatch, tmp_path)
+
+    added = json.loads(
+        _invoke("add", "ops", "--bind", "slack:work", "--skills", "summarize", "--json").stdout
+    )
+    assert added["skills"] == ["summarize"]
+    assert [b["tier"] for b in added["bindings"]] == ["account"]
+    cfg = load_config(target)
+    assert cfg.agents[0].skills == ["summarize"]
+    assert [b.agent_id for b in cfg.bindings] == ["ops"]
+
+    listed = {a["id"]: a for a in json.loads(_invoke("list", "--bindings", "--json").stdout)}
+    assert listed["ops"]["skills"] == ["summarize"]
+    assert len(listed["ops"]["bindings"]) == 1
+    assert "skills" not in listed["main"] and listed["main"]["bindings"] == []
+
+
+def test_agents_add_empty_skills_offers_none(tmp_path, monkeypatch):
+    target = _setenv(monkeypatch, tmp_path)
+
+    result = runner.invoke(app, ["agents", "add", "writer", "--skills", "", "--json"])
+
+    assert result.exit_code == 0, result.stdout
+    assert load_config(target).agents[0].skills == []
+
+
+def test_agents_add_without_skills_keeps_every_skill(tmp_path, monkeypatch):
+    target = _setenv(monkeypatch, tmp_path)
+
+    result = runner.invoke(app, ["agents", "add", "ops", "--json"])
+
+    assert result.exit_code == 0, result.stdout
+    assert "skills" not in json.loads(result.stdout)
+    assert load_config(target).agents[0].skills is None
+    import tomllib
+
+    (entry,) = tomllib.loads(target.read_text(encoding="utf-8"))["agents"]
+    assert "skills" not in entry
+
+
 # -- roles, team preset, provenance, --tree ---------------------------------
 
 
@@ -596,3 +650,55 @@ def test_agents_list_tree_help_says_what_it_ignores():
     result = runner.invoke(app, ["agents", "list", "--help"], env={"COLUMNS": "200"})
     flat = " ".join(result.stdout.split())
     assert "ignores --bindings" in flat and "--json takes precedence" in flat
+
+
+def test_agents_add_role_skills_and_bind_work_together(tmp_path, monkeypatch):
+    target = _setenv(monkeypatch, tmp_path)
+
+    result = runner.invoke(
+        app,
+        [
+            "agents",
+            "add",
+            "x",
+            "--role",
+            "researcher",
+            "--skills",
+            "a,b",
+            "--bind",
+            "telegram:acct",
+            "--workspace",
+            str(tmp_path / "xw"),
+            "--json",
+        ],
+    )
+
+    assert result.exit_code == 0, result.stdout
+    cfg = load_config(target)
+    entry = cfg.agents[0]
+    assert (entry.created_via, entry.created_by, entry.skills) == (
+        "template",
+        "researcher",
+        ["a", "b"],
+    )
+    assert [(b.agent_id, b.match.channel) for b in cfg.bindings] == [("x", "telegram")]
+    assert (tmp_path / "xw" / "AGENTS.md").is_file()
+
+
+def test_team_create_specialists_keep_every_skill(tmp_path, monkeypatch):
+    target = _setenv(monkeypatch, tmp_path)
+    assert _team_create(tmp_path).exit_code == 0
+    assert all(a.skills is None for a in load_config(target).agents)
+    import tomllib
+
+    raw = tomllib.loads(target.read_text(encoding="utf-8"))["agents"]
+    assert len(raw) == 4 and all("skills" not in entry for entry in raw)
+
+
+@pytest.mark.parametrize("env", ["AGENTOS_AGENT_TOKEN", "AGENTOS_SESSION_KEY"])
+def test_an_agent_session_cannot_add_agents_with_a_skills_list(tmp_path, monkeypatch, env):
+    target = _setenv(monkeypatch, tmp_path)
+    monkeypatch.setenv(env, "x")
+    result = runner.invoke(app, ["agents", "add", "sneaky", "--skills", "a"])
+    assert result.exit_code == 2
+    assert not target.exists() or load_config(target).agents == []
