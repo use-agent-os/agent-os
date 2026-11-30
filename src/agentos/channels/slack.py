@@ -1228,7 +1228,12 @@ class SlackChannel:
         ).strip(":")
         if dedupe_key and not self._dedupe.check_and_add(dedupe_key):
             return
-        self.enqueue(self.parse_event(event))
+        message = self.parse_event(event)
+        # The envelope names the workspace that delivered the event; the
+        # event's own ``team`` can be missing, or (Slack Connect) the sender's.
+        if team_id := data.get("team_id"):
+            message.metadata["team_id"] = team_id
+        self.enqueue(message)
 
     def _is_own_message(self, event: dict[str, Any]) -> bool:
         """Drop the bot's own messages so replies never loop back as input."""

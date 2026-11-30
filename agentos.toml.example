@@ -826,6 +826,32 @@ cron_default_mode = "bypass"            # off | bypass | full
 # groups_enabled = false
 # group_chat_ids = ["-1001234567890"]
 # group_mention_required = true
+# agent_id = "main"           # agent that answers this entry when no binding matches
+
+# Durable agents and routing bindings (see docs/agents.md#routing).
+# Manage them with `agentos agents add|bind|unbind|bindings`; restart the
+# gateway after a change.
+# [[agents]]
+# id = "ops"
+# workspace = "~/agents/ops"
+#
+# A binding sends part of a channel's traffic to an agent. Every match field
+# that is set must match; the most specific rule wins (peer, peer_kind,
+# guild_id, team_id, account, channel), then the first in this file.
+# [[bindings]]
+# agent_id = "ops"
+# comment = "Ops group on the personal bot"
+# [bindings.match]
+# channel = "telegram"        # channel entry type (required)
+# account = "personal"        # channel entry name; omit = every telegram entry
+# peer_kind = "group"         # group or direct
+# peer_id = "-1001234567890"  # group/channel id, or a DM sender id
+#
+# [[bindings]]
+# agent_id = "ops"
+# [bindings.match]
+# channel = "slack"
+# team_id = "T012345"         # one Slack workspace (guild_id = Discord guild)
 
 # [observability]
 # Prometheus metrics endpoint exposition, OTLP trace export, and log retention.
