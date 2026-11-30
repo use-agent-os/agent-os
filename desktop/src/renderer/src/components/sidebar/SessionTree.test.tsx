@@ -829,9 +829,9 @@ describe('unread subagents', () => {
   it('shows on the closed parent that a subagent under it is unread, at any depth', () => {
     useSessionMarks.setState({ unread: new Set([G]) })
     mount()
-    const pill = () => link('Launch plan review').querySelector('.mac-session-kids')!
-    expect(pill().querySelector('.mac-session-kids__unread')).not.toBeNull()
-    expect(pill()).toHaveAttribute('title', '6 subagents, running, unread')
+    const pill = (name: string) => link(name).querySelector('.mac-session-kids')
+    expect(pill('Launch plan review')).toHaveAttribute('data-unread', 'true')
+    expect(pill('Launch plan review')).toHaveAttribute('title', '6 subagents, running, unread')
     expect(
       within(link('Launch plan review')).getByText('6 subagents, running, unread'),
     ).toBeInTheDocument()
@@ -839,13 +839,15 @@ describe('unread subagents', () => {
     expect(link('Launch plan review')).toHaveAttribute('data-unread', 'false')
     // Opened, the mark moves down to the closed row that still hides it.
     fireEvent.click(twist('Launch plan review'))
-    expect(link('Launch plan review').querySelector('.mac-session-kids')).toBeNull()
-    const inner = link('Draft the migration guide').querySelector('.mac-session-kids')!
-    expect(inner.querySelector('.mac-session-kids__unread')).not.toBeNull()
-    expect(inner).toHaveAttribute('title', '1 subagent, running, unread')
+    expect(pill('Launch plan review')).toBeNull()
+    expect(pill('Draft the migration guide')).toHaveAttribute('data-unread', 'true')
+    expect(pill('Draft the migration guide')).toHaveAttribute(
+      'title',
+      '1 subagent, running, unread',
+    )
     // Opened in turn, it is on the unread row itself and nowhere above it.
     fireEvent.click(twist('Draft the migration guide'))
-    expect(document.querySelectorAll('.mac-session-kids__unread')).toHaveLength(0)
+    expect(document.querySelectorAll('.mac-session-kids[data-unread="true"]')).toHaveLength(0)
     expect(unreadDot('Check the samples in the guide')).not.toBeNull()
   })
 
@@ -853,8 +855,22 @@ describe('unread subagents', () => {
     useSessionMarks.setState({ unread: new Set([OTHER]) })
     mount()
     const pill = link('Launch plan review').querySelector('.mac-session-kids')!
-    expect(pill.querySelector('.mac-session-kids__unread')).toBeNull()
+    expect(pill).toHaveAttribute('data-unread', 'false')
     expect(pill).toHaveAttribute('title', '6 subagents, running')
+  })
+
+  it('draws both marks: the count on the accent’s tint, the dot on the avatar’s corner', () => {
+    const css = readFileSync('src/renderer/src/theme/tokens.css', 'utf8')
+    const rule = (selector: string) =>
+      css.match(
+        new RegExp(`\\n  ${selector.replace(/[.[\]'=]/g, '\\$&')} \\{[\\s\\S]*?\\n  \\}`),
+      )?.[0] ?? ''
+    expect(rule(".mac-session-kids[data-unread='true']")).toMatch(/background: .*var\(--primary\)/)
+    expect(rule(".mac-session-kids[data-unread='true']")).toMatch(/font-weight: 600;/)
+    const dot = css.match(/\n  \.mac-session-unread \{[\s\S]*?\n  \}/g)?.join('') ?? ''
+    expect(dot).toMatch(/background: var\(--primary\);/)
+    expect(dot).toMatch(/width: 6px;/)
+    expect(dot).toMatch(/position: absolute;/)
   })
 })
 

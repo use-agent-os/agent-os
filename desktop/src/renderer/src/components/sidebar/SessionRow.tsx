@@ -49,8 +49,8 @@ const STATUS_ICON = { queued: Clock3, done: Check, failed: X, cancelled: Ban } a
  * selection of several opens the menu for all of them.
  *
  * A session with subagents has a disclosure at its left edge, their count,
- * a light beside the count while one of them runs and a dot in it while one
- * of them is unread (closed, it speaks for what it hides); its subagents are
+ * a light beside the count while one of them runs, and the count tinted
+ * while one of them is unread (closed, it speaks for what it hides); its subagents are
  * rows of the same kind in a group beneath it, one step in (`depth`). A
  * subagent's row shows the subagent's avatar where the state dot was, the
  * label the Session tab gives it, its state as an icon and in words, and
@@ -331,7 +331,6 @@ function SessionRowItem({
           </span>
           {kidsText ? (
             <span className="mac-session-kids" title={kidsText} data-unread={kids?.unread}>
-              {kids?.unread ? <span className="mac-session-kids__unread" aria-hidden /> : null}
               <span aria-hidden>{kids?.count}</span>
               {kids?.running ? <span className="mac-session-kids__live" aria-hidden /> : null}
               <span className="sr-only">{kidsText}</span>

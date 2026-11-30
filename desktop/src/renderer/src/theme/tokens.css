@@ -728,13 +728,14 @@
     color: var(--muted-foreground);
     background: color-mix(in srgb, var(--foreground) 9%, transparent);
   }
-  /* A closed parent speaks for the unread rows it hides: a still dot before
-     the count (the running light pulses, after it). */
+  /* A closed parent speaks for the unread rows it hides: the count is set
+     in bold on the accent's tint. Not another dot: the running light is
+     one, in the same colour. */
   .mac-session-kids[data-unread='true'] {
     font-weight: 600;
     color: var(--foreground);
+    background: color-mix(in srgb, var(--primary) 34%, transparent);
   }
-  .mac-session-kids__unread,
   .mac-session-unread {
     width: 6px;
     height: 6px;
