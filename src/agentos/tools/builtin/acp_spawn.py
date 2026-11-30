@@ -29,6 +29,7 @@ from agentos.acp.registry import get_harness, normalize_agent_id
 from agentos.acp.types import AcpAgentNotAllowedError, AcpError
 from agentos.gateway.acp_wiring import acp_config_of, acp_state_dir
 from agentos.session.keys import build_acp_session_key, is_acp_key, parse_agent_id
+from agentos.tools import output_schema as output_schema_mod
 from agentos.tools.types import SafeToolError, ToolError, current_tool_context
 
 log = structlog.get_logger("agentos.tools.acp_spawn")
@@ -317,6 +318,7 @@ async def spawn_acp_session(
     worktree_name: str | None = None,
     worktree_base_ref: str | None = None,
     model: str | None = None,
+    output_schema: dict[str, Any] | None = None,
 ) -> str:
     from agentos.acp.manager import agent_display_name, get_acp_manager
     from agentos.gateway.routing import build_subagent_route_envelope
@@ -421,6 +423,9 @@ async def spawn_acp_session(
         origin["harness_mode"] = harness_mode
     if model:
         origin["model"] = model
+    if output_schema is not None:
+        origin[output_schema_mod.ORIGIN_KEY] = output_schema
+        task = output_schema_mod.with_schema_instructions(task, output_schema)
     if resume_origin is not None:
         # The harness session id itself, even when the caller named the record.
         origin["resume_session_id"] = resume_origin.get("acp_session_id") or resume_session_id

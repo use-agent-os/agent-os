@@ -22,6 +22,7 @@ from agentos.session.keys import (
     parse_agent_id,
 )
 from agentos.session.naming import normalize_session_name
+from agentos.tools import output_schema as output_schema_mod
 from agentos.tools.authority import authority_from_context, authority_restricted
 from agentos.tools.policy_runtime import private_memory_read_tools_blocked
 from agentos.tools.registry import tool
@@ -46,6 +47,24 @@ _SUBAGENT_SYSTEM_PROMPT = (
     "You are a subagent. Execute the delegated task faithfully and return "
     "a structured result to your parent session."
 )
+
+
+def _checked_output_schema(value: dict[str, Any] | str | None) -> dict[str, Any] | None:
+    """The validated ``output_schema`` argument, or ``None`` when absent.
+
+    A model sometimes passes the schema as a JSON string; accept that.
+    """
+    if value is None or value == "" or value == {}:
+        return None
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError as exc:
+            raise ToolError("output_schema must be a JSON Schema object") from exc
+    try:
+        return output_schema_mod.validate_output_schema(value)
+    except output_schema_mod.OutputSchemaError as exc:
+        raise ToolError(str(exc)) from exc
 
 
 def _is_bare_sentinel_task(task: str) -> bool:
@@ -550,6 +569,15 @@ async def _check_send_authority(ctx: ToolContext | None, session_key: str) -> No
             "type": "string",
             "description": "runtime=acp + worktree: ref to branch from (default HEAD).",
         },
+        "output_schema": {
+            "type": "object",
+            "description": (
+                "JSON Schema the child's final answer must satisfy. The child is told to end "
+                "with a matching JSON value; a mismatch gets one automatic correction turn "
+                "(native subagents). The completion then carries schema_valid and "
+                "structured_result (or schema_errors with the raw text). Max 8,000 characters."
+            ),
+        },
     },
     required=["task"],
 )
@@ -566,9 +594,11 @@ async def sessions_spawn(
     worktree: bool = False,
     worktree_name: str | None = None,
     worktree_base_ref: str | None = None,
+    output_schema: dict[str, Any] | str | None = None,
 ) -> str:
     if not task:
         raise ToolError("Task must not be empty")
+    schema = _checked_output_schema(output_schema)
     spawn_runtime = (runtime or "subagent").strip().lower()
     if spawn_runtime == "acp":
         from agentos.tools.builtin.acp_spawn import spawn_acp_session
@@ -584,6 +614,7 @@ async def sessions_spawn(
             worktree_name=worktree_name,
             worktree_base_ref=worktree_base_ref,
             model=model,
+            output_schema=schema,
         )
     if spawn_runtime != "subagent":
         raise ToolError("runtime must be 'subagent' or 'acp'")
@@ -673,6 +704,8 @@ async def sessions_spawn(
         grounded_task = (
             _SUBAGENT_SYSTEM_PROMPT + "\n\n" + _normalize_subagent_task_for_execution(task)
         )
+        if schema is not None:
+            grounded_task = output_schema_mod.with_schema_instructions(grounded_task, schema)
         create_kwargs = {
             "session_key": session_key,
             "agent_id": resolved_agent_id,
@@ -686,6 +719,7 @@ async def sessions_spawn(
                 "parent_task_id": parent_task_id,
                 "task": task,
                 "execution_task": grounded_task,
+                **({output_schema_mod.ORIGIN_KEY: schema} if schema is not None else {}),
             },
         }
         # ── max_children gate + create are serialized per parent session
@@ -923,13 +957,17 @@ async def sessions_history(
         if row_is_acp(session):
             # Tool bodies clipped so the harness's own text survives truncation.
             messages = compact_acp_history(list(messages or []))
-        return json.dumps(
-            {
-                "session_key": session_key,
-                "message_count": len(messages),
-                "messages": messages,
-            }
+        history: dict[str, Any] = {
+            "session_key": session_key,
+            "message_count": len(messages),
+            "messages": messages,
+        }
+        from agentos.gateway.subagent_announce import structured_output_fields
+
+        history.update(
+            await structured_output_fields(session, session_manager=mgr, acp=row_is_acp(session))
         )
+        return json.dumps(history)
     except ToolError:
         raise
     except (ImportError, AttributeError, NotImplementedError) as exc:

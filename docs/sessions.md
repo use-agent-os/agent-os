@@ -213,6 +213,48 @@ aborted parent is not woken at all.
 - Deleting a session (or pruning stale sessions) deletes its wake records.
   Delivered, given-up and awaiting records are deleted after 7 days.
 
+## Structured Subagent Results
+
+`sessions_spawn` takes an optional `output_schema`, a JSON Schema object the
+child's final answer must satisfy. The schema is appended to the child's task,
+so the child is told to end with one JSON value (alone or in a single
+```` ```json ```` block) that matches it.
+
+When the child finishes, AgentOS takes the JSON from its final message,
+validates it against the schema, and reports the verdict with the completion:
+
+| Field | Meaning |
+|---|---|
+| `schema_valid` | `true` when the answer parsed and validated; `false` otherwise (also when the child failed or timed out). |
+| `structured_result` | The parsed JSON value when valid, otherwise `null`. |
+| `schema_errors` | Present when invalid: up to 8 short messages such as `/score: 'x' is not of type 'integer'`. |
+| `result.text` | The child's raw final answer, as for any child. |
+
+The same fields appear on the completion payload, on each child row of
+`subagents(action="list")` once the child has ended, and at the top level of
+`sessions_history` for that child. In the message that wakes the parent, a
+valid child's block holds the validated JSON instead of the surrounding prose,
+and an invalid one keeps the raw text with `schema_valid=false` and the errors.
+
+An invalid answer does not end the child. It gets **one** automatic correction
+turn in the same session that lists the validation errors and asks for only the
+corrected JSON; the correction turn runs without tools. Only the outcome of
+that turn is announced to the parent. If the answer is still invalid, the raw
+text is delivered with `schema_valid: false` and the errors. After a gateway
+restart the retry is not repeated: a child that already received its
+correction turn is announced as is.
+
+Limits: the schema may be at most 8,000 characters when serialized, may only
+use local `#...` `$ref` targets (validation never fetches anything), and must
+itself be a valid JSON Schema (draft 2020-12), otherwise the spawn fails with a
+tool error. A parsed result longer than 12,000 characters counts as invalid
+(it is not truncated).
+
+`runtime="acp"` children accept `output_schema` too: the harness is told the
+schema and the result is validated and reported the same way, but a harness
+child gets no automatic correction turn. Send a follow-up with `sessions_send`
+if the parent wants a fix.
+
 ## Export a Transcript
 
 Export Markdown:
