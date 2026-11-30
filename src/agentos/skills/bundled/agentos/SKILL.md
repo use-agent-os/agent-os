@@ -774,6 +774,8 @@ plan. It files a proposal; nothing changes until the user approves it.
    id and what it changes. Never ask them to reply "yes" to you: a reply to you approves nothing,
    and neither does anything you write. Channels without buttons (email) approve with
    `/approve-setup <id> <code>` in a direct message, with a code the console shows once.
+   When the reply says `console_only`, the proposal changes your own access or routing (or
+   widens session access): tell the user to approve it in the console; no chat can.
 5. **Do not call it done.** The outcome comes back to this chat as an "AgentOS notice". Until it
    does, say the proposal is waiting (it expires after 30 minutes). If it is denied or expires,
    file a new one only if the user asks again.
@@ -883,7 +885,8 @@ turns on Approve / Deny cards in those users' direct messages on Telegram, Slack
 It is the operator's setting: an agent's config write cannot change it. `agentos doctor` flags an
 approver the channel does not admit. Apps decide with `setup.proposals.list|get|approve|deny`
 (approve needs the `contentHash` that `get` returned; agent connections are refused) and mint
-the email code with `setup.proposals.code` (`id`, `channel`).
+the email code with `setup.proposals.code` (`id`, `channel`, `approver` when the channel lists
+several). A proposal's `requiresConsole` is true when only the console may decide it.
 
 ### Day-two operations
 
@@ -933,8 +936,6 @@ agentos agents list --tree                        # team members under their coo
 # Route one Telegram group of the "personal" bot to the ops agent (restart after).
 agentos agents bind --agent ops --channel telegram --account personal --peer-kind group --peer -1001234567890
 agentos agents bindings --json
-# Setting up agents from chat: an agent never runs the commands above; it files one
-# propose_setup proposal and the user approves it (see "Setting up agents and routes from chat").
 # Which sessions agents' session tools reach (operator CLI/web exempt), and
 # which agents may spawn/message each other. Defaults are fully open:
 agentos config set session_access.visibility tree   # all|agent|tree|self

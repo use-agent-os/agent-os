@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS setup_proposals (
     affected TEXT NOT NULL DEFAULT '{}',
     requester TEXT NOT NULL DEFAULT '{}',
     requester_agent_id TEXT NOT NULL DEFAULT '',
+    requires_console INTEGER NOT NULL DEFAULT 0,
     base_revision TEXT NOT NULL,
     content_hash TEXT NOT NULL,
     created_at INTEGER NOT NULL,

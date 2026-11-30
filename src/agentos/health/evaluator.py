@@ -1492,35 +1492,47 @@ def valid_setup_approver_id(kind: str, value: str) -> bool:
 
 
 def _is_admitted_sender(
-    entry: dict[str, Any], sender: str, paired: Callable[[str, str], bool]
+    entry: dict[str, Any], sender: str, paired: Callable[[str, str], bool | None]
 ) -> bool:
-    """Whether *sender* passes the channel's own sender admission."""
+    """Whether *sender* passes the channel's own sender admission.
+
+    ``True`` also when that cannot be told: a pairing store that failed to answer is not
+    evidence that the sender is refused, and a warning built on it would be a false one.
+    """
     kind = entry.get("type")
     if kind == "email":
-        return sender.lower() in {str(item).lower() for item in entry.get("allowed_senders") or ()}
-    if sender in {str(item) for item in entry.get("allowed_user_ids") or ()}:
+        return sender.lower() in {
+            str(item).strip().lower() for item in entry.get("allowed_senders") or ()
+        }
+    if sender in {str(item).strip() for item in entry.get("allowed_user_ids") or ()}:
         return True
     pairing = kind == "telegram" or entry.get("pairing_enabled") is True
-    return pairing and paired(str(entry.get("name") or ""), sender)
+    if not pairing:
+        return False
+    answer = paired(str(entry.get("name") or ""), sender)
+    return answer is None or answer
 
 
-def pairing_grant_lookup() -> Callable[[str, str], bool]:
-    """A ``paired(channel, sender)`` check over the shared pairing store; false on a store error."""
+def pairing_grant_lookup() -> Callable[[str, str], bool | None]:
+    """A ``paired(channel, sender)`` check over the shared pairing store.
+
+    ``None`` when the store cannot be read: the caller must not take that for "not paired".
+    """
     from agentos.channel_pairing import ChannelPairingStore, PairingStoreError
 
     store = ChannelPairingStore()
 
-    def paired(channel: str, sender: str) -> bool:
+    def paired(channel: str, sender: str) -> bool | None:
         try:
             return store.admission(channel, sender) is not None
         except PairingStoreError:
-            return False
+            return None
 
     return paired
 
 
 def setup_approver_findings(
-    entries: list[dict[str, Any]], *, paired: Callable[[str, str], bool]
+    entries: list[dict[str, Any]], *, paired: Callable[[str, str], bool | None]
 ) -> list[HealthFinding]:
     """Warn about ``setup_approvers`` that cannot work as written.
 

@@ -129,6 +129,8 @@ class SlackChannel:
     name: str = "slack"
     sender_id: str = "slack-user"
     bot_user_id: str | None = None
+    #: The workspace this bot belongs to (from ``auth.test``); setup card presses must match it.
+    team_id: str | None = None
     reply_in_thread: bool = False
     signing_secret: str | None = None
     status_reactions_enabled: bool = False
@@ -830,6 +832,7 @@ class SlackChannel:
         if not data.get("ok"):
             raise SlackAuthError(data.get("error", "unknown auth error"))
         self.bot_user_id = data["user_id"]
+        self.team_id = data.get("team_id") or self.team_id
         try:
             await self.register_native_slash_commands()
         except (httpx.HTTPError, SlackManifestError, ValueError) as exc:
@@ -1097,8 +1100,15 @@ class SlackChannel:
 
         user_id = str((payload.get("user") or {}).get("id") or "")
         channel_id = str((payload.get("channel") or {}).get("id") or "")
-        # Slack direct-message conversation ids start with D; C and G are channels and groups.
+        # Slack direct-message conversation ids start with D; C and G are channels and groups
+        # (a multi-person DM is a G or C conversation, never a D).
         is_dm = channel_id.startswith("D") and bool(user_id)
+        # The press must come from this bot's own workspace: with Slack Connect a user id
+        # from another workspace can collide with an approver's.
+        press_team = str((payload.get("team") or {}).get("id") or "")
+        if not self.team_id or press_team != self.team_id:
+            log.warning("slack.setup_press_wrong_team", user_id=user_id)
+            is_dm = False
         admitted = self.evaluate_access(
             IncomingMessage(sender_id=user_id, channel_id=channel_id, content=""),
             is_group=not is_dm,

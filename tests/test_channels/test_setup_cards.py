@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 import pytest
@@ -81,11 +80,40 @@ def test_anything_but_a_strict_token_is_not_a_press(value: Any) -> None:
     assert cards.parse_button_token(value) is None
 
 
-def test_sanitize_strips_control_and_bidi_characters_and_truncates() -> None:
-    out = cards.sanitize("a\x00b\x07c‮d\n\ne" + "x" * 500, 40)
+def test_sanitize_strips_control_and_bidi_characters_and_never_cuts() -> None:
+    out = cards.sanitize("a\x00b\x07c\u202ed\n\ne" + "x" * 500)
 
-    assert "\x00" not in out and "‮" not in out and "\n" not in out
-    assert len(out) <= 40 + 1 and out.endswith("…")
+    assert "\x00" not in out and "\u202e" not in out and "\n" not in out
+    assert out.endswith("x" * 500) and "…" not in out
+
+
+@pytest.mark.parametrize(
+    "char",
+    [
+        "\u200b",  # zero-width space
+        "\u200c",  # zero-width non-joiner
+        "\u200d",  # zero-width joiner
+        "\u200e",  # left-to-right mark
+        "\u200f",  # right-to-left mark
+        "\u061c",  # Arabic letter mark
+        "\u2060",  # word joiner
+        "\u2064",  # invisible plus
+        "\ufeff",  # byte order mark
+        "\u00ad",  # soft hyphen
+        "\u202a",  # LRE
+        "\u2066",  # LRI
+        "\u2028",  # line separator
+        "\u2029",  # paragraph separator
+        "\U000e0041",  # tag latin capital A
+        "\U000e007f",  # cancel tag
+        "\x85",  # next line
+        "\x1b",  # escape
+    ],
+)
+def test_sanitize_removes_every_invisible_character_category(char: str) -> None:
+    out = cards.sanitize(f"Approve{char}this{char}one")
+
+    assert out == "Approve this one"
 
 
 def test_defang_breaks_mentions_hashtags_and_links() -> None:
@@ -151,9 +179,22 @@ def test_a_long_proposal_stays_within_every_platform_limit(size: int) -> None:
         risks=[big] * size,
     )
 
-    assert len(cards.telegram_card(view, "1")["text"]) < 4096
-    assert len(cards.discord_card(view)["content"]) <= 2000
-    assert len(json.dumps(cards.slack_card(view, "U1")["blocks"][1])) < 3200
+    telegram = cards.telegram_card(view, "1")
+    discord = cards.discord_card(view)
+    slack = cards.slack_card(view, "U1")
+    assert len(telegram["text"]) <= 4096
+    assert len(discord["content"]) <= 2000
+    assert len(slack["blocks"][1]["text"]["text"]) <= 3000
+    # Too large to read in full: no way to approve it from here, and the card says so.
+    assert "reply_markup" not in telegram
+    assert discord["components"] == []
+    assert [b["type"] for b in slack["blocks"]] == ["header", "section"]
+    for text in (
+        telegram["text"],
+        discord["content"],
+        slack["blocks"][1]["text"]["text"],
+    ):
+        assert "too large for chat" in text and "AgentOS console" in text
 
 
 @pytest.mark.parametrize(
@@ -189,3 +230,135 @@ def test_the_closing_line_names_the_channel_user_who_decided() -> None:
 
     assert cards.decision_line(view) == "Approved by slack user U1. The changes were applied."
     assert cards.decision_line(_view()) is None
+
+
+# ── Nothing is cut; what does not fit has no buttons ────────────────────────────
+
+
+def _padded(target: int, render: Any) -> dict[str, Any]:
+    """A view whose rendered card is exactly *target* units long (plain ASCII filler)."""
+    base = len(render(_plain_view(0)))
+    return _plain_view(target - base)
+
+
+def _plain_view(filler: int) -> dict[str, Any]:
+    return _view(
+        summary="s",
+        operations=[{"op": "agent.set", "agent_id": "research", "model": "m" * filler}],
+        risks=[],
+    )
+
+
+def test_a_long_allow_agents_list_is_shown_in_full_or_the_card_has_no_buttons() -> None:
+    agents = [f"agent-{i:03d}" for i in range(40)]
+    view = _view(
+        operations=[{"op": "agent.set", "agent_id": "coordinator", "allow_agents": agents}],
+        risks=[f"lets coordinator hand work to {', '.join(agents)}"],
+    )
+
+    text = cards.telegram_card(view, "1")
+    assert "reply_markup" in text  # it fits, so it is offered...
+    assert all(name in text["text"] for name in agents)  # ...with every name on the card
+    assert "…" not in text["text"] and "more" not in text["text"]
+
+    huge = _view(
+        operations=[
+            {
+                "op": "agent.set",
+                "agent_id": "coordinator",
+                "allow_agents": [f"agent-{i:05d}" for i in range(600)],
+            }
+        ],
+        risks=[],
+    )
+    for payload in (cards.telegram_card(huge, "1"), cards.discord_card(huge)):
+        assert "reply_markup" not in payload and payload.get("components", []) == []
+    assert "agent-00599" not in cards.telegram_card(huge, "1")["text"]  # not shown half-way either
+
+
+def test_every_operation_and_risk_note_is_listed_not_just_the_first_ones() -> None:
+    operations = [{"op": "agent.create", "agent_id": f"a{i}"} for i in range(10)]
+    risks = [f"risk number {i}" for i in range(9)]
+
+    text = cards.telegram_card(_view(operations=operations, risks=risks), "1")["text"]
+
+    assert "10. agent.create" in text
+    assert "risk number 8" in text and "more in the console" not in text
+
+
+def test_each_operation_field_is_its_own_line() -> None:
+    lines = cards.format_operation_lines(
+        {"op": "agent.set", "agent_id": "ops", "allow_agents": ["a", "b"], "model": "x"}
+    )
+
+    assert lines == ["agent.set", "    agent_id=ops", "    allow_agents=[a, b]", "    model=x"]
+
+
+def test_a_long_field_value_is_not_cut_at_200_characters() -> None:
+    value = "x" * 700
+    view = _view(operations=[{"op": "agent.create", "agent_id": "a", "name": value}], risks=[])
+
+    assert value in cards.telegram_card(view, "1")["text"]
+
+
+def test_telegram_keeps_its_buttons_at_the_4096_boundary_and_drops_them_one_over() -> None:
+    at_limit = _padded(4096, lambda v: cards.telegram_card(v, "1")["text"])
+    over = _plain_view(len(at_limit["operations"][0]["model"]) + 1)
+
+    kept = cards.telegram_card(at_limit, "1")
+    dropped = cards.telegram_card(over, "1")
+
+    assert len(kept["text"]) == 4096 and "reply_markup" in kept
+    assert len(dropped["text"]) < 4096 and "reply_markup" not in dropped
+    assert "too large for chat" in dropped["text"]
+
+
+def test_discord_keeps_its_buttons_at_2000_and_slack_at_3000_and_drops_them_one_over() -> None:
+    d_ok = cards.discord_card(_padded(2000, lambda v: cards.discord_card(v)["content"]))
+    s_ok = cards.slack_card(
+        _padded(3000, lambda v: cards.slack_card(v, "U")["blocks"][1]["text"]["text"]), "U"
+    )
+    assert len(d_ok["content"]) == 2000 and d_ok["components"]
+    assert len(s_ok["blocks"][1]["text"]["text"]) == 3000 and len(s_ok["blocks"]) == 3
+
+    d_over = cards.discord_card(_plain_view(2000))
+    assert d_over["components"] == [] and "too large for chat" in d_over["content"]
+    s_over = cards.slack_card(_plain_view(3000), "U")
+    assert (
+        len(s_over["blocks"]) == 2 and "too large for chat" in s_over["blocks"][1]["text"]["text"]
+    )
+
+
+def test_defang_is_counted_in_the_limit() -> None:
+    # "@" becomes two characters on the card: 2000 of them cannot fit a 4,096 limit.
+    view = _view(operations=[{"op": "agent.create", "agent_id": "a", "name": "@" * 2100}], risks=[])
+
+    payload = cards.telegram_card(view, "1")
+
+    assert "reply_markup" not in payload and len(payload["text"]) <= 4096
+
+
+def test_a_proposal_that_needs_the_console_has_cards_without_buttons_on_every_platform() -> None:
+    view = _view(requiresConsole=True, summary="s")
+
+    telegram, discord, slack = (
+        cards.telegram_card(view, "1"),
+        cards.discord_card(view),
+        cards.slack_card(view, "U"),
+    )
+
+    assert "reply_markup" not in telegram and discord["components"] == []
+    assert [b["type"] for b in slack["blocks"]] == ["header", "section"]
+    for text in (telegram["text"], discord["content"], slack["blocks"][1]["text"]["text"]):
+        assert "cannot be approved from chat" in text and "AgentOS console" in text
+        assert "press Approve" not in text
+    # The card still lists what it would change: the operator reads it, then goes to the console.
+    assert "agent.create" in telegram["text"]
+
+
+def test_a_setup_token_is_recognised_in_any_interactive_payload() -> None:
+    token = cards.button_token(cards.APPROVE, PID, DIGEST)
+
+    assert cards.carries_setup_token({"inline_keyboard": [[{"callback_data": token}]]})
+    assert cards.carries_setup_token([{"type": 1, "components": [{"custom_id": token}]}])
+    assert not cards.carries_setup_token({"inline_keyboard": [[{"callback_data": "approve:x"}]]})

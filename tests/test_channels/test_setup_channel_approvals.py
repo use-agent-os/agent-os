@@ -75,8 +75,8 @@ async def test_the_card_has_fixed_wording_the_id_the_ops_the_risks_and_the_expir
 
     assert text.startswith(f"AgentOS setup proposal {view['id']}\nNothing changes until you press")
     assert "Replying yes, or any other message, does not approve it." in text
-    assert "1. team.create prefix=research" in text
-    assert "2. binding.add agent_id=research-coordinator" in text
+    assert "1. team.create\n       prefix=research" in text
+    assert "2. binding.add\n       agent_id=research-coordinator" in text
     assert "Risk notes:" in text
     assert "Expires 2025-06-15 15:36 UTC." in text
     # The agent's words come last, under a line that says so.
@@ -115,7 +115,7 @@ async def test_no_approvers_means_no_cards_and_no_traffic(
     try:
         view = await rig.file()
         assert rig.http.calls == []
-        assert rig.approvals.approval_channels() == []
+        assert rig.approvals.approval_channels() == {"buttons": [], "codes": []}
         assert await _status(rig, view) == "pending"
     finally:
         await rig.close()
@@ -470,8 +470,6 @@ class _Chan:
         "approve",
         "Approve it please",
         "approve-setup sp_0123456789abcdef ABCD-EFGH",
-        "/approve-setup",
-        "/approve-setup sp_0123456789abcdef",
         "ok go ahead and approve sp_0123456789abcdef",
     ],
 )
@@ -482,9 +480,11 @@ async def test_free_text_never_approves(rig: Rig, text: str) -> None:
         sender_id="boss@example.com", channel_id="t1", content=text, metadata={"is_group": False}
     )
 
-    handled = await _answer_setup_code_command(channel, message, None)
+    handled = await _answer_setup_code_command(
+        channel, message, "agent:main:mail:direct:boss@example.com", None
+    )
 
-    assert handled is False
+    assert handled is False  # not the command: it goes on to the agent like any message
     assert channel.sent == []
     assert await _status(rig, view) == "pending"
 
@@ -519,7 +519,15 @@ async def test_the_proposing_tool_tells_the_agent_where_to_approve(rig: Rig) -> 
         current_tool_context.reset(token)
         setup_tool.set_setup_proposals(None)
 
-    assert reply["approve_in"] == ["telegram", "slack", "discord", "mail"]
+    assert reply["approve_in"] == ["console", "telegram", "slack", "discord", "mail"]
+    assert reply["console_only"] is False
+    # Buttons on the three platforms that have them; a code (not buttons) on email.
+    assert (
+        "on telegram, slack, discord (a card with Approve and Deny buttons)"
+        in (reply["instruction"])
+    )
+    assert "on mail with a one-time code the console shows them" in reply["instruction"]
+    assert "mail (a card" not in reply["instruction"]
     assert "direct message" in reply["instruction"]
     assert "does not approve anything" in reply["instruction"]
 

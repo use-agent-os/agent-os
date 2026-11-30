@@ -22,20 +22,22 @@ _ERROR_CODES: dict[str, str] = {
     "already_decided": "setup.already_decided",
     "expired": "setup.expired",
     "no_approvers": "setup.no_approvers",
+    "approver_required": "setup.approver_required",
     "code_limit": "setup.code_limit",
     "unavailable": "setup.unavailable",
+    "console_required": "setup.console_required",
 }
 
 
 @_d.method("setup.proposals.code")
 async def _handle_setup_proposals_code(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     """Mint a one-time code. Params: ``id``, ``channel`` (with setup approvers), ``approver?``."""
-    from agentos.gateway.rpc_setup import _decider, _proposal_id
+    from agentos.gateway.rpc_setup import proposal_id_param, require_operator
     from agentos.gateway.setup_channels import get_setup_channel_approvals
     from agentos.gateway.setup_proposals import SetupProposalError
 
-    _decider(ctx, "Issuing a setup approval code")
-    proposal_id = _proposal_id(params)
+    require_operator(ctx, "Issuing a setup approval code")
+    proposal_id = proposal_id_param(params)
     channel = params.get("channel") if isinstance(params, dict) else None
     if not isinstance(channel, str) or not channel.strip():
         raise ValueError("params.channel must be the name of a channel with setup approvers")

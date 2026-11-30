@@ -125,11 +125,25 @@ async def propose_setup(summary: str, changes: list[dict[str, Any]]) -> str:
     expires = datetime.fromtimestamp(int(view["expiresAt"]) / 1000, tz=UTC).isoformat()
     channels = _approval_channels(service)
     where = "in the AgentOS console (the approval card)"
-    if channels:
+    approve_in = ["console"]
+    if view.get("requiresConsole"):
         where += (
-            f", or in their direct message with the bot on {', '.join(channels)} "
-            "(a card with Approve and Deny buttons)"
+            ". This one cannot be approved from a chat: it changes an agent's own access or "
+            "routing, or widens session access"
         )
+    else:
+        buttons, codes = channels["buttons"], channels["codes"]
+        if buttons:
+            where += (
+                f", or in their direct message with the bot on {', '.join(buttons)} "
+                "(a card with Approve and Deny buttons)"
+            )
+        if codes:
+            where += (
+                f", or on {', '.join(codes)} with a one-time code the console shows them, "
+                "sent to the bot in a direct message"
+            )
+        approve_in = [*approve_in, *buttons, *codes]
     return json.dumps(
         {
             "proposal_id": view["id"],
@@ -137,7 +151,8 @@ async def propose_setup(summary: str, changes: list[dict[str, Any]]) -> str:
             "summary": view["summary"],
             "expires_at": expires,
             "risks": view["risks"],
-            "approve_in": channels or ["console"],
+            "approve_in": approve_in,
+            "console_only": bool(view.get("requiresConsole")),
             "instruction": (
                 f"Waiting for the operator's approval {where}. Tell the user what you proposed, "
                 "where to approve it, and that nothing changes until they approve it. Never ask "
@@ -148,11 +163,15 @@ async def propose_setup(summary: str, changes: list[dict[str, Any]]) -> str:
     )
 
 
-def _approval_channels(service: Any) -> list[str]:
-    """Channel entries whose approvers get a card, if the service knows them."""
+def _approval_channels(service: Any) -> dict[str, list[str]]:
+    """Channel entries whose approvers can decide, by how, if the service knows them."""
     lookup = getattr(service, "approval_channels", None)
     try:
-        names = lookup() if callable(lookup) else []
+        names = lookup() if callable(lookup) else {}
     except Exception:  # noqa: BLE001 - a hint only
-        return []
-    return [str(name) for name in names] if isinstance(names, list) else []
+        names = {}
+    names = names if isinstance(names, dict) else {}
+    return {
+        key: [str(n) for n in names.get(key) or []] if isinstance(names.get(key), list) else []
+        for key in ("buttons", "codes")
+    }

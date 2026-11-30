@@ -12,15 +12,13 @@ from typing import Any
 
 import pytest
 
-from agentos.channels.types import IncomingMessage
 from agentos.gateway import setup_channels as sc
 from agentos.gateway import setup_proposals as sp
 from agentos.gateway.access import ConnectionSurface
 from agentos.gateway.agent_surface import AgentBinding
 from agentos.gateway.auth import AccessContext
-from agentos.gateway.channel_dispatch import _answer_setup_code_command
-from agentos.gateway.routing import build_channel_route_envelope
 from agentos.gateway.rpc import RpcContext, get_dispatcher
+from tests.test_channels.setup_dispatch import FakeChannel, drive, message
 from tests.test_channels.setup_rig import EMAIL_APPROVER, Rig
 
 PID = "sp_0123456789abcdef"
@@ -173,34 +171,25 @@ async def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     await rig.close()
 
 
-class _Mail:
-    name = "mail"
-    supports_slash_commands = False
-
-    def __init__(self) -> None:
-        self.sent: list[Any] = []
-
-    async def send(self, message: Any) -> None:
-        self.sent.append(message)
+ADMITTED = (EMAIL_APPROVER, "second@example.com", "intern@example.com")
 
 
 async def _type(
-    rig: Rig, text: str, *, sender: str = EMAIL_APPROVER, group: bool = False
+    rig: Rig,
+    text: str,
+    *,
+    sender: str = EMAIL_APPROVER,
+    group: bool | None = False,
+    **metadata: Any,
 ) -> str | None:
-    """Deliver *text* to the email dispatcher hook; return the reply, or ``None`` if unhandled."""
-    channel = _Mail()
-    message = IncomingMessage(
-        sender_id=sender, channel_id="thread-1", content=text, metadata={"is_group": group}
-    )
-    envelope = build_channel_route_envelope(
-        message, session_key="agent:main:mail:direct:" + sender, session_prefix="mail"
-    )
-    handled = await _answer_setup_code_command(channel, message, envelope)
-    if not handled:
-        assert channel.sent == []
-        return None
-    [reply] = channel.sent
-    return str(reply.content)
+    """Deliver *text* through the real dispatch loop; the reply, or ``None`` if there was none.
+
+    The turn runner, session store and slash commands are tripwires (see ``setup_dispatch``).
+    """
+    channel = FakeChannel("mail", ADMITTED)
+    await drive(channel, [message(sender, text, group=group, **metadata)])
+    assert len(channel.sent) <= 1
+    return channel.replies[0] if channel.sent else None
 
 
 async def _mint_for_mail(rig: Rig, view: dict[str, Any], approver: str | None = None) -> str:
@@ -281,8 +270,11 @@ async def test_a_sender_who_is_not_an_approver_is_refused_even_with_the_code(rig
 
     reply = await _type(rig, f"/approve-setup {view['id']} {code}", sender="intern@example.com")
 
-    assert reply == "You are not a setup approver for this bot."
+    assert reply is None  # not told anything, and the message went no further
     assert (await rig.service.get(view["id"]))["status"] == "pending"
+    assert await _type(rig, f"/approve-setup {view['id']} {code}") == (
+        "Approved. The changes were applied."
+    )
 
 
 async def test_a_code_minted_for_one_email_approver_is_refused_for_the_other(
@@ -315,7 +307,7 @@ async def test_a_code_typed_in_a_group_is_refused_and_voided(rig: Rig) -> None:
     assert (await rig.service.get(view["id"]))["status"] == "pending"
 
 
-async def test_a_code_is_refused_on_another_channel_than_it_was_minted_for(rig: Rig) -> None:
+async def test_a_button_channel_takes_no_code_even_from_its_own_approver(rig: Rig) -> None:
     view = await rig.file()
     code = await _mint_for_mail(rig, view)
 
@@ -327,17 +319,46 @@ async def test_a_code_is_refused_on_another_channel_than_it_was_minted_for(rig: 
         text=f"/approve-setup {view['id']} {code}",
     )
 
-    assert reply == "That code is not valid. Get a new one in the console."
+    assert reply == "This channel approves with the buttons on the card, not with a code."
     assert (await rig.service.get(view["id"]))["status"] == "pending"
 
 
-async def test_the_command_only_counts_on_the_first_line_of_a_message(rig: Rig) -> None:
+@pytest.mark.parametrize(
+    "template",
+    [
+        "Hi!\n/approve-setup {id} {code}",  # second line
+        "/approve-setup {id} {code}\nthanks",  # trailing line
+        "/approve-setup {id} {code} please",  # trailing text
+        "/approve-setup sp_0000000000000000 {code}",  # an id that is not the proposal's
+        "/approve-setup sp_zz {code}",  # a mistyped id
+        "ok so /approve-setup {id} {code}",  # not at the start
+    ],
+    ids=["second-line", "trailing-line", "trailing-text", "other-id", "typo-id", "mid-sentence"],
+)
+async def test_anything_but_the_exact_command_is_swallowed_and_spends_the_code(
+    rig: Rig, template: str
+) -> None:
     view = await rig.file()
     code = await _mint_for_mail(rig, view)
 
-    reply = await _type(rig, f"Hi!\n/approve-setup {view['id']} {code}")
+    reply = await _type(rig, template.format(id=view["id"], code=code))
+    after = await _type(rig, f"/approve-setup {view['id']} {code}")
 
-    assert reply is None
+    assert reply is not None and reply != "Approved. The changes were applied."
+    # Whatever it said, the code is spent: it was typed somewhere it should not have been.
+    assert after == "That code is not valid. Get a new one in the console."
+    assert (await rig.service.get(view["id"]))["status"] == "pending"
+
+
+async def test_a_message_with_no_is_group_flag_is_not_a_direct_message(rig: Rig) -> None:
+    view = await rig.file()
+    code = await _mint_for_mail(rig, view)
+
+    reply = await _type(rig, f"/approve-setup {view['id']} {code}", group=None)
+    after = await _type(rig, f"/approve-setup {view['id']} {code}")
+
+    assert reply is not None and "direct message" in reply
+    assert after == "That code is not valid. Get a new one in the console."
     assert (await rig.service.get(view["id"]))["status"] == "pending"
 
 
@@ -418,7 +439,7 @@ async def test_a_code_cannot_be_minted_for_a_channel_without_approvers(
         res = await _call(_ctx(rig), {"id": view["id"], "channel": "mail"})
 
         assert res.ok is False and res.error.code == "setup.no_approvers"
-        assert res.error.details["channels"] == ["telegram", "slack", "discord"]
+        assert res.error.details["channels"] == []
     finally:
         await rig.close()
 
@@ -439,10 +460,49 @@ async def test_a_non_approver_typing_in_a_group_cannot_void_a_code(rig: Rig) -> 
     code = await _mint_for_mail(rig, view)
 
     reply = await _type(
-        rig, f"/approve-setup {view['id']} whatever", sender="x@example.com", group=True
+        rig, f"/approve-setup {view['id']} whatever", sender="intern@example.com", group=True
     )
 
-    assert reply == "Setup proposals can only be decided in a direct message with this bot."
+    assert reply is None
     assert await _type(rig, f"/approve-setup {view['id']} {code}") == (
         "Approved. The changes were applied."
     )
+
+
+async def test_a_code_is_bound_to_the_only_approver_unless_asked_otherwise(rig: Rig) -> None:
+    view = await rig.file()
+
+    minted = await rig.approvals.mint_code(view["id"], channel="mail")
+
+    assert minted["approver"] == EMAIL_APPROVER
+    entry = rig.approvals.codes._entries[view["id"]]
+    assert entry.approver == EMAIL_APPROVER
+
+
+async def test_with_several_approvers_the_console_must_say_whose_code_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = await Rig.create(
+        tmp_path, monkeypatch, email_approvers=[EMAIL_APPROVER, "second@example.com"]
+    )
+    try:
+        view = await rig.file()
+
+        with pytest.raises(sp.SetupProposalError) as refused:
+            await rig.approvals.mint_code(view["id"], channel="mail")
+
+        assert refused.value.code == "approver_required"
+        assert refused.value.details["approvers"] == [EMAIL_APPROVER, "second@example.com"]
+        assert rig.approvals.codes._entries == {}
+    finally:
+        await rig.close()
+
+
+async def test_only_an_email_entry_can_be_minted_a_code(rig: Rig) -> None:
+    view = await rig.file()
+
+    for channel in ("telegram", "slack", "discord"):
+        with pytest.raises(sp.SetupProposalError) as refused:
+            await rig.approvals.mint_code(view["id"], channel=channel)
+        assert refused.value.code == "no_approvers"
+    assert rig.approvals.codes._entries == {}

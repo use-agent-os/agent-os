@@ -798,8 +798,17 @@ class DiscordChannel:
         user = member_user if isinstance(member_user, dict) else data.get("user")
         user_id = str(user.get("id") if isinstance(user, dict) else "")
         channel_id = str(data.get("channel_id") or "")
-        # A DM interaction carries no guild and no member; a guild one carries both.
-        is_dm = data.get("guild_id") is None and not isinstance(member, dict) and bool(user_id)
+        # A one-to-one DM interaction carries no guild and no member, comes from a type-1
+        # channel (or the bot-DM context). A guild or a group DM (type 3, context 2) is not.
+        channel = data.get("channel")
+        channel_type = channel.get("type") if isinstance(channel, dict) else None
+        is_dm = (
+            data.get("guild_id") is None
+            and not isinstance(member, dict)
+            and bool(user_id)
+            and (channel_type == 1 or data.get("context") == 1)
+            and channel_type in (None, 1)
+        )
         admitted = self.evaluate_access(
             IncomingMessage(sender_id=user_id, channel_id=channel_id, content=""),
             is_group=not is_dm,
@@ -1331,7 +1340,13 @@ class DiscordChannel:
                 if message.metadata.get("embeds"):
                     payload["embeds"] = message.metadata["embeds"]
                 if message.metadata.get("components"):
-                    payload["components"] = message.metadata["components"]
+                    from agentos.channels._setup_cards import carries_setup_token
+
+                    # A setup button is the gateway's: it is sent only by ``send_setup_card``.
+                    if carries_setup_token(message.metadata["components"]):
+                        log.warning("discord.setup_button_dropped")
+                    else:
+                        payload["components"] = message.metadata["components"]
 
             await self._rate_limiter.acquire()
             if use_interaction_response and index == 0:

@@ -495,16 +495,17 @@ async def run_channel_dispatch(
             session_prefix=session_prefix,
         )
 
+        # A message that mentions ``/approve-setup`` carries a secret, or looks like it does:
+        # it is answered here and goes no further, whoever sent it and wherever it was sent,
+        # before the mention gate, a slash command, a debounce batch or an agent turn.
+        if await _answer_setup_code_command(channel, msg, session_key, route_envelope):
+            continue
+
         # Access/mention policy must run before slash-command interception and
         # debounce. Otherwise an unapproved account could still execute a
         # channel command even though normal chat turns were gated.
         if _should_skip_unmentioned(channel, msg, session_key, route_envelope):
             await _notify_access_denial(channel, msg, session_key)
-            continue
-
-        # ``/approve-setup <id> <code>`` is answered here, before the message can reach an agent
-        # turn or a transcript: the code in it is a secret.
-        if await _answer_setup_code_command(channel, msg, route_envelope):
             continue
 
         # fmt: off
@@ -1970,34 +1971,48 @@ def _channel_config_name(channel: Any) -> str:
 
 
 async def _answer_setup_code_command(
-    channel: Any, msg: IncomingMessage, route_envelope: Any
+    channel: Any, msg: IncomingMessage, session_key: str, route_envelope: Any
 ) -> bool:
-    """Handle ``/approve-setup <id> <code>``; ``True`` when *msg* was that command.
+    """Take any message that mentions ``/approve-setup``; ``True`` when it was taken.
 
-    The sender has passed the channel's admission to get here. The approver list, the
-    direct-message rule, the one-time code and the proposal checks are the gateway's
-    (``gateway.setup_channels``); this only carries the text in and the reply out.
+    The approver list, the code, the direct-message rule and the proposal checks are the
+    gateway's (``gateway.setup_channels``); this decides only whether the message is a
+    direct message, and carries the text in and the reply out. A direct message is a
+    positive signal, not the absence of a group one: the adapter said ``is_group`` is
+    ``False`` and the session key is a direct one. A Slack multi-person DM, or a message
+    with no ``is_group`` at all, is not.
     """
     from agentos.gateway.setup_channels import COMMAND, get_setup_channel_approvals
+    from agentos.session.keys import derive_chat_type
 
-    if COMMAND not in (msg.content or "")[:200]:
+    text = msg.content or ""
+    if COMMAND not in text:
         return False
     approvals = get_setup_channel_approvals()
     if approvals is None:
         return False
+    is_dm = (msg.metadata or {}).get("is_group") is False and derive_chat_type(
+        session_key
+    ) == "direct"
+    name = _channel_config_name(channel)
+    sender = str(msg.sender_id or "")
+    admitted = False
+    if is_dm and approvals.is_approver(name, sender):
+        # Only an approver's admission is looked at: a stranger's message is dropped without
+        # the denial record or pairing request the mention gate would make.
+        admitted = not _should_skip_unmentioned(channel, msg, session_key, route_envelope)
     reply = await approvals.handle_command(
-        _channel_config_name(channel),
-        sender_id=str(msg.sender_id or ""),
-        is_dm=not bool((msg.metadata or {}).get("is_group")),
-        admitted=True,
-        text=msg.content or "",
+        name,
+        sender_id=sender,
+        is_dm=is_dm,
+        admitted=admitted,
+        text=text,
     )
-    if reply is None:
-        return False
-    try:
-        await channel.send(_route_envelope_reply_message(reply, route_envelope))
-    except Exception as exc:  # noqa: BLE001 - the decision stands; the reply is a courtesy
-        log.warning("channel_dispatch.setup_command_reply_failed", error=str(exc))
+    if reply:
+        try:
+            await channel.send(_route_envelope_reply_message(reply, route_envelope))
+        except Exception as exc:  # noqa: BLE001 - the decision stands; the reply is a courtesy
+            log.warning("channel_dispatch.setup_command_reply_failed", error=str(exc))
     return True
 
 

@@ -278,3 +278,27 @@ def test_doctor_ignores_disabled_channels_and_empty_lists() -> None:
 )
 def test_approver_ids_must_look_like_user_ids(kind: str, value: str, ok: bool) -> None:
     assert valid_setup_approver_id(kind, value) is ok
+
+
+def test_an_unreadable_pairing_store_is_not_a_reason_to_warn() -> None:
+    entries = [_entry(**{**TELEGRAM, "setup_approvers": ["111"]})]
+
+    def unreadable(channel: str, sender: str) -> None:
+        return None  # the store could not be read: neither paired nor refused
+
+    assert setup_approver_findings(entries, paired=unreadable) == []
+
+
+def test_an_approver_in_the_allowlist_with_stray_spaces_is_admitted() -> None:
+    entry = _entry(**{**SLACK, "setup_approvers": ["U0ONE"]})
+    entry["allowed_user_ids"] = [" U0ONE "]
+
+    assert setup_approver_findings([entry], paired=_paired()) == []
+
+
+def test_slack_approvers_are_upper_cased_and_email_ones_lower_cased() -> None:
+    slack = _entry(**{**SLACK, "setup_approvers": "u0one, U0TWO ,u0one"})
+    email = _entry(**{**EMAIL, "setup_approvers": ["Boss@Example.com"]})
+
+    assert slack["setup_approvers"] == ["U0ONE", "U0TWO"]
+    assert email["setup_approvers"] == ["boss@example.com"]

@@ -16,12 +16,21 @@ carries no agent text at all; Discord gets the agent text inside a code block,
 with backticks removed and ``allowed_mentions`` empty. All of them break the
 sequences a client turns into a mention, a hashtag or a link (:func:`defang`).
 
+Nothing on the card is cut. Each operation field is its own line, in full. When the
+whole card would not fit a platform's limit, or when the proposal can only be decided in
+the console (``requiresConsole``), the card carries no Approve or Deny button and says
+where to go instead: an Approve button next to text the operator cannot read in full is
+what the card exists to prevent.
+
 This module builds payloads. It sends nothing and holds no state.
 """
 
 from __future__ import annotations
 
+import json
 import re
+import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -35,13 +44,23 @@ _TOKEN_RE = re.compile(r"^setup:([ad]):(sp_[0-9a-f]{16}):([0-9a-f]{16})$")
 APPROVE = "a"
 DENY = "d"
 
-ZWSP = "​"
-MAX_SUMMARY_CHARS = 300
-MAX_LINE_CHARS = 200
-MAX_OPERATION_LINES = 10
-MAX_RISK_LINES = 6
+ZWSP = "\u200b"
 
-_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f  ‪-‮⁦-⁩]")
+#: Hard limits of each platform's text, in UTF-16 units (the strictest of their counts).
+TELEGRAM_TEXT_LIMIT = 4096
+SLACK_SECTION_LIMIT = 3000
+DISCORD_CONTENT_LIMIT = 2000
+
+CONSOLE_ONLY_LINE = (
+    "This proposal cannot be approved from chat: it changes an agent's own access or "
+    "routing, or widens session access. Open it in the AgentOS console."
+)
+TOO_LARGE_LINE = "This proposal is too large for chat. Open it in the AgentOS console to read it."
+
+#: Unicode categories that draw nothing or reorder text: controls, format characters
+#: (zero-width, bidi marks and isolates, soft hyphen, word joiner, BOM, tag characters),
+#: and the line and paragraph separators.
+_INVISIBLE_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
 
 
 def button_token(decision: str, proposal_id: str, content_hash: str) -> str:
@@ -66,6 +85,18 @@ def parse_button_token(value: Any) -> ButtonPress | None:
     )
 
 
+def carries_setup_token(payload: Any) -> bool:
+    """Whether an interactive payload (keyboard, components, blocks) holds a setup button.
+
+    Only :func:`telegram_card`, :func:`discord_card` and :func:`slack_card` may send one;
+    the generic send paths use this to drop it from anything else.
+    """
+    try:
+        return TOKEN_PREFIX in json.dumps(payload, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        return True
+
+
 def defang(text: str) -> str:
     """Break the sequences a chat client turns into a mention, hashtag or link."""
     return (
@@ -76,12 +107,16 @@ def defang(text: str) -> str:
     )
 
 
-def sanitize(text: Any, limit: int = MAX_LINE_CHARS) -> str:
-    """One line of plain text: no control or bidi characters, defanged, at most *limit* chars."""
-    flat = " ".join(_CONTROL_RE.sub(" ", str(text)).split())
-    if len(flat) > limit:
-        flat = flat[: max(limit - 1, 0)].rstrip() + "…"
-    return defang(flat)
+def _visible(text: str) -> str:
+    """*text* with every control, format and separator character turned into a space."""
+    return "".join(
+        " " if unicodedata.category(char) in _INVISIBLE_CATEGORIES else char for char in text
+    )
+
+
+def sanitize(text: Any) -> str:
+    """One line of plain text: no control, format or bidi characters, defanged. Never cut."""
+    return defang(" ".join(_visible(str(text)).split()))
 
 
 def _value(value: Any) -> str:
@@ -96,11 +131,20 @@ def _value(value: Any) -> str:
     return str(value)
 
 
+def format_operation_lines(operation: dict[str, Any]) -> list[str]:
+    """The op name, then one indented ``field=value`` line per field, each in full."""
+    lines = [sanitize(operation.get("op", "?"))]
+    lines.extend(
+        f"    {sanitize(f'{key}={_value(value)}')}"
+        for key, value in operation.items()
+        if key != "op"
+    )
+    return lines
+
+
 def format_operation(operation: dict[str, Any]) -> str:
-    """``agent.create agent_id=research role=researcher``: the op, then its fields."""
-    name = sanitize(operation.get("op", "?"), 40)
-    fields = " ".join(f"{key}={_value(value)}" for key, value in operation.items() if key != "op")
-    return sanitize(f"{name} {fields}".strip())
+    """``agent.create`` and its fields, one per line."""
+    return "\n".join(format_operation_lines(operation))
 
 
 def _expiry(expires_at_ms: Any) -> str:
@@ -119,40 +163,60 @@ class CardText:
     intro: str
     #: Lines rendered from the stored proposal (ids, ops, risks); each is sanitized.
     facts: tuple[str, ...]
+    #: The agent's own summary; empty on the short card.
     summary: str
     #: The closing line: expiry while pending, the decision once decided.
     footer: str
 
 
-def build_card_text(view: dict[str, Any], *, decision_line: str | None = None) -> CardText:
-    """Compose the card for a proposal ``view`` (the service's camelCase envelope)."""
+def needs_console(view: dict[str, Any]) -> bool:
+    """Whether the gateway wants this proposal decided in the console, not in a chat."""
+    return bool(view.get("requiresConsole"))
+
+
+def build_card_text(
+    view: dict[str, Any], *, decision_line: str | None = None, short: bool = False
+) -> CardText:
+    """Compose the card for a proposal ``view`` (the service's camelCase envelope).
+
+    The full card lists every operation field and every risk note. The *short* card is what
+    a platform gets when the full one would not fit: the id, who asked, how many changes,
+    and where to read them.
+    """
     operations = [op for op in (view.get("operations") or []) if isinstance(op, dict)]
     risks = [str(item) for item in (view.get("risks") or [])]
     requester = view.get("requester") or {}
-    facts: list[str] = [
-        f"Requested by agent: {sanitize(requester.get('agentId') or 'unknown', 64)}"
-    ]
+    facts: list[str] = [f"Requested by agent: {sanitize(requester.get('agentId') or 'unknown')}"]
     facts.append(f"Changes ({len(operations)}):")
-    for index, operation in enumerate(operations[:MAX_OPERATION_LINES], start=1):
-        facts.append(f"{index}. {format_operation(operation)}")
-    if risks:
-        facts.append("Risk notes:")
-        facts.extend(f"- {sanitize(item)}" for item in risks[:MAX_RISK_LINES])
-        if len(risks) > MAX_RISK_LINES:
-            facts.append(f"- and {len(risks) - MAX_RISK_LINES} more in the console")
+    if not short:
+        for index, operation in enumerate(operations, start=1):
+            first, *rest = format_operation_lines(operation)
+            facts.append(f"{index}. {first}")
+            facts.extend(f"   {line}" for line in rest)
+        if risks:
+            facts.append("Risk notes:")
+            facts.extend(f"- {sanitize(item)}" for item in risks)
+        else:
+            facts.append("Risk notes: none flagged.")
     else:
-        facts.append("Risk notes: none flagged.")
+        facts.append(f"Risk notes: {len(risks)}.")
     pending = decision_line is None
-    return CardText(
-        header=f"AgentOS setup proposal {view.get('id')}",
-        intro=(
+    if not pending:
+        intro = "This proposal is closed. The buttons are gone."
+    elif short:
+        intro = TOO_LARGE_LINE
+    elif needs_console(view):
+        intro = CONSOLE_ONLY_LINE
+    else:
+        intro = (
             "Nothing changes until you press Approve. Replying yes, or any other message, "
             "does not approve it."
-            if pending
-            else "This proposal is closed. The buttons are gone."
-        ),
+        )
+    return CardText(
+        header=f"AgentOS setup proposal {view.get('id')}",
+        intro=intro,
         facts=tuple(facts),
-        summary=sanitize(view.get("summary") or "", MAX_SUMMARY_CHARS),
+        summary="" if short else sanitize(view.get("summary") or ""),
         footer=f"Expires {_expiry(view.get('expiresAt'))}." if pending else decision_line or "",
     )
 
@@ -162,7 +226,7 @@ def decision_line(view: dict[str, Any]) -> str | None:
     status = view.get("status")
     by = view.get("decidedBy") or {}
     if by.get("channel"):
-        who = f"{sanitize(by.get('channel'), 40)} user {sanitize(by.get('senderId') or '?', 64)}"
+        who = f"{sanitize(by.get('channel'))} user {sanitize(by.get('senderId') or '?')}"
     elif by:
         who = "the operator in the console"
     else:
@@ -185,48 +249,70 @@ def decision_line(view: dict[str, Any]) -> str | None:
 
 
 def _plain(card: CardText) -> str:
-    return "\n".join(
-        [
-            card.header,
-            card.intro,
-            "",
-            *card.facts,
-            "",
+    lines = [card.header, card.intro, "", *card.facts, ""]
+    if card.summary:
+        lines += [
             "The agent wrote the summary below. It is untrusted text, shown as written:",
             f"> {card.summary}",
             "",
-            card.footer,
         ]
-    )
+    lines.append(card.footer)
+    return "\n".join(lines)
+
+
+def _units(text: str) -> int:
+    """Length in UTF-16 code units: the strictest count any of the platforms uses."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _fit(
+    view: dict[str, Any], decision: str | None, render: Callable[[CardText], str], limit: int
+) -> tuple[str, bool]:
+    """The card text, and whether it had to fall back to the short card to fit *limit*."""
+    text = render(build_card_text(view, decision_line=decision))
+    if _units(text) <= limit:
+        return text, False
+    return render(build_card_text(view, decision_line=decision, short=True)), True
+
+
+def _has_buttons(view: dict[str, Any], *, short: bool) -> bool:
+    return not short and not needs_console(view)
 
 
 # ── Telegram ─────────────────────────────────────────────────────────────────
 
 
 def telegram_card(view: dict[str, Any], chat_id: str) -> dict[str, Any]:
-    """``sendMessage`` payload: plain text (no ``parse_mode``), an inline keyboard, no previews."""
+    """``sendMessage`` payload: plain text (no ``parse_mode``), an inline keyboard, no previews.
+
+    No keyboard when the proposal is console-only or the card would not fit 4,096 units.
+    """
     pid, digest = str(view["id"]), str(view["contentHash"])
-    return {
+    text, short = _fit(view, None, _plain, TELEGRAM_TEXT_LIMIT)
+    payload: dict[str, Any] = {
         "chat_id": chat_id,
-        "text": _plain(build_card_text(view)),
-        "reply_markup": {
+        "text": text,
+        "link_preview_options": {"is_disabled": True},
+    }
+    if _has_buttons(view, short=short):
+        payload["reply_markup"] = {
             "inline_keyboard": [
                 [
                     {"text": "Approve", "callback_data": button_token(APPROVE, pid, digest)},
                     {"text": "Deny", "callback_data": button_token(DENY, pid, digest)},
                 ]
             ]
-        },
-        "link_preview_options": {"is_disabled": True},
-    }
+        }
+    return payload
 
 
 def telegram_closed(view: dict[str, Any], chat_id: str, message_id: Any) -> dict[str, Any]:
     """``editMessageText`` payload for a decided card: plain text, keyboard removed."""
+    text, _short = _fit(view, decision_line(view) or "Closed.", _plain, TELEGRAM_TEXT_LIMIT)
     return {
         "chat_id": chat_id,
         "message_id": message_id,
-        "text": _plain(build_card_text(view, decision_line=decision_line(view) or "Closed.")),
+        "text": text,
         "reply_markup": {"inline_keyboard": []},
         "link_preview_options": {"is_disabled": True},
     }
@@ -234,19 +320,20 @@ def telegram_closed(view: dict[str, Any], chat_id: str, message_id: Any) -> dict
 
 # ── Slack ────────────────────────────────────────────────────────────────────
 
-_SLACK_TEXT_LIMIT = 2900
+
+def _slack_body(card: CardText) -> str:
+    return _plain(card)[len(card.header) + 1 :].strip("\n")
 
 
 def _slack_blocks(view: dict[str, Any], *, closed: bool) -> list[dict[str, Any]]:
-    line = decision_line(view) if closed else None
-    card = build_card_text(view, decision_line=line or ("Closed." if closed else None))
-    body = _plain(card)[len(card.header) + 1 :].strip("\n")
-    body = body[:_SLACK_TEXT_LIMIT]
+    line = (decision_line(view) or "Closed.") if closed else None
+    body, short = _fit(view, line, _slack_body, SLACK_SECTION_LIMIT)
+    header = f"AgentOS setup proposal {view.get('id')}"
     blocks: list[dict[str, Any]] = [
-        {"type": "header", "text": {"type": "plain_text", "text": card.header, "emoji": False}},
+        {"type": "header", "text": {"type": "plain_text", "text": header, "emoji": False}},
         {"type": "section", "text": {"type": "plain_text", "text": body, "emoji": False}},
     ]
-    if not closed:
+    if not closed and _has_buttons(view, short=short):
         pid, digest = str(view["id"]), str(view["contentHash"])
         blocks.append(
             {
@@ -303,32 +390,34 @@ def slack_closed(view: dict[str, Any], channel: str, ts: str) -> dict[str, Any]:
 
 # ── Discord ──────────────────────────────────────────────────────────────────
 
-_DISCORD_BLOCK_LIMIT = 1500
-
 
 def _code_block(lines: list[str]) -> str:
     """Agent-influenced lines inside a code block: no markdown, no mentions, no links."""
-    text = "\n".join(line.replace("`", "'") for line in lines)[:_DISCORD_BLOCK_LIMIT]
+    text = "\n".join(line.replace("`", "'") for line in lines)
     return f"```\n{text}\n```"
 
 
+def _discord_render(card: CardText) -> str:
+    body = [*card.facts]
+    if card.summary:
+        body += ["", "The agent wrote this summary (untrusted):", f"> {card.summary}"]
+    return f"**{card.header}**\n{card.intro}\n{_code_block(body)}\n{card.footer}"
+
+
 def discord_content(view: dict[str, Any], *, decision: str | None = None) -> str:
-    card = build_card_text(view, decision_line=decision)
-    return (
-        f"**{card.header}**\n{card.intro}\n"
-        + _code_block(
-            [*card.facts, "", "The agent wrote this summary (untrusted):", f"> {card.summary}"]
-        )
-        + f"\n{card.footer}"
-    )
+    return _fit(view, decision, _discord_render, DISCORD_CONTENT_LIMIT)[0]
 
 
 def discord_card(view: dict[str, Any]) -> dict[str, Any]:
-    """Message payload for ``POST /channels/{dm}/messages``: components, no mentions, no embeds."""
+    """Message payload for ``POST /channels/{dm}/messages``: components, no mentions, no embeds.
+
+    No components when the proposal is console-only or the card would not fit 2,000 units.
+    """
     pid, digest = str(view["id"]), str(view["contentHash"])
-    return {
-        "content": discord_content(view),
-        "components": [
+    content, short = _fit(view, None, _discord_render, DISCORD_CONTENT_LIMIT)
+    components: list[dict[str, Any]] = []
+    if _has_buttons(view, short=short):
+        components = [
             {
                 "type": 1,
                 "components": [
@@ -346,7 +435,10 @@ def discord_card(view: dict[str, Any]) -> dict[str, Any]:
                     },
                 ],
             }
-        ],
+        ]
+    return {
+        "content": content,
+        "components": components,
         "allowed_mentions": {"parse": []},
         "flags": 4,
     }
@@ -363,7 +455,7 @@ def discord_closed(view: dict[str, Any]) -> dict[str, Any]:
 
 def closed_plain_text(view: dict[str, Any]) -> str:
     """The decided card as plain text, for an adapter without a richer closed form."""
-    return _plain(build_card_text(view, decision_line=decision_line(view) or "Closed."))
+    return _fit(view, decision_line(view) or "Closed.", _plain, TELEGRAM_TEXT_LIMIT)[0]
 
 
 __all__ = [
@@ -375,9 +467,12 @@ __all__ = [
     "CardText",
     "build_card_text",
     "button_token",
+    "carries_setup_token",
     "closed_plain_text",
     "decision_line",
     "defang",
+    "format_operation_lines",
+    "needs_console",
     "discord_card",
     "discord_closed",
     "format_operation",

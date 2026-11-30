@@ -57,7 +57,8 @@ _CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 _CODE_LENGTH = 8
 COMMAND = "/approve-setup"
 _COMMAND_RE = re.compile(
-    r"^/approve-setup(?:@\w+)?[ \t]+(sp_[0-9a-f]{16})[ \t]+([A-Za-z0-9\- ]{6,24}?)[ \t]*$"
+    r"^/approve-setup(?:@\w+)?[ \t]+(sp_[0-9a-f]{16})"
+    r"[ \t]+([A-Za-z0-9]{4}[- ]?[A-Za-z0-9]{4})[ \t]*$"
 )
 
 #: What the sender is told. Fixed wording: no proposal text, no internal detail.
@@ -81,6 +82,15 @@ _REFUSALS: dict[str, str] = {
         "Setup approvals only work in a direct message. That code is void now: "
         "get a new one in the console."
     ),
+    "code_usage": (
+        "Send it as a single message, `/approve-setup <proposal id> <code>`, and nothing "
+        "else. Any code in that message is void now: get a new one in the console."
+    ),
+    "console_required": (
+        "This proposal can only be approved in the AgentOS console: it changes an agent's "
+        "own access or routing, or widens session access."
+    ),
+    "no_codes": "This channel approves with the buttons on the card, not with a code.",
 }
 
 
@@ -168,6 +178,11 @@ class SetupCodeStore:
     def revoke(self, proposal_id: str) -> None:
         self._entries.pop(proposal_id, None)
 
+    def revoke_channel(self, channel: str) -> None:
+        """Void every code minted for *channel* (one of them was typed where it can be read)."""
+        for proposal_id in [pid for pid, e in self._entries.items() if e.channel == channel]:
+            del self._entries[proposal_id]
+
     def verify(
         self, proposal_id: str, *, channel: str, sender: str, content_hash: str, code: str
     ) -> str:
@@ -237,16 +252,31 @@ class SetupChannelApprovals:
     def _entry(self, name: str) -> Any | None:
         return next((entry for entry in self._entries() if entry.name == name), None)
 
-    def approval_channels(self) -> list[str]:
-        """Names of the enabled channel entries that can take a decision."""
-        supported = SETUP_BUTTON_CHANNEL_TYPES | SETUP_CODE_CHANNEL_TYPES
-        return [entry.name for entry in self._entries() if entry.type in supported]
+    def approval_channels(self) -> dict[str, list[str]]:
+        """The enabled channel entries that can take a decision, by how they take it.
+
+        ``buttons``: Approve and Deny on a card in the approver's DM. ``codes``: a one-time
+        code from the console, typed to the bot in a DM.
+        """
+        return {
+            "buttons": [e.name for e in self._entries() if e.type in SETUP_BUTTON_CHANNEL_TYPES],
+            "codes": self.code_channels(),
+        }
+
+    def code_channels(self) -> list[str]:
+        """Names of the enabled channel entries whose approvers decide with a code."""
+        return [entry.name for entry in self._entries() if entry.type in SETUP_CODE_CHANNEL_TYPES]
 
     def _is_approver(self, entry: Any, sender_id: str) -> bool:
         sender = str(sender_id or "").strip()
         if entry.type == "email":
             sender = sender.lower()
         return bool(sender) and sender in set(entry.setup_approvers)
+
+    def is_approver(self, channel: str, sender_id: str) -> bool:
+        """Whether *sender_id* is listed as a setup approver of the channel entry *channel*."""
+        entry = self._entry(channel)
+        return entry is not None and self._is_approver(entry, sender_id)
 
     def _service(self) -> SetupProposalService | None:
         return self.service_getter()
@@ -390,6 +420,10 @@ class SetupChannelApprovals:
             return _refuse(
                 "not_pending", channel=channel, sender=sender_id, proposal=press.proposal_id
             )
+        if view.get("requiresConsole"):
+            return _refuse(
+                "console_required", channel=channel, sender=sender_id, proposal=press.proposal_id
+            )
         if not hmac.compare_digest(
             press.hash_prefix.encode(), str(view["contentHash"])[: len(press.hash_prefix)].encode()
         ):
@@ -439,23 +473,37 @@ class SetupChannelApprovals:
     async def handle_command(
         self, channel: str, *, sender_id: str, is_dm: bool, admitted: bool, text: str
     ) -> str | None:
-        """``/approve-setup <id> <code>``; ``None`` when *text* is not that command."""
+        """Any message that mentions ``/approve-setup``; ``None`` when *text* does not.
+
+        The reply is what the sender is told; ``""`` means swallow it without a reply (the
+        sender is not an approver, who learn nothing from the bot). The caller must keep
+        the message away from agent turns and transcripts whenever this is not ``None``.
+        Only an approver can void codes by typing the command: anyone else's message is
+        dropped. *is_dm* must be a positive direct-message signal from the caller.
+        """
+        if COMMAND not in str(text or ""):
+            return None
+        entry = self._entry(channel)
+        if entry is None or not self._is_approver(entry, sender_id):
+            log.warning("setup.channel_command_ignored", channel=channel, sender=sender_id)
+            return ""
+        if not is_dm:
+            # An approver typed the command where others can read it: void the codes.
+            self.codes.revoke_channel(channel)
+            log.warning("setup.channel_code_in_group", channel=channel)
+            return _REFUSALS["code_in_group"]
+        if entry.type not in SETUP_CODE_CHANNEL_TYPES:
+            return _refuse("no_codes", channel=channel, sender=sender_id).text
         first_line = next(
             (line.strip() for line in str(text or "").splitlines() if line.strip()), ""
         )
         match = _COMMAND_RE.match(first_line)
-        if match is None:
-            return None
+        if match is None or len([ln for ln in str(text).splitlines() if ln.strip()]) != 1:
+            # Not exactly the command (second line, trailing text, a mistyped id): the code in
+            # it, if any, is spent.
+            self.codes.revoke_channel(channel)
+            return _refuse("code_usage", channel=channel, sender=sender_id).text
         proposal_id, code = match.group(1), match.group(2)
-        if not is_dm:
-            # An approver typed the code where others can read it: void it. Anyone else
-            # typing a command in a group cannot void a code by doing so.
-            entry = self._entry(channel)
-            if entry is not None and self._is_approver(entry, sender_id):
-                self.codes.revoke(proposal_id)
-                log.warning("setup.channel_code_in_group", channel=channel, proposal=proposal_id)
-                return _REFUSALS["code_in_group"]
-            return _refuse("dm_only", channel=channel, sender=sender_id).text
         _entry, refusal = self._gate(channel, sender_id, is_dm=is_dm, admitted=admitted)
         if refusal is not None:
             return refusal.text
@@ -465,9 +513,13 @@ class SetupChannelApprovals:
         try:
             view = await service.get(proposal_id)
         except SetupProposalError:
+            # Most likely a mistyped id next to a live code: spend it.
+            self.codes.revoke_channel(channel)
             return _refuse("not_found", channel=channel, sender=sender_id).text
         if view["status"] != "pending":
             return _refuse("not_pending", channel=channel, sender=sender_id).text
+        if view.get("requiresConsole"):
+            return _refuse("console_required", channel=channel, sender=sender_id).text
         outcome = self.codes.verify(
             proposal_id,
             channel=channel,
@@ -502,13 +554,25 @@ class SetupChannelApprovals:
         if service is None:
             raise SetupProposalError("unavailable", _REFUSALS["unavailable"])
         entry = self._entry(channel)
-        if entry is None or entry.type not in SETUP_BUTTON_CHANNEL_TYPES | SETUP_CODE_CHANNEL_TYPES:
+        if entry is None or entry.type not in SETUP_CODE_CHANNEL_TYPES:
             raise SetupProposalError(
                 "no_approvers",
-                f"channel {channel!r} has no setup approvers",
-                details={"channels": self.approval_channels()},
+                f"channel {channel!r} has no setup approvers that take a code",
+                details={"channels": self.code_channels()},
             )
-        if approver is not None and not self._is_approver(entry, approver):
+        if approver is None:
+            # A code belongs to one person unless the operator chooses otherwise: with one
+            # approver it is theirs; with several the operator says which.
+            approvers = list(dict.fromkeys(entry.setup_approvers))
+            if len(approvers) != 1:
+                raise SetupProposalError(
+                    "approver_required",
+                    f"channel {channel!r} has {len(approvers)} setup approvers; "
+                    "say which one the code is for",
+                    details={"approvers": approvers},
+                )
+            approver = approvers[0]
+        if not self._is_approver(entry, approver):
             raise SetupProposalError(
                 "no_approvers", f"{approver!r} is not a setup approver of channel {channel!r}"
             )
@@ -519,6 +583,8 @@ class SetupChannelApprovals:
                 f"proposal {proposal_id} is already {view['status']}",
                 details={"status": view["status"]},
             )
+        if view.get("requiresConsole"):
+            raise SetupProposalError("console_required", _REFUSALS["console_required"])
         code, expires_at = self.codes.mint(
             proposal_id,
             channel=channel,

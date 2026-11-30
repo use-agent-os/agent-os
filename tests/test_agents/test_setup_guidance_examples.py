@@ -141,3 +141,10 @@ def test_the_section_tells_the_agent_where_to_approve_and_not_to_ask_for_a_yes()
     assert "direct message" in section and "console" in section
     assert 'never ask them to reply "yes"' in section
     assert "ask_user" in section
+
+
+def test_the_skill_describes_setting_up_from_chat_once() -> None:
+    text = SKILL.read_text(encoding="utf-8")
+
+    assert text.count("Setting up agents and routes from chat") == 1
+    assert text.count("Setting up agents from chat") == 0  # the old comment inside the CLI block

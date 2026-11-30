@@ -208,6 +208,7 @@ class Rig:
             name="slack",
             signing_secret="secret",
             allowed_user_ids=[SLACK_APPROVER, "U0OTHER"],
+            team_id="T1",
         )
         slack._client = self._client("slack", "https://slack.com/api")
         monkeypatch.setattr(
@@ -382,11 +383,19 @@ class Rig:
         user: str = DISCORD_APPROVER,
         guild_id: str | None = None,
         interaction_id: str = "int-1",
+        channel_type: int | None = None,
     ) -> None:
+        """A press; *channel_type* is 1 (a one-to-one DM) outside a guild, 3 is a group DM."""
         data: dict[str, Any] = {
             "id": interaction_id,
             "token": "itoken",
             "channel_id": f"dm-{user}" if guild_id is None else "guild-channel",
+            "channel": {
+                "id": f"dm-{user}" if guild_id is None else "guild-channel",
+                "type": channel_type
+                if channel_type is not None
+                else (1 if guild_id is None else 0),
+            },
             "data": {"custom_id": token},
         }
         if guild_id is None:

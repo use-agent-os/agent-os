@@ -2264,10 +2264,16 @@ class ConfiguredChannelEntry(BaseModel):
     @classmethod
     def _normalize_setup_approvers(cls, value: Any, info: ValidationInfo) -> list[str]:
         values = value.split(",") if isinstance(value, str) else (value or [])
-        # An email address is case-insensitive; every other platform id is exact.
-        fold = info.data.get("type") == "email"
+        # An email address is case-insensitive and Slack ids are upper-case; the other
+        # platform ids are digits and compared exactly.
+        kind = info.data.get("type")
         normalized = (str(item).strip() for item in values)
-        return list(dict.fromkeys(item.lower() if fold else item for item in normalized if item))
+        folded = (
+            item.lower() if kind == "email" else item.upper() if kind == "slack" else item
+            for item in normalized
+            if item
+        )
+        return list(dict.fromkeys(folded))
 
 
 class SenderAdmissionEntry(ConfiguredChannelEntry):

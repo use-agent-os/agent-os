@@ -616,6 +616,35 @@ def assess_risks(
     return list(dict.fromkeys(notes))
 
 
+def requires_console(
+    before: GatewayConfig,
+    after: GatewayConfig,
+    operations: list[dict[str, Any]],
+    *,
+    requester: Requester,
+) -> bool:
+    """Whether the operator must decide this proposal in the console, not in a chat.
+
+    True when an operation widens ``session_access``, or when the requesting agent changes
+    its own access or routing: it is the target of ``agent.set`` or of a ``binding.*``
+    operation, or it is named in an ``allow_agents`` list being set. Computed from the
+    operations and the configs, never from the agent's words.
+    """
+    me = requester.agent_id
+    for operation in operations:
+        kind = operation["op"]
+        if kind == "session_access.set" and _session_access_risks(before, after):
+            return True
+        if (
+            kind in ("agent.set", "binding.add", "binding.remove")
+            and operation.get("agent_id") == me
+        ):
+            return True
+        if kind == "agent.set" and me in (operation.get("allow_agents") or []):
+            return True
+    return False
+
+
 def _scope_note(match: dict[str, Any]) -> str:
     """A route with no peer routes every message on its channel (or account)."""
     if "peer_id" in match:
@@ -723,5 +752,6 @@ __all__ = [
     "config_changes",
     "operation_summary",
     "parse_operations",
+    "requires_console",
     "rollback_seeded",
 ]

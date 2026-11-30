@@ -39,6 +39,7 @@ from agentos.agents.setup_ops import (
     config_changes,
     parse_operations,
     refuse_secret_text,
+    requires_console,
     rollback_seeded,
 )
 from agentos.gateway.bindings import binding_doctor_rows
@@ -61,6 +62,12 @@ STATUSES: tuple[str, ...] = ("pending", "approved", "denied", "expired", "failed
 EVENT_CREATED = "setup.proposal.created"
 EVENT_DECIDED = "setup.proposal.decided"
 
+#: The deciders that come from a chat channel: a button press and a typed code.
+CHANNEL_SURFACES = frozenset({"channel", "channel_code"})
+CONSOLE_REQUIRED_MESSAGE = (
+    "this proposal changes an agent's own access or routing, or widens session access: "
+    "approve it in the console"
+)
 STALE_MESSAGE = "the config changed after this was filed; ask the agent to propose again"
 
 #: ``emit(event, payload)``; may be a coroutine function. The gateway wires it to
@@ -103,6 +110,7 @@ class _Preview:
     risks: list[str]
     warnings: list[dict[str, Any]]
     new_errors: list[dict[str, Any]]
+    requires_console: bool = False
 
 
 def proposal_hash(
@@ -114,14 +122,15 @@ def proposal_hash(
     risks: list[str],
     base_revision: str,
     requester: dict[str, Any],
+    requires_console: bool = False,
 ) -> str:
     """The content hash an approval must present: everything the operator was shown.
 
     It covers the summary, the operations, the diff, the risk notes, the base
     config revision and the whole requester (agent, session, caller kind), so
-    the approval names exactly what was read. It is a staleness and tamper check
-    on the stored row. It is not authentication: anyone who can read the
-    proposal can compute it.
+    the approval names exactly what was read, and whether it may be decided from a
+    chat. It is a staleness and tamper check on the stored row. It is not
+    authentication: anyone who can read the proposal can compute it.
     """
     payload = {
         "id": proposal_id,
@@ -129,6 +138,7 @@ def proposal_hash(
         "operations": operations,
         "changes": changes,
         "risks": risks,
+        "requiresConsole": requires_console,
         "baseRevision": base_revision,
         "requester": {
             "agentId": requester.get("agentId"),
@@ -149,6 +159,7 @@ def _hash_of_row(row: dict[str, Any]) -> str:
         risks=row["risks"],
         base_revision=row["base_revision"],
         requester=row["requester"],
+        requires_console=bool(row.get("requires_console")),
     )
 
 
@@ -169,6 +180,7 @@ def _view(row: dict[str, Any]) -> dict[str, Any]:
         "operations": row["operations"],
         "changes": row["changes"],
         "risks": row["risks"],
+        "requiresConsole": bool(row.get("requires_console")),
         "affected": row["affected"],
         "requester": row["requester"],
         "baseRevision": row["base_revision"],
@@ -253,7 +265,7 @@ class SetupProposalService:
         self._session_manager = session_manager
         self._emit_fn = emit
         self._listeners: list[Emit] = []
-        self._approval_channels: Callable[[], list[str]] = list
+        self._approval_channels: Callable[[], dict[str, list[str]]] = dict
         self._clock_ms = clock_ms
         self._workspace_root = workspace_root
 
@@ -319,6 +331,7 @@ class SetupProposalService:
             "affected": affected_agents_and_channels(operations),
             "requester": requester_wire,
             "requester_agent_id": agent_id,
+            "requires_console": preview.requires_console,
             "base_revision": base_revision,
             "content_hash": "",
             "created_at": now,
@@ -385,6 +398,8 @@ class SetupProposalService:
                 f"proposal {proposal_id} is already {row['status']}",
                 details={"status": row["status"]},
             )
+        if row.get("requires_console") and decider.surface in CHANNEL_SURFACES:
+            raise SetupProposalError("console_required", CONSOLE_REQUIRED_MESSAGE)
         recomputed = _hash_of_row(row)
         if not (
             isinstance(content_hash, str)
@@ -542,6 +557,7 @@ class SetupProposalService:
             risks=assess_risks(base, operations, requester=requester, after=candidate),
             warnings=warnings,
             new_errors=new_errors,
+            requires_console=requires_console(base, candidate, operations, requester=requester),
         )
 
     async def _verified_preview(
@@ -675,16 +691,17 @@ class SetupProposalService:
         """Also send every event to *listener* (the channel cards), after the primary emit."""
         self._listeners.append(listener)
 
-    def set_approval_channels(self, provider: Callable[[], list[str]]) -> None:
+    def set_approval_channels(self, provider: Callable[[], dict[str, list[str]]]) -> None:
         """Say which chat channels can take a decision, for the tool's reply to the agent."""
         self._approval_channels = provider
 
-    def approval_channels(self) -> list[str]:
-        """Names of the channel entries that have setup approvers (empty: console only)."""
+    def approval_channels(self) -> dict[str, list[str]]:
+        """Channel entries with setup approvers: ``buttons`` and ``codes`` (empty: console only)."""
         try:
-            return list(self._approval_channels())
+            raw = self._approval_channels()
+            return {key: [str(n) for n in raw.get(key, [])] for key in ("buttons", "codes")}
         except Exception:  # noqa: BLE001 - a hint, never a reason to fail a filing
-            return []
+            return {"buttons": [], "codes": []}
 
     async def _emit(self, event: str, payload: dict[str, Any]) -> None:
         targets = [*([self._emit_fn] if self._emit_fn is not None else []), *self._listeners]
@@ -742,6 +759,8 @@ def get_setup_service() -> SetupProposalService | None:
 
 
 __all__ = [
+    "CHANNEL_SURFACES",
+    "CONSOLE_REQUIRED_MESSAGE",
     "EVENT_CREATED",
     "EVENT_DECIDED",
     "MAX_PENDING_PER_AGENT",

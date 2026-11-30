@@ -1752,7 +1752,13 @@ class TelegramChannel:
             payload["text"] = render_telegram_html(message.content)
             payload["parse_mode"] = "HTML"
         if "reply_markup" in metadata:
-            payload["reply_markup"] = metadata["reply_markup"]
+            from agentos.channels._setup_cards import carries_setup_token
+
+            # A setup button is the gateway's: it is sent only by ``send_setup_card``.
+            if carries_setup_token(metadata["reply_markup"]):
+                log.warning("telegram.setup_button_dropped")
+            else:
+                payload["reply_markup"] = metadata["reply_markup"]
         return payload
 
     async def edit(self, message_id: str, content: str) -> None:
