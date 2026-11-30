@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from agentos.gateway.config import (
     AgentDefaults,
     AgentEntryConfig,
@@ -153,3 +155,12 @@ def test_toml_without_the_new_fields_loads_and_writes_back_identically(tmp_path:
     written = target.read_text(encoding="utf-8")
     assert "delegation_mode" not in written
     assert "created_via" not in written and "created_by" not in written
+
+
+def test_a_template_entry_must_name_its_template() -> None:
+    with pytest.raises(ValueError, match="created_by is required"):
+        AgentEntryConfig(id="x", created_via="template")
+    with pytest.raises(ValueError, match="created_by is required"):
+        AgentEntryConfig(id="x", created_via="template", created_by="  ")
+    assert AgentEntryConfig(id="x", created_via="template", created_by="team").created_by == "team"
+    assert AgentEntryConfig(id="x", created_via="operator").created_by is None

@@ -2489,6 +2489,12 @@ class AgentEntryConfig(BaseModel):
     created_by: str | None = None
     """Name of the template that wrote the entry (``team``, or the role name)."""
 
+    @model_validator(mode="after")
+    def _template_entries_name_their_template(self) -> AgentEntryConfig:
+        if self.created_via == "template" and not (self.created_by or "").strip():
+            raise ValueError("created_by is required when created_via is 'template'")
+        return self
+
     @field_validator("id")
     @classmethod
     def _normalize_id(cls, value: str) -> str:
