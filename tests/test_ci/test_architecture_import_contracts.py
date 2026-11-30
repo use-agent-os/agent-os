@@ -8,6 +8,17 @@ from pathlib import Path
 PACKAGE_ROOT = Path(__file__).resolve().parents[2] / "src" / "agentos"
 
 APPROVED_PACKAGE_IMPORTS: frozenset[tuple[str, str]] = frozenset({
+    # agentos.learning (background learning review + skill curator) is wired in
+    # lazily by the engine, gateway boot, CLI and the skill tool, and reuses the
+    # memory/skill/provider/session helpers so proposals pass the same validation.
+    ("engine", "learning"),
+    ("gateway", "learning"),
+    ("tools", "learning"),
+    ("learning", "memory"),
+    ("learning", "provider"),
+    ("learning", "session"),
+    ("learning", "skills"),
+    ("learning", "tools"),
     # agentos.util holds dependency-free shared primitives (BoundedRegistry).
     # It imports nothing from agentos, so these edges are leaves and cannot
     # participate in a cycle.
@@ -43,6 +54,7 @@ APPROVED_PACKAGE_IMPORTS: frozenset[tuple[str, str]] = frozenset({
     ("cli", "engine"),
     ("cli", "gateway"),
     ("cli", "health"),
+    ("cli", "learning"),
     ("cli", "memory"),
     # ``agentos mcp`` manages client-side MCP servers (probe + config types),
     # parallel to cli->mcp_server. agentos.mcp depends only on leaf packages
@@ -223,6 +235,7 @@ APPROVED_CYCLIC_PACKAGES: frozenset[str] = frozenset({
     "engine",
     "gateway",
     "identity",
+    "learning",
     "mcp",
     "memory",
     "onboarding",
