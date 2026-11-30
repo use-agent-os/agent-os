@@ -1,0 +1,330 @@
+/* Setup approval card (components/setup/SetupProposalCard.tsx). The agent's own
+   words sit in a dashed, muted box; risks carry the warning tone with an icon
+   and words; every diff line has a sign as well as a tint. */
+.sp {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: var(--radius-surface);
+  background: var(--card);
+  color: var(--card-foreground);
+  box-shadow: 0 0 0 0.5px var(--border);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.sp[data-state='pending'] {
+  background: color-mix(in srgb, var(--card) 94%, var(--warn));
+  box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--warn) 45%, var(--border));
+}
+.sp[data-state='applied'] {
+  box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--ok) 45%, var(--border));
+}
+.sp[data-state='failed'] {
+  box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--danger) 45%, var(--border));
+}
+.sp-dock {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0 auto 10px;
+  width: min(100%, 760px);
+  padding-inline: 12px;
+}
+.sp__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.sp__icon {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+}
+.sp__who {
+  min-width: 0;
+  flex: 1;
+}
+.sp__title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.sp__requester {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 0 0;
+}
+.sp__requester strong {
+  color: var(--foreground);
+  font-weight: 600;
+}
+.sp__muted {
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.sp__strong {
+  margin: 0;
+  font-weight: 600;
+}
+.sp__label {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.sp__meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+.sp__status {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--muted-foreground) 14%, transparent);
+}
+.sp__status[data-state='pending'],
+.sp__status[data-state='stale'] {
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+}
+.sp__status[data-state='applied'] {
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+}
+.sp__status[data-state='failed'] {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+}
+.sp__count {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.sp__count[data-urgent] {
+  color: var(--warn);
+  font-weight: 600;
+}
+.sp__untrusted {
+  padding: 8px 10px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--foreground) 4%, transparent);
+}
+.sp__summary {
+  margin: 4px 0;
+  font-style: italic;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.sp__risks {
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--warn) 9%, transparent);
+}
+.sp__risks h4 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--warn);
+  font-size: 12px;
+  font-weight: 700;
+}
+.sp__risks ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  list-style: disc;
+}
+.sp__block {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 6px;
+}
+.sp__ops {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.sp__ops li {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.sp__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.sp__chip {
+  padding: 0 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--foreground) 7%, transparent);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+.sp__affected {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.sp__affected li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px 2px 3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--foreground) 7%, transparent);
+  font-size: 12px;
+}
+.sp__diff {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+}
+.sp__diff-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  background: color-mix(in srgb, var(--foreground) 6%, transparent);
+  font-size: 12px;
+}
+.sp__diff-head code {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.sp__tag {
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--info);
+  background: color-mix(in srgb, var(--info) 14%, transparent);
+}
+.sp__tag[data-kind='added'] {
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+}
+.sp__tag[data-kind='removed'] {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+}
+.sp__lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.sp__row {
+  display: grid;
+  grid-template-columns: 14px minmax(70px, 150px) minmax(0, 1fr);
+  gap: 8px;
+  padding: 1px 10px;
+}
+.sp__row[data-side='after'] {
+  background: color-mix(in srgb, var(--ok) 11%, transparent);
+}
+.sp__row[data-side='before'] {
+  background: color-mix(in srgb, var(--danger) 11%, transparent);
+}
+.sp__sign {
+  font-weight: 700;
+  text-align: center;
+}
+.sp__key {
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+.sp__val {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.sp__raw summary {
+  cursor: pointer;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.sp__raw pre {
+  max-height: 220px;
+  margin: 6px 0 0;
+  padding: 8px;
+  overflow: auto;
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--foreground) 6%, transparent);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+.sp__actions,
+.sp__result,
+.sp__deny {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sp__buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.sp__locked,
+.sp__restart {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--foreground) 6%, transparent);
+}
+.sp__restart {
+  align-items: center;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 45%, transparent);
+}
+.sp__result p {
+  margin: 0;
+}
+.sp__input {
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--input);
+  border-radius: var(--radius-control);
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+}
+.sp__error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 12px;
+}

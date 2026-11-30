@@ -7,6 +7,7 @@ import { fallbackBootstrap, fetchBootstrap, resolveWsUrl, type Bootstrap } from 
 import { WsRpcClient, type RpcState } from '@/lib/ws-rpc'
 import { bindPendingQuestions } from '@/lib/pending-questions'
 import { bindRuntimeSignals } from '@/lib/runtime-signals'
+import { startSetupSync } from '@/lib/setup-sync'
 import { approvalMonitor } from '@/services/approval-monitor'
 import { useConnection } from '@/stores/connection'
 import { useTheme as useWebTheme } from '@/stores/theme'
@@ -133,9 +134,13 @@ export function GatewayProviders({ children }: { children: ReactNode }) {
     // against the same origin on every (re)connect; only worth running while
     // there is a gateway to ask.
     approvalMonitor.start(rpc)
+    // Setup requests agents filed, and whether this connection is the operator
+    // (the app's own spawn secret says so in the hello).
+    const stopSetup = startSetupSync(rpc)
     return () => {
       cancelled = true
       approvalMonitor.stop()
+      stopSetup()
       rpc.disconnect()
     }
   }, [rpc, gatewayState, gatewayUrl, token])

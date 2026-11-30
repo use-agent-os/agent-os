@@ -7,6 +7,8 @@ import { usePendingQuestions } from '@/lib/pending-questions'
 import { useDismissedIssues } from '@/lib/runtime-issues'
 import { useRuntimeSignals } from '@/lib/runtime-signals'
 import { approvalMonitor, useApprovals } from '@/services/approval-monitor'
+import { useSetupProposals } from '@/lib/setup-proposals-store'
+import { makeProposal } from '@/test/setup-proposals'
 import { useConnection } from '@/stores/connection'
 import { useAttentionPanel } from '~/stores/attention'
 import { useGateway } from '~/stores/gateway'
@@ -101,6 +103,7 @@ afterEach(() => {
   usePendingQuestions.getState().reset()
   useDismissedIssues.getState().restoreAll()
   useRuntimeSignals.getState().reset()
+  useSetupProposals.getState().reset()
 })
 
 describe('AttentionPanel (desktop)', () => {
@@ -114,6 +117,22 @@ describe('AttentionPanel (desktop)', () => {
       .map((a) => a.getAttribute('data-kind'))
     expect(kinds).toEqual(['approval', 'question', 'issue'])
     expect(within(pop).getByTestId('attention-seen-in')).toHaveTextContent('Seen in 2 sessions')
+  })
+
+  it('lists a setup request after the approvals, counted once, with its card', () => {
+    useSetupProposals.setState({
+      supported: true,
+      items: { sp: makeProposal({ id: 'sp', expiresAt: Date.now() + 600_000 }) },
+    })
+    renderPanel()
+    expect(screen.getByTestId('attention-count')).toHaveTextContent('5')
+    fireEvent.click(screen.getByRole('button', { name: 'Needs you (5)' }))
+    const pop = screen.getByRole('dialog', { name: 'Needs you' })
+    const titles = within(pop)
+      .getAllByRole('article')
+      .map((a) => a.getAttribute('data-kind') ?? a.getAttribute('data-state'))
+    expect(titles).toEqual(['approval', 'pending', 'question', 'issue'])
+    expect(within(pop).getByRole('button', { name: 'Approve' })).toBeInTheDocument()
   })
 
   it('answers one occurrence of a grouped approval in place', async () => {

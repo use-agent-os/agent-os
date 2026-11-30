@@ -1,0 +1,443 @@
+import './setup-proposal.css'
+import { AlertTriangle, ClipboardCheck, Clock, Lock } from 'lucide-react'
+import { useId, useState } from 'react'
+import { useRpc } from '@/app/providers'
+import { unlockState, useOperatorStanding } from '@/lib/operator-standing'
+import {
+  diffEntries,
+  formatCountdown,
+  operationLines,
+  proposalView,
+  rawDiff,
+  riskNotes,
+  URGENT_MS,
+  type DiffEntry,
+  type ProposalState,
+} from '@/lib/setup-proposals'
+import type { SetupProposal } from '@/lib/setup-proposals-store'
+import { approveProposal, denyProposal, restartGatewaySafely, rpcErrorCode } from '@/lib/setup-sync'
+import { useNow } from '@/lib/useNow'
+import { Button } from '~/components/ui/button'
+import { t, type MessageKey } from '~/i18n'
+import { SubagentAvatar } from '~/views/session/SubagentAvatar'
+
+function fill(template: string, vars: Record<string, string | number>): string {
+  return Object.entries(vars).reduce((s, [k, v]) => s.replace(`{${k}}`, String(v)), template)
+}
+
+const OPS = new Set([
+  'agent.create',
+  'team.create',
+  'binding.add',
+  'binding.remove',
+  'agent.set',
+  'session_access.set',
+])
+const SECTIONS = new Set(['agents', 'bindings', 'session_access'])
+
+const opLabel = (op: string) =>
+  t((OPS.has(op) ? `proposal.op.${op}` : 'proposal.op.unknown') as MessageKey)
+const sectionLabel = (s: string) =>
+  t((SECTIONS.has(s) ? `proposal.section.${s}` : 'proposal.section.other') as MessageKey)
+const statusLabel = (s: ProposalState) => t(`proposal.status.${s}` as MessageKey)
+
+function refusalText(error: unknown): string {
+  switch (rpcErrorCode(error)) {
+    case 'setup.hash_mismatch':
+      return t('proposal.error.hash')
+    case 'setup.expired':
+      return t('proposal.error.expired')
+    case 'setup.already_decided':
+      return t('proposal.error.decided')
+    case 'setup.operator_required':
+      return t('proposal.error.operator')
+    case 'setup.stale_revision':
+      return t('proposal.error.stale')
+    case 'setup.doctor_error':
+      return t('proposal.error.doctor')
+    default:
+      return fill(t('proposal.error.other'), {
+        message: error instanceof Error ? error.message : String(error),
+      })
+  }
+}
+
+function DiffView({ entry }: { entry: DiffEntry }) {
+  const kind = t(`proposal.diff.${entry.kind === 'added' ? 'new' : entry.kind}` as MessageKey)
+  return (
+    <section className="sp__diff" data-kind={entry.kind}>
+      <header className="sp__diff-head">
+        <span className="sp__muted">{sectionLabel(entry.section)}</span>
+        {entry.subject ? <code>{entry.subject}</code> : null}
+        <span className="sp__tag" data-kind={entry.kind}>
+          {kind}
+        </span>
+      </header>
+      <ul className="sp__lines">
+        {entry.lines.map((line) => (
+          <li key={line.key}>
+            {line.mark === 'change' ? (
+              <>
+                <Row
+                  side="before"
+                  sign="−"
+                  label={t('proposal.diff.before')}
+                  k={line.key}
+                  v={line.before}
+                />
+                <Row
+                  side="after"
+                  sign="+"
+                  label={t('proposal.diff.after')}
+                  k={line.key}
+                  v={line.after}
+                />
+              </>
+            ) : (
+              <Row
+                side={line.mark === 'remove' ? 'before' : 'after'}
+                sign={line.mark === 'remove' ? '−' : '+'}
+                label={
+                  line.mark === 'remove' ? t('proposal.diff.removedLine') : t('proposal.diff.added')
+                }
+                k={line.key}
+                v={line.before ?? line.after}
+              />
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
+
+function Row({
+  side,
+  sign,
+  label,
+  k,
+  v,
+}: {
+  side: 'before' | 'after'
+  sign: string
+  label: string
+  k: string
+  v: string | null
+}) {
+  return (
+    <span className="sp__row" data-side={side}>
+      <span className="sp__sign" aria-label={label}>
+        {sign}
+      </span>
+      <span className="sp__key">{k}</span>
+      <span className="sp__val">{v}</span>
+    </span>
+  )
+}
+
+function Actions({ proposal }: { proposal: SetupProposal }) {
+  const rpc = useRpc()
+  const standing = useOperatorStanding()
+  const proved = unlockState(standing) === 'proved'
+  const [busy, setBusy] = useState<'approve' | 'deny' | null>(null)
+  const [denying, setDenying] = useState(false)
+  const [reason, setReason] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const reasonId = useId()
+
+  const run = async (kind: 'approve' | 'deny') => {
+    setBusy(kind)
+    setError(null)
+    try {
+      if (kind === 'approve') await approveProposal(rpc, proposal)
+      else await denyProposal(rpc, proposal, reason)
+    } catch (e) {
+      setError(refusalText(e))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <div className="sp__actions">
+      {!proved ? (
+        <div className="sp__locked" role="note">
+          <Lock className="size-3.5" strokeWidth={1.75} aria-hidden />
+          <div>
+            <p className="sp__strong">{t('proposal.locked.title')}</p>
+            <p className="sp__muted">{t('proposal.locked.body')}</p>
+          </div>
+        </div>
+      ) : null}
+      {denying ? (
+        <div className="sp__deny">
+          <label htmlFor={reasonId} className="sp__muted">
+            {t('proposal.deny.reason')}
+          </label>
+          <input
+            id={reasonId}
+            className="sp__input"
+            value={reason}
+            maxLength={300}
+            onChange={(e) => setReason(e.target.value)}
+            autoFocus
+          />
+          <div className="sp__buttons">
+            <Button variant="danger" disabled={busy !== null} onClick={() => void run('deny')}>
+              {t('proposal.deny.confirm')}
+            </Button>
+            <Button variant="ghost" disabled={busy !== null} onClick={() => setDenying(false)}>
+              {t('proposal.cancel')}
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="sp__buttons">
+          <Button
+            variant="primary"
+            disabled={!proved || busy !== null}
+            onClick={() => void run('approve')}
+          >
+            {busy === 'approve' ? t('proposal.approving') : t('proposal.approve')}
+          </Button>
+          <Button disabled={!proved || busy !== null} onClick={() => setDenying(true)}>
+            {t('proposal.deny')}
+          </Button>
+        </div>
+      )}
+      {error ? (
+        <p role="alert" className="sp__error">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  )
+}
+
+function Result({
+  proposal,
+  view,
+}: {
+  proposal: SetupProposal
+  view: ReturnType<typeof proposalView>
+}) {
+  const rpc = useRpc()
+  const [restart, setRestart] = useState<'idle' | 'busy' | 'done'>('idle')
+  const [ask, setAsk] = useState<'idle' | 'busy' | 'done'>('idle')
+  const [error, setError] = useState<string | null>(null)
+  const sessionKey = proposal.requester.sessionKey
+
+  const doRestart = async () => {
+    setRestart('busy')
+    setError(null)
+    try {
+      await restartGatewaySafely(rpc, sessionKey)
+      setRestart('done')
+    } catch (e) {
+      setRestart('idle')
+      setError(
+        fill(t('proposal.result.restart.failed'), {
+          message: e instanceof Error ? e.message : String(e),
+        }),
+      )
+    }
+  }
+
+  const reask = async () => {
+    if (!sessionKey) return
+    setAsk('busy')
+    setError(null)
+    try {
+      await rpc.call('chat.send', {
+        sessionKey,
+        message: fill(t('proposal.repropose.message'), { id: proposal.id }),
+      })
+      setAsk('done')
+    } catch (e) {
+      setAsk('idle')
+      setError(
+        fill(t('proposal.repropose.failed'), {
+          message: e instanceof Error ? e.message : String(e),
+        }),
+      )
+    }
+  }
+
+  const retryable = view.state === 'stale' || view.state === 'expired'
+  return (
+    <div className="sp__result" data-state={view.state}>
+      {view.state === 'applied' ? <p>{t('proposal.result.applied')}</p> : null}
+      {view.restartRequired ? (
+        <div className="sp__restart" role="status">
+          <div>
+            <p className="sp__strong">{t('proposal.result.restart')}</p>
+            <p className="sp__muted">{t('proposal.result.restart.body')}</p>
+          </div>
+          <Button variant="primary" disabled={restart !== 'idle'} onClick={() => void doRestart()}>
+            {restart === 'busy'
+              ? t('proposal.result.restart.busy')
+              : restart === 'done'
+                ? t('proposal.result.restart.done')
+                : t('proposal.result.restart.go')}
+          </Button>
+        </div>
+      ) : null}
+      {view.state === 'denied' ? (
+        <p>
+          {t('proposal.result.denied')}{' '}
+          {view.reason ? fill(t('proposal.result.denied.reason'), { reason: view.reason }) : ''}
+        </p>
+      ) : null}
+      {view.state === 'failed' ? (
+        <p>
+          {t('proposal.result.failed')} {view.reason ?? ''}
+        </p>
+      ) : null}
+      {view.state === 'expired' ? <p>{t('proposal.result.expired')}</p> : null}
+      {view.state === 'stale' ? <p>{t('proposal.result.stale')}</p> : null}
+      {retryable && sessionKey ? (
+        <div className="sp__buttons">
+          <Button disabled={ask !== 'idle'} onClick={() => void reask()}>
+            {ask === 'busy'
+              ? t('proposal.repropose.busy')
+              : ask === 'done'
+                ? t('proposal.repropose.done')
+                : t('proposal.repropose')}
+          </Button>
+        </div>
+      ) : null}
+      {error ? (
+        <p role="alert" className="sp__error">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  )
+}
+
+/**
+ * A setup request an agent filed, as the desktop shows it. The agent's summary
+ * is untrusted text in a set-apart box; the diff and the risks come from the
+ * gateway. Logic is shared with the web console (`@/lib/setup-*`).
+ */
+export function SetupProposalCard({ proposal }: { proposal: SetupProposal }) {
+  const titleId = useId()
+  const now = useNow(1000, proposal.status === 'pending', proposal.expiresAt)
+  const view = proposalView(proposal, now)
+  const entries = diffEntries(proposal.changes)
+  const risks = riskNotes(proposal)
+  const urgent = view.state === 'pending' && view.remainingMs < URGENT_MS
+
+  return (
+    <article className="sp" data-state={view.state} aria-labelledby={titleId}>
+      <header className="sp__head">
+        <span className="sp__icon" aria-hidden>
+          <ClipboardCheck className="size-4" strokeWidth={1.75} />
+        </span>
+        <div className="sp__who">
+          <h3 id={titleId} className="sp__title">
+            {t('proposal.title')}
+            <span className="sr-only">{`: ${statusLabel(view.state)}`}</span>
+          </h3>
+          <p className="sp__muted sp__requester">
+            <SubagentAvatar seed={proposal.requester.agentId} size={16} />
+            {t('proposal.requestedBy')} <strong>{proposal.requester.agentId}</strong>
+          </p>
+        </div>
+        <div className="sp__meta">
+          <span className="sp__status" data-state={view.state} aria-hidden>
+            {statusLabel(view.state)}
+          </span>
+          {view.state === 'pending' ? (
+            <span className="sp__count" data-urgent={urgent || undefined}>
+              <Clock className="size-3" strokeWidth={1.75} aria-hidden />
+              <span aria-hidden>{formatCountdown(view.remainingMs)}</span>
+              <span className="sr-only">
+                {fill(t('proposal.expiresIn'), { time: formatCountdown(view.remainingMs) })}
+              </span>
+            </span>
+          ) : null}
+        </div>
+      </header>
+
+      <div className="sp__untrusted" role="group" aria-label={t('proposal.untrusted')}>
+        <p className="sp__label">{t('proposal.untrusted')}</p>
+        <p className="sp__summary">{proposal.summary}</p>
+        <p className="sp__muted">{t('proposal.untrusted.hint')}</p>
+      </div>
+
+      {risks.length > 0 ? (
+        <section className="sp__risks" aria-label={t('proposal.risks')}>
+          <h4>
+            <AlertTriangle className="size-3.5" strokeWidth={1.75} aria-hidden />
+            {t('proposal.risks')}
+          </h4>
+          <ul>
+            {risks.map((r) => (
+              <li key={r}>{r}</li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      <section className="sp__block" aria-label={t('proposal.operations')}>
+        <h4 className="sp__label">{t('proposal.operations')}</h4>
+        <ol className="sp__ops">
+          {operationLines(proposal.operations).map((op, i) => (
+            <li key={`${op.op}:${i}`}>
+              <span className="sp__strong">{opLabel(op.op)}</span>
+              <span className="sp__chips">
+                {op.fields.map((f) => (
+                  <span key={f.key} className="sp__chip">
+                    <span className="sp__muted">{f.key}</span> {f.value}
+                  </span>
+                ))}
+              </span>
+            </li>
+          ))}
+        </ol>
+      </section>
+
+      {proposal.affected.agents.length + proposal.affected.channels.length > 0 ? (
+        <section className="sp__block" aria-label={t('proposal.affected')}>
+          <h4 className="sp__label">{t('proposal.affected')}</h4>
+          <ul className="sp__affected">
+            {proposal.affected.agents.map((id) => (
+              <li key={`a:${id}`}>
+                <SubagentAvatar seed={id} size={20} />
+                <span>{id}</span>
+              </li>
+            ))}
+            {proposal.affected.channels.map((name) => (
+              <li key={`c:${name}`}>
+                <span className="sp__muted" aria-hidden>
+                  #
+                </span>
+                <span>{name}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      <section className="sp__block" aria-label={t('proposal.changes')}>
+        <h4 className="sp__label">{t('proposal.changes')}</h4>
+        {entries.length === 0 ? (
+          <p className="sp__muted">{t('proposal.changes.none')}</p>
+        ) : (
+          entries.map((entry) => <DiffView key={entry.path} entry={entry} />)
+        )}
+        <details className="sp__raw">
+          <summary>{t('proposal.raw')}</summary>
+          <pre tabIndex={0}>{rawDiff(proposal.changes)}</pre>
+        </details>
+      </section>
+
+      {view.state === 'pending' ? (
+        <Actions proposal={proposal} />
+      ) : (
+        <Result proposal={proposal} view={view} />
+      )}
+    </article>
+  )
+}

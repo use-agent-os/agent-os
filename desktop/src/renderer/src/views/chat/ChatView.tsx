@@ -27,6 +27,7 @@ import { RoutePicker } from '@/views/chat/RoutePicker'
 import { SlashMenu, type SlashMenuHandle } from '@/views/chat/SlashMenu'
 import { Toolbar as RunModes } from '@/views/chat/Toolbar'
 import { useApprovalPending } from '@/views/chat/useApprovalPending'
+import { SetupProposalDock } from '~/components/setup/SetupProposalDock'
 import { useNextSuggestion } from '@/views/chat/useNextSuggestion'
 import { usePendingQueue, type PendingComposerBridge } from '@/views/chat/usePendingQueue'
 import { useRoutePin } from '@/views/chat/useRoutePin'
@@ -1051,6 +1052,7 @@ function ConnectedChat({
         >
           <motion.div layout="position" transition={snap ? { duration: 0 } : spring}>
             {instruments.dockAbove}
+            <SetupProposalDock sessionKey={sessionKey} />
             <PendingQueue
               queue={pending.queue}
               onRemove={pending.remove}
