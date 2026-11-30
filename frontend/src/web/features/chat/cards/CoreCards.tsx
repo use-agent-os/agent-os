@@ -32,8 +32,6 @@ import { modelDisplayName } from '@/views/chat/transcript/routerFx'
 import { cn } from '@/lib/utils'
 import { Button } from '@/web/components/ui/button'
 import { sessionKeyToPath } from '@/web/shell/session-url'
-import { SubagentAvatar } from '../panels/session/SubagentAvatar'
-import { avatarFor } from '../panels/session/subagent-avatar'
 import { artifactTarget, useArtifactDownload, useArtifactImage } from '../artifact-files'
 import { Markdown } from '../markdown'
 import type { Item } from '../model/types'
@@ -41,6 +39,10 @@ import { useChatActions } from '../transcript/context'
 
 const DataCard = lazy(async () => ({ default: (await import('./DataCards')).DataCard }))
 const TradingCard = lazy(async () => ({ default: (await import('./TradingCards')).TradingCard }))
+// With the Session tab's chunk: a transcript without subagents never loads it.
+const SubagentAvatar = lazy(async () => ({
+  default: (await import('../panels/session/SubagentAvatar')).ListedSubagentAvatar,
+}))
 
 const TRADING = new Set(['dca', 'lp', 'markets', 'trigger'])
 
@@ -95,6 +97,12 @@ function CardShell({
       {children}
     </section>
   )
+}
+
+/** The child's avatar as its row in this session's Session tab shows it. */
+function SubagentCardAvatar({ child }: { child: string }) {
+  const { sessionKey } = useChatActions()
+  return <SubagentAvatar parent={sessionKey} seed={child} size={30} className="shrink-0" />
 }
 
 export function PlanCard({ plan, locked }: { plan: string; locked: boolean }) {
@@ -379,7 +387,15 @@ export function CardItem({ item, answered }: { item: Item; answered: boolean }) 
           icon={<Bot />}
           tile={
             typeof child === 'string' && child ? (
-              <SubagentAvatar avatar={avatarFor(child)} size={30} className="shrink-0" />
+              <Suspense
+                fallback={
+                  <span className="chat-tile" aria-hidden>
+                    <Bot />
+                  </span>
+                }
+              >
+                <SubagentCardAvatar child={child} />
+              </Suspense>
             ) : undefined
           }
           title={t('webChat.subagentTitle', { status })}

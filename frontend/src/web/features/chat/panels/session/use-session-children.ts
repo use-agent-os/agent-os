@@ -17,6 +17,7 @@ import {
   type SubagentChild,
 } from './children'
 import type { ChangesSummaryWire } from './changes'
+import { childrenQueryKey } from './child-avatars'
 
 // The Session tab's data: the session's subagents (`sessions.children`, paged;
 // the session list on a gateway without it) and its workspace changes
@@ -29,7 +30,7 @@ export const CHANGES_REFRESH_MS = 10_000
 /** Events arrive in bursts (a child starting, its task rows); one refetch per burst. */
 export const EVENT_SETTLE_MS = 250
 
-export const childrenQueryKey = (key: string) => ['session-panel', 'children', key] as const
+export { childrenQueryKey }
 export const changesQueryKey = (key: string) => ['session-panel', 'changes', key] as const
 
 /** A gateway from before a method answers METHOD_NOT_FOUND. */

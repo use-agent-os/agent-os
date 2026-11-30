@@ -275,7 +275,12 @@ describe('subagent completion card', () => {
     expect(link).toHaveAttribute('href', '/chat/researcher/subagent/a1b2c3d4')
     expect(screen.getByText('Three causes found.')).toBeInTheDocument()
     // The child's own avatar, as its row in the Session tab draws it from the key.
-    const avatar = link.closest('section')!.querySelector('[data-slot="subagent-avatar"]')!
+    const card = link.closest('section')!
+    const avatar = await waitFor(() => {
+      const found = card.querySelector('[data-slot="subagent-avatar"]')
+      expect(found).not.toBeNull()
+      return found!
+    })
     expect(avatar).toHaveAttribute('aria-hidden', 'true')
     expect(avatar).toHaveAttribute(
       'data-avatar',

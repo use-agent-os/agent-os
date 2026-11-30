@@ -17,7 +17,7 @@ import '@/web/styles/workspace-panel.css'
 import type { ToolTabProps } from '../registry'
 import { changesReason, count, type ChangesSummaryWire } from './changes'
 import { isLive } from './children'
-import { avatarsFor } from './subagent-avatar'
+import { childAvatars } from './child-avatars'
 import { SubagentRow } from './SubagentRow'
 import {
   useNow,
@@ -157,10 +157,7 @@ function SubagentsBody({
   const running = list.children.some((child) => child.status === 'running')
   const now = useNow(active && running)
   // By spawn order, so a child keeps its avatar as others finish or more load.
-  const avatars = useMemo(
-    () => avatarsFor(list.children.map((child) => ({ seed: child.key, order: child.createdAt }))),
-    [list.children],
-  )
+  const avatars = useMemo(() => childAvatars(list.children), [list.children])
   const more = useRef<HTMLButtonElement>(null)
   const { hasMore, loadMore } = list
 

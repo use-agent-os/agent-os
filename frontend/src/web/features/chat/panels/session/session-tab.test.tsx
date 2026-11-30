@@ -10,6 +10,7 @@ import { RpcError } from '@/lib/ws-rpc'
 import type { ChildRowWire } from './children'
 import type { ChangesSummaryWire } from './changes'
 import { SessionTab } from './SessionTab'
+import { ListedSubagentAvatar } from './SubagentAvatar'
 import { avatarFor, avatarId, avatarsFor } from './subagent-avatar'
 import { CHANGES_REFRESH_MS, EVENT_SETTLE_MS } from './use-session-children'
 import { SESSIONS_REFRESH_MS } from '@/web/shell/session-data'
@@ -1023,7 +1024,8 @@ describe('Session tab: avatars', () => {
   it('gives each row its own decorative avatar, in every state, under the same badge', async () => {
     renderTab(sessionRpc({ children: STATES }))
     await waitFor(() => expect(rows()).toHaveLength(5))
-    const expected = avatarsFor(STATES.map((row, order) => ({ seed: row.key, order })))
+    // All spawned in the same millisecond: the key breaks the tie, as the gateway's order does.
+    const expected = avatarsFor(STATES.map((row) => ({ seed: row.key, order: row.created_at })))
     for (const [i, row] of rows().entries()) {
       const tile = row.querySelector('.ws-subagent-avatar')!
       expect(tile).toHaveAttribute('aria-hidden', 'true')
@@ -1031,6 +1033,8 @@ describe('Session tab: avatars', () => {
       expect(avatar).toHaveAttribute('aria-hidden', 'true')
       expect(avatar).toHaveAttribute('width', '24')
       expect(avatar).toHaveAttribute('data-avatar', avatarId(expected.get(STATES[i]!.key)!))
+      // The character sits clear of the badge on the lower right corner.
+      expect(avatar.querySelector('g')).toHaveAttribute('transform', 'translate(-1.4 -0.8)')
       // Inline shapes only: nothing to fetch, nothing animated.
       expect(avatar.querySelector('image, use, animate, animateTransform')).toBeNull()
       expect(tile.querySelector('.ws-subagent-badge')).toHaveAttribute(
@@ -1111,5 +1115,42 @@ describe('Session tab: avatars', () => {
     const expected = avatarsFor(keys.map((seed, order) => ({ seed, order })))
     expect([...avatarsShown().values()]).toEqual(keys.map((key) => avatarId(expected.get(key)!)))
     expect(avatarId(expected.get(keys[0]!)!)).toBe(avatarId(avatarFor(keys[0]!)))
+  })
+
+  it('shows a child the same avatar outside the list once the tab has listed its siblings', async () => {
+    const list = Array.from({ length: 12 }, (_, i) => child(`s${i}`, { created_at: T0 + i }))
+    const expected = avatarsFor(list.map((row, order) => ({ seed: row.key, order })))
+    // One whose hue the list stepped: by its key alone it would be drawn differently.
+    const stepped = list.find(
+      (row) => avatarId(expected.get(row.key)!) !== avatarId(avatarFor(row.key)),
+    )!
+    const rpc = sessionRpc({ children: list })
+    renderRoutes(
+      [
+        {
+          path: '/',
+          element: (
+            <>
+              <span data-testid="card">
+                <ListedSubagentAvatar parent={PARENT} seed={stepped.key} size={30} />
+              </span>
+              <SessionTab sessionKey={PARENT} agentId="main" active />
+            </>
+          ),
+        },
+      ],
+      { rpc },
+    )
+    const card = () => screen.getByTestId('card').querySelector('[data-slot="subagent-avatar"]')!
+    // Before the list is known: what the key draws. Reading it asked for nothing.
+    expect(card()).toHaveAttribute('data-avatar', avatarId(avatarFor(stepped.key)))
+    await waitFor(() => expect(rows()).toHaveLength(12))
+    await waitFor(() =>
+      expect(card()).toHaveAttribute('data-avatar', avatarId(expected.get(stepped.key)!)),
+    )
+    expect(card()).toHaveAttribute('width', '30')
+    // No badge on it, so the character stays centred.
+    expect(card().querySelector('g')).not.toHaveAttribute('transform')
+    expect(rpc.callsTo('sessions.children')).toHaveLength(1)
   })
 })

@@ -146,8 +146,7 @@
   /* A finished child's avatar steps back, like its label; no motion either way. */
   .ws-subagent:is([data-status='done'], [data-status='failed'], [data-status='cancelled'])
     [data-slot='subagent-avatar'] {
-    filter: saturate(0.6);
-    opacity: 0.8;
+    filter: saturate(0.7);
   }
   .ws-subagent-badge {
     position: absolute;

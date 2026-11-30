@@ -6,7 +6,7 @@ import { sessionKeyToPath } from '@/web/shell/session-url'
 import { childDurationMs, type SubagentChild, type SubagentStatus } from './children'
 import { formatDuration } from './duration'
 import { SubagentAvatar } from './SubagentAvatar'
-import { avatarFor, type AvatarSpec } from './subagent-avatar'
+import type { AvatarSpec } from './subagent-avatar'
 
 /** A literal key per state: the catalog check follows lookup tables, not templates. */
 const STATUS_LABEL: Record<SubagentStatus, () => string> = {
@@ -71,7 +71,7 @@ export function SubagentRow({
       className="ws-subagent target"
     >
       <span className="ws-subagent-avatar" aria-hidden>
-        <SubagentAvatar avatar={avatar ?? avatarFor(child.key)} />
+        <SubagentAvatar seed={child.key} avatar={avatar} badged />
         <span className="ws-subagent-badge motion-status" data-status={child.status}>
           {child.status === 'running' ? (
             <span className="ws-subagent-core" />
