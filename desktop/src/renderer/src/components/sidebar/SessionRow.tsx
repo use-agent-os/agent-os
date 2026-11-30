@@ -246,7 +246,9 @@ function SessionRowItem({
             label={t('session.rename.label')}
             onDone={(next) => {
               setRenaming(false)
-              if (next !== null) void actions.rename(next)
+              // Left as it was, the field holds what the row shows, which for
+              // a subagent is its label and not its name: nothing to send.
+              if (next !== null && next.trim() !== name.trim()) void actions.rename(next)
             }}
           />
         </div>

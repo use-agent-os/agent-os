@@ -540,6 +540,43 @@ describe('the row’s own actions', () => {
     )
   })
 
+  it('sends no rename when the field is committed as it was seeded, by Return or by leaving it', async () => {
+    mount()
+    fireEvent.click(twist('Launch plan review'))
+    const renames = () => rpcCall.mock.calls.filter(([m]) => m === 'sessions.rename')
+    const rename = (name: string) => {
+      fireEvent.contextMenu(link(name))
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Rename…' }))
+      return screen.getByRole('textbox', { name: 'Session name' })
+    }
+    // The label is the task's first line; the session itself has no name.
+    fireEvent.keyDown(rename('Compare pricing tiers'), { key: 'Enter' })
+    expect(shown('Compare pricing tiers')).toBe(true)
+    fireEvent.blur(rename('Translate the notes'))
+    expect(shown('Translate the notes')).toBe(true)
+    // Spaces around it are not a change either.
+    const field = rename('Collect screenshots')
+    fireEvent.change(field, { target: { value: ' Collect screenshots ' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    await Promise.resolve()
+    expect(renames()).toEqual([])
+  })
+
+  it('renames a subagent to what was typed over its label', async () => {
+    mount()
+    fireEvent.click(twist('Launch plan review'))
+    fireEvent.contextMenu(link('Compare pricing tiers'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename…' }))
+    const field = screen.getByRole('textbox', { name: 'Session name' })
+    fireEvent.change(field, { target: { value: 'Pricing table' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    await waitFor(() =>
+      expect(rpcCall.mock.calls.filter(([m]) => m === 'sessions.rename')).toEqual([
+        ['sessions.rename', { key: C_DONE, name: 'Pricing table' }],
+      ]),
+    )
+  })
+
   it('pinning a subagent moves it to Pinned, out from under its parent', () => {
     const rows = family().map((r) => (r.key === C_DONE ? { ...r, pinned: true } : r))
     mount(rows)
