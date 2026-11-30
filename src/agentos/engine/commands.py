@@ -240,6 +240,15 @@ def _session_name(envelope: Any, args: str = "") -> dict[str, str]:
     return {"key": envelope.session_key, "name": args.strip()}
 
 
+def _rollback_args(envelope: Any, args: str = "") -> dict[str, str]:
+    """`/rollback [list|diff <n>|<n> [path]] [--yes]` -- the text rides along verbatim.
+
+    ``checkpoints.rollback`` parses it, so every surface shows the same replies.
+    """
+
+    return {"key": envelope.session_key, "args": args.strip()}
+
+
 def _restart_mode(envelope: Any, args: str = "") -> dict[str, str]:
     """`/restart [force]` — drain the active turns (default) or cancel them.
 
@@ -525,6 +534,25 @@ _COMMANDS: tuple[CommandDef, ...] = (
             ArgumentChoice("pause", "Stop continuing until resumed"),
             ArgumentChoice("resume", "Continue a paused, blocked or exhausted goal"),
             ArgumentChoice("clear", "Remove the goal"),
+        ),
+    ),
+    # ---- File checkpoints (cli-gateway + standalone cli + channel) --------
+    # Lists / diffs / restores the workspace snapshots taken before this
+    # session's file-changing tool calls. Restoring needs --yes and is
+    # refused from a channel (the RPC says so); the web console has no
+    # entry yet.
+    CommandDef(
+        name="/rollback",
+        usage="/rollback [list | diff <n> [path] | <n> [path] --yes]",
+        description="List, diff or restore this session's file checkpoints.",
+        execution={
+            _T: _rpc("checkpoints.rollback", _rollback_args),
+            _S: _local("checkpoints.rollback"),
+            _C: _rpc("checkpoints.rollback", _rollback_args),
+        },
+        argument_choices=(
+            ArgumentChoice("list", "List checkpoints, newest first"),
+            ArgumentChoice("diff", "Show what changed since checkpoint <n>"),
         ),
     ),
     CommandDef(

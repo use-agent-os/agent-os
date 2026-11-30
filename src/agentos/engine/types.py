@@ -13,6 +13,7 @@ from agentos.tool_boundary import ToolCall as ToolCall
 from agentos.tool_boundary import ToolResult as ToolResult
 
 if TYPE_CHECKING:
+    from agentos.checkpoints.store import CheckpointPolicy
     from agentos.engine.usage import SessionTotalsSnapshot
 
 
@@ -441,6 +442,9 @@ class AgentConfig:
     tool_result_store_max_bytes: int | None = 8 * 1024 * 1024
     tool_result_store_disk_budget_bytes: int | None = 256 * 1024 * 1024
     tool_result_store_retention_seconds: int | None = 7 * 24 * 60 * 60
+    # File checkpoints before mutating tool calls (``[checkpoints]``);
+    # ``None`` = off for embedded callers that do not wire a policy.
+    checkpoints: CheckpointPolicy | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def resolve_thinking(self, prompt: str | None = None) -> tuple[bool, int]:

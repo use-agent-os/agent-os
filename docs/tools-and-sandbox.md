@@ -204,6 +204,60 @@ command can still reach outside the workspace through an interpreter
 built from a shell variable. Use the OS sandbox (`agentos sandbox on`) when you
 need containment that does not depend on reading the command line.
 
+## File Checkpoints and Rollback
+
+Before the first file-changing tool call of a turn, AgentOS snapshots the
+workspace so a bad edit can be undone. A call counts as file-changing when it
+is `write_file`, `edit_file` or `apply_patch` aimed inside the workspace, or an
+`exec_command` / `background_process` whose command looks destructive: `rm`,
+`mv`, `cp -f`, `sed -i`, `truncate`, `tee`, `dd of=`, `find -delete`, a `>` or
+`>>` redirection onto a real file, or `git checkout|reset|clean|restore|stash|
+rebase|merge|apply`. The match is deliberately generous; a snapshot taken for
+nothing is skipped because nothing changed.
+
+- **One snapshot per workspace per turn**, taken before that turn's first such
+  call, and only when the files differ from the session's previous snapshot.
+- **A shadow git store**, not your repository: each workspace gets its own git
+  directory under `<state>/checkpoints/<id>/git` with the workspace as its work
+  tree. Your `.git`, index, branches and stash are never read or written.
+  `.gitignore` is honored, and `.git`, `node_modules`, `.venv`, `venv`,
+  `__pycache__`, tool caches, `dist`, `build` and `target` are always left out.
+  Needs `git` on the PATH; without it checkpoints quietly stay off.
+- **Size caps.** A workspace with more than `max_files` files or `max_total_mb`
+  MiB of snapshot-able content is not checkpointed (a home directory used as a
+  workspace costs one capped scan, then a five-minute pause); a single file over
+  `max_file_mb` is left out of snapshots (and is never touched by a restore).
+- **Never fails the call.** A snapshot error or timeout is logged and the tool
+  runs unprotected; after a failure the workspace is skipped for a minute.
+- **Metadata** per checkpoint: session, turn, the tool that triggered it, the
+  files it targets (or the command), and the time.
+- **Retention.** Checkpoints older than `retention_days` (14) or beyond
+  `max_per_workspace` (100) per workspace are pruned in the background and by
+  `agentos checkpoints prune`.
+
+Paths outside the workspace are not checkpointed.
+
+Roll back with `/rollback` in chat or `agentos checkpoints` in a shell:
+
+| | |
+| --- | --- |
+| `/rollback` (or `list`) | Checkpoints of this session, newest first, numbered |
+| `/rollback diff <n> [path]` | What changed in the workspace since checkpoint `n` |
+| `/rollback <n> [path]` | Preview what a restore would change |
+| `/rollback <n> [path] --yes` | Restore the whole workspace, or one file or directory |
+
+`<n>` is the list number or the short id. A restore writes back every file the
+checkpoint held and removes files created since (files outside the snapshot --
+ignored, oversize, or excluded directories -- are never touched). **It first
+snapshots the current state**, so a restore can itself be undone with
+`/rollback <id> --yes`; the reply names that checkpoint. Numbers shift when a
+new checkpoint appears, so re-list before restoring.
+
+`/rollback` is available in the terminal chat (gateway and `--standalone`) and
+in channels; the web console and desktop app do not have it yet. Restoring needs
+`--yes`, and a channel (or an agent) can list and diff but not restore: restore
+from the CLI. Configure it under [`[checkpoints]`](configuration.md#file-checkpoints).
+
 ## Sandbox Commands
 
 ```sh

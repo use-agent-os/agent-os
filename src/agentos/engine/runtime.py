@@ -36,6 +36,7 @@ from agentos.attachment_refs import (
     transcript_material_path,
 )
 from agentos.bootstrap_types import BootstrapFileReport
+from agentos.checkpoints.store import CheckpointPolicy
 from agentos.compat.inspect_utils import accepts_keyword_arg
 from agentos.contracts.attachments import (
     ALLOWED_MEDIA_TYPES as _ALLOWED_ENGINE_MEDIA_TYPES,
@@ -2302,6 +2303,7 @@ class TurnRunner:
             repetition_guard=self._resolve_repetition_guard(),
             retry_budget_seconds=getattr(self._config, "agent_retry_budget_seconds", None),
             timeout_context_recovery=getattr(self._config, "agent_timeout_context_recovery", None),
+            checkpoints=self._resolve_checkpoint_policy(),
             tool_result_store_dir=str(media_root_from_config(self._config) / "tool-results"),
             tool_result_store_session_id=session_id_for_log or session_key,
             tool_result_projection_max_inline_chars=getattr(
@@ -5000,6 +5002,16 @@ class TurnRunner:
 
         tools_cfg = getattr(self._config, "tools", None) if self._config else None
         return str(getattr(tools_cfg, "loop_guard", "enforce") or "enforce")
+
+    def _resolve_checkpoint_policy(self) -> CheckpointPolicy | None:
+        """``[checkpoints]``: the file-checkpoint policy, ``None`` when not configured."""
+
+        section = getattr(self._config, "checkpoints", None) if self._config else None
+        make_policy = getattr(section, "policy", None)
+        if not callable(make_policy):
+            return None
+        policy = make_policy()
+        return policy if isinstance(policy, CheckpointPolicy) else None
 
     def _resolve_repetition_guard(self) -> RepetitionGuardSettings:
         """``[llm.repetition_guard]``: thresholds for the degenerate-output guard."""

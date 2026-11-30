@@ -25,6 +25,7 @@ from pydantic import (
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from agentos import __version__, model_registry
+from agentos.checkpoints.store import CheckpointPolicy
 from agentos.engine.usage import DEFAULT_TURN_RESERVATION_USD
 from agentos.gateway.config_migration import (
     backup_and_write_migrated_config,
@@ -1933,6 +1934,39 @@ class GoalsConfig(BaseSettings):
     judge_timeout_seconds: float = Field(default=45.0, gt=0)
 
 
+class CheckpointsConfig(BaseSettings):
+    """File checkpoints: shadow-git snapshots taken before file-changing tool calls."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="AGENTOS_CHECKPOINTS_",
+        env_nested_delimiter="__",
+    )
+
+    enabled: bool = True
+    #: A workspace with more files (after ``.gitignore`` and the built-in
+    #: dependency/build excludes) than this is not checkpointed.
+    max_files: int = Field(default=20_000, ge=1)
+    #: Same, for the combined size of the files that would be snapshotted.
+    max_total_mb: int = Field(default=512, ge=1)
+    #: A single file larger than this is left out of snapshots.
+    max_file_mb: int = Field(default=10, ge=1)
+    retention_days: float = Field(default=14.0, gt=0)
+    max_per_workspace: int = Field(default=100, ge=1)
+    #: Wall-clock budget for one snapshot; past it the call runs unprotected.
+    timeout_seconds: float = Field(default=20.0, gt=0)
+
+    def policy(self) -> CheckpointPolicy:
+        return CheckpointPolicy(
+            enabled=self.enabled,
+            max_files=self.max_files,
+            max_total_bytes=self.max_total_mb * 1024 * 1024,
+            max_file_bytes=self.max_file_mb * 1024 * 1024,
+            retention_days=self.retention_days,
+            max_per_workspace=self.max_per_workspace,
+            timeout_seconds=self.timeout_seconds,
+        )
+
+
 class MCPToolFilterConfig(BaseModel):
     """Which of a server's tools get registered, by ``fnmatch`` glob on the server's name.
 
@@ -3042,6 +3076,7 @@ class GatewayConfig(BaseSettings):
     cli_providers: CliProvidersConfig = Field(default_factory=CliProvidersConfig)
     sessions: SessionsConfig = Field(default_factory=SessionsConfig)
     goals: GoalsConfig = Field(default_factory=GoalsConfig)
+    checkpoints: CheckpointsConfig = Field(default_factory=CheckpointsConfig)
     mcp: MCPConfig = Field(default_factory=MCPConfig)
     heartbeat: HeartbeatConfig = Field(default_factory=HeartbeatConfig)
     image_generation: ImageGenerationConfig = Field(default_factory=ImageGenerationConfig)

@@ -40,6 +40,7 @@ if TYPE_CHECKING:
 # the multi-call slice into declarative single-call shapes.
 # ---------------------------------------------------------------------------
 
+
 @dataclass(frozen=True)
 class _ResolvedBudgets:
     """Frozen value returned by ``TimeoutBudgetPort.resolve_budgets``."""
@@ -52,6 +53,7 @@ class _ResolvedBudgets:
     request_timeout: float
     max_provider_retries: int
 
+
 @dataclass(frozen=True)
 class _ResolvedCatalog:
     """Three-field frozen value returned by ``ModelCatalogPort.lookup``."""
@@ -59,6 +61,7 @@ class _ResolvedCatalog:
     max_tokens: int
     context_window: int
     capabilities: ModelCapabilities | None
+
 
 @dataclass(frozen=True)
 class _AgentConfigAuxiliaries:
@@ -87,6 +90,9 @@ class _AgentConfigAuxiliaries:
     # ``None`` keeps the AgentConfig default.
     retry_budget_seconds: float | None = None
     timeout_context_recovery: bool | None = None
+    # ``[checkpoints]`` policy; ``None`` leaves checkpointing off.
+    checkpoints: Any | None = None
+
 
 @dataclass(frozen=True)
 class _MemorySnapshotResult:
@@ -95,11 +101,13 @@ class _MemorySnapshotResult:
     sync_manager: Any | None
     private_memory_allowed: bool
 
+
 # ---------------------------------------------------------------------------
 # Ports — six narrow Protocols so the stage is unit-testable without the
 # full TurnRunner. ``TurnRunner`` implements them itself (the stage is built
 # with ``port=self``).
 # ---------------------------------------------------------------------------
+
 
 @runtime_checkable
 class TimeoutBudgetPort(Protocol):
@@ -126,6 +134,7 @@ class TimeoutBudgetPort(Protocol):
         max_provider_retries: int | None,
     ) -> _ResolvedBudgets: ...
 
+
 @runtime_checkable
 class ModelCatalogPort(Protocol):
     """Wraps ``TurnRunner._model_catalog`` lookups defensively.
@@ -142,6 +151,7 @@ class ModelCatalogPort(Protocol):
     """
 
     def lookup(self, model_id: str) -> _ResolvedCatalog: ...
+
 
 @runtime_checkable
 class AgentConfigBuilderPort(Protocol):
@@ -209,6 +219,7 @@ class MemorySnapshotPort(Protocol):
         warmed: bool = False,
     ) -> _MemorySnapshotResult: ...
 
+
 @runtime_checkable
 class AgentFactoryPort(Protocol):
     """Wraps the typed ``Agent(...)`` constructor.
@@ -232,9 +243,11 @@ class AgentFactoryPort(Protocol):
         tool_context: ToolContext | None,
     ) -> Agent: ...
 
+
 # ---------------------------------------------------------------------------
 # Stage I/O dataclasses (frozen)
 # ---------------------------------------------------------------------------
+
 
 @dataclass(frozen=True)
 class AgentBootstrapStageInput:
@@ -277,6 +290,7 @@ class AgentBootstrapStageInput:
     # skips its own warm. ``None`` warms here, as before.
     pending_memory_warm: Awaitable[None] | None = None
 
+
 @dataclass(frozen=True)
 class AgentBootstrapStageOutput:
     """The pieces of state subsequent stages consume.
@@ -314,9 +328,11 @@ class AgentBootstrapStageOutput:
     private_memory_allowed: bool
     sync_manager: Any | None
 
+
 # ---------------------------------------------------------------------------
 # Stage
 # ---------------------------------------------------------------------------
+
 
 class AgentBootstrapStage:
     """Resolve runtime budgets, build AgentConfig, instantiate the Agent.
@@ -429,20 +445,14 @@ class AgentBootstrapStage:
             parallel_tool_calls=aux.parallel_tool_calls,
             loop_guard=aux.loop_guard,
             repetition_guard=aux.repetition_guard or RepetitionGuardSettings(),
-            tool_result_projection_max_inline_chars=(
-                aux.tool_result_projection_max_inline_chars
-            ),
+            tool_result_projection_max_inline_chars=(aux.tool_result_projection_max_inline_chars),
             tool_result_store_dir=aux.tool_result_store_dir,
             tool_result_store_session_id=aux.tool_result_store_session_id,
             tool_result_store_session_key=inp.session_key,
             tool_result_store_agent_id=inp.agent_id,
             tool_result_store_max_bytes=aux.tool_result_store_max_bytes,
-            tool_result_store_disk_budget_bytes=(
-                aux.tool_result_store_disk_budget_bytes
-            ),
-            tool_result_store_retention_seconds=(
-                aux.tool_result_store_retention_seconds
-            ),
+            tool_result_store_disk_budget_bytes=(aux.tool_result_store_disk_budget_bytes),
+            tool_result_store_retention_seconds=(aux.tool_result_store_retention_seconds),
             retry_budget_seconds=(
                 aux.retry_budget_seconds
                 if aux.retry_budget_seconds is not None
@@ -453,6 +463,7 @@ class AgentBootstrapStage:
                 if aux.timeout_context_recovery is not None
                 else AgentConfig().timeout_context_recovery
             ),
+            checkpoints=aux.checkpoints,
             metadata=agent_metadata,
         )
 

@@ -36,6 +36,7 @@ CONTROL_AND_NODE: frozenset[ConnectionSurface] = frozenset(
 CHANNEL_RPC_METHODS: frozenset[str] = frozenset(
     {
         "chat.history",
+        "checkpoints.rollback",
         "commands.list_for_surface",
         "doctor.memory.status",
         # The one lifecycle RPC a channel may reach; its handler refuses

@@ -171,6 +171,7 @@ The most useful ones:
 | `/auto` | Restore automatic Pilot Router routing (clears the tier pin). |
 | `/plan [off]` | Toggle plan mode: the session becomes research-only (read, search, and analysis tools) until you approve the plan the agent presents via `exit_plan_mode`. `/plan off` leaves plan mode — from text surfaces it is also how you approve a presented plan before telling the agent to proceed. Gateway mode only. |
 | `/goal [objective]` | Set a goal the agent keeps working on turn after turn until a judge model says it is done. `/goal` shows it; `/goal pause`, `resume` and `clear` control it; `--max-turns N` (default 20) and `--budget-tokens N` bound it. Gateway mode only; see [Session goals](sessions.md#session-goals). |
+| `/rollback [list \| diff <n> [path] \| <n> [path] --yes]` | List this session's file checkpoints (taken before file-changing tool calls), diff one against the workspace, or restore it (the whole workspace or one path; restoring needs `--yes` and snapshots the current state first, so it can be undone). Gateway and `--standalone` modes; channels may list and diff but not restore. See [File Checkpoints and Rollback](tools-and-sandbox.md#file-checkpoints-and-rollback). |
 | `/help` | List the commands available on the current surface. |
 | `/exit` / `/quit` | Leave the REPL. |
 
@@ -1056,6 +1057,23 @@ gateway, so every client shows the same Pinned section. Pinning does not count
 as activity: the session keeps its place in time. In chat, asking the agent
 ("pin this session", "pin the session called api-refactor") does the same
 through the `session_pin` tool.
+
+## File checkpoints
+
+```sh
+agentos checkpoints list                        # newest first, numbered; --session KEY, --workspace PATH, --json
+agentos checkpoints diff 2                      # what changed since checkpoint 2 (or its short id); optional PATH
+agentos checkpoints restore 2                   # asks first; --yes skips the prompt; optional PATH limits it
+agentos checkpoints prune                       # apply [checkpoints] retention_days / max_per_workspace
+```
+
+AgentOS snapshots the workspace into a shadow git store before the first
+file-changing tool call of each turn. `restore` writes the checkpoint back and
+removes files created since, after saving the current state as a new checkpoint
+(`restore` that one to undo it). The numbers are positions in the filtered
+`list`, so pass the same `--session`/`--workspace` to `diff` and `restore`.
+Settings: [`[checkpoints]`](configuration.md#file-checkpoints); behavior and
+limits: [File Checkpoints and Rollback](tools-and-sandbox.md#file-checkpoints-and-rollback).
 
 ## ACP coding harnesses
 
