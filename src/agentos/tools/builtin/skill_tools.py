@@ -510,9 +510,7 @@ def _tool_agent_id(ctx: Any) -> str:
     if keyed:
         return keyed
     if declared is None:
-        _warn_skill_scope(
-            "skill_tools.agent_unknown", session_key=key, has_context=ctx is not None
-        )
+        _warn_skill_scope("skill_tools.agent_unknown", session_key=key, has_context=ctx is not None)
     return declared or "main"
 
 
@@ -528,9 +526,7 @@ def _agent_skill_allowlist() -> tuple[str, set[str] | None]:
 
     agent_id = _tool_agent_id(current_tool_context.get())
     if _gateway_config is None:
-        _warn_skill_scope(
-            "skill_tools.allowlist_unenforced", agent_id=agent_id, reason="no_config"
-        )
+        _warn_skill_scope("skill_tools.allowlist_unenforced", agent_id=agent_id, reason="no_config")
     allowed = resolve_agent_skill_allowlist(_gateway_config, agent_id)
     return agent_id, (set(allowed) if allowed is not None else None)
 
