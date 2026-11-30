@@ -2483,6 +2483,10 @@ class AgentEntryConfig(BaseModel):
     enabled: bool = True
     system_prompt: str | None = None
     subagents: AgentSubagentDefaults | None = None
+    skills: list[str] | None = None
+    """Skills this agent is offered, by name. ``None`` = every installed skill
+    (current behavior); ``[]`` = none. Applies to the injected skills section
+    and to ``skill_list`` / ``skill_view`` for this agent only."""
     created_via: Literal["operator", "template"] | None = None
     """How the entry came to be: typed by the operator or written by a bundled
     template. ``None`` for entries that predate the field."""
@@ -2504,6 +2508,62 @@ class AgentEntryConfig(BaseModel):
         from agentos.session.keys import normalize_agent_id
 
         return normalize_agent_id(raw)
+
+    @field_validator("skills")
+    @classmethod
+    def _normalize_skills(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        names: list[str] = []
+        for item in value:
+            name = str(item or "").strip()
+            if name and name not in names:
+                names.append(name)
+        return names
+
+
+SessionVisibility = Literal["all", "agent", "tree", "self"]
+
+
+class SessionAccessConfig(BaseModel):
+    """Which sessions an agent's session tools may reach (``[session_access]``).
+
+    Read by ``sessions_send``, ``sessions_list`` and ``sessions_history`` for
+    agent, channel, cron and subagent callers; the operator's CLI and web
+    console are exempt. A requester's own session and the sessions it spawned
+    stay reachable under ``tree``, ``agent`` and ``all``. The defaults
+    reproduce the behavior from before this section existed.
+    """
+
+    visibility: SessionVisibility = "all"
+    """``all``: any session; ``agent``: sessions of the caller's agent;
+    ``tree``: the caller's session and its descendants; ``self``: the
+    caller's session only (a child's cut-off answer can still be paged)."""
+
+    agent_to_agent: bool = True
+    """``False`` refuses every cross-agent spawn, send and read outside the
+    caller's own tree."""
+
+    allow_pairs: list[list[str]] = Field(default_factory=list)
+    """``[from, to]`` agent pairs allowed to reach each other, ``*`` matches
+    any agent. Empty = every pair (when ``agent_to_agent`` is on). Checked
+    together with ``subagents.allow_agents``: both must allow."""
+
+    @field_validator("allow_pairs")
+    @classmethod
+    def _normalize_pairs(cls, value: list[list[str]]) -> list[list[str]]:
+        from agentos.session.keys import normalize_agent_id
+
+        pairs: list[list[str]] = []
+        for pair in value:
+            if len(pair) != 2:
+                raise ValueError("each allow_pairs entry must be [from_agent, to_agent]")
+            normalized = [
+                "*" if str(item).strip() == "*" else normalize_agent_id(str(item)) for item in pair
+            ]
+            if normalized not in pairs:
+                pairs.append(normalized)
+        return pairs
 
 
 class AgentDefaults(BaseModel):
@@ -3192,6 +3252,7 @@ class GatewayConfig(BaseSettings):
     # the channel entry's ``agent_id`` stays the fallback (gateway/bindings.py).
     bindings: list[AgentBinding] = Field(default_factory=list)
     subagents: SubagentsGatewayConfig = Field(default_factory=SubagentsGatewayConfig)
+    session_access: SessionAccessConfig = Field(default_factory=SessionAccessConfig)
     acp: AcpConfig = Field(default_factory=AcpConfig)
     observability: ObservabilityConfig = Field(default_factory=ObservabilityConfig)
     budgets: BudgetsConfig = Field(default_factory=BudgetsConfig)
@@ -3832,6 +3893,7 @@ _OMIT_WHEN_DEFAULT_SECTIONS: tuple[tuple[str, type[BaseModel]], ...] = (
     ("push", PushConfig),
     ("hooks", HooksConfig),
     ("flows", FlowsConfig),
+    ("session_access", SessionAccessConfig),
 )
 
 

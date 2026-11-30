@@ -55,6 +55,7 @@ class _TaskRuntime:
         self.synthesis_released = asyncio.Event()
         self.synthesis_status = AgentTaskStatus.SUCCEEDED
         self.sent: list[tuple[str, str, dict[str, Any] | None]] = []
+        self.origin_task_ids: list[str | None] = []
         self.stream_event_sink = None
         self._tasks: dict[str, Any] = {}
 
@@ -64,7 +65,9 @@ class _TaskRuntime:
         message: str,
         provenance: dict[str, Any] | None = None,
         stream_event_sink=None,
+        origin_task_id: str | None = None,
     ):
+        self.origin_task_ids.append(origin_task_id)
         self.sent.append((session_key, message, provenance))
         self.stream_event_sink = stream_event_sink
         return SimpleNamespace(task_id="task-synthesis")
@@ -122,6 +125,8 @@ async def test_parent_wake_waits_out_of_band_and_delivers_final_channel_text() -
     assert runtime.sent == []
     runtime.parent_released.set()
     await _wait_until(lambda: len(runtime.sent) == 1)
+    # The wake runs under the ceiling of the parent turn that started it.
+    assert runtime.origin_task_ids == [PARENT_TASK]
     await runtime.emit_text_delta("final answer")
     runtime.synthesis_released.set()
     await _wait_until(lambda: any(event == "session.event.task_group.done" for event, _ in events))

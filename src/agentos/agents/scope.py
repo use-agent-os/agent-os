@@ -75,6 +75,49 @@ def _configured_agent_field(
     return None
 
 
+def any_agent_skill_allowlist(config: object | None) -> bool:
+    """Whether any agent entry in *config* carries a ``skills`` list."""
+    agents = getattr(config, "agents", None)
+    if isinstance(agents, Mapping):
+        entries: list[object] = list(agents.values())
+    elif isinstance(agents, list | tuple):
+        entries = list(agents)
+    else:
+        return False
+    return any(isinstance(_field_value(e, "skills"), list | tuple) for e in entries)
+
+
+def resolve_agent_skill_allowlist(config: object | None, agent_id: str | None) -> list[str] | None:
+    """Skill names an agent entry restricts itself to, or ``None`` for all.
+
+    ``main`` and unknown agents get ``None``. Unlike the other per-agent
+    fields the list holds for a disabled entry too: a disabled agent can
+    still be spawned unless ``subagents.enforce_disabled_agents`` is set, and
+    it must not get every skill then. ``[]`` means the agent is offered no
+    skills.
+    """
+    normalized = normalize_agent_id(agent_id)
+    if config is None or normalized == "main":
+        return None
+    agents = getattr(config, "agents", None)
+    entries: list[object] = []
+    if isinstance(agents, Mapping):
+        entry = agents.get(normalized)
+        entries = [entry] if entry is not None else []
+    elif isinstance(agents, list | tuple):
+        entries = [
+            entry
+            for entry in agents
+            if normalize_agent_id(str(_field_value(entry, "id", ""))) == normalized
+        ]
+    if not entries:
+        return None
+    skills = _field_value(entries[0], "skills")
+    if not isinstance(skills, list | tuple):
+        return None
+    return [str(name) for name in skills]
+
+
 def _configured_agent_workspace(config: object | None, normalized_agent_id: str) -> Path | None:
     workspace = _configured_agent_field(config, normalized_agent_id, "workspace")
     return Path(str(workspace)).expanduser() if workspace else None

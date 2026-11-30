@@ -18,10 +18,26 @@ from agentos.goals import (
     GoalError,
     get_goal_service,
 )
+from agentos.tools.authority import (
+    AUTHORITY_METADATA_KEY,
+    authority_from_metadata,
+    authority_to_metadata,
+    narrow_authority,
+)
 from agentos.tools.registry import tool
 from agentos.tools.types import SafeToolError, current_tool_context
 
 _ACTIONS = ("get", "set", "update", "complete")
+
+
+def _narrow_origin(current: dict[str, Any] | None, new: dict[str, Any]) -> dict[str, Any] | None:
+    """The more restricted of the goal's stored ceiling and a refining turn's."""
+    refined = authority_from_metadata({AUTHORITY_METADATA_KEY: new})
+    if refined is None or current is None:
+        return new if current is None else current
+    return authority_to_metadata(
+        narrow_authority(refined, authority_from_metadata({AUTHORITY_METADATA_KEY: current}))
+    )
 
 
 def _payload(goal: Goal | None, **extra: Any) -> str:
@@ -69,6 +85,10 @@ async def goal(
         raise SafeToolError("Session goals are not enabled on this gateway.")
     ctx = current_tool_context.get()
     session_key = getattr(ctx, "session_key", None) or ""
+    # Only a turn that runs on someone else's behalf carries a ceiling; the
+    # goal's continuation turns then run under it, not the session's envelope.
+    ceiling = getattr(ctx, "authority_ceiling", None)
+    origin = authority_to_metadata(ceiling) if ceiling is not None else None
     if not session_key:
         raise SafeToolError("The goal tool needs a session.")
     action = (action or "").strip().lower()
@@ -84,13 +104,24 @@ async def goal(
                 )
             # The first turn is the one already running: nothing to queue yet.
             created = await service.set_goal(
-                session_key, objective or "", max_turns=max_turns, start=False
+                session_key,
+                objective or "",
+                max_turns=max_turns,
+                start=False,
+                origin_authority=origin,
             )
             return _payload(created, message="Goal set; it continues after each turn.")
         if action == "update":
             if not (objective or note):
                 raise GoalError("update needs an objective or a note")
-            return _payload(await service.agent_update(session_key, objective=objective, note=note))
+            updated = await service.agent_update(
+                session_key,
+                objective=objective,
+                note=note,
+                origin_authority=origin,
+                narrow=_narrow_origin,
+            )
+            return _payload(updated)
         if action == "complete":
             done = await service.agent_complete(session_key, summary or "")
             return _payload(done, message="Goal marked done; no further goal turns will run.")

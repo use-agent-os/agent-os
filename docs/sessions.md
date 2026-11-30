@@ -310,6 +310,85 @@ schema and the result is validated and reported the same way, but a harness
 child gets no automatic correction turn. Send a follow-up with `sessions_send`
 if the parent wants a fix.
 
+## Session Access
+
+`[session_access]` decides which sessions an agent's session tools reach, and
+which agents may spawn or message each other. One check covers
+`sessions_send`, `sessions_list`, `sessions_history`, `sessions_yield` (with a
+`session_key`), `session_pin`, `session_search`, the `acp` tool's per-session
+actions and its `sessions` listing, and `cron` jobs bound to a named session
+(`session_target = "session"`). The defaults are fully open, which is how AgentOS
+behaved before the section existed, and the section is not written to the
+config file while it is at its defaults.
+
+```toml
+[session_access]
+visibility = "tree"      # all (default) | agent | tree | self
+agent_to_agent = true    # false: no cross-agent spawn, send or read
+allow_pairs = [["coordinator", "researcher"], ["coordinator", "writer"]]
+```
+
+| `visibility` | An agent's session tools reach |
+|---|---|
+| `all` | Any session (subject to `agent_to_agent` and `allow_pairs`). |
+| `agent` | Sessions of the caller's own agent, plus the sessions it spawned on other agents. |
+| `tree` | The caller's session and every session it spawned, at any depth. |
+| `self` | Only the caller's session. Completions are still pushed to the parent; `sessions_history(answer_offset=...)` may still page a cut-off answer of any session the caller spawned, at any depth; `subagents` still lists, steers and kills the caller's direct children, and `acp` still controls the harness sessions it spawned. |
+
+- `allow_pairs` lists `[from, to]` agent pairs; `*` matches any agent. An empty
+  list allows every pair. Pairs are directional: `["coordinator", "researcher"]`
+  does not let `researcher` reach `coordinator`.
+- Cross-agent `sessions_spawn` and `sessions_send` must pass both the pair
+  policy and the caller's `subagents.allow_agents`. An operator's spawn skips
+  only the pair policy: it still obeys `allow_agents` when that is set. A refusal names the setting
+  that refused it, for example
+  `session_access.allow_pairs does not list ['coordinator', 'writer']`.
+- A session the caller spawned stays reachable under `all`, `agent` and `tree`,
+  even on another agent and even with `agent_to_agent = false`, so a parent can
+  always follow up with its own children.
+- A hidden session answers exactly like a missing one: `Session not found`
+  from `sessions_history`, `sessions_yield` and `acp`; `sessions_send` gives
+  the same refusal for a missing key as for a hidden one; `sessions_list`,
+  `session_search` and `session_pin` leave hidden sessions out (a pin target
+  or prefix only matches visible sessions).
+- The operator's CLI and web console are not limited by this section.
+  Channel, cron, subagent and other agent callers are, and so is a turn one
+  of them queued on a console session with `sessions_send`: the queued turn
+  carries its sender's caller kind, and only a turn with no inherited
+  authority, or with one captured from a CLI or web caller, is the
+  operator's. The same holds for the turns that follow from one: a subagent
+  or background-command completion wakes the parent session, and a `/goal`
+  continuation turn runs, under the ceiling of the turn that spawned the
+  child, started the command or set (or last refined) the goal. The ceiling
+  is kept with the task record and the goal, so it survives a gateway
+  restart; a wake for a child an operator turn spawned stays the operator's.
+  Text queued in `collect` mode with a different ceiling is never merged into
+  a pending turn. A wake or continuation turn never starts from more than the
+  turn behind it, and one whose origin carried no ceiling carries none.
+  A turn an inbound hook starts (`/api/v1/hooks/agent`) is operator-class
+  under `[session_access]`: it runs as a web turn with no ceiling, on the
+  strength of the operator-issued hooks token.
+- Contexts that may not read private memory (group chats, cron, subagents)
+  were already confined to their own session and its children; `self` narrows
+  them further.
+- The `subagents` tool is not affected: it only ever reaches the caller's
+  direct children.
+- Not covered: `memory_search(source="sessions")` searches snippets of the
+  calling agent's own sessions (indexed only with
+  `memory.session_source_enabled`), so under `tree` and `self` it can still
+  return text from the agent's other sessions; `cron list/get/runs` show the
+  agent's jobs, which belong to the agent rather than a session (a job
+  already bound to a session the caller cannot reach can still not be
+  updated, toggled, run or removed). Neither reaches another agent. A cron job
+  stored before a policy was set keeps its binding and runs as scheduled;
+  the policy gates changing it. `cron` script and elevation grants still go by
+  the envelope's caller kind, as before this section existed.
+
+An agent cannot change this section through the config RPCs; set it with
+`agentos config set session_access.visibility tree --config <path>` or by
+editing the file, then restart the gateway. `agentos doctor` reports agent ids in `allow_pairs` that
+match no configured agent (`session_access.unknown_agent_in_pairs`).
+
 ## Export a Transcript
 
 Export Markdown:

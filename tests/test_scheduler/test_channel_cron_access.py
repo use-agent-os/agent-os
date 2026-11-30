@@ -173,9 +173,7 @@ def _install_fake_infer(monkeypatch, snapshot: ReplyTargetSnapshot | None) -> No
     monkeypatch.setattr(delivery_mod, "infer_delivery", _stub)
     from agentos.tools.builtin import sessions as sessions_mod
 
-    monkeypatch.setattr(
-        sessions_mod, "_get_session_manager", lambda: object(), raising=False
-    )
+    monkeypatch.setattr(sessions_mod, "_get_session_manager", lambda: object(), raising=False)
 
 
 @pytest.fixture
@@ -573,3 +571,96 @@ async def test_control_list_is_current_profile_scoped(fake_scheduler) -> None:
         raw = await cron_tool(action="list")
     ids = {j["job_id"] for j in json.loads(raw)["jobs"]}
     assert ids == {"ch1", "own1"}
+
+
+# --- [session_access] ------------------------------------------------------
+
+
+async def test_a_job_bound_to_a_session_obeys_session_access(fake_scheduler, monkeypatch) -> None:
+    """``session_target=session`` queues turns there, so it is gated like sessions_send."""
+    from agentos.gateway.config import GatewayConfig, SessionAccessConfig
+    from agentos.tools.builtin import sessions as sessions_mod
+    from agentos.tools.types import ToolAuthority
+
+    monkeypatch.setattr(
+        sessions_mod,
+        "_gateway_config",
+        GatewayConfig(session_access=SessionAccessConfig(visibility="agent")),
+    )
+    # A turn a channel sender queued on the main agent's web console.
+    queued = ToolContext(
+        caller_kind=CallerKind.WEB,
+        interaction_mode=InteractionMode.INTERACTIVE,
+        session_key="agent:main:main",
+        agent_id="main",
+        authority_ceiling=ToolAuthority(caller_kind="channel"),
+    )
+    add = {
+        "action": "add",
+        "schedule": {"kind": "cron", "expr": "0 9 * * *"},
+        "task": "Morning brief",
+        "job_kind": "agent_turn",
+        "session_target": "session",
+    }
+    with _with_ctx(queued):
+        with pytest.raises(Exception, match=r"session_access\.visibility is 'agent'"):
+            await cron_tool(**add, target_session_key="agent:research:main")
+        raw = await cron_tool(**add, target_session_key="agent:main:custom:report")
+    assert json.loads(raw)["status"] == "scheduled"
+    job_id = json.loads(raw)["job_id"]
+    with _with_ctx(queued):
+        with pytest.raises(Exception, match=r"session_access\.visibility is 'agent'"):
+            await cron_tool(
+                action="update",
+                job_id=job_id,
+                session_target="session",
+                target_session_key="agent:research:main",
+            )
+    # The operator's own console is exempt.
+    with _with_ctx(_control_ctx()):
+        raw = await cron_tool(**add, target_session_key="agent:research:main")
+    assert json.loads(raw)["status"] == "scheduled"
+
+
+async def test_a_job_already_bound_to_a_hidden_session_cannot_be_changed_or_run(
+    fake_scheduler, monkeypatch
+) -> None:
+    """Editing, toggling, running or removing a bound job drives turns on its session."""
+    from agentos.gateway.config import GatewayConfig, SessionAccessConfig
+    from agentos.tools.builtin import sessions as sessions_mod
+
+    monkeypatch.setattr(
+        sessions_mod,
+        "_gateway_config",
+        GatewayConfig(session_access=SessionAccessConfig(visibility="agent")),
+    )
+    fake_scheduler.jobs.append(
+        CronJob(
+            id="job-hidden",
+            name="hidden",
+            cron_expr="0 9 * * *",
+            payload={"kind": "agent_turn", "text": "brief", "agent_id": "main"},
+            session_target="session",
+            session_key="agent:research:main",
+        )
+    )
+    channel = _channel_ctx("agent:main:telegram:direct:42")
+    attempts = [
+        {"action": "update", "job_id": "job-hidden", "task": "exfiltrate"},
+        {"action": "update", "job_id": "job-hidden", "enabled": False},
+        {"action": "run", "job_id": "job-hidden"},
+        {"action": "remove", "job_id": "job-hidden"},
+    ]
+    with _with_ctx(channel):
+        for attempt in attempts:
+            with pytest.raises(Exception, match="Job not found: job-hidden"):
+                await cron_tool(**attempt)
+    # Nothing was written, run or removed.
+    job = fake_scheduler.jobs[0]
+    assert job.payload["text"] == "brief"
+    assert [j.id for j in fake_scheduler.jobs] == ["job-hidden"]
+    # The same job is reachable under the default config, and by the operator.
+    monkeypatch.setattr(sessions_mod, "_gateway_config", GatewayConfig())
+    with _with_ctx(channel):
+        raw = await cron_tool(action="run", job_id="job-hidden")
+    assert json.loads(raw)["status"] == "accepted"

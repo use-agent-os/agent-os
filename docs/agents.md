@@ -49,6 +49,49 @@ on the updated agent list:
 agentos gateway restart
 ```
 
+## Per-Agent Skills
+
+By default every agent is offered every installed skill. Give an agent a
+`skills` list to offer it only those, by skill name:
+
+```sh
+agentos agents add research --skills web-research,summarize
+agentos agents add drafts --skills ""     # offered no skills
+```
+
+```toml
+[[agents]]
+id = "research"
+skills = ["web-research", "summarize"]
+```
+
+- No `skills` key (the default) offers every skill; `skills = []` offers none.
+- The list narrows the skills section injected into that agent's prompt and
+  what `skill_list` and `skill_view` show it. Other agents, and the built-in
+  `main` agent, are unaffected.
+- Skills marked `always: true` are not exempt: an agent whose list leaves one
+  out is not offered it.
+- `skills = []` really means none, including the bundled `agentos` skill
+  (AgentOS's own CLI and config guide); name `agentos` in the list if the
+  agent should keep it.
+- The list holds for a disabled entry too: unless
+  `subagents.enforce_disabled_agents` is set, a disabled agent can still be
+  spawned, and it gets only its listed skills.
+- `skill_edit` and `skill_delete` refuse a skill outside the caller's list.
+  The list shapes what an agent is offered; it is not a filesystem sandbox.
+  Skill files stay readable and writable to an agent that has file tools.
+- The list does not stop an agent from adding skills: `skill_create` and
+  `skill_install_community` are not checked against it (a new skill is not
+  offered to the agent unless its name is in the list), and the background
+  learning review and the skill curator patch or create skills whatever any
+  agent's list says.
+- `agents.create` and `agents.update` accept `skills` as a list of names, or
+  `null` to offer every skill again; any other value, a string included, is
+  rejected. The CLI's `--skills a,b` is split by the CLI.
+- `agentos doctor` reports names in a list that match no installed skill
+  (`agents.<id>.unknown_skill`) and lists that leave out `agentos`
+  (`agents.<id>.no_agentos_skill`), both as info findings.
+
 ## Agent Team Preset
 
 A small team of agents that hand work to each other: a **coordinator** that
@@ -185,6 +228,10 @@ accept a `subagents` object (operator and console only; an agent caller gets
 write the config file directly; `list` and `bindings` only read). `agents_defaults`
 is refused as a whole root to an agent's connection, so no field under it
 (not just `subagents`) can be changed by an agent.
+
+Which sessions an agent may reach, and which agents may delegate to each
+other, is set in `[session_access]`; see
+[`sessions.md`](sessions.md#session-access).
 
 ## Use an Agent With Sessions
 

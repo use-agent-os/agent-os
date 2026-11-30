@@ -20,6 +20,9 @@ logger = structlog.get_logger(__name__)
 
 _storage: SessionStorage | None = None
 
+#: Hits fetched before the ``[session_access]`` filter trims them to ``limit``.
+_SCOPED_SEARCH_SCAN = 200
+
 
 def create_session_search_tool(
     storage: SessionStorage,
@@ -103,16 +106,35 @@ def create_session_search_tool(
                     }
                 )
 
+        from agentos.tools.builtin.sessions import session_access_applies, session_access_denial
+
+        ctx = current_tool_context.get()
+        # Under a non-default ``[session_access]`` hits are filtered through
+        # the session tools' visibility check, so fetch past ``limit`` for
+        # the visible ones. A hidden ``session_id`` finds nothing, like a
+        # missing one.
+        scoped = session_access_applies(ctx)
         try:
             results = await active_storage.search_transcript(
                 query=query,
                 session_id=session_id,
-                limit=limit,
+                limit=_SCOPED_SEARCH_SCAN if scoped else limit,
                 project_id=project_id,
             )
         except Exception as exc:
             logger.warning("session_search.error", query=query[:80], error=str(exc))
             return json.dumps({"query": query, "results": [], "error": "Search failed"})
+        if scoped:
+            visible: dict[str, bool] = {}
+            kept = []
+            for r in results:
+                key = str(r.get("session_key") or "")
+                if key not in visible:
+                    denial = await session_access_denial(key, ctx=ctx, mgr=active_storage)
+                    visible[key] = bool(key) and denial is None
+                if visible[key]:
+                    kept.append(r)
+            results = kept[:limit]
 
         if not results:
             return json.dumps({"query": query, "results": [], "note": "No matches found."})

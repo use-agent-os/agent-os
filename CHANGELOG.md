@@ -99,6 +99,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `[[channels.channels]]` entry, or gives a new entry one other than `main`:
   that would route the whole account to the agent. Your console, desktop app
   and CLI still can.
+- **Agent-to-agent access policy and session visibility.** New
+  `[session_access]`: `visibility` (`all` default, `agent`, `tree`, `self`)
+  limits which sessions an agent's session tools reach (`sessions_send`,
+  `sessions_list`, `sessions_history`, `sessions_yield`, `session_pin`,
+  `session_search`, `acp`, and `cron` jobs bound to a named session); `agent_to_agent = false` refuses cross-agent
+  spawn, send and reads; `allow_pairs = [[from, to], ...]` (`*` wildcard) lists
+  the agent pairs allowed to reach each other, checked together with
+  `subagents.allow_agents`. The operator's CLI and web console are exempt (a
+  turn another caller queued on a console session is not), a session's own
+  children stay reachable, and the defaults keep today's behavior. See `docs/sessions.md#session-access`.
+- **Per-agent skills allowlist.** An `[[agents]]` entry's `skills` list
+  (default: every skill; `[]` = none) narrows the skills injected into that
+  agent's prompt and shown by `skill_list` / `skill_view`, and `skill_edit` /
+  `skill_delete` refuse skills outside it; `always` skills are not exempt and
+  a disabled entry's list still applies. Set it with `agentos agents add <id> --skills a,b` or the
+  `skills` field of `agents.create` / `agents.update`. `agentos doctor` reports
+  unknown agents in `allow_pairs`, allowlisted skills that are not installed,
+  and lists that leave out the bundled `agentos` skill. See `docs/agents.md#per-agent-skills`.
 - **Background learning review and skill curator.** Every 10 user turns (or 15
   tool calls) a background auxiliary-model call (task `learning_review`) reads a
   bounded, redacted digest of the conversation with the saved memory and skill
@@ -186,6 +204,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   gateway, and come back by themselves when it returns.
 
 ### Changed
+- **Wake and continuation turns run under the ceiling of the turn behind
+  them.** A subagent-completion wake, a background-command completion wake and
+  a goal continuation turn now run under the authority ceiling of the turn
+  that caused them, and `collect` queue mode no longer merges turns that carry
+  different ceilings. Only turns whose origin already carried a ceiling are
+  affected: spawned children (every one carries its spawner's, an operator's
+  included, so its own wakes now take it) and turns queued by `sessions_send`
+  or steer. Plain channel, web and cron turns carry no ceiling and are
+  unchanged. If the origin task row is gone the lookup finds no ceiling, as
+  before.
 - Desktop Files moved from a dialog over the window into the workspace
   panel, beside the chat. It now shows the workspace of the session's agent
   (it always showed `main`'s), refreshes by itself when the agent writes a
