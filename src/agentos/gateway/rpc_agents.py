@@ -502,6 +502,31 @@ async def _handle_agents_files_get(params: dict | None, ctx: RpcContext) -> dict
     return cast(dict, content)
 
 
+def _refuse_foreign_agent_files(ctx: RpcContext, agent_id: str) -> None:
+    """An agent binding may write its own definition files only.
+
+    The files (``AGENTS.md``, ``SOUL.md``, ...) are another agent's system
+    prompt; rewriting them is the same widening as ``agents.update``. Any
+    binding other than the target agent itself is refused, ``unbound``
+    (a console that proved no operator) included: it has no agent of its own.
+    The operator is not refused.
+    """
+    from agentos.gateway.agent_surface import agent_binding
+
+    binding = agent_binding(ctx)
+    if binding is None:
+        return
+    if binding.agent_id and normalize_agent_id(binding.agent_id) == agent_id:
+        return
+    raise RpcHandlerError(
+        "agent.operator_required",
+        "Writing another agent's files is the user's to do; an agent cannot, and a console "
+        "that has not unlocked approvals cannot either. Ask the user to do it in the app, or "
+        "to unlock the console.",
+        details=binding.to_dict(),
+    )
+
+
 @_d.method("agents.files.set")
 async def _handle_agents_files_set(params: dict | None, ctx: RpcContext) -> dict:
     if not isinstance(params, dict):
@@ -522,6 +547,7 @@ async def _handle_agents_files_set(params: dict | None, ctx: RpcContext) -> dict
         )
 
     content = params["content"]
+    _refuse_foreign_agent_files(ctx, normalize_agent_id(params["agentId"]))
 
     agent_registry = getattr(ctx, "agent_registry", None)
     if agent_registry is None:

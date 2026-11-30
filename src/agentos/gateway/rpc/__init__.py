@@ -74,6 +74,7 @@ import agentos.gateway.rpc_mcp  # noqa: E402, F401
 import agentos.gateway.rpc_memory  # noqa: E402, F401
 import agentos.gateway.rpc_models  # noqa: E402, F401
 import agentos.gateway.rpc_onboarding  # noqa: E402, F401
+import agentos.gateway.rpc_operator  # noqa: E402, F401
 import agentos.gateway.rpc_plan  # noqa: E402, F401
 import agentos.gateway.rpc_projects  # noqa: E402, F401
 import agentos.gateway.rpc_push  # noqa: E402, F401

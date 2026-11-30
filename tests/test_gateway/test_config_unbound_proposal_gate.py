@@ -1,4 +1,5 @@
-"""``agents``, ``bindings``, ``session_access`` and a channel's ``agent_id`` need a proved operator.
+"""``agents``, ``bindings``, ``session_access``, ``agents_defaults`` and a channel's ``agent_id`` /
+``setup_approvers`` need a proved operator.
 
 A setup proposal is how an agent asks for these. An ``unbound`` connection
 proves nothing (an agent process that lost its token is unbound), so it cannot
@@ -67,6 +68,7 @@ PATHS = [
     ("agents", [{"id": "helper", "name": "Helper"}]),
     ("bindings", [{"agent_id": "main", "match": {"channel": "telegram"}}]),
     ("session_access", {"visibility": "self"}),
+    ("agents_defaults", {"subagents": {"allow_agents": ["*"], "delegation_mode": "prefer"}}),
 ]
 
 
@@ -152,3 +154,86 @@ async def test_the_registry_rpcs_refuse_an_unproved_connection(
         assert res.ok is False and res.error.code == "agent.operator_required"
         assert res.error.details["via"] == via
     assert config.agents == [] and config.bindings == []
+
+
+def _with_approvers(config: GatewayConfig, approvers: list[str]) -> GatewayConfig:
+    candidate = config.model_copy(deep=True)
+    entry = {"name": "tg", "type": "telegram", "token": "t", "setup_approvers": approvers}
+    candidate.channels = ChannelsConfig.model_validate({"channels": [entry]})
+    return candidate
+
+
+@pytest.mark.parametrize("via", VIAS)
+def test_an_unbound_writer_cannot_add_itself_as_a_setup_approver(
+    config: GatewayConfig, via: str
+) -> None:
+    # A new entry that already lists an approver, and the approver added to an existing entry.
+    ctx = SimpleNamespace(config=config, access=_access(via), provider_selector=None)
+    with pytest.raises(ValueError, match=r"channels\.channels\.tg\.setup_approvers"):
+        commit_config(ctx, _with_approvers(config, ["123"]))
+    assert config.channels.channels == []
+
+    operator = SimpleNamespace(config=config, access=_access(None), provider_selector=None)
+    commit_config(operator, _with_approvers(config, []))
+    ctx = SimpleNamespace(config=config, access=_access(via), provider_selector=None)
+    with pytest.raises(ValueError, match=r"channels\.channels\.tg\.setup_approvers"):
+        commit_config(ctx, _with_approvers(config, ["123"]))
+    assert config.channels.channels[0].setup_approvers == []
+
+
+def test_the_operator_sets_setup_approvers(config: GatewayConfig) -> None:
+    ctx = SimpleNamespace(config=config, access=_access(None), provider_selector=None)
+    commit_config(ctx, _with_approvers(config, ["123"]))
+    assert config.channels.channels[0].setup_approvers == ["123"]
+
+
+async def _files_set(config: GatewayConfig, tmp_path: Path, via: str | None, **extra: Any):
+    registry = AgentRegistry(config, persist_changes=False)
+    ctx = RpcContext(
+        conn_id="c",
+        access=_access(via) if via is None else AccessContext(
+            surface=ConnectionSurface.CONTROL,
+            admitted=True,
+            credential_verified=False,
+            agent=AgentBinding(via=via, **extra),
+        ),
+        config=config,
+        agent_registry=registry,
+    )
+    params = {"agentId": "helper", "name": "SOUL.md", "content": "be nice"}
+    return await get_dispatcher().dispatch("r", "agents.files.set", params, ctx), registry
+
+
+@pytest.mark.parametrize("via", ("unbound", "window", "process"))
+async def test_agents_files_set_refuses_another_agents_files(
+    config: GatewayConfig, tmp_path: Path, via: str
+) -> None:
+    res, _ = await _files_set(config, tmp_path, via)
+    assert res.ok is False and res.error.code == "agent.operator_required"
+
+
+async def test_an_agent_token_may_not_write_a_different_agents_files(
+    config: GatewayConfig, tmp_path: Path
+) -> None:
+    res, _ = await _files_set(config, tmp_path, "token", agent_id="main", session_key="k")
+    assert res.ok is False and res.error.code == "agent.operator_required"
+
+
+async def test_the_operator_and_the_agent_itself_may_write_agent_files(
+    config: GatewayConfig, tmp_path: Path
+) -> None:
+    from agentos.gateway.rpc_agents import _refuse_foreign_agent_files
+
+    operator = RpcContext(conn_id="c", access=_access(None), config=config)
+    _refuse_foreign_agent_files(operator, "helper")
+    own = RpcContext(
+        conn_id="c",
+        access=AccessContext(
+            surface=ConnectionSurface.CONTROL,
+            admitted=True,
+            credential_verified=False,
+            agent=AgentBinding(via="token", agent_id="helper", session_key="k"),
+        ),
+        config=config,
+    )
+    _refuse_foreign_agent_files(own, "helper")

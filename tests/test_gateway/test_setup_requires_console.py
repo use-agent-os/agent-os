@@ -316,6 +316,9 @@ async def test_the_tool_tells_the_agent_which_proposals_only_the_console_can_dec
     assert reply["console_only"] is True and reply["approve_in"] == ["console"]
     assert "cannot be approved from a chat" in reply["instruction"]
     assert "telegram" not in reply["instruction"]
+    # The agent is told how the user unlocks the web console, and never to fetch a link itself.
+    assert "agentos console --unlock" in reply["instruction"]
+    assert "never ask for or repeat a link or secret" in reply["instruction"]
 
 
 async def test_removing_the_requesters_own_route_without_an_agent_id_needs_the_console(

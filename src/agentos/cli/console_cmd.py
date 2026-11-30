@@ -1,17 +1,19 @@
 """CLI: agentos console [--unlock] [--open] -- print (or open) the web console link.
 
-``--unlock`` puts the operator secret the local gateway wrote at boot in the
-link's *fragment* (``#unlock=...``). A fragment never leaves the browser: it
-is not sent in any HTTP request, so no proxy or access log sees it. The
-console reads it once, keeps it in ``sessionStorage`` for that tab and strips
-it from the address bar. The secret lets the console approve setup proposals
-(``gateway.agent_surface``, rule 6), so the command refuses to print it from
-an agent's session, for a remote gateway, or when the file is unreadable.
+``--unlock`` asks the running gateway, over this CLI's operator-proved connection, for a
+**single-use unlock nonce** (about two minutes) and puts only that in the link's fragment
+(``#unlock=<nonce>``). The operator file secret is never in a URL, argv or history. The console
+redeems the nonce over its own WebSocket and gets a per-tab session proof from the gateway
+(``gateway.rpc_operator``). The link stays in the browser's history and, with ``--open``, in
+the browser's argv: both are dead once the nonce is spent or expired. The command refuses to
+mint one from an agent's session, for a remote gateway, or when the gateway is not reachable
+as the operator.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote, urlparse, urlunparse
 
 import typer
@@ -26,9 +28,9 @@ def console_url(
     *,
     gateway_url: str | None = None,
     config_path: str | Path | None = None,
-    secret: str | None = None,
+    nonce: str | None = None,
 ) -> str:
-    """The console URL for the gateway, with ``#unlock=<secret>`` when *secret* is given."""
+    """The console URL for the gateway, with ``#unlock=<nonce>`` when *nonce* is given."""
     from agentos.cli.gateway_rpc import _target_gateway_url
 
     ws = urlparse(_target_gateway_url(gateway_url=gateway_url, config_path=config_path))
@@ -39,15 +41,44 @@ def console_url(
 
         base = str(load_config(config_path).control_ui.base_path or _DEFAULT_BASE_PATH)
     path = "/" + base.strip("/") + "/" if base.strip("/") else "/"
-    fragment = f"{CONSOLE_UNLOCK_FRAGMENT}={quote(secret, safe='')}" if secret else ""
+    fragment = f"{CONSOLE_UNLOCK_FRAGMENT}={quote(nonce, safe='')}" if nonce else ""
     return urlunparse((scheme, ws.netloc, path, "", "", fragment))
+
+
+def _mint_nonce(
+    gateway_url: str | None, config_path: str | Path | None
+) -> tuple[str, int]:
+    """Ask the gateway for a single-use unlock nonce, or exit with a reason."""
+    from agentos.cli.gateway_client import agent_session_marker, gateway_base_is_local
+    from agentos.cli.gateway_rpc import run_gateway_sync
+
+    url = console_url(gateway_url=gateway_url, config_path=config_path)
+    if agent_session_marker() is not None:
+        emit_error("Unlocking the console is the user's: this is an agent's session.")
+        raise typer.Exit(1)
+    if not gateway_base_is_local(url):
+        emit_error(
+            "The operator proof lives on the gateway host: run this on the machine "
+            "that runs the gateway, or use the desktop app."
+        )
+        raise typer.Exit(1)
+
+    async def _call(client: Any) -> Any:
+        return await client.call("operator.unlock.mint", {})
+
+    payload = run_gateway_sync(_call, gateway_url=gateway_url, config_path=config_path)
+    nonce = payload.get("nonce") if isinstance(payload, dict) else None
+    if not isinstance(nonce, str) or not nonce:
+        emit_error("The gateway did not issue an unlock link.")
+        raise typer.Exit(1)
+    return nonce, int(payload.get("expiresInMs") or 0) // 1000
 
 
 def console_command(
     unlock: bool = typer.Option(
         False,
         "--unlock",
-        help="Put the operator secret in the link's fragment so the console can approve "
+        help="Print a single-use link (about two minutes) that lets the console approve "
         "setup proposals. Local gateway and your own terminal only.",
     ),
     open_browser: bool = typer.Option(
@@ -57,43 +88,24 @@ def console_command(
     config_path: Path | None = typer.Option(None, "--config", help="Config file."),
 ) -> None:
     """Print the web console link (``--unlock`` lets it approve setup proposals)."""
-    secret: str | None = None
+    nonce: str | None = None
+    ttl_s = 0
     if unlock:
-        from agentos.cli.gateway_client import (
-            agent_session_marker,
-            gateway_base_is_local,
-            read_operator_secret,
-        )
-
-        url = console_url(gateway_url=gateway_url, config_path=config_path)
-        if agent_session_marker() is not None:
-            emit_error("Unlocking the console is the user's: this is an agent's session.")
-            raise typer.Exit(1)
-        if not gateway_base_is_local(url):
-            emit_error(
-                "The operator secret lives on the gateway host: run this on the machine "
-                "that runs the gateway, or use the desktop app."
-            )
-            raise typer.Exit(1)
-        secret = read_operator_secret()
-        if secret is None:
-            emit_error(
-                "No operator secret found. Start the gateway on this machine "
-                "(it writes the secret at every boot) and run this again."
-            )
-            raise typer.Exit(1)
-    link = console_url(gateway_url=gateway_url, config_path=config_path, secret=secret)
+        nonce, ttl_s = _mint_nonce(gateway_url, config_path)
+    link = console_url(gateway_url=gateway_url, config_path=config_path, nonce=nonce)
     if open_browser:
         import webbrowser
 
         webbrowser.open(link)
-        typer.echo("Opened the console in your browser." if not unlock else "Opened (unlocked).")
-        return
-    typer.echo(link)
+        typer.echo("Opened the console in your browser." if not unlock else "Opened (unlocking).")
+    else:
+        typer.echo(link)
     if unlock:
         typer.secho(
-            "This link carries the operator secret in its fragment: open it yourself, "
-            "do not share or paste it anywhere. It stops working when the gateway restarts.",
+            f"Single-use link, valid {ttl_s} seconds: open it in your own browser, do not "
+            "share it. It is dead once used or expired, so its history entry (and the "
+            "browser's command line) is harmless. Or paste the operator secret in the "
+            "console's Unlock approvals instead.",
             fg=typer.colors.YELLOW,
             err=True,
         )

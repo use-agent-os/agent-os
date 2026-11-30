@@ -46,11 +46,15 @@ outranks any proof an agent could have read.** The signals, strongest first:
    human who opens the CLI in that window gets the agent's rules, which
    fail safe: their order waits for approval in the app instead of
    executing, and an approval they try to give is refused with a reason.
-6. **The operator file.** The gateway writes its own secret at every boot to
+6. **The operator file, or a console session proof.** The gateway writes its own secret at every boot to
    ``<agentos home>/wallets/operator.secret`` (0600, rotated each boot); the
    CLI on the same machine reads it back, and only over the WebSocket: an
    HTTP request presenting it is not the operator (nothing first-party
-   sends it there, and an in-process HTTP tool could). The wallets
+   sends it there, and an in-process HTTP tool could). A **console session
+   proof** (``auth.operatorProof``) counts exactly like the file secret: the
+   gateway minted it when the operator's one-shot unlock nonce
+   (``agentos console --unlock``) was redeemed, keeps only its digest in
+   memory, and an exec window outranks it too. The wallets
    directory, wherever ``AGENTOS_STATE_DIR`` puts it, is on the
    sensitive-path floor for agent tools, and the CLI never presents the
    file from an agent's session (``cli.gateway_client``).
@@ -70,12 +74,14 @@ way around and one it cannot.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import hmac
 import ipaddress
 import os
 import secrets
 import tempfile
 import threading
+import time
 from collections import OrderedDict
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
@@ -102,6 +108,15 @@ OPERATOR_SECRET_FILE_ENV = "AGENTOS_OPERATOR_SECRET_FILE"
 OPERATOR_SECRET_FILENAME = "wallets/operator.secret"
 
 _MAX_TOKENS = 4096
+#: How long an unlock nonce (``agentos console --unlock``) can be redeemed.
+UNLOCK_NONCE_TTL_S = 120.0
+_MAX_UNLOCK_NONCES = 8
+_MAX_SESSION_PROOFS = 64
+
+
+def _digest(value: str) -> str:
+    """What is kept of a nonce or a session proof: never the value itself."""
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 def default_operator_secret_path(state_dir: Path | None = None) -> Path:
@@ -146,6 +161,12 @@ class AgentSurface:
         self._env_secret: str | None = None
         self._file_secret: str | None = None
         self._operator_file: Path | None = None
+        # Console unlock (``agentos console --unlock``): hashed single-use
+        # nonces with their expiry, and the hashed per-tab session proofs a
+        # redeemed nonce was exchanged for. Memory only: a restart drops both.
+        self._clock = time.monotonic
+        self._unlock_nonces: OrderedDict[str, float] = OrderedDict()
+        self._session_proofs: OrderedDict[str, None] = OrderedDict()
 
     # ── operator ───────────────────────────────────────────────────────
 
@@ -295,6 +316,71 @@ class AgentSurface:
             log.info("agent_surface.operator_secret_loaded", source="file" if path else "env")
         return secret is not None
 
+    # ── console unlock ─────────────────────────────────────────────────
+
+    def mint_unlock_nonce(self, ttl_s: float = UNLOCK_NONCE_TTL_S) -> tuple[str, float]:
+        """A single-use nonce the operator's link carries; returns it and its TTL.
+
+        Only a digest is kept. The nonce is worthless once redeemed or after
+        *ttl_s*, so the URL that carries it (argv, browser history) is not a
+        credential for long. The caller must be a proved operator.
+        """
+        nonce = secrets.token_urlsafe(32)
+        with self._lock:
+            now = self._clock()
+            self._drop_expired_nonces(now)
+            self._unlock_nonces[_digest(nonce)] = now + ttl_s
+            while len(self._unlock_nonces) > _MAX_UNLOCK_NONCES:
+                self._unlock_nonces.popitem(last=False)
+        return nonce, ttl_s
+
+    def _drop_expired_nonces(self, now: float) -> None:
+        for key in [k for k, until in self._unlock_nonces.items() if until <= now]:
+            del self._unlock_nonces[key]
+
+    def redeem_unlock_nonce(self, presented: Any) -> str | None:
+        """Exchange a live nonce for a session proof; ``None`` when it is not one.
+
+        The nonce is consumed whatever happens next: unknown, expired and
+        already-redeemed are indistinguishable to the caller.
+        """
+        if not isinstance(presented, str) or not presented or len(presented) > 256:
+            return None
+        with self._lock:
+            now = self._clock()
+            until = self._unlock_nonces.pop(_digest(presented), None)
+            self._drop_expired_nonces(now)
+            if until is None or until <= now:
+                return None
+            proof = secrets.token_urlsafe(32)
+            self._session_proofs[_digest(proof)] = None
+            while len(self._session_proofs) > _MAX_SESSION_PROOFS:
+                self._session_proofs.popitem(last=False)
+        return proof
+
+    def is_session_proof(self, presented: Any) -> bool:
+        if not isinstance(presented, str) or not presented or len(presented) > 256:
+            return False
+        with self._lock:
+            return _digest(presented) in self._session_proofs
+
+    def revoke_session_proof(self, presented: Any) -> bool:
+        """Drop one proof (a tab locked itself); later handshakes with it are unbound."""
+        if not isinstance(presented, str) or not presented:
+            return False
+        with self._lock:
+            if _digest(presented) not in self._session_proofs:
+                return False
+            del self._session_proofs[_digest(presented)]
+            return True
+
+    def revoke_all_session_proofs(self) -> int:
+        with self._lock:
+            count = len(self._session_proofs)
+            self._session_proofs.clear()
+            self._unlock_nonces.clear()
+        return count
+
     # ── agent tokens ───────────────────────────────────────────────────
 
     def mint_token(self, session_key: str | None, agent_id: str | None) -> str:
@@ -393,7 +479,7 @@ class AgentSurface:
         window = self._window_binding()
         if window is not None:
             return window
-        if file_secret and self.is_operator(secret):
+        if file_secret and (self.is_operator(secret) or self.is_session_proof(params.get("operatorProof"))):
             return None
         return AgentBinding(via="unbound")
 
@@ -436,6 +522,8 @@ class AgentSurface:
             self._env_secret = None
             self._file_secret = None
             self._operator_file = None
+            self._unlock_nonces.clear()
+            self._session_proofs.clear()
 
 
 def _token_proved_remotely(access: AccessContext, peer_ip: str | None) -> bool:
@@ -496,7 +584,7 @@ def operator_standing(access: Any, auth_params: dict[str, Any] | None) -> dict[s
     return {
         "proved": not isinstance(binding, AgentBinding),
         "via": binding.via if isinstance(binding, AgentBinding) else None,
-        "presented": bool(params.get("operatorSecret")),
+        "presented": bool(params.get("operatorSecret") or params.get("operatorProof")),
     }
 
 

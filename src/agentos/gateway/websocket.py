@@ -8,7 +8,7 @@ import json
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import structlog
@@ -1319,6 +1319,14 @@ async def _handshake(
     return hello
 
 
+def _grant_operator(conn: WsConnection) -> None:
+    """Make *conn* the operator's: its later requests carry no agent binding.
+
+    Only ``operator.unlock.redeem`` calls this, after it has spent a nonce.
+    """
+    conn.access = replace(conn.access, agent=None)
+
+
 # ---------------------------------------------------------------------------
 # Request start queue
 # ---------------------------------------------------------------------------
@@ -1739,6 +1747,7 @@ async def _receive_loop(
                 config=config,
                 provider_selector=provider_selector,
                 model_catalog=getattr(turn_runner, "_model_catalog", None),
+                grant_operator=functools.partial(_grant_operator, conn),
                 tool_registry=tool_registry,
                 subscription_manager=subscription_manager,
                 channel_manager=channel_manager,

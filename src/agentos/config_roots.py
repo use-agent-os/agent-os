@@ -166,12 +166,17 @@ UNBOUND_REFUSED_PROPOSAL_ROOTS: tuple[str, ...] = (
     "agents",
     "bindings",
     "session_access",
+    # Fleet-wide ``allow_agents`` / ``delegation_mode``: the same widening as
+    # an agent's own ``subagents`` block, one level up.
+    "agents_defaults",
 )
 
 #: Fields inside the entries of a keyed collection that are refused to every
 #: agent binding, ``unbound`` included (:data:`UNBOUND_REFUSED_PROPOSAL_ROOTS`).
 UNBOUND_REFUSED_ENTRY_FIELDS: dict[str, tuple[str, ...]] = {
-    "channels.channels": ("agent_id",),
+    # ``setup_approvers``: an unbound writer adding its own sender could approve
+    # what an agent proposed from a chat channel.
+    "channels.channels": ("agent_id", "setup_approvers"),
 }
 
 #: Settings models that read an environment prefix of their own besides the
