@@ -121,9 +121,11 @@ def test_unbound_default_only_with_several_agents() -> None:
     finding = _by_id(cfg)["agents.channel.unbound_default"]
     assert finding.severity == "info"
     assert finding.evidence["channels"] == ["work"]
-    assert finding.fix_steps[0].command == (
-        "agentos agents bind --agent AGENT_ID --channel slack --account work"
-    )
+    # One runnable step per enabled agent, no placeholder to fill in.
+    assert [step.command for step in finding.fix_steps] == [
+        "agentos agents bind --agent ops --channel slack --account work"
+    ]
+    assert all("AGENT_ID" not in (step.command or "") for step in finding.fix_steps)
 
     covered = _config(
         agents=[AgentEntryConfig(id="ops")],
@@ -152,3 +154,71 @@ async def test_doctor_status_rpc_reports_binding_findings() -> None:
     cfg = _config(bindings=[_b("ghost", channel="telegram")])
     ids = {f.id for f in _agent_binding_findings(RpcContext(conn_id="t", config=cfg))}
     assert ids == {"agents.binding.unknown_agent"}
+
+
+def test_shadowed_fix_step_removes_only_the_duplicate_by_index(tmp_path: Path) -> None:
+    """Two identical rules: the fix step must leave the winning one in place."""
+    import asyncio
+
+    from agentos.agents.registry import AgentRegistry
+
+    cfg = _config(
+        agents=[AgentEntryConfig(id="ops")],
+        bindings=[
+            _b("ops", channel="telegram", account="personal"),
+            _b("ops", channel="telegram", peer_kind="group"),
+            _b("ops", channel="telegram", peer_kind="group"),
+            _b("ops", channel="telegram", peer_kind="group"),
+        ],
+    )
+    finding = _by_id(cfg)["agents.binding.shadowed"]
+    commands = [step.command for step in finding.fix_steps]
+    # Highest index first, so running them in order never renumbers the next one.
+    assert commands == [
+        "agentos agents unbind --index 3 --agent ops --channel telegram --peer-kind group",
+        "agentos agents unbind --index 2 --agent ops --channel telegram --peer-kind group",
+    ]
+    registry = AgentRegistry(cfg, persist_changes=False)
+    for index in (3, 2):
+        asyncio.run(
+            registry.remove_binding_at(
+                index, agent_id="ops", match={"channel": "telegram", "peer_kind": "group"}
+            )
+        )
+    assert [b.match.peer_kind for b in cfg.bindings] == [None, "group"]
+    assert "agents.binding.shadowed" not in _by_id(cfg)
+
+
+def test_unknown_and_disabled_details_say_bindings_fall_back() -> None:
+    cfg = _config(
+        agents=[AgentEntryConfig(id="ops"), AgentEntryConfig(id="off", enabled=False)],
+        bindings=[_b("ghost", channel="telegram"), _b("off", channel="telegram", account="x")],
+    )
+    found = _by_id(cfg)
+    for finding_id in ("agents.binding.unknown_agent", "agents.binding.disabled_agent"):
+        assert "stay with the channel entry's agent_id" in found[finding_id].detail
+
+
+def test_doctor_status_says_restart_pending_when_running_set_differs() -> None:
+    from types import SimpleNamespace
+
+    from agentos.gateway.rpc import RpcContext
+    from agentos.gateway.rpc_doctor import _agent_binding_findings
+
+    cfg = _config(
+        agents=[AgentEntryConfig(id="ops")],
+        bindings=[_b("ops", channel="telegram", account="personal")],
+    )
+    running = SimpleNamespace(running_bindings=tuple(cfg.bindings))
+    ctx = RpcContext(conn_id="t", config=cfg, channel_manager=running)
+    assert {f.id for f in _agent_binding_findings(ctx)} == set()
+
+    # An RPC add lands in config; the gateway still routes with the old set.
+    cfg.bindings.append(_b("ops", channel="telegram", peer_kind="group"))
+    pending = {f.id: f for f in _agent_binding_findings(ctx)}
+    assert set(pending) == {"agents.binding.restart_pending"}
+    assert pending["agents.binding.restart_pending"].fix_steps[0].command == (
+        "agentos gateway restart"
+    )
+    # No running manager (local doctor): nothing to compare with.
+    assert binding_doctor_rows(cfg)["pending"] is False

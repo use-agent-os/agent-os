@@ -1476,11 +1476,14 @@ _UNBIND_FLAGS: tuple[tuple[str, str], ...] = (
 )
 
 
-def _unbind_command(binding: dict[str, Any]) -> str:
+def _unbind_command(binding: dict[str, Any], *, by_index: bool = False) -> str:
     summary = binding["summary"]
     match = summary["match"]
-    parts = [
-        "agentos agents unbind",
+    parts = ["agentos agents unbind"]
+    if by_index:
+        # The match and agent flags guard the index: a stale one fails.
+        parts.append(f"--index {int(summary['index'])}")
+    parts += [
         f"--agent {_command_arg(summary['agentId'])}",
         f"--channel {_command_arg(match['channel'])}",
     ]
@@ -1504,12 +1507,16 @@ def agent_binding_findings(
     bindings: list[dict[str, Any]],
     channels: list[dict[str, Any]],
     shadowed: list[tuple[int, int]],
+    pending: bool = False,
 ) -> list[HealthFinding]:
     """Routing problems in ``[[bindings]]`` and channel entries' ``agent_id``.
 
     Read from config alone, so the CLI reports them with or without a running
-    gateway. None of them stops a message: an unknown or disabled agent still
-    answers with default settings, as a channel entry's ``agent_id`` always has.
+    gateway. None of them stops a message: a binding to an unknown or disabled
+    agent falls back to the channel entry's ``agent_id``, and an entry naming
+    an unknown agent answers with default settings, as it always has.
+    *pending* means the running gateway routes with other bindings than these
+    (set from ``doctor.status``): they apply after a restart.
 
     Plain data built by ``agentos.gateway.bindings.binding_doctor_rows``:
     ``agents`` rows carry ``id`` and ``enabled``; ``bindings`` rows, in config
@@ -1552,9 +1559,11 @@ def agent_binding_findings(
                 surface="agents",
                 title="Routing names an agent that does not exist",
                 detail=(
-                    f"Messages are routed to {', '.join(ids)}, which no [[agents]] entry "
-                    "defines, so they run with default settings (model, tools, workspace). "
-                    "Create the agent or change the routing. See docs/agents.md#routing."
+                    f"Routing names {', '.join(ids)}, which no [[agents]] entry defines. "
+                    "Chats a binding sends there stay with the channel entry's agent_id; "
+                    "a channel entry naming it runs with default settings (model, tools, "
+                    "workspace). Create the agent or change the routing. "
+                    "See docs/agents.md#routing."
                 ),
                 evidence={
                     "agentIds": ids,
@@ -1579,9 +1588,10 @@ def agent_binding_findings(
                 surface="agents",
                 title="Routing names a disabled agent",
                 detail=(
-                    f"Messages are routed to {', '.join(ids)}, which is disabled, so its "
-                    "per-agent settings are not applied. Enable it (enabled = true in its "
-                    "[[agents]] entry) or route the chats elsewhere."
+                    f"Routing names {', '.join(ids)}, which is disabled. Chats a binding "
+                    "sends there stay with the channel entry's agent_id; a channel entry "
+                    "naming it answers without its per-agent settings. Enable it "
+                    "(enabled = true in its [[agents]] entry) or route the chats elsewhere."
                 ),
                 evidence={
                     "agentIds": ids,
@@ -1648,12 +1658,14 @@ def agent_binding_findings(
                         for index, winner in shadowed
                     ]
                 },
+                # By index, highest first, so removing one does not renumber
+                # the next; a rule identical to its winner is removed alone.
                 fix_steps=[
                     FixStep(
                         label=f"Remove binding #{index}",
-                        command=_unbind_command(bindings[index]),
+                        command=_unbind_command(bindings[index], by_index=True),
                     )
-                    for index, _ in shadowed
+                    for index, _ in sorted(shadowed, reverse=True)
                 ],
                 restart_required=True,
             )
@@ -1673,6 +1685,7 @@ def agent_binding_findings(
         ]
         if defaulted:
             first = defaulted[0]
+            candidates = sorted(str(a["id"]) for a in agents if a.get("enabled", True))
             findings.append(
                 HealthFinding(
                     id="agents.channel.unbound_default",
@@ -1688,18 +1701,40 @@ def agent_binding_findings(
                     evidence={"channels": [e["name"] for e in defaulted]},
                     fix_steps=[
                         FixStep(
-                            label="Bind a channel to an agent",
+                            label=f"Bind {first['name']} to {agent_id}",
                             command=(
-                                "agentos agents bind --agent AGENT_ID "
+                                f"agentos agents bind --agent {_command_arg(agent_id)} "
                                 f"--channel {_command_arg(str(first['type']))} "
                                 f"--account {_command_arg(first['name'])}"
                             ),
-                            detail="Replace AGENT_ID; add --peer-kind/--peer for one chat.",
+                            detail=(
+                                "Only if every chat there belongs to this agent; add "
+                                "--peer-kind/--peer to bind one chat."
+                            ),
                         )
+                        for agent_id in candidates
                     ],
                     restart_required=True,
                 )
             )
+
+    if pending:
+        findings.append(
+            HealthFinding(
+                id="agents.binding.restart_pending",
+                severity="info",
+                surface="agents",
+                title="Binding changes wait for a restart",
+                detail=(
+                    "The [[bindings]] in config differ from the ones the running gateway "
+                    "routes with, which it read at startup. The findings above describe the "
+                    "config; restart the gateway to route by it."
+                ),
+                evidence={"configured": len(bindings)},
+                fix_steps=[FixStep(label="Restart the gateway", command="agentos gateway restart")],
+                restart_required=True,
+            )
+        )
     return findings
 
 

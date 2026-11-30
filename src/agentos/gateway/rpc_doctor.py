@@ -547,8 +547,12 @@ def _agent_binding_findings(ctx: RpcContext) -> list[HealthFinding]:
     config = getattr(ctx, "config", None)
     if config is None:
         return []
+    manager = getattr(ctx, "channel_manager", None)
+    running = getattr(manager, "running_bindings", None) if manager is not None else None
+    if not isinstance(running, (list, tuple)):
+        running = None
     try:
-        return agent_binding_findings(**binding_doctor_rows(config))
+        return agent_binding_findings(**binding_doctor_rows(config, running=running))
     except Exception as exc:  # noqa: BLE001 - doctor reports partial diagnostic failures.
         return [_collection_error("agents", exc)]
 

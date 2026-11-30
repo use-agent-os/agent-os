@@ -284,11 +284,15 @@ def binding_summary(index: int, binding: AgentBinding) -> dict[str, Any]:
     return summary
 
 
-def binding_doctor_rows(config: Any) -> dict[str, Any]:
+def binding_doctor_rows(
+    config: Any, *, running: Sequence[AgentBinding] | None = None
+) -> dict[str, Any]:
     """Keyword arguments for ``agentos.health.evaluator.agent_binding_findings``.
 
     Turns the config's agents, bindings and channel entries into the plain rows
     the doctor reads, so the health package needs no routing or config types.
+    *running* is the set a live gateway routes with; when it differs from the
+    config's, the rows say a restart is pending.
     """
     bindings = list(getattr(config, "bindings", None) or [])
     agents = list(getattr(config, "agents", None) or [])
@@ -312,6 +316,7 @@ def binding_doctor_rows(config: Any) -> dict[str, Any]:
             for entry in entries
         ],
         "shadowed": shadowed_bindings(bindings),
+        "pending": running is not None and list(running) != bindings,
     }
 
 
