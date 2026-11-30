@@ -1,13 +1,13 @@
 import { create } from 'zustand'
 
 // The chat's workspace panel (chat spec "Side panel"): one panel beside the
-// conversation hosting tool tabs (Files, Browser) and item tabs (tool output,
+// conversation hosting tool tabs (Files, Browser, Session) and item tabs (tool output,
 // artifacts, reasoning). Its layout is the open session's: every session
 // keeps its own tabs, order, active tab, size and dock in localStorage, and a
 // session with nothing saved starts closed rather than inheriting another's.
 
 /** Tools opened from the panel's + menu; one tab each (registry.ts). */
-export type PanelToolKind = 'files' | 'browser'
+export type PanelToolKind = 'files' | 'browser' | 'session'
 /** Transcript items shown in a tab; they last until the session closes. */
 export type PanelItemKind = 'tool-output' | 'artifact' | 'thinking'
 export type PanelTabKind = PanelToolKind | PanelItemKind
@@ -68,7 +68,7 @@ export const PANEL_HEIGHT_MIN = 200
 export const PANEL_HEIGHT_MAX = 1200
 export const PANEL_HEIGHT_DEFAULT = 340
 
-const TOOL_KINDS: ReadonlySet<string> = new Set<PanelToolKind>(['files', 'browser'])
+const TOOL_KINDS: ReadonlySet<string> = new Set<PanelToolKind>(['files', 'browser', 'session'])
 
 export function isToolKind(kind: PanelTabKind): kind is PanelToolKind {
   return TOOL_KINDS.has(kind)

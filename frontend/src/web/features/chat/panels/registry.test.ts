@@ -3,8 +3,10 @@ import { toolAvailable } from '@/lib/gateway-methods'
 import { PANEL_TOOLS, tabMeta, toolDef } from './registry'
 
 describe('panel tab registry', () => {
-  it('lists Files and Browser as tools, each with its gateway methods', () => {
-    expect(PANEL_TOOLS.map((tool) => tool.kind)).toEqual(['files', 'browser'])
+  it('lists Files, Browser and Session as tools, each with its gateway methods', () => {
+    expect(PANEL_TOOLS.map((tool) => tool.kind)).toEqual(['files', 'browser', 'session'])
+    // Only the session list: the newer methods degrade inside the tab.
+    expect(toolDef('session').methods).toEqual(['sessions.list'])
     expect(toolDef('files').methods).toContain('workspace.files.list')
     expect(toolDef('browser').methods).toContain('browser.status')
   })
@@ -19,6 +21,7 @@ describe('panel tab registry', () => {
 
   it('names every tab kind', () => {
     expect(tabMeta('files').label).toBe('Files')
+    expect(tabMeta('session').label).toBe('Session')
     expect(tabMeta('tool-output').label).toBe('Tool output')
     expect(tabMeta('thinking').label).toBe('Reasoning')
   })

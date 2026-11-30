@@ -1,0 +1,151 @@
+import { describe, expect, it } from 'vitest'
+import type { SessionRow } from '@/web/shell/session-list'
+import {
+  childDurationMs,
+  childFromSessionRow,
+  childFromWire,
+  childrenFromSessionList,
+  SUBAGENT_STATUSES,
+  subagentStatus,
+} from './children'
+import { formatDuration } from './duration'
+
+describe('formatDuration', () => {
+  it('reads seconds, minutes, hours and days the way a row has room for', () => {
+    expect(formatDuration(0)).toBe('0s')
+    expect(formatDuration(999)).toBe('0s')
+    expect(formatDuration(48_000)).toBe('48s')
+    expect(formatDuration(59_999)).toBe('59s')
+    expect(formatDuration(60_000)).toBe('1m 00s')
+    expect(formatDuration(133_000)).toBe('2m 13s')
+    expect(formatDuration(3_599_000)).toBe('59m 59s')
+    expect(formatDuration(3_600_000)).toBe('1h 00m')
+    expect(formatDuration(3_840_000)).toBe('1h 04m')
+    expect(formatDuration(26 * 3_600_000 + 5 * 60_000)).toBe('1d 02h')
+  })
+
+  it('never shows a negative or broken value', () => {
+    expect(formatDuration(-5_000)).toBe('0s')
+    expect(formatDuration(Number.NaN)).toBe('0s')
+    expect(formatDuration(Number.POSITIVE_INFINITY)).toBe('0s')
+  })
+})
+
+describe('subagent status mapping', () => {
+  it('folds task and session states into the five a row shows', () => {
+    expect(SUBAGENT_STATUSES).toEqual(['queued', 'running', 'done', 'failed', 'cancelled'])
+    const cases: Record<string, string> = {
+      queued: 'queued',
+      running: 'running',
+      done: 'done',
+      succeeded: 'done',
+      idle: 'done',
+      failed: 'failed',
+      timeout: 'failed',
+      abandoned: 'failed',
+      interrupted: 'failed',
+      cancelled: 'cancelled',
+      killed: 'cancelled',
+      RUNNING: 'running',
+    }
+    for (const [raw, status] of Object.entries(cases)) expect(subagentStatus(raw)).toBe(status)
+    expect(subagentStatus(undefined)).toBe('done')
+    expect(subagentStatus('something-new')).toBe('done')
+  })
+
+  it('maps a sessions.children row, keeping a timeout as the detail', () => {
+    const child = childFromWire({
+      key: 'agent:researcher:subagent:a1b2c3d4',
+      agent_id: 'researcher',
+      label: 'Survey the open issues about flaky CI and list the top three causes',
+      status: 'failed',
+      task_status: 'timeout',
+      created_at: 1796014000000,
+      started_at: 1796014010000,
+      ended_at: 1796014143000,
+    })
+    expect(child).toEqual({
+      key: 'agent:researcher:subagent:a1b2c3d4',
+      agentId: 'researcher',
+      label: 'Survey the open issues about flaky CI and list the top three causes',
+      status: 'failed',
+      detail: 'timeout',
+      createdAt: 1796014000000,
+      startedAt: 1796014010000,
+      endedAt: 1796014143000,
+    })
+    expect(childFromWire({ key: 'agent:main:subagent:x', status: 'done' }).label).toBe(
+      'subagent · x',
+    )
+  })
+})
+
+describe('children from the session list (older gateway)', () => {
+  const PARENT = 'agent:main:webchat:demo'
+  const rows = [
+    { key: PARENT, display_name: 'Parent' },
+    {
+      key: 'agent:main:subagent:b',
+      parent_session_key: PARENT,
+      origin: { kind: 'subagent', task: '\n  Run the benchmark   suite\nwith every flag' },
+      active_task: { status: 'running', created_at: 2_000, started_at: 2_500 },
+    },
+    {
+      key: 'agent:main:subagent:a',
+      parent_session_key: PARENT,
+      display_name: 'Index migration',
+      last_task: { status: 'timeout', created_at: 1_000, started_at: 1_100, finished_at: 9_100 },
+    },
+    { key: 'agent:main:subagent:other', parent_session_key: 'agent:main:webchat:else' },
+  ] as SessionRow[]
+
+  it('keeps this parent’s rows in spawn order with the gateway’s label rule', () => {
+    const children = childrenFromSessionList(rows, PARENT)
+    expect(children.map((c) => c.key)).toEqual(['agent:main:subagent:a', 'agent:main:subagent:b'])
+    expect(children[0]).toMatchObject({
+      label: 'Index migration',
+      status: 'failed',
+      detail: 'timeout',
+      startedAt: 1_100_000,
+      endedAt: 9_100_000,
+    })
+    expect(children[1]).toMatchObject({
+      label: 'Run the benchmark suite',
+      status: 'running',
+      endedAt: null,
+    })
+  })
+
+  it('clips a long first task line to 80 characters', () => {
+    const label = childFromSessionRow({
+      key: 'agent:main:subagent:long',
+      origin: { task: 'x'.repeat(200) },
+    }).label
+    expect(label).toHaveLength(80)
+    expect(label.endsWith('…')).toBe(true)
+  })
+})
+
+describe('childDurationMs', () => {
+  const base = {
+    key: 'k',
+    agentId: 'main',
+    label: 'l',
+    detail: null,
+    createdAt: 1_000,
+    startedAt: 2_000,
+    endedAt: 50_000,
+  }
+
+  it('runs to now while running, stops at the end, and is empty while queued', () => {
+    expect(childDurationMs({ ...base, status: 'running', endedAt: null }, 10_000)).toBe(8_000)
+    expect(childDurationMs({ ...base, status: 'done' }, 999_999)).toBe(48_000)
+    expect(childDurationMs({ ...base, status: 'failed' }, 999_999)).toBe(48_000)
+    expect(childDurationMs({ ...base, status: 'cancelled', endedAt: null }, 9)).toBeNull()
+    expect(childDurationMs({ ...base, status: 'queued' }, 10_000)).toBeNull()
+  })
+
+  it('counts from the creation time when the start is unknown', () => {
+    expect(childDurationMs({ ...base, status: 'done', startedAt: null }, 0)).toBe(49_000)
+  })
+})

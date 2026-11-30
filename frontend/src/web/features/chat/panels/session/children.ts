@@ -1,0 +1,176 @@
+// A session's subagents as the Session tab shows them: the wire rows of
+// `sessions.children`, or (a gateway from before it) the session list's rows
+// whose parent is this session, folded into one shape. Pure; the hook that
+// fetches them is in use-session-children.ts.
+import { sessionRunStatus } from '@/views/sessions/logic'
+import { keyLabel, sessionAgent, sessionParent, type SessionRow } from '@/web/shell/session-list'
+
+/** The five states a row renders (the gateway folds timeout and abandoned into failed). */
+export type SubagentStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled'
+
+export const SUBAGENT_STATUSES: readonly SubagentStatus[] = [
+  'queued',
+  'running',
+  'done',
+  'failed',
+  'cancelled',
+]
+
+/** One row of `sessions.children` (gateway/rpc_session_children.py). */
+export interface ChildRowWire {
+  key: string
+  agent_id?: string | null
+  runtime?: string | null
+  label?: string | null
+  status?: string | null
+  task_status?: string | null
+  terminal_reason?: string | null
+  created_at?: number | null
+  started_at?: number | null
+  ended_at?: number | null
+}
+
+export interface ChildrenPageWire {
+  key?: string
+  children?: ChildRowWire[]
+  total?: number
+  offset?: number
+  has_more?: boolean
+}
+
+export interface SubagentChild {
+  key: string
+  agentId: string
+  label: string
+  status: SubagentStatus
+  /** The task's own status when it says more than `status` (timeout, abandoned). */
+  detail: string | null
+  createdAt: number | null
+  startedAt: number | null
+  endedAt: number | null
+}
+
+/** The gateway's task and session states, folded into the five a row shows. */
+const STATUS_OF: Record<string, SubagentStatus> = {
+  queued: 'queued',
+  pending: 'queued',
+  running: 'running',
+  done: 'done',
+  succeeded: 'done',
+  success: 'done',
+  complete: 'done',
+  idle: 'done',
+  failed: 'failed',
+  timeout: 'failed',
+  abandoned: 'failed',
+  interrupted: 'failed',
+  error: 'failed',
+  cancelled: 'cancelled',
+  canceled: 'cancelled',
+  killed: 'cancelled',
+}
+
+/** A raw status as one of the five; anything unknown reads as done (it is not running). */
+export function subagentStatus(raw: unknown): SubagentStatus {
+  return STATUS_OF[String(raw ?? '').toLowerCase()] ?? 'done'
+}
+
+/** Task states worth naming beside the folded one ("Failed (timed out)"). */
+const DETAILED: ReadonlySet<string> = new Set(['timeout', 'abandoned', 'interrupted'])
+
+export function isLive(status: SubagentStatus): boolean {
+  return status === 'queued' || status === 'running'
+}
+
+function ms(value: unknown): number | null {
+  const n = typeof value === 'number' ? value : value == null ? NaN : Number(value)
+  if (!Number.isFinite(n) || n <= 0) return null
+  // Some rows carry seconds.
+  return n < 10_000_000_000 ? n * 1000 : n
+}
+
+const LABEL_CHARS = 80
+
+function clip(text: string): string {
+  const flat = text.split(/\s+/).join(' ').trim()
+  return flat.length <= LABEL_CHARS ? flat : `${flat.slice(0, LABEL_CHARS - 1).trimEnd()}…`
+}
+
+export function childFromWire(row: ChildRowWire): SubagentChild {
+  const status = subagentStatus(row.status ?? row.task_status)
+  const task = String(row.task_status ?? '').toLowerCase()
+  return {
+    key: row.key,
+    agentId: String(row.agent_id ?? ''),
+    label: String(row.label ?? '').trim() || keyLabel(row.key),
+    status,
+    detail: DETAILED.has(task) ? task : null,
+    createdAt: ms(row.created_at),
+    startedAt: ms(row.started_at),
+    endedAt: isLive(status) ? null : ms(row.ended_at),
+  }
+}
+
+interface TaskSummary {
+  status?: string
+  created_at?: unknown
+  started_at?: unknown
+  finished_at?: unknown
+}
+
+/**
+ * A child from a `sessions.list` row, for a gateway without
+ * `sessions.children`: the label follows the gateway's rule (the session
+ * name, else the task's first line, else the key), the times come from the
+ * row's task summaries.
+ */
+export function childFromSessionRow(row: SessionRow): SubagentChild {
+  const name = String(row.display_name || row.displayName || '').trim()
+  const origin = (row.origin && typeof row.origin === 'object' ? row.origin : {}) as {
+    task?: unknown
+    label?: unknown
+  }
+  const firstLine =
+    typeof origin.task === 'string'
+      ? (origin.task.split('\n').find((line) => line.trim()) ?? '')
+      : ''
+  const label = clip(name || firstLine || String(origin.label ?? '')) || keyLabel(row.key)
+  const raw = sessionRunStatus(row)
+  const status = subagentStatus(raw)
+  const active = (row.active_task || row.activeTask || null) as TaskSummary | null
+  const last = (row.last_task || row.lastTask || null) as TaskSummary | null
+  const task = active ?? last
+  return {
+    key: row.key,
+    agentId: sessionAgent(row),
+    label,
+    status,
+    detail: DETAILED.has(raw) ? raw : null,
+    createdAt: ms(task?.created_at) ?? ms(row.created_at),
+    startedAt: ms(task?.started_at),
+    endedAt: isLive(status) ? null : ms(last?.finished_at),
+  }
+}
+
+/** The listed rows spawned by `parentKey`, oldest first (spawn order, as the RPC). */
+export function childrenFromSessionList(
+  rows: readonly SessionRow[],
+  parentKey: string,
+): SubagentChild[] {
+  return rows
+    .filter((row) => row.key !== parentKey && sessionParent(row) === parentKey)
+    .map(childFromSessionRow)
+    .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0) || a.key.localeCompare(b.key))
+}
+
+/**
+ * How long a child has run, in ms: to now while it runs, to its end once it
+ * ended; null while it is queued or when it never started.
+ */
+export function childDurationMs(child: SubagentChild, now: number): number | null {
+  if (child.status === 'queued') return null
+  const start = child.startedAt ?? child.createdAt
+  if (start === null) return null
+  if (child.status === 'running') return Math.max(0, now - start)
+  return child.endedAt === null ? null : Math.max(0, child.endedAt - start)
+}

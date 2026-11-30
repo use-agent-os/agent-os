@@ -548,3 +548,56 @@ describe('Browser tab', () => {
     expect(await within(panel()).findByRole('alert')).toHaveTextContent('private address')
   })
 })
+
+describe('Session tab', () => {
+  it('opens from the launcher, lists the subagents and keeps its place in the layout', async () => {
+    const user = userEvent.setup()
+    const rpc = chatRpc()
+      .handle('sessions.children', {
+        key: KEY,
+        children: [
+          {
+            key: 'agent:main:subagent:a1',
+            agent_id: 'main',
+            label: 'Survey the open issues',
+            status: 'done',
+            started_at: 1_796_014_010_000,
+            ended_at: 1_796_014_143_000,
+          },
+        ],
+        total: 1,
+        offset: 0,
+        has_more: false,
+      })
+      .handle('checkpoints.summary', {
+        key: KEY,
+        available: true,
+        added: 943,
+        removed: 0,
+        files: [],
+      })
+      .handle('sessions.subscribe', null)
+      .handle('sessions.unsubscribe', null)
+    await openChat(rpc)
+    await user.click(screen.getByRole('button', { name: 'Show workspace panel' }))
+    const launch = within(panel()).getByRole('button', { name: /Session/ })
+    expect(launch).toHaveTextContent('Subagents and workspace changes')
+    await user.click(launch)
+    expect(within(panel()).getByRole('tab', { name: 'Session' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+    expect(
+      await within(panel()).findByRole('link', {
+        name: 'Survey the open issues, Done, 2m 13s. Open session',
+      }),
+    ).toHaveAttribute('href', '/chat/main/subagent/a1')
+    expect(
+      within(panel()).getByRole('button', { name: /^Changes: 943 lines added, 0 removed/ }),
+    ).toBeInTheDocument()
+    const stored = JSON.parse(localStorage.getItem(PANEL_LAYOUT_PREFIX + KEY) ?? '{}') as {
+      tabs?: { kind: string }[]
+    }
+    expect(stored.tabs).toEqual([{ kind: 'session' }])
+  })
+})
