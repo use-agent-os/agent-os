@@ -97,3 +97,59 @@ def test_the_dropped_archive_key_is_reported_not_silently_eaten():
     from agentos.gateway.config_migration import DEPRECATED_SUBAGENTS_FIELDS
 
     assert "subagents.archive_after_minutes" in DEPRECATED_SUBAGENTS_FIELDS
+
+
+def test_delegation_mode_and_provenance_are_optional_and_unset_by_default() -> None:
+    assert AgentSubagentDefaults().delegation_mode is None
+    entry = AgentEntryConfig(id="plain")
+    assert entry.created_via is None and entry.created_by is None
+
+
+def test_delegation_mode_only_accepts_the_three_modes() -> None:
+    import pytest
+    from pydantic import ValidationError
+
+    for mode in ("prefer", "suggest", "off"):
+        assert AgentSubagentDefaults(delegation_mode=mode).delegation_mode == mode
+    with pytest.raises(ValidationError):
+        AgentSubagentDefaults(delegation_mode="always")  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        AgentEntryConfig(id="x", created_via="agent")  # type: ignore[arg-type]
+
+
+def test_new_fields_round_trip_through_toml_and_old_configs_are_unchanged(tmp_path: Path) -> None:
+    from agentos.onboarding.config_store import load_config, persist_config
+
+    old = GatewayConfig(
+        agents=[AgentEntryConfig(id="ops", subagents=AgentSubagentDefaults(allow_agents=[]))]
+    )
+    dumped = old.to_toml_dict()["agents"][0]
+    assert "created_via" not in dumped and "created_by" not in dumped
+    assert "delegation_mode" not in dumped["subagents"]
+
+    cfg = GatewayConfig(
+        agents=[
+            AgentEntryConfig(
+                id="lead",
+                created_via="template",
+                created_by="team",
+                subagents=AgentSubagentDefaults(allow_agents=["ops"], delegation_mode="prefer"),
+            )
+        ]
+    )
+    target = tmp_path / "c.toml"
+    persist_config(cfg, path=target)
+    again = load_config(target)
+    assert again.agents == cfg.agents
+    assert again.agents[0].subagents.delegation_mode == "prefer"
+
+
+def test_toml_without_the_new_fields_loads_and_writes_back_identically(tmp_path: Path) -> None:
+    from agentos.onboarding.config_store import load_config, persist_config
+
+    target = tmp_path / "c.toml"
+    target.write_text('[[agents]]\nid = "ops"\n[agents.subagents]\nallow_agents = []\n')
+    persist_config(load_config(target), path=target)
+    written = target.read_text(encoding="utf-8")
+    assert "delegation_mode" not in written
+    assert "created_via" not in written and "created_by" not in written

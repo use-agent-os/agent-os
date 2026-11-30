@@ -306,3 +306,240 @@ def test_bind_spec_rejects_malformed(spec):
 
     with pytest.raises(ValueError, match="Invalid --bind"):
         _parse_bind_spec(spec)
+
+
+# -- roles, team preset, provenance, --tree ---------------------------------
+
+
+def _team_create(tmp_path: Path, *extra: str):
+    return runner.invoke(
+        app,
+        [
+            "agents",
+            "team",
+            "create",
+            "--non-interactive",
+            "--workspace-root",
+            str(tmp_path / "ws"),
+            *extra,
+        ],
+    )
+
+
+def test_agents_add_role_seeds_the_workspace_without_overwriting(tmp_path, monkeypatch):
+    target = _setenv(monkeypatch, tmp_path)
+    ws = tmp_path / "research-ws"
+    ws.mkdir()
+    (ws / "SOUL.md").write_text("my voice", encoding="utf-8")
+
+    result = runner.invoke(
+        app,
+        ["agents", "add", "research", "--role", "researcher", "--workspace", str(ws), "--json"],
+    )
+
+    assert result.exit_code == 0, result.stdout
+    payload = json.loads(result.stdout)
+    assert payload["createdVia"] == "template"
+    assert payload["createdBy"] == "researcher"
+    assert payload["role"]["kept"] == ["SOUL.md"]
+    assert (ws / "SOUL.md").read_text(encoding="utf-8") == "my voice"
+    assert "do not delegate" in (ws / "AGENTS.md").read_text(encoding="utf-8").lower()
+    entry = load_config(target).agents[0]
+    assert (entry.created_via, entry.created_by) == ("template", "researcher")
+
+
+def test_agents_add_unknown_role_lists_valid_roles_and_changes_nothing(tmp_path, monkeypatch):
+    target = _setenv(monkeypatch, tmp_path)
+
+    result = runner.invoke(
+        app, ["agents", "add", "x", "--role", "wizard", "--workspace", str(tmp_path / "w")]
+    )
+
+    assert result.exit_code == 2
+    combined = result.stdout + (result.stderr or "")
+    for role in ("coordinator", "researcher", "writer", "reviewer"):
+        assert role in combined
+    assert not (tmp_path / "w").exists()
+    assert not target.exists() or load_config(target).agents == []
+
+
+def test_plain_agents_add_is_recorded_as_operator_made(tmp_path, monkeypatch):
+    _setenv(monkeypatch, tmp_path)
+    result = runner.invoke(app, ["agents", "add", "ops", "--json"])
+    assert json.loads(result.stdout)["createdVia"] == "operator"
+
+
+def test_team_create_writes_four_agents_workspaces_and_wiring(tmp_path, monkeypatch):
+    target = _setenv(monkeypatch, tmp_path)
+
+    result = _team_create(tmp_path, "--json")
+
+    assert result.exit_code == 0, result.stdout
+    payload = json.loads(result.stdout)
+    assert payload["coordinator"] == "coordinator"
+    assert "agentos agents bind --agent coordinator" in payload["hints"]["bind"]
+    cfg = load_config(target)
+    by_id = {a.id: a for a in cfg.agents}
+    assert list(by_id) == ["coordinator", "researcher", "writer", "reviewer"]
+    assert by_id["coordinator"].subagents.allow_agents == ["researcher", "writer", "reviewer"]
+    assert by_id["coordinator"].subagents.delegation_mode == "prefer"
+    assert by_id["writer"].subagents.allow_agents == []
+    for agent_id, entry in by_id.items():
+        assert (entry.created_via, entry.created_by) == ("template", "team")
+        workspace = tmp_path / "ws" / agent_id
+        assert Path(entry.workspace or "") == workspace
+        for name in ("AGENTS.md", "SOUL.md", "IDENTITY.md", "TOOLS.md"):
+            assert (workspace / name).is_file()
+    text = target.read_text(encoding="utf-8")
+    assert text.count("[[agents]]") == 4
+
+
+def test_team_create_prints_how_to_talk_and_bind(tmp_path, monkeypatch):
+    _setenv(monkeypatch, tmp_path)
+    result = _team_create(tmp_path)
+    assert result.exit_code == 0, result.stdout
+    assert "agentos agent --agent coordinator --message" in result.stdout
+    assert "agentos agents bind --agent coordinator --channel" in result.stdout
+
+
+def test_team_create_prefix_renames_every_id_and_the_wiring(tmp_path, monkeypatch):
+    target = _setenv(monkeypatch, tmp_path)
+    result = _team_create(tmp_path, "--prefix", "editorial")
+    assert result.exit_code == 0, result.stdout
+    cfg = load_config(target)
+    assert [a.id for a in cfg.agents] == [
+        "editorial-coordinator",
+        "editorial-researcher",
+        "editorial-writer",
+        "editorial-reviewer",
+    ]
+    assert cfg.agents[0].subagents.allow_agents == [
+        "editorial-researcher",
+        "editorial-writer",
+        "editorial-reviewer",
+    ]
+    assert (tmp_path / "ws" / "editorial-writer" / "AGENTS.md").is_file()
+
+
+def test_team_create_rerun_conflicts_and_changes_nothing(tmp_path, monkeypatch):
+    target = _setenv(monkeypatch, tmp_path)
+    assert _team_create(tmp_path).exit_code == 0
+    before = target.read_text(encoding="utf-8")
+    snapshot = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*"))
+
+    again = _team_create(tmp_path)
+
+    assert again.exit_code == 2
+    assert "already exist" in again.stdout + (again.stderr or "")
+    assert target.read_text(encoding="utf-8") == before
+    assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*")) == snapshot
+
+
+def test_team_create_one_conflicting_id_blocks_the_whole_team(tmp_path, monkeypatch):
+    target = _setenv(monkeypatch, tmp_path)
+    assert runner.invoke(app, ["agents", "add", "writer", "--json"]).exit_code == 0
+    before = target.read_text(encoding="utf-8")
+
+    result = _team_create(tmp_path)
+
+    assert result.exit_code == 2
+    assert "writer" in result.stdout + (result.stderr or "")
+    assert target.read_text(encoding="utf-8") == before
+    assert not (tmp_path / "ws").exists()
+
+
+def test_team_create_is_all_or_nothing_when_a_workspace_is_unsafe(tmp_path, monkeypatch):
+    target = _setenv(monkeypatch, tmp_path)
+    blocked = tmp_path / "ws" / "reviewer"
+    blocked.mkdir(parents=True)
+    (blocked / "BOOTSTRAP.md").write_text("unfinished", encoding="utf-8")
+
+    result = _team_create(tmp_path)
+
+    assert result.exit_code == 2
+    assert "BOOTSTRAP.md" in result.stdout + (result.stderr or "")
+    assert not target.exists() or load_config(target).agents == []
+    assert sorted(p.name for p in (tmp_path / "ws").iterdir()) == ["reviewer"]
+
+
+def test_team_create_rolls_workspaces_back_when_the_config_write_fails(tmp_path, monkeypatch):
+    target = _setenv(monkeypatch, tmp_path)
+    from agentos.cli import agents_cmd
+
+    def _boom(*_a, **_k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(agents_cmd, "persist_config", _boom)
+
+    result = _team_create(tmp_path)
+
+    assert result.exit_code == 2
+    assert not target.exists() or load_config(target).agents == []
+    assert not (tmp_path / "ws").exists()
+
+
+@pytest.mark.parametrize("prefix", ["../escape", "a/b", ".."])
+def test_team_create_rejects_a_prefix_that_could_leave_the_workspace_root(
+    tmp_path, monkeypatch, prefix
+):
+    target = _setenv(monkeypatch, tmp_path)
+    result = _team_create(tmp_path, "--prefix", prefix)
+    assert result.exit_code == 2
+    assert not target.exists() or load_config(target).agents == []
+    assert not (tmp_path / "ws").exists()
+    assert not (tmp_path / "escape").exists()
+
+
+def test_agents_list_tree_nests_the_team_under_its_coordinator(tmp_path, monkeypatch):
+    _setenv(monkeypatch, tmp_path)
+    assert _team_create(tmp_path, "--prefix", "t").exit_code == 0
+    assert runner.invoke(app, ["agents", "add", "solo", "--json"]).exit_code == 0
+
+    result = runner.invoke(app, ["agents", "list", "--tree"])
+
+    assert result.exit_code == 0, result.stdout
+    # Depth is the column the id starts at (the guide glyphs differ per terminal).
+    column = {
+        agent_id: line.index(agent_id)
+        for line in result.stdout.splitlines()
+        for agent_id in ("main", "t-coordinator", "t-researcher", "t-writer", "t-reviewer", "solo")
+        if f"{agent_id}  (" in line
+    }
+    assert len(column) == 6
+    assert column["main"] == column["t-coordinator"] == column["solo"]
+    for child in ("t-researcher", "t-writer", "t-reviewer"):
+        assert column[child] > column["t-coordinator"]
+    ids = [i for i in result.stdout.split() if i in column]
+    assert ids == ["main", "t-coordinator", "t-researcher", "t-writer", "t-reviewer", "solo"]
+    assert "[template: team]" in result.stdout
+
+
+def test_agents_list_json_carries_the_provenance_and_subagent_fields(tmp_path, monkeypatch):
+    _setenv(monkeypatch, tmp_path)
+    assert _team_create(tmp_path).exit_code == 0
+    payload = json.loads(runner.invoke(app, ["agents", "list", "--json"]).stdout)
+    coordinator = next(a for a in payload if a["id"] == "coordinator")
+    assert coordinator["createdVia"] == "template"
+    assert coordinator["createdBy"] == "team"
+    assert coordinator["subagents"]["delegation_mode"] == "prefer"
+    assert "createdVia" not in payload[0]  # the builtin main carries none
+
+
+@pytest.mark.parametrize(
+    "env", ["AGENTOS_AGENT_TOKEN", "AGENTOS_SESSION_KEY", "AGENTOS_AGENT", "AGENTOS_ACP_LEASE"]
+)
+def test_an_agent_session_cannot_add_agents_or_run_the_team_preset(tmp_path, monkeypatch, env):
+    target = _setenv(monkeypatch, tmp_path)
+    monkeypatch.setenv(env, "x")
+
+    for argv in (
+        ["agents", "add", "sneaky", "--role", "writer", "--workspace", str(tmp_path / "w")],
+        ["agents", "add", "sneaky"],
+        ["agents", "team", "create", "--non-interactive", "--workspace-root", str(tmp_path / "ws")],
+    ):
+        result = runner.invoke(app, argv)
+        assert result.exit_code == 2, argv
+        assert "user's to do" in result.stdout + (result.stderr or "")
+
+    assert not target.exists() or load_config(target).agents == []
+    assert not (tmp_path / "w").exists() and not (tmp_path / "ws").exists()

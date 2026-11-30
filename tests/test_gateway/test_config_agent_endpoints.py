@@ -324,6 +324,72 @@ async def test_the_console_and_the_operator_manage_agents(
     assert config.agents == []
 
 
+SUBAGENT_EDITS = [
+    ("subagents", {"allow_agents": ["*"]}),
+    ("subagents", {"delegation_mode": "prefer"}),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("via", RECOGNIZED)
+@pytest.mark.parametrize(("field", "value"), SUBAGENT_EDITS)
+async def test_an_agent_cannot_widen_or_steer_delegation_through_the_registry(
+    config: GatewayConfig, via: str, field: str, value: dict
+) -> None:
+    await _agents_rpc(config, None, "agents.create", {"id": "helper", "name": "Helper"})
+    res = await _agents_rpc(config, via, "agents.update", {"id": "helper", field: value})
+    assert not res.ok and res.error.code == "agent.operator_required"
+    assert config.agents[0].subagents is None
+    res = await _agents_rpc(config, via, "agents.create", {"id": "second", field: value})
+    assert not res.ok and res.error.code == "agent.operator_required"
+    assert [a.id for a in config.agents] == ["helper"]
+    res = await _agents_rpc(config, "unbound", "agents.update", {"id": "helper", field: value})
+    assert res.ok, res.error
+
+
+@pytest.mark.parametrize("via", RECOGNIZED)
+@pytest.mark.parametrize(
+    "path",
+    [
+        "agents_defaults.subagents.allow_agents",
+        "agents_defaults.subagents.delegation_mode",
+        "agents",
+    ],
+)
+def test_an_agent_cannot_commit_delegation_settings_through_config(
+    config: GatewayConfig, via: str, path: str
+) -> None:
+    from agentos.gateway.config import AgentDefaults, AgentEntryConfig, AgentSubagentDefaults
+
+    candidate = config.model_copy(deep=True)
+    if path.startswith("agents_defaults"):
+        candidate.agents_defaults = AgentDefaults(
+            subagents=AgentSubagentDefaults(allow_agents=["*"], delegation_mode="prefer")
+        )
+    else:
+        candidate.agents = [
+            AgentEntryConfig(id="x", subagents=AgentSubagentDefaults(allow_agents=["*"]))
+        ]
+    with pytest.raises(ValueError, match="user's to change"):
+        commit_config(_ctx(config, via), candidate, changed_paths={"heartbeat.enabled"})
+    assert config.agents == []
+    assert config.agents_defaults.subagents is None
+
+
+@pytest.mark.parametrize("via", ["unbound", None])
+def test_the_console_and_the_operator_may_set_fleet_delegation_defaults(
+    config: GatewayConfig, via: str | None
+) -> None:
+    from agentos.gateway.config import AgentDefaults, AgentSubagentDefaults
+
+    candidate = config.model_copy(deep=True)
+    candidate.agents_defaults = AgentDefaults(
+        subagents=AgentSubagentDefaults(delegation_mode="suggest")
+    )
+    commit_config(_ctx(config, via), candidate)
+    assert config.agents_defaults.subagents.delegation_mode == "suggest"
+
+
 def test_the_operators_file_writes_of_them_are_not_held() -> None:
     """``agentos providers configure`` / ``agentos agents add`` write the file
     while a gateway runs; those writes apply as before (no ``config reload``)."""
