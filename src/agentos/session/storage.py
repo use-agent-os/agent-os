@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import sqlite3
+import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from functools import wraps
@@ -360,6 +361,17 @@ CREATE INDEX IF NOT EXISTS idx_agent_tasks_status_updated
 ON agent_tasks(status, updated_at)
 """
 
+# One goal per session (``agentos.goals``): the whole record as a JSON blob,
+# so the goal's shape can grow without a migration. Rows go with their session
+# (``delete_session``). Same DDL as migrations/V017__session_goals.py.
+_CREATE_SESSION_GOALS = """
+CREATE TABLE IF NOT EXISTS session_goals (
+    session_key TEXT PRIMARY KEY,
+    goal TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+)
+"""
+
 # Outbox of parent wakes for subagent spawn groups (gateway/subagent_wakes.py).
 # One row per group: ``awaiting`` once the parent closed the group while
 # children still ran, ``pending`` until the task runtime accepted the wake,
@@ -624,6 +636,7 @@ class SessionStorage:
         await self._conn.execute(_CREATE_IDX_AGENT_TASKS_SESSION_STATUS)
         await self._conn.execute(_CREATE_IDX_AGENT_TASKS_STATUS_UPDATED)
         await self._conn.execute(_CREATE_SUBAGENT_WAKES)
+        await self._conn.execute(_CREATE_SESSION_GOALS)
         await self._conn.execute(_CREATE_IDX_SUBAGENT_WAKES_DUE)
         await self._conn.execute(_CREATE_MEMORY_DURABLE_RECEIPTS)
         await self._conn.execute(_CREATE_IDX_MEMORY_DURABLE_RECEIPTS_SESSION)
@@ -985,6 +998,9 @@ class SessionStorage:
             await self.conn.execute(
                 "DELETE FROM subagent_wakes WHERE parent_session_key = ?", (session_key,)
             )
+            await self.conn.execute(
+                "DELETE FROM session_goals WHERE session_key = ?", (session_key,)
+            )
             await self.conn.commit()
             return
         # Session keys are deterministic, so any row left behind here resurfaces
@@ -1020,6 +1036,9 @@ class SessionStorage:
             await self.conn.execute(
                 "DELETE FROM subagent_wakes WHERE parent_session_key = ?",
                 (session_key,),
+            )
+            await self.conn.execute(
+                "DELETE FROM session_goals WHERE session_key = ?", (session_key,)
             )
             await self.conn.execute("DELETE FROM sessions WHERE session_key = ?", (session_key,))
             await self.conn.commit()
@@ -1459,6 +1478,68 @@ class SessionStorage:
         )
         await self.conn.commit()
         return int(cur.rowcount if cur.rowcount is not None else 0)
+
+    # ── Session goals ────────────────────────────────────────────────────────
+
+    async def get_session_goal(self, session_key: str) -> dict[str, Any] | None:
+        async with self.conn.execute(
+            "SELECT goal FROM session_goals WHERE session_key = ?",
+            (canonicalize_session_key(session_key),),
+        ) as cur:
+            row = await cur.fetchone()
+        if row is None:
+            return None
+        try:
+            value = json.loads(row[0])
+        except (TypeError, ValueError):
+            return None
+        return value if isinstance(value, dict) else None
+
+    @_serialized_write
+    async def put_session_goal(self, session_key: str, goal: dict[str, Any]) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO session_goals (session_key, goal, updated_at) VALUES (?, ?, ?)
+            ON CONFLICT(session_key) DO UPDATE SET
+                goal = excluded.goal, updated_at = excluded.updated_at
+            """,
+            (
+                canonicalize_session_key(session_key),
+                json.dumps(goal, ensure_ascii=False),
+                int(time.time() * 1000),
+            ),
+        )
+        await self.conn.commit()
+
+    @_serialized_write
+    async def delete_session_goal(self, session_key: str) -> None:
+        await self.conn.execute(
+            "DELETE FROM session_goals WHERE session_key = ?",
+            (canonicalize_session_key(session_key),),
+        )
+        await self.conn.commit()
+
+    @_serialized_write
+    async def pause_active_session_goals(self, reason: str) -> list[str]:
+        """Pause every goal still ``active`` (boot: a restart must not auto-continue)."""
+        async with self.conn.execute("SELECT session_key, goal FROM session_goals") as cur:
+            rows = await cur.fetchall()
+        paused: list[str] = []
+        for key, raw in rows:
+            try:
+                goal = json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(goal, dict) or goal.get("status") != "active":
+                continue
+            goal.update(status="paused", stop_reason=reason)
+            await self.conn.execute(
+                "UPDATE session_goals SET goal = ? WHERE session_key = ?",
+                (json.dumps(goal, ensure_ascii=False), key),
+            )
+            paused.append(key)
+        await self.conn.commit()
+        return paused
 
     # ── Subagent wake outbox ─────────────────────────────────────────────────
 
