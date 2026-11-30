@@ -10,7 +10,7 @@ export const sessions = {
   'session.tree.show': 'Show subagents of {name}',
   'session.tree.hide': 'Hide subagents of {name}',
   'session.tree.group': 'Subagents of {name}',
-  'session.tree.running': 'one is running',
+  'session.tree.running': 'running',
   'session.tree.unread': 'unread',
 
   // Context menu

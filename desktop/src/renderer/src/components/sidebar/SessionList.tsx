@@ -35,7 +35,7 @@ export { sessionPath } from './SessionRow'
  * under its folder, not in the list (a pinned one shows in both places);
  * while a search or a project filter is active every match shows flat so
  * nothing hides in a closed folder. Dragging a session onto the "Sessions"
- * header unfiles it.
+ * header unfiles it (a subagent nested under its session stays with it).
  *
  * A subagent's session is not a row of its own in any of these: it sits
  * under the session that spawned it, behind that row's disclosure (tree.ts).
@@ -80,12 +80,10 @@ export function SessionList() {
   // another session is opened.
   const activeKey = useMatch('/sessions/:key')?.params.key ?? ''
   const openAll = useSessionTree((s) => s.openAll)
+  const parentOf = useMemo(() => indexSessionTree(tree.full, (row) => row.key).parentOf, [tree])
   const above = useMemo(
-    () =>
-      activeKey
-        ? sessionAncestors(indexSessionTree(tree.full, (row) => row.key).parentOf, activeKey)
-        : [],
-    [tree, activeKey],
+    () => (activeKey ? sessionAncestors(parentOf, activeKey) : []),
+    [parentOf, activeKey],
   ).join('\n')
   useEffect(() => {
     if (above) openAll(above.split('\n'))
@@ -176,6 +174,9 @@ export function SessionList() {
     const key = e.dataTransfer.getData(SESSION_DRAG_TYPE)
     if (!key) return
     if (filed.unfiled.some((r) => r.key === key)) return
+    // A subagent under its session has no place of its own to leave: it
+    // would stay where it is, so nothing is sent.
+    if (parentOf.has(key)) return
     move(key, null)
   }
 

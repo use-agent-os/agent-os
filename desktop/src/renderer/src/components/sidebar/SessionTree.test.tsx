@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useEffect } from 'react'
@@ -136,7 +137,7 @@ describe('nesting', () => {
     mount()
     expect(drawn()).toEqual(['Launch plan review', 'Weekly digest'])
     const parent = link('Launch plan review')
-    expect(within(parent).getByText('6 subagents, one is running')).toBeInTheDocument()
+    expect(within(parent).getByText('6 subagents, running')).toBeInTheDocument()
     expect(parent.querySelector('.mac-session-kids__live')).not.toBeNull()
     expect(twist('Launch plan review')).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByRole('group')).toBeNull()
@@ -535,7 +536,7 @@ describe('search and filters', () => {
       '  Collect screenshots',
     ])
     expect(
-      within(link('Draft the migration guide')).getByText('1 subagent, one is running'),
+      within(link('Draft the migration guide')).getByText('1 subagent, running'),
     ).toBeInTheDocument()
     // Eight rows loaded, four left (the grandchild among them): the hint counts the rest.
     expect(document.querySelector('.mac-list-hint')!.textContent).toMatch(/^4 /)
@@ -597,6 +598,50 @@ describe('keyboard', () => {
     fireEvent.click(button)
     // Opening does not open the chat.
     expect(where()).toBe('/sessions')
+  })
+
+  it('Tab reaches the disclosure before the row it sits left of, at every depth', () => {
+    mount()
+    fireEvent.click(twist('Launch plan review'))
+    const stops = [...document.querySelectorAll<HTMLElement>('.mac-session-item')]
+      .slice(0, 2)
+      .flatMap((item) => [...item.querySelectorAll<HTMLElement>('a, button')])
+      .filter((el) => el.tabIndex >= 0)
+      .map(
+        (el) =>
+          el.getAttribute('aria-label') ??
+          el.querySelector('.mac-session-title')!.firstChild!.textContent,
+      )
+    expect(stops).toEqual([
+      'Hide subagents of Launch plan review',
+      'Launch plan review',
+      'Show subagents of Draft the migration guide',
+      'Draft the migration guide',
+    ])
+  })
+
+  it('keeps the disclosure before the field while the row is renamed', () => {
+    mount()
+    fireEvent.contextMenu(link('Launch plan review'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename…' }))
+    const field = screen.getByRole('textbox', { name: 'Session name' })
+    const button = twist('Launch plan review')
+    expect(button.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('gives the disclosure a target of at least 24 by 24, raised over the row', () => {
+    const css = readFileSync('src/renderer/src/theme/tokens.css', 'utf8')
+    const rule = css.match(/\n  \.mac-session-twist \{[\s\S]*?\n  \}/)?.[0] ?? ''
+    expect(Number(rule.match(/\bwidth: (\d+)px;/)?.[1])).toBeGreaterThanOrEqual(24)
+    expect(Number(rule.match(/\bheight: (\d+)px;/)?.[1])).toBeGreaterThanOrEqual(24)
+    expect(rule).toMatch(/position: absolute;/)
+    expect(rule).toMatch(/z-index: 1;/)
+    // In a project folder the gutter is told from the row, not from a sibling
+    // that now comes after the button.
+    expect(css).not.toMatch(/~ \.mac-session-twist/)
+    mount(family().map((r) => (r.key === P ? { ...r, project_id: 'p1' } : r)))
+    expect(twist('Launch plan review').closest('.mac-session-item')).toHaveAttribute('data-filed')
+    expect(twist('Launch plan review').closest('.proj-folder')).not.toBeNull()
   })
 })
 
@@ -755,9 +800,9 @@ describe('unread subagents', () => {
     mount()
     const pill = () => link('Launch plan review').querySelector('.mac-session-kids')!
     expect(pill().querySelector('.mac-session-kids__unread')).not.toBeNull()
-    expect(pill()).toHaveAttribute('title', '6 subagents, one is running, unread')
+    expect(pill()).toHaveAttribute('title', '6 subagents, running, unread')
     expect(
-      within(link('Launch plan review')).getByText('6 subagents, one is running, unread'),
+      within(link('Launch plan review')).getByText('6 subagents, running, unread'),
     ).toBeInTheDocument()
     // The parent itself is read: its own dot and title stay as they were.
     expect(link('Launch plan review')).toHaveAttribute('data-unread', 'false')
@@ -766,7 +811,7 @@ describe('unread subagents', () => {
     expect(link('Launch plan review').querySelector('.mac-session-kids')).toBeNull()
     const inner = link('Draft the migration guide').querySelector('.mac-session-kids')!
     expect(inner.querySelector('.mac-session-kids__unread')).not.toBeNull()
-    expect(inner).toHaveAttribute('title', '1 subagent, one is running, unread')
+    expect(inner).toHaveAttribute('title', '1 subagent, running, unread')
     // Opened in turn, it is on the unread row itself and nowhere above it.
     fireEvent.click(twist('Draft the migration guide'))
     expect(document.querySelectorAll('.mac-session-kids__unread')).toHaveLength(0)
@@ -778,7 +823,51 @@ describe('unread subagents', () => {
     mount()
     const pill = link('Launch plan review').querySelector('.mac-session-kids')!
     expect(pill.querySelector('.mac-session-kids__unread')).toBeNull()
-    expect(pill).toHaveAttribute('title', '6 subagents, one is running')
+    expect(pill).toHaveAttribute('title', '6 subagents, running')
+  })
+})
+
+describe('dragging onto "Sessions"', () => {
+  const moves = () => rpcCall.mock.calls.filter(([m]) => m === 'sessions.patch')
+  function dropOnSessions(key: string) {
+    const header = document.querySelector('.proj-unfiled')!
+    const dataTransfer = {
+      types: ['application/x-agentos-session'],
+      getData: (type: string) => (type === 'application/x-agentos-session' ? key : ''),
+      dropEffect: 'none',
+    }
+    fireEvent.dragOver(header, { dataTransfer })
+    fireEvent.drop(header, { dataTransfer })
+  }
+  const filed = () =>
+    family().map((r) => (r.key === P || r.key === C_DONE ? { ...r, project_id: 'p1' } : r))
+
+  it('sends nothing for a subagent nested under its session: it would stay where it is', async () => {
+    mount(filed())
+    fireEvent.click(twist('Launch plan review'))
+    // One with no project of its own, and one that carries its parent's.
+    dropOnSessions(C_STOP)
+    dropOnSessions(C_DONE)
+    await Promise.resolve()
+    expect(moves()).toEqual([])
+    expect(drawn()).toContain('  Compare pricing tiers')
+  })
+
+  it('still unfiles a session of the folder, and a subagent filed there by itself', async () => {
+    mount(
+      family().map((r) => (r.key === OTHER || r.key === C_DONE ? { ...r, project_id: 'p1' } : r)),
+    )
+    dropOnSessions(OTHER)
+    dropOnSessions(C_DONE)
+    await waitFor(() => expect(moves()).toHaveLength(2))
+    expect(moves().map(([, p]) => (p as { key: string }).key)).toEqual([OTHER, C_DONE])
+  })
+
+  it('sends nothing for a session that is not in a project, as before', async () => {
+    mount()
+    dropOnSessions(OTHER)
+    await Promise.resolve()
+    expect(moves()).toEqual([])
   })
 })
 
@@ -824,7 +913,7 @@ describe('project folders', () => {
     expect(shapeOf(row.querySelector('.mac-session-status svg')?.getAttribute('class'))).toBe(
       'check',
     )
-    expect(within(link('Launch plan review')).getByText('5 subagents, one is running')).toBeTruthy()
+    expect(within(link('Launch plan review')).getByText('5 subagents, running')).toBeTruthy()
   })
 
   it('ranges a Shift-click from a nested row in a folder into the loose list', () => {

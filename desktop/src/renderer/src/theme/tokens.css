@@ -673,17 +673,19 @@
     color: var(--dim);
   }
   /* A session with subagents: a disclosure in the gutter left of the state
-     glyph (the hit area reaches past the row's edge, the chevron stays
-     inside it), and their count before the age, with a light while one of
-     them runs. The title does not move: a parent lines up with its
-     neighbours. */
+     glyph (the hit area reaches past the row's edge and over the glyph,
+     24 by 26; the chevron stays where it is), and their count before the
+     age, with a light while one of them runs. The title does not move: a
+     parent lines up with its neighbours. The button comes before the row's
+     link in the document, so it is raised over it. */
   .mac-session-twist {
     position: absolute;
+    z-index: 1;
     top: 0;
     left: calc(var(--tree-indent, 0px) + var(--twist-gutter, -6px));
     display: inline-flex;
     align-items: center;
-    width: 18px;
+    width: 24px;
     height: 26px;
     padding-left: 6px;
     border-radius: 4px;
@@ -694,10 +696,10 @@
   .mac-session-item[data-depth] .mac-session-twist {
     --twist-gutter: -10px;
   }
-  .mac-session[data-nested='true'] ~ .mac-session-twist {
+  .mac-session-item[data-filed] .mac-session-twist {
     --twist-gutter: 4px;
   }
-  .mac-session-item[data-depth] .mac-session[data-nested='true'] ~ .mac-session-twist {
+  .mac-session-item[data-filed][data-depth] .mac-session-twist {
     --twist-gutter: 2px;
   }
   /* With nothing to say, a parent's state dot steps aside for its chevron;

@@ -245,6 +245,7 @@ function SessionRowItem({
       data-depth={child ? depth : undefined}
       data-subagent={status ? true : undefined}
       data-parent={kids ? true : undefined}
+      data-filed={nested ? true : undefined}
       data-menu={menu !== null}
       data-renaming={renaming}
       onContextMenu={(e) => {
@@ -253,6 +254,23 @@ function SessionRowItem({
         openMenu({ at: { x: e.clientX, y: e.clientY } })
       }}
     >
+      {/* Before the link, as it is drawn: Tab reaches the disclosure first. */}
+      {kids ? (
+        <button
+          type="button"
+          className="mac-session-twist app-no-drag"
+          data-open={kids.open}
+          aria-label={fill(t(kids.open ? 'session.tree.hide' : 'session.tree.show'), { name })}
+          aria-expanded={kids.open}
+          aria-controls={kids.open ? kids.groupId : undefined}
+          onClick={(e) => {
+            e.stopPropagation()
+            kids.setOpen(!kids.open)
+          }}
+        >
+          <ChevronRight className="size-2.5" strokeWidth={2.5} aria-hidden />
+        </button>
+      ) : null}
       {renaming ? (
         <div className="mac-session" data-nested={nested} data-live={live}>
           {stateGlyph}
@@ -327,22 +345,6 @@ function SessionRowItem({
           {status ? null : showAge ? <span className="mac-session-age">{age}</span> : <span />}
         </NavLink>
       )}
-      {kids ? (
-        <button
-          type="button"
-          className="mac-session-twist app-no-drag"
-          data-open={kids.open}
-          aria-label={fill(t(kids.open ? 'session.tree.hide' : 'session.tree.show'), { name })}
-          aria-expanded={kids.open}
-          aria-controls={kids.open ? kids.groupId : undefined}
-          onClick={(e) => {
-            e.stopPropagation()
-            kids.setOpen(!kids.open)
-          }}
-        >
-          <ChevronRight className="size-2.5" strokeWidth={2.5} aria-hidden />
-        </button>
-      ) : null}
       {renaming ? null : (
         <button
           ref={moreRef}
