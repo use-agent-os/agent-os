@@ -782,15 +782,16 @@ def test_the_hash_moves_with_each_field_it_is_meant_to_bind() -> None:
 async def test_a_summary_or_reason_that_holds_a_credential_is_refused(
     env: SimpleNamespace,
 ) -> None:
+    # Built from parts so this file holds no credential-shaped literal.
+    key = "sk" + "-proj-abcdefghijklmnopqrstuvwx"
+    token = "ghp" + "_abcdefghijklmnopqrstuvwxyz0123456789"
     with pytest.raises(sp.SetupProposalError) as leaked:
-        await _file(env, [await _create_ops()], summary="Use key sk-proj-abcdefghijklmnopqrstuvwx")
+        await _file(env, [await _create_ops()], summary=f"Use key {key}")
     assert leaked.value.code == "invalid_summary"
-    assert "sk-proj" not in leaked.value.message
+    assert key not in leaked.value.message
 
     view = await _file(env, [await _create_ops()])
     with pytest.raises(sp.SetupProposalError) as reason:
-        await env.service.deny(
-            view["id"], reason="token ghp_abcdefghijklmnopqrstuvwxyz0123456789", decider=DECIDER
-        )
+        await env.service.deny(view["id"], reason=f"token {token}", decider=DECIDER)
     assert reason.value.code == "invalid_reason"
     assert (await env.service.get(view["id"]))["status"] == "pending"

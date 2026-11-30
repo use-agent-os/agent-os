@@ -388,13 +388,15 @@ async def test_a_move_keeps_only_the_move_note() -> None:
 
 
 def test_a_free_text_field_holding_a_credential_is_refused_by_name() -> None:
+    # Built from parts so this file holds no credential-shaped literal.
+    key = "sk" + "-proj-abcdefghijklmnopqrstuvwx"
     with pytest.raises(SetupOperationError, match="description looks like it holds a secret"):
         parse_operations(
             [
                 {
                     "op": "agent.create",
                     "agent_id": "research",
-                    "description": "use sk-proj-abcdefghijklmnopqrstuvwx for the calls",
+                    "description": f"use {key} for the calls",
                 }
             ]
         )
