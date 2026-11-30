@@ -543,3 +543,56 @@ def test_an_agent_session_cannot_add_agents_or_run_the_team_preset(tmp_path, mon
 
     assert not target.exists() or load_config(target).agents == []
     assert not (tmp_path / "w").exists() and not (tmp_path / "ws").exists()
+
+
+def test_team_create_reports_files_it_kept_in_a_populated_workspace(tmp_path, monkeypatch):
+    _setenv(monkeypatch, tmp_path)
+    kept = tmp_path / "ws" / "coordinator"
+    kept.mkdir(parents=True)
+    (kept / "AGENTS.md").write_text("my own contract\n", encoding="utf-8")
+
+    text = _team_create(tmp_path)
+    assert text.exit_code == 0, text.stdout
+    assert "Kept existing in coordinator: AGENTS.md" in text.stdout
+    assert "Kept existing in researcher" not in text.stdout
+    assert (kept / "AGENTS.md").read_text(encoding="utf-8") == "my own contract\n"
+
+
+def test_team_create_json_lists_kept_files_per_member(tmp_path, monkeypatch):
+    _setenv(monkeypatch, tmp_path)
+    kept = tmp_path / "ws" / "coordinator"
+    kept.mkdir(parents=True)
+    (kept / "AGENTS.md").write_text("my own contract\n", encoding="utf-8")
+
+    result = _team_create(tmp_path, "--json")
+
+    assert result.exit_code == 0, result.stdout
+    assert json.loads(result.stdout)["kept"] == {"coordinator": ["AGENTS.md"]}
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["agents", "delete", "ops", "--force"],
+        ["agents", "bind", "--agent", "ops", "--channel", "telegram"],
+        ["agents", "unbind", "--agent", "ops", "--all"],
+    ],
+)
+@pytest.mark.parametrize("env", ["AGENTOS_AGENT_TOKEN", "AGENTOS_SESSION_KEY"])
+def test_an_agent_session_cannot_delete_agents_or_change_bindings(tmp_path, monkeypatch, argv, env):
+    target = _setenv(monkeypatch, tmp_path)
+    assert runner.invoke(app, ["agents", "add", "ops", "--bind", "telegram"]).exit_code == 0
+    before = target.read_text(encoding="utf-8")
+    monkeypatch.setenv(env, "x")
+
+    result = runner.invoke(app, argv)
+
+    assert result.exit_code == 2, result.stdout
+    assert "user's to do" in result.stdout + (result.stderr or "")
+    assert target.read_text(encoding="utf-8") == before
+
+
+def test_agents_list_tree_help_says_what_it_ignores():
+    result = runner.invoke(app, ["agents", "list", "--help"], env={"COLUMNS": "200"})
+    flat = " ".join(result.stdout.split())
+    assert "ignores --bindings" in flat and "--json takes precedence" in flat

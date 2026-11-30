@@ -221,7 +221,12 @@ def agents_list(
         False, "--bindings", help="Also show the routing bindings of each agent."
     ),
     tree: bool = typer.Option(
-        False, "--tree", help="Show template-made agents under the agent that delegates to them."
+        False,
+        "--tree",
+        help=(
+            "Show template-made agents under the agent that delegates to them "
+            "(ignores --bindings; --json takes precedence)."
+        ),
     ),
     json_output: bool = typer.Option(False, "--json", help="Print machine-readable JSON."),
     config_path: Path | None = typer.Option(None, "--config"),
@@ -354,6 +359,7 @@ def agents_delete(
     config_path: Path | None = typer.Option(None, "--config"),
 ) -> None:
     """Delete a durable agent entry from config."""
+    _refuse_agent_session("Deleting an agent")
     target, cfg, registry = _load_registry(config_path)
     if not force:
         typer.confirm(f"Delete agent {agent_id!r} from config?", abort=True)
@@ -437,6 +443,7 @@ def agents_bind(
     config_path: Path | None = typer.Option(None, "--config"),
 ) -> None:
     """Route matching inbound channel messages to an agent."""
+    _refuse_agent_session("Binding a channel to an agent")
     target, cfg, registry = _load_registry(config_path)
     try:
         match = _match_from_options(
@@ -493,6 +500,7 @@ def agents_unbind(
     config_path: Path | None = typer.Option(None, "--config"),
 ) -> None:
     """Remove a routing binding (the rule with exactly these match fields)."""
+    _refuse_agent_session("Removing a routing binding")
     target, cfg, registry = _load_registry(config_path)
     match_flags = {
         "--account": account,
@@ -625,6 +633,11 @@ def team_create(
             {
                 "coordinator": coordinator_id,
                 "agents": created,
+                "kept": {
+                    member.agent_id: list(application.kept)
+                    for member, application in zip(members, applications, strict=True)
+                    if application.kept
+                },
                 "config": str(persist.path),
                 "hints": hints,
                 "restartRequired": True,
@@ -635,6 +648,9 @@ def team_create(
     typer.echo(f"Team created: {len(created)} agents")
     for member in members:
         typer.echo(f"  {member.agent_id:<24} {member.role:<11} {member.workspace}")
+    for member, application in zip(members, applications, strict=True):
+        if application.kept:
+            typer.echo(f"Kept existing in {member.agent_id}: {', '.join(application.kept)}")
     typer.echo(f"Config: {persist.path}")
     if persist.backup_path:
         typer.echo(f"Backup: {persist.backup_path}")
