@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeArtifactGateway } from '@/test/artifact-gateway'
 import { stubMatchMedia } from '@/test/web'
-import { avatarFor, avatarId } from '../panels/session/subagent-avatar'
+import { avatarFor, avatarId } from '@/lib/subagent-avatar'
 import {
   KEY,
   assistantRow,

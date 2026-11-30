@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { SessionRow } from '@/web/shell/session-list'
+import type { ListedSession } from './session-rows'
 import {
   childDurationMs,
   childFromSessionRow,
@@ -101,7 +101,7 @@ describe('children from the session list (older gateway)', () => {
       last_task: { status: 'timeout', created_at: 1_000, started_at: 1_100, finished_at: 9_100 },
     },
     { key: 'agent:main:subagent:other', parent_session_key: 'agent:main:webchat:else' },
-  ] as SessionRow[]
+  ] as ListedSession[]
 
   it('keeps this parent’s rows in spawn order with the gateway’s label rule', () => {
     const children = childrenFromSessionList(rows, PARENT)

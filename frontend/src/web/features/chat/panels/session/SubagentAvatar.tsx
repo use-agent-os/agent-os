@@ -1,7 +1,7 @@
 import { useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
-import { cachedChildAvatars, childrenQueryKey } from './child-avatars'
-import type { ChildrenPageWire } from './children'
+import { cachedChildAvatars, childrenQueryKey } from '@/lib/session-panel/child-avatars'
+import type { ChildrenPageWire } from '@/lib/session-panel/children'
 import {
   AVATAR_BADGE_NUDGE,
   AVATAR_BOX,
@@ -11,7 +11,7 @@ import {
   avatarId,
   avatarShapes,
   type AvatarSpec,
-} from './subagent-avatar'
+} from '@/lib/subagent-avatar'
 
 export interface SubagentAvatarProps {
   /** The child's session key: what the avatar is drawn from. */

@@ -1,6 +1,6 @@
 import type { InfiniteData } from '@tanstack/react-query'
 import { childFromWire, type ChildrenPageWire, type SubagentChild } from './children'
-import { avatarsFor, type AvatarSpec } from './subagent-avatar'
+import { avatarsFor, type AvatarSpec } from '../subagent-avatar'
 
 /** The children query's cache key (`sessions.children`, paged) for one parent. */
 export const childrenQueryKey = (key: string) => ['session-panel', 'children', key] as const

@@ -1,7 +1,5 @@
-import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { ArrowLeft, FileDiff, FileWarning, GitCompare, RefreshCw } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import { useRpc } from '@/app/providers'
 import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webSession'
 import { highlightSource } from '@/lib/code-highlight'
@@ -16,16 +14,18 @@ import {
   changesReason,
   count,
   fileId,
-  fileSignature,
   firstFile,
   formatBytes,
   shownPath,
   type ChangedFileWire,
   type ChangeStatus,
-  type FileDiffWire,
-} from './changes'
-import { plain } from './text'
-import { diffQueryKey, type SessionChanges } from './use-session-children'
+} from '@/lib/session-panel/changes'
+import { plain } from '@/lib/session-panel/text'
+import {
+  diffGone,
+  useFileDiff,
+  type SessionChanges,
+} from '@/lib/session-panel/use-session-children'
 
 /** Side by side from this width; the list sits above the diff below it. */
 export const CHANGES_SPLIT_MIN_WIDTH = 620
@@ -126,23 +126,7 @@ function FileRow({
 }
 
 function DiffBody({ sessionKey, file }: { sessionKey: string; file: ChangedFileWire }) {
-  const rpc = useRpc()
-  const query = useQuery({
-    queryKey: diffQueryKey(sessionKey, fileId(file), fileSignature(file)),
-    enabled: !file.binary,
-    queryFn: async () => {
-      await rpc.waitForConnection()
-      return rpc.call<FileDiffWire>('checkpoints.diff', {
-        key: sessionKey,
-        path: file.path,
-        ...(file.root ? { root: file.root } : {}),
-      })
-    },
-    // The open diff stays on screen, scroll and all, while a changed file's is read again.
-    placeholderData: keepPreviousData,
-    staleTime: 30_000,
-    retry: false,
-  })
+  const query = useFileDiff(sessionKey, file)
   const text = query.data?.text ?? ''
   // Display only: bidi controls could make a file name in the diff read as another.
   const html = useMemo(() => highlightSource(plain(text), 'diff'), [text])
@@ -173,9 +157,7 @@ function DiffBody({ sessionKey, file }: { sessionKey: string; file: ChangedFileW
     )
   }
   if (query.isError) {
-    const gone =
-      (query.error as { details?: { code?: unknown } } | null)?.details?.code ===
-      'checkpoints.unknown_path'
+    const gone = diffGone(query.error)
     return (
       <ErrorState
         title={t('webSession.changesDiffFailed')}

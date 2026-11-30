@@ -1,10 +1,11 @@
 // A session's subagents as the Session tab shows them: the wire rows of
 // `sessions.children`, or (a gateway from before it) the session list's rows
 // whose parent is this session, folded into one shape. Pure; the hook that
-// fetches them is in use-session-children.ts.
+// fetches them is in use-session-children.ts. Shared by the web console and
+// the desktop app, each with its own components.
 import { sessionRunStatus } from '@/views/sessions/logic'
 import { plain } from './text'
-import { keyLabel, sessionAgent, sessionParent, type SessionRow } from '@/web/shell/session-list'
+import { keyLabel, sessionAgent, sessionParent, type ListedSession } from './session-rows'
 
 /** The five states a row renders (the gateway folds timeout and abandoned into failed). */
 export type SubagentStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled'
@@ -141,7 +142,7 @@ interface TaskSummary {
  * name, else the task's first line, else the key), the times come from the
  * row's task summaries.
  */
-export function childFromSessionRow(row: SessionRow): SubagentChild {
+export function childFromSessionRow(row: ListedSession): SubagentChild {
   const name = String(row.display_name || row.displayName || '').trim()
   const origin = (row.origin && typeof row.origin === 'object' ? row.origin : {}) as {
     task?: unknown
@@ -173,7 +174,7 @@ export function childFromSessionRow(row: SessionRow): SubagentChild {
 
 /** The listed rows spawned by `parentKey`, oldest first (spawn order, as the RPC). */
 export function childrenFromSessionList(
-  rows: readonly SessionRow[],
+  rows: readonly ListedSession[],
   parentKey: string,
 ): SubagentChild[] {
   return rows
