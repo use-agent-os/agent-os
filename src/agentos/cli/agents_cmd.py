@@ -218,7 +218,7 @@ def agents_add(
                 description=description,
                 model=model,
                 workspace=str(workspace) if workspace is not None else None,
-                skills=skills,
+                skills=None if skills is None else skills.split(","),
             )
         )
         bindings = [

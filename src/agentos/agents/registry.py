@@ -81,7 +81,7 @@ class AgentRegistry:
         tools: dict[str, Any] | list[str] | str | None = None,
         enabled: bool = True,
         system_prompt: str | None = None,
-        skills: list[str] | str | None = None,
+        skills: list[str] | None = None,
     ) -> dict[str, Any]:
         normalized = self._normalize_user_agent_id(agent_id)
         if self._find_index(normalized) >= 0:
@@ -508,13 +508,13 @@ class AgentRegistry:
 def _coerce_skills(value: Any) -> list[str] | None:
     """An agent's ``skills`` allowlist from an RPC or CLI value.
 
-    ``None`` keeps every skill; a list (or a comma-separated string) names the
-    allowed ones, de-duplicated; an empty list allows none.
+    ``None`` keeps every skill; a list names the allowed ones, trimmed and
+    de-duplicated; an empty list allows none. Anything else -- a string
+    included, so ``"a,b"`` or ``""`` is never guessed at -- is rejected; the
+    CLI splits ``--skills a,b`` itself.
     """
     if value is None:
         return None
-    if isinstance(value, str):
-        value = value.split(",")
     if not isinstance(value, list | tuple):
         raise ValueError("skills must be a list of skill names or null")
     names: list[str] = []
