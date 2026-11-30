@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.11.30] - 2026-11-30
+
 ### Added
 - Docs: `docs/architecture.md`, an overview of the multi-agent architecture
   with four diagrams (routing through `[[bindings]]`, the agent team's
