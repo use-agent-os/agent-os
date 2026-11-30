@@ -689,7 +689,10 @@ def test_team_create_specialists_keep_every_skill(tmp_path, monkeypatch):
     target = _setenv(monkeypatch, tmp_path)
     assert _team_create(tmp_path).exit_code == 0
     assert all(a.skills is None for a in load_config(target).agents)
-    assert "skills" not in target.read_text(encoding="utf-8")
+    import tomllib
+
+    raw = tomllib.loads(target.read_text(encoding="utf-8"))["agents"]
+    assert len(raw) == 4 and all("skills" not in entry for entry in raw)
 
 
 @pytest.mark.parametrize("env", ["AGENTOS_AGENT_TOKEN", "AGENTOS_SESSION_KEY"])
