@@ -129,8 +129,9 @@ def test_the_coordinator_prompt_carries_the_block_and_others_do_not(tmp_path: Pa
 
 
 #: sha256 / length of the plain "coordinator" prompt below (working directory, OS and shell
-#: lines masked), taken on ``main`` before the delegation seam existed. If an unrelated change to the base prompt
-#: moves it, regenerate it from that change's parent; a delegation change must never move it.
+#: lines masked), taken on ``main`` before the delegation seam existed. If an unrelated change
+#: to the base prompt moves it, regenerate it from that change's parent; a delegation change
+#: must never move it.
 _PLAIN_PROMPT_SHA256 = "4a66517ca342166653186dc6c551a3493dd6901c04e18d69562aaab154f40c61"
 _PLAIN_PROMPT_LENGTH = 3402
 
