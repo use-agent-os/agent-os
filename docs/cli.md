@@ -925,6 +925,15 @@ agentos skills publish <path-to-skill> --repo <owner/repo>
 agentos skills tap list
 agentos skills tap add <owner/repo>
 agentos skills tap remove <owner/repo>
+agentos skills learned [--status pending|applied|rejected|undone|all] [--json]
+agentos skills learned show <id>
+agentos skills learned apply <id>
+agentos skills learned reject <id>
+agentos skills learned undo <id> [--force]
+agentos skills stale [--json]
+agentos skills archive <name> [--force]
+agentos skills restore <name>
+agentos skills pin <name> [--unpin]
 ```
 
 `agentos skills init <name>` initializes a new custom skill template.
@@ -942,6 +951,18 @@ goes to; a failed publish prints `Failed:` and exits 1.
 teams that keep their own skill catalog: `tap list` shows the registered
 taps, `tap add <owner/repo>` registers one, `tap remove <owner/repo>`
 removes it. See [`features/skills.md`](features/skills.md#manage-skill-sources).
+
+`agentos skills learned` lists what the background learning review proposed
+(default: drafts awaiting a decision; ids can be abbreviated to a unique
+prefix). `apply` writes the change through the same checks the `memory` and
+skill tools use and keeps the previous version; `undo` puts it back (it refuses
+when the skill was edited afterwards unless `--force`); `reject` discards a
+draft. `agentos skills stale` lists local skills unused past
+`[learning.curator] stale_days`; `archive` moves one to
+`<state>/skills-archive` (only stale ones unless `--force`), `restore` moves
+the newest archive back, and `pin` exempts a skill from archiving. These work
+on files, with or without a gateway. See
+[`features/skills.md`](features/skills.md#learned-skills-and-the-curator).
 
 The `skills list` table is unchanged: name, layer, eligible, description.
 `--json` carries more, and now reports the same facts the Web UI shows for the

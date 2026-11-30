@@ -2042,6 +2042,7 @@ class TurnRunner:
         )
         # Memory-nudge reviews running in the background (MemoryNudgePort).
         self._memory_nudge_pending: set[asyncio.Task[Any]] = set()
+        self._learning_reviewer_instance: Any | None = None
 
     # ------------------------------------------------------------------
     # Stage ports: TurnRunner implements the stages' Protocol ports
@@ -2741,6 +2742,92 @@ class TurnRunner:
         )
         self._memory_nudge_pending.add(task)
         task.add_done_callback(self._memory_nudge_pending.discard)
+        self._note_turn_for_learning_review(
+            agent_id=agent_id,
+            session_key=session_key,
+            input_mode=input_mode,
+            run_kind=run_kind,
+            no_memory_capture=no_memory_capture,
+            turn_segments=turn_segments,
+        )
+
+    # -- Background learning review ----------
+    # Independent of the memory nudge above: it asks the auxiliary model, not
+    # the agent, and only ever produces proposals (see agentos.learning).
+
+    def _learning_config(self) -> Any | None:
+        return getattr(self._config, "learning", None)
+
+    def _learning_reviewer(self) -> Any | None:
+        if self._learning_reviewer_instance is not None:
+            return self._learning_reviewer_instance
+        cfg = self._learning_config()
+        if cfg is None or getattr(cfg, "mode", "off") not in ("propose", "auto"):
+            return None
+        from agentos.learning.apply import ProposalApplier
+        from agentos.learning.review import LearningReviewer
+        from agentos.learning.store import LearningStore
+        from agentos.memory.curated import CuratedMemoryStore
+
+        store = LearningStore()
+        memory_cfg = getattr(self._config, "memory", None)
+
+        def memory_store_for(agent_id: str) -> CuratedMemoryStore:
+            return CuratedMemoryStore(
+                memory_dir=self._resolve_memory_source_dir(agent_id),
+                memory_char_limit=getattr(memory_cfg, "curated_memory_char_limit", 4000),
+                user_char_limit=getattr(memory_cfg, "curated_user_char_limit", 2000),
+            )
+
+        async def transcript(session_key: str) -> list[Any]:
+            manager = getattr(self, "_session_manager", None)
+            return list(await manager.get_transcript(session_key)) if manager else []
+
+        def applier() -> ProposalApplier:
+            return ProposalApplier(
+                store, memory_store_for=memory_store_for, loader=self._skill_loader
+            )
+
+        self._learning_reviewer_instance = LearningReviewer(
+            config_fn=lambda: self._learning_config() or cfg,
+            store=store,
+            applier_fn=applier,
+            transcript_fn=transcript,
+            memory_store_for=memory_store_for,
+            loader_fn=lambda: self._skill_loader,
+        )
+        return self._learning_reviewer_instance
+
+    def _note_turn_for_learning_review(
+        self,
+        *,
+        agent_id: str,
+        session_key: str,
+        input_mode: str,
+        run_kind: str,
+        no_memory_capture: bool,
+        turn_segments: Any,
+    ) -> None:
+        try:
+            reviewer = self._learning_reviewer()
+            if reviewer is None:
+                return
+            tool_calls = sum(
+                1
+                for seg in turn_segments or []
+                if isinstance(seg, dict)
+                and isinstance(seg.get("name") or seg.get("tool") or seg.get("tool_name"), str)
+            )
+            reviewer.note_turn(
+                agent_id=agent_id,
+                session_key=session_key,
+                input_mode=input_mode,
+                run_kind=run_kind,
+                no_memory_capture=no_memory_capture,
+                tool_calls=tool_calls,
+            )
+        except Exception as exc:  # noqa: BLE001 - a review must never fail the turn
+            log.warning("learning.note_turn_failed", error=str(exc))
 
     async def _note_and_maybe_review(
         self,

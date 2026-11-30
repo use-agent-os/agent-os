@@ -875,6 +875,9 @@ def create_skill_tools(loader: SkillLoader) -> None:
             if skill is None:
                 return _skill_not_found(name)
 
+            from agentos.learning.curator import record_skill_use
+
+            record_skill_use(skill.name)
             _register_skill_env_passthrough(skill)
 
             from agentos.skills.resources import expand_skill_placeholders
