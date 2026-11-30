@@ -973,6 +973,30 @@ class SessionStorage:
             rows = await cur.fetchall()
         return [SessionNode(**_deserialize_row(dict(r))) for r in rows]
 
+    async def list_child_sessions(
+        self, parent_key: str, *, limit: int = 100, offset: int = 0
+    ) -> list[SessionNode]:
+        """Sessions spawned by ``parent_key`` in spawn order (oldest first).
+
+        Unlike :meth:`list_sessions` (newest ``updated_at`` first) the order
+        does not move while children run, so ``offset`` pages are stable.
+        """
+        sql = (
+            "SELECT * FROM sessions WHERE spawned_by = ? "
+            "ORDER BY created_at ASC, session_key ASC LIMIT ? OFFSET ?"
+        )
+        params = (canonicalize_session_key(parent_key), limit, offset)
+        async with self.conn.execute(sql, params) as cur:
+            rows = await cur.fetchall()
+        return [SessionNode(**_deserialize_row(dict(r))) for r in rows]
+
+    async def count_child_sessions(self, parent_key: str) -> int:
+        """How many sessions ``parent_key`` spawned."""
+        sql = "SELECT COUNT(*) FROM sessions WHERE spawned_by = ?"
+        async with self.conn.execute(sql, (canonicalize_session_key(parent_key),)) as cur:
+            row = await cur.fetchone()
+        return int(row[0]) if row else 0
+
     async def list_pinned_sessions(self, project_id: str | None = None) -> list[SessionNode]:
         """Every pinned session, oldest pin first (the order they were pinned)."""
         clauses = ["pinned_at IS NOT NULL"]

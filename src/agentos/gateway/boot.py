@@ -989,7 +989,9 @@ def _make_task_session_lifecycle_listener(
             # turn's session running for its replacement). The run state still
             # has to reach clients, or a child stays "Working" after its run
             # ended -- so publish it, scoped to the child session.
-            await _emit_child_run_state(event, event_emitter=event_emitter)
+            await _emit_child_run_state(
+                event, event_emitter=event_emitter, session_manager=session_manager
+            )
             return
         goal_service = goal_service_ref()
         if (
@@ -1046,8 +1048,28 @@ _TEXT_SEGMENT_BOUNDARY_EVENTS = frozenset(
 )
 
 
-async def _emit_child_run_state(event: TaskLifecycleEvent, *, event_emitter: Any) -> None:
-    """``sessions.changed`` for a child session's run transition, row untouched."""
+async def _child_parent_key(session_manager: Any, session_key: str) -> str | None:
+    """The parent of a child session, for routing its updates (``None`` if unknown)."""
+    getter = getattr(session_manager, "get_session", None)
+    if not callable(getter):
+        return None
+    try:
+        session = await getter(session_key)
+    except Exception:  # noqa: BLE001 - the event goes out without the field
+        log.debug("sessions.changed.parent_lookup_failed", session_key=session_key)
+        return None
+    parent = getattr(session, "parent_session_key", None) or getattr(session, "spawned_by", None)
+    return parent if isinstance(parent, str) and parent else None
+
+
+async def _emit_child_run_state(
+    event: TaskLifecycleEvent, *, event_emitter: Any, session_manager: Any = None
+) -> None:
+    """``sessions.changed`` for a child session's run transition, row untouched.
+
+    Carries ``parent_session_key`` so a client watching the parent can update
+    its child list without looking the child up.
+    """
     if event.phase == "terminal" and event.has_followup:
         # The session has more work queued (a steer's replacement turn): its
         # own ``task.running`` reports the state; a terminal here would read
@@ -1063,6 +1085,7 @@ async def _emit_child_run_state(event: TaskLifecycleEvent, *, event_emitter: Any
             reason,
             run_status=_task_run_status_for_session_change(event),
             run_kind=event.run_kind,
+            parent_session_key=await _child_parent_key(session_manager, event.session_key),
             **{state_field: _task_state_for_session_change(event)},
         ),
     )
