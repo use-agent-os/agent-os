@@ -739,15 +739,15 @@
       opacity: 0.35;
     }
   }
-  /* The subagents, beneath their session. A nested row carries the
-     subagent's avatar where the state dot was, and its state as a shape
-     beside the age: a tick, a cross, a barred circle, a clock, or the
-     running light. */
+  /* The subagents, beneath their session. A subagent's row carries its
+     avatar where the state dot was, and its state as a shape beside the
+     age: a tick, a cross, a barred circle, a clock, or the running light.
+     The same where the row is drawn alone (pinned, filed elsewhere). */
   .mac-session-group,
   .mac-session-group + .mac-session-item {
     margin-top: 2px;
   }
-  .mac-session-item[data-depth] .mac-session {
+  .mac-session-item[data-subagent] .mac-session {
     grid-template-columns: 18px 1fr;
   }
   .mac-session .sv-avatar {

@@ -181,22 +181,16 @@ describe('nesting', () => {
     const { container } = mount([
       { key: 'k:a', derived_title: 'Alpha', updated_at: NOW },
       { key: 'k:b', derived_title: 'Beta', updated_at: NOW - MIN },
-      // Its parent is outside the loaded rows: top-level, as it always was.
-      {
-        key: C_DONE,
-        derived_title: 'subagent row',
-        updated_at: NOW - 2 * MIN,
-        parent_session_key: 'agent:main:webchat:not-loaded',
-        origin: { task: 'Compare pricing tiers' },
-      },
+      { key: 'k:c', derived_title: 'Gamma', updated_at: NOW - 2 * MIN },
     ])
-    expect(drawn()).toEqual(['Alpha', 'Beta', 'subagent row'])
+    expect(drawn()).toEqual(['Alpha', 'Beta', 'Gamma'])
     expect(container.querySelector('.mac-session-twist')).toBeNull()
     expect(container.querySelector('.mac-session-group')).toBeNull()
     expect(container.querySelector('[data-avatar]')).toBeNull()
     expect(container.querySelector('[data-depth]')).toBeNull()
     expect(container.querySelector('[data-parent]')).toBeNull()
-    expect(link('subagent row')).toHaveAttribute('title', 'subagent row')
+    expect(container.querySelector('[data-subagent]')).toBeNull()
+    expect(link('Gamma')).toHaveAttribute('title', 'Gamma')
   })
 })
 
@@ -296,6 +290,56 @@ describe('a nested row', () => {
     ])
     fireEvent.click(twist('Parent'))
     expect(drawn()).toEqual(['Parent', '  old-style title'])
+  })
+})
+
+describe('a subagent drawn away from its parent', () => {
+  /** What the row shows of the subagent: title, avatar, state shape, state in words. */
+  const face = (row: HTMLElement) => [
+    row.querySelector('.mac-session-title')!.firstChild!.textContent,
+    row.querySelector('.sv-avatar')?.getAttribute('data-avatar'),
+    shapeOf(row.querySelector('.mac-session-status svg')?.getAttribute('class')),
+    row.querySelector('.mac-session-title .sr-only')?.textContent,
+  ]
+  const DONE = ['Compare pricing tiers', avatarId(avatarFor(C_DONE)), 'check', ', Done']
+
+  it('pinned, shows the label, avatar and state it has under its parent, not its id', () => {
+    mount()
+    fireEvent.click(twist('Launch plan review'))
+    const nested = face(link('Compare pricing tiers'))
+    cleanup()
+    reloadSessionTree()
+    mount(family().map((r) => (r.key === C_DONE ? { ...r, pinned: true } : r)))
+    const pinned = screen.getByRole('region', { name: 'Pinned' })
+    const row = within(pinned).getByRole('link')
+    expect(face(row)).toEqual(DONE)
+    expect(face(row)).toEqual(nested)
+    expect(row).not.toHaveTextContent('7f3a91c2')
+    // At the top level it is not stepped in.
+    expect(row.closest('.mac-session-item')).not.toHaveAttribute('data-depth')
+    expect(row.closest('.mac-session-item')).toHaveAttribute('data-subagent')
+  })
+
+  it('with its parent outside the loaded window, shows the same at the top level', () => {
+    mount(family().filter((r) => r.key !== P))
+    expect(drawn()).toContain('Compare pricing tiers')
+    expect(face(link('Compare pricing tiers'))).toEqual(DONE)
+    // A subagent with subagents of its own keeps its disclosure there.
+    expect(twist('Draft the migration guide')).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('is found by the label its row shows', () => {
+    mount(family().map((r) => (r.key === C_DONE ? { ...r, pinned: true } : r)))
+    act(() => useUi.getState().setSessionQuery('pricing'))
+    expect(drawn()).toEqual(['Compare pricing tiers'])
+  })
+
+  it('leaves a session with no parent link as it was: its title, a dot, no state', () => {
+    mount()
+    const row = link('Weekly digest')
+    expect(row.querySelector('.sv-avatar')).toBeNull()
+    expect(row.querySelector('.mac-session-status')).toBeNull()
+    expect(row.closest('.mac-session-item')).not.toHaveAttribute('data-subagent')
   })
 })
 
@@ -581,10 +625,10 @@ describe('the row’s own actions', () => {
     const rows = family().map((r) => (r.key === C_DONE ? { ...r, pinned: true } : r))
     mount(rows)
     const pinned = screen.getByRole('region', { name: 'Pinned' })
-    expect(within(pinned).getByTitle('7f3a91c2')).toBeInTheDocument()
+    expect(within(pinned).getByTitle(/^Compare pricing tiers\s+Done/)).toBeInTheDocument()
     fireEvent.click(twist('Launch plan review'))
     expect(drawn()).not.toContain('  Compare pricing tiers')
-    expect(drawn().filter((t) => t.trim() === '7f3a91c2')).toHaveLength(1)
+    expect(drawn().filter((t) => t.trim() === 'Compare pricing tiers')).toHaveLength(1)
   })
 
   it('keeps the unread mark on a parent and on a nested row', () => {
@@ -633,7 +677,15 @@ describe('project folders', () => {
     mount(family().map((r) => (r.key === C_DONE ? { ...r, project_id: 'p1' } : r)))
     const folder = document.querySelector('.proj-folder') as HTMLElement
     expect(folder.querySelector('.proj-folder__count')).toHaveTextContent('1')
-    expect(within(folder).getByTitle('7f3a91c2')).toBeInTheDocument()
+    // Still a subagent's row there: its label, its avatar, its state.
+    const row = within(folder).getByTitle(/^Compare pricing tiers\s+Done/)
+    expect(row.querySelector('.sv-avatar')).toHaveAttribute(
+      'data-avatar',
+      avatarId(avatarFor(C_DONE)),
+    )
+    expect(shapeOf(row.querySelector('.mac-session-status svg')?.getAttribute('class'))).toBe(
+      'check',
+    )
     expect(within(link('Launch plan review')).getByText('5 subagents, one is running')).toBeTruthy()
   })
 

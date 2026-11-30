@@ -179,20 +179,53 @@ describe('top-level rows', () => {
     ).toBeTruthy()
   })
 
-  it('keep a child whose parent is not listed at the top level, titled as before', async () => {
+  it('keep a child whose parent is not listed at the top level', async () => {
     renderShell(
       '/home',
       shellRpc([
         sessionRow(C_DONE, {
           parent_session_key: 'agent:main:webchat:not-loaded',
           origin: { task: 'Compare pricing tiers' },
+          last_task: { status: 'succeeded' },
         }),
       ]),
     )
     await waitFor(() => expect(item(C_DONE)).not.toBeNull())
-    expect(rowLink(C_DONE).querySelector('.session-tile')).not.toBeNull()
-    expect(rowLink(C_DONE)).toHaveTextContent('subagent · 7f3a91c2')
-    expect(rowLink(C_DONE)).not.toHaveTextContent('Compare pricing tiers')
+    expect(item(C_DONE)!.parentElement!.closest('li')).toBeNull()
+  })
+})
+
+describe('a subagent at the top level', () => {
+  // Its parent is outside the loaded window: no row to sit under.
+  const orphan = () =>
+    sessionRow(C_DONE, {
+      parent_session_key: 'agent:main:webchat:not-loaded',
+      origin: { task: 'Compare pricing tiers' },
+      last_task: { status: 'succeeded' },
+    })
+
+  it('shows the label, avatar and state it would have under its parent, not its key', async () => {
+    renderShell('/home', shellRpc([orphan()]))
+    await waitFor(() => expect(item(C_DONE)).not.toBeNull())
+    const row = rowLink(C_DONE)
+    expect(within(row).getByText('Compare pricing tiers')).toBeInTheDocument()
+    expect(row).toHaveAttribute('title', 'Compare pricing tiers')
+    expect(row).not.toHaveTextContent('subagent · 7f3a91c2')
+    await waitFor(() => expect(avatarOf(C_DONE)).not.toBeNull())
+    expect(avatarOf(C_DONE)).toHaveAttribute('data-avatar', avatarId(avatarFor(C_DONE)))
+    expect(row.querySelector('.session-tile')).toBeNull()
+    expect(row.querySelector('[data-child-status]')).toHaveTextContent('Done')
+    expect(row.querySelector('.ws-subagent-badge')).toHaveAttribute('data-status', 'done')
+  })
+
+  it('is found by that label, and the row found shows it', async () => {
+    const user = userEvent.setup()
+    renderShell('/home', shellRpc([orphan(), sessionRow(OTHER, { display_name: 'Weekly digest' })]))
+    const input = await screen.findByRole('searchbox', { name: 'Filter sessions' })
+    await waitFor(() => expect(item(OTHER)).not.toBeNull())
+    await user.type(input, 'pricing')
+    await waitFor(() => expect(item(OTHER)).toBeNull())
+    expect(within(rowLink(C_DONE)).getByText('Compare pricing tiers')).toBeInTheDocument()
   })
 })
 

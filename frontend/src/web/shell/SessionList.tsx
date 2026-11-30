@@ -30,7 +30,7 @@ import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webCommon'
 import '@/i18n/en/webShell'
 import { usePendingQuestions } from '@/lib/pending-questions'
-import { sessionRowLabel } from '@/lib/session-panel/session-rows'
+import { sessionParent, sessionRowLabel } from '@/lib/session-panel/session-rows'
 import {
   filterSessionTree,
   indexSessionTree,
@@ -101,8 +101,9 @@ import {
 import { pathToSessionKey, sessionKeyToPath } from './session-url'
 import { useShell } from './shell-store'
 
-// A nested row's avatar and status come with the avatar generator: loaded when
-// the first parent opens, not with the console.
+// A subagent row's avatar and status come with the avatar generator: loaded
+// when the first such row is drawn (as a rule, when a parent opens), not with
+// the console.
 const childMark = () => import('./SessionChildMark')
 const ChildAvatar = lazy(() => childMark().then((m) => ({ default: m.ChildAvatar })))
 const ChildStatus = lazy(() => childMark().then((m) => ({ default: m.ChildStatus })))
@@ -837,8 +838,10 @@ function SessionItem(props: ItemProps) {
   const current = currentKey === row.key
   // An unnamed session reads "New conversation" with its short id beside the
   // agent, as the chat header does; the id is never the headline.
-  // A nested row is the subagent's: its label, as the Session tab names it.
-  const label = depth > 0 ? sessionRowLabel(row) : null
+  // A subagent's row, wherever it is drawn (nested, or at the top level when
+  // its parent is not loaded): its label, as the Session tab names it.
+  const subagent = sessionParent(row) !== null
+  const label = subagent ? sessionRowLabel(row) : null
   const headline = label ? { title: label, id: keyLabel(row.key) } : sessionHeadline(row)
   const channel = sessionChannel(row)
   const agent = sessionAgent(row)
@@ -942,7 +945,7 @@ function SessionItem(props: ItemProps) {
                 title={label ?? undefined}
                 className="target flex min-w-0 flex-1 items-center gap-2.5 rounded-[10px] py-[7px] pr-2.5 pl-2 text-ui"
               >
-                {depth > 0 ? (
+                {subagent ? (
                   <Suspense fallback={tile}>
                     <ChildAvatar row={row} />
                   </Suspense>
@@ -972,7 +975,7 @@ function SessionItem(props: ItemProps) {
                           <span aria-hidden>{' · '}</span>
                         </span>
                       ) : null}
-                      {depth > 0 ? (
+                      {subagent ? (
                         <Suspense>
                           <ChildStatus row={row} />
                         </Suspense>

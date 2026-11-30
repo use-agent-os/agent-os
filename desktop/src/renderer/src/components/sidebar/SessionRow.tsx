@@ -30,7 +30,7 @@ import { SubagentAvatar } from '~/views/session/SubagentAvatar'
 import { useSessionActions } from './session-actions'
 import { SessionBulkMenuItems } from './SessionBulk'
 import { SessionMenuItems } from './SessionMenu'
-import { childLabel, SidebarTreeContext, TREE_INDENT } from './tree'
+import { childLabel, isSubagentRow, SidebarTreeContext, TREE_INDENT } from './tree'
 
 /** Route path for a session; keys carry colons, so they are encoded once. */
 export function sessionPath(key: string): string {
@@ -51,10 +51,11 @@ const STATUS_ICON = { queued: Clock3, done: Check, failed: X, cancelled: Ban } a
  * A session with subagents has a disclosure at its left edge, their count,
  * and a light beside the count while one of them runs; its subagents are
  * rows of the same kind in a group beneath it, one step in (`depth`). A
- * nested row shows the subagent's avatar where the state dot was, the label
- * the Session tab gives it, and its state as an icon and in words. Right
- * Arrow opens a row and then steps into it, Left Arrow closes it or steps
- * out to its parent.
+ * subagent's row shows the subagent's avatar where the state dot was, the
+ * label the Session tab gives it, and its state as an icon and in words:
+ * under its parent, and just the same where it is drawn alone (pinned, filed
+ * in another project, its parent not loaded). Right Arrow opens a row and
+ * then steps into it, Left Arrow closes it or steps out to its parent.
  */
 export function SessionRowLink({
   row,
@@ -72,7 +73,7 @@ export function SessionRowLink({
   const openRow = useSessionTree((s) => s.setOpen)
   const shutRow = useSessionTree((s) => s.setShut)
   const groupId = useId()
-  const name = depth > 0 ? childLabel(row) : row.title
+  const name = isSubagentRow(row) ? childLabel(row) : row.title
   const kids =
     node && node.children.length > 0
       ? {
@@ -123,7 +124,7 @@ function SessionRowItem({
   row: SessionRow
   nested: boolean
   depth: number
-  /** The title, or a nested row's label. */
+  /** The title, or a subagent's label. */
   name: string
   kids: RowKids | null
 }) {
@@ -200,8 +201,8 @@ function SessionRowItem({
     }
   }
 
-  // A nested row's state, by the Session tab's reading of the same row.
-  const status = child ? childFromSessionRow(row.raw as ListedSession) : null
+  // A subagent's state, by the Session tab's reading of the same row.
+  const status = isSubagentRow(row) ? childFromSessionRow(row.raw as ListedSession) : null
   const StatusIcon = status && status.status !== 'running' ? STATUS_ICON[status.status] : null
   const statusText = status ? statusLabel(status) : ''
 
@@ -229,6 +230,7 @@ function SessionRowItem({
       className="mac-session-item"
       style={child ? indent : undefined}
       data-depth={child ? depth : undefined}
+      data-subagent={status ? true : undefined}
       data-parent={kids ? true : undefined}
       data-menu={menu !== null}
       data-renaming={renaming}

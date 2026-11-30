@@ -30,7 +30,16 @@ export const TREE_INDENT = 16
 const listed = (row: SessionRow) => row.raw as ListedSession
 
 /**
- * What a nested row is called: the subagent's label, by the rule the Session
+ * A subagent's session: its row names the session that spawned it. So
+ * wherever the row is drawn (under its parent, under Pinned, in another
+ * project's folder, or alone when the parent is not loaded), it reads as one.
+ */
+export function isSubagentRow(row: SessionRow): boolean {
+  return sessionParent(listed(row)) !== null
+}
+
+/**
+ * What a subagent's row is called: the subagent's label, by the rule the Session
  * tab names it with; the row's own title when the gateway's row gives none.
  */
 export function childLabel(row: SessionRow): string {
@@ -58,7 +67,7 @@ export function sessionTreeAccess(liveIds: ReadonlySet<string>): TreeAccess<Sess
 /** The search: what the flat list matched, and a subagent's label, which is what its row shows. */
 export function matchesQuery(row: SessionRow, query: string): boolean {
   if (filterSessions([row.raw], query).length > 0) return true
-  if (!sessionParent(listed(row))) return false
+  if (!isSubagentRow(row)) return false
   return (sessionRowLabel(listed(row)) ?? '').toLowerCase().includes(query.trim().toLowerCase())
 }
 
