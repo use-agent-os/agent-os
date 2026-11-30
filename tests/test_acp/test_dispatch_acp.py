@@ -123,7 +123,7 @@ async def test_parent_wake_message_carries_stats_line(tmp_path) -> None:
         sent: list[str] = []
         original_send = rig.task_runtime.send
 
-        async def _capture(session_key, message, provenance=None, stream_event_sink=None):
+        async def _capture(session_key, message, provenance=None, stream_event_sink=None, **_kw):
             if session_key == PARENT_KEY:
                 sent.append(message)
                 from types import SimpleNamespace
@@ -385,7 +385,7 @@ async def test_user_typed_child_turn_does_not_wake_the_parent(tmp_path) -> None:
         sent: list[str] = []
         original_send = rig.task_runtime.send
 
-        async def _capture(session_key, message, provenance=None, stream_event_sink=None):
+        async def _capture(session_key, message, provenance=None, stream_event_sink=None, **_kw):
             if session_key == PARENT_KEY:
                 sent.append(message)
                 from types import SimpleNamespace
@@ -632,7 +632,7 @@ def _capture_parent_wakes(rig) -> list[str]:
     sent: list[str] = []
     original_send = rig.task_runtime.send
 
-    async def _capture(session_key, message, provenance=None, stream_event_sink=None):
+    async def _capture(session_key, message, provenance=None, stream_event_sink=None, **_kw):
         if session_key == PARENT_KEY:
             sent.append(message)
             from types import SimpleNamespace
