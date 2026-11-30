@@ -170,13 +170,16 @@ order of the Pinned section and the grouping choice are stored in the browser.
 parent has a chevron, and while it is closed a count of everything under it,
 with a dot when one of them is queued or running (read out as "a child session
 is running"). Opened, each child is a row one step in, and its own children a
-step further. A nested row shows the subagent's avatar with its status badge
-(the same avatar and badge as in the [Session tab](#session-tab), drawn from
-the child's session key), the label the Session tab names it by (the session
-name, else the first line of its task) instead of the key, and its state in
-words beside the agent: Queued, Running, Done, Failed or Cancelled. The whole
-label is in the row's tooltip. A row whose `sessions.list` entry carries
-neither a name nor a task keeps the title it had.
+step further, in the order they were spawned: the order the
+[Session tab](#session-tab) lists them in (top-level rows stay newest first).
+A subagent's row shows its avatar with its status badge (the same avatar and
+badge as in the Session tab, drawn from the child's session key), the label
+the Session tab names it by (the session name, else the first line of its
+task) instead of the key, and its state in words beside the agent: Queued,
+Running, Done, Failed or Cancelled. The whole label is in the row's tooltip,
+and it is the name the row's menu, its dialogs and its Rename field use
+(saving the field unchanged renames nothing). A row whose `sessions.list`
+entry carries neither a name nor a task keeps the title it had.
 
 | Closed: the count and the running dot | Opened: six subagents and one of theirs | A filter that matches a subagent |
 | --- | --- | --- |
@@ -185,20 +188,29 @@ neither a name nor a task keeps the title it had.
 
 - **Closed until opened.** Opening the session of a child, from the Session
   tab's row, a transcript card's **Open session**, a link or a reload, opens
-  its parents in the list; they can be closed again by hand. What is open is
-  not stored: a fresh load starts closed, apart from the open session's
-  parents.
-- **Filters keep the tree.** A child that matches stays under its parent,
-  which is kept to carry it even when it does not match itself, and opened;
-  children that do not match are left out, and the count is of what is shown.
-- **What stays top-level.** A session without a parent link, and a child
-  whose parent is not among the loaded sessions, are ordinary rows, as before.
-  Sections, pins and project grouping place a family by its top-level
-  session.
-- The avatar and badge are loaded the first time a parent is opened (a row
-  shows the channel tile for that moment), so the console's first load does
-  not carry the avatar generator. The nesting rule is one module shared with
-  the desktop app (`frontend/src/lib/session-tree.ts`).
+  its parents in the list. They can be closed again by hand and stay closed
+  until another session under them is opened: going from one child straight
+  to its sibling opens the parent again. What is open is not stored: a fresh
+  load starts closed, apart from the open session's parents.
+- **Filters keep the tree.** A child that matches the filter box or the
+  filter menu (agent, channel, project) stays under its parent, which is kept
+  to carry it even when it does not match itself, and opened; children that
+  do not match are left out, and the count is of what is shown. A parent
+  closed by hand under a filter is closed for that filter: change the filter
+  and it opens for the new matches.
+- **Counts are of loaded rows.** The list holds the newest 500 sessions, so a
+  parent's count can be lower than the number of subagents its Session tab
+  lists.
+- **What stays top-level.** A session without a parent link is an ordinary
+  row, as before. A child whose parent is not among the loaded sessions (or
+  was deleted) is a top-level row too, and still shows its avatar, its label
+  and its state. Sections, pins and project grouping place a family by its
+  top-level session.
+- The avatar and badge are loaded the first time a subagent's row is drawn,
+  as a rule when a parent is opened (the row shows the channel tile for that
+  moment), so the console's first load does not carry the avatar generator.
+  The nesting rule is one module shared with the desktop app
+  (`frontend/src/lib/session-tree.ts`).
 
 Picking an agent in the rail's switcher makes it the default for New session
 and filters the Sessions list to it until the filter is cleared.
