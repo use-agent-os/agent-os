@@ -1,0 +1,425 @@
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+  type QueryClient,
+} from '@tanstack/react-query'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useRpc } from '@/app/providers'
+import { usePageVisible, useGatewayMethods } from '@/lib/gateway-methods'
+import type { WsRpcClient } from '@/lib/ws-rpc'
+import { SESSIONS_QUERY_KEY, SESSIONS_REFRESH_MS, useSessionsList } from '@/web/shell/session-data'
+import {
+  childFromWire,
+  childrenFromSessionList,
+  type ChildrenPageWire,
+  type SubagentChild,
+} from './children'
+import type { ChangesSummaryWire } from './changes'
+
+// The Session tab's data: the session's subagents (`sessions.children`, paged;
+// the session list on a gateway without it) and its workspace changes
+// (`checkpoints.summary`). Both refresh on the events that change them and on
+// a poll while the tab is on screen.
+
+export const CHILDREN_PAGE = 100
+/** How often the changes summary is asked again while the tab is on screen. */
+export const CHANGES_REFRESH_MS = 10_000
+/** Events arrive in bursts (a child starting, its task rows); one refetch per burst. */
+export const EVENT_SETTLE_MS = 250
+
+export const childrenQueryKey = (key: string) => ['session-panel', 'children', key] as const
+export const changesQueryKey = (key: string) => ['session-panel', 'changes', key] as const
+
+/** A gateway from before a method answers METHOD_NOT_FOUND. */
+export function methodMissing(error: unknown): boolean {
+  return (error as { code?: unknown } | null)?.code === 'METHOD_NOT_FOUND'
+}
+
+/**
+ * A caller refused for this session (FORBIDDEN: an agent's connection asking
+ * about another's). The method exists; it is an error to show, never a gap
+ * to hide, and asking again will not change the answer.
+ */
+function refused(error: unknown): boolean {
+  return methodMissing(error) || (error as { code?: unknown } | null)?.code === 'FORBIDDEN'
+}
+
+function offers(methods: readonly string[] | null, method: string): boolean {
+  return methods ? methods.includes(method) : true
+}
+
+/* ── sessions.subscribe, once per connection ─────────────────────────── */
+
+interface Subscription {
+  count: number
+  /** The gateway holds a subscription for this connection (as far as we know). */
+  subscribed: boolean
+  /** Every subscribe and unsubscribe runs in this order, one at a time. */
+  chain: Promise<void>
+  offHello: (() => void) | null
+}
+
+const subscriptions = new WeakMap<object, Subscription>()
+
+function reconcile(rpc: WsRpcClient, entry: Subscription): void {
+  entry.chain = entry.chain.then(async () => {
+    if (entry.count > 0) {
+      if (entry.subscribed) return
+      await rpc.waitForConnection()
+      // The last holder may have let go while the connection was coming up.
+      if (entry.count === 0) return
+      await rpc.call('sessions.subscribe', {})
+      entry.subscribed = true
+    } else if (entry.subscribed) {
+      entry.subscribed = false
+      await rpc.call('sessions.unsubscribe', {})
+    }
+  })
+  entry.chain = entry.chain.catch(() => undefined)
+}
+
+/**
+ * `sessions.changed` for a session other than the open one (its children)
+ * only reaches connections that asked for every session's changes. Ask once
+ * per connection while any holder needs it, again after a reconnect, and
+ * stop asking when the last holder lets go. The two calls never overtake each
+ * other, so letting go before the connection is up sends no unsubscribe ahead
+ * of its subscribe, and a first hello does not subscribe twice.
+ */
+export function retainSessionsSubscription(rpc: WsRpcClient): () => void {
+  let entry = subscriptions.get(rpc)
+  if (!entry) {
+    entry = { count: 0, subscribed: false, chain: Promise.resolve(), offHello: null }
+    subscriptions.set(rpc, entry)
+  }
+  const held = entry
+  held.count += 1
+  if (held.count === 1) {
+    // A new connection starts with no subscription.
+    held.offHello = rpc.on('_hello', () => {
+      held.subscribed = false
+      reconcile(rpc, held)
+    })
+    reconcile(rpc, held)
+  }
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    held.count -= 1
+    if (held.count > 0) return
+    held.offHello?.()
+    held.offHello = null
+    reconcile(rpc, held)
+  }
+}
+
+/* ── Clock ────────────────────────────────────────────────────────────── */
+
+/**
+ * Now, in epoch ms, ticking every `stepMs` while `enabled` and the page is in
+ * front; frozen (and no timer at all) otherwise. It reads the clock again when
+ * it starts, so a value left from before is never shown.
+ */
+export function useNow(enabled: boolean, stepMs = 1000): number {
+  const [now, setNow] = useState(() => Date.now())
+  const visible = usePageVisible()
+  const ticking = enabled && visible
+  useEffect(() => {
+    if (!ticking) return
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- re-read the external clock when ticking resumes, so a stale value is never shown
+    setNow(Date.now())
+    const id = window.setInterval(() => setNow(Date.now()), stepMs)
+    return () => window.clearInterval(id)
+  }, [ticking, stepMs])
+  return now
+}
+
+/* ── Live refresh ─────────────────────────────────────────────────────── */
+
+function frameKey(payload: unknown): string {
+  const p = (payload ?? {}) as Record<string, unknown>
+  const value = p.session_key ?? p.key ?? p.sessionKey
+  return typeof value === 'string' ? value : ''
+}
+
+/** Debounced invalidation of a few query keys. */
+function settler(queryClient: QueryClient, keys: () => readonly (readonly unknown[])[]) {
+  let timer: ReturnType<typeof setTimeout> | null = null
+  return {
+    poke() {
+      if (timer) return
+      timer = setTimeout(() => {
+        timer = null
+        for (const queryKey of keys()) void queryClient.invalidateQueries({ queryKey })
+      }, EVENT_SETTLE_MS)
+    },
+    cancel() {
+      if (timer) clearTimeout(timer)
+      timer = null
+    },
+  }
+}
+
+/* ── Subagents ────────────────────────────────────────────────────────── */
+
+export type LoadPhase = 'loading' | 'error' | 'ready'
+
+export interface SessionChildren {
+  children: SubagentChild[]
+  /** Every child the gateway knows, including pages not loaded yet. */
+  total: number
+  hasMore: boolean
+  loadingMore: boolean
+  loadMore(): void
+  phase: LoadPhase
+  error: unknown
+  retry(): void
+  retrying: boolean
+  /** `rpc`: sessions.children; `list`: derived from sessions.list (an older gateway). */
+  source: 'rpc' | 'list'
+}
+
+/**
+ * The subagents `sessionKey` spawned, in spawn order. Pages of
+ * `sessions.children` load on request; a gateway without it falls back to
+ * the session list's rows that name this session as their parent.
+ *
+ * Refreshes when a child's `sessions.changed` arrives (matched by its
+ * `parent_session_key`, or by a key already listed), when this session's turn
+ * spawns a child or hears one finish, and every few seconds while `active`.
+ */
+export function useSessionChildren(sessionKey: string, active: boolean): SessionChildren {
+  const rpc = useRpc()
+  const queryClient = useQueryClient()
+  const methods = useGatewayMethods()
+  const visible = usePageVisible()
+  const live = active && visible
+  const list = useSessionsList()
+  // What a poll was refused with: an error to show, and no more asks until
+  // Retry (or another session).
+  const [pollRefusal, setPollRefusal] = useState<unknown>(null)
+
+  const query = useInfiniteQuery({
+    queryKey: childrenQueryKey(sessionKey),
+    enabled: offers(methods, 'sessions.children'),
+    initialPageParam: 0,
+    queryFn: async ({ pageParam }) => {
+      await rpc.waitForConnection()
+      return rpc.call<ChildrenPageWire>('sessions.children', {
+        key: sessionKey,
+        limit: CHILDREN_PAGE,
+        offset: pageParam,
+      })
+    },
+    getNextPageParam: (last) =>
+      last?.has_more ? (last.offset ?? 0) + (last.children?.length ?? 0) : undefined,
+    retry: (count, error) => !refused(error) && count < 2,
+  })
+
+  const viaRpc =
+    offers(methods, 'sessions.children') && !(query.isError && methodMissing(query.error))
+
+  const children = useMemo(() => {
+    if (!viaRpc) return childrenFromSessionList(list.rows, sessionKey)
+    const seen = new Set<string>()
+    const rows: SubagentChild[] = []
+    for (const page of query.data?.pages ?? []) {
+      for (const row of page?.children ?? []) {
+        if (typeof row?.key !== 'string' || seen.has(row.key)) continue
+        seen.add(row.key)
+        rows.push(childFromWire(row))
+      }
+    }
+    return rows
+  }, [viaRpc, list.rows, sessionKey, query.data])
+
+  // Which keys are this session's children, for events that do not say.
+  const known = useRef<ReadonlySet<string>>(new Set())
+  useEffect(() => {
+    known.current = new Set(children.map((child) => child.key))
+  }, [children])
+
+  // Refused on the first load, on a refetch or on a poll: the rows on screen
+  // are no longer this caller's to see, so the error replaces them.
+  const refusal = viaRpc ? (pollRefusal ?? (refused(query.error) ? query.error : null)) : null
+  const blocked = refusal !== null
+  useEffect(() => {
+    if (!live || blocked) return
+    const release = offers(methods, 'sessions.subscribe') ? retainSessionsSubscription(rpc) : null
+    const settle = settler(queryClient, () => [
+      childrenQueryKey(sessionKey),
+      ...(viaRpc ? [] : [SESSIONS_QUERY_KEY]),
+    ])
+    const offs = [
+      rpc.on('sessions.changed', (payload) => {
+        const p = (payload ?? {}) as { key?: unknown; parent_session_key?: unknown }
+        const key = typeof p.key === 'string' ? p.key : ''
+        if (p.parent_session_key === sessionKey || (key && known.current.has(key))) settle.poke()
+      }),
+      // No event fires when a child is merely queued: the spawn's own result is the signal.
+      rpc.on('session.event.tool_result', (payload) => {
+        const p = (payload ?? {}) as { tool_name?: unknown }
+        if (frameKey(payload) === sessionKey && p.tool_name === 'sessions_spawn') settle.poke()
+      }),
+      rpc.on('session.event.subagent_completion', (payload) => {
+        if (frameKey(payload) === sessionKey) settle.poke()
+      }),
+    ]
+    return () => {
+      settle.cancel()
+      for (const off of offs) off()
+      release?.()
+    }
+  }, [live, blocked, rpc, queryClient, sessionKey, methods, viaRpc])
+
+  // A poll asks for the first page only and swaps it in: the later pages are
+  // read when they are asked for and when an event invalidates the lot.
+  const { hasNextPage, isFetchingNextPage, fetchNextPage } = query
+  const polling = live && viaRpc && !blocked
+  useEffect(() => {
+    if (!polling) return
+    const id = window.setInterval(() => {
+      if (queryClient.isFetching({ queryKey: childrenQueryKey(sessionKey) }) > 0) return
+      void rpc
+        .call<ChildrenPageWire>('sessions.children', {
+          key: sessionKey,
+          limit: CHILDREN_PAGE,
+          offset: 0,
+        })
+        .then((page) =>
+          queryClient.setQueryData<InfiniteData<ChildrenPageWire, number>>(
+            childrenQueryKey(sessionKey),
+            (old) => (old ? { ...old, pages: [page, ...old.pages.slice(1)] } : old),
+          ),
+        )
+        .catch((error: unknown) => {
+          if (refused(error)) setPollRefusal(error)
+        })
+    }, SESSIONS_REFRESH_MS)
+    return () => window.clearInterval(id)
+  }, [polling, rpc, queryClient, sessionKey])
+
+  // One function for the life of the hook, so an observer on it is not rebuilt each render.
+  const more = useRef({ viaRpc, hasNextPage, isFetchingNextPage, fetchNextPage })
+  useEffect(() => {
+    more.current = { viaRpc, hasNextPage, isFetchingNextPage, fetchNextPage }
+  })
+  const loadMore = useCallback(() => {
+    const m = more.current
+    if (m.viaRpc && m.hasNextPage && !m.isFetchingNextPage) void m.fetchNextPage()
+  }, [])
+
+  const first = query.data?.pages[0]
+  let phase: LoadPhase
+  if (!viaRpc) phase = list.isPending ? 'loading' : list.isError && !list.data ? 'error' : 'ready'
+  else if (query.isPending) phase = 'loading'
+  else phase = blocked || (query.isError && !query.data) ? 'error' : 'ready'
+
+  return {
+    children,
+    total: viaRpc ? Math.max(Number(first?.total ?? 0), children.length) : children.length,
+    hasMore: viaRpc && query.hasNextPage,
+    loadingMore: viaRpc && query.isFetchingNextPage,
+    loadMore,
+    phase,
+    error: viaRpc ? (refusal ?? query.error) : list.error,
+    retry: () => {
+      if (!viaRpc) return void list.refetch()
+      // The refusal stays on screen until the gateway has answered again.
+      void query.refetch().then(() => setPollRefusal(null))
+    },
+    retrying: viaRpc ? query.isFetching : list.isFetching,
+    source: viaRpc ? 'rpc' : 'list',
+  }
+}
+
+/* ── Workspace changes ────────────────────────────────────────────────── */
+
+export interface SessionChanges {
+  /** False on a gateway without `checkpoints.summary`: the row is hidden. */
+  supported: boolean
+  summary: ChangesSummaryWire | undefined
+  phase: LoadPhase
+  error: unknown
+  retry(): void
+  retrying: boolean
+  /** Ask again past the gateway's short cache (the Refresh button). */
+  refresh(): void
+}
+
+/**
+ * What the session changed in its workspace since its first checkpoint.
+ * Refreshes after each of the session's tool results (a write, an edit) and
+ * every few seconds while `active`; the gateway caches it briefly.
+ */
+export function useSessionChanges(sessionKey: string, active: boolean): SessionChanges {
+  const rpc = useRpc()
+  const queryClient = useQueryClient()
+  const methods = useGatewayMethods()
+  const visible = usePageVisible()
+  const live = active && visible
+  const offered = offers(methods, 'checkpoints.summary')
+
+  const query = useQuery({
+    queryKey: changesQueryKey(sessionKey),
+    enabled: offered,
+    queryFn: async () => {
+      await rpc.waitForConnection()
+      return rpc.call<ChangesSummaryWire>('checkpoints.summary', { key: sessionKey })
+    },
+    retry: (count, error) => !refused(error) && count < 2,
+    refetchInterval: (q) => (live && !refused(q.state.error) ? CHANGES_REFRESH_MS : false),
+    refetchIntervalInBackground: false,
+  })
+
+  useEffect(() => {
+    if (!live || !offered || refused(query.error)) return
+    const settle = settler(queryClient, () => [changesQueryKey(sessionKey)])
+    const offs = ['session.event.tool_result', 'session.event.done'].map((event) =>
+      rpc.on(event, (payload) => {
+        if (frameKey(payload) === sessionKey) settle.poke()
+      }),
+    )
+    return () => {
+      settle.cancel()
+      for (const off of offs) off()
+    }
+  }, [live, offered, query.error, rpc, queryClient, sessionKey])
+
+  return {
+    supported: offered && !(query.isError && methodMissing(query.error)),
+    summary: query.data,
+    phase: query.isPending ? 'loading' : query.isError && !query.data ? 'error' : 'ready',
+    error: query.error,
+    retry: () => void query.refetch(),
+    retrying: query.isFetching,
+    refresh: () => {
+      void queryClient
+        .fetchQuery({
+          queryKey: changesQueryKey(sessionKey),
+          queryFn: () =>
+            rpc.call<ChangesSummaryWire>('checkpoints.summary', {
+              key: sessionKey,
+              refresh: true,
+            }),
+          staleTime: 0,
+        })
+        .catch(() => undefined)
+        // The open diff is read again too, though its key (status and counts) did not change.
+        .finally(() => queryClient.invalidateQueries({ queryKey: diffQueriesKey(sessionKey) }))
+    },
+  }
+}
+
+const diffQueriesKey = (key: string) => ['session-panel', 'diff', key] as const
+
+/**
+ * A file's diff, keyed by what it depends on (the file and its status and
+ * counts), not by when the summary was computed: the summary is recomputed
+ * every few seconds and the open diff must not reload each time.
+ */
+export const diffQueryKey = (key: string, file: string, signature: string) =>
+  [...diffQueriesKey(key), file, signature] as const

@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Clock,
   Download,
+  ExternalLink,
   FileText,
   HelpCircle,
   ListChecks,
@@ -14,6 +15,7 @@ import {
   Undo2,
 } from 'lucide-react'
 import { lazy, Suspense, useState } from 'react'
+import { Link } from 'react-router'
 import { useRpc } from '@/app/providers'
 import { t } from '@/i18n'
 import '@/i18n/en/webChat'
@@ -29,6 +31,7 @@ import {
 import { modelDisplayName } from '@/views/chat/transcript/routerFx'
 import { cn } from '@/lib/utils'
 import { Button } from '@/web/components/ui/button'
+import { sessionKeyToPath } from '@/web/shell/session-url'
 import { artifactTarget, useArtifactDownload, useArtifactImage } from '../artifact-files'
 import { Markdown } from '../markdown'
 import type { Item } from '../model/types'
@@ -36,6 +39,10 @@ import { useChatActions } from '../transcript/context'
 
 const DataCard = lazy(async () => ({ default: (await import('./DataCards')).DataCard }))
 const TradingCard = lazy(async () => ({ default: (await import('./TradingCards')).TradingCard }))
+// With the Session tab's chunk: a transcript without subagents never loads it.
+const SubagentAvatar = lazy(async () => ({
+  default: (await import('../panels/session/SubagentAvatar')).SubagentAvatar,
+}))
 
 const TRADING = new Set(['dca', 'lp', 'markets', 'trigger'])
 
@@ -45,11 +52,14 @@ export const CARD_PLACEHOLDER = 'chat-card skeleton-shimmer h-28'
 
 export function CardHeader({
   icon,
+  tile,
   title,
   tone,
   children,
 }: {
   icon: React.ReactNode
+  /** Shown in place of the icon's round tile (a subagent's avatar). */
+  tile?: React.ReactNode
   title: React.ReactNode
   /** `accent`: the card asks for a decision (plan, question). */
   tone?: 'accent'
@@ -57,9 +67,11 @@ export function CardHeader({
 }) {
   return (
     <header className="chat-card-header">
-      <span className="chat-tile" data-tone={tone} aria-hidden>
-        {icon}
-      </span>
+      {tile ?? (
+        <span className="chat-tile" data-tone={tone} aria-hidden>
+          {icon}
+        </span>
+      )}
       <h3 className="min-w-0 flex-1 truncate">{title}</h3>
       {children}
     </header>
@@ -68,18 +80,20 @@ export function CardHeader({
 
 function CardShell({
   icon,
+  tile,
   title,
   tone,
   children,
 }: {
   icon: React.ReactNode
+  tile?: React.ReactNode
   title: React.ReactNode
   tone?: 'accent'
   children?: React.ReactNode
 }) {
   return (
     <section className={cn(CARD, 'text-[length:var(--text-prose)]')}>
-      <CardHeader icon={icon} title={title} tone={tone} />
+      <CardHeader icon={icon} tile={tile} title={title} tone={tone} />
       {children}
     </section>
   )
@@ -361,9 +375,36 @@ export function CardItem({ item, answered }: { item: Item; answered: boolean }) 
     case 'subagentCompletion': {
       const status = String(item.payload.status ?? '')
       const summary = String(item.payload.result ?? item.payload.terminal_reason ?? '')
+      const child = item.payload.child_session_key
       return (
-        <CardShell icon={<Bot />} title={t('webChat.subagentTitle', { status })}>
+        <CardShell
+          icon={<Bot />}
+          tile={
+            typeof child === 'string' && child ? (
+              <Suspense
+                fallback={
+                  <span className="chat-tile" aria-hidden>
+                    <Bot />
+                  </span>
+                }
+              >
+                <SubagentAvatar seed={child} size={30} className="shrink-0" />
+              </Suspense>
+            ) : undefined
+          }
+          title={t('webChat.subagentTitle', { status })}
+        >
           {summary ? <Markdown text={summary} /> : null}
+          {typeof child === 'string' && child ? (
+            <div className="chat-card-footer">
+              <Button asChild size="sm" variant="outline">
+                <Link to={sessionKeyToPath(child)}>
+                  <ExternalLink aria-hidden />
+                  {t('webChat.subagentOpen')}
+                </Link>
+              </Button>
+            </div>
+          ) : null}
         </CardShell>
       )
     }

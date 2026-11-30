@@ -33,7 +33,7 @@ export interface ActionContext {
   /** Show or hide the open session's workspace panel. */
   togglePanel(): void
   /** Open a tool in the open session's workspace panel. */
-  openPanelTool(kind: 'files' | 'browser'): void
+  openPanelTool(kind: 'files' | 'browser' | 'session'): void
 }
 
 const OPEN = gate()
@@ -139,6 +139,13 @@ export function buildActions(ctx: ActionContext): PaletteAction[] {
       keywords: ['web', 'page', 'screenshot', 'panel'],
       gate: panelGate,
       run: () => ctx.openPanelTool('browser'),
+    },
+    {
+      id: 'open-session',
+      labelKey: 'webPalette.actionOpenSession',
+      keywords: ['subagents', 'children', 'changes', 'diff', 'panel'],
+      gate: panelGate,
+      run: () => ctx.openPanelTool('session'),
     },
   ]
 }

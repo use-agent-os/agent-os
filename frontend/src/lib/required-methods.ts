@@ -9,6 +9,10 @@
  * trading cards' `↻` reads, `channels.pairing.approve|deny`, the cron
  * editor's create/update, the artifact ticket call `artifacts.download`).
  *
+ * Listed is not required at load: a view that calls a newer method checks the
+ * handshake's list (`toolAvailable`) or falls back on METHOD_NOT_FOUND, as the
+ * Session tab does for `sessions.children` and `checkpoints.summary|diff`.
+ *
  * The desktop's additional methods live in
  * `desktop/src/renderer/src/lib/required-methods.ts`.
  *
@@ -45,6 +49,8 @@ export const REQUIRED_METHODS: readonly string[] = [
   'chat.send',
   'chat.suggestNext',
   'chat.thinking',
+  'checkpoints.diff',
+  'checkpoints.summary',
   'commands.list_for_surface',
   'config.apply',
   'config.get',
@@ -115,6 +121,7 @@ export const REQUIRED_METHODS: readonly string[] = [
   'router.hold.clear',
   'router.hold.get',
   'router.hold.set',
+  'sessions.children',
   'sessions.contextCompact',
   'sessions.create',
   'sessions.delete',
@@ -127,6 +134,8 @@ export const REQUIRED_METHODS: readonly string[] = [
   'sessions.rename',
   'sessions.reset',
   'sessions.resolve',
+  'sessions.subscribe',
+  'sessions.unsubscribe',
   'skills.deps.install',
   'skills.install',
   'skills.list',

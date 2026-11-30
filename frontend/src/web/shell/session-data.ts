@@ -15,6 +15,12 @@ import type { SessionRow } from './session-list'
 
 export const SESSIONS_QUERY_KEY = ['sessions', 'list'] as const
 export const SESSIONS_REFRESH_MS = 5_000
+/**
+ * `sessions.changed` of any session reaches a connection that subscribed to
+ * all of them (the Session tab does), and each refetch is the whole list: a
+ * burst of events refetches at once, then once more when its window closes.
+ */
+export const SESSIONS_CHANGED_THROTTLE_MS = 1_500
 /** Slack for a session created while a list was in flight. */
 const LIST_RACE_MS = 10_000
 
@@ -31,6 +37,31 @@ export async function fetchSessions(rpc: WsRpcClient): Promise<SessionRow[]> {
     includePinned: true,
   })
   return (data?.sessions ?? []).filter((row): row is SessionRow => typeof row?.key === 'string')
+}
+
+/**
+ * Run `run` for `sessions.changed`, leading edge: the first event runs it at
+ * once, and the events of the next `SESSIONS_CHANGED_THROTTLE_MS` collapse
+ * into one trailing run when the window closes (which opens the next window).
+ * Returns the unsubscribe, which also drops a pending run.
+ */
+export function onSessionsChanged(rpc: WsRpcClient, run: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let pending = false
+  // Runs for what arrived, and keeps a window open only while something did.
+  const tick = () => {
+    timer = pending ? setTimeout(tick, SESSIONS_CHANGED_THROTTLE_MS) : undefined
+    if (pending) run()
+    pending = false
+  }
+  const off = rpc.on('sessions.changed', () => {
+    pending = true
+    if (!timer) tick()
+  })
+  return () => {
+    off()
+    clearTimeout(timer)
+  }
 }
 
 function subscribeVisibility(onChange: () => void): () => void {
@@ -83,7 +114,7 @@ export function useSessionsList() {
 
   useEffect(
     () =>
-      rpc.on('sessions.changed', () => {
+      onSessionsChanged(rpc, () => {
         void queryClient.invalidateQueries({ queryKey: SESSIONS_QUERY_KEY })
       }),
     [rpc, queryClient],

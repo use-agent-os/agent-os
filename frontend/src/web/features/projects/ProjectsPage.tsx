@@ -24,7 +24,7 @@ import { Card } from '@/web/components/ui/card'
 import { Input } from '@/web/components/ui/input'
 import { PageHeader } from '@/web/components/ui/page-header'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
-import { SESSIONS_QUERY_KEY, useAgents, useSessionsList } from '@/web/shell/session-data'
+import { onSessionsChanged, useAgents, useSessionsList } from '@/web/shell/session-data'
 import type { SessionRow } from '@/web/shell/session-list'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { PAGE_CLASS } from '@/web/features/home/overview-ui'
@@ -68,8 +68,8 @@ export function ProjectsPage() {
     const offProjects = rpc.on('projects.changed', () => {
       void queryClient.invalidateQueries({ queryKey: ['projects'] })
     })
-    const offSessions = rpc.on('sessions.changed', () => {
-      void queryClient.invalidateQueries({ queryKey: SESSIONS_QUERY_KEY })
+    // The session list itself refetches in useSessionsList.
+    const offSessions = onSessionsChanged(rpc, () => {
       void queryClient.invalidateQueries({ queryKey: PROJECT_ROWS_QUERY_KEY })
     })
     return () => {

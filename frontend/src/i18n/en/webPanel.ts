@@ -128,4 +128,8 @@ export const webPanel = defineNamespace('webPanel', {
   browserZoom: 'Page size',
   browserZoomFit: 'Fit',
   browserZoomActual: '100%',
+
+  // Session (its body's copy is in webSession)
+  toolSession: 'Session',
+  toolSessionHint: 'Subagents and workspace changes',
 } as const)

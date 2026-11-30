@@ -131,6 +131,7 @@ export const webChat = defineNamespace('webChat', {
   acpCancel: 'Cancel',
   acpCancelled: 'Cancel requested',
   subagentTitle: 'Subagent {status}',
+  subagentOpen: 'Open session',
   cardLoading: 'Loading card…',
   cardFailed: "Couldn't load this card: {message}",
   cardRefresh: 'Refresh',

@@ -1,4 +1,12 @@
-import { Brain, FileText, FolderTree, Globe, TerminalSquare, type LucideIcon } from 'lucide-react'
+import {
+  Brain,
+  FileText,
+  FolderTree,
+  Globe,
+  ListTree,
+  TerminalSquare,
+  type LucideIcon,
+} from 'lucide-react'
 import { lazy, type ComponentType, type LazyExoticComponent } from 'react'
 import { t } from '@/i18n'
 import '@/i18n/en/webChat'
@@ -30,6 +38,13 @@ export interface PanelToolDef {
   component: LazyExoticComponent<ComponentType<ToolTabProps>>
 }
 
+/**
+ * The Session tab needs only the session list: a gateway without
+ * `sessions.children` or `checkpoints.summary` still lists the subagents
+ * from it, and hides the changes.
+ */
+export const SESSION_TOOL_METHODS: readonly string[] = ['sessions.list']
+
 export const PANEL_TOOLS: readonly PanelToolDef[] = [
   {
     kind: 'files',
@@ -46,6 +61,14 @@ export const PANEL_TOOLS: readonly PanelToolDef[] = [
     hint: () => t('webPanel.toolBrowserHint'),
     methods: BROWSER_TOOL_METHODS,
     component: lazy(async () => ({ default: (await import('./browser/BrowserTab')).BrowserTab })),
+  },
+  {
+    kind: 'session',
+    icon: ListTree,
+    label: () => t('webPanel.toolSession'),
+    hint: () => t('webPanel.toolSessionHint'),
+    methods: SESSION_TOOL_METHODS,
+    component: lazy(async () => ({ default: (await import('./session/SessionTab')).SessionTab })),
   },
 ]
 

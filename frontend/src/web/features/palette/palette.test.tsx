@@ -176,12 +176,13 @@ describe('actions registry', () => {
       'toggle-panel',
       'open-files',
       'open-browser',
+      'open-session',
     ])
   })
 
   it('opens the workspace panel only with a session open', () => {
     const noSession = buildActions(ctx({ sessionKey: null }))
-    for (const id of ['toggle-panel', 'open-files', 'open-browser']) {
+    for (const id of ['toggle-panel', 'open-files', 'open-browser', 'open-session']) {
       expect(noSession.find((a) => a.id === id)!.gate.reason).toBe('Open a session first.')
     }
     // It needs no connection: the panel shows its own offline states.
@@ -191,6 +192,8 @@ describe('actions registry', () => {
     const actions = buildActions(c)
     actions.find((a) => a.id === 'open-browser')!.run()
     expect(c.openPanelTool).toHaveBeenCalledWith('browser')
+    actions.find((a) => a.id === 'open-session')!.run()
+    expect(c.openPanelTool).toHaveBeenCalledWith('session')
     actions.find((a) => a.id === 'toggle-panel')!.run()
     expect(c.togglePanel).toHaveBeenCalledOnce()
   })

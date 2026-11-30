@@ -1,0 +1,430 @@
+/* The workspace panel's Session tab: the Environment group (Changes), the
+ * Subagents list and the changes view with its diff. Imported by the tab's
+ * own chunk, on top of workspace-panel.css (the panel's shared pieces:
+ * .ws-viewer-bar, .ws-code, .ws-state, .ws-note).
+ *
+ * Motion: the running badge pulses a ring outward; under reduced motion the
+ * ring is dropped and its core breathes slowly (status, not decoration). */
+
+@layer components {
+  /* ---- Session: environment and subagents --------------------------- */
+
+  .ws-session {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    height: 100%;
+    min-height: 0;
+    padding: 12px 10px 10px;
+    outline: none;
+  }
+  .ws-session-group {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-height: 0;
+  }
+  /* A hairline between Environment and Subagents. */
+  .ws-session-group + .ws-session-group {
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+  }
+  /* The list takes the room left and scrolls on its own. */
+  .ws-session-group--fill {
+    flex: 1;
+  }
+  .ws-session-heading {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-inline: 8px;
+    color: var(--text-muted);
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: 0.01em;
+  }
+  .ws-session-count {
+    min-width: 18px;
+    padding: 0 6px;
+    border-radius: 9999px;
+    background: var(--surface-3);
+    color: var(--text-muted);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    line-height: 18px;
+    text-align: center;
+  }
+  .ws-session-count[data-live] {
+    background: var(--accent-tint);
+    color: var(--accent);
+  }
+  .ws-session-row,
+  .ws-subagent,
+  .ws-change-file {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-width: 0;
+    min-height: 36px;
+    padding: 6px 8px;
+    border-radius: 10px;
+    color: var(--text);
+    font-size: 13px;
+    text-align: start;
+    transition: background-color var(--duration-fast) var(--ease-out);
+  }
+  @media (pointer: coarse) {
+    .ws-session-row,
+    .ws-subagent,
+    .ws-change-file {
+      min-height: 44px;
+    }
+  }
+  @media (hover: hover) {
+    :is(.ws-session-row--action, .ws-subagent, .ws-change-file):hover {
+      background: var(--surface-3);
+    }
+  }
+  :is(.ws-session-row, .ws-subagent, .ws-change-file):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
+  }
+  .ws-session-row-icon {
+    flex-shrink: 0;
+    width: 16px;
+    height: 16px;
+    color: var(--text-muted);
+  }
+  .ws-session-row-label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ws-session-row-note {
+    color: var(--text-muted);
+    font-size: 12.5px;
+  }
+  .ws-session-chevron {
+    flex-shrink: 0;
+    width: 15px;
+    height: 15px;
+    color: var(--text-muted);
+  }
+  [dir='rtl'] .ws-session-chevron {
+    rotate: 180deg;
+  }
+  .ws-session-counts {
+    display: inline-flex;
+    flex-shrink: 0;
+    gap: 6px;
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .ws-count-added {
+    color: var(--ok);
+  }
+  .ws-count-removed {
+    color: var(--danger);
+  }
+  .ws-session-list,
+  .ws-changes-list {
+    flex: 1;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .ws-subagent-avatar {
+    position: relative;
+    display: inline-grid;
+    flex-shrink: 0;
+  }
+  /* A finished child's avatar steps back, like its label; no motion either way. */
+  .ws-subagent:is([data-status='done'], [data-status='failed'], [data-status='cancelled'])
+    [data-slot='subagent-avatar'] {
+    filter: saturate(0.7);
+  }
+  .ws-subagent-badge {
+    position: absolute;
+    inset-inline-end: -4px;
+    bottom: -3px;
+    display: grid;
+    place-items: center;
+    width: 13px;
+    height: 13px;
+    border-radius: 9999px;
+    background: var(--text-muted);
+    color: var(--surface-1);
+    box-shadow: 0 0 0 2px var(--surface-1);
+  }
+  .ws-subagent-badge > svg {
+    width: 9px;
+    height: 9px;
+    stroke-width: 3.5;
+  }
+  /* Running: a filled accent disk with a pale core and a ring that pulses
+   * out from it, so it reads against the avatar. */
+  .ws-subagent-badge[data-status='running'] {
+    width: 14px;
+    height: 14px;
+    background: var(--accent);
+    color: var(--accent);
+    box-shadow: 0 0 0 2px var(--surface-1);
+  }
+  .ws-subagent-core {
+    width: 5px;
+    height: 5px;
+    border-radius: 9999px;
+    background: var(--surface-1);
+  }
+  .ws-subagent-badge[data-status='running']::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: 0 0 0 0 var(--accent);
+    opacity: 0.55;
+    animation: ws-badge-ping var(--pulse-period, 1.8s) var(--ease-out) infinite;
+  }
+  @keyframes ws-badge-ping {
+    to {
+      box-shadow: 0 0 0 6px var(--accent);
+      opacity: 0;
+    }
+  }
+  /* Reduced motion: no ring; the core breathes slowly and the disk stays solid. */
+  @media (prefers-reduced-motion: reduce) {
+    .ws-subagent-badge[data-status='running']::after {
+      display: none;
+    }
+    .ws-subagent-badge[data-status='running'] .ws-subagent-core {
+      animation: agentos-breathe 2s ease-in-out infinite !important;
+    }
+  }
+  .ws-subagent-badge[data-status='done'] {
+    background: var(--ok);
+    color: var(--ok-fg);
+  }
+  .ws-subagent-badge[data-status='failed'] {
+    background: var(--danger);
+    color: var(--danger-fg);
+  }
+  .ws-subagent-badge[data-status='queued'] {
+    background: var(--surface-3);
+    color: var(--text-muted);
+    box-shadow:
+      0 0 0 1px var(--border-strong),
+      0 0 0 3px var(--surface-1);
+  }
+  .ws-subagent-label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* Finished rows sit back; the one running keeps full contrast. */
+  .ws-subagent .ws-subagent-label {
+    color: var(--text-muted);
+  }
+  .ws-subagent[data-status='running'] .ws-subagent-label,
+  .ws-subagent[data-status='queued'] .ws-subagent-label {
+    color: var(--text);
+  }
+  .ws-subagent-time {
+    flex-shrink: 0;
+    color: var(--text-muted);
+    font-size: 12.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .ws-subagent-time[data-status='running'] {
+    color: var(--text);
+  }
+  .ws-session-more {
+    width: 100%;
+    margin-top: 2px;
+    padding: 6px 8px;
+    border-radius: 10px;
+    color: var(--accent);
+    font-size: 12.5px;
+    font-weight: 500;
+  }
+  .ws-session-more:disabled {
+    color: var(--text-muted);
+  }
+  @media (hover: hover) {
+    .ws-session-more:not(:disabled):hover {
+      background: var(--surface-3);
+    }
+  }
+  .ws-session-note {
+    padding: 6px 8px 0;
+    color: var(--text-muted);
+    font-size: 12px;
+  }
+  .ws-session-empty {
+    padding-block: 20px;
+  }
+
+  /* ---- Session › Changes -------------------------------------------- */
+
+  .ws-changes {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+  }
+  /* Back, the title and Refresh stay on one line at any width. */
+  .ws-changes > .ws-viewer-bar {
+    flex-wrap: nowrap;
+  }
+  .ws-changes .ws-viewer-title {
+    flex: 1 1 0;
+  }
+  .ws-back {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px 5px 8px;
+    border-radius: 9999px;
+    color: var(--text-muted);
+    font-size: 12.5px;
+    font-weight: 500;
+  }
+  .ws-back > svg {
+    width: 15px;
+    height: 15px;
+  }
+  [dir='rtl'] .ws-back > svg {
+    rotate: 180deg;
+  }
+  @media (hover: hover) {
+    .ws-back:hover {
+      background: var(--surface-3);
+      color: var(--text);
+    }
+  }
+  .ws-changes-body {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 10px;
+    min-height: 0;
+    padding: 0 10px 10px;
+  }
+  .ws-changes-files {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    max-height: 38%;
+    min-height: 0;
+  }
+  .ws-changes-body--split {
+    flex-direction: row;
+  }
+  .ws-changes-body--split .ws-changes-files {
+    flex: 0 0 min(42%, 340px);
+    max-height: none;
+  }
+  .ws-changes-diff {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+    min-height: 0;
+  }
+  .ws-changes-diff-path {
+    overflow: hidden;
+    padding-inline: 8px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ws-change-file[aria-current='true'] {
+    background: var(--accent-tint);
+    box-shadow: inset 2px 0 0 var(--ring);
+  }
+  .ws-change-status {
+    display: grid;
+    flex-shrink: 0;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    background: var(--surface-3);
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 600;
+  }
+  .ws-change-status[data-status='added'] {
+    background: color-mix(in oklab, var(--ok), transparent 84%);
+    color: var(--ok);
+  }
+  .ws-change-status[data-status='deleted'] {
+    background: color-mix(in oklab, var(--danger), transparent 84%);
+    color: var(--danger);
+  }
+  .ws-change-status[data-status='renamed'] {
+    background: color-mix(in oklab, var(--info), transparent 84%);
+    color: var(--info);
+  }
+  .ws-change-path {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  /* The folder gives way first; the file name stays readable. */
+  .ws-change-dir {
+    flex-shrink: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-muted);
+    text-overflow: ellipsis;
+  }
+  .ws-change-name {
+    flex-shrink: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .ws-change-binary {
+    color: var(--text-muted);
+    font-family: var(--font-sans, inherit);
+    font-size: 11.5px;
+  }
+  .ws-changes-note {
+    margin: 0;
+  }
+  .ws-diff .ws-code-text {
+    padding-block: 10px;
+  }
+  .ws-diff .hljs-addition {
+    display: inline-block;
+    min-width: 100%;
+    background: color-mix(in oklab, var(--ok), transparent 88%);
+    color: var(--ok);
+  }
+  .ws-diff .hljs-deletion {
+    display: inline-block;
+    min-width: 100%;
+    background: color-mix(in oklab, var(--danger), transparent 88%);
+    color: var(--danger);
+    font-style: normal;
+  }
+  .ws-diff :is(.hljs-meta, .hljs-comment) {
+    color: var(--info);
+    font-style: normal;
+  }
+}

@@ -7,6 +7,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- **Web console: a Session tab in the workspace panel.** Its Environment group
+  shows the session's workspace changes ("Changes +N −M" since its first
+  checkpoint) and opens the changed files with a highlighted per-file diff
+  (binary files, cut diffs and sessions without checkpoints say so); its
+  Subagents group lists the runs the session spawned, each with its own
+  avatar (drawn from the child's session key alone: the same on every load,
+  in the list and on the transcript's card, whatever the other subagents are),
+  a status badge, the label and a live duration, and each opening the child's
+  session. It updates from
+  the children's `sessions.changed` events, with the poll as a fallback; an
+  older gateway lists the subagents from the session list and hides Changes.
+  The transcript's subagent card links to the child session, and the command
+  palette gains Open Session. See `docs/web-ui.md#session-tab`. (#4077)
+
 - **Agent team preset, role templates and delegation mode.** `agentos agents
   team create [--prefix P] [--coordinator ID] [--workspace-root DIR]
   [--non-interactive] [--json]` adds a coordinator, researcher, writer and

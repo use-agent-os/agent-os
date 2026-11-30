@@ -22,6 +22,7 @@ import { webPagesOverview } from './webPagesOverview'
 import { webPagesWork } from './webPagesWork'
 import { webPalette } from './webPalette'
 import { webPanel } from './webPanel'
+import { webSession } from './webSession'
 import { webSetAccess } from './webSetAccess'
 import { webSetCapabilities } from './webSetCapabilities'
 import { webSetConfig } from './webSetConfig'
@@ -70,6 +71,7 @@ export const en = {
   webPagesWork,
   webPalette,
   webPanel,
+  webSession,
   webSetAccess,
   webSetCapabilities,
   webSetConfig,
