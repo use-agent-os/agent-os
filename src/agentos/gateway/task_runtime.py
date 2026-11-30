@@ -1605,6 +1605,8 @@ class TaskRuntime:
                 # Text from a turn with a different authority ceiling never
                 # joins a pending turn: the merged turn would run under the
                 # first one's ceiling (an operator's, or none) whoever wrote it.
+                # Turns without a ceiling (plain channel, web, cron) compare
+                # equal (None == None) and keep merging as before.
                 return None
             if (
                 no_memory_capture

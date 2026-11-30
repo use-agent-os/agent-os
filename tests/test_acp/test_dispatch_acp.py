@@ -141,6 +141,28 @@ async def test_parent_wake_message_carries_stats_line(tmp_path) -> None:
         assert "Fixed the bug." in sent[-1]
 
 
+async def test_parent_wake_names_the_spawning_turn_as_its_origin(tmp_path) -> None:
+    """The wake of an ACP child is clipped to the ceiling of the turn that spawned it."""
+    async with acp_rig(tmp_path, FakeRuntime([_coding_script()])) as rig:
+        kwargs_seen: list[dict] = []
+
+        async def _capture(session_key, message, provenance=None, stream_event_sink=None, **kw):
+            if session_key == PARENT_KEY:
+                kwargs_seen.append(kw)
+                from types import SimpleNamespace
+
+                return SimpleNamespace(task_id="wake")
+            return await original_send(session_key, message, provenance=provenance)
+
+        original_send = rig.task_runtime.send
+        rig.task_runtime.send = _capture  # type: ignore[method-assign]
+        out = await _spawn(task="fix", acp_agent="claude")
+        await sessions_tool.sessions_yield()
+        await rig.task_runtime.wait(out["task_id"], timeout=5)
+        assert await wait_until(lambda: bool(kwargs_seen)), "parent was not woken"
+        assert kwargs_seen[-1].get("origin_task_id")
+
+
 async def test_timeout_fails_task_with_timeout_status(tmp_path) -> None:
     script = Script(raise_exc=AcpTurnTimeoutError("ACP turn timed out after 5s"))
     async with acp_rig(tmp_path, FakeRuntime([script])) as rig:

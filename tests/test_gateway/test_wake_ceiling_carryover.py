@@ -223,6 +223,68 @@ async def test_unknown_origin_task_adds_no_ceiling() -> None:
     assert AUTHORITY_METADATA_KEY not in envelope.metadata
 
 
+@pytest.mark.asyncio
+async def test_wake_for_an_ordinary_turn_is_identical_to_a_send_without_origin() -> None:
+    """No ceiling on the origin: the wake is what it was before the carry-over.
+
+    The cached envelope carries ``elevated`` and other route metadata; none of
+    it may be dropped or rewritten just because ``origin_task_id`` was given.
+    """
+    metadata = {"elevated": True, "reply_to": "chat-7", "thread": "t1"}
+    cached = dataclasses.replace(_console_envelope(None), metadata=metadata)
+    wakes: list[RouteEnvelope] = []
+    for with_origin in (False, True):
+        console = _Console(_storage())
+        origin = await console.origin_turn(None)  # an ordinary finished turn
+        await console.runtime.enqueue(
+            dataclasses.replace(cached, input_provenance={"kind": "hold"}), "operator is typing"
+        )
+        wakes.append(await console.wake(origin_task_id=origin if with_origin else None))
+
+    plain, with_origin_id = wakes
+    assert with_origin_id.metadata == plain.metadata == metadata
+    assert with_origin_id == plain
+
+
+@pytest.mark.asyncio
+async def test_wake_for_an_operator_class_child_ceiling_is_still_operator() -> None:
+    """A spawned child's ceiling is operator-class when its spawner was.
+
+    The wake is still the operator's (``operator_caller``). It does carry the
+    ceiling explicitly, though, so ``elevated`` from the cached envelope is
+    dropped: elevation is the target route's, not the sender's.
+    """
+    cached = dataclasses.replace(_console_envelope(None), metadata={"elevated": True, "k": "v"})
+    console = _Console(_storage())
+    origin = await console.origin_turn(OPERATOR_CEILING)  # the child's ceiling
+    await console.runtime.enqueue(
+        dataclasses.replace(cached, input_provenance={"kind": "hold"}), "operator is typing"
+    )
+
+    envelope = await console.wake(origin_task_id=origin)
+
+    assert operator_caller(_wake_context(envelope))
+    assert authority_from_metadata(envelope.metadata) == OPERATOR_CEILING
+    assert envelope.metadata["k"] == "v"
+    assert "elevated" not in envelope.metadata
+
+
+@pytest.mark.asyncio
+async def test_a_ledger_error_during_the_origin_lookup_fails_the_send() -> None:
+    storage = _storage()
+    console = _Console(storage)
+    origin = await console.origin_turn(TELEGRAM_CEILING)
+
+    async def broken(_task_id: str) -> None:
+        raise RuntimeError("ledger unavailable")
+
+    storage.get_agent_task = broken
+    with pytest.raises(RuntimeError, match="ledger unavailable"):
+        await console.runtime.send(CONSOLE, "children done", origin_task_id=origin)
+    # Nothing was queued without the ceiling: the outbox can retry the wake.
+    assert not [e for e in console.seen if e.input_provenance.get("kind") != "test"]
+
+
 # -- goal continuation ------------------------------------------------------------
 
 
