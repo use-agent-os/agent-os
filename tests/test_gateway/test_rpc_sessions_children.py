@@ -261,12 +261,12 @@ def test_label_falls_back_to_the_acp_label_then_the_key() -> None:
         session_key="agent:main:acp:ab12",
         display_name=None,
         origin={"kind": "acp"},
-        label="acp:codex",
+        label="acp:harness-a",
     )
     bare = SimpleNamespace(
         session_key="agent:main:subagent:cd34", display_name="", origin=None, label=None
     )
-    assert child_label(acp) == ("acp:codex", "label")
+    assert child_label(acp) == ("acp:harness-a", "label")
     assert child_label(bare) == ("cd34", "key")
 
 
@@ -324,3 +324,120 @@ async def test_child_event_without_a_known_parent_omits_the_field() -> None:
         await listener(_event("running", AgentTaskStatus.RUNNING))
     assert len(sent) == 2
     assert all("parent_session_key" not in p and p["reason"] == "task_running" for p in sent)
+
+
+# -- review round 1 -----------------------------------------------------------------
+
+
+def test_sessions_children_is_registered_control_only() -> None:
+    entry = get_dispatcher().get_entry("sessions.children")
+    assert entry is not None and entry.audiences == frozenset({ConnectionSurface.CONTROL})
+
+
+def _agent_children_ctx(mgr: Any, bound: str | None) -> RpcContext:
+    from agentos.gateway.agent_surface import AgentBinding
+
+    access = AccessContext(
+        surface=ConnectionSurface.CONTROL,
+        admitted=True,
+        credential_verified=False,
+        agent=AgentBinding(via="window", session_key=bound),
+    )
+    return RpcContext(conn_id="c", access=access, config=GatewayConfig(), session_manager=mgr)
+
+
+async def test_agent_callers_list_only_their_own_children(store: SessionStorage) -> None:
+    mgr = await _parent(store)
+    await store.upsert_session(_child(1, created_at=1_000))
+    own = await get_dispatcher().dispatch(
+        "1", "sessions.children", {"key": PARENT}, _agent_children_ctx(mgr, PARENT)
+    )
+    assert own.ok and own.payload["total"] == 1
+    for bound in ("agent:main:subagent:0001", "agent:main:webchat:other", None):
+        res = await get_dispatcher().dispatch(
+            "1", "sessions.children", {"key": PARENT}, _agent_children_ctx(mgr, bound)
+        )
+        assert not res.ok and res.error.code == "FORBIDDEN", bound
+        assert res.error.details["reason"] == "agent_scope"
+
+
+async def test_started_at_is_the_first_start_over_every_task_row(store: SessionStorage) -> None:
+    mgr = await _parent(store)
+    node = _child(1, created_at=1_000)
+    await store.upsert_session(node)
+    # The first turn started earliest; 120 later turns push it out of the
+    # newest-100 rows the status is read from.
+    await _task(
+        store,
+        node.session_key,
+        AgentTaskStatus.SUCCEEDED,
+        created=1_001,
+        started_at=1_002,
+        finished_at=1_003,
+    )
+    for n in range(120):
+        t = 2_000 + n * 10
+        await _task(
+            store,
+            node.session_key,
+            AgentTaskStatus.SUCCEEDED,
+            created=t,
+            started_at=t + 1,
+            finished_at=t + 5,
+        )
+    [row] = (await _children(mgr))["children"]
+    assert row["status"] == "done" and row["started_at"] == 1_002
+    assert row["ended_at"] == 2_000 + 119 * 10 + 5
+    assert row["duration_ms"] == row["ended_at"] - row["started_at"]
+
+
+def test_unknown_statuses_are_failed_not_running() -> None:
+    from agentos.gateway.rpc_session_children import _child_state
+
+    weird = SimpleNamespace(
+        status="paused-by-future-writer", task_id="t9", started_at=10, finished_at=None
+    )
+    state = _child_state(SimpleNamespace(status="running"), [weird])
+    assert state["status"] == "failed" and state["task_status"] == "paused-by-future-writer"
+    bare = _child_state(SimpleNamespace(status="hibernating", started_at=None), [])
+    assert bare["status"] == "failed" and bare["task_status"] == "hibernating"
+    known = _child_state(SimpleNamespace(status="killed", started_at=1, ended_at=2), [])
+    assert known["status"] == "cancelled" and known["task_status"] is None
+
+
+async def test_agent_name_and_duration(store: SessionStorage) -> None:
+    from agentos.agents.registry import AgentRegistry
+    from agentos.gateway.config import AgentEntryConfig
+
+    mgr = await _parent(store)
+    config = GatewayConfig(agents=[AgentEntryConfig(id="researcher", name="Researcher")])
+    done = _child(1, created_at=1_000)
+    running = _child(2, created_at=2_000)
+    queued = _child(3, created_at=3_000)
+    done.agent_id = "researcher"
+    for node in (done, running, queued):
+        await store.upsert_session(node)
+    await _task(
+        store,
+        done.session_key,
+        AgentTaskStatus.SUCCEEDED,
+        created=1_001,
+        started_at=1_100,
+        finished_at=1_600,
+    )
+    await _task(
+        store, running.session_key, AgentTaskStatus.RUNNING, created=2_001, started_at=2_100
+    )
+    await _task(store, queued.session_key, AgentTaskStatus.QUEUED, created=3_001)
+    ctx = _ctx(mgr)
+    ctx.agent_registry = AgentRegistry(config, persist_changes=False)
+    res = await get_dispatcher().dispatch("1", "sessions.children", {"key": PARENT}, ctx)
+    assert res.ok, res.error
+    rows = {r["key"][-4:]: r for r in res.payload["children"]}
+    assert rows["0001"]["agent_name"] == "Researcher"
+    assert rows["0002"]["agent_name"] == "Main Agent"
+    assert rows["0001"]["duration_ms"] == 500
+    assert rows["0002"]["duration_ms"] == res.payload["ts"] - 2_100
+    assert rows["0003"]["duration_ms"] is None
+    # Without a registry the field is there and null.
+    assert (await _children(mgr))["children"][0]["agent_name"] is None

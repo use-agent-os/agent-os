@@ -8,7 +8,9 @@ agent.
 
 ``checkpoints.summary`` and ``checkpoints.diff`` are the structured, read-only
 view a console renders: what a session changed in its workspaces since its
-first checkpoint (see :mod:`agentos.checkpoints.summary`). Control surface only.
+first checkpoint (see :mod:`agentos.checkpoints.summary`). Control surface
+only; an agent's connection reads only its own session and the sessions it
+spawned (:func:`agentos.gateway.session_read_access.authorize_session_read`).
 """
 
 from __future__ import annotations
@@ -94,7 +96,7 @@ async def _handle_checkpoints_summary(params: dict | None, ctx: RpcContext) -> d
     """
     key = _require_key(params)
     params = require_params_dict(params)
-    authorize_session_read(ctx, key)
+    await authorize_session_read(ctx, key, include_children=True)
     limit = _bounded_int(
         params, "limit", change_summary.DEFAULT_FILE_LIMIT, change_summary.MAX_FILE_LIMIT
     )
@@ -115,7 +117,7 @@ async def _handle_checkpoints_diff(params: dict | None, ctx: RpcContext) -> dict
     """
     key = _require_key(params)
     params = require_params_dict(params)
-    authorize_session_read(ctx, key)
+    await authorize_session_read(ctx, key, include_children=True)
     path = _optional_str(params, "path")
     root = _optional_str(params, "root")
     if path is not None:
@@ -132,8 +134,8 @@ async def _handle_checkpoints_diff(params: dict | None, ctx: RpcContext) -> dict
         except change_summary.UnknownPathError:
             raise
         except CheckpointError:
-            # The cached tree may be gone (pruned): recompute once, then report.
-            changes = change_summary.session_changes(key, policy, refresh=True)
+            # The cached tree may be gone (pruned): stage again once, then report.
+            changes = change_summary.session_changes(key, policy, restage=True)
             return change_summary.session_diff(changes, path, root=root, max_bytes=max_bytes)
 
     try:
