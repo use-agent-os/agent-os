@@ -773,9 +773,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   states what the wallet holds.
 
 ### Changed
-- Deferred tool loading. `session_pin` and `goal` join the deferred set, which
-  now holds 33 rarely used builtins; deferral cuts a stock request from 72 to
-  40 tool schemas.
+- Deferred tool loading. `session_pin`, `goal` and `propose_setup` join the
+  deferred set, which now holds 34 rarely used builtins; deferral cuts a stock
+  request from 73 to 40 tool schemas.
 - The periodic memory review saves far more of what the user tells the
   agent. It now goes through every message the user sent, lists the durable
   facts (including ones mentioned in passing while asking for something

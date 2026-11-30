@@ -137,6 +137,7 @@ SUBAGENT_TOOL_DENY: frozenset[str] = frozenset(
         "projects_list",
         "projects_update",
         "projects_move_session",
+        "propose_setup",
     }
 )
 

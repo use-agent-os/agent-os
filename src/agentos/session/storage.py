@@ -408,6 +408,60 @@ CREATE INDEX IF NOT EXISTS idx_subagent_wakes_due
 ON subagent_wakes(state, next_attempt_at)
 """
 
+# Setup proposals an agent filed for the operator to approve (agents/setup_ops.py,
+# application/setup_proposals.py). Same DDL as migrations/V019__setup_proposals.py.
+# JSON columns hold the operations, the diff, the risk notes, the requester, the
+# decider and the result; ``content_hash`` is what an approval must present.
+_CREATE_SETUP_PROPOSALS = """
+CREATE TABLE IF NOT EXISTS setup_proposals (
+    id TEXT PRIMARY KEY,
+    status TEXT NOT NULL DEFAULT 'pending',
+    summary TEXT NOT NULL,
+    operations TEXT NOT NULL DEFAULT '[]',
+    changes TEXT NOT NULL DEFAULT '[]',
+    risks TEXT NOT NULL DEFAULT '[]',
+    affected TEXT NOT NULL DEFAULT '{}',
+    requester TEXT NOT NULL DEFAULT '{}',
+    requester_agent_id TEXT NOT NULL DEFAULT '',
+    base_revision TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    decided_at INTEGER,
+    decided_by TEXT,
+    result TEXT,
+    updated_at INTEGER NOT NULL
+)
+"""
+
+_CREATE_IDX_SETUP_PROPOSALS_STATUS = """
+CREATE INDEX IF NOT EXISTS idx_setup_proposals_status
+ON setup_proposals(requester_agent_id, status, expires_at)
+"""
+
+_SETUP_PROPOSAL_COLUMNS = (
+    "id",
+    "status",
+    "summary",
+    "operations",
+    "changes",
+    "risks",
+    "affected",
+    "requester",
+    "requester_agent_id",
+    "base_revision",
+    "content_hash",
+    "created_at",
+    "expires_at",
+    "decided_at",
+    "decided_by",
+    "result",
+    "updated_at",
+)
+_SETUP_PROPOSAL_JSON_COLUMNS = frozenset(
+    {"operations", "changes", "risks", "affected", "requester", "decided_by", "result"}
+)
+
 _SUBAGENT_WAKE_COLUMNS = (
     "group_key",
     "parent_session_key",
@@ -644,6 +698,8 @@ class SessionStorage:
         await self._conn.execute(_CREATE_SUBAGENT_WAKES)
         await self._conn.execute(_CREATE_SESSION_GOALS)
         await self._conn.execute(_CREATE_IDX_SUBAGENT_WAKES_DUE)
+        await self._conn.execute(_CREATE_SETUP_PROPOSALS)
+        await self._conn.execute(_CREATE_IDX_SETUP_PROPOSALS_STATUS)
         await self._conn.execute(_CREATE_MEMORY_DURABLE_RECEIPTS)
         await self._conn.execute(_CREATE_IDX_MEMORY_DURABLE_RECEIPTS_SESSION)
         # FTS5 full-text search index + auto-sync triggers
@@ -1782,6 +1838,104 @@ class SessionStorage:
             rows = await cur.fetchall()
         return [AgentTaskRecord(**_deserialize_row(dict(row))) for row in rows]
 
+    # ── Setup proposals ──────────────────────────────────────────────────────
+
+    @_serialized_write
+    async def insert_setup_proposal(self, record: dict[str, Any]) -> None:
+        """Store a new proposal. *record* is keyed by ``_SETUP_PROPOSAL_COLUMNS``."""
+
+        values = [_setup_proposal_value(name, record.get(name)) for name in _SETUP_PROPOSAL_COLUMNS]
+        await self.conn.execute(
+            f"INSERT INTO setup_proposals ({', '.join(_SETUP_PROPOSAL_COLUMNS)}) "
+            f"VALUES ({', '.join('?' for _ in _SETUP_PROPOSAL_COLUMNS)})",
+            values,
+        )
+        await self.conn.commit()
+
+    async def get_setup_proposal(self, proposal_id: str) -> dict[str, Any] | None:
+        async with self.conn.execute(
+            f"SELECT {', '.join(_SETUP_PROPOSAL_COLUMNS)} FROM setup_proposals WHERE id = ?",
+            (proposal_id,),
+        ) as cur:
+            row = await cur.fetchone()
+        return _setup_proposal_row(row) if row is not None else None
+
+    async def list_setup_proposals(
+        self, *, status: str | None = None, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        """Proposals, newest first, optionally only those in *status*."""
+
+        where = "WHERE status = ? " if status is not None else ""
+        params: list[Any] = [status] if status is not None else []
+        params.append(limit)
+        async with self.conn.execute(
+            f"SELECT {', '.join(_SETUP_PROPOSAL_COLUMNS)} FROM setup_proposals {where}"
+            "ORDER BY created_at DESC, id DESC LIMIT ?",
+            params,
+        ) as cur:
+            rows = await cur.fetchall()
+        return [_setup_proposal_row(row) for row in rows]
+
+    async def count_pending_setup_proposals(self, agent_id: str, now_ms: int) -> int:
+        """Proposals *agent_id* filed that are still pending and not yet expired."""
+
+        async with self.conn.execute(
+            "SELECT COUNT(*) FROM setup_proposals "
+            "WHERE requester_agent_id = ? AND status = 'pending' AND expires_at > ?",
+            (agent_id, now_ms),
+        ) as cur:
+            row = await cur.fetchone()
+        return int(row[0]) if row is not None else 0
+
+    @_serialized_write
+    async def expire_setup_proposals(self, now_ms: int) -> list[str]:
+        """Mark pending proposals whose TTL ran out as ``expired``; return their ids."""
+
+        async with self.conn.execute(
+            "SELECT id FROM setup_proposals WHERE status = 'pending' AND expires_at <= ?",
+            (now_ms,),
+        ) as cur:
+            ids = [str(row[0]) for row in await cur.fetchall()]
+        if ids:
+            await self.conn.execute(
+                "UPDATE setup_proposals SET status = 'expired', updated_at = ? "
+                f"WHERE status = 'pending' AND id IN ({', '.join('?' for _ in ids)})",
+                [now_ms, *ids],
+            )
+            await self.conn.commit()
+        return ids
+
+    @_serialized_write
+    async def transition_setup_proposal(
+        self,
+        proposal_id: str,
+        *,
+        from_status: str,
+        to_status: str,
+        now_ms: int,
+        fields: dict[str, Any] | None = None,
+    ) -> bool:
+        """Move a proposal from *from_status* to *to_status* in one conditional write.
+
+        Returns ``False`` when the row is not in *from_status* any more, so two
+        decisions on one proposal cannot both win.
+        """
+
+        assignments = ["status = ?", "updated_at = ?"]
+        params: list[Any] = [to_status, now_ms]
+        for name, value in (fields or {}).items():
+            if name not in _SETUP_PROPOSAL_COLUMNS or name == "id":
+                raise ValueError(f"unknown setup_proposals field: {name}")
+            assignments.append(f"{name} = ?")
+            params.append(_setup_proposal_value(name, value))
+        params.extend([proposal_id, from_status])
+        cur = await self.conn.execute(
+            f"UPDATE setup_proposals SET {', '.join(assignments)} WHERE id = ? AND status = ?",
+            params,
+        )
+        await self.conn.commit()
+        return bool(cur.rowcount)
+
     # ── Transcript CRUD ──────────────────────────────────────────────────────
 
     @_serialized_write
@@ -2575,6 +2729,20 @@ class SessionStorage:
 
     async def __aexit__(self, *_: Any) -> None:
         await self.close()
+
+
+def _setup_proposal_value(name: str, value: Any) -> Any:
+    if name in _SETUP_PROPOSAL_JSON_COLUMNS:
+        return None if value is None else json.dumps(value, ensure_ascii=False, sort_keys=True)
+    return value
+
+
+def _setup_proposal_row(row: Any) -> dict[str, Any]:
+    data = dict(zip(_SETUP_PROPOSAL_COLUMNS, tuple(row), strict=True))
+    for name in _SETUP_PROPOSAL_JSON_COLUMNS:
+        raw = data[name]
+        data[name] = json.loads(raw) if raw is not None else None
+    return data
 
 
 def _subagent_wake_row(row: Any) -> dict[str, Any]:
