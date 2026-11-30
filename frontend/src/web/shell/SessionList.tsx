@@ -12,6 +12,8 @@ import {
 } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -28,6 +30,13 @@ import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webCommon'
 import '@/i18n/en/webShell'
 import { usePendingQuestions } from '@/lib/pending-questions'
+import { sessionRowLabel } from '@/lib/session-panel/session-rows'
+import {
+  filterSessionTree,
+  indexSessionTree,
+  LISTED_SESSION_ACCESS,
+  sessionAncestors,
+} from '@/lib/session-tree'
 import { cn } from '@/lib/utils'
 import { relTimeLabel } from '@/views/sessions/logic'
 import {
@@ -91,6 +100,12 @@ import {
 } from './session-list'
 import { pathToSessionKey, sessionKeyToPath } from './session-url'
 import { useShell } from './shell-store'
+
+// A nested row's avatar and status come with the avatar generator: loaded when
+// the first parent opens, not with the console.
+const childMark = () => import('./SessionChildMark')
+const ChildAvatar = lazy(() => childMark().then((m) => ({ default: m.ChildAvatar })))
+const ChildStatus = lazy(() => childMark().then((m) => ({ default: m.ChildStatus })))
 
 // ── Row titles ──────────────────────────────────────────────────────────────
 
@@ -266,17 +281,25 @@ export function SessionList({ onNavigate }: { onNavigate?: () => void }) {
   useAdoptLocalPins(rows, sessions.isSuccess, pinOrder)
   const pins = useMemo(() => orderPins(rows, pinOrder), [rows, pinOrder])
   const options = useMemo(() => filterOptions(rows), [rows])
+  const active = hasActiveFilters(filters)
+  const tree = useMemo(() => nestSessions(rows), [rows])
+  // A match stays under its parent: the parent is kept to carry it, and opened.
   const sections = useMemo(() => {
-    const visible = rows.filter((row) => matchesFilters(row, filters))
-    return groupSessions(nestSessions(visible), {
-      grouping,
-      pins,
-      projects: projects.data,
-    })
-  }, [rows, filters, grouping, pins, projects.data])
+    const shown = active
+      ? filterSessionTree(tree, (row) => matchesFilters(row, filters), LISTED_SESSION_ACCESS)
+      : tree
+    return groupSessions(shown, { grouping, pins, projects: projects.data })
+  }, [tree, active, filters, grouping, pins, projects.data])
+  // The open session's parents, so a child opened from anywhere shows in place.
+  const openTo = useMemo(
+    () =>
+      currentKey
+        ? sessionAncestors(indexSessionTree(tree, (row) => row.key).parentOf, currentKey)
+        : [],
+    [tree, currentKey],
+  )
 
   const projectName = (id: string) => projects.data?.get(id) ?? id
-  const active = hasActiveFilters(filters)
   const stagger = useFirstLoadStagger(!sessions.isPending && sections.length > 0)
 
   return (
@@ -370,6 +393,8 @@ export function SessionList({ onNavigate }: { onNavigate?: () => void }) {
                     node={node}
                     depth={0}
                     currentKey={currentKey}
+                    openTo={openTo}
+                    reveal={active}
                     pins={pins}
                     setPins={setPins}
                     pinnedIndex={section.id === 'pinned' ? index : -1}
@@ -560,6 +585,10 @@ interface ItemProps {
   node: SessionNode
   depth: number
   currentKey: string | null
+  /** The open session's ancestors: each opens to show it. */
+  openTo: readonly string[]
+  /** A filter is on: every parent left in the list carries a match, and is open. */
+  reveal: boolean
   pins: string[]
   setPins: (next: string[]) => void
   /** Index within the Pinned section, or -1. */
@@ -583,7 +612,8 @@ export function openInNewTab(url: string): void {
 }
 
 function SessionItem(props: ItemProps) {
-  const { node, depth, currentKey, pins, setPins, pinnedIndex, projects, onNavigate } = props
+  const { node, depth, currentKey, openTo, reveal, pins, setPins, pinnedIndex, projects } = props
+  const { onNavigate } = props
   const row = node.row
   const rpc = useRpc()
   const queryClient = useQueryClient()
@@ -591,7 +621,18 @@ function SessionItem(props: ItemProps) {
   const title = sessionTitle(row)
   const running = sessionIsRunning(row)
   const pinned = sessionPinned(row)
-  const [expanded, setExpanded] = useState(false)
+  // Collapsed until asked; opened for the session on screen; while a filter
+  // is on, open unless closed by hand.
+  const onPath = openTo.includes(row.key)
+  const [opened, setOpened] = useState(onPath)
+  const [wasOnPath, setWasOnPath] = useState(onPath)
+  const [shut, setShut] = useState(false)
+  if (onPath !== wasOnPath) {
+    setWasOnPath(onPath)
+    if (onPath) setOpened(true)
+  }
+  const expanded = reveal ? !shut : opened
+  const toggle = () => (reveal ? setShut(!shut) : setOpened(!opened))
   const [renaming, setRenaming] = useState(false)
   const [renameValue, setRenameValue] = useState(title)
   const [busy, setBusy] = useState(false)
@@ -796,9 +837,30 @@ function SessionItem(props: ItemProps) {
   const current = currentKey === row.key
   // An unnamed session reads "New conversation" with its short id beside the
   // agent, as the chat header does; the id is never the headline.
-  const headline = sessionHeadline(row)
+  // A nested row is the subagent's: its label, as the Session tab names it.
+  const label = depth > 0 ? sessionRowLabel(row) : null
+  const headline = label ? { title: label, id: keyLabel(row.key) } : sessionHeadline(row)
   const channel = sessionChannel(row)
   const agent = sessionAgent(row)
+  const tile = (
+    <span
+      className={cn(
+        'session-tile relative grid size-7 shrink-0 place-items-center rounded-[9px]',
+        current && 'session-tile-current',
+      )}
+    >
+      <ChannelIcon channel={channel} className="flex" />
+      {running ? (
+        <span
+          role="img"
+          aria-label={t('webShell.sessionRunning')}
+          className="absolute -top-0.5 -right-0.5 flex rounded-full bg-surface-1 p-[3px] text-accent"
+        >
+          <span data-live data-status-icon className="status-dot motion-status size-1.5" />
+        </span>
+      ) : null}
+    </span>
+  )
   return (
     <li data-session-key={row.key} {...dragProps}>
       <ContextMenu>
@@ -821,7 +883,7 @@ function SessionItem(props: ItemProps) {
             {node.children.length > 0 ? (
               <button
                 type="button"
-                onClick={() => setExpanded((v) => !v)}
+                onClick={toggle}
                 aria-expanded={expanded}
                 aria-label={expanded ? t('webShell.sessionCollapse') : t('webShell.sessionExpand')}
                 className="target -mr-1 inline-flex shrink-0 items-center justify-center rounded text-text-muted hover:text-text"
@@ -875,27 +937,13 @@ function SessionItem(props: ItemProps) {
                 aria-current={current ? 'page' : undefined}
                 className="target flex min-w-0 flex-1 items-center gap-2.5 rounded-[10px] py-[7px] pr-2.5 pl-2 text-ui"
               >
-                <span
-                  className={cn(
-                    'session-tile relative grid size-7 shrink-0 place-items-center rounded-[9px]',
-                    current && 'session-tile-current',
-                  )}
-                >
-                  <ChannelIcon channel={channel} className="flex" />
-                  {running ? (
-                    <span
-                      role="img"
-                      aria-label={t('webShell.sessionRunning')}
-                      className="absolute -top-0.5 -right-0.5 flex rounded-full bg-surface-1 p-[3px] text-accent"
-                    >
-                      <span
-                        data-live
-                        data-status-icon
-                        className="status-dot motion-status size-1.5"
-                      />
-                    </span>
-                  ) : null}
-                </span>
+                {depth > 0 ? (
+                  <Suspense fallback={tile}>
+                    <ChildAvatar row={row} />
+                  </Suspense>
+                ) : (
+                  tile
+                )}
                 <span className="flex min-w-0 flex-1 flex-col gap-px">
                   <span className="flex min-w-0 items-baseline gap-2">
                     <span
@@ -918,6 +966,11 @@ function SessionItem(props: ItemProps) {
                           {headline.id}
                           <span aria-hidden>{' · '}</span>
                         </span>
+                      ) : null}
+                      {depth > 0 ? (
+                        <Suspense>
+                          <ChildStatus row={row} />
+                        </Suspense>
                       ) : null}
                       {agent}
                       <span className="sr-only">
