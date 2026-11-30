@@ -12,6 +12,9 @@ from typing import Any
 
 from agentos.health.model import FixStep, HealthFinding
 
+#: The bundled skill that documents AgentOS's own CLI and config.
+_OPERATOR_SKILL = "agentos"
+
 
 def agent_access_payload(config: Any, skill_names: list[str] | None) -> dict[str, Any]:
     """What :func:`evaluate_agent_access` reads, from a gateway config.
@@ -73,6 +76,30 @@ def evaluate_agent_access(payload: dict[str, Any]) -> list[HealthFinding]:
         )
 
     installed = payload.get("installedSkills")
+    # Only when the skill is installed to be offered; skipped without a loader.
+    operator_skill_installed = installed is not None and _OPERATOR_SKILL in installed
+    for agent_id, skills in sorted((payload.get("agentSkills") or {}).items()):
+        if _OPERATOR_SKILL in skills or not operator_skill_installed:
+            continue
+        findings.append(
+            HealthFinding(
+                id=f"agents.{agent_id}.no_agentos_skill",
+                severity="info",
+                surface="agents",
+                title=f"Agent {agent_id} is not offered the agentos skill",
+                detail=(
+                    f"The skills list of agent `{agent_id}` does not name `{_OPERATOR_SKILL}`, "
+                    "the bundled guide to AgentOS's own CLI and config, so the agent cannot "
+                    "look up how to operate AgentOS. Add it to the list if the agent should. "
+                    "See docs/agents.md#per-agent-skills."
+                ),
+                evidence={"agentId": agent_id, "skills": list(skills)},
+                fix_steps=[
+                    FixStep(label="Review the agent's skills", command="agentos agents list --json")
+                ],
+                restart_required=True,
+            )
+        )
     if installed is None:
         return findings
     installed_set = set(installed)
