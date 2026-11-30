@@ -2509,7 +2509,8 @@ class BindingMatch(BaseModel):
     ``channel`` is the channel entry's ``type``; ``account`` its ``name`` (unset
     = any account of that type). ``peer_id`` is the chat or channel id of a
     group and the sender id of a direct message, and needs ``peer_kind``;
-    ``peer_kind`` alone matches every peer of that kind.
+    ``peer_kind`` alone matches every peer of that kind. Slack ``peer_id`` and
+    ``team_id`` are stored upper-case.
     """
 
     channel: str
@@ -2544,6 +2545,13 @@ class BindingMatch(BaseModel):
     def _peer_id_needs_kind(self) -> BindingMatch:
         if self.peer_id is not None and self.peer_kind is None:
             raise ValueError("binding match.peer_id requires match.peer_kind (direct or group)")
+        if self.channel == "slack":
+            # Slack ids (T…, C…, U…) are upper-case on the wire; ``t012`` would
+            # otherwise never match.
+            if self.peer_id is not None:
+                self.peer_id = self.peer_id.upper()
+            if self.team_id is not None:
+                self.team_id = self.team_id.upper()
         return self
 
 

@@ -9,7 +9,9 @@ anything.
 Rules are ranked by tier, most specific first, and by config order inside a
 tier; the first that matches wins:
 
-1. ``peer`` -- ``peer_kind`` + ``peer_id``: one chat, channel or DM sender
+1. ``peer`` -- ``peer_kind`` + ``peer_id``: one chat, channel or DM sender.
+   Inside this tier a rule naming the message's own chat wins over one naming
+   the parent channel of the Discord thread it was posted in.
 2. ``peer_kind`` -- every group, or every direct message
 3. ``guild`` -- one Discord guild
 4. ``team`` -- one Slack workspace
@@ -40,6 +42,14 @@ _MATCH_FIELDS: tuple[str, ...] = (
     "guild_id",
     "team_id",
 )
+
+
+class BindingExistsError(ValueError):
+    """Another binding already has this exact match."""
+
+
+class UnknownBindingAgentError(ValueError):
+    """A binding would route to an agent no ``[[agents]]`` entry defines."""
 
 
 @dataclass(frozen=True)
@@ -76,19 +86,33 @@ def _text(value: Any) -> str | None:
     return text or None
 
 
+def _thread_parent_id(meta: dict[str, Any], peer_id: str) -> str | None:
+    """The parent channel of a thread message, or ``None`` outside a thread.
+
+    Discord fills ``native_parent_channel_id`` from ``message_reference`` for
+    any reply or forward, so outside a thread it names the channel the quoted
+    message came from, not the one this message is in.
+    """
+    if meta.get("conversation_kind") != "thread" and not meta.get("native_thread_id"):
+        return None
+    parent = _text(meta.get("native_parent_channel_id"))
+    return parent if parent != peer_id else None
+
+
 def route_facts(channel_type: str, account: str, msg: Any) -> RouteFacts:
     """Read the matchable facts of *msg* received on entry *account*."""
     meta = getattr(msg, "metadata", {}) or {}
     group = is_group_message(msg)
-    peer_id = getattr(msg, "channel_id", "") if group else getattr(msg, "sender_id", "")
+    raw_peer = getattr(msg, "channel_id", "") if group else getattr(msg, "sender_id", "")
+    peer_id = str(raw_peer or "")
     return RouteFacts(
         channel=str(channel_type or "").strip().lower(),
         account=str(account or ""),
         peer_kind="group" if group else "direct",
-        peer_id=str(peer_id or ""),
+        peer_id=peer_id,
         # A Discord thread arrives on its own channel id; a rule for the
         # parent channel covers its threads too.
-        parent_peer_id=_text(meta.get("native_parent_channel_id")) if group else None,
+        parent_peer_id=_thread_parent_id(meta, peer_id) if group else None,
         guild_id=_text(meta.get("guild_id")),
         # ``team_id`` is the workspace that delivered the event (Events API
         # envelope); ``team`` is what the event itself carries.
@@ -134,14 +158,47 @@ def ranked_bindings(bindings: Sequence[AgentBinding]) -> list[tuple[int, AgentBi
     )
 
 
+class BindingTable:
+    """*bindings* ranked once, for resolving many messages."""
+
+    def __init__(self, bindings: Sequence[AgentBinding]) -> None:
+        self.bindings: tuple[AgentBinding, ...] = tuple(bindings)
+        self.ranked: tuple[tuple[int, AgentBinding], ...] = tuple(ranked_bindings(bindings))
+
+    def __bool__(self) -> bool:
+        return bool(self.bindings)
+
+    def resolve(self, facts: RouteFacts) -> tuple[int, AgentBinding] | None:
+        """The winning ``(config index, binding)`` for *facts*, or ``None``."""
+        parent_hit: tuple[int, AgentBinding] | None = None
+        for index, binding in self.ranked:
+            match = binding.match
+            if match.peer_id is None and parent_hit is not None:
+                # The peer tier is over: no rule named this chat itself.
+                return parent_hit
+            if not binding_matches(match, facts):
+                continue
+            if match.peer_id is not None and match.peer_id != facts.peer_id:
+                # Matched through the thread's parent channel: a rule for the
+                # thread itself, later in the peer tier, still wins.
+                parent_hit = parent_hit or (index, binding)
+                continue
+            return index, binding
+        return parent_hit
+
+    def agent_for(self, *, channel_type: str, account: str, msg: Any) -> str | None:
+        """The agent a binding routes *msg* to, or ``None`` to keep the entry's."""
+        if not self.bindings:
+            return None
+        hit = self.resolve(route_facts(channel_type, account, msg))
+        return hit[1].agent_id if hit is not None else None
+
+
 def resolve_binding(
     bindings: Sequence[AgentBinding], facts: RouteFacts
 ) -> tuple[int, AgentBinding] | None:
     """The winning ``(config index, binding)`` for *facts*, or ``None``."""
-    for index, binding in ranked_bindings(bindings):
-        if binding_matches(binding.match, facts):
-            return index, binding
-    return None
+    return BindingTable(bindings).resolve(facts)
 
 
 def resolve_binding_agent(
@@ -154,8 +211,7 @@ def resolve_binding_agent(
     """The agent a binding routes *msg* to, or ``None`` to keep the entry's."""
     if not bindings:
         return None
-    hit = resolve_binding(bindings, route_facts(channel_type, account, msg))
-    return hit[1].agent_id if hit is not None else None
+    return BindingTable(bindings).agent_for(channel_type=channel_type, account=account, msg=msg)
 
 
 def _covers(general: BindingMatch, specific: BindingMatch) -> bool:
@@ -271,7 +327,10 @@ def unknown_agent_ids(
 
 __all__ = [
     "BINDING_TIERS",
+    "BindingExistsError",
+    "BindingTable",
     "RouteFacts",
+    "UnknownBindingAgentError",
     "binding_doctor_rows",
     "binding_matches",
     "binding_summary",

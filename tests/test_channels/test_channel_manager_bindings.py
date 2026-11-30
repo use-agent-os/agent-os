@@ -76,6 +76,13 @@ DISCORD_GUILD = SimpleNamespace(sender_id="u", channel_id="C1", metadata={"guild
 DISCORD_DM = SimpleNamespace(
     sender_id="u", channel_id="D1", metadata={"guild_id": None, "is_group": False}
 )
+TEAMS_GROUP = SimpleNamespace(
+    sender_id="29:user", channel_id="19:room@thread.tacv2", metadata={"is_group": True}
+)
+TEAMS_DM = SimpleNamespace(sender_id="29:user", channel_id="a:1", metadata={"is_group": False})
+EMAIL_DM = SimpleNamespace(
+    sender_id="me@example.com", channel_id="me@example.com", metadata={"is_group": False}
+)
 
 # Keys as built before bindings existed, per (entry name, message).
 LEGACY_KEYS = [
@@ -85,11 +92,17 @@ LEGACY_KEYS = [
     ("team", SLACK_DM, "agent:ops:team:direct:U1"),
     ("bot", DISCORD_GUILD, "agent:main:bot:group:C1"),
     ("bot", DISCORD_DM, "agent:main:bot:direct:u"),
+    # Adapters bindings do not special-case keep their keys too.
+    ("teams", TEAMS_GROUP, "agent:main:teams:group:19:room@thread.tacv2"),
+    ("teams", TEAMS_DM, "agent:main:teams:direct:29:user"),
+    ("mail", EMAIL_DM, "agent:helper:mail:direct:me@example.com"),
 ]
 ENTRIES = {
     "personal": ("telegram", "main"),
     "team": ("slack", "ops"),
     "bot": ("discord", "main"),
+    "teams": ("msteams", "main"),
+    "mail": ("email", "helper"),
 }
 
 
@@ -108,8 +121,9 @@ async def test_bindings_that_match_nothing_keep_session_keys_identical(
     name: str, msg: Any, expected: str
 ) -> None:
     unrelated = [
-        _b("x", channel="email"),
+        _b("x", channel="matrix"),
         _b("x", channel="telegram", account="other"),
+        _b("x", channel="email", account="other"),
         _b("x", channel="slack", team_id="T-other"),
         _b("x", channel="discord", guild_id="G-other"),
     ]
@@ -165,6 +179,8 @@ def test_from_config_snapshots_bindings_and_logs_problems() -> None:
             entries, turn_runner=None, session_manager=None, config=cfg
         )
     assert manager._bindings == tuple(cfg.bindings)
+    assert manager.running_bindings == tuple(cfg.bindings)
+    assert manager._unusable_binding_agents == {"ghost", "off"}
     # A later in-memory edit (an RPC write) does not re-route until restart.
     cfg.bindings.append(_b("ops", channel="slack"))
     assert len(manager._bindings) == 2
@@ -194,3 +210,53 @@ def test_slack_event_callback_carries_envelope_team_id() -> None:
     msg = channel._queue.get_nowait()
     assert msg.metadata["team_id"] == "THOME"
     assert msg.metadata["team"] == "TSENDER"
+
+
+# -- review round 1 -------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_binding_to_unknown_or_disabled_agent_falls_back_to_entry_agent() -> None:
+    """From config to session key: the message still lands, on the entry's agent."""
+    cfg = GatewayConfig(
+        agents=[AgentEntryConfig(id="ops"), AgentEntryConfig(id="off", enabled=False)],
+        bindings=[
+            _b("ghost", channel="telegram", peer_kind="group", peer_id="-100123"),
+            _b("off", channel="telegram", peer_kind="direct"),
+            _b("ops", channel="telegram", peer_kind="group", peer_id="-100999"),
+        ],
+    )
+    entries = [TelegramChannelEntry(name="personal", token="123:abc", agent_id="main")]
+    with capture_logs() as logs:
+        manager = ChannelManager.from_config(
+            entries, turn_runner=None, session_manager=None, config=cfg
+        )
+    manager._channels["personal"] = _Adapter()  # type: ignore[assignment]  # no network
+    builder = await _key_builder(manager, "personal")
+    # Bound to the unknown "ghost": the entry's agent (main) answers.
+    assert builder(TG_GROUP) == "agent:main:personal:group:-100123:thread:7"
+    # Bound to the disabled "off": the entry's agent answers.
+    assert builder(TG_DM) == "agent:main:personal:direct:42"
+    # A binding to a usable agent still routes.
+    assert builder(TG_TOPIC_ONLY) == "agent:ops:personal:group:-100999"
+    warned = [e for e in logs if e["event"].startswith("routing.binding_")]
+    assert sorted((e["event"], e["agent_id"]) for e in warned) == [
+        ("routing.binding_disabled_agent", "off"),
+        ("routing.binding_unknown_agent", "ghost"),
+    ]
+    assert all(e["fallback"] == "entry agent_id" for e in warned)
+
+
+@pytest.mark.asyncio
+async def test_resolver_error_falls_back_to_entry_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    from agentos.gateway.bindings import BindingTable
+
+    def boom(self: Any, **_: Any) -> str:
+        raise RuntimeError("bad metadata")
+
+    monkeypatch.setattr(BindingTable, "agent_for", boom)
+    manager = _manager(ENTRIES, [_b("ops", channel="telegram")])
+    builder = await _key_builder(manager, "personal")
+    with capture_logs() as logs:
+        assert builder(TG_DM) == "agent:main:personal:direct:42"
+    assert [e["event"] for e in logs] == ["routing.binding_resolve_failed"]

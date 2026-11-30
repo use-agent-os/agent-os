@@ -17,8 +17,8 @@ from agentos.channels.registry import build_managed_channel
 from agentos.channels.types import ChannelHealth, DeliveryTargetResolution, ManagedChannel
 from agentos.gateway._debounce import _DefaultDebounceCoordinator
 from agentos.gateway.bindings import (
+    BindingTable,
     is_group_message,
-    resolve_binding_agent,
     unknown_agent_ids,
 )
 from agentos.gateway.channel_dispatch import run_channel_dispatch
@@ -106,6 +106,9 @@ class ChannelManager:
     # ``[[bindings]]`` as the gateway started with them: a later config edit
     # (or a channel restart) does not re-route until the gateway restarts.
     _bindings: tuple[Any, ...] = ()
+    # Binding targets that are unknown or disabled at startup: a message a
+    # binding routes to one of them falls back to the entry's agent_id.
+    _unusable_binding_agents: frozenset[str] = frozenset()
     _tasks: dict[str, asyncio.Task] = field(default_factory=dict)
     # Per-channel in-flight reply task sets.
     # Keyed by channel name; populated in _safe_start and consumed in stop_channel.
@@ -218,6 +221,7 @@ class ChannelManager:
             setattr(adapter, "debounce_window_s", getattr(entry, "debounce_window_s", 0.0))
             log.info("channel.adapter_created", name=entry.name, type=entry.type)
 
+        bindings, unusable = _startup_bindings(config, agent_ids, channel_types)
         return cls(
             _channels=channels,
             _turn_runner=turn_runner,
@@ -229,8 +233,14 @@ class ChannelManager:
             _channel_rpc_context_factory=channel_rpc_context_factory,
             _agent_ids=agent_ids,
             _channel_types=channel_types,
-            _bindings=_startup_bindings(config, agent_ids, channel_types),
+            _bindings=bindings,
+            _unusable_binding_agents=unusable,
         )
+
+    @property
+    def running_bindings(self) -> tuple[Any, ...]:
+        """The ``[[bindings]]`` this manager routes with (read at startup)."""
+        return self._bindings
 
     @staticmethod
     def _register_tool_channel(name: str, adapter: ManagedChannel) -> None:
@@ -374,7 +384,9 @@ class ChannelManager:
             raise
         entry_agent_id = self._agent_ids.get(name, "main")
         channel_type = self._channel_types.get(name, "")
-        bindings = self._bindings
+        # Ranked once here, not per message.
+        table = BindingTable(self._bindings)
+        unusable = self._unusable_binding_agents
 
         def key_builder(msg: Any) -> str:
             # Called once per inbound event the dispatch loop receives: the
@@ -383,13 +395,14 @@ class ChannelManager:
             # A matching binding picks the agent; the entry's agent_id stays
             # the fallback. Everything downstream reads the agent off the key.
             agent_id = entry_agent_id
-            if bindings:
-                agent_id = (
-                    resolve_binding_agent(
-                        bindings, channel_type=channel_type, account=name, msg=msg
-                    )
-                    or entry_agent_id
-                )
+            if table:
+                try:
+                    bound = table.agent_for(channel_type=channel_type, account=name, msg=msg)
+                except Exception:  # noqa: BLE001 - a routing bug must not drop the message
+                    log.exception("routing.binding_resolve_failed", channel=name)
+                    bound = None
+                if bound is not None and bound not in unusable:
+                    agent_id = bound
             return self._build_session_key(name, msg, agent_id=agent_id)
 
         self._started_at[name] = self._clock()
@@ -868,12 +881,14 @@ class ChannelManager:
 
 def _startup_bindings(
     config: Any, agent_ids: dict[str, str], channel_types: dict[str, str]
-) -> tuple[Any, ...]:
+) -> tuple[tuple[Any, ...], frozenset[str]]:
     """Snapshot ``config.bindings`` and log, once, what will not route as meant.
 
-    Never refuses to start: a binding (or entry) naming an unknown or disabled
-    agent still routes there, as an entry's ``agent_id`` always has, and
-    ``agentos doctor`` reports it.
+    Returns the bindings and the agent ids they name that are unknown or
+    disabled. Never refuses to start: a message a binding routes to such an
+    agent goes to the channel entry's ``agent_id`` instead (an unknown agent
+    would run with no per-agent tool policy, a disabled one without its
+    workspace and model), and ``agentos doctor`` reports the binding.
     """
     bindings = tuple(getattr(config, "bindings", None) or ())
     agents = list(getattr(config, "agents", None) or ())
@@ -883,9 +898,9 @@ def _startup_bindings(
         [binding.agent_id for binding in bindings], known=known, disabled=disabled
     )
     for agent_id in unknown:
-        log.warning("routing.binding_unknown_agent", agent_id=agent_id)
+        log.warning("routing.binding_unknown_agent", agent_id=agent_id, fallback="entry agent_id")
     for agent_id in off:
-        log.warning("routing.binding_disabled_agent", agent_id=agent_id)
+        log.warning("routing.binding_disabled_agent", agent_id=agent_id, fallback="entry agent_id")
     if any(entry.enabled for entry in agents):
         # Several agents, yet a channel no binding covers still answers as
         # ``main``: likely an oversight, but today's behaviour, so only noted.
@@ -901,4 +916,4 @@ def _startup_bindings(
         )
         if defaulted:
             log.info("routing.channels_default_to_main", channels=defaulted)
-    return bindings
+    return bindings, frozenset((*unknown, *off))

@@ -128,7 +128,9 @@ def test_discord_guild_beats_account_and_peer_beats_guild() -> None:
     assert _resolve(bindings, msg("C9", "G1"), channel="discord", account="bot") == "room"
     assert _resolve(bindings, msg("C1", "G2"), channel="discord", account="bot") == "acct"
     # A thread inherits its parent channel's peer rule.
-    thread = msg("TH1", "G1", is_group=True, native_parent_channel_id="C9")
+    thread = msg(
+        "TH1", "G1", is_group=True, conversation_kind="thread", native_parent_channel_id="C9"
+    )
     assert _resolve(bindings, thread, channel="discord", account="bot") == "room"
 
 
@@ -209,3 +211,93 @@ def test_summary_and_description_are_stable() -> None:
         "comment": "ops room",
     }
     assert describe_match(binding.match) == "telegram:personal group=-1"
+
+
+# -- review round 1 -------------------------------------------------------------
+
+
+def _discord(channel_id: str, **meta: Any) -> SimpleNamespace:
+    return SimpleNamespace(
+        sender_id="u",
+        channel_id=channel_id,
+        metadata={"guild_id": "G1", "is_group": True, "conversation_kind": "group", **meta},
+    )
+
+
+def test_discord_reply_or_forward_from_another_channel_keeps_its_own_route() -> None:
+    """``native_parent_channel_id`` from ``message_reference`` is not a thread parent."""
+    bindings = [
+        _b("x-agent", channel="discord", peer_kind="group", peer_id="CX"),
+        _b("y-agent", channel="discord", peer_kind="group", peer_id="CY"),
+    ]
+    # A reply in X quoting a message of Y, and a forward from Y into X.
+    for msg in (
+        _discord("CX", native_parent_channel_id="CY", referenced_message_id="m1"),
+        _discord("CX", native_parent_channel_id="CY", message_reference_type="forward"),
+    ):
+        assert _resolve(bindings, msg, channel="discord", account="bot") == "x-agent"
+    # Not bound at all: the parent id from the reference is not used either.
+    unbound = _discord("CZ", native_parent_channel_id="CY")
+    assert _resolve(bindings, unbound, channel="discord", account="bot") is None
+    assert route_facts("discord", "bot", unbound).parent_peer_id is None
+
+
+def test_discord_thread_uses_its_parent_only_inside_a_thread() -> None:
+    bindings = [_b("parent", channel="discord", peer_kind="group", peer_id="CP")]
+    by_kind = _discord("T1", conversation_kind="thread", native_parent_channel_id="CP")
+    by_thread_id = _discord("T2", native_thread_id="T2", native_parent_channel_id="CP")
+    for msg in (by_kind, by_thread_id):
+        assert _resolve(bindings, msg, channel="discord", account="bot") == "parent"
+
+
+def test_exact_thread_rule_beats_its_parent_channel_rule() -> None:
+    bindings = [
+        _b("parent", channel="discord", peer_kind="group", peer_id="CP"),
+        _b("thread", channel="discord", peer_kind="group", peer_id="T1"),
+    ]
+    in_thread = _discord("T1", conversation_kind="thread", native_parent_channel_id="CP")
+    other_thread = _discord("T2", conversation_kind="thread", native_parent_channel_id="CP")
+    assert _resolve(bindings, in_thread, channel="discord", account="bot") == "thread"
+    assert _resolve(bindings, other_thread, channel="discord", account="bot") == "parent"
+    assert _resolve(bindings, _discord("CP"), channel="discord", account="bot") == "parent"
+    # A parent match still beats every lower tier.
+    lower = [*bindings[:1], _b("guild", channel="discord", guild_id="G1")]
+    assert _resolve(lower, other_thread, channel="discord", account="bot") == "parent"
+
+
+def test_binding_table_ranks_once() -> None:
+    from agentos.gateway import bindings as module
+
+    rules = [_b("a", channel="telegram"), _b("b", channel="telegram", peer_kind="group")]
+    table = module.BindingTable(rules)
+    calls: list[int] = []
+    original = module.ranked_bindings
+
+    def counting(items: Any) -> Any:
+        calls.append(1)
+        return original(items)
+
+    module.ranked_bindings = counting  # type: ignore[assignment]
+    try:
+        for _ in range(3):
+            facts = route_facts("telegram", "personal", _group("-1"))
+            assert table.resolve(facts) == (1, rules[1])
+    finally:
+        module.ranked_bindings = original  # type: ignore[assignment]
+    assert calls == []
+    assert [index for index, _ in table.ranked] == [1, 0]
+
+
+def test_slack_ids_are_stored_upper_case() -> None:
+    match = BindingMatch(channel="slack", team_id="t012345", peer_kind="group", peer_id="c0123")
+    assert (match.team_id, match.peer_id) == ("T012345", "C0123")
+    msg = SimpleNamespace(
+        sender_id="U1", channel_id="C0123", metadata={"channel_type": "channel", "team": "T012345"}
+    )
+    team_only = [_b("team", channel="slack", team_id="t012345")]
+    assert _resolve(team_only, msg, channel="slack", account="work") == "team"
+    peer = [_b("room", channel="slack", peer_kind="group", peer_id="c0123")]
+    assert _resolve(peer, msg, channel="slack", account="work") == "room"
+    # Other channels keep the case they were given (Telegram, Discord ids are numeric,
+    # other platforms may be case sensitive).
+    assert BindingMatch(channel="matrix", peer_kind="group", peer_id="!aBc").peer_id == "!aBc"
