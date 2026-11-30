@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -1474,6 +1475,22 @@ SETUP_BUTTON_CHANNEL_TYPES = frozenset({"telegram", "slack", "discord"})
 SETUP_CODE_CHANNEL_TYPES = frozenset({"email"})
 
 
+_SETUP_APPROVER_ID = {
+    # A user id, never a chat id: a Telegram group id is negative, a Slack channel id starts
+    # with C or G, and a card sent to one of those would land in a shared conversation.
+    "telegram": re.compile(r"\d{1,20}"),
+    "slack": re.compile(r"[UW][A-Z0-9]{2,}"),
+    "discord": re.compile(r"\d{15,25}"),
+    "email": re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+"),
+}
+
+
+def valid_setup_approver_id(kind: str, value: str) -> bool:
+    """Whether *value* has the shape of a user id on a *kind* channel."""
+    pattern = _SETUP_APPROVER_ID.get(kind)
+    return pattern is not None and pattern.fullmatch(value) is not None
+
+
 def _is_admitted_sender(
     entry: dict[str, Any], sender: str, paired: Callable[[str, str], bool]
 ) -> bool:
@@ -1562,6 +1579,23 @@ def setup_approver_findings(
                         "one-time code is shown only in the console, never on the channel."
                     ),
                     evidence=evidence,
+                )
+            )
+        malformed = [item for item in approvers if not valid_setup_approver_id(kind, item)]
+        if malformed:
+            findings.append(
+                HealthFinding(
+                    id=f"channel.{name}.setup_approver_invalid_id",
+                    severity="warn",
+                    surface="channels",
+                    title=f"Channel {name} has setup approvers that are not user ids",
+                    detail=(
+                        "A setup approver must be a person's user id on this platform, not a "
+                        "group, channel or chat id. The gateway never sends a card to these: "
+                        + ", ".join(malformed)
+                        + "."
+                    ),
+                    evidence={**evidence, "invalid": malformed},
                 )
             )
         missing = [item for item in approvers if not _is_admitted_sender(entry, item, paired)]

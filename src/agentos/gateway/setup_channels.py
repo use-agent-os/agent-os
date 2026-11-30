@@ -42,7 +42,11 @@ from agentos.gateway.setup_proposals import (
     SetupProposalService,
     get_setup_service,
 )
-from agentos.health.evaluator import SETUP_BUTTON_CHANNEL_TYPES, SETUP_CODE_CHANNEL_TYPES
+from agentos.health.evaluator import (
+    SETUP_BUTTON_CHANNEL_TYPES,
+    SETUP_CODE_CHANNEL_TYPES,
+    valid_setup_approver_id,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -283,6 +287,14 @@ class SetupChannelApprovals:
                 log.info("setup.channel_card_skipped", channel=entry.name, reason="no_adapter")
                 continue
             for approver in dict.fromkeys(entry.setup_approvers):
+                if not valid_setup_approver_id(entry.type, approver):
+                    log.warning(
+                        "setup.channel_card_skipped",
+                        channel=entry.name,
+                        approver=approver,
+                        reason="not_a_user_id",
+                    )
+                    continue
                 if not _admits_dm(adapter, approver):
                     log.info(
                         "setup.channel_card_skipped",
