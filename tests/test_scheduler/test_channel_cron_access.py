@@ -173,9 +173,7 @@ def _install_fake_infer(monkeypatch, snapshot: ReplyTargetSnapshot | None) -> No
     monkeypatch.setattr(delivery_mod, "infer_delivery", _stub)
     from agentos.tools.builtin import sessions as sessions_mod
 
-    monkeypatch.setattr(
-        sessions_mod, "_get_session_manager", lambda: object(), raising=False
-    )
+    monkeypatch.setattr(sessions_mod, "_get_session_manager", lambda: object(), raising=False)
 
 
 @pytest.fixture
