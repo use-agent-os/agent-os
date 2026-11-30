@@ -83,7 +83,8 @@ _CHANGE_SCHEMA: dict[str, Any] = {
         "to an agent), agent.set (skills, model, delegation_mode, allow_agents), "
         "session_access.set (visibility, agent_to_agent, allow_pairs). Ask the user first for "
         "anything missing: which chat, which team, which agent. After the call, tell the user "
-        "the proposal is waiting for their approval; never say it is done."
+        "the proposal id, what it changes and where to approve it (the reply says where); never "
+        "say it is done, and never ask them to reply yes to you: that approves nothing."
     ),
     params={
         "summary": {
