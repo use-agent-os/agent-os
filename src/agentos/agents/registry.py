@@ -151,25 +151,37 @@ class AgentRegistry:
         agent_id: str,
         match: BindingMatch | dict[str, Any],
         comment: str | None = None,
+        force: bool = False,
     ) -> dict[str, Any]:
         """Append a binding. Refuses one whose match another binding already has.
 
-        The target agent does not have to exist (a binding can be written
-        before its agent, or outlive it); ``agentos doctor`` reports that.
+        Refuses an agent no ``[[agents]]`` entry defines (a typo) unless
+        *force*: a binding can be written before its agent, but then the
+        gateway routes those chats to the channel entry's agent until it
+        exists, and ``agentos doctor`` reports it.
         """
-        from agentos.gateway.bindings import binding_summary, describe_match
+        from agentos.gateway.bindings import (
+            BindingExistsError,
+            UnknownBindingAgentError,
+            binding_summary,
+            describe_match,
+        )
 
         if not isinstance(match, BindingMatch):
             match = BindingMatch(**match)
         binding = AgentBinding(agent_id=agent_id, match=match, comment=comment or None)
         for existing in self.config.bindings:
             if existing.match == binding.match:
-                raise ValueError(
+                raise BindingExistsError(
                     f"A binding for {describe_match(binding.match)} already routes to "
                     f'"{existing.agent_id}"; remove it first'
                 )
-        self.config.bindings.append(binding)
-        await self._persist(self._bindings_explicit_paths())
+        if not force and binding.agent_id != "main" and self._find_entry(binding.agent_id) is None:
+            raise UnknownBindingAgentError(
+                f'No agent "{binding.agent_id}" is defined; add it first (agentos agents add) '
+                "or force the binding"
+            )
+        await self._commit_bindings([*self.config.bindings, binding])
         return binding_summary(len(self.config.bindings) - 1, binding)
 
     async def remove_bindings(
@@ -202,9 +214,47 @@ class AgentRegistry:
                 kept.append(binding)
         if not removed:
             raise KeyError("No matching binding")
-        self.config.bindings = kept
-        await self._persist(self._bindings_explicit_paths())
+        await self._commit_bindings(kept)
         return removed
+
+    async def remove_binding_at(
+        self,
+        index: int,
+        *,
+        agent_id: str | None = None,
+        match: BindingMatch | dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Remove the binding at config *index* (as ``list_bindings`` numbers it).
+
+        *agent_id* and *match*, when given, must be the rule's: an index read
+        before another removal shifted the list then fails instead of removing
+        a different rule. Raises ``KeyError`` when no rule fits.
+        """
+        from agentos.gateway.bindings import binding_summary
+
+        if not 0 <= index < len(self.config.bindings):
+            raise KeyError(f"No binding #{index}")
+        binding = self.config.bindings[index]
+        if agent_id and binding.agent_id != normalize_agent_id(agent_id):
+            raise KeyError(f"Binding #{index} does not route to {normalize_agent_id(agent_id)}")
+        if match is not None:
+            wanted = match if isinstance(match, BindingMatch) else BindingMatch(**match)
+            if binding.match != wanted:
+                raise KeyError(f"Binding #{index} has a different match")
+        removed = binding_summary(index, binding)
+        kept = [b for position, b in enumerate(self.config.bindings) if position != index]
+        await self._commit_bindings(kept)
+        return removed
+
+    async def _commit_bindings(self, bindings: list[AgentBinding]) -> None:
+        """Make *bindings* the config's, restoring the old list if persisting fails."""
+        previous = self.config.bindings
+        self.config.bindings = bindings
+        try:
+            await self._persist(self._bindings_explicit_paths())
+        except BaseException:
+            self.config.bindings = previous
+            raise
 
     def get_agent_model(self, agent_id: str) -> str | None:
         entry = self._find_entry(normalize_agent_id(agent_id))

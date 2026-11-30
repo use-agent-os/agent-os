@@ -254,9 +254,15 @@ def _binding_warnings(ctx: RpcContext, agent_id: str) -> list[str]:
         return []
     entry = next((a for a in getattr(config, "agents", []) or [] if a.id == agent_id), None)
     if entry is None:
-        return [f'Agent "{agent_id}" does not exist yet; add it with `agentos agents add`.']
+        return [
+            f'Agent "{agent_id}" does not exist yet; until it is added the matched chats stay '
+            "with the channel entry's agent_id."
+        ]
     if not entry.enabled:
-        return [f'Agent "{agent_id}" is disabled.']
+        return [
+            f'Agent "{agent_id}" is disabled; while it is, the matched chats stay with the '
+            "channel entry's agent_id."
+        ]
     return []
 
 
@@ -280,15 +286,26 @@ async def _handle_agents_bindings_add(params: dict | None, ctx: RpcContext) -> d
     comment = params.get("comment")
     if comment is not None and not isinstance(comment, str):
         raise ValueError("params.comment must be a string")
+    force = params.get("force", False)
+    if not isinstance(force, bool):
+        raise ValueError("params.force must be a boolean")
     _refuse_agent_caller(ctx, "Routing a channel to an agent", root="bindings")
+
+    from agentos.gateway.bindings import BindingExistsError, UnknownBindingAgentError
 
     agent_registry = _get_agent_registry(ctx)
     try:
-        binding = await agent_registry.add_binding(agent_id=agent_id, match=match, comment=comment)
-    except ValueError as exc:
-        if "already routes" in str(exc):
-            raise RpcHandlerError("agent.binding_exists", str(exc)) from exc
-        raise
+        binding = await agent_registry.add_binding(
+            agent_id=agent_id, match=match, comment=comment, force=force
+        )
+    except BindingExistsError as exc:
+        raise RpcHandlerError("agent.binding_exists", str(exc)) from exc
+    except UnknownBindingAgentError as exc:
+        raise RpcHandlerError(
+            "agent.not_found",
+            f"{exc} (force: true)",
+            details={"agentId": agent_id},
+        ) from exc
     return {
         "binding": binding,
         "restartRequired": True,
@@ -302,18 +319,27 @@ async def _handle_agents_bindings_remove(params: dict | None, ctx: RpcContext) -
         raise ValueError("params required: agentId and/or match")
     agent_id = _binding_agent_param(params)
     match = _binding_match_param(params) if "match" in params else None
-    if agent_id is None and match is None:
-        raise ValueError("params.agentId or params.match is required")
+    index = params.get("index")
+    if index is not None and (isinstance(index, bool) or not isinstance(index, int)):
+        raise ValueError("params.index must be an integer")
+    if agent_id is None and match is None and index is None:
+        raise ValueError("params.agentId, params.match or params.index is required")
     _refuse_agent_caller(ctx, "Changing agent routing", root="bindings")
 
     agent_registry = _get_agent_registry(ctx)
     try:
-        removed = await agent_registry.remove_bindings(agent_id=agent_id, match=match)
+        if index is not None:
+            # agentId / match, when sent, must be the indexed rule's.
+            removed = [
+                await agent_registry.remove_binding_at(index, agent_id=agent_id, match=match)
+            ]
+        else:
+            removed = await agent_registry.remove_bindings(agent_id=agent_id, match=match)
     except KeyError as exc:
         raise RpcHandlerError(
             "agent.binding_not_found",
             "No binding matches",
-            details={"agentId": agent_id, "match": params.get("match")},
+            details={"agentId": agent_id, "match": params.get("match"), "index": index},
         ) from exc
     return {"removed": removed, "restartRequired": True}
 

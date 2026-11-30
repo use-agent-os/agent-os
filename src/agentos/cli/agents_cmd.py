@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -14,7 +15,7 @@ from rich.console import Console
 from rich.table import Table
 
 from agentos.agents.registry import AgentRegistry
-from agentos.gateway.bindings import describe_match
+from agentos.gateway.bindings import UnknownBindingAgentError, describe_match
 from agentos.gateway.config import BindingMatch
 from agentos.onboarding.config_store import default_config_path, load_config, persist_config
 from agentos.session.keys import normalize_agent_id
@@ -55,19 +56,29 @@ def _snake_match(match: dict[str, Any]) -> dict[str, Any]:
 
 
 def _parse_bind_spec(spec: str) -> BindingMatch:
-    """``TYPE[:ACCOUNT][:group=ID|:direct=ID]`` -> a binding match."""
-    parts = [part.strip() for part in spec.split(":")]
-    if not parts[0] or len(parts) > 3:
-        raise ValueError(f"Invalid --bind {spec!r}: use TYPE[:ACCOUNT][:group=ID|:direct=ID]")
-    fields: dict[str, Any] = {"channel": parts[0]}
-    if len(parts) >= 2 and parts[1]:
-        fields["account"] = parts[1]
-    if len(parts) == 3:
-        kind, sep, peer = parts[2].partition("=")
-        if not sep or kind not in {"group", "direct"} or not peer.strip():
+    """``TYPE[:ACCOUNT][:group=ID|:direct=ID]`` -> a binding match.
+
+    Only the first ``group=`` / ``direct=`` part is structural: the peer id is
+    everything after its ``=``, so it may itself contain ``:``.
+    """
+    usage = f"Invalid --bind {spec!r}: use TYPE[:ACCOUNT][:group=ID|:direct=ID]"
+    head, peer_kind, peer = spec, None, None
+    found = re.search(r"(?:^|:)\s*(group|direct)\s*=", spec)
+    if found is not None:
+        head, peer_kind, peer = spec[: found.start()], found.group(1), spec[found.end() :]
+        if not peer.strip():
             raise ValueError(f"Invalid --bind {spec!r}: the peer part is group=ID or direct=ID")
-        fields["peer_kind"] = kind
-        fields["peer_id"] = peer.strip()
+    parts = [part.strip() for part in head.split(":")]
+    if not parts[0] or len(parts) > 2:
+        raise ValueError(usage)
+    if len(parts) == 2 and "=" in parts[1]:
+        raise ValueError(f"Invalid --bind {spec!r}: the peer part is group=ID or direct=ID")
+    fields: dict[str, Any] = {"channel": parts[0]}
+    if len(parts) == 2 and parts[1]:
+        fields["account"] = parts[1]
+    if peer_kind is not None:
+        fields["peer_kind"] = peer_kind
+        fields["peer_id"] = str(peer).strip()
     return BindingMatch(**fields)
 
 
@@ -102,11 +113,14 @@ def _agent_warning(cfg: Any, agent_id: str) -> str | None:
     entry = next((a for a in cfg.agents if a.id == agent_id), None)
     if entry is None:
         return (
-            f'Warning: agent "{agent_id}" does not exist yet; messages routed to it run '
-            "with default settings until you add it (agentos agents add)."
+            f'Warning: agent "{agent_id}" does not exist yet; until you add it (agentos '
+            "agents add) the matched chats stay with the channel entry's agent_id."
         )
     if not entry.enabled:
-        return f'Warning: agent "{agent_id}" is disabled.'
+        return (
+            f'Warning: agent "{agent_id}" is disabled; while it is, the matched chats stay '
+            "with the channel entry's agent_id."
+        )
     return None
 
 
@@ -308,6 +322,9 @@ def agents_bind(
     guild: str | None = typer.Option(None, "--guild", help="Discord guild id."),
     team: str | None = typer.Option(None, "--team", help="Slack workspace (team) id."),
     comment: str | None = typer.Option(None, "--comment", help="Note stored with the rule."),
+    force: bool = typer.Option(
+        False, "--force", help="Write the rule even if no [[agents]] entry defines --agent yet."
+    ),
     json_output: bool = typer.Option(False, "--json", help="Print machine-readable JSON."),
     config_path: Path | None = typer.Option(None, "--config"),
 ) -> None:
@@ -322,7 +339,11 @@ def agents_bind(
             guild=guild,
             team=team,
         )
-        binding = asyncio.run(registry.add_binding(agent_id=agent_id, match=match, comment=comment))
+        binding = asyncio.run(
+            registry.add_binding(agent_id=agent_id, match=match, comment=comment, force=force)
+        )
+    except UnknownBindingAgentError as exc:
+        _fail(ValueError(f"{exc} with --force"))
     except (ValueError, KeyError) as exc:
         _fail(exc)
 
@@ -349,6 +370,14 @@ def agents_unbind(
     peer: str | None = typer.Option(None, "--peer", help="Group/channel id or DM sender id."),
     guild: str | None = typer.Option(None, "--guild", help="Discord guild id."),
     team: str | None = typer.Option(None, "--team", help="Slack workspace (team) id."),
+    index: int | None = typer.Option(
+        None,
+        "--index",
+        help=(
+            "Remove only the rule with this # (agentos agents bindings); --agent and the "
+            "match flags, when given, must be that rule's."
+        ),
+    ),
     remove_all: bool = typer.Option(
         False, "--all", help="Remove every binding of --agent instead of one rule."
     ),
@@ -357,12 +386,27 @@ def agents_unbind(
 ) -> None:
     """Remove a routing binding (the rule with exactly these match fields)."""
     target, cfg, registry = _load_registry(config_path)
+    match_flags = {
+        "--account": account,
+        "--peer-kind": peer_kind,
+        "--peer": peer,
+        "--guild": guild,
+        "--team": team,
+    }
     try:
         if remove_all:
             if not agent_id:
                 raise ValueError("--all needs --agent")
-            if channel:
-                raise ValueError("--all removes every binding of --agent; drop the match flags")
+            if index is not None:
+                raise ValueError("--all and --index cannot be combined")
+            given = [flag for flag, value in {"--channel": channel, **match_flags}.items() if value]
+            if given:
+                raise ValueError(f"--all removes every binding of --agent; drop {', '.join(given)}")
+            match = None
+        elif channel is None and index is not None:
+            given = [flag for flag, value in match_flags.items() if value]
+            if given:
+                raise ValueError(f"{', '.join(given)} needs --channel")
             match = None
         else:
             match = _match_from_options(
@@ -373,9 +417,15 @@ def agents_unbind(
                 guild=guild,
                 team=team,
             )
-        removed = asyncio.run(registry.remove_bindings(agent_id=agent_id, match=match))
-    except KeyError:
-        _fail(ValueError("No binding matches; see `agentos agents bindings`"))
+        if index is not None:
+            removed = [
+                asyncio.run(registry.remove_binding_at(index, agent_id=agent_id, match=match))
+            ]
+        else:
+            removed = asyncio.run(registry.remove_bindings(agent_id=agent_id, match=match))
+    except KeyError as exc:
+        detail = exc.args[0] if exc.args and index is not None else "No binding matches"
+        _fail(ValueError(f"{detail}; see `agentos agents bindings`"))
     except ValueError as exc:
         _fail(exc)
 
