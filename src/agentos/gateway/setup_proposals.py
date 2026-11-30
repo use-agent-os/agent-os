@@ -38,6 +38,7 @@ from agentos.agents.setup_ops import (
     assess_risks,
     config_changes,
     parse_operations,
+    refuse_secret_text,
     rollback_seeded,
 )
 from agentos.gateway.bindings import binding_doctor_rows
@@ -98,20 +99,49 @@ class _Preview:
 
 def proposal_hash(
     proposal_id: str,
+    *,
+    summary: str,
     operations: list[dict[str, Any]],
+    changes: list[dict[str, Any]],
+    risks: list[str],
     base_revision: str,
     requester: dict[str, Any],
 ) -> str:
-    """The content hash an approval must present: the proposal's identity and what it does."""
+    """The content hash an approval must present: everything the operator was shown.
+
+    It covers the summary, the operations, the diff, the risk notes, the base
+    config revision and the whole requester (agent, session, caller kind), so
+    the approval names exactly what was read. It is a staleness and tamper check
+    on the stored row. It is not authentication: anyone who can read the
+    proposal can compute it.
+    """
     payload = {
         "id": proposal_id,
+        "summary": summary,
         "operations": operations,
+        "changes": changes,
+        "risks": risks,
         "baseRevision": base_revision,
-        "agentId": requester.get("agentId"),
-        "callerKind": requester.get("callerKind"),
+        "requester": {
+            "agentId": requester.get("agentId"),
+            "sessionKey": requester.get("sessionKey"),
+            "callerKind": requester.get("callerKind"),
+        },
     }
     text = json.dumps(payload, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _hash_of_row(row: dict[str, Any]) -> str:
+    return proposal_hash(
+        row["id"],
+        summary=row["summary"],
+        operations=row["operations"],
+        changes=row["changes"],
+        risks=row["risks"],
+        base_revision=row["base_revision"],
+        requester=row["requester"],
+    )
 
 
 def _finding_key(finding: HealthFinding) -> tuple[str, str]:
@@ -239,6 +269,10 @@ class SetupProposalService:
                 "invalid_summary", f"summary must be at most {MAX_SUMMARY_CHARS} characters"
             )
         try:
+            refuse_secret_text(text, "summary")
+        except SetupOperationError as exc:
+            raise SetupProposalError("invalid_summary", str(exc)) from exc
+        try:
             operations = parse_operations(changes)
         except SetupOperationError as exc:
             raise SetupProposalError("invalid_operation", str(exc)) from exc
@@ -276,7 +310,7 @@ class SetupProposalService:
             "requester": requester_wire,
             "requester_agent_id": agent_id,
             "base_revision": base_revision,
-            "content_hash": proposal_hash(proposal_id, operations, base_revision, requester_wire),
+            "content_hash": "",
             "created_at": now,
             "expires_at": now + PROPOSAL_TTL_MS,
             "decided_at": None,
@@ -285,6 +319,7 @@ class SetupProposalService:
             "result": {"warnings": preview.warnings},
             "updated_at": now,
         }
+        row["content_hash"] = _hash_of_row(row)
         inserted = await self._storage.insert_setup_proposal_if_room(
             row, agent_id=agent_id, now_ms=now, limit=MAX_PENDING_PER_AGENT
         )
@@ -340,9 +375,7 @@ class SetupProposalService:
                 f"proposal {proposal_id} is already {row['status']}",
                 details={"status": row["status"]},
             )
-        recomputed = proposal_hash(
-            row["id"], row["operations"], row["base_revision"], row["requester"]
-        )
+        recomputed = _hash_of_row(row)
         if not (
             isinstance(content_hash, str)
             and hmac.compare_digest(content_hash, row["content_hash"])
@@ -442,6 +475,11 @@ class SetupProposalService:
                 details={"status": row["status"]},
             )
         note = " ".join(str(reason or "").split())[:MAX_SUMMARY_CHARS] or None
+        if note is not None:
+            try:
+                refuse_secret_text(note, "reason")
+            except SetupOperationError as exc:
+                raise SetupProposalError("invalid_reason", str(exc)) from exc
         view = await self._finish(
             row,
             from_status="pending",

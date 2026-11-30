@@ -258,26 +258,42 @@ a list of typed changes that are applied together or not at all.
 
 Filing never writes config. The change is checked against a copy of the config:
 an unknown agent, a taken id, a route another rule already has, an unknown role
-or a field outside the list is refused at once. The exact diff and plain-language
-risk notes are computed from the config, not from the agent's words; for example
+or a field outside the list is refused at once. Free text (`summary`, `name`,
+`description`, `comment`) that holds a credential is refused too; the refusal
+names the field, never the value. The exact diff and plain-language risk notes are
+computed from the config, not from the agent's words; for example
 `moves telegram group=-100 from main to ops` or `widens session access: visibility
-self -> all`. The proposal then waits as `pending` for 30 minutes, and an agent has
-at most five pending at a time. The agent tells the user it is waiting for their
+self -> all`. A route with no `peer_id` says it takes every message on its channel.
+Moving a chat is a `binding.remove` and a `binding.add` of the same `match` in one
+proposal; the note then says it moves the chat. Clearing an agent's `allow_agents`
+(`null`) is flagged as a widening, and a change to `allow_pairs` is judged by the
+pairs it allows: an empty list allows every pair, so naming one narrows it. The
+proposal then waits as `pending` for 30 minutes, and an agent has at most five
+pending at a time. The agent tells the user it is waiting for their
 approval; the operator decides it through the `setup.proposals.*` RPCs (see
 [`cli.md`](cli.md#setup-proposals-setupproposals)).
 
 The operator sees the summary, the diff, the risks, the agents and channels
-affected, and the requesting agent and session. Approving applies the change
-through the same registry that `agentos agents` uses, records
+affected, and the requesting agent and session. The content hash that an approval
+must present covers the summary, the operations, the diff, the risks, the base
+config revision and the requester. It binds what the operator read and catches a
+stored row changed after that, so a stale or tampered approval is refused. It is
+not authentication: it proves nothing about who presses approve. Approving applies
+the change through the same registry that `agentos agents` uses, records
 `created_via = "agent_proposal"` and `created_by` = the requesting agent, and
 keeps the decision on the proposal. Agent and routing changes take effect after a
 gateway restart; the result says so. Approval is refused when the content hash
-does not match, the proposal expired or was already decided, the config changed
-since it was filed (the proposal fails and the agent must propose again), or the
-change would leave an error-level doctor finding. A failed write changes nothing.
+does not match, the proposal expired or was already decided, or the change would
+leave an error-level doctor finding. The config is checked again just before it is
+written: if it changed in the file during the approval, the proposal fails as
+`stale_revision` and the config is left as it was. A failed write changes nothing.
+A gateway that stops while it applies an approved proposal marks it `interrupted`
+at its next start; the requester is told to check the config.
 
-The outcome is posted into the requesting chat as a notice. The notice asks for
-nothing and cannot decide anything: a decision is an operator RPC (see
+The outcome is posted into the requesting chat as a notice. The notice is fixed
+wording with the proposal id, its status and the number of changes. It never
+repeats the summary or any text the agent wrote, and it asks for nothing and cannot
+decide anything: a decision is an operator RPC (see
 [`cli.md`](cli.md#setup-proposals-setupproposals)), refused on every connection an
 agent holds, including the exec window of a turn that a wake, a cron job or a
 queued message started. `propose_setup` is not available to subagents.

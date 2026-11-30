@@ -32,6 +32,7 @@ _ERROR_CODES: dict[str, str] = {
     "apply_failed": "setup.apply_failed",
     "invalid_operation": "setup.invalid_operation",
     "invalid_summary": "setup.invalid_summary",
+    "invalid_reason": "setup.invalid_reason",
     "too_many_pending": "setup.too_many_pending",
     "invalid_status": "setup.invalid_status",
 }

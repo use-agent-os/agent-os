@@ -1822,13 +1822,23 @@ but not decide them until it presents a proof). Read-only calls are refused on
 an agent's connection the same way.
 
 Refusals carry `details.reason`: `setup.hash_mismatch`, `setup.already_decided`,
-`setup.expired` (30 minutes after filing), `setup.stale_revision` (the config
-changed since filing; the proposal becomes `failed` and the agent proposes again),
-`setup.doctor_error`, `setup.apply_failed` (the write failed and nothing changed),
-`setup.invalid_operation`, `setup.too_many_pending`.
+`setup.expired` (30 minutes after filing; a claim at or after the expiry instant
+is refused), `setup.stale_revision` (the config changed since filing, or while the
+proposal was being applied; the proposal becomes `failed` and the agent proposes
+again), `setup.doctor_error`, `setup.apply_failed` (the write failed and nothing
+changed; a gateway that stopped mid-apply marks the proposal `failed` with
+`result.error.code` `interrupted` at its next start, and the config may need a
+look),
+`setup.invalid_operation`, `setup.invalid_summary` (also when the summary holds a
+credential), `setup.invalid_reason` (a deny reason that holds a credential),
+`setup.too_many_pending`. Not a refusal but a proposal result: `interrupted` in
+`result.error.code` (see below).
 
-Events on the Control surface: `setup.proposal.created` and
-`setup.proposal.decided`, each `{proposal}` with the same shape as `get`.
+Events: `setup.proposal.created` and `setup.proposal.decided`, each `{proposal}`
+with the same shape as `get`. They go only to operator connections: Control
+connections with no agent binding. A Control connection that proves no operator
+secret (`unbound`, the loopback console today) does not receive them, because it
+cannot decide a proposal either.
 
 `--job-kind` picks what fires: `reminder` (delivers `--text` verbatim, no LLM),
 `script` (runs a file, no LLM), `agent_turn` (the agent runs `--text` as a

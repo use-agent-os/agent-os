@@ -97,6 +97,24 @@ def _short(exc: Exception) -> str:
     return str(exc)
 
 
+#: Free text the operator reads and the config keeps. A credential does not belong in it.
+FREE_TEXT_FIELDS = frozenset({"name", "description", "comment"})
+
+
+def refuse_secret_text(value: str, field: str) -> None:
+    """Refuse *value* when it carries a credential: the redactor would change it.
+
+    The message names the field, never the value, so it cannot repeat the secret.
+    """
+    from agentos.redact import redact_sensitive_text
+
+    if redact_sensitive_text(value, force=True) != value:
+        raise SetupOperationError(
+            f"{field} looks like it holds a secret or token; keep credentials out of "
+            "setup proposals"
+        )
+
+
 def _text(item: dict[str, Any], key: str, *, required: bool = False) -> str | None:
     value = item.get(key)
     if value is None:
@@ -110,6 +128,8 @@ def _text(item: dict[str, Any], key: str, *, required: bool = False) -> str | No
         if required:
             raise SetupOperationError(f"{key} is required")
         return None
+    if key in FREE_TEXT_FIELDS:
+        refuse_secret_text(text, key)
     return text
 
 
@@ -570,6 +590,7 @@ def assess_risks(
     """
     notes: list[str] = []
     old_rules = {_match_key(b.match.model_dump(exclude_none=True)): b for b in before.bindings}
+    added = {_match_key(op["match"]) for op in operations if op["op"] == "binding.add"}
     for operation in operations:
         kind = operation["op"]
         if kind == "binding.add":
@@ -581,14 +602,25 @@ def assess_risks(
                     f"to {operation['agent_id']}"
                 )
             else:
-                notes.append(f"changes which agent answers {_describe_match(match)}")
+                notes.append(
+                    f"changes which agent answers {_describe_match(match)}{_scope_note(match)}"
+                )
         elif kind == "binding.remove":
-            notes.append(f"stops routing {_describe_match(operation['match'])}")
+            # A move is a remove and an add of the same match; the add says it.
+            if _match_key(operation["match"]) not in added:
+                notes.append(f"stops routing {_describe_match(operation['match'])}")
         elif kind == "agent.set":
             notes.extend(_agent_set_risks(before, after, operation, requester))
         elif kind == "session_access.set":
             notes.extend(_session_access_risks(before, after))
     return list(dict.fromkeys(notes))
+
+
+def _scope_note(match: dict[str, Any]) -> str:
+    """A route with no peer routes every message on its channel (or account)."""
+    if "peer_id" in match:
+        return ""
+    return " (no chat named, so every message on the channel)"
 
 
 def _agent_set_risks(
@@ -604,12 +636,18 @@ def _agent_set_risks(
         notes.append(f"changes the requesting agent's own definition ({agent_id})")
     old_allow = _allow(old)
     new_allow = _allow(new)
-    if new_allow != old_allow and new_allow is not None:
-        added = [name for name in new_allow if name not in (old_allow or [])]
-        if "*" in new_allow and "*" not in (old_allow or []):
-            notes.append(f"lets {agent_id} hand work to any agent")
-        elif added:
-            notes.append(f"lets {agent_id} hand work to {', '.join(added)}")
+    if new_allow != old_allow:
+        if new_allow is None:
+            # Unset is unrestricted for a caller with no policy narrowing: clearing a
+            # list widens it. An explicit "*" already reaches every agent.
+            if old_allow is not None and "*" not in old_allow:
+                notes.append(f"lets {agent_id} hand work to any agent (allow_agents cleared)")
+        else:
+            added = [name for name in new_allow if name not in (old_allow or [])]
+            if "*" in new_allow and "*" not in (old_allow or []):
+                notes.append(f"lets {agent_id} hand work to any agent")
+            elif added:
+                notes.append(f"lets {agent_id} hand work to {', '.join(added)}")
     old_skills = old.skills
     new_skills = new.skills
     if old_skills is not None and (new_skills is None or set(new_skills) > set(old_skills)):
@@ -632,6 +670,28 @@ def _allow(entry: AgentEntryConfig) -> list[str] | None:
     return entry.subagents.allow_agents if entry.subagents is not None else None
 
 
+#: Stands for every agent id no config names. It can only match a ``*`` pair.
+_OTHER_AGENT = "*other*"
+
+
+def _reach(access: SessionAccessConfig, agents: list[str]) -> set[tuple[str, str]]:
+    """The ordered agent pairs *access* lets reach each other, among *agents*.
+
+    Empty ``allow_pairs`` means every pair (while ``agent_to_agent`` is on); a
+    non-empty list allows only its pairs, ``*`` matching any agent.
+    """
+    if not access.agent_to_agent:
+        return set()
+    pairs = [tuple(pair) for pair in access.allow_pairs]
+    return {
+        (source, dest)
+        for source in agents
+        for dest in agents
+        if source != dest
+        and (not pairs or any(s in ("*", source) and d in ("*", dest) for s, d in pairs))
+    }
+
+
 def _session_access_risks(before: GatewayConfig, after: GatewayConfig) -> list[str]:
     old, new = before.session_access, after.session_access
     notes: list[str] = []
@@ -639,9 +699,12 @@ def _session_access_risks(before: GatewayConfig, after: GatewayConfig) -> list[s
         notes.append(f"widens session access: visibility {old.visibility} -> {new.visibility}")
     if new.agent_to_agent and not old.agent_to_agent:
         notes.append("lets agents reach sessions of other agents")
-    old_pairs = {tuple(pair) for pair in old.allow_pairs}
-    new_pairs = {tuple(pair) for pair in new.allow_pairs}
-    if new_pairs != old_pairs and (not old_pairs or new_pairs > old_pairs or not new_pairs):
+    # Every agent the configs name, plus one stand-in for all the others.
+    named = {entry.id for entry in before.agents} | {entry.id for entry in after.agents}
+    for pair in [*old.allow_pairs, *new.allow_pairs]:
+        named.update(name for name in pair if name != "*")
+    agents = [*sorted(named), _OTHER_AGENT]
+    if _reach(new, agents) - _reach(old, agents):
         notes.append("widens which agent pairs may reach each other")
     return notes
 

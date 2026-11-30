@@ -107,13 +107,17 @@ async def propose_setup(summary: str, changes: list[dict[str, Any]]) -> str:
     if service is None:
         raise ToolError("Setup proposals are not available in this gateway")
     ctx = current_tool_context.get()
+    if ctx is None:
+        # Fail closed: a filing with no caller would be booked to main, and main
+        # is the agent the operator trusts most.
+        raise ToolError("propose_setup needs the calling agent's context; nothing was filed")
     try:
         view = await service.propose(
             summary=summary,
             changes=changes,
-            agent_id=ctx.agent_id if ctx is not None else "main",
-            session_key=ctx.session_key if ctx is not None else None,
-            caller_kind=ctx.caller_kind.value if ctx is not None else None,
+            agent_id=ctx.agent_id,
+            session_key=ctx.session_key,
+            caller_kind=ctx.caller_kind.value,
         )
     except ValueError as exc:
         raise ToolError(str(exc)) from exc

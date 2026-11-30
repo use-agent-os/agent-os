@@ -122,3 +122,15 @@ async def test_without_a_service_the_tool_says_so(monkeypatch: pytest.MonkeyPatc
 
     with pytest.raises(ToolError, match="not available"):
         await _call(summary="x", changes=[{"op": "session_access.set", "visibility": "all"}])
+
+
+async def test_without_a_tool_context_nothing_is_filed(service: SimpleNamespace) -> None:
+    assert current_tool_context.get() is None
+
+    with pytest.raises(ToolError, match="nothing was filed"):
+        await setup_tool.propose_setup(
+            summary="Route the group",
+            changes=[{"op": "session_access.set", "visibility": "all"}],
+        )
+
+    assert await service.svc.list_proposals() == []

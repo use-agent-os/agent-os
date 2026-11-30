@@ -666,3 +666,131 @@ async def test_a_proposal_left_approved_by_a_stopped_gateway_is_failed_at_boot(
     assert provenance["status"] == "failed"
     assert env.cfg.agents == []
     assert await env.service.reconcile_interrupted() == []
+
+
+# ── Events go to the operator only (F4) ─────────────────────────────────────
+
+
+async def test_setup_events_reach_only_proved_operator_connections(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agentos.gateway.access import ConnectionSurface
+    from agentos.gateway.agent_surface import AgentBinding
+
+    sent: list[tuple[str, str]] = []
+
+    class Conn:
+        def __init__(self, name: str, **access: Any) -> None:
+            self.name = name
+            self.access = SimpleNamespace(**access)
+
+        async def send_event(self, event: str, payload: Any) -> None:
+            sent.append((self.name, event))
+
+    conns = [
+        Conn("operator", admitted=True, surface=ConnectionSurface.CONTROL, agent=None),
+        Conn(
+            "unbound-console",
+            admitted=True,
+            surface=ConnectionSurface.CONTROL,
+            agent=AgentBinding(via="unbound"),
+        ),
+        Conn(
+            "agent-token",
+            admitted=True,
+            surface=ConnectionSurface.CONTROL,
+            agent=AgentBinding(via="token"),
+        ),
+        Conn("channel", admitted=True, surface=ConnectionSurface.CHANNEL, agent=None),
+        Conn("not-admitted", admitted=False, surface=ConnectionSurface.CONTROL, agent=None),
+    ]
+    monkeypatch.setattr(
+        "agentos.gateway.websocket.get_registry",
+        lambda: SimpleNamespace(all=lambda: conns),
+    )
+
+    await sp.broadcast_to_operators(sp.EVENT_CREATED, {"proposal": {}})
+
+    assert sent == [("operator", sp.EVENT_CREATED)]
+
+
+# ── What the approval hash covers (F6) ──────────────────────────────────────
+
+
+async def test_the_hash_refuses_a_stored_row_changed_after_it_was_shown(
+    env: SimpleNamespace,
+) -> None:
+    view = await _file(env, [await _create_ops()], summary="Set up research")
+    shown = view["contentHash"]
+
+    for name, value in (
+        ("summary", "Something else entirely"),
+        ("risks", ["a risk the operator never read"]),
+        ("changes", []),
+    ):
+        await env.storage.transition_setup_proposal(
+            view["id"],
+            from_status="pending",
+            to_status="pending",
+            now_ms=env.clock.now,
+            fields={name: value},
+        )
+        with pytest.raises(sp.SetupProposalError) as tampered:
+            await _approve(env, view, content_hash=shown)
+        assert tampered.value.code == "hash_mismatch", name
+        await env.storage.transition_setup_proposal(
+            view["id"],
+            from_status="pending",
+            to_status="pending",
+            now_ms=env.clock.now,
+            fields={name: view[name] if name != "changes" else view["changes"]},
+        )
+    assert (await env.service.get(view["id"]))["status"] == "pending"
+
+
+def test_the_hash_moves_with_each_field_it_is_meant_to_bind() -> None:
+    requester = {"agentId": "main", "sessionKey": "agent:main:chat-1", "callerKind": "agent"}
+    base = {
+        "summary": "Set up",
+        "operations": [{"op": "agent.create", "agent_id": "research"}],
+        "changes": [{"path": "agents.research", "before": None, "after": {}}],
+        "risks": ["note"],
+        "base_revision": "sha256:a",
+        "requester": requester,
+    }
+    first = sp.proposal_hash("sp_1", **base)
+
+    variants = [
+        {"summary": "Set up two"},
+        {"operations": [{"op": "agent.create", "agent_id": "writer"}]},
+        {"changes": []},
+        {"risks": []},
+        {"base_revision": "sha256:b"},
+        {"requester": {**requester, "agentId": "ops"}},
+        {"requester": {**requester, "sessionKey": "agent:main:chat-2"}},
+        {"requester": {**requester, "callerKind": "subagent"}},
+    ]
+    hashes = {sp.proposal_hash("sp_1", **{**base, **change}) for change in variants}
+
+    assert len(hashes) == len(variants)
+    assert first not in hashes
+
+
+# ── Credentials stay out of free text (F13) ─────────────────────────────────
+
+
+async def test_a_summary_or_reason_that_holds_a_credential_is_refused(
+    env: SimpleNamespace,
+) -> None:
+    with pytest.raises(sp.SetupProposalError) as leaked:
+        await _file(env, [await _create_ops()], summary="Use key sk-proj-abcdefghijklmnopqrstuvwx")
+    assert leaked.value.code == "invalid_summary"
+    assert "sk-proj" not in leaked.value.message
+
+    view = await _file(env, [await _create_ops()])
+    with pytest.raises(sp.SetupProposalError) as reason:
+        await env.service.deny(
+            view["id"], reason="token ghp_abcdefghijklmnopqrstuvwxyz0123456789", decider=DECIDER
+        )
+    assert reason.value.code == "invalid_reason"
+    assert (await env.service.get(view["id"]))["status"] == "pending"

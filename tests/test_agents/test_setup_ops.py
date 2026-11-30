@@ -311,3 +311,90 @@ async def test_an_op_naming_an_unknown_agent_is_refused_with_its_position() -> N
     with pytest.raises(SetupOperationError, match=r"change 2 \(binding.add\)"):
         async with registry.batch():
             await apply_operations(registry, ops, requester=MAIN, seeded=[])
+
+
+async def test_clearing_an_allow_list_is_a_widening() -> None:
+    cfg = GatewayConfig()
+    registry = AgentRegistry(cfg, persist_changes=False)
+    await registry.create_agent(agent_id="ops")
+    await registry.update_agent("ops", subagents={"allow_agents": ["research"]})
+    ops = parse_operations([{"op": "agent.set", "agent_id": "ops", "allow_agents": None}])
+    after = cfg.model_copy(deep=True)
+    await apply_operations(
+        AgentRegistry(after, persist_changes=False), ops, requester=MAIN, seeded=[], dry_run=True
+    )
+
+    risks = assess_risks(cfg, ops, requester=MAIN, after=after)
+
+    assert "lets ops hand work to any agent (allow_agents cleared)" in risks
+
+
+async def test_pair_lists_are_judged_by_the_pairs_they_allow() -> None:
+    cfg = GatewayConfig()
+    registry = AgentRegistry(cfg, persist_changes=False)
+    await registry.create_agent(agent_id="ops")
+    await registry.create_agent(agent_id="research")
+
+    def risks_of(old_pairs: list[list[str]], new_pairs: list[list[str]]) -> list[str]:
+        before = cfg.model_copy(deep=True)
+        before.session_access.allow_pairs = old_pairs
+        ops = parse_operations([{"op": "session_access.set", "allow_pairs": new_pairs}])
+        after = before.model_copy(deep=True)
+        after.session_access.allow_pairs = new_pairs
+        return assess_risks(before, ops, requester=MAIN, after=after)
+
+    # Empty means every pair: naming one pair narrows, so it is not a risk.
+    assert risks_of([], [["ops", "research"]]) == []
+    # Swapping the pair reaches a pair the old list did not allow: a widening.
+    assert "widens which agent pairs may reach each other" in risks_of(
+        [["ops", "research"]], [["research", "ops"]]
+    )
+    # A wildcard source reaches every agent for that destination.
+    assert "widens which agent pairs may reach each other" in risks_of(
+        [["ops", "research"]], [["*", "research"]]
+    )
+    # The same list, written again, is nothing new.
+    assert risks_of([["ops", "research"]], [["ops", "research"]]) == []
+
+
+async def test_a_route_without_a_chat_says_it_takes_every_message() -> None:
+    cfg = GatewayConfig()
+    await AgentRegistry(cfg, persist_changes=False).create_agent(agent_id="ops")
+    ops = parse_operations(
+        [{"op": "binding.add", "agent_id": "ops", "match": {"channel": "telegram"}}]
+    )
+
+    risks = assess_risks(cfg, ops, requester=MAIN, after=cfg)
+
+    assert any("every message on the channel" in note for note in risks)
+
+
+async def test_a_move_keeps_only_the_move_note() -> None:
+    cfg = GatewayConfig()
+    registry = AgentRegistry(cfg, persist_changes=False)
+    await registry.create_agent(agent_id="ops")
+    match = {"channel": "telegram", "peer_kind": "group", "peer_id": "-100"}
+    await registry.add_binding(agent_id="main", match=match)
+    ops = parse_operations(
+        [
+            {"op": "binding.remove", "match": match},
+            {"op": "binding.add", "agent_id": "ops", "match": match},
+        ]
+    )
+
+    assert assess_risks(cfg, ops, requester=MAIN, after=cfg) == [
+        "moves telegram group=-100 from main to ops"
+    ]
+
+
+def test_a_free_text_field_holding_a_credential_is_refused_by_name() -> None:
+    with pytest.raises(SetupOperationError, match="description looks like it holds a secret"):
+        parse_operations(
+            [
+                {
+                    "op": "agent.create",
+                    "agent_id": "research",
+                    "description": "use sk-proj-abcdefghijklmnopqrstuvwx for the calls",
+                }
+            ]
+        )
