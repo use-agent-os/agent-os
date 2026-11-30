@@ -50,13 +50,15 @@ describe('subagent status mapping', () => {
     }
     for (const [raw, status] of Object.entries(cases)) expect(subagentStatus(raw)).toBe(status)
     expect(subagentStatus(undefined)).toBe('done')
-    expect(subagentStatus('something-new')).toBe('done')
+    expect(subagentStatus('something-new')).toBe('failed')
   })
 
   it('maps a sessions.children row, keeping a timeout as the detail', () => {
     const child = childFromWire({
       key: 'agent:researcher:subagent:a1b2c3d4',
       agent_id: 'researcher',
+      agent_name: 'Researcher',
+      duration_ms: 133_000,
       label: 'Survey the open issues about flaky CI and list the top three causes',
       status: 'failed',
       task_status: 'timeout',
@@ -67,12 +69,14 @@ describe('subagent status mapping', () => {
     expect(child).toEqual({
       key: 'agent:researcher:subagent:a1b2c3d4',
       agentId: 'researcher',
+      agentName: 'Researcher',
       label: 'Survey the open issues about flaky CI and list the top three causes',
       status: 'failed',
       detail: 'timeout',
       createdAt: 1796014000000,
       startedAt: 1796014010000,
       endedAt: 1796014143000,
+      durationMs: 133_000,
     })
     expect(childFromWire({ key: 'agent:main:subagent:x', status: 'done' }).label).toBe(
       'subagent · x',
@@ -130,6 +134,8 @@ describe('childDurationMs', () => {
   const base = {
     key: 'k',
     agentId: 'main',
+    agentName: null,
+    durationMs: null,
     label: 'l',
     detail: null,
     createdAt: 1_000,
@@ -143,6 +149,23 @@ describe('childDurationMs', () => {
     expect(childDurationMs({ ...base, status: 'failed' }, 999_999)).toBe(48_000)
     expect(childDurationMs({ ...base, status: 'cancelled', endedAt: null }, 9)).toBeNull()
     expect(childDurationMs({ ...base, status: 'queued' }, 10_000)).toBeNull()
+  })
+
+  it('prefers the gateway’s duration for a finished child and ticks a running one', () => {
+    expect(childDurationMs({ ...base, status: 'done', durationMs: 61_000 }, 999_999)).toBe(61_000)
+    expect(
+      childDurationMs({ ...base, status: 'running', endedAt: null, durationMs: 5 }, 12_000),
+    ).toBe(10_000)
+  })
+
+  it('strips bidi controls from a label and an agent name', () => {
+    const child = childFromWire({
+      key: 'agent:main:subagent:x',
+      label: 'invoice\u202Efdp.exe\u2066',
+      agent_name: '\u202EEvil',
+    })
+    expect(child.label).toBe('invoicefdp.exe')
+    expect(child.agentName).toBe('Evil')
   })
 
   it('counts from the creation time when the start is unknown', () => {

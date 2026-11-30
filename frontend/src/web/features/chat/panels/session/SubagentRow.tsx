@@ -45,23 +45,26 @@ export function SubagentRow({ child, now }: { child: SubagentChild; now: number 
   const status = statusLabel(child)
   const elapsed = childDurationMs(child, now)
   const duration = elapsed === null ? null : formatDuration(elapsed)
+  const agent = child.agentName ?? child.agentId
+  // The avatar is decorative; the agent's name rides on the row's own name.
+  const named = child.agentName ? `${child.label} (${child.agentName})` : child.label
   const name =
     duration === null
-      ? t('webSession.sessionSubagentRowQueued', { label: child.label, status })
-      : t('webSession.sessionSubagentRow', { label: child.label, status, duration })
+      ? t('webSession.sessionSubagentRowQueued', { label: named, status })
+      : t('webSession.sessionSubagentRow', { label: named, status, duration })
   return (
     <Link
       to={sessionKeyToPath(child.key)}
       aria-label={name}
-      title={`${child.label}\n${status}${child.agentId ? ` · ${child.agentId}` : ''}`}
+      title={`${child.label}\n${status}${agent ? ` · ${agent}` : ''}`}
       data-status={child.status}
       className="ws-subagent target"
     >
       <span className="ws-subagent-avatar" aria-hidden>
         <AgentAvatar size={24} />
-        <span className="ws-subagent-badge" data-status={child.status}>
+        <span className="ws-subagent-badge motion-status" data-status={child.status}>
           {child.status === 'running' ? (
-            <span className="ws-subagent-pulse status-dot motion-status" data-live />
+            <span className="ws-subagent-core" />
           ) : (
             <BadgeIcon status={child.status} />
           )}

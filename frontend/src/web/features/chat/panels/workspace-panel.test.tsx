@@ -593,7 +593,7 @@ describe('Session tab', () => {
       }),
     ).toHaveAttribute('href', '/chat/main/subagent/a1')
     expect(
-      within(panel()).getByRole('button', { name: /^Changes: 943 lines added, 0 removed/ }),
+      within(panel()).getByRole('button', { name: /^Changes \+943, show the changed files$/ }),
     ).toBeInTheDocument()
     const stored = JSON.parse(localStorage.getItem(PANEL_LAYOUT_PREFIX + KEY) ?? '{}') as {
       tabs?: { kind: string }[]

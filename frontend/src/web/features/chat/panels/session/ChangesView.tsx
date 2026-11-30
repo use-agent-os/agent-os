@@ -1,8 +1,8 @@
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { ArrowLeft, FileDiff, FileWarning, GitCompare, RefreshCw } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { useRpc } from '@/app/providers'
-import { t } from '@/i18n'
+import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webSession'
 import { highlightSource } from '@/lib/code-highlight'
 import { cn } from '@/lib/utils'
@@ -16,11 +16,15 @@ import {
   changesReason,
   count,
   fileId,
+  fileSignature,
   firstFile,
+  formatBytes,
+  shownPath,
   type ChangedFileWire,
   type ChangeStatus,
   type FileDiffWire,
 } from './changes'
+import { plain } from './text'
 import { diffQueryKey, type SessionChanges } from './use-session-children'
 
 /** Side by side from this width; the list sits above the diff below it. */
@@ -77,7 +81,9 @@ function FileRow({
   onSelect(): void
 }) {
   const status = changeStatus(file.status)
-  const { dir, name } = splitPath(file.path)
+  const path = shownPath(file)
+  const { dir, name } = splitPath(path)
+  const from = file.old_path ? plain(file.old_path) : null
   const counts = file.binary
     ? t('webSession.changesBinary')
     : t('webSession.changesFileCounts', { added: count(file.added), removed: count(file.removed) })
@@ -86,14 +92,10 @@ function FileRow({
       type="button"
       aria-current={selected || undefined}
       aria-label={`${t('webSession.changesFileLabel', {
-        path: file.path,
+        path,
         status: STATUS_LABEL[status](),
       })}. ${counts}`}
-      title={
-        file.old_path
-          ? `${file.path}\n${t('webSession.changesRenamedFrom', { path: file.old_path })}`
-          : file.path
-      }
+      title={from ? `${path}\n${t('webSession.changesRenamedFrom', { path: from })}` : path}
       onClick={onSelect}
       className="ws-change-file target"
     >
@@ -123,18 +125,10 @@ function FileRow({
   )
 }
 
-function DiffBody({
-  sessionKey,
-  file,
-  computedAt,
-}: {
-  sessionKey: string
-  file: ChangedFileWire
-  computedAt: unknown
-}) {
+function DiffBody({ sessionKey, file }: { sessionKey: string; file: ChangedFileWire }) {
   const rpc = useRpc()
   const query = useQuery({
-    queryKey: diffQueryKey(sessionKey, fileId(file), computedAt),
+    queryKey: diffQueryKey(sessionKey, fileId(file), fileSignature(file)),
     enabled: !file.binary,
     queryFn: async () => {
       await rpc.waitForConnection()
@@ -144,11 +138,16 @@ function DiffBody({
         ...(file.root ? { root: file.root } : {}),
       })
     },
+    // The open diff stays on screen, scroll and all, while a changed file's is read again.
+    placeholderData: keepPreviousData,
     staleTime: 30_000,
     retry: false,
   })
   const text = query.data?.text ?? ''
   const html = useMemo(() => highlightSource(text, 'diff'), [text])
+  const shownBytes = useMemo(() => new TextEncoder().encode(text).length, [text])
+  const path = shownPath(file)
+  const totalBytes = query.data?.total_bytes
 
   if (file.binary || query.data?.binary) {
     return (
@@ -209,12 +208,17 @@ function DiffBody({
       {query.data?.truncated ? (
         <p role="note" className="ws-note ws-changes-note">
           <FileWarning aria-hidden />
-          {t('webSession.changesTruncated')}
+          {typeof totalBytes === 'number' && totalBytes > shownBytes
+            ? t('webSession.changesTruncatedOf', {
+                shown: formatBytes(shownBytes),
+                total: formatBytes(totalBytes),
+              })
+            : t('webSession.changesTruncated')}
         </p>
       ) : null}
       <div
         role="region"
-        aria-label={t('webSession.changesDiff', { path: file.path })}
+        aria-label={t('webSession.changesDiff', { path })}
         tabIndex={0}
         className="ws-code ws-diff scroll-contained"
       >
@@ -332,20 +336,15 @@ export function ChangesView({
         <div className="ws-changes-diff">
           {selected ? (
             <>
-              <p className="ws-changes-diff-path" title={selected.path}>
-                {selected.path}
+              <p className="ws-changes-diff-path" title={shownPath(selected)}>
+                {shownPath(selected)}
                 {selected.old_path ? (
                   <span className="ws-change-dir">
-                    {` · ${t('webSession.changesRenamedFrom', { path: selected.old_path })}`}
+                    {` · ${t('webSession.changesRenamedFrom', { path: plain(selected.old_path) })}`}
                   </span>
                 ) : null}
               </p>
-              <DiffBody
-                key={fileId(selected)}
-                sessionKey={sessionKey}
-                file={selected}
-                computedAt={summary.computed_at}
-              />
+              <DiffBody key={fileId(selected)} sessionKey={sessionKey} file={selected} />
             </>
           ) : (
             <EmptyState size="sm" icon={<FileDiff />} title={t('webSession.changesSelect')} />
@@ -366,11 +365,11 @@ export function ChangesView({
           <p className="ws-viewer-name">{t('webSession.changesTitle')}</p>
           {summary && summary.available !== false ? (
             <p className="ws-viewer-meta">
-              {t('webSession.changesSummary', {
-                files: count(summary.files_changed),
+              {tPlural('webSession.changesSummary', count(summary.files_changed), {
                 added: count(summary.added),
                 removed: count(summary.removed),
               })}
+              {summary.partial ? ` · ${t('webSession.sessionChangesPartial')}` : null}
             </p>
           ) : null}
         </div>

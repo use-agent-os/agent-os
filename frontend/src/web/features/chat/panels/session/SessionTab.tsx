@@ -65,8 +65,16 @@ function ChangesRow({
   const added = count(summary.added)
   const removed = count(summary.removed)
   const available = summary.available !== false
+  const partial = available && summary.partial === true
+  // The accessible name starts with the visible text: "Changes +83 −6".
   const label = available
-    ? t('webSession.sessionChangesLabel', { added, removed })
+    ? [
+        removed > 0
+          ? t('webSession.sessionChangesLabelBoth', { added, removed })
+          : t('webSession.sessionChangesLabelAdded', { added }),
+        ...(partial ? [t('webSession.sessionChangesPartial')] : []),
+        t('webSession.sessionChangesShow'),
+      ].join(', ')
     : t('webSession.sessionChangesNoneLabel', { state: idleState(summary) })
   return (
     <button
@@ -74,12 +82,16 @@ function ChangesRow({
       type="button"
       onClick={onOpen}
       aria-label={label}
+      title={partial ? t('webSession.sessionChangesPartialHint') : undefined}
       className="ws-session-row ws-session-row--action target"
     >
       <Diff aria-hidden className="ws-session-row-icon" />
       <span className="ws-session-row-label">{t('webSession.sessionChanges')}</span>
       {available ? (
         <span className="ws-session-counts" aria-hidden>
+          {partial ? (
+            <span className="ws-session-row-note">{t('webSession.sessionChangesPartial')}</span>
+          ) : null}
           <span className="ws-count-added">+{added}</span>
           {removed > 0 ? <span className="ws-count-removed">−{removed}</span> : null}
         </span>
@@ -127,13 +139,17 @@ function SubagentsBody({ list, active }: { list: SessionChildren; active: boolea
   const now = useNow(active && running)
   const more = useRef<HTMLButtonElement>(null)
   const { hasMore, loadMore } = list
+  const autoLoaded = useRef(false)
 
-  // The next page loads as its button scrolls into view (or when it is pressed).
+  // The page after the first loads as its button scrolls into view; after
+  // that one, it takes a press (a long list does not read itself in whole).
   useEffect(() => {
     const node = more.current
     if (!hasMore || !node || typeof IntersectionObserver === 'undefined') return
     const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) loadMore()
+      if (autoLoaded.current || !entries.some((entry) => entry.isIntersecting)) return
+      autoLoaded.current = true
+      loadMore()
     })
     observer.observe(node)
     return () => observer.disconnect()
@@ -180,7 +196,7 @@ function SubagentsBody({ list, active }: { list: SessionChildren; active: boolea
             <button
               ref={more}
               type="button"
-              onClick={loadMore}
+              onClick={() => loadMore()}
               disabled={list.loadingMore}
               className="ws-session-more target"
             >
@@ -204,11 +220,17 @@ function SubagentsBody({ list, active }: { list: SessionChildren; active: boolea
  * on a gateway that cannot count them); Subagents lists the runs it spawned,
  * each opening its own session.
  */
-export function SessionTab({ sessionKey, active }: ToolTabProps) {
+export function SessionTab(props: ToolTabProps) {
+  // Another session starts from the overview, with its own picked file and pages.
+  return <SessionTabBody key={props.sessionKey} {...props} />
+}
+
+function SessionTabBody({ sessionKey, active }: ToolTabProps) {
   const changes = useSessionChanges(sessionKey, active)
   const list = useSessionChildren(sessionKey, active)
   const [view, setView] = useState<'overview' | 'changes'>('overview')
   const changesRow = useRef<HTMLButtonElement>(null)
+  const root = useRef<HTMLDivElement>(null)
   const returning = useRef(false)
   const envHeading = useId()
   const subHeading = useId()
@@ -219,6 +241,15 @@ export function SessionTab({ sessionKey, active }: ToolTabProps) {
     returning.current = false
     changesRow.current?.focus()
   }, [view])
+
+  // The changes went away under the open view: land on the overview, not on nothing.
+  const lost = view === 'changes' && !changes.supported
+  useEffect(() => {
+    if (!lost) return
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the view follows an external capability (the gateway stopped answering), and focus must move with it
+    setView('overview')
+    root.current?.focus()
+  }, [lost])
 
   if (view === 'changes' && changes.supported) {
     return (
@@ -244,7 +275,7 @@ export function SessionTab({ sessionKey, active }: ToolTabProps) {
 
   const live = list.children.filter((child) => isLive(child.status)).length
   return (
-    <div className="ws-session">
+    <div ref={root} tabIndex={-1} className="ws-session">
       {changes.supported ? (
         <section aria-labelledby={envHeading} className="ws-session-group">
           <h3 id={envHeading} className="ws-session-heading">

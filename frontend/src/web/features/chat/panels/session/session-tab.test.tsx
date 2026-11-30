@@ -2,6 +2,7 @@ import '@/test/web'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { useState } from 'react'
 import { useLocation } from 'react-router'
 import { FakeRpc } from '@/test/fake-rpc'
 import { renderRoutes } from '@/test/render-web'
@@ -9,7 +10,8 @@ import { RpcError } from '@/lib/ws-rpc'
 import type { ChildRowWire } from './children'
 import type { ChangesSummaryWire } from './changes'
 import { SessionTab } from './SessionTab'
-import { EVENT_SETTLE_MS } from './use-session-children'
+import { CHANGES_REFRESH_MS, EVENT_SETTLE_MS } from './use-session-children'
+import { SESSIONS_REFRESH_MS } from '@/web/shell/session-data'
 
 // The rows and payloads follow the real examples of sessions.children,
 // checkpoints.summary and checkpoints.diff (gateway PR #4078).
@@ -133,6 +135,7 @@ function rows() {
 afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
 })
 
 describe('Session tab: subagents', () => {
@@ -147,7 +150,7 @@ describe('Session tab: subagents', () => {
       }),
     )
     const changes = await screen.findByRole('button', {
-      name: 'Changes: 943 lines added, 12 removed. Show the changed files.',
+      name: 'Changes +943 −12, show the changed files',
     })
     expect(within(changes).getByText('+943')).toBeInTheDocument()
     expect(within(changes).getByText('−12')).toBeInTheDocument()
@@ -193,8 +196,10 @@ describe('Session tab: subagents', () => {
     ] as const) {
       expect(row).toHaveAttribute('data-status', status)
     }
-    // Running gets the live dot (which reduced motion slows to a breathe).
-    expect(running!.querySelector('.status-dot[data-live].motion-status')).not.toBeNull()
+    // Running gets the pulsing badge (which reduced motion slows to a breathe).
+    expect(
+      running!.querySelector('.ws-subagent-badge.motion-status[data-status="running"]'),
+    ).not.toBeNull()
   })
 
   it('says so when the session has no subagents', async () => {
@@ -332,7 +337,7 @@ describe('Session tab: live updates', () => {
     })
     renderTab(rpc)
     await waitFor(() => expect(rows()).toHaveLength(1))
-    expect(rpc.callsTo('sessions.subscribe')).toHaveLength(1)
+    await waitFor(() => expect(rpc.callsTo('sessions.subscribe')).toHaveLength(1))
     const running = () => rows()[0]!.querySelector('.ws-subagent-time')!.textContent
     const before = running()
     await act(() => vi.advanceTimersByTimeAsync(3_000))
@@ -381,12 +386,12 @@ describe('Session tab: live updates', () => {
     const rpc = sessionRpc({ children: [child('a1')] })
     const view = renderTab(rpc)
     await waitFor(() => expect(rows()).toHaveLength(1))
-    expect(rpc.callsTo('sessions.subscribe')).toHaveLength(1)
+    await waitFor(() => expect(rpc.callsTo('sessions.subscribe')).toHaveLength(1))
     // A reconnect asks again.
     act(() => rpc.emit('_hello', {}))
     await waitFor(() => expect(rpc.callsTo('sessions.subscribe')).toHaveLength(2))
     view.unmount()
-    expect(rpc.callsTo('sessions.unsubscribe')).toHaveLength(1)
+    await waitFor(() => expect(rpc.callsTo('sessions.unsubscribe')).toHaveLength(1))
   })
 })
 
@@ -394,7 +399,7 @@ describe('Session tab: changes', () => {
   async function openChanges(rpc: FakeRpc) {
     const user = userEvent.setup()
     renderTab(rpc)
-    await user.click(await screen.findByRole('button', { name: /^Changes: / }))
+    await user.click(await screen.findByRole('button', { name: /^Changes / }))
     return user
   }
 
@@ -428,7 +433,7 @@ describe('Session tab: changes', () => {
 
     // Back to the overview, focus on the row that opened it.
     await user.click(screen.getByRole('button', { name: 'Session' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: /^Changes: / })).toHaveFocus())
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Changes / })).toHaveFocus())
   })
 
   it('says when a diff was cut at the gateway’s cap', async () => {
@@ -466,7 +471,7 @@ describe('Session tab: changes', () => {
       },
     })
     renderTab(rpc)
-    const row = await screen.findByRole('button', { name: `Changes: ${state}. Show details.` })
+    const row = await screen.findByRole('button', { name: `Changes ${state}, show details` })
     expect(within(row).queryByText('+0')).toBeNull()
     fireEvent.click(row)
     expect(await screen.findByRole('heading', { name: title })).toBeInTheDocument()
@@ -475,7 +480,7 @@ describe('Session tab: changes', () => {
 
   it('hides the removed count when nothing was removed', async () => {
     renderTab(sessionRpc({ summary: { ...SUMMARY, added: 5, removed: 0 } }))
-    const row = await screen.findByRole('button', { name: /^Changes: 5 lines added, 0 removed/ })
+    const row = await screen.findByRole('button', { name: /^Changes \+5, show the changed files$/ })
     expect(within(row).getByText('+5')).toBeInTheDocument()
     expect(within(row).queryByText(/−/)).toBeNull()
   })
@@ -487,5 +492,394 @@ describe('Session tab: changes', () => {
     await waitFor(() =>
       expect(rpc.callsTo('checkpoints.summary').at(-1)).toEqual({ key: PARENT, refresh: true }),
     )
+  })
+})
+
+function rpcError(code: string, details?: Record<string, unknown>): RpcError {
+  return Object.assign(new RpcError(`${code} refused`), { code, details })
+}
+
+function pagedChildren(total: number) {
+  const all = Array.from({ length: total }, (_, i) => child(String(i).padStart(3, '0')))
+  return (p: Record<string, unknown>) => {
+    const offset = Number(p.offset ?? 0)
+    const page = all.slice(offset, offset + Number(p.limit ?? 100))
+    return {
+      key: PARENT,
+      children: page,
+      count: page.length,
+      total,
+      offset,
+      has_more: offset + page.length < total,
+    }
+  }
+}
+
+function setVisibility(state: 'visible' | 'hidden') {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: state })
+  act(() => {
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+}
+
+describe('Session tab: another session', () => {
+  it('starts the new session on the overview, with nothing picked', async () => {
+    const OTHER = 'agent:main:webchat:other'
+    const rpc = sessionRpc()
+    function Switch() {
+      const [key, setKey] = useState(PARENT)
+      return (
+        <>
+          <button onClick={() => setKey(OTHER)}>switch</button>
+          <SessionTab sessionKey={key} agentId="main" active />
+        </>
+      )
+    }
+    renderRoutes([{ path: '/', element: <Switch /> }], { rpc })
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: /^Changes / }))
+    await user.click(await screen.findByRole('button', { name: /^logo\.png/ }))
+    expect(await screen.findByRole('heading', { name: 'Binary file' })).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'switch' }))
+    expect(await screen.findByRole('heading', { name: 'Environment' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Session' })).toBeNull()
+    await user.click(await screen.findByRole('button', { name: /^Changes / }))
+    // The first file is selected again, not logo.png.
+    const files = within(await screen.findByRole('list', { name: 'Changed files' })).getAllByRole(
+      'button',
+    )
+    expect(files[0]).toHaveAttribute('aria-current', 'true')
+    expect(rpc.callsTo('sessions.children').at(-1)).toMatchObject({ key: OTHER })
+  })
+})
+
+describe('Session tab: refused and missing', () => {
+  it('shows a refusal as an error with Retry, not as a missing method', async () => {
+    const rpc = sessionRpc({
+      children: () => {
+        throw rpcError('FORBIDDEN', { code: 'session.read_forbidden', reason: 'agent_scope' })
+      },
+      summary: () => {
+        throw rpcError('FORBIDDEN', { code: 'session.read_forbidden', reason: 'agent_scope' })
+      },
+    })
+    renderTab(rpc)
+    expect(await screen.findByText('Couldn’t load the subagents')).toBeInTheDocument()
+    expect(screen.getByText('Couldn’t load the workspace changes')).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: /retry/i })).toHaveLength(2)
+    // Not folded into the session-list fallback.
+    expect(screen.queryByText(/Listed from recent sessions/)).toBeNull()
+    // A refusal is asked once, not retried.
+    expect(rpc.callsTo('sessions.children')).toHaveLength(1)
+  })
+})
+
+describe('Session tab: the clock and the poll', () => {
+  it('shows a child that started after the tab opened from its start, and stops while hidden', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const rpc = sessionRpc({ children: [child('d')] })
+    let list = [child('d')]
+    rpc.handle('sessions.children', () => ({
+      key: PARENT,
+      children: structuredClone(list),
+      total: list.length,
+      offset: 0,
+      has_more: false,
+    }))
+    renderTab(rpc)
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    // No child runs: no clock. A minute passes, then one starts just now.
+    await act(() => vi.advanceTimersByTimeAsync(60_000))
+    list = [...list, child('r', { status: 'running', started_at: Date.now(), ended_at: null })]
+    act(() => rpc.emit('session.event.subagent_completion', { session_key: PARENT }))
+    await act(() => vi.advanceTimersByTimeAsync(EVENT_SETTLE_MS + 10))
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    // Not "1m 0s" from a stale clock.
+    expect(rows()[1]!.querySelector('.ws-subagent-time')).toHaveTextContent(/^[01]s$/)
+
+    setVisibility('hidden')
+    const shown = rows()[1]!.querySelector('.ws-subagent-time')!.textContent
+    const children = rpc.callsTo('sessions.children').length
+    const summaries = rpc.callsTo('checkpoints.summary').length
+    const lists = rpc.callsTo('sessions.list').length
+    await act(() => vi.advanceTimersByTimeAsync(60_000))
+    expect(rows()[1]!.querySelector('.ws-subagent-time')!.textContent).toBe(shown)
+    expect(rpc.callsTo('sessions.children')).toHaveLength(children)
+    expect(rpc.callsTo('checkpoints.summary')).toHaveLength(summaries)
+    expect(rpc.callsTo('sessions.list')).toHaveLength(lists)
+
+    setVisibility('visible')
+    await act(() => vi.advanceTimersByTimeAsync(SESSIONS_REFRESH_MS + 1_000))
+    expect(rows()[1]!.querySelector('.ws-subagent-time')!.textContent).not.toBe(shown)
+  })
+
+  it('polls the first page only, and reads the others on demand', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const rpc = sessionRpc({ children: pagedChildren(250) })
+    renderTab(rpc)
+    await waitFor(() => expect(rows()).toHaveLength(100))
+    await userEvent
+      .setup({ advanceTimers: vi.advanceTimersByTime })
+      .click(screen.getByRole('button', { name: 'Show more' }))
+    await waitFor(() => expect(rows()).toHaveLength(200))
+    const before = rpc.callsTo('sessions.children').length
+    await act(() => vi.advanceTimersByTimeAsync(SESSIONS_REFRESH_MS * 2 + 100))
+    const polled = rpc.callsTo('sessions.children').slice(before)
+    expect(polled.length).toBeGreaterThanOrEqual(2)
+    expect(polled.every((p) => p.offset === 0)).toBe(true)
+    // Still 200 rows: the later pages were kept.
+    expect(rows()).toHaveLength(200)
+  })
+})
+
+describe('Session tab: Show more', () => {
+  it('loads one page by itself on scrolling into view, then waits for a press', async () => {
+    const instances: { cb: (entries: { isIntersecting: boolean }[]) => void }[] = []
+    class FakeObserver {
+      constructor(public cb: (entries: { isIntersecting: boolean }[]) => void) {
+        instances.push(this)
+      }
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+    }
+    vi.stubGlobal('IntersectionObserver', FakeObserver)
+    try {
+      const rpc = sessionRpc({ children: pagedChildren(350) })
+      renderTab(rpc)
+      await waitFor(() => expect(rows()).toHaveLength(100))
+      const seen = () => instances.at(-1)!.cb([{ isIntersecting: true }])
+      act(seen)
+      await waitFor(() => expect(rows()).toHaveLength(200))
+      // The button is in view again after the second page: still no third.
+      act(seen)
+      await new Promise((r) => setTimeout(r, 50))
+      expect(rows()).toHaveLength(200)
+      expect(rpc.callsTo('sessions.children').filter((p) => p.offset === 200)).toHaveLength(0)
+      await userEvent.click(screen.getByRole('button', { name: 'Show more' }))
+      await waitFor(() => expect(rows()).toHaveLength(300))
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+})
+
+describe('Session tab: gateway fields', () => {
+  it('names the agent and prefers the gateway’s duration for a finished child', async () => {
+    renderTab(
+      sessionRpc({
+        children: [
+          child('a', {
+            agent_id: 'researcher',
+            agent_name: 'Researcher',
+            ended_at: T0 + 999_000,
+            duration_ms: 61_000,
+          }),
+        ],
+      }),
+    )
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    expect(rows()[0]).toHaveAccessibleName('Child a (Researcher), Done, 1m 01s. Open session')
+    expect(rows()[0]).toHaveAttribute('title', expect.stringContaining('Researcher'))
+  })
+
+  it('shows the display path of a multi-root session, never the host root', async () => {
+    const files = [
+      {
+        path: 'src/a.py',
+        status: 'modified',
+        added: 1,
+        removed: 0,
+        binary: false,
+        root: '/home/op/api',
+        root_label: 'api',
+        display_path: 'api/src/a.py',
+      },
+      {
+        path: 'src/a.py',
+        status: 'added',
+        added: 3,
+        removed: 0,
+        binary: false,
+        root: '/home/op/web',
+        root_label: 'web',
+        display_path: 'web/src/a.py',
+      },
+    ]
+    const rpc = sessionRpc({ summary: { ...SUMMARY, files, files_changed: 2 } })
+    const user = userEvent.setup()
+    renderTab(rpc)
+    await user.click(await screen.findByRole('button', { name: /^Changes / }))
+    const list = await screen.findByRole('list', { name: 'Changed files' })
+    const buttons = within(list).getAllByRole('button')
+    expect(buttons.map((b) => b.getAttribute('aria-label'))).toEqual([
+      'api/src/a.py, Modified. 1 added, 0 removed',
+      'web/src/a.py, Added. 3 added, 0 removed',
+    ])
+    await user.click(buttons[1]!)
+    expect(await screen.findByRole('region', { name: 'Diff of web/src/a.py' })).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('/home/op')
+    // The request keeps the bare path and the root.
+    expect(rpc.callsTo('checkpoints.diff').at(-1)).toEqual({
+      key: PARENT,
+      path: 'src/a.py',
+      root: '/home/op/web',
+    })
+  })
+
+  it('says the changes may be incomplete when the gateway could not read every workspace', async () => {
+    const user = userEvent.setup()
+    renderTab(sessionRpc({ summary: { ...SUMMARY, partial: true } }))
+    const row = await screen.findByRole('button', {
+      name: /^Changes \+943 −12, may be incomplete, show the changed files$/,
+    })
+    expect(within(row).getByText('may be incomplete')).toBeInTheDocument()
+    await user.click(row)
+    expect(await screen.findByText(/3 files · \+943 −12 · may be incomplete/)).toBeInTheDocument()
+  })
+
+  it('says how much of a cut diff is shown when the gateway gives the total', async () => {
+    const rpc = sessionRpc({
+      diff: (p) => ({
+        available: true,
+        path: p.path,
+        binary: false,
+        text: DIFF_TEXT,
+        truncated: true,
+        total_bytes: 3 * 1024 * 1024,
+      }),
+    })
+    const user = userEvent.setup()
+    renderTab(rpc)
+    await user.click(await screen.findByRole('button', { name: /^Changes / }))
+    expect(await screen.findByRole('note')).toHaveTextContent(
+      `The diff is too long to show in full: showing the first ${new TextEncoder().encode(DIFF_TEXT).length} B of 3 MiB.`,
+    )
+  })
+
+  it('names the count in the singular for one file', async () => {
+    const user = userEvent.setup()
+    renderTab(
+      sessionRpc({ summary: { ...SUMMARY, files_changed: 1, files: SUMMARY.files!.slice(0, 1) } }),
+    )
+    await user.click(await screen.findByRole('button', { name: /^Changes / }))
+    expect(await screen.findByText('1 file · +943 −12')).toBeInTheDocument()
+  })
+
+  it('strips bidi controls from a path it shows and keeps the raw one for the request', async () => {
+    const tricky = 'invoice‮fdp.exe'
+    const rpc = sessionRpc({
+      summary: {
+        ...SUMMARY,
+        files_changed: 1,
+        files: [{ path: tricky, status: 'added', added: 1, removed: 0, binary: false, root: '/w' }],
+      },
+    })
+    const user = userEvent.setup()
+    renderTab(rpc)
+    await user.click(await screen.findByRole('button', { name: /^Changes / }))
+    const file = await screen.findByRole('button', { name: /^invoicefdp\.exe, Added/ })
+    expect(file.getAttribute('aria-label')).not.toMatch(/[‪-‮⁦-⁩]/)
+    expect(file.getAttribute('title')).not.toMatch(/[‪-‮⁦-⁩]/)
+    await screen.findByRole('region', { name: 'Diff of invoicefdp.exe' })
+    expect(rpc.callsTo('checkpoints.diff')).toEqual([{ key: PARENT, path: tricky, root: '/w' }])
+  })
+
+  it('says a file is gone when the gateway answers checkpoints.unknown_path', async () => {
+    const rpc = sessionRpc({
+      diff: () => {
+        throw rpcError('NOT_FOUND', { code: 'checkpoints.unknown_path' })
+      },
+    })
+    const user = userEvent.setup()
+    renderTab(rpc)
+    await user.click(await screen.findByRole('button', { name: /^Changes / }))
+    expect(await screen.findByText('Couldn’t load the diff')).toBeInTheDocument()
+    expect(screen.getByText(/no longer among the changes/)).toBeInTheDocument()
+  })
+})
+
+describe('Session tab: an open diff while the summary refreshes', () => {
+  it('keeps the diff and its scroll when the summary is recomputed with the same counts', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let computed = T0
+    const rpc = sessionRpc({
+      summary: () => ({ ...structuredClone(SUMMARY), computed_at: (computed += 10_000) }),
+    })
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderTab(rpc)
+    await user.click(await screen.findByRole('button', { name: /^Changes / }))
+    const diff = await screen.findByRole('region', { name: 'Diff of src/app.py' })
+    await waitFor(() => expect(diff.querySelector('.hljs-addition')).not.toBeNull())
+    diff.scrollTop = 40
+
+    const summaries = rpc.callsTo('checkpoints.summary').length
+    await act(() => vi.advanceTimersByTimeAsync(CHANGES_REFRESH_MS * 2 + 100))
+    expect(rpc.callsTo('checkpoints.summary').length).toBeGreaterThan(summaries)
+    // Same element, no skeleton, no second diff request.
+    expect(screen.getByRole('region', { name: 'Diff of src/app.py' })).toBe(diff)
+    expect(diff.scrollTop).toBe(40)
+    expect(document.querySelector('[aria-busy="true"]')).toBeNull()
+    expect(rpc.callsTo('checkpoints.diff')).toHaveLength(1)
+  })
+
+  it('keeps the old diff on screen while a changed file’s is read again', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let added = 2
+    let release: () => void = () => {}
+    let gate: Promise<void> | null = null
+    const rpc = sessionRpc({
+      summary: () => {
+        const s = structuredClone(SUMMARY)
+        s.files![0]!.added = added
+        return s
+      },
+      diff: async (p) => {
+        if (gate) await gate
+        return {
+          available: true,
+          path: p.path,
+          binary: false,
+          text: DIFF_TEXT,
+          truncated: false,
+        }
+      },
+    })
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderTab(rpc)
+    await user.click(await screen.findByRole('button', { name: /^Changes / }))
+    const diff = await screen.findByRole('region', { name: 'Diff of src/app.py' })
+    await waitFor(() => expect(diff.querySelector('.hljs-addition')).not.toBeNull())
+
+    added = 5
+    gate = new Promise<void>((resolve) => (release = resolve))
+    await act(() => vi.advanceTimersByTimeAsync(CHANGES_REFRESH_MS + 100))
+    await waitFor(() => expect(rpc.callsTo('checkpoints.diff')).toHaveLength(2))
+    expect(screen.getByRole('region', { name: 'Diff of src/app.py' })).toBe(diff)
+    expect(document.querySelector('[aria-busy="true"]')).toBeNull()
+    release()
+  })
+})
+
+describe('Session tab: the changes go away under the open view', () => {
+  it('returns to the overview and puts focus on it when checkpoints.summary goes missing', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let missing = false
+    const rpc = sessionRpc({
+      summary: () => {
+        if (missing) throw methodNotFound('checkpoints.summary')
+        return structuredClone(SUMMARY)
+      },
+    })
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderTab(rpc)
+    await user.click(await screen.findByRole('button', { name: /^Changes / }))
+    expect(await screen.findByRole('button', { name: 'Session' })).toBeInTheDocument()
+    missing = true
+    await act(() => vi.advanceTimersByTimeAsync(CHANGES_REFRESH_MS + 100))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Session' })).toBeNull())
+    expect(screen.queryByRole('heading', { name: 'Environment' })).toBeNull()
+    expect(screen.getByRole('heading', { name: /^Subagents/ }).closest('.ws-session')).toHaveFocus()
   })
 })

@@ -3,6 +3,7 @@
 // whose parent is this session, folded into one shape. Pure; the hook that
 // fetches them is in use-session-children.ts.
 import { sessionRunStatus } from '@/views/sessions/logic'
+import { plain } from './text'
 import { keyLabel, sessionAgent, sessionParent, type SessionRow } from '@/web/shell/session-list'
 
 /** The five states a row renders (the gateway folds timeout and abandoned into failed). */
@@ -20,6 +21,8 @@ export const SUBAGENT_STATUSES: readonly SubagentStatus[] = [
 export interface ChildRowWire {
   key: string
   agent_id?: string | null
+  /** The name `agents.list` shows; null when unknown. */
+  agent_name?: string | null
   runtime?: string | null
   label?: string | null
   status?: string | null
@@ -28,6 +31,8 @@ export interface ChildRowWire {
   created_at?: number | null
   started_at?: number | null
   ended_at?: number | null
+  /** Started to ended (or to the gateway's now while running). */
+  duration_ms?: number | null
 }
 
 export interface ChildrenPageWire {
@@ -41,6 +46,8 @@ export interface ChildrenPageWire {
 export interface SubagentChild {
   key: string
   agentId: string
+  /** The agent's display name, when the gateway gave one. */
+  agentName: string | null
   label: string
   status: SubagentStatus
   /** The task's own status when it says more than `status` (timeout, abandoned). */
@@ -48,6 +55,8 @@ export interface SubagentChild {
   createdAt: number | null
   startedAt: number | null
   endedAt: number | null
+  /** The gateway's own duration, for a finished child. */
+  durationMs: number | null
 }
 
 /** The gateway's task and session states, folded into the five a row shows. */
@@ -70,9 +79,10 @@ const STATUS_OF: Record<string, SubagentStatus> = {
   killed: 'cancelled',
 }
 
-/** A raw status as one of the five; anything unknown reads as done (it is not running). */
+/** A raw status as one of the five; a name it does not know reads as failed, as the gateway folds it, and none as done. */
 export function subagentStatus(raw: unknown): SubagentStatus {
-  return STATUS_OF[String(raw ?? '').toLowerCase()] ?? 'done'
+  const name = String(raw ?? '').toLowerCase()
+  return name ? (STATUS_OF[name] ?? 'failed') : 'done'
 }
 
 /** Task states worth naming beside the folded one ("Failed (timed out)"). */
@@ -89,6 +99,11 @@ function ms(value: unknown): number | null {
   return n < 10_000_000_000 ? n * 1000 : n
 }
 
+function duration(value: unknown): number | null {
+  const n = typeof value === 'number' ? value : NaN
+  return Number.isFinite(n) && n >= 0 ? n : null
+}
+
 const LABEL_CHARS = 80
 
 function clip(text: string): string {
@@ -102,12 +117,14 @@ export function childFromWire(row: ChildRowWire): SubagentChild {
   return {
     key: row.key,
     agentId: String(row.agent_id ?? ''),
-    label: String(row.label ?? '').trim() || keyLabel(row.key),
+    agentName: plain(String(row.agent_name ?? '')).trim() || null,
+    label: plain(String(row.label ?? '')).trim() || keyLabel(row.key),
     status,
     detail: DETAILED.has(task) ? task : null,
     createdAt: ms(row.created_at),
     startedAt: ms(row.started_at),
     endedAt: isLive(status) ? null : ms(row.ended_at),
+    durationMs: isLive(status) ? null : duration(row.duration_ms),
   }
 }
 
@@ -134,7 +151,7 @@ export function childFromSessionRow(row: SessionRow): SubagentChild {
     typeof origin.task === 'string'
       ? (origin.task.split('\n').find((line) => line.trim()) ?? '')
       : ''
-  const label = clip(name || firstLine || String(origin.label ?? '')) || keyLabel(row.key)
+  const label = clip(plain(name || firstLine || String(origin.label ?? ''))) || keyLabel(row.key)
   const raw = sessionRunStatus(row)
   const status = subagentStatus(raw)
   const active = (row.active_task || row.activeTask || null) as TaskSummary | null
@@ -143,12 +160,14 @@ export function childFromSessionRow(row: SessionRow): SubagentChild {
   return {
     key: row.key,
     agentId: sessionAgent(row),
+    agentName: null,
     label,
     status,
     detail: DETAILED.has(raw) ? raw : null,
     createdAt: ms(task?.created_at) ?? ms(row.created_at),
     startedAt: ms(task?.started_at),
     endedAt: isLive(status) ? null : ms(last?.finished_at),
+    durationMs: null,
   }
 }
 
@@ -164,13 +183,15 @@ export function childrenFromSessionList(
 }
 
 /**
- * How long a child has run, in ms: to now while it runs, to its end once it
- * ended; null while it is queued or when it never started.
+ * How long a child has run, in ms: to now while it runs; once it ended the
+ * gateway's own figure, else its end; null while it is queued or when it
+ * never started.
  */
 export function childDurationMs(child: SubagentChild, now: number): number | null {
   if (child.status === 'queued') return null
   const start = child.startedAt ?? child.createdAt
   if (start === null) return null
   if (child.status === 'running') return Math.max(0, now - start)
+  if (child.durationMs !== null) return child.durationMs
   return child.endedAt === null ? null : Math.max(0, child.endedAt - start)
 }
