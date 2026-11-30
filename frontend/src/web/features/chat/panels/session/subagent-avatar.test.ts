@@ -59,12 +59,12 @@ describe('avatarFor', () => {
       ].map((key) => avatarId(avatarFor(key))),
     ).toEqual([
       'teal-round-antenna-dots-o',
-      'blue-dome-twin-bars-smile',
-      'pink-square-antenna-arcs-flat',
-      'green-round-none-cyclops-o',
+      'coral-dome-twin-bars-smile',
+      'orange-square-antenna-arcs-flat',
+      'blue-round-none-cyclops-o',
     ])
     expect(avatarSvg(avatarFor('agent:main:subagent:e5f6a7b8'))).toMatchInlineSnapshot(
-      `"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><rect width="24" height="24" rx="7.2" fill="#558fdb"/><path d="M9 7.8V4.8M15 7.8V4.8" fill="none" stroke="#eff6ff" stroke-width="1.4" stroke-linecap="round"/><path d="M7.75 4.3a1.25 1.25 0 1 0 2.5 0a1.25 1.25 0 1 0 -2.5 0zM13.75 4.3a1.25 1.25 0 1 0 2.5 0a1.25 1.25 0 1 0 -2.5 0z" fill="#eff6ff"/><path d="M5 17.4V14a7 7 0 0 1 14 0v3.4a1.6 1.6 0 0 1-1.6 1.6H6.6A1.6 1.6 0 0 1 5 17.4z" fill="#eff6ff"/><path d="M9.1 9.4h0a0.9 0.9 0 0 1 0.9 0.9v2a0.9 0.9 0 0 1 -0.9 0.9h0a0.9 0.9 0 0 1 -0.9 -0.9v-2a0.9 0.9 0 0 1 0.9 -0.9zM14.9 9.4h0a0.9 0.9 0 0 1 0.9 0.9v2a0.9 0.9 0 0 1 -0.9 0.9h0a0.9 0.9 0 0 1 -0.9 -0.9v-2a0.9 0.9 0 0 1 0.9 -0.9z" fill="#0c2648"/><path d="M10.2 14.9q1.8 1.8 3.6 0" fill="none" stroke="#0c2648" stroke-width="1.2" stroke-linecap="round"/></svg>"`,
+      `"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><rect width="24" height="24" rx="7.2" fill="#d16b65"/><path d="M9 7.8V4.8M15 7.8V4.8" fill="none" stroke="#fff2f0" stroke-width="1.4" stroke-linecap="round"/><path d="M7.75 4.3a1.25 1.25 0 1 0 2.5 0a1.25 1.25 0 1 0 -2.5 0zM13.75 4.3a1.25 1.25 0 1 0 2.5 0a1.25 1.25 0 1 0 -2.5 0z" fill="#fff2f0"/><path d="M5 17.4V14a7 7 0 0 1 14 0v3.4a1.6 1.6 0 0 1-1.6 1.6H6.6A1.6 1.6 0 0 1 5 17.4z" fill="#fff2f0"/><path d="M9.1 9.4h0a0.9 0.9 0 0 1 0.9 0.9v2a0.9 0.9 0 0 1 -0.9 0.9h0a0.9 0.9 0 0 1 -0.9 -0.9v-2a0.9 0.9 0 0 1 0.9 -0.9zM14.9 9.4h0a0.9 0.9 0 0 1 0.9 0.9v2a0.9 0.9 0 0 1 -0.9 0.9h0a0.9 0.9 0 0 1 -0.9 -0.9v-2a0.9 0.9 0 0 1 0.9 -0.9z" fill="#431614"/><path d="M10.2 14.9q1.8 1.8 3.6 0" fill="none" stroke="#431614" stroke-width="1.2" stroke-linecap="round"/></svg>"`,
     )
   })
 
@@ -123,6 +123,19 @@ describe('avatarsFor', () => {
     expect(new Set([...avatars.values()].map(visible)).size).toBe(20)
     // Without the rule some of them collide.
     expect(new Set(KEYS.slice(0, 20).map((key) => visible(avatarFor(key)))).size).toBeLessThan(20)
+  })
+
+  it('gives a child another colour than the two spawned just before it', () => {
+    const avatars = avatarsFor(entries.slice(0, 20))
+    const hues = KEYS.slice(0, 20).map((key) => avatars.get(key)!.hue)
+    for (const [i, hue] of hues.entries()) {
+      expect(hues.slice(Math.max(0, i - 2), i)).not.toContain(hue)
+      // Nor the hue next door to the one right before it.
+      if (i > 0) expect([1, AVATAR_HUES.length - 1]).not.toContain(Math.abs(hue - hues[i - 1]!))
+    }
+    // What the keys draw by themselves does repeat a neighbour's colour.
+    const own = KEYS.slice(0, 20).map((key) => avatarFor(key).hue)
+    expect(own.some((hue, i) => own.slice(Math.max(0, i - 2), i).includes(hue))).toBe(true)
   })
 
   it('does not depend on the order the list is given in', () => {
@@ -186,7 +199,7 @@ describe('drawing', () => {
   })
 
   it('needs nothing from the network: plain markup with inline colours', () => {
-    const svg = avatarSvg(avatarFor(KEYS[0]!))
+    const svg = avatarSvg(avatarFor(KEYS[0]!), { badged: true })
     expect(svg.startsWith('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"')).toBe(true)
     expect(svg).toContain('aria-hidden="true"')
     expect(svg).not.toMatch(/href|url\(|<image|<use/)
