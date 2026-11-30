@@ -1371,6 +1371,25 @@ max_concurrent_children = 2
 `max_concurrent_children` and `subagent_reserved_slots` are read when the
 gateway starts; a change takes effect after a restart.
 
+### Session access and per-agent skills
+
+`[session_access]` limits which sessions an agent's session tools reach and
+which agents may spawn or message each other. The operator's CLI and web
+console are exempt; the defaults change nothing. Details:
+[Sessions](sessions.md#session-access).
+
+```toml
+[session_access]
+visibility = "all"        # all (default) | agent | tree | self
+agent_to_agent = true     # false: no cross-agent spawn, send or read
+allow_pairs = []          # [[from, to], ...]; "*" matches any; empty = every pair
+```
+
+An `[[agents]]` entry's `skills` list (`None` by default = every skill, `[]` =
+none) narrows the skills offered to that agent; see
+[Durable Agents](agents.md#per-agent-skills). Both are refused to an agent's
+own config RPC writes and take effect after a gateway restart.
+
 ### Interrupted turns
 
 A turn that a gateway restart or crash cut short is resumed on the next boot

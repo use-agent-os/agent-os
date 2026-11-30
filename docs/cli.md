@@ -1743,6 +1743,7 @@ Read: [`features/memory.md`](features/memory.md)
 ```sh
 agentos agents list
 agentos agents add research --name Research --workspace /path/to/research --model gpt-5.4-mini --description "research agent"
+agentos agents add writer --skills summarize,docx   # offer only these skills ("" = none; default: all)
 agentos agents delete research -f
 agentos agents add ops --bind telegram:personal:group=-1001234567890   # add + bind
 agentos agents bind --agent ops --channel slack --team T012345 [--account NAME] [--json]
@@ -1755,6 +1756,7 @@ agentos agents team create [--prefix P] [--coordinator ID] [--workspace-root DIR
 agentos agents unbind --agent ops --channel slack --team T012345   # exact match
 agentos agents unbind --index 2 [--agent ops --channel slack ...]  # one rule by #
 agentos agents unbind --agent ops --all
+agentos config set session_access.visibility tree   # agents' session tools: all|agent|tree|self
 agentos cron list
 agentos cron add --every 1h --text "Summarize important updates" --name hourly-summary
 agentos cron status <job-id>

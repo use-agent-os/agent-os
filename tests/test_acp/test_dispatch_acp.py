@@ -123,7 +123,7 @@ async def test_parent_wake_message_carries_stats_line(tmp_path) -> None:
         sent: list[str] = []
         original_send = rig.task_runtime.send
 
-        async def _capture(session_key, message, provenance=None, stream_event_sink=None):
+        async def _capture(session_key, message, provenance=None, stream_event_sink=None, **_kw):
             if session_key == PARENT_KEY:
                 sent.append(message)
                 from types import SimpleNamespace
@@ -139,6 +139,28 @@ async def test_parent_wake_message_carries_stats_line(tmp_path) -> None:
         assert await wait_until(lambda: bool(sent)), "parent was not woken"
         assert "Stats: runtime" in sent[-1]
         assert "Fixed the bug." in sent[-1]
+
+
+async def test_parent_wake_names_the_spawning_turn_as_its_origin(tmp_path) -> None:
+    """The wake of an ACP child is clipped to the ceiling of the turn that spawned it."""
+    async with acp_rig(tmp_path, FakeRuntime([_coding_script()])) as rig:
+        kwargs_seen: list[dict] = []
+
+        async def _capture(session_key, message, provenance=None, stream_event_sink=None, **kw):
+            if session_key == PARENT_KEY:
+                kwargs_seen.append(kw)
+                from types import SimpleNamespace
+
+                return SimpleNamespace(task_id="wake")
+            return await original_send(session_key, message, provenance=provenance)
+
+        original_send = rig.task_runtime.send
+        rig.task_runtime.send = _capture  # type: ignore[method-assign]
+        out = await _spawn(task="fix", acp_agent="claude")
+        await sessions_tool.sessions_yield()
+        await rig.task_runtime.wait(out["task_id"], timeout=5)
+        assert await wait_until(lambda: bool(kwargs_seen)), "parent was not woken"
+        assert kwargs_seen[-1].get("origin_task_id")
 
 
 async def test_timeout_fails_task_with_timeout_status(tmp_path) -> None:
@@ -385,7 +407,7 @@ async def test_user_typed_child_turn_does_not_wake_the_parent(tmp_path) -> None:
         sent: list[str] = []
         original_send = rig.task_runtime.send
 
-        async def _capture(session_key, message, provenance=None, stream_event_sink=None):
+        async def _capture(session_key, message, provenance=None, stream_event_sink=None, **_kw):
             if session_key == PARENT_KEY:
                 sent.append(message)
                 from types import SimpleNamespace
@@ -632,7 +654,7 @@ def _capture_parent_wakes(rig) -> list[str]:
     sent: list[str] = []
     original_send = rig.task_runtime.send
 
-    async def _capture(session_key, message, provenance=None, stream_event_sink=None):
+    async def _capture(session_key, message, provenance=None, stream_event_sink=None, **_kw):
         if session_key == PARENT_KEY:
             sent.append(message)
             from types import SimpleNamespace

@@ -5943,6 +5943,9 @@ class TurnRunner:
         if tool_context is not None:
             initial_metadata["channel_kind"] = tool_context.channel_kind
             initial_metadata["channel_id"] = tool_context.channel_id
+            # The skills step applies this agent's ``skills`` allowlist; a cron
+            # session key does not name the agent it runs for.
+            initial_metadata["agent_id"] = tool_context.agent_id
 
         turn = TurnContext(
             message=message,

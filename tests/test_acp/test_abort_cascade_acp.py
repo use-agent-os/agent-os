@@ -36,7 +36,7 @@ async def test_parent_abort_stops_the_acp_child_and_does_not_wake_the_parent(tmp
     async with acp_rig(tmp_path, runtime) as rig:
         woken: list[str] = []
 
-        async def _capture(session_key, message, provenance=None, stream_event_sink=None):
+        async def _capture(session_key, message, provenance=None, stream_event_sink=None, **_kw):
             if session_key == PARENT_KEY:
                 woken.append(message)
             return SimpleNamespace(task_id="wake")

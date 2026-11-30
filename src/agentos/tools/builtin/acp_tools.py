@@ -69,6 +69,15 @@ async def _authorized_session(session_key: str | None) -> Any:
         owner = parse_agent_id(session_key)
         if spawned_by != ctx.session_key and owner != (ctx.agent_id or ""):
             raise ToolError("ACP session belongs to another agent")
+    # ``[session_access]`` narrows that further (siblings under ``tree`` and
+    # ``self``). Harness sessions this one spawned stay controllable in every
+    # mode, like ``subagents`` drives its children.
+    denial = await sessions_tool.session_access_denial(
+        session_key, ctx=ctx, mgr=mgr, child_answer=True
+    )
+    if denial is not None:
+        log.info("session_access.acp_denied", target_session_key=session_key, reason=denial)
+        raise ToolError(f"Session not found: {session_key}")
     return row
 
 
@@ -160,10 +169,25 @@ async def _sessions_payload() -> dict[str, Any]:
             )
         owner = ctx.agent_id or ""
         live = [s for s in live if str(s.get("session_key", "")).startswith(f"agent:{owner}:")]
+    live_count = manager.live_count
+    if sessions_tool.session_access_applies(ctx):
+        try:
+            access_mgr = sessions_tool._get_session_manager()
+        except ToolError:
+            access_mgr = None
+        visible = []
+        for entry in live:
+            denial = await sessions_tool.session_access_denial(
+                str(entry.get("session_key", "")), ctx=ctx, mgr=access_mgr, child_answer=True
+            )
+            if denial is None:
+                visible.append(entry)
+        # The gateway-wide count would tell how busy hidden sessions are.
+        live, live_count = visible, len(visible)
     return {
         "action": "sessions",
         "available": manager.available,
-        "live_count": manager.live_count,
+        "live_count": live_count,
         "max_concurrent": manager.max_concurrent,
         "live": live,
         "children": children,
