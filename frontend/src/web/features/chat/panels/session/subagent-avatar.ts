@@ -8,14 +8,14 @@
 // markup for a client without one.
 
 /** Bump when a seed would draw differently (traits, palette, hashing). */
-export const AVATAR_VERSION = 1
+export const AVATAR_VERSION = 2
 
 /**
- * Where a status badge sits on the tile's lower right corner, the character
- * moves by this much (box units), up and to the left, so the badge covers the
- * head's corner and not the face.
+ * The character's SVG transform under a status badge. The badge and its ring
+ * take the tile's lower right corner, so the character is drawn a little
+ * smaller, towards the upper left: the whole face stays clear of the badge.
  */
-export const AVATAR_BADGE_NUDGE = { x: -1.4, y: -0.8 } as const
+export const AVATAR_BADGE_TRANSFORM = 'translate(0.9 0.5) scale(0.82)'
 
 /** The drawing's square coordinate space; shapes are laid out for a 24 px tile. */
 export const AVATAR_BOX = 24
@@ -32,16 +32,24 @@ export interface AvatarHue {
   ink: string
 }
 
-/** Eight tiles spread around the colour wheel, at one lightness and a gentle chroma. */
+/**
+ * Twelve tiles: eleven hues spread around the colour wheel and one grey. All
+ * sit in the band of lightness that reads on a light and on a dark surface;
+ * neighbouring hues differ in lightness too, which tells them apart.
+ */
 export const AVATAR_HUES: readonly AvatarHue[] = [
-  { name: 'coral', bg: '#d16b65', face: '#fff2f0', ink: '#431614' },
-  { name: 'orange', bg: '#c77731', face: '#fff2ea', ink: '#3d1c00' },
-  { name: 'amber', bg: '#ac8909', face: '#faf5e6', ink: '#312500' },
-  { name: 'green', bg: '#56a25a', face: '#edf9ed', ink: '#0b2f0e' },
-  { name: 'teal', bg: '#0aa39c', face: '#e7faf8', ink: '#012d2b' },
-  { name: 'blue', bg: '#4493d8', face: '#eef6fe', ink: '#022847' },
-  { name: 'violet', bg: '#907dd6', face: '#f5f4fe', ink: '#281f45' },
-  { name: 'pink', bg: '#c46ba0', face: '#fff1f8', ink: '#3d162e' },
+  { name: 'rose', bg: '#d15579', face: '#fff0f3', ink: '#3e1822' },
+  { name: 'coral', bg: '#e2654f', face: '#fff0ed', ink: '#3f1a13' },
+  { name: 'orange', bg: '#cf7f0b', face: '#fdf2e8', ink: '#3a1f00' },
+  { name: 'bronze', bg: '#9a7d0b', face: '#f9f4e7', ink: '#302500' },
+  { name: 'lime', bg: '#7f9d06', face: '#f2f7e9', ink: '#222b04' },
+  { name: 'green', bg: '#059e50', face: '#ecf8ef', ink: '#0a2f17' },
+  { name: 'teal', bg: '#128f84', face: '#e8f9f6', ink: '#032d29' },
+  { name: 'sky', bg: '#009ec3', face: '#e8f8fd', ink: '#002c38' },
+  { name: 'blue', bg: '#317fdc', face: '#edf5ff', ink: '#102743' },
+  { name: 'violet', bg: '#856fdc', face: '#f4f3ff', ink: '#262041' },
+  { name: 'orchid', bg: '#c46ec9', face: '#fbf1fb', ink: '#351b36' },
+  { name: 'slate', bg: '#7f8891', face: '#f1f5f8', ink: '#1f2730' },
 ]
 
 export const AVATAR_HEADS = ['square', 'round', 'dome', 'wide', 'bucket'] as const
@@ -92,7 +100,11 @@ function draws(seed: number): (n: number) => number {
   }
 }
 
-/** The avatar a seed draws by itself (before a list tells neighbours apart). */
+/**
+ * The avatar of a seed, and the only rule there is: nothing but the seed
+ * decides it. Not the other subagents, not their order, not how many have
+ * loaded, not which gateway method listed them.
+ */
 export function avatarFor(seed: string): AvatarSpec {
   const pick = draws(hash(seed))
   const one = <T>(list: readonly T[]): T => list[pick(list.length)] as T
@@ -113,57 +125,6 @@ export function avatarHue(spec: AvatarSpec): AvatarHue {
 /** A short stable name for an avatar: equal ids draw the same picture. */
 export function avatarId(spec: AvatarSpec): string {
   return [avatarHue(spec).name, spec.head, spec.top, spec.eyes, spec.mouth].join('-')
-}
-
-export interface AvatarEntry {
-  seed: string
-  /** Spawn order (a creation time or an index); ties fall back to the seed. */
-  order?: number | null
-}
-
-/** A stride coprime with the palette, so a stepped tile is not the hue next door. */
-const HUE_STRIDE = 3
-/** How many entries back count as neighbours, whose colour is not repeated. */
-const NEIGHBOURS = 2
-
-/**
- * The avatars of one list, by seed. Tile colour and head shape are what the
- * eye catches first, so an entry steps its hue (and nothing else) until no
- * earlier entry has the same colour and head, the two entries spawned just
- * before it have another colour, and the one right before it is not the hue
- * next door either. A rule that leaves no hue is dropped, the last one first;
- * when a head has used every hue, the entry keeps what its seed drew.
- *
- * An entry depends only on the entries spawned before it, so its avatar does
- * not change when others finish, when the list is shown in another order, or
- * when later entries (a next page) are added.
- */
-export function avatarsFor(entries: readonly AvatarEntry[]): Map<string, AvatarSpec> {
-  const ordered = [...entries].sort(
-    (a, b) => (a.order ?? 0) - (b.order ?? 0) || (a.seed < b.seed ? -1 : a.seed > b.seed ? 1 : 0),
-  )
-  const count = AVATAR_HUES.length
-  const taken = new Set<string>()
-  /** The hues of the entries just before, the nearest last. */
-  const recent: number[] = []
-  const out = new Map<string, AvatarSpec>()
-  for (const { seed } of ordered) {
-    if (out.has(seed)) continue
-    const spec = avatarFor(seed)
-    const steps = AVATAR_HUES.map((_, i) => (spec.hue + i * HUE_STRIDE) % count)
-    const free = steps.filter((hue) => !taken.has(`${hue}:${spec.head}`))
-    const fresh = free.filter((hue) => !recent.includes(hue))
-    const last = recent.at(-1)
-    const apart = fresh.filter(
-      (hue) => last === undefined || ![1, count - 1].includes(Math.abs(hue - last)),
-    )
-    spec.hue = apart[0] ?? fresh[0] ?? free[0] ?? spec.hue
-    taken.add(`${spec.hue}:${spec.head}`)
-    recent.push(spec.hue)
-    if (recent.length > NEIGHBOURS) recent.shift()
-    out.set(seed, spec)
-  }
-  return out
 }
 
 /* ── Drawing ──────────────────────────────────────────────────────────── */
@@ -220,7 +181,6 @@ const HEAD: Record<AvatarHead, HeadGeometry> = {
   },
 }
 
-/** The face sits high on the head: a status badge may cover the tile's lower right corner. */
 const EYE_Y = 11.3
 const EYE_X = [9.1, 14.9] as const
 const MOUTH_Y = 14.9
@@ -338,12 +298,11 @@ export function avatarSvg(
         : `<path d="${shape.d}" fill="${hue[shape.paint]}"/>`,
     )
     .join('')
-  const { x, y } = AVATAR_BADGE_NUDGE
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${AVATAR_BOX} ${AVATAR_BOX}" ` +
     `width="${size}" height="${size}" aria-hidden="true">` +
     `<rect width="${AVATAR_BOX}" height="${AVATAR_BOX}" rx="${AVATAR_RADIUS}" fill="${hue.bg}"/>` +
-    (badged ? `<g transform="translate(${x} ${y})">${paths}</g>` : paths) +
+    (badged ? `<g transform="${AVATAR_BADGE_TRANSFORM}">${paths}</g>` : paths) +
     `</svg>`
   )
 }

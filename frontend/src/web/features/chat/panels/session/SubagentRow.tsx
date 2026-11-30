@@ -6,7 +6,6 @@ import { sessionKeyToPath } from '@/web/shell/session-url'
 import { childDurationMs, type SubagentChild, type SubagentStatus } from './children'
 import { formatDuration } from './duration'
 import { SubagentAvatar } from './SubagentAvatar'
-import type { AvatarSpec } from './subagent-avatar'
 
 /** A literal key per state: the catalog check follows lookup tables, not templates. */
 const STATUS_LABEL: Record<SubagentStatus, () => string> = {
@@ -42,16 +41,7 @@ function BadgeIcon({ status }: { status: SubagentStatus }) {
  * ellipsis, whole in the tooltip) and how long it ran. A link to the child's
  * session, so a modified click opens it in a new tab.
  */
-export function SubagentRow({
-  child,
-  now,
-  avatar,
-}: {
-  child: SubagentChild
-  now: number
-  /** The child's avatar within its list; what its key draws by itself when not given. */
-  avatar?: AvatarSpec
-}) {
+export function SubagentRow({ child, now }: { child: SubagentChild; now: number }) {
   const status = statusLabel(child)
   const elapsed = childDurationMs(child, now)
   const duration = elapsed === null ? null : formatDuration(elapsed)
@@ -71,7 +61,7 @@ export function SubagentRow({
       className="ws-subagent target"
     >
       <span className="ws-subagent-avatar" aria-hidden>
-        <SubagentAvatar seed={child.key} avatar={avatar} badged />
+        <SubagentAvatar seed={child.key} badged />
         <span className="ws-subagent-badge motion-status" data-status={child.status}>
           {child.status === 'running' ? (
             <span className="ws-subagent-core" />

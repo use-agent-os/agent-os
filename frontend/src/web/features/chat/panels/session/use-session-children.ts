@@ -17,7 +17,6 @@ import {
   type SubagentChild,
 } from './children'
 import type { ChangesSummaryWire } from './changes'
-import { childrenQueryKey } from './child-avatars'
 
 // The Session tab's data: the session's subagents (`sessions.children`, paged;
 // the session list on a gateway without it) and its workspace changes
@@ -30,7 +29,7 @@ export const CHANGES_REFRESH_MS = 10_000
 /** Events arrive in bursts (a child starting, its task rows); one refetch per burst. */
 export const EVENT_SETTLE_MS = 250
 
-export { childrenQueryKey }
+export const childrenQueryKey = (key: string) => ['session-panel', 'children', key] as const
 export const changesQueryKey = (key: string) => ['session-panel', 'changes', key] as const
 
 /** A gateway from before a method answers METHOD_NOT_FOUND. */
@@ -199,8 +198,9 @@ export function useSessionChildren(sessionKey: string, active: boolean): Session
   const visible = usePageVisible()
   const live = active && visible
   const list = useSessionsList()
-  // A poll the gateway refused: no more asks until Retry (or another session).
-  const [pollRefused, setPollRefused] = useState(false)
+  // What a poll was refused with: an error to show, and no more asks until
+  // Retry (or another session).
+  const [pollRefusal, setPollRefusal] = useState<unknown>(null)
 
   const query = useInfiniteQuery({
     queryKey: childrenQueryKey(sessionKey),
@@ -242,7 +242,10 @@ export function useSessionChildren(sessionKey: string, active: boolean): Session
     known.current = new Set(children.map((child) => child.key))
   }, [children])
 
-  const blocked = viaRpc && (pollRefused || refused(query.error))
+  // Refused on the first load, on a refetch or on a poll: the rows on screen
+  // are no longer this caller's to see, so the error replaces them.
+  const refusal = viaRpc ? (pollRefusal ?? (refused(query.error) ? query.error : null)) : null
+  const blocked = refusal !== null
   useEffect(() => {
     if (!live || blocked) return
     const release = offers(methods, 'sessions.subscribe') ? retainSessionsSubscription(rpc) : null
@@ -275,7 +278,7 @@ export function useSessionChildren(sessionKey: string, active: boolean): Session
   // A poll asks for the first page only and swaps it in: the later pages are
   // read when they are asked for and when an event invalidates the lot.
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = query
-  const polling = live && viaRpc && !pollRefused && !refused(query.error)
+  const polling = live && viaRpc && !blocked
   useEffect(() => {
     if (!polling) return
     const id = window.setInterval(() => {
@@ -293,7 +296,7 @@ export function useSessionChildren(sessionKey: string, active: boolean): Session
           ),
         )
         .catch((error: unknown) => {
-          if (refused(error)) setPollRefused(true)
+          if (refused(error)) setPollRefusal(error)
         })
     }, SESSIONS_REFRESH_MS)
     return () => window.clearInterval(id)
@@ -312,7 +315,8 @@ export function useSessionChildren(sessionKey: string, active: boolean): Session
   const first = query.data?.pages[0]
   let phase: LoadPhase
   if (!viaRpc) phase = list.isPending ? 'loading' : list.isError && !list.data ? 'error' : 'ready'
-  else phase = query.isPending ? 'loading' : query.isError && !query.data ? 'error' : 'ready'
+  else if (query.isPending) phase = 'loading'
+  else phase = blocked || (query.isError && !query.data) ? 'error' : 'ready'
 
   return {
     children,
@@ -321,10 +325,11 @@ export function useSessionChildren(sessionKey: string, active: boolean): Session
     loadingMore: viaRpc && query.isFetchingNextPage,
     loadMore,
     phase,
-    error: viaRpc ? query.error : list.error,
+    error: viaRpc ? (refusal ?? query.error) : list.error,
     retry: () => {
-      setPollRefused(false)
-      void (viaRpc ? query.refetch() : list.refetch())
+      if (!viaRpc) return void list.refetch()
+      // The refusal stays on screen until the gateway has answered again.
+      void query.refetch().then(() => setPollRefusal(null))
     },
     retrying: viaRpc ? query.isFetching : list.isFetching,
     source: viaRpc ? 'rpc' : 'list',
