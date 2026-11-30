@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { useEffect } from 'react'
 import { MemoryRouter, useLocation, useNavigate } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { childFromSessionRow } from '@/lib/session-panel/children'
+import { childFromSessionRow, childrenFromSessionList } from '@/lib/session-panel/children'
 import type { ListedSession } from '@/lib/session-panel/session-rows'
 import { avatarFor, avatarId } from '@/lib/subagent-avatar'
 import { useSessionMarks } from '~/stores/session-marks'
@@ -41,6 +41,8 @@ function sub(key: string, parent: string, task: string, status: string, ago: num
     key,
     derived_title: key.split(':').pop(),
     updated_at: NOW - ago,
+    // Spawned in the order listed: the one active last was spawned first.
+    created_at: NOW - 60 * MIN + ago,
     parent_session_key: parent,
     origin: { kind: 'subagent', task },
     ...(live ? { active_task: { status } } : { last_task: { status } }),
@@ -176,6 +178,31 @@ describe('nesting', () => {
     expect(
       link('Launch plan review').closest<HTMLElement>('.mac-session-item')!.style.cssText,
     ).toBe('')
+  })
+
+  it('lists a session’s subagents in the order they were spawned, as its Session tab does', () => {
+    // The gateway lists newest first; the one spawned first was active last.
+    const rows = family().map((r) =>
+      r.key === C_DONE ? { ...r, updated_at: NOW, created_at: NOW - 90 * MIN } : r,
+    )
+    mount(rows)
+    fireEvent.click(twist('Launch plan review'))
+    const nested = drawn().filter((t) => t.startsWith('  '))
+    expect(nested).toEqual([
+      '  Compare pricing tiers',
+      '  Draft the migration guide',
+      '  Collect screenshots',
+      '  Benchmark cold start',
+      '  Translate the notes',
+    ])
+    const inTab = childrenFromSessionList(rows as ListedSession[], P).map((c) => `  ${c.label}`)
+    expect(nested).toEqual(inTab)
+    // Sorting the sessions another way leaves the subagents as they are.
+    act(() => useSessionView.getState().set({ ordering: 'name' }))
+    expect(drawn().filter((t) => t.startsWith('  '))).toEqual(inTab)
+    act(() => useSessionView.getState().set({ ordering: 'oldest' }))
+    expect(drawn().filter((t) => t.startsWith('  '))).toEqual(inTab)
+    expect(drawn()[0]).toBe('Weekly digest')
   })
 
   it('has no running note on a parent whose subagents have all finished', () => {

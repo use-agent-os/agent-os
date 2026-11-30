@@ -81,16 +81,27 @@ describe('the sidebar as a tree', () => {
     expect(shape(build([row('a'), child('orphan', 'not-loaded')]).shown)).toBe('a orphan')
   })
 
-  it('orders siblings by the view menu, like the rows above them', () => {
+  it('keeps a session’s subagents in spawn order, whatever the view menu sorts the sessions by', () => {
     const rows = [
-      row('p'),
-      child('old', 'p', {}, { updatedAt: NOW - 9 * MIN, title: 'zeta' }),
-      child('new', 'p', {}, { updatedAt: NOW - MIN, title: 'alpha' }),
-      child('mid', 'p', {}, { updatedAt: NOW - 5 * MIN, title: 'mu' }),
+      row('p', {}, { updatedAt: NOW - 2 * MIN, title: 'beta' }),
+      row('q', {}, { updatedAt: NOW - MIN, title: 'gamma' }),
+      // Spawned first, second, third; last active in another order, named in a third.
+      child('s1', 'p', { created_at: NOW - 30 * MIN }, { updatedAt: NOW - 5 * MIN, title: 'mu' }),
+      child('s2', 'p', { created_at: NOW - 20 * MIN }, { updatedAt: NOW - 9 * MIN, title: 'zeta' }),
+      child('s3', 'p', { created_at: NOW - 10 * MIN }, { updatedAt: NOW - MIN, title: 'alpha' }),
     ]
-    expect(shape(build(rows).shown)).toBe('p[new mid old]')
-    expect(shape(build(rows, { view: { ordering: 'oldest' } }).shown)).toBe('p[old mid new]')
-    expect(shape(build(rows, { view: { ordering: 'name' } }).shown)).toBe('p[new mid old]')
+    expect(shape(build(rows).shown)).toBe('q p[s1 s2 s3]')
+    expect(shape(build(rows, { view: { ordering: 'oldest' } }).shown)).toBe('p[s1 s2 s3] q')
+    expect(shape(build(rows, { view: { ordering: 'name' } }).shown)).toBe('p[s1 s2 s3] q')
+    // Unread first is for the sessions too, not for the subagents under one.
+    const inbox = buildSidebarTree(
+      rows,
+      { ...DEFAULT_VIEW, inbox: true },
+      { archived: new Set(), unread: new Set(['p', 's3']) },
+      new Set(),
+      '',
+    )
+    expect(shape(inbox.shown)).toBe('p[s1 s2 s3] q')
   })
 
   it('rolls a running subagent up to its ancestors: the row’s own flag, or a turn seen locally', () => {

@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { childFromSessionRow } from './session-panel/children'
+import { childFromSessionRow, childrenFromSessionList } from './session-panel/children'
 import { sessionRowLabel, type ListedSession } from './session-panel/session-rows'
 import {
   buildSessionTree,
+  compareSpawned,
   filterSessionTree,
   flattenSessionTree,
   indexSessionTree,
@@ -117,16 +118,54 @@ describe('nesting', () => {
     expect(keys.sort()).toEqual(['P', 'Q', 'R', 'S'])
   })
 
-  it('orders roots and siblings newest first, equal ones as given', () => {
+  it('orders roots newest first, equal ones as given', () => {
     const tree = nestSessions([
       row('old', { updated_at: NOW - 90 * MINUTE }),
+      row('tie1', { updated_at: NOW - 20 * MINUTE }),
       row('new', { updated_at: NOW - 5 * MINUTE }),
-      row('c1', { parentSessionKey: 'new', updated_at: NOW - 30 * MINUTE }),
-      row('c2', { parentSessionKey: 'new', updated_at: NOW - 10 * MINUTE }),
-      row('tie1', { parentSessionKey: 'new', updated_at: NOW - 20 * MINUTE }),
-      row('tie2', { parentSessionKey: 'new', updated_at: NOW - 20 * MINUTE }),
+      row('tie2', { updated_at: NOW - 20 * MINUTE }),
     ])
-    expect(shape(tree)).toBe('new[c2 tie1 tie2 c1] old')
+    expect(shape(tree)).toBe('new tie1 tie2 old')
+  })
+
+  it('orders a parent’s children as they were spawned, not by what moved last', () => {
+    const spawned = (key: string, parent: string, createdAgo: number, updatedAgo: number) =>
+      row(key, {
+        parentSessionKey: parent,
+        created_at: NOW - createdAgo * MINUTE,
+        updated_at: NOW - updatedAgo * MINUTE,
+      })
+    const rows = [
+      row('p', { updated_at: NOW }),
+      // Listed newest first, as the gateway does: the reverse of spawn order here.
+      spawned('third', 'p', 10, 1),
+      spawned('second', 'p', 20, 5),
+      spawned('first', 'p', 30, 9),
+      spawned('g2', 'second', 12, 2),
+      spawned('g1', 'second', 15, 3),
+    ]
+    expect(shape(nestSessions(rows))).toBe('p[first second[g1 g2] third]')
+    // The first one working again does not move it.
+    const busy = rows.map((r) => (r.key === 'first' ? { ...r, updated_at: NOW } : r))
+    expect(shape(nestSessions(busy))).toBe('p[first second[g1 g2] third]')
+    // The order the Session tab lists the same rows in.
+    expect(nestSessions(rows)[0]!.children.map((n) => n.row.key)).toEqual(
+      childrenFromSessionList(rows, 'p').map((c) => c.key),
+    )
+  })
+
+  it('breaks a tie in spawn time by key, and reads seconds as well as milliseconds', () => {
+    const at = (key: string, created_at: unknown) => row(key, { parentSessionKey: 'p', created_at })
+    const tree = nestSessions([
+      row('p'),
+      at('b', NOW),
+      at('a', NOW),
+      at('secs', Math.floor(NOW / 1000) - 60),
+      at('none', undefined),
+    ])
+    // A row that does not say when it was created sorts first, as the gateway's 0 does.
+    expect(shape(tree)).toBe('p[none secs a b]')
+    expect(compareSpawned(row('x', { created_at: 5 }), row('x', { created_at: 5 }))).toBe(0)
   })
 
   it('gives the same tree for the same rows, whatever order they arrive in', () => {
@@ -182,6 +221,21 @@ describe('a list with rows of its own', () => {
       access,
     )
     expect(view(tree)).toBe('z[k2 k1] a')
+  })
+
+  it('orders the children by the list’s own rule for them, the roots as given', () => {
+    const tree = buildSessionTree<Item>(
+      [
+        { id: 'z', up: null },
+        { id: 'k2', up: 'z' },
+        { id: 'a', up: null },
+        { id: 'k1', up: 'z' },
+        { id: 'k0', up: 'k2' },
+        { id: 'k9', up: 'k2' },
+      ],
+      { ...access, compareChildren: (x, y) => x.id.localeCompare(y.id) },
+    )
+    expect(view(tree)).toBe('z[k1 k2[k0 k9]] a')
   })
 
   it('lets the list keep a child out from under its parent', () => {

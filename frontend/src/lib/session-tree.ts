@@ -24,8 +24,10 @@ export interface TreeAccess<T> {
   /** The key of the session that spawned this one, if the row names it. */
   parent(row: T): string | null
   running(row: T): boolean
-  /** Order of siblings and of roots; without it they keep the order given. */
+  /** Order of the roots; without it they keep the order given. */
   compare?(a: T, b: T): number
+  /** Order of a parent's children, when it is not the roots' order. */
+  compareChildren?(a: T, b: T): number
   /** A list may keep a child out from under its parent (the desktop: one pinned, or filed elsewhere). */
   linked?(child: T, parent: T): boolean
 }
@@ -39,7 +41,9 @@ function recount<T>(node: TreeNode<T>, access: TreeAccess<T>): void {
  * Nest each row under its listed parent. A row is a root when it names no
  * parent, names itself, names a parent that is not among `rows` (outside the
  * loaded window), or would close a cycle. Every row lands in the tree exactly
- * once; equal siblings keep the order they were given in.
+ * once; equal siblings keep the order they were given in. Roots and children
+ * can be ordered differently: a list sorts its roots as its view says, and
+ * its children the way the Session tab lists them.
  */
 export function buildSessionTree<T>(rows: readonly T[], access: TreeAccess<T>): TreeNode<T>[] {
   const byKey = new Map<string, TreeNode<T>>()
@@ -69,10 +73,12 @@ export function buildSessionTree<T>(rows: readonly T[], access: TreeAccess<T>): 
       parent.children.push(node)
     } else roots.push(node)
   }
-  const compare = access.compare
-  const byOrder = compare ? (a: TreeNode<T>, b: TreeNode<T>): number => compare(a.row, b.row) : null
+  const onRows = (compare?: (a: T, b: T) => number) =>
+    compare ? (a: TreeNode<T>, b: TreeNode<T>): number => compare(a.row, b.row) : null
+  const byOrder = onRows(access.compare)
+  const byChildOrder = onRows(access.compareChildren) ?? byOrder
   const finish = (node: TreeNode<T>): void => {
-    if (byOrder) node.children.sort(byOrder)
+    if (byChildOrder) node.children.sort(byChildOrder)
     for (const child of node.children) finish(child)
     recount(node, access)
   }
@@ -163,12 +169,29 @@ export function flattenSessionTree<T>(
 
 // ── `sessions.list` rows ─────────────────────────────────────────────────────
 
-/** How the tree reads a `sessions.list` row: newest first. */
+/** When the session was created, in epoch ms (rows carry seconds or ms); 0 when the row does not say. */
+function sessionCreatedMs(row: ListedSession): number {
+  const raw = Number(row.created_at ?? row.createdAt)
+  if (!Number.isFinite(raw) || raw <= 0) return 0
+  return raw < 10_000_000_000 ? raw * 1000 : raw
+}
+
+/**
+ * Spawn order: oldest first, then by key. The order `sessions.children`
+ * answers in, so a session's subagents read the same in a session list as
+ * in its Session tab.
+ */
+export function compareSpawned(a: ListedSession, b: ListedSession): number {
+  return sessionCreatedMs(a) - sessionCreatedMs(b) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
+}
+
+/** How the tree reads a `sessions.list` row: roots newest first, children in spawn order. */
 export const LISTED_SESSION_ACCESS: TreeAccess<ListedSession> = {
   key: (row) => row.key,
   parent: sessionParent,
   running: sessionIsRunning,
   compare: (a, b) => sessionUpdatedMs(b) - sessionUpdatedMs(a),
+  compareChildren: compareSpawned,
 }
 
 /** Nest each row under its listed parent; rows without one are roots. */

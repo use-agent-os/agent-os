@@ -13,6 +13,7 @@ import {
 } from '@/lib/session-panel/session-rows'
 import {
   buildSessionTree,
+  compareSpawned,
   filterSessionTree,
   pruneSessionTree,
   type TreeAccess,
@@ -56,6 +57,9 @@ export function sessionTreeAccess(liveIds: ReadonlySet<string>): TreeAccess<Sess
     key: (row) => row.key,
     parent: (row) => sessionParent(listed(row)),
     running: (row) => row.live || liveIds.has(row.key),
+    // The view menu orders the sessions; a session's subagents keep the
+    // order they were spawned in, the Session tab's.
+    compareChildren: (a, b) => compareSpawned(listed(a), listed(b)),
     linked: (child, parent) => {
       if (isPinned(child)) return false
       const project = sessionProjectId(child.raw)

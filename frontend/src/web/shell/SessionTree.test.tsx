@@ -4,7 +4,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import { beforeEach, describe, expect, it } from 'vitest'
-import { childFromSessionRow } from '@/lib/session-panel/children'
+import { childFromSessionRow, childrenFromSessionList } from '@/lib/session-panel/children'
 import type { ListedSession } from '@/lib/session-panel/session-rows'
 import { avatarFor, avatarId } from '@/lib/subagent-avatar'
 import { renderShell, resetShellState, sessionRow, shellRpc, NOW } from '@/test/web-shell'
@@ -27,6 +27,8 @@ function sub(key: string, parent: string, task: string, status: string, ago: num
   const live = status === 'running' || status === 'queued'
   return sessionRow(key, {
     updated_at: NOW - ago,
+    // Spawned in the order listed: the one active last was spawned first.
+    created_at: NOW - 60 * MIN + ago,
     parent_session_key: parent,
     origin: { kind: 'subagent', task },
     ...(live ? { active_task: { status } } : { last_task: { status } }),
@@ -142,6 +144,26 @@ describe('a nested row', () => {
     }
     await waitFor(() => expect(avatarOf(C_DONE)).not.toBeNull())
     expect(rowLink(C_DONE).querySelector('.session-tile')).toBeNull()
+  })
+
+  it('sits among its siblings in spawn order, as in the Session tab, not newest first', async () => {
+    const user = userEvent.setup()
+    // The one spawned last is the most recently active, the one spawned first
+    // the least: newest first would draw them the other way round.
+    const rows = family().map((r) =>
+      r.key === C_DONE
+        ? { ...r, updated_at: NOW }
+        : r.key === C_RUN
+          ? { ...r, updated_at: NOW - 50 * MIN }
+          : r,
+    )
+    renderShell('/home', shellRpc(rows))
+    await openParent(user)
+    const nested = [...item(P)!.querySelectorAll(':scope > ul > li')].map((li) =>
+      li.getAttribute('data-session-key'),
+    )
+    expect(nested).toEqual([C_RUN, C_WAIT, C_FAIL, C_STOP, C_DONE])
+    expect(nested).toEqual(childrenFromSessionList(rows as ListedSession[], P).map((c) => c.key))
   })
 
   it('falls back to the title it had when the row carries no label', async () => {
