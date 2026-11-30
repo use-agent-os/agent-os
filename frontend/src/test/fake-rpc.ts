@@ -70,6 +70,11 @@ export class FakeRpc {
   connect(): void {}
   disconnect(): void {}
   reconnect(): void {}
+  /** Records the credentials a console unlock swapped in. */
+  reauthCalls: (Record<string, string> | null)[] = []
+  reauthenticate(auth: Record<string, string> | null): void {
+    this.reauthCalls.push(auth)
+  }
   setClientInfo(): void {}
 
   asClient(): WsRpcClient {

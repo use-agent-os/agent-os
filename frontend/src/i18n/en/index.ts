@@ -28,6 +28,7 @@ import { webSetCapabilities } from './webSetCapabilities'
 import { webSetConfig } from './webSetConfig'
 import { webSetSystem } from './webSetSystem'
 import { webSettings } from './webSettings'
+import { webSetup } from './webSetup'
 import { webShell } from './webShell'
 import { webTrading } from './webTrading'
 
@@ -77,6 +78,7 @@ export const en = {
   webSetConfig,
   webSetSystem,
   webSettings,
+  webSetup,
   webShell,
   webTrading,
 } as const

@@ -1,0 +1,76 @@
+import '@/test/web'
+import { screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { beforeEach, describe, expect, it } from 'vitest'
+import { noteOperatorHello, useOperatorStanding } from '@/lib/operator-standing'
+import { useSetupProposals } from '@/lib/setup-proposals-store'
+import { makeProposal } from '@/test/setup-proposals'
+import { renderShell, resetShellState, shellRpc } from '@/test/web-shell'
+
+// Settings › Agents on a console that has or has not proved the operator.
+
+beforeEach(() => {
+  resetShellState()
+  useSetupProposals.getState().reset()
+  useOperatorStanding.setState({ known: false, proved: false, via: null, presented: false })
+})
+
+const agents = () =>
+  shellRpc()
+    .handle('agents.list', { agents: [{ id: 'main', name: 'main', type: 'builtin' }] })
+    .handle('agents.create', {})
+    .handle('setup.proposals.deny', { proposal: makeProposal({ status: 'denied' }) })
+
+describe('Agents without operator proof', () => {
+  it('reads agents but cannot write them, says why and offers the unlock prompt', async () => {
+    noteOperatorHello({ auth: { operator: { proved: false, via: 'unbound', presented: false } } })
+    renderShell('/settings/agents', agents())
+    expect(await screen.findByRole('button', { name: 'New agent' })).toBeDisabled()
+    expect(screen.getAllByText(/Unlock approvals to edit agents/).length).toBeGreaterThan(0)
+    expect(screen.getByLabelText('Operator secret')).toBeInTheDocument()
+  })
+
+  it('writes as before on a console that proved the operator, and on a gateway that does not report it', async () => {
+    noteOperatorHello({ auth: { operator: { proved: true, via: null, presented: true } } })
+    const { unmount } = renderShell('/settings/agents', agents())
+    expect(await screen.findByRole('button', { name: 'New agent' })).toBeEnabled()
+    unmount()
+    noteOperatorHello({ auth: {} })
+    renderShell('/settings/agents', agents())
+    expect(await screen.findByRole('button', { name: 'New agent' })).toBeEnabled()
+  })
+})
+
+describe('Edit from a setup request', () => {
+  it('opens the new-agent form with what the agent asked for, and denies the request once saved', async () => {
+    noteOperatorHello({ auth: { operator: { proved: true, via: null, presented: true } } })
+    const proposal = makeProposal({
+      operations: [
+        {
+          op: 'agent.create',
+          agent_id: 'scout',
+          name: 'Scout',
+          description: 'Finds things',
+          role: 'researcher',
+        },
+      ],
+    })
+    useSetupProposals.setState({ supported: true, items: { [proposal.id]: proposal } })
+    const rpc = agents()
+    renderShell(`/settings/agents?proposal=${proposal.id}`, rpc)
+    const user = userEvent.setup()
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent('Prefilled from setup request sp_demo0001')
+    expect(dialog).toHaveTextContent('role')
+    expect(screen.getByDisplayValue('scout')).toBeInTheDocument()
+    expect(screen.getByDisplayValue('Scout')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /create/i }))
+    await waitFor(() => expect(rpc.callsTo('agents.create')).toHaveLength(1))
+    expect(rpc.callsTo('agents.create')[0]).toMatchObject({ id: 'scout', name: 'Scout' })
+    await waitFor(() =>
+      expect(rpc.callsTo('setup.proposals.deny')).toEqual([
+        { id: 'sp_demo0001', reason: 'Edited and applied by the operator' },
+      ]),
+    )
+  })
+})

@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { create } from 'zustand'
 import { useBootstrap } from '@/app/providers'
 import { readStoredToken, storeToken, storeWsUrl } from '@/lib/credentials'
+import { operatorAuth } from '@/lib/operator-proof'
 import { useRuntimeSignals } from '@/lib/runtime-signals'
 import type { WsRpcClient } from '@/lib/ws-rpc'
 import { useConnection } from '@/stores/connection'
@@ -75,7 +76,9 @@ export function connectGateway(
     offUnreachable()
     clearTimeout(timer)
   }
-  rpc.connect(url, token || undefined)
+  const proof = operatorAuth()
+  if (proof) rpc.connect(url, token || undefined, proof)
+  else rpc.connect(url, token || undefined)
 }
 
 /**

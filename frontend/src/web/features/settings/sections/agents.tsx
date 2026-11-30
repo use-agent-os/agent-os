@@ -1,13 +1,17 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bot, CircleAlert, Copy, Lock, MessageSquare, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useId, useState } from 'react'
-import { Link } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { useRpc } from '@/app/providers'
 import { t } from '@/i18n'
 import '@/i18n/en/webCommon'
 import '@/i18n/en/webSetAccess'
-import { gate, requireConnection, type Gate } from '@/lib/disabled-reason'
+import '@/i18n/en/webSetup'
+import { blockedBecause, gate, requireConnection, type Gate } from '@/lib/disabled-reason'
+import { editTarget } from '@/lib/setup-proposals'
+import { useSetupProposals, type SetupProposal } from '@/lib/setup-proposals-store'
+import { denyProposal } from '@/lib/setup-sync'
 import { cn } from '@/lib/utils'
 import {
   agentDisplay,
@@ -46,6 +50,7 @@ import { Input } from '@/web/components/ui/input'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
 import { Switch } from '@/web/components/ui/switch'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
+import { UnlockForm, useUnlock } from '@/web/features/setup/UnlockApprovals'
 import { useRegisterFields } from '../fields'
 import { Notice } from '../ui'
 
@@ -65,8 +70,19 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/**
+ * Writing agents needs the connection and, on a gateway that reports it, a
+ * console that proved the operator: an unproved one may read them and is
+ * refused the write (a setup proposal is how an agent asks).
+ */
 function useWriteGate(): Gate {
-  return gate(requireConnection(useDisplayedConnection()))
+  const connection = gate(requireConnection(useDisplayedConnection()))
+  const { standing } = useUnlock()
+  if (connection.disabled) return connection
+  if (standing.known && !standing.proved) {
+    return gate(blockedBecause(t('webSetup.editLockedAgents')))
+  }
+  return connection
 }
 
 function GateReason({ gate: g, className }: { gate: Gate; className?: string }) {
@@ -136,11 +152,17 @@ function AgentDialog({
   seed,
   write,
   onClose,
+  proposal,
+  notCarried = [],
 }: {
   mode: 'create' | 'edit'
   seed: AgentForm
   write: Gate
   onClose: () => void
+  /** The setup request this form was prefilled from: saved, it is denied as edited. */
+  proposal?: SetupProposal
+  /** Fields of the request this form has no input for. */
+  notCarried?: string[]
 }) {
   const rpc = useRpc()
   const queryClient = useQueryClient()
@@ -161,6 +183,10 @@ function AgentDialog({
 
   const done = () => {
     void queryClient.invalidateQueries({ queryKey: ['agents'] })
+    // The request is answered by the operator's own change: close it in the record.
+    if (proposal) {
+      void denyProposal(rpc, proposal, t('webSetup.editDenyReason')).catch(() => undefined)
+    }
     onClose()
   }
 
@@ -236,6 +262,17 @@ function AgentDialog({
               </DialogTitle>
               {isCreate ? (
                 <DialogDescription>{t('webSetAccess.agCreateHint')}</DialogDescription>
+              ) : null}
+              {proposal ? (
+                <Notice tone="info" className="text-small">
+                  <p className="font-medium">
+                    {t('webSetup.editBannerTitle', { id: proposal.id })}
+                  </p>
+                  <p>{t('webSetup.editBannerBody')}</p>
+                  {notCarried.length > 0 ? (
+                    <p>{t('webSetup.editBannerMissing', { fields: notCarried.join(', ') })}</p>
+                  ) : null}
+                </Notice>
               ) : null}
             </DialogHeader>
             <TextField
@@ -452,7 +489,9 @@ function AgentCard({
 // ── Section ─────────────────────────────────────────────────────────────────
 
 type DialogState =
-  { kind: 'none' } | { kind: 'create'; seed: AgentForm } | { kind: 'edit'; seed: AgentForm }
+  | { kind: 'none' }
+  | { kind: 'create'; seed: AgentForm; proposal?: SetupProposal; notCarried?: string[] }
+  | { kind: 'edit'; seed: AgentForm }
 
 export function AgentsSection() {
   const rpc = useRpc()
@@ -461,6 +500,43 @@ export function AgentsSection() {
   const [dialog, setDialog] = useState<DialogState>({ kind: 'none' })
   const [deleting, setDeleting] = useState<string | null>(null)
   const [deleteError, setDeleteError] = useState<string | null>(null)
+  const { state: unlock } = useUnlock()
+
+  // "Edit" on a setup request lands here with ?proposal=<id>: the new-agent
+  // form opens with what the agent asked for (once unlocked), and closing it
+  // spends the link.
+  const [params, setParams] = useSearchParams()
+  const proposalId = params.get('proposal')
+  const proposal = useSetupProposals((s) => (proposalId ? s.items[proposalId] : undefined))
+  const target = proposal ? editTarget(proposal) : null
+  const prefill: DialogState | null =
+    proposal && target && !write.disabled
+      ? {
+          kind: 'create',
+          proposal,
+          notCarried: target.notCarried,
+          seed: {
+            ...EMPTY_FORM,
+            id: target.agentId,
+            name: target.name || target.agentId,
+            description: target.description,
+          },
+        }
+      : null
+  const active: DialogState = dialog.kind !== 'none' ? dialog : (prefill ?? dialog)
+  const closeDialog = () => {
+    setDialog({ kind: 'none' })
+    if (proposalId) {
+      setParams(
+        (prev) => {
+          const next = new URLSearchParams(prev)
+          next.delete('proposal')
+          return next
+        },
+        { replace: true },
+      )
+    }
+  }
 
   useRegisterFields('agents', [{ id: 'agents.create', label: t('webSetAccess.agNew') }])
 
@@ -510,6 +586,9 @@ export function AgentsSection() {
         </Button>
         <GateReason gate={write} />
       </div>
+      {unlock === 'needs-secret' || unlock === 'rejected' || unlock === 'busy' ? (
+        <UnlockForm />
+      ) : null}
 
       {deleteError ? (
         <Notice role="alert" tone="danger" className="anim-fade-in text-small">
@@ -552,13 +631,15 @@ export function AgentsSection() {
         </ul>
       )}
 
-      {dialog.kind !== 'none' ? (
+      {active.kind !== 'none' ? (
         <AgentDialog
-          key={`${dialog.kind}:${dialog.seed.id}`}
-          mode={dialog.kind}
-          seed={dialog.seed}
+          key={`${active.kind}:${active.seed.id}`}
+          mode={active.kind}
+          seed={active.seed}
           write={write}
-          onClose={() => setDialog({ kind: 'none' })}
+          proposal={active.kind === 'create' ? active.proposal : undefined}
+          notCarried={active.kind === 'create' ? active.notCarried : undefined}
+          onClose={closeDialog}
         />
       ) : null}
 

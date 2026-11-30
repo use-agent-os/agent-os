@@ -101,6 +101,16 @@ export class WsRpcClient {
     this.doConnect()
   }
 
+  /**
+   * Swap the extra handshake credentials and reconnect with them. The web
+   * console's "Unlock approvals": the operator secret joins the handshake and
+   * the gateway rebinds the connection (it is fixed for a connection's life).
+   */
+  reauthenticate(extraAuth: Record<string, string> | null): void {
+    this.extraAuth = extraAuth && Object.keys(extraAuth).length ? { ...extraAuth } : null
+    this.reconnect({ force: true })
+  }
+
   disconnect(): void {
     this.autoReconnect = false
     this.clearReconnectTimer()

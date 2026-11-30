@@ -1,0 +1,83 @@
+/**
+ * Setup proposals an agent filed (`setup.proposals.*`), as the console holds
+ * them. The store is tiny on purpose: the attention badge reads it from the
+ * initial bundle, while everything that fills or renders it (`setup-sync.ts`,
+ * `setup-proposals.ts`, the cards) loads on demand.
+ */
+import { create } from 'zustand'
+
+export type ProposalStatus = 'pending' | 'approved' | 'denied' | 'expired' | 'failed' | 'applied'
+
+/** One typed operation as the agent filed it (snake_case, closed vocabulary). */
+export interface SetupOperation {
+  op: string
+  [field: string]: unknown
+}
+
+export interface SetupChange {
+  /** `agents.<id>`, `bindings.<match>`, `session_access`, … */
+  path: string
+  before: unknown
+  after: unknown
+}
+
+export interface SetupResult {
+  warnings?: unknown[]
+  applied?: unknown
+  restartRequired?: boolean
+  restartReasons?: string[]
+  error?: { code?: string; message?: string }
+  reason?: string
+}
+
+/** The gateway's `view` of a proposal (camelCase; ms timestamps). */
+export interface SetupProposal {
+  id: string
+  status: ProposalStatus
+  /** Written by the agent: untrusted text, shown as such and never rendered as markup. */
+  summary: string
+  operations: SetupOperation[]
+  changes: SetupChange[]
+  risks: string[]
+  affected: { agents: string[]; channels: string[] }
+  requester: { agentId: string; sessionKey: string | null; callerKind: string | null }
+  baseRevision: string
+  contentHash: string
+  createdAt: number
+  expiresAt: number
+  decidedAt: number | null
+  decidedBy: { kind?: string; connId?: string; surface?: string } | null
+  result: SetupResult | null
+}
+
+interface SetupProposalsState {
+  /** The gateway lists the methods (a hello from a gateway that predates them says no). */
+  supported: boolean
+  loaded: boolean
+  items: Record<string, SetupProposal>
+  setSupported(supported: boolean): void
+  upsert(proposal: SetupProposal): void
+  replace(proposals: SetupProposal[]): void
+  reset(): void
+}
+
+export const useSetupProposals = create<SetupProposalsState>((set) => ({
+  supported: false,
+  loaded: false,
+  items: {},
+  setSupported: (supported) => set({ supported }),
+  upsert: (proposal) => set((s) => ({ items: { ...s.items, [proposal.id]: proposal } })),
+  replace: (proposals) =>
+    set({ loaded: true, items: Object.fromEntries(proposals.map((p) => [p.id, p])) }),
+  reset: () => set({ supported: false, loaded: false, items: {} }),
+}))
+
+/** Proposals waiting for a decision, oldest first (what the badge and the inbox count). */
+export function pendingProposals(
+  items: Record<string, SetupProposal>,
+  now: number = Date.now(),
+): SetupProposal[] {
+  return Object.values(items)
+    .filter((p) => p.status === 'pending' && p.expiresAt > now)
+    .sort((a, b) => a.createdAt - b.createdAt)
+}

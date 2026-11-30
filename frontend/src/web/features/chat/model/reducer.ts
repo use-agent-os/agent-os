@@ -10,6 +10,7 @@ import {
 } from '@/views/chat/transcript/history'
 import { artifactCategory, type Artifact } from '@/views/chat/transcript/artifacts'
 import { parseSubagentCompletion } from '@/views/chat/transcript/tools'
+import { proposalIdFromToolResult } from '@/lib/setup-proposals'
 import { stripTimePrefix } from '@/views/chat/logic'
 import type { ChatMessage } from '@/views/chat/types'
 import type {
@@ -46,6 +47,7 @@ export const CARD_CATEGORIES = new Set([
 const PLAN_TOOL = 'exit_plan_mode'
 const ASK_TOOL = 'ask_user'
 const SPAWN_TOOL = 'sessions_spawn'
+const SETUP_TOOL = 'propose_setup'
 
 export function initialTranscript(): TranscriptState {
   return {
@@ -262,6 +264,10 @@ function cardsForTool(
     return plan ? [{ kind: 'plan', id: mint(), plan, toolUseId }] : []
   }
   if (name === ASK_TOOL) return [{ kind: 'ask', id: mint(), toolUseId, payload: result }]
+  if (name === SETUP_TOOL) {
+    const proposalId = proposalIdFromToolResult(result)
+    return proposalId ? [{ kind: 'setup', id: mint(), toolUseId, proposalId }] : []
+  }
   if (name === SPAWN_TOOL) {
     const runtime = (args as { runtime?: unknown } | null)?.runtime
     if (runtime === 'acp') return [{ kind: 'acp', id: mint(), toolUseId, args, result }]

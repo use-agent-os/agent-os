@@ -44,6 +44,12 @@ const SubagentAvatar = lazy(async () => ({
   default: (await import('../panels/session/SubagentAvatar')).SubagentAvatar,
 }))
 
+// The setup request card travels in its own chunk: only a transcript where an
+// agent asked for setup ever loads it.
+const SetupToolCard = lazy(async () => ({
+  default: (await import('../../setup/SetupToolCard')).SetupToolCard,
+}))
+
 const TRADING = new Set(['dca', 'lp', 'markets', 'trigger'])
 
 /** The surface every transcript card shares: a raised card, icon in a tile. */
@@ -319,6 +325,12 @@ export function CardItem({ item, answered }: { item: Item; answered: boolean }) 
       return <PlanCard plan={item.plan} locked={answered} />
     case 'ask':
       return <AskCard payload={item.payload} answered={answered} />
+    case 'setup':
+      return (
+        <Suspense fallback={<div className={CARD_PLACEHOLDER} aria-hidden />}>
+          <SetupToolCard proposalId={item.proposalId} />
+        </Suspense>
+      )
     case 'acp':
       return <AcpCard args={item.args} result={item.result} />
     case 'artifact':

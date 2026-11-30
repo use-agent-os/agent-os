@@ -13,8 +13,9 @@ import { approvalCommand, type Approval } from '@/services/approval-monitor'
 import type { AskQuestion } from '@/lib/ask-questions'
 import type { PendingQuestion } from '@/lib/pending-questions'
 import type { IssueSeverity, RuntimeIssue } from '@/lib/runtime-issues'
+import type { SetupProposal } from '@/lib/setup-proposals-store'
 
-export type AttentionKind = 'approval' | 'question' | 'issue'
+export type AttentionKind = 'approval' | 'setup' | 'question' | 'issue'
 
 export interface AttentionMember {
   /** The member's own stable id (`approval:<ns>:<id>`, `question:<session>`, issue id). */
@@ -23,6 +24,7 @@ export interface AttentionMember {
   createdAt: number | null
   approval?: Approval
   question?: PendingQuestion
+  setup?: SetupProposal
 }
 
 export interface AttentionItem {
@@ -41,12 +43,16 @@ export interface AttentionItem {
   /** Question items: the questions, identical across members. */
   questions?: AskQuestion[]
   issue?: RuntimeIssue
+  /** Setup items: the proposal an agent filed (one item per proposal). */
+  setup?: SetupProposal
 }
 
 export interface AttentionInput {
   approvals: readonly Approval[]
   questions: readonly PendingQuestion[]
   issues: readonly RuntimeIssue[]
+  /** Setup proposals still waiting for a decision (never grouped: each is its own decision). */
+  setups?: readonly SetupProposal[]
   /** Dismissed issue ids (session-scoped). Approvals and questions cannot be dismissed. */
   dismissed?: readonly string[]
 }
@@ -136,6 +142,28 @@ export function buildAttentionItems(input: AttentionInput): AttentionItem[] {
     })
   }
 
+  for (const proposal of input.setups ?? []) {
+    add({
+      id: `setup:${proposal.id}`,
+      kind: 'setup',
+      severity: 'warn',
+      // The agent's summary is untrusted: it is shown inside the card, never as the row's title.
+      title: proposal.requester.agentId,
+      detail: proposal.requester.agentId,
+      members: [
+        {
+          id: `setup:${proposal.id}`,
+          sessionKey: proposal.requester.sessionKey,
+          createdAt: proposal.createdAt,
+          setup: proposal,
+        },
+      ],
+      sessions: distinct([proposal.requester.sessionKey]),
+      createdAt: proposal.createdAt,
+      setup: proposal,
+    })
+  }
+
   for (const question of input.questions) {
     const first = question.questions[0]
     add({
@@ -174,10 +202,18 @@ export function buildAttentionItems(input: AttentionInput): AttentionItem[] {
     })
   }
 
-  // Approvals block a running agent, so they lead; then questions; then
+  // Approvals block a running agent, so they lead; then setup proposals, then questions; then
   // issues, errors before warnings. Oldest first within approvals/questions.
   const rank = (item: AttentionItem): number =>
-    item.kind === 'approval' ? 0 : item.kind === 'question' ? 1 : item.severity === 'error' ? 2 : 3
+    item.kind === 'approval'
+      ? 0
+      : item.kind === 'setup'
+        ? 1
+        : item.kind === 'question'
+          ? 2
+          : item.severity === 'error'
+            ? 3
+            : 4
   return order
     .map((id, index) => ({ item: groups.get(id)!, index }))
     .sort((a, b) => {
