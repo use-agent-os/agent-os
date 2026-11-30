@@ -351,27 +351,6 @@ SessionTokens = Callable[[str], Awaitable[int | None]]
 HasOtherWork = Callable[[str], bool]
 
 
-def _narrow_origin(
-    current: dict[str, Any] | None, new: dict[str, Any] | None
-) -> dict[str, Any] | None:
-    """The more restricted of two stored ceilings (either may be absent)."""
-    if new is None or current is None:
-        return current if new is None else new
-    from agentos.tools.authority import (
-        AUTHORITY_METADATA_KEY,
-        authority_from_metadata,
-        authority_to_metadata,
-        narrow_authority,
-    )
-
-    first = authority_from_metadata({AUTHORITY_METADATA_KEY: new})
-    if first is None:
-        return current
-    return authority_to_metadata(
-        narrow_authority(first, authority_from_metadata({AUTHORITY_METADATA_KEY: current}))
-    )
-
-
 class GoalService:
     """Owns every session's goal and drives the continue/stop loop."""
 
@@ -542,11 +521,14 @@ class GoalService:
         objective: str | None = None,
         note: str | None = None,
         origin_authority: dict[str, Any] | None = None,
+        narrow: Callable[[dict[str, Any] | None, dict[str, Any]], dict[str, Any] | None]
+        | None = None,
     ) -> Goal:
         """The agent's ``goal`` tool: refine the objective or leave a progress note.
 
-        A refinement from a turn that carries a ceiling narrows the goal's own:
-        text a restricted turn wrote never continues with more authority.
+        A refinement from a turn that carries a ceiling narrows the goal's own
+        (``narrow(current, new)``): text a restricted turn wrote never
+        continues with more authority.
         """
         async with self._lock(session_key):
             goal = await self.get(session_key)
@@ -557,7 +539,11 @@ class GoalService:
             if note:
                 goal.next_step = " ".join(note.split())[:MAX_NOTE_CHARS]
             if origin_authority is not None:
-                goal.origin_authority = _narrow_origin(goal.origin_authority, origin_authority)
+                goal.origin_authority = (
+                    narrow(goal.origin_authority, origin_authority)
+                    if narrow is not None
+                    else origin_authority
+                )
             await self._save(session_key, goal)
             return goal
 
