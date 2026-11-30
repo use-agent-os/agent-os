@@ -1,7 +1,7 @@
 // What a `sessions.list` row says about itself, for the clients that read it
 // (the web console's rail, the Session panel's older-gateway fallback in the
 // web console and in the desktop app). Pure.
-import type { RawSession } from '@/views/sessions/logic'
+import { sessionRunStatus, type RawSession } from '@/views/sessions/logic'
 import { plain } from './text'
 
 /** A `sessions.list` row with the fields a child session carries. */
@@ -35,6 +35,21 @@ export function sessionAgent(row: ListedSession): string {
 export function sessionParent(row: ListedSession): string | null {
   const parent = row.parent_session_key ?? row.parentSessionKey
   return parent ? String(parent) : null
+}
+
+/** Updated time in epoch ms (sessions.list mixes seconds and ms). */
+export function sessionUpdatedMs(row: ListedSession): number {
+  const raw = row.updated_at ?? row.updatedAt
+  const numeric = typeof raw === 'number' ? raw : raw ? Number(raw) : NaN
+  if (Number.isFinite(numeric)) return Math.abs(numeric) < 10_000_000_000 ? numeric * 1000 : numeric
+  const parsed = raw ? Date.parse(String(raw)) : NaN
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
+/** Running indicator, from the row's task-state summary. */
+export function sessionIsRunning(row: ListedSession): boolean {
+  const status = sessionRunStatus(row)
+  return status === 'queued' || status === 'running'
 }
 
 const LABEL_CHARS = 80

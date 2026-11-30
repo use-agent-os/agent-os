@@ -35,6 +35,7 @@ import {
   filterSessionTree,
   indexSessionTree,
   LISTED_SESSION_ACCESS,
+  nestSessions,
   sessionAncestors,
 } from '@/lib/session-tree'
 import { cn } from '@/lib/utils'
@@ -82,7 +83,6 @@ import {
   matchesFilters,
   movePin,
   orderPins,
-  nestSessions,
   parsePins,
   reorderPins,
   sessionAgent,

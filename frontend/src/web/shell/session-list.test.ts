@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { nestSessions } from '@/lib/session-tree'
 import {
   NO_FILTERS,
   dateBucket,
@@ -8,7 +9,6 @@ import {
   matchesFilters,
   movePin,
   orderPins,
-  nestSessions,
   parsePins,
   reorderPins,
   sessionPinned,

@@ -6,16 +6,17 @@ import type { SessionFilters } from './session-filters'
 import {
   keyLabel,
   sessionAgent,
+  sessionIsRunning,
   sessionParent,
   sessionRowLabel,
+  sessionUpdatedMs,
 } from '@/lib/session-panel/session-rows'
-import { nestSessions, sessionIsRunning, sessionUpdatedMs, type TreeNode } from '@/lib/session-tree'
+import type { TreeNode } from '@/lib/session-tree'
 
 export { NO_FILTERS, hasActiveFilters, type SessionFilters } from './session-filters'
 // Shared with the desktop app's Session tab, which reads the same rows.
 export { keyLabel, sessionAgent, sessionParent }
-// The tree itself is shared too: the desktop's sidebar nests by the same rule.
-export { nestSessions, sessionIsRunning, sessionUpdatedMs }
+export { sessionIsRunning, sessionUpdatedMs }
 
 export interface SessionRow extends RawSession {
   key: string
@@ -76,6 +77,8 @@ export function matchesFilters(row: SessionRow, filters: SessionFilters): boolea
 
 // ── Nesting ──────────────────────────────────────────────────────────────────
 
+// The nesting itself is `nestSessions` in `@/lib/session-tree`, shared with the
+// desktop app's sidebar; the list component imports it, so it loads with the list.
 export type SessionNode = TreeNode<SessionRow>
 
 // ── Pins ─────────────────────────────────────────────────────────────────────

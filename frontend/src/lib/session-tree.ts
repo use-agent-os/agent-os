@@ -2,8 +2,12 @@
 // the one rule both session lists follow (the web console's rail and the
 // desktop app's sidebar, each with its own rows and components). Driven by
 // the parent link a `sessions.list` row carries. Pure.
-import { sessionRunStatus } from '@/views/sessions/logic'
-import { sessionParent, type ListedSession } from './session-panel/session-rows'
+import {
+  sessionIsRunning,
+  sessionParent,
+  sessionUpdatedMs,
+  type ListedSession,
+} from './session-panel/session-rows'
 
 export interface TreeNode<T> {
   row: T
@@ -158,21 +162,6 @@ export function flattenSessionTree<T>(
 }
 
 // ── `sessions.list` rows ─────────────────────────────────────────────────────
-
-/** Updated time in epoch ms (sessions.list mixes seconds and ms). */
-export function sessionUpdatedMs(row: ListedSession): number {
-  const raw = row.updated_at ?? row.updatedAt
-  const numeric = typeof raw === 'number' ? raw : raw ? Number(raw) : NaN
-  if (Number.isFinite(numeric)) return Math.abs(numeric) < 10_000_000_000 ? numeric * 1000 : numeric
-  const parsed = raw ? Date.parse(String(raw)) : NaN
-  return Number.isFinite(parsed) ? parsed : 0
-}
-
-/** Running indicator, from the row's task-state summary. */
-export function sessionIsRunning(row: ListedSession): boolean {
-  const status = sessionRunStatus(row)
-  return status === 'queued' || status === 'running'
-}
 
 /** How the tree reads a `sessions.list` row: newest first. */
 export const LISTED_SESSION_ACCESS: TreeAccess<ListedSession> = {
