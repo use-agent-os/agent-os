@@ -42,7 +42,6 @@ export const DESKTOP_REQUIRED_METHODS: readonly string[] = [
   'providers.status',
   'search.query',
   'sessions.preview',
-  'sessions.subscribe',
   'trading.allowances.list',
   'trading.allowances.revoke',
   'trading.bracket.approve',
