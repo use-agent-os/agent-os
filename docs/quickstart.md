@@ -208,17 +208,19 @@ installing. If you installed from source, re-run that script. See the
 
 After the first run:
 
-1. Configure search if you want web research:
+1. Send your first scheduled report to Telegram, with no wallet needed:
+   [`first-job-telegram.md`](first-job-telegram.md).
+2. Configure search if you want web research:
    [`search.md`](search.md).
-2. Enable channels if you want Slack, Telegram, Discord, or another
+3. Enable channels if you want Slack, Telegram, Discord, or another
    messaging surface: [`channels.md`](channels.md).
-3. Review memory behavior if you want durable recall:
+4. Review memory behavior if you want durable recall:
    [`features/memory.md`](features/memory.md).
-4. Review tool permissions before unattended automation:
+5. Review tool permissions before unattended automation:
    [`tools-and-sandbox.md`](tools-and-sandbox.md).
-5. Learn Pilot Router if you want cost-aware model routing:
+6. Learn Pilot Router if you want cost-aware model routing:
    [`features/agentos-router.md`](features/agentos-router.md).
-6. Use the glossary if product terms are unfamiliar:
+7. Use the glossary if product terms are unfamiliar:
    [`glossary.md`](glossary.md).
 
 ## Install From Source
