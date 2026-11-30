@@ -31,7 +31,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   now records `created_via = "operator"` on new entries. The delegation block
   lists only agents defined in `[[agents]]`, so it never names the built-in
   `main` even where `allow_agents` lets `sessions_spawn` reach it.
-
 - **Gateway RPCs for a session's subagents and workspace changes.**
   `sessions.children {key, limit?, offset?}` lists the runs one session spawned
   in spawn order (paged, at most 500 per call, not limited by the
