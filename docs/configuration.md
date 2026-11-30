@@ -1484,6 +1484,27 @@ suggest_next_timeout_seconds = 15.0
 model = "openai/gpt-4o-mini"         # or AGENTOS_SUGGEST_NEXT_MODEL
 ```
 
+## File Checkpoints
+
+`[checkpoints]` controls the pre-change workspace snapshots described in
+[File Checkpoints and Rollback](tools-and-sandbox.md#file-checkpoints-and-rollback).
+They are on by default and need `git` on the PATH.
+
+```toml
+[checkpoints]
+enabled = true            # AGENTOS_CHECKPOINTS_ENABLED=false to turn off
+max_files = 20000         # a workspace with more files is not checkpointed
+max_total_mb = 512        # ... or more content than this
+max_file_mb = 10          # a single larger file is left out of snapshots
+retention_days = 14       # older checkpoints are pruned
+max_per_workspace = 100   # ... as are those beyond the newest N per workspace
+timeout_seconds = 20.0    # budget for one snapshot; past it the tool runs unprotected
+```
+
+Every key also reads `AGENTOS_CHECKPOINTS_<KEY>`. Changes apply to turns that
+start after the gateway reloads the config. Snapshots live under
+`<state dir>/checkpoints/`; delete that directory to drop them all.
+
 ## ACP Coding Harnesses
 
 `[acp]` controls how AgentOS drives external coding harnesses (Claude Code,

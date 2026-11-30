@@ -59,6 +59,7 @@ import agentos.gateway.rpc_approvals  # noqa: E402, F401
 import agentos.gateway.rpc_browser  # noqa: E402, F401
 import agentos.gateway.rpc_channels  # noqa: E402, F401
 import agentos.gateway.rpc_chat  # noqa: E402, F401
+import agentos.gateway.rpc_checkpoints  # noqa: E402, F401
 import agentos.gateway.rpc_commands  # noqa: E402, F401
 import agentos.gateway.rpc_config  # noqa: E402, F401
 import agentos.gateway.rpc_cron  # noqa: E402, F401

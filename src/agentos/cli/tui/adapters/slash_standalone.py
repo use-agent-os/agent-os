@@ -7,6 +7,7 @@ state, service handles, and optional stream callbacks.
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
@@ -47,6 +48,7 @@ STANDALONE_SLASH_HANDLER_WORDS = frozenset(
         "/path",
         "/quit",
         "/rename",
+        "/rollback",
         "/reset",
         "/save",
         "/session",
@@ -456,9 +458,7 @@ async def _apply_router_hold_standalone(
     try:
         target = resolve_router_control_target(cfg, f"tier:{tier}")
     except RouterControlValidationError:
-        console.print(
-            f"[yellow]Tier '{tier}' is not configured on the Pilot Router.[/yellow]"
-        )
+        console.print(f"[yellow]Tier '{tier}' is not configured on the Pilot Router.[/yellow]")
         return
     # A slash pin is the user speaking, so it is sticky: it holds until /auto
     # clears it, unlike the self-expiring hold the model installs for itself.
@@ -501,6 +501,15 @@ async def handle_standalone_slash_command(
         # normalized here -- the same shape ``/rename`` below stores (#1618).
         title = normalize_session_name(parts[1]) if len(parts) > 1 else None
         await _replace_with_new_session(context, title=title)
+        return True
+
+    if parts := _slash_parts(cmd, "/rollback"):
+        from agentos.checkpoints.commands import run_rollback
+
+        reply = await asyncio.to_thread(
+            run_rollback, parts[1] if len(parts) > 1 else "", session_key=context.session_key
+        )
+        console.print(markup_escape(reply.text))
         return True
 
     if parts := _slash_parts(cmd, "/rename"):

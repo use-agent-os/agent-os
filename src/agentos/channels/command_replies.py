@@ -80,6 +80,8 @@ def format_channel_success_reply(*, name: str, method: str, payload: Any) -> str
         return "Plan mode off."
     if method == "goal.command" and isinstance(payload, dict) and payload.get("message"):
         return bound_channel_text(str(payload["message"]))
+    if method == "checkpoints.rollback" and isinstance(payload, dict) and payload.get("text"):
+        return bound_channel_text(str(payload["text"]))
     if method == "commands.list_for_surface":
         return _format_help(payload)
     if method == "chat.history":

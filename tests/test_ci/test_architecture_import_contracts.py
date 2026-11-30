@@ -47,6 +47,9 @@ APPROVED_PACKAGE_IMPORTS: frozenset[tuple[str, str]] = frozenset({
     # The ACP consumer (agentos.acp) depends only on stdlib + typing at its
     # core; the CLI and the acp.* RPC read its registry and contract types.
     ("cli", "acp"),
+    # agentos.checkpoints (shadow-git file snapshots) imports only agentos.paths;
+    # the engine, CLI and gateway sit on top of it, so these edges are acyclic.
+    ("cli", "checkpoints"),
     ("cli", "agents"),
     ("cli", "compat"),
     ("cli", "contracts"),
@@ -71,6 +74,7 @@ APPROVED_PACKAGE_IMPORTS: frozenset[tuple[str, str]] = frozenset({
     ("cli", "tools"),
     ("engine", "agents"),
     ("engine", "channels"),
+    ("engine", "checkpoints"),
     # agentos.compat is a leaf utility package that depends on no other
     # agentos subpackage. cli/gateway/memory/scheduler/session already point
     # at it; the engine joins them for the shared ``accepts_keyword_arg``
@@ -121,6 +125,7 @@ APPROVED_PACKAGE_IMPORTS: frozenset[tuple[str, str]] = frozenset({
     ("gateway", "acp"),
     ("gateway", "agents"),
     ("gateway", "application"),
+    ("gateway", "checkpoints"),
     ("gateway", "chat"),
     ("gateway", "channels"),
     ("gateway", "contracts"),

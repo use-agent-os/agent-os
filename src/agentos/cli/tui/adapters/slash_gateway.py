@@ -55,6 +55,7 @@ GATEWAY_SLASH_HANDLER_WORDS = frozenset(
         "/plan",
         "/quit",
         "/rename",
+        "/rollback",
         "/reset",
         "/resume",
         "/session",
@@ -442,6 +443,18 @@ async def handle_gateway_slash_command(
             return True
         message = str(res.get("message") or "") if isinstance(res, dict) else ""
         console.print(markup_escape(message), style=ACCENT, highlight=False)
+        return True
+
+    if parts := _slash_parts(cmd, "/rollback"):
+        try:
+            res = await client.call(
+                "checkpoints.rollback",
+                {"key": state.session_key, "args": parts[1] if len(parts) > 1 else ""},
+            )
+        except Exception as exc:  # noqa: BLE001 - keep chat alive on RPC error
+            console.print(f"[yellow]{markup_escape(str(exc))}[/yellow]")
+            return True
+        console.print(markup_escape(str((res or {}).get("text") or "")))
         return True
 
     if cmd == "/auto":

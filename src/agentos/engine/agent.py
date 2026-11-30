@@ -23,6 +23,7 @@ from typing import Any
 import structlog
 
 from agentos.artifacts import artifact_payload
+from agentos.checkpoints.service import TurnCheckpointer
 from agentos.context_budget import ContextBudgetGovernor
 from agentos.engine.approval_port import (
     ApprovalWaiter,
@@ -709,6 +710,19 @@ def _strip_historical_image_blocks(messages: list[Message]) -> list[Message]:
 _StreamAccumulator = StreamAccumulator
 
 
+def _user_turns(history: list[Message]) -> int:
+    """How many user-authored messages the history holds (tool results are not turns)."""
+    return sum(
+        1
+        for message in history
+        if message.role == "user"
+        and (
+            isinstance(message.content, str)
+            or any(getattr(block, "type", None) != "tool_result" for block in message.content)
+        )
+    )
+
+
 class Agent:
     """Explicit state-machine agent.
 
@@ -763,6 +777,13 @@ class Agent:
         self._spend_budget_guard = spend_budget_guard
         self._request_hooks: tuple[RequestHook, ...] = tuple(request_hooks or ())
         self._pending_warnings: list[WarningEvent] = []
+        # Snapshots the workspace before the first file-changing tool call of a
+        # turn (``agentos.checkpoints``); ``None`` when no policy is wired.
+        self._checkpointer: TurnCheckpointer | None = (
+            TurnCheckpointer(self.config.checkpoints, session_key)
+            if self.config.checkpoints is not None and self.config.checkpoints.enabled
+            else None
+        )
 
         self._state: AgentState = AgentState.IDLE
         self._history: list[Message] = []
@@ -1268,6 +1289,8 @@ class Agent:
         # pairing check apply. Nothing below rewrites a message once a provider
         # request has carried it.
         loaded_history = list(self._history)
+        if self._checkpointer is not None:
+            self._checkpointer.begin_turn(1 + _user_turns(loaded_history))
         self._write_context_stage("session:loaded", loaded_history)
         sanitized_history, sanitize_result = sanitize_session_messages(loaded_history)
         if self._drop_replayed_reasoning(t.thinking_enabled):
@@ -4312,6 +4335,10 @@ class Agent:
                     result = resolved
                 else:
                     tc = resolved
+                    if self._checkpointer is not None:
+                        await self._checkpointer.before_tool(
+                            tc.tool_name, tc.arguments, self.config.workspace_dir
+                        )
                     result = await self.tool_handler(tc)
                     if result.effective_arguments is not None:
                         result = _note_hook_adjusted_arguments(result, tc.arguments)

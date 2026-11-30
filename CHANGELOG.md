@@ -40,6 +40,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `goal` tool (`get`/`set`/`update`/`complete`). New `[goals]` config section,
   `goal.command` / `goal.get` RPC methods and a `session_goals` table
   (migration `V017`). See `docs/sessions.md#session-goals`. (#4058)
+- **File checkpoints and rollback.** Before the first file-changing tool call of
+  a turn (`write_file`, `edit_file`, `apply_patch`, or an `exec_command` /
+  `background_process` that matches `rm`, `mv`, `sed -i`, `truncate`, `>`
+  redirection, `git checkout|reset|clean`, ...), AgentOS snapshots the
+  workspace into a shadow git store under the state directory; your own `.git`
+  is never touched, `.gitignore`, `node_modules`, `.venv` and large files are
+  left out, and a snapshot error never fails the tool call. `/rollback` in the
+  terminal chat and channels lists, diffs and (with `--yes`, terminal chat
+  only) restores them, and `agentos checkpoints list|diff|restore|prune` does
+  the same from a shell. A restore first checkpoints the current state, so it
+  can be undone. New `[checkpoints]` config section (`enabled`, `max_files`,
+  `max_total_mb`, `max_file_mb`, `retention_days`, `max_per_workspace`,
+  `timeout_seconds`); on by default. See `docs/tools-and-sandbox.md`.
 - Providers **`claude_cli`** and **`codex_cli`**: run AgentOS turns on the
   Claude Code or Codex CLI you are logged in to, so a turn is covered by your
   Claude or ChatGPT subscription instead of an API key
