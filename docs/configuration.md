@@ -1401,8 +1401,6 @@ Point it at something cheap when these tasks do not need your main model. Tasks
 currently in use are `document`, `vision`, `session_title`, `suggest_next`,
 `learning_review` (the background learning review; see
 [Learning review](#learning-review-and-skill-curator)),
-`learning_review` (the background learning review; see
-[Learning review](#learning-review-and-skill-curator)),
 `compaction` (the in-turn context summary; it defaults to the router's cheapest
 text tier and is bounded by `[compaction] summary_timeout_seconds`) and
 `memory_recall` (proactive recall's deep lane, which inherits the chat model
