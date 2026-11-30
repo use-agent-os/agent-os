@@ -15,7 +15,7 @@ export const AVATAR_VERSION = 2
  * take the tile's lower right corner, so the character is drawn a little
  * smaller, towards the upper left: the whole face stays clear of the badge.
  */
-export const AVATAR_BADGE_TRANSFORM = 'translate(0.9 0.5) scale(0.82)'
+export const AVATAR_BADGE_TRANSFORM = 'translate(0.3 0.1) scale(0.88)'
 
 /** The drawing's square coordinate space; shapes are laid out for a 24 px tile. */
 export const AVATAR_BOX = 24
