@@ -70,6 +70,26 @@ def _get_retriever(skills_cfg: Any) -> HybridRetriever:
         return _retriever
 
 
+def _turn_agent_id(ctx: TurnContext) -> str:
+    """The agent whose ``skills`` list applies to this turn.
+
+    The runner puts the tool context's agent in the metadata; a cron turn's
+    tool context carries the job's owner. Without it only an agent-shaped
+    session key names the agent -- any other key (``cron:<job>:run:<id>``)
+    falls back to ``main``, which is logged rather than widened silently.
+    """
+    # Imported here: agentos.session imports this package at load time.
+    from agentos.session.keys import normalize_agent_id, parse_agent_id
+
+    agent_id = ctx.metadata.get("agent_id")
+    if isinstance(agent_id, str) and agent_id.strip():
+        return normalize_agent_id(agent_id)
+    key = ctx.session_key or ""
+    if not key.startswith(("agent:", "subagent:agent:")):
+        log.warning("skills_filter.agent_unknown", session_key=key)
+    return parse_agent_id(key)
+
+
 async def filter_skills(ctx: TurnContext) -> TurnContext:
     """Gate, optionally filter, and inject skills into the system prompt."""
     skill_loader = ctx.metadata.get("skill_loader")
@@ -92,11 +112,8 @@ async def filter_skills(ctx: TurnContext) -> TurnContext:
     # ── per-agent allowlist (``[[agents]] skills``), before every other gate ──
     # Imported here: agentos.session imports this package at load time.
     from agentos.agents.scope import resolve_agent_skill_allowlist
-    from agentos.session.keys import normalize_agent_id, parse_agent_id
 
-    agent_id = normalize_agent_id(
-        ctx.metadata.get("agent_id") or parse_agent_id(ctx.session_key or "")
-    )
+    agent_id = _turn_agent_id(ctx)
     allowed_skills, allowlist_availability = agent_allowlist_gate(
         all_skills, resolve_agent_skill_allowlist(ctx.config, agent_id), agent_id
     )

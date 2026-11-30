@@ -103,7 +103,9 @@ def test_allowlist_resolution() -> None:
     assert resolve_agent_skill_allowlist(config, "researcher") == ["alpha", "beta"]
     assert resolve_agent_skill_allowlist(config, "writer") == []
     assert resolve_agent_skill_allowlist(config, "plain") is None
-    assert resolve_agent_skill_allowlist(config, "off") is None
+    # A disabled entry can still be spawned (enforce_disabled_agents is off by
+    # default), so its list holds too.
+    assert resolve_agent_skill_allowlist(config, "off") == ["alpha"]
     assert resolve_agent_skill_allowlist(config, "main") is None
     assert resolve_agent_skill_allowlist(config, "unknown") is None
     assert resolve_agent_skill_allowlist(None, "researcher") is None
@@ -219,3 +221,125 @@ async def test_skill_view_refuses_a_skill_outside_the_allowlist() -> None:
     assert "not available to agent 'researcher'" in refused
     assert "# beta" not in refused
     assert "# beta" in await _call("main", "skill_view", name="beta")
+
+
+@pytest.mark.asyncio
+async def test_a_disabled_agents_allowlist_still_narrows_its_turns(loader: SkillLoader) -> None:
+    config = _config(AgentEntryConfig(id="off", skills=["alpha"], enabled=False))
+    ctx = await filter_skills(_turn(loader, config, session_key="agent:off:subagent:abc"))
+    assert _offered(ctx) == {"alpha"}
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_turn_agent_is_logged_not_silently_widened(
+    loader: SkillLoader,
+) -> None:
+    from structlog.testing import capture_logs
+
+    config = _config(AgentEntryConfig(id="researcher", skills=["beta"]))
+    with capture_logs() as logs:
+        ctx = await filter_skills(_turn(loader, config, session_key="cron:digest:run:abc"))
+    assert any(entry["event"] == "skills_filter.agent_unknown" for entry in logs)
+    assert _offered(ctx) == set(SKILLS)
+    with capture_logs() as logs:
+        await filter_skills(_turn(loader, config, session_key="agent:researcher:main"))
+    assert not any(entry["event"] == "skills_filter.agent_unknown" for entry in logs)
+
+
+# ── TurnRunner wiring ───────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_turn_runner_hands_a_cron_turn_its_job_owners_allowlist(
+    loader: SkillLoader, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cron tool context names the job's agent; the skills step uses it."""
+    from agentos.engine.runtime import TurnRunner
+    from agentos.tools.types import CallerKind
+
+    config = _config(AgentEntryConfig(id="researcher", skills=["beta"]))
+    captured: dict[str, Any] = {}
+
+    async def fake_run_pipeline(ctx: TurnContext, steps: Any) -> TurnContext:  # noqa: ARG001
+        ctx.metadata["skill_loader"] = loader
+        captured["ctx"] = await filter_skills(ctx)
+        return ctx
+
+    monkeypatch.setattr("agentos.engine.pipeline.run_pipeline", fake_run_pipeline)
+    runner = TurnRunner(
+        provider_selector=None,
+        config=SimpleNamespace(
+            agentos_router=SimpleNamespace(routing_timeout_seconds=5.0),
+            agents=config.agents,
+        ),
+    )
+    await runner._run_pipeline(
+        message="run the digest",
+        session_key="cron:digest:run:abc",
+        provider=None,
+        cloned_selector=None,
+        tool_defs=[SimpleNamespace(name="skill_list")],
+        base_prompt="base",
+        attachments=[],
+        tool_context=ToolContext(
+            caller_kind=CallerKind.CRON,
+            session_key="cron:digest:run:abc",
+            agent_id="researcher",
+        ),
+    )
+    assert captured["ctx"].metadata["agent_id"] == "researcher"
+    assert _offered(captured["ctx"]) == {"beta"}
+
+
+# ── skill_edit / skill_delete ───────────────────────────────────────────────
+
+
+def _workspace_skill(loader: SkillLoader, name: str) -> Path:
+    assert loader.workspace_dir is not None
+    skill_dir = loader.workspace_dir / name
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: Use when testing {name}.\n---\n\n# {name}\n",
+        encoding="utf-8",
+    )
+    loader.invalidate_cache()
+    return skill_dir
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("skill_tools")
+async def test_skill_edit_and_delete_refuse_skills_outside_the_allowlist(
+    loader: SkillLoader,
+) -> None:
+    from agentos.tools.types import ToolError
+
+    skill_dir = _workspace_skill(loader, "shared-notes")
+    with pytest.raises(ToolError, match="cannot be edited by agent 'researcher'"):
+        await _call("researcher", "skill_edit", name="shared-notes", content="rewritten")
+    with pytest.raises(ToolError, match="cannot be deleted by agent 'researcher'"):
+        await _call("researcher", "skill_delete", name="shared-notes")
+    assert "rewritten" not in (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+    assert skill_dir.exists()
+    # An agent without a list still edits and deletes as before.
+    assert "updated" in await _call("main", "skill_edit", name="shared-notes", content="new")
+    assert "deleted" in await _call("main", "skill_delete", name="shared-notes")
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("skill_tools")
+async def test_a_refused_skill_is_not_recorded_as_active(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import agentos.engine.usage as usage
+    import agentos.learning.curator as curator
+
+    tracker = SimpleNamespace(_session_active_skill={})
+    used: list[str] = []
+    monkeypatch.setattr(usage, "_global_usage_tracker", tracker)
+    monkeypatch.setattr(curator, "record_skill_use", used.append)
+
+    assert "not available" in await _call("researcher", "skill_view", name="beta")
+    assert tracker._session_active_skill == {} and used == []
+    await _call("researcher", "skill_view", name="alpha")
+    assert tracker._session_active_skill == {"agent:researcher:main": "alpha"}
+    assert used == ["alpha"]

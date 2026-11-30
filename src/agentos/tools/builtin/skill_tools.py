@@ -485,6 +485,24 @@ def _agent_skill_allowlist() -> tuple[str, set[str] | None]:
     return agent_id, (set(allowed) if allowed is not None else None)
 
 
+def _allowlist_refusal(skill_name: str, verb: str = "available") -> str | None:
+    """The refusal for a skill outside the calling agent's ``skills`` list."""
+    agent_id, allowed = _agent_skill_allowlist()
+    if allowed is None or skill_name in allowed:
+        return None
+    if verb != "available":
+        return (
+            f"Skill '{skill_name}' cannot be {verb} by agent '{agent_id}': the skills "
+            "list in this agent's config entry does not name it."
+        )
+    return (
+        f"Skill '{skill_name}' is not available to agent '{agent_id}': the "
+        "skills list in this agent's config entry does not name it. Continue "
+        "with the skills and tools this session has, or ask the operator to "
+        "add it to the list."
+    )
+
+
 def create_skill_tools(loader: SkillLoader) -> None:
     """Register skill tools (list, view, create, edit, delete) with the global registry."""
     global _loader
@@ -885,24 +903,20 @@ def create_skill_tools(loader: SkillLoader) -> None:
 
         skill_token = _current_skill_name.set(name)
         try:
-            if _global_usage_tracker is not None:
-                ctx_val = current_tool_context.get()
-                if ctx_val and ctx_val.session_key:
-                    _global_usage_tracker._session_active_skill[ctx_val.session_key] = name
-
             if _loader is None:
                 return "No skill loader available."
             skill = _loader.get_by_name(name)
             if skill is None:
                 return _skill_not_found(name)
-            agent_id, allowed = _agent_skill_allowlist()
-            if allowed is not None and skill.name not in allowed:
-                return (
-                    f"Skill '{skill.name}' is not available to agent '{agent_id}': the "
-                    "skills list in this agent's config entry does not name it. Continue "
-                    "with the skills and tools this session has, or ask the operator to "
-                    "add it to the list."
-                )
+            refusal = _allowlist_refusal(skill.name)
+            if refusal is not None:
+                # Refused before it is recorded as the session's active skill.
+                return refusal
+
+            if _global_usage_tracker is not None:
+                ctx_val = current_tool_context.get()
+                if ctx_val and ctx_val.session_key:
+                    _global_usage_tracker._session_active_skill[ctx_val.session_key] = name
 
             from agentos.learning.curator import record_skill_use
 
@@ -1277,6 +1291,9 @@ def create_skill_tools(loader: SkillLoader) -> None:
         existing = _loader.get_by_name(name)
         if existing is None:
             raise ToolError(f"Skill not found: {name}")
+        refusal = _allowlist_refusal(existing.name, "edited")
+        if refusal is not None:
+            raise ToolError(refusal)
 
         if existing.layer not in _MUTABLE_LAYERS:
             raise ToolError(
@@ -1330,6 +1347,9 @@ def create_skill_tools(loader: SkillLoader) -> None:
         existing = _loader.get_by_name(name)
         if existing is None:
             raise ToolError(f"Skill not found: {name}")
+        refusal = _allowlist_refusal(existing.name, "deleted")
+        if refusal is not None:
+            raise ToolError(refusal)
 
         if existing.layer not in _MUTABLE_LAYERS:
             raise ToolError(

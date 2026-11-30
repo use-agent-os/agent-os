@@ -78,10 +78,29 @@ def _configured_agent_field(
 def resolve_agent_skill_allowlist(config: object | None, agent_id: str | None) -> list[str] | None:
     """Skill names an agent entry restricts itself to, or ``None`` for all.
 
-    ``main``, unknown and disabled agents get ``None``, like every other
-    per-agent field. ``[]`` means the agent is offered no skills.
+    ``main`` and unknown agents get ``None``. Unlike the other per-agent
+    fields the list holds for a disabled entry too: a disabled agent can
+    still be spawned unless ``subagents.enforce_disabled_agents`` is set, and
+    it must not get every skill then. ``[]`` means the agent is offered no
+    skills.
     """
-    skills = _configured_agent_field(config, normalize_agent_id(agent_id), "skills")
+    normalized = normalize_agent_id(agent_id)
+    if config is None or normalized == "main":
+        return None
+    agents = getattr(config, "agents", None)
+    entries: list[object] = []
+    if isinstance(agents, Mapping):
+        entry = agents.get(normalized)
+        entries = [entry] if entry is not None else []
+    elif isinstance(agents, list | tuple):
+        entries = [
+            entry
+            for entry in agents
+            if normalize_agent_id(str(_field_value(entry, "id", ""))) == normalized
+        ]
+    if not entries:
+        return None
+    skills = _field_value(entries[0], "skills")
     if not isinstance(skills, list | tuple):
         return None
     return [str(name) for name in skills]
