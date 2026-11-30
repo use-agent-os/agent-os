@@ -3,8 +3,8 @@
  * own chunk, on top of workspace-panel.css (the panel's shared pieces:
  * .ws-viewer-bar, .ws-code, .ws-state, .ws-note).
  *
- * Motion: the running badge is the shared live status dot, which the
- * reduced-motion block in base.css slows to a breathe. */
+ * Motion: the running badge pulses a ring outward; under reduced motion the
+ * ring is dropped and the disk breathes slowly (status, not decoration). */
 
 @layer components {
   /* ---- Session: environment and subagents --------------------------- */
@@ -12,16 +12,22 @@
   .ws-session {
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 12px;
     height: 100%;
     min-height: 0;
     padding: 12px 10px 10px;
+    outline: none;
   }
   .ws-session-group {
     display: flex;
     flex-direction: column;
     gap: 4px;
     min-height: 0;
+  }
+  /* A hairline between Environment and Subagents. */
+  .ws-session-group + .ws-session-group {
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
   }
   /* The list takes the room left and scrolls on its own. */
   .ws-session-group--fill {
@@ -155,10 +161,44 @@
     height: 9px;
     stroke-width: 3.5;
   }
+  /* Running: a filled accent disk with a pale core and a ring that pulses
+   * out from it, so it reads against the avatar. */
   .ws-subagent-badge[data-status='running'] {
-    background: transparent;
-    box-shadow: none;
+    width: 14px;
+    height: 14px;
+    background: var(--accent);
     color: var(--accent);
+    box-shadow: 0 0 0 2px var(--surface-1);
+  }
+  .ws-subagent-core {
+    width: 5px;
+    height: 5px;
+    border-radius: 9999px;
+    background: var(--surface-1);
+  }
+  .ws-subagent-badge[data-status='running']::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: 0 0 0 0 var(--accent);
+    opacity: 0.55;
+    animation: ws-badge-ping var(--pulse-period, 1.8s) var(--ease-out) infinite;
+  }
+  @keyframes ws-badge-ping {
+    to {
+      box-shadow: 0 0 0 6px var(--accent);
+      opacity: 0;
+    }
+  }
+  /* Reduced motion: no ring, a slow breathe of the disk instead. */
+  @media (prefers-reduced-motion: reduce) {
+    .ws-subagent-badge[data-status='running']::after {
+      display: none;
+    }
+    .ws-subagent-badge[data-status='running'] {
+      animation: agentos-breathe 2s ease-in-out infinite !important;
+    }
   }
   .ws-subagent-badge[data-status='done'] {
     background: var(--ok);
@@ -175,11 +215,6 @@
       0 0 0 1px var(--border-strong),
       0 0 0 3px var(--surface-1);
   }
-  .ws-subagent-pulse {
-    width: 9px;
-    height: 9px;
-    box-shadow: 0 0 0 2px var(--surface-1);
-  }
   .ws-subagent-label {
     flex: 1;
     min-width: 0;
@@ -187,8 +222,13 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .ws-subagent[data-status='cancelled'] .ws-subagent-label {
+  /* Finished rows sit back; the one running keeps full contrast. */
+  .ws-subagent .ws-subagent-label {
     color: var(--text-muted);
+  }
+  .ws-subagent[data-status='running'] .ws-subagent-label,
+  .ws-subagent[data-status='queued'] .ws-subagent-label {
+    color: var(--text);
   }
   .ws-subagent-time {
     flex-shrink: 0;
