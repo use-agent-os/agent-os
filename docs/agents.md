@@ -156,7 +156,9 @@ with other agents and which ones:
 | `off` | None; switches a global default off for this agent. |
 
 The listed agents are the agent's `subagents.allow_agents` entries that exist
-and are enabled (`["*"]` lists every other enabled agent). The block appears
+and are enabled (`["*"]` lists every other enabled agent). Only agents defined
+in `[[agents]]` are listed: the built-in `main` is never advertised, even when
+`allow_agents` lets `sessions_spawn` reach it. The block appears
 only when the mode is set (per agent, else `[agents_defaults.subagents]`), the
 agent has targets, and `sessions_spawn` is among its tools. Unset leaves the
 prompt exactly as it was. It is guidance only: it never changes which tools or
@@ -178,8 +180,11 @@ Agent definitions, `subagents` and `[agents_defaults]` are the operator's: an
 agent cannot create agents, edit `subagents` / `allow_agents` /
 `delegation_mode`, or run the preset. `agents.create` and `agents.update`
 accept a `subagents` object (operator and console only; an agent caller gets
-`agent.operator_required`), and `agentos agents add` / `team create` refuse to
-run inside an agent's own session.
+`agent.operator_required`), and `agentos agents add`, `delete`, `bind`,
+`unbind` and `team create` refuse to run inside an agent's own session (they
+write the config file directly; `list` and `bindings` only read). `agents_defaults`
+is refused as a whole root to an agent's connection, so no field under it
+(not just `subagents`) can be changed by an agent.
 
 ## Use an Agent With Sessions
 

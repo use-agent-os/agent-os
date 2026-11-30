@@ -1775,8 +1775,12 @@ exits 2 and changes nothing; a failed write removes the workspaces it created.
 `--prefix P` makes the ids `P-coordinator`, `P-researcher`, ...; `--coordinator`
 names the coordinator; without `--non-interactive` (or `--json`) it asks first.
 Agent entries record `created_via` (`operator`, or `template` for `--role` and
-the preset) and `created_by`. `agents add` and `team create` exit 2 when run
-from inside an agent's own session.
+the preset) and `created_by`. `agents add`, `delete`, `bind`, `unbind` and
+`team create` exit 2 when run from inside an agent's own session; `list` and
+`bindings` do not. `agents add` records `created_via = "operator"` unless
+`--role` is given. `team create` prints (and `--json` returns under `kept`) the
+role files it left alone in a workspace that already had them. `list --tree`
+ignores `--bindings`, and `--json` wins over `--tree`.
 
 `agents bind` match flags: `--channel` (entry type, required), `--account`
 (entry name; omit for every entry of the type), `--peer-kind group|direct`

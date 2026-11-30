@@ -1333,7 +1333,9 @@ naming the enabled agents in `allow_agents`; it is prompt text only and never
 changes tool policy or what `sessions_spawn` allows. `created_via` and
 `created_by` are informational. All three are optional and omitted from the file
 when unset. `agents` and `agents_defaults` are operator-only: an agent's own
-connection cannot write them. See [Agents](agents.md#agent-team-preset).
+connection cannot write them (`agents_defaults` as a whole root, so no field
+under it either). `created_by` is required when `created_via = "template"`.
+The delegation block never lists the built-in `main`. See [Agents](agents.md#agent-team-preset).
 
 ### Subagent lanes
 

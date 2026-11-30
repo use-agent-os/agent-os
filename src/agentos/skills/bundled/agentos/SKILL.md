@@ -792,7 +792,7 @@ agentos agents add research --name Research --model gpt-5.4-mini --description "
 agentos agents delete research -f
 # A team (coordinator + researcher + writer + reviewer, role contracts, one config
 # write; exits 2 and changes nothing if an id exists). Restart after. User's call:
-# an agent cannot create agents or run this.
+# from an agent's session `agents add|delete|bind|unbind` and `team create` exit 2.
 agentos agents team create --non-interactive [--prefix editorial] [--workspace-root DIR] [--json]
 agentos agents add research --role researcher    # seed one bundled role; never overwrites files
 agentos agents list --tree                        # team members under their coordinator

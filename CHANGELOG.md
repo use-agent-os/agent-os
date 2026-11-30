@@ -24,8 +24,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   unchanged, and it never changes tool policy. Agent entries record
   `created_via` / `created_by`, `agents list --tree` groups the team, and
   `agents.create` / `agents.update` accept `subagents`. `agents_defaults` is now
-  operator-only for an agent's connection, and `agents add` / `agents team
-  create` refuse to run inside an agent's own session.
+  operator-only for an agent's connection as a whole root (every field under it,
+  not only `subagents`), and `agents add`, `agents delete`, `agents bind`,
+  `agents unbind` and `agents team create` refuse to run inside an agent's own
+  session (`agents list` and `agents bindings` stay available). `agents add`
+  now records `created_via = "operator"` on new entries. The delegation block
+  lists only agents defined in `[[agents]]`, so it never names the built-in
+  `main` even where `allow_agents` lets `sessions_spawn` reach it.
 - **Agent routing bindings.** Top-level `[[bindings]]` rules route inbound
   channel messages to an agent by `channel` (entry type), `account` (entry
   name; omitted = every entry of that type), `peer_kind` + `peer_id`,
