@@ -35,6 +35,7 @@ REASON_TOOL_GATE = "tool_gate"
 REASON_FALLBACK_SUPERSEDED = "fallback_superseded"
 REASON_NOT_RETRIEVED = "not_retrieved"
 REASON_PROMPT_BUDGET = "prompt_budget"
+REASON_AGENT_ALLOWLIST = "agent_allowlist"
 
 
 @dataclass(frozen=True)
@@ -123,6 +124,32 @@ def _ineligible_detail(spec: SkillSpec, report: EligibilityReport) -> str:
     if report.install_hints:
         detail += f" Try: {report.install_hints[0].command}"
     return detail
+
+
+def agent_allowlist_gate(
+    skills: list[SkillSpec],
+    allowed: list[str] | None,
+    agent_id: str,
+) -> tuple[list[SkillSpec], dict[str, SkillAvailability]]:
+    """Keep only the skills an agent entry's ``skills`` list names.
+
+    ``allowed=None`` keeps every skill. The list applies to ``always`` skills
+    too: nothing is exempt, so ``[]`` really offers the agent no skills.
+    """
+    if allowed is None:
+        return list(skills), {}
+    names = set(allowed)
+    kept = [s for s in skills if s.name in names]
+    detail = (
+        f"Installed, but not offered to agent `{agent_id}`: its skills list "
+        "in the agent's config entry does not name it."
+    )
+    availability = {
+        s.name: SkillAvailability(offered=False, reason=REASON_AGENT_ALLOWLIST, detail=detail)
+        for s in skills
+        if s.name not in names
+    }
+    return kept, availability
 
 
 def gate_skills(

@@ -8,7 +8,12 @@ from typing import Any, cast
 import structlog
 
 from agentos.engine.pipeline import TurnContext
-from agentos.skills.availability import gate_skills, plan_injection, retrieval_availability
+from agentos.skills.availability import (
+    agent_allowlist_gate,
+    gate_skills,
+    plan_injection,
+    retrieval_availability,
+)
 from agentos.skills.eligibility import EligibilityContext
 from agentos.skills.injector import DEFAULT_MAX_SKILLS_PROMPT_CHARS, RENDER_MODE_FULL
 from agentos.skills.retrieval import HybridRetriever, Strategy
@@ -84,6 +89,18 @@ async def filter_skills(ctx: TurnContext) -> TurnContext:
     if not all_skills:
         return ctx
 
+    # ── per-agent allowlist (``[[agents]] skills``), before every other gate ──
+    # Imported here: agentos.session imports this package at load time.
+    from agentos.agents.scope import resolve_agent_skill_allowlist
+    from agentos.session.keys import normalize_agent_id, parse_agent_id
+
+    agent_id = normalize_agent_id(
+        ctx.metadata.get("agent_id") or parse_agent_id(ctx.session_key or "")
+    )
+    allowed_skills, allowlist_availability = agent_allowlist_gate(
+        all_skills, resolve_agent_skill_allowlist(ctx.config, agent_id), agent_id
+    )
+
     # ── deterministic gate (no LLM, pure Python) ──
     # gate_skills / plan_injection are shared with the RPC surface that answers
     # "why is this skill not offered?" — the engine must not compute the gate
@@ -94,7 +111,8 @@ async def filter_skills(ctx: TurnContext) -> TurnContext:
     from agentos.tools.deferred import deferred_tool_names
 
     available_tools.update(deferred_tool_names(ctx.session_key))
-    gated, availability = gate_skills(all_skills, available_tools, _eligibility_context())
+    gated, availability = gate_skills(allowed_skills, available_tools, _eligibility_context())
+    availability.update(allowlist_availability)
 
     # ── always skills bypass filter, guaranteed visibility ──
     pinned = [s for s in gated if s.always]

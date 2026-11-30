@@ -468,6 +468,23 @@ def _skill_config_block(skill: Any) -> str:
         return ""
 
 
+def _agent_skill_allowlist() -> tuple[str, set[str] | None]:
+    """The calling agent and the skill names its config entry allows.
+
+    ``None`` means every skill (no ``skills`` list on the entry, ``main``, or
+    no gateway config wired).
+    """
+    from agentos.agents.scope import resolve_agent_skill_allowlist
+    from agentos.session.keys import normalize_agent_id
+    from agentos.tools.builtin.control import _gateway_config
+    from agentos.tools.types import current_tool_context
+
+    ctx = current_tool_context.get()
+    agent_id = normalize_agent_id(ctx.agent_id if ctx is not None else None)
+    allowed = resolve_agent_skill_allowlist(_gateway_config, agent_id)
+    return agent_id, (set(allowed) if allowed is not None else None)
+
+
 def create_skill_tools(loader: SkillLoader) -> None:
     """Register skill tools (list, view, create, edit, delete) with the global registry."""
     global _loader
@@ -493,6 +510,9 @@ def create_skill_tools(loader: SkillLoader) -> None:
             _loader,
             available_tools=set(get_default_registry().list_names()),
         )
+        _agent_id, allowed = _agent_skill_allowlist()
+        if allowed is not None:
+            rows = [row for row in rows if row.spec.name in allowed]
         if not rows:
             return "No skills installed."
 
@@ -777,7 +797,8 @@ def create_skill_tools(loader: SkillLoader) -> None:
         try:
             import difflib
 
-            names = [s.name for s in _loader.load_all()]
+            _agent_id, allowed = _agent_skill_allowlist()
+            names = [s.name for s in _loader.load_all() if allowed is None or s.name in allowed]
             wanted = name.strip().casefold()
             close = difflib.get_close_matches(wanted, [n.casefold() for n in names], n=limit)
             by_fold = {n.casefold(): n for n in names}
@@ -874,6 +895,14 @@ def create_skill_tools(loader: SkillLoader) -> None:
             skill = _loader.get_by_name(name)
             if skill is None:
                 return _skill_not_found(name)
+            agent_id, allowed = _agent_skill_allowlist()
+            if allowed is not None and skill.name not in allowed:
+                return (
+                    f"Skill '{skill.name}' is not available to agent '{agent_id}': the "
+                    "skills list in this agent's config entry does not name it. Continue "
+                    "with the skills and tools this session has, or ask the operator to "
+                    "add it to the list."
+                )
 
             from agentos.learning.curator import record_skill_use
 
