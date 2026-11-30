@@ -2840,6 +2840,10 @@ output.trd-amount {
   top: -4px;
   z-index: 1;
   display: flex;
+  /* The sheet body is a scrolling flex column: without this a long list
+     squeezes the strip to its 28px min-height, padding included, and the
+     hairline beneath it cuts through the search field. */
+  flex-shrink: 0;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 10px;
