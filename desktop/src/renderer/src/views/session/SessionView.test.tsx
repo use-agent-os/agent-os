@@ -277,14 +277,53 @@ describe('Session tab: overview', () => {
       'sessions.children',
       children([child('r', { status: 'running', started_at: T0 + 80_000, ended_at: null })]),
     )
-    mount(PARENT, false)
+    const { show } = mount()
     await act(() => vi.advanceTimersByTimeAsync(50))
+    show(PARENT, false)
     const link = screen.getByRole('link')
     const before = link.getAttribute('aria-label')
     const asked = rpc.callsTo('sessions.children').length
     await act(() => vi.advanceTimersByTimeAsync(30_000))
     expect(link).toHaveAttribute('aria-label', before)
     expect(rpc.callsTo('sessions.children')).toHaveLength(asked)
+  })
+
+  it('asks the engine nothing until the tab has been shown for the conversation', async () => {
+    vi.useFakeTimers()
+    const asked = () =>
+      rpc.calls.filter((c) => c.method === 'sessions.children' || c.method.startsWith('checkpoints.'))
+    // The panel is open on Files: conversations come and go behind it.
+    const { show } = mount(PARENT, false)
+    await act(() => vi.advanceTimersByTimeAsync(50))
+    show(OTHER, false)
+    await act(() => vi.advanceTimersByTimeAsync(30_000))
+    expect(asked()).toHaveLength(0)
+    expect(screen.queryByRole('link')).toBeNull()
+
+    // Session is selected: now it asks, for the conversation on screen.
+    show(OTHER, true)
+    await act(() => vi.advanceTimersByTimeAsync(50))
+    expect(asked().map((c) => [c.method, (c.params as { key: string }).key])).toEqual(
+      expect.arrayContaining([
+        ['sessions.children', OTHER],
+        ['checkpoints.summary', OTHER],
+      ]),
+    )
+    expect(screen.getAllByRole('link')).toHaveLength(3)
+
+    // Back on Files: what it showed stays, and nothing more is asked.
+    show(OTHER, false)
+    const before = asked().length
+    await act(() => vi.advanceTimersByTimeAsync(30_000))
+    expect(screen.getAllByRole('link')).toHaveLength(3)
+    expect(asked()).toHaveLength(before)
+
+    // Another conversation while on Files, and back again: still nothing.
+    show(PARENT, false)
+    show(OTHER, false)
+    await act(() => vi.advanceTimersByTimeAsync(30_000))
+    expect(asked()).toHaveLength(before)
+    expect(screen.queryByRole('link')).toBeNull()
   })
 
   it('gives each row the avatar the shared generator draws from its key', async () => {

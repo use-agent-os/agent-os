@@ -39,6 +39,13 @@ export interface SessionViewProps {
  */
 export function SessionView({ sessionKey, active }: SessionViewProps) {
   const offline = useWorkspaceOffline()
+  // Every tab of the panel is mounted, shown or not. This one asks the engine
+  // nothing until it has been shown for the bound conversation: with the
+  // panel on Files, switching conversations costs no call.
+  const [shownFor, setShownFor] = useState(active ? sessionKey : null)
+  if (active ? shownFor !== sessionKey : shownFor !== null && shownFor !== sessionKey) {
+    setShownFor(active ? sessionKey : null)
+  }
   // As Files and Browser: an unreachable gateway is the whole tab.
   if (offline) {
     return (
@@ -58,6 +65,7 @@ export function SessionView({ sessionKey, active }: SessionViewProps) {
       </div>
     )
   }
+  if (!active && shownFor !== sessionKey) return <div className="sv" />
   // One mount per session: another conversation starts on the overview, with
   // its own picked file and its own pages.
   return <SessionBody key={sessionKey} sessionKey={sessionKey} active={active} />
