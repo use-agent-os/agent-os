@@ -1466,6 +1466,8 @@ class GatewayServer:
     _boot_tracker: Any = field(default=None, repr=False)
     #: ``gateway.maintenance.GatewayMaintenance``: thaw detection + health sweep.
     _maintenance: Any = field(default=None, repr=False)
+    #: ``learning.loop.CuratorLoop``: daily idle-only skill curator pass.
+    _learning_curator: Any = field(default=None, repr=False)
     #: ``flows.FlowService``: Image Flows runs, stopped (interrupted) on close.
     _flows: Any = field(default=None, repr=False)
 
@@ -1614,6 +1616,11 @@ class GatewayServer:
             self.readiness.begin_drain()
         if self._boot_tracker is not None:
             self._boot_tracker.note_stopping(reason)
+        if self._learning_curator is not None:
+            try:
+                await self._learning_curator.stop()
+            except Exception:
+                log.debug("gateway.learning_curator_stop_failed", exc_info=True)
         if self._maintenance is not None:
             try:
                 await self._maintenance.stop()
@@ -3828,6 +3835,35 @@ async def start_gateway_server(
         maintenance.start()
         server_handle._maintenance = maintenance
         set_maintenance(maintenance)
+
+        # Daily, idle-only skill curator (learning.curator.*): archives local
+        # skills nobody has used for a while. Reversible; see agentos.learning.
+        try:
+            from agentos.learning.curator import SkillCurator, cron_referenced_text
+            from agentos.learning.loop import CuratorLoop
+
+            _scheduler_db = Path(
+                os.environ.get("AGENTOS_SCHEDULER_DB", str(_state_path(config, "scheduler.db")))
+            )
+
+            def _build_curator() -> Any | None:
+                if svc.skill_loader is None:
+                    return None
+                return SkillCurator(
+                    svc.skill_loader,
+                    stale_days=config.learning.curator.stale_days,
+                    cron_text_fn=lambda: cron_referenced_text(_scheduler_db),
+                )
+
+            learning_curator = CuratorLoop(
+                config_fn=lambda: config.learning,
+                curator_fn=_build_curator,
+                idle_fn=lambda: task_runtime.active_turns == 0,
+            )
+            learning_curator.start()
+            server_handle._learning_curator = learning_curator
+        except Exception:
+            log.warning("gateway.learning_curator_start_failed", exc_info=True)
 
         # Image Flows: built at boot so runs a previous process left queued or
         # running are marked interrupted now, and run events reach control
