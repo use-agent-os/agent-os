@@ -655,6 +655,53 @@ class MemoryNudgeConfig(BaseModel):
     before_compaction: bool = True
 
 
+class LearningCuratorConfig(BaseModel):
+    """Skill curator: archive local skills nobody has used for a while."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    # A skill unused for this many days is archived (moved, never deleted).
+    stale_days: int = Field(default=30, ge=1)
+    # Hours between curator passes. A pass only runs while no turn is in flight.
+    interval_hours: float = Field(default=24.0, gt=0)
+
+
+class LearningConfig(BaseSettings):
+    """Background learning review and skill curator.
+
+    Every ``review_interval_turns`` user turns, or ``review_interval_tool_iterations``
+    tool calls since the last review, a background auxiliary-model call reads a
+    bounded digest of the conversation next to the current curated memory and
+    skill index and proposes memory saves and skill changes as strict JSON.
+
+    ``mode`` decides what happens to a proposal: ``off`` never reviews,
+    ``propose`` (default) stores it as a draft for ``agentos skills learned``
+    to apply or reject, ``auto`` applies it at once. Every applied change keeps
+    the previous version so it can be undone.
+    """
+
+    model_config = SettingsConfigDict(
+        env_prefix="AGENTOS_LEARNING_",
+        env_nested_delimiter="__",
+        extra="forbid",
+    )
+
+    mode: Literal["off", "propose", "auto"] = "propose"
+    review_interval_turns: int = Field(default=10, ge=0)
+    review_interval_tool_iterations: int = Field(default=15, ge=0)
+    # Ceiling on the transcript digest handed to the reviewer.
+    max_digest_chars: int = Field(default=12_000, ge=1_000)
+    max_proposals_per_review: int = Field(default=5, ge=1, le=20)
+    # Drafts kept awaiting a decision; the oldest are dropped past this.
+    max_pending: int = Field(default=50, ge=1)
+    timeout_seconds: float = Field(default=90.0, gt=0)
+    excluded_run_kinds: list[str] = Field(
+        default_factory=lambda: ["memory_nudge", "cron", "heartbeat", "subagent", "recall"]
+    )
+    curator: LearningCuratorConfig = Field(default_factory=LearningCuratorConfig)
+
+
 class SafetyConfig(BaseModel):
     """Prompt-ingress safety controls."""
 
@@ -2972,6 +3019,7 @@ class GatewayConfig(BaseSettings):
     agent_token_saving: AgentTokenSavingConfig = Field(default_factory=AgentTokenSavingConfig)
     compaction: CompactionLlmConfig = Field(default_factory=CompactionLlmConfig)
     auxiliary: AuxiliaryConfig = Field(default_factory=AuxiliaryConfig)
+    learning: LearningConfig = Field(default_factory=LearningConfig)
     cli_providers: CliProvidersConfig = Field(default_factory=CliProvidersConfig)
     sessions: SessionsConfig = Field(default_factory=SessionsConfig)
     mcp: MCPConfig = Field(default_factory=MCPConfig)
