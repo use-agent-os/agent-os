@@ -263,7 +263,8 @@ risk notes are computed from the config, not from the agent's words; for example
 `moves telegram group=-100 from main to ops` or `widens session access: visibility
 self -> all`. The proposal then waits as `pending` for 30 minutes, and an agent has
 at most five pending at a time. The agent tells the user it is waiting for their
-approval; the user decides it in the app or the web console.
+approval; the operator decides it through the `setup.proposals.*` RPCs (see
+[`cli.md`](cli.md#setup-proposals-setupproposals)).
 
 The operator sees the summary, the diff, the risks, the agents and channels
 affected, and the requesting agent and session. Approving applies the change
