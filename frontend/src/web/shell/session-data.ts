@@ -18,7 +18,7 @@ export const SESSIONS_REFRESH_MS = 5_000
 /**
  * `sessions.changed` of any session reaches a connection that subscribed to
  * all of them (the Session tab does), and each refetch is the whole list: a
- * burst of events asks for one refetch, a moment after the last quiet one.
+ * burst of events refetches at once, then once more when its window closes.
  */
 export const SESSIONS_CHANGED_THROTTLE_MS = 1_500
 /** Slack for a session created while a list was in flight. */
@@ -40,21 +40,36 @@ export async function fetchSessions(rpc: WsRpcClient): Promise<SessionRow[]> {
 }
 
 /**
- * Run `run` once, `SESSIONS_CHANGED_THROTTLE_MS` after the first of a burst
- * of `sessions.changed` events (trailing: an event never waits longer).
+ * Run `run` for `sessions.changed`, leading edge: the first event runs it at
+ * once, and the events of the next `SESSIONS_CHANGED_THROTTLE_MS` collapse
+ * into one trailing run when the window closes (which opens the next window).
  * Returns the unsubscribe, which also drops a pending run.
  */
 export function onSessionsChanged(rpc: WsRpcClient, run: () => void): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined
-  const off = rpc.on('sessions.changed', () => {
-    timer ??= setTimeout(() => {
+  let pending = false
+  const open = () => {
+    timer = setTimeout(() => {
       timer = undefined
+      if (!pending) return
+      pending = false
       run()
+      open()
     }, SESSIONS_CHANGED_THROTTLE_MS)
+  }
+  const off = rpc.on('sessions.changed', () => {
+    if (timer) {
+      pending = true
+      return
+    }
+    run()
+    open()
   })
   return () => {
     off()
     clearTimeout(timer)
+    timer = undefined
+    pending = false
   }
 }
 

@@ -371,7 +371,26 @@ describe('live session list', () => {
     await screen.findByText('No sessions yet')
     sessions.push(sessionRow(A, { display_name: 'Pushed' }))
     act(() => rpc.emit('sessions.changed', {}))
-    expect(await screen.findByText('Pushed', {}, { timeout: 3_000 })).toBeInTheDocument()
+    expect(await screen.findByText('Pushed')).toBeInTheDocument()
+  })
+
+  it('refetches at once on the first sessions.changed, then once for the rest of a burst', async () => {
+    const rpc = shellRpc().handle('sessions.list', () => ({ sessions: [] }))
+    renderShell('/home', rpc)
+    await screen.findByText('No sessions yet')
+    const calls = () => rpc.callsTo('sessions.list').length
+    const before = calls()
+    act(() => rpc.emit('sessions.changed', {}))
+    await waitFor(() => expect(calls()).toBeGreaterThan(before))
+    await new Promise((r) => setTimeout(r, 50))
+    // Every list in the shell refetches once per run.
+    const leading = calls() - before
+    for (let i = 0; i < 9; i += 1) act(() => rpc.emit('sessions.changed', {}))
+    await new Promise((r) => setTimeout(r, 50))
+    expect(calls() - before).toBe(leading)
+    await waitFor(() => expect(calls() - before).toBe(leading * 2), { timeout: 2_500 })
+    await new Promise((r) => setTimeout(r, 200))
+    expect(calls() - before).toBe(leading * 2)
   })
 
   it('shows a provisional row at once and removes it when creation fails', async () => {
