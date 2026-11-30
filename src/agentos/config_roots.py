@@ -152,6 +152,25 @@ UNBOUND_REFUSED_CONFIG_ROOTS: tuple[str, ...] = (
     "gateway_control",
 )
 
+#: Roots an agent may only change through a setup proposal, refused to *every*
+#: agent binding, ``unbound`` included. An unbound connection proves nothing
+#: and an agent process that lost its token is unbound too, so a plain config
+#: write would walk around the proposal gate (``gateway.setup_proposals``). The
+#: web console proves the operator with the operator file (``operatorSecret``
+#: on its WebSocket connect, ``gateway.agent_surface`` rule 6) and keeps
+#: writing them; an unproved console is read-only for these.
+UNBOUND_REFUSED_PROPOSAL_ROOTS: tuple[str, ...] = (
+    "agents",
+    "bindings",
+    "session_access",
+)
+
+#: Fields inside the entries of a keyed collection that are refused to every
+#: agent binding, ``unbound`` included (:data:`UNBOUND_REFUSED_PROPOSAL_ROOTS`).
+UNBOUND_REFUSED_ENTRY_FIELDS: dict[str, tuple[str, ...]] = {
+    "channels.channels": ("agent_id",),
+}
+
 #: Settings models that read an environment prefix of their own besides the
 #: nested ``AGENTOS_GATEWAY_<ROOT>__`` spelling. ``tests/test_env_policy.py``
 #: checks that every operator-only root's model is covered here.
@@ -187,5 +206,7 @@ __all__ = [
     "OPERATOR_ONLY_ENTRY_FIELDS",
     "OPERATOR_ONLY_ENV_PREFIXES",
     "UNBOUND_REFUSED_CONFIG_ROOTS",
+    "UNBOUND_REFUSED_ENTRY_FIELDS",
+    "UNBOUND_REFUSED_PROPOSAL_ROOTS",
     "touches_root",
 ]

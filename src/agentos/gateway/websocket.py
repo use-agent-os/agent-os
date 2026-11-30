@@ -1257,7 +1257,7 @@ async def _handshake(
         limiter.record_success(client_ip, TOKEN_SCOPE, origin=origin)
     # An agent's connection is marked as such for its whole life: the trading
     # handlers read this instead of trusting an ``initiator`` param.
-    from agentos.gateway.agent_surface import get_agent_surface
+    from agentos.gateway.agent_surface import get_agent_surface, operator_standing
     from agentos.gateway.peer_process import peer_is_descendant
 
     # Which process holds the other end, where the kernel can say: one the
@@ -1313,7 +1313,7 @@ async def _handshake(
                 max(0.0, float(getattr(config, "client_ws_keepalive_timeout_s", 120.0))) * 1000
             ),
         ),
-        auth={"nonce": nonce},
+        auth={"nonce": nonce, "operator": operator_standing(access, auth_params)},
     )
     await ws.send_text(hello.model_dump_json())
     return hello

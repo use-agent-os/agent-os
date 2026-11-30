@@ -54,21 +54,23 @@ def _refuse_agent_caller(ctx: RpcContext, action: str, *, root: str = "agents") 
     ``agents`` is refused to an agent's config RPC writes
     (``agentos.config_roots.AGENT_REFUSED_CONFIG_ROOTS``); these RPCs write it
     through the registry rather than ``commit_config``, so they apply the same
-    gate themselves. A connection the gateway recognizes
-    as an agent's is refused; the user's console (``unbound``) and the
-    operator are not.
+    gate themselves. Any agent binding is refused, ``unbound`` included: the
+    console that proved no operator is read-only for these, so a setup
+    proposal cannot be walked around. The operator and a console that proved
+    the operator file (``operatorSecret``) are not.
     """
-    from agentos.gateway.agent_surface import recognized_agent
+    from agentos.gateway.agent_surface import agent_binding
     from agentos.gateway.config_commit import refuse_agent_operator_only_change
 
     try:
         refuse_agent_operator_only_change(ctx, {root})
     except ValueError as exc:
-        binding = recognized_agent(ctx)
+        binding = agent_binding(ctx)
         raise RpcHandlerError(
             "agent.operator_required",
-            f"{action} is the user's to do; an agent cannot change agent definitions or routing. "
-            "Ask the user to do it in the app or with `agentos agents`.",
+            f"{action} is the user's to do; an agent cannot change agent definitions or routing, "
+            "and a console that has not unlocked approvals cannot either. Ask the user to do it "
+            "in the app or with `agentos agents`, or to unlock the console.",
             details=binding.to_dict() if binding is not None else None,
         ) from exc
 

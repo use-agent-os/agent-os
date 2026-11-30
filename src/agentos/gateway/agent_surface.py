@@ -480,6 +480,26 @@ def remove_operator_file() -> None:
     _surface.remove_operator_file()
 
 
+def operator_standing(access: Any, auth_params: dict[str, Any] | None) -> dict[str, Any]:
+    """What the handshake's hello tells a client about its own standing.
+
+    ``proved`` is true when the connection has no agent binding (the operator
+    secret was accepted, or the desktop's own secret). ``via`` is the binding
+    that refused it (``window`` while an agent shell runs, ``unbound`` for no
+    or a wrong secret, ``token`` / ``process``), and ``presented`` says whether
+    the client sent an ``operatorSecret`` at all, so the console can tell
+    "paste the secret" from "this secret is not the current one" (it rotates
+    on every gateway boot). Never carries a secret.
+    """
+    params = auth_params if isinstance(auth_params, dict) else {}
+    binding = getattr(access, "agent", None)
+    return {
+        "proved": not isinstance(binding, AgentBinding),
+        "via": binding.via if isinstance(binding, AgentBinding) else None,
+        "presented": bool(params.get("operatorSecret")),
+    }
+
+
 def agent_binding(ctx: Any) -> AgentBinding | None:
     """The binding on an RPC context, tolerant of test doubles."""
     access = getattr(ctx, "access", None)
@@ -509,6 +529,7 @@ __all__ = [
     "ensure_operator_file",
     "get_agent_surface",
     "is_own_address",
+    "operator_standing",
     "recognized_agent",
     "remove_operator_file",
 ]

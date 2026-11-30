@@ -5,9 +5,12 @@ to), the spend ceilings and the agent definitions are the operator's: a
 connection the gateway recognizes as an agent's (token, process, window) is
 refused them through every config writer, and ``agents.create`` /
 ``agents.update`` / ``agents.delete`` -- which write ``agents`` through the
-registry, not ``commit_config`` -- apply the same gate. The user's console
-(``unbound``) and the operator keep them, and the operator's own file writes
-(``agentos providers configure``, ``agentos agents add``) are not held.
+registry, not ``commit_config`` -- apply the same gate. The operator keeps
+them, and so do the operator's own file writes (``agentos providers
+configure``, ``agentos agents add``). A console that proved no operator
+(``unbound``) keeps the endpoints and budgets but not ``agents``, ``bindings``,
+``session_access`` or a channel's ``agent_id``: those go through a setup
+proposal (``test_config_unbound_proposal_gate``).
 """
 
 from __future__ import annotations
@@ -179,11 +182,23 @@ def test_an_agent_cannot_repoint_a_channel(
 
 
 @pytest.mark.parametrize("via", ["unbound", None])
-@pytest.mark.parametrize(("entry", "field", "value"), CHANNEL_EDITS)
+@pytest.mark.parametrize(
+    ("entry", "field", "value"), [e for e in CHANNEL_EDITS if e[1] != "agent_id"]
+)
 def test_the_console_can_repoint_a_channel(
     config: GatewayConfig, via: str | None, entry: dict[str, Any], field: str, value: Any
 ) -> None:
     commit_config(_ctx(config, via), _with_channels(config, {**entry, field: value}))
+    assert getattr(config.channels.channels[0], field) == value
+
+
+@pytest.mark.parametrize(
+    ("entry", "field", "value"), [e for e in CHANNEL_EDITS if e[1] == "agent_id"]
+)
+def test_the_operator_can_choose_the_agent_of_a_channel(
+    config: GatewayConfig, entry: dict[str, Any], field: str, value: Any
+) -> None:
+    commit_config(_ctx(config, None), _with_channels(config, {**entry, field: value}))
     assert getattr(config.channels.channels[0], field) == value
 
 
@@ -310,7 +325,7 @@ async def test_an_agent_cannot_create_update_or_delete_agents(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("via", ["unbound", None])
+@pytest.mark.parametrize("via", [None])
 async def test_the_console_and_the_operator_manage_agents(
     config: GatewayConfig, via: str | None
 ) -> None:
@@ -343,7 +358,7 @@ async def test_an_agent_cannot_widen_or_steer_delegation_through_the_registry(
     res = await _agents_rpc(config, via, "agents.create", {"id": "second", field: value})
     assert not res.ok and res.error.code == "agent.operator_required"
     assert [a.id for a in config.agents] == ["helper"]
-    res = await _agents_rpc(config, "unbound", "agents.update", {"id": "helper", field: value})
+    res = await _agents_rpc(config, None, "agents.update", {"id": "helper", field: value})
     assert res.ok, res.error
 
 
@@ -436,7 +451,7 @@ async def test_an_agent_cannot_add_or_remove_bindings(config: GatewayConfig, via
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("via", ["unbound", None])
+@pytest.mark.parametrize("via", [None])
 async def test_the_console_and_the_operator_manage_bindings(
     config: GatewayConfig, via: str | None
 ) -> None:
@@ -447,7 +462,9 @@ async def test_the_console_and_the_operator_manage_bindings(
     assert config.bindings == []
 
 
-@pytest.mark.parametrize(("via", "ok"), [("token", False), ("process", False), (None, True)])
+@pytest.mark.parametrize(
+    ("via", "ok"), [("token", False), ("process", False), ("unbound", False), (None, True)]
+)
 def test_config_set_of_a_channel_agent_id(config: GatewayConfig, via: str | None, ok: bool) -> None:
     """``config.set channels.channels`` with a new ``agent_id``: an agent cannot claim an account.
 

@@ -211,6 +211,9 @@ def _root(
     claim_local_approval_surface()
 
 
+from agentos.cli.console_cmd import console_command  # noqa: E402
+
+app.command("console")(console_command)
 app.command("init")(init_command)
 app.command("doctor")(doctor_command)
 app.command("upgrade")(upgrade_command)
