@@ -178,6 +178,25 @@ def _agents_tree(agents: list[dict[str, Any]], title: str) -> Tree:
     return root
 
 
+def _refuse_agent_session(action: str) -> None:
+    """Agents are the operator's to define: refuse from inside an agent's own session.
+
+    The CLI writes the config file directly, so the gateway's RPC gate never
+    sees it; this is the same check ``gateway_client`` uses to decide that a
+    process is an agent's (its session variables, or a running gateway among
+    its ancestors).
+    """
+    from agentos.cli.gateway_client import agent_session_marker
+
+    if agent_session_marker() is not None:
+        _fail(
+            ValueError(
+                f"{action} is the user's to do; an agent cannot change agent definitions. "
+                "Ask the user to run it in their own terminal."
+            )
+        )
+
+
 def _load_registry(config_path: Path | None) -> tuple[Path, Any, AgentRegistry]:
     target = config_path or default_config_path()
     cfg = load_config(target)
@@ -268,6 +287,7 @@ def agents_add(
     config_path: Path | None = typer.Option(None, "--config"),
 ) -> None:
     """Add a durable agent entry to config."""
+    _refuse_agent_session("Adding an agent")
     target, cfg, registry = _load_registry(config_path)
     application: agent_roles.RoleApplication | None = None
     try:
@@ -556,6 +576,8 @@ def team_create(
     is left behind, neither config nor workspaces.
     """
     from agentos.agents.scope import resolve_agent_workspace_dir
+
+    _refuse_agent_session("Creating a team")
 
     target, cfg, registry = _load_registry(config_path)
     applications: list[agent_roles.RoleApplication] = []

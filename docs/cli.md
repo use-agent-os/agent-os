@@ -1749,6 +1749,9 @@ agentos agents bind --agent ops --channel slack --team T012345 [--account NAME] 
 agentos agents bind --agent ops --channel telegram --peer-kind direct --peer 12345
 agentos agents bindings [--agent ops] [--json]     # in the order they are tried
 agentos agents list --bindings
+agentos agents list --tree [--json]                # team members under their coordinator
+agentos agents add research --role researcher      # seed a bundled role (never overwrites files)
+agentos agents team create [--prefix P] [--coordinator ID] [--workspace-root DIR] [--non-interactive] [--json]
 agentos agents unbind --agent ops --channel slack --team T012345   # exact match
 agentos agents unbind --index 2 [--agent ops --channel slack ...]  # one rule by #
 agentos agents unbind --agent ops --all
@@ -1760,6 +1763,20 @@ agentos cron remove <job-id> -y --json
 agentos cron runs <job-id>
 agentos cron output <job-id>
 ```
+
+`agents add --role` takes `coordinator`, `researcher`, `writer` or `reviewer` and
+writes that role's `AGENTS.md`, `SOUL.md` and `IDENTITY.md` into the workspace
+unless the files exist (those are reported as kept); an unknown role exits 2 and
+lists the valid ones. `agents team create` adds a coordinator, researcher,
+writer and reviewer in one config write, all ids checked first, with their
+workspaces; the coordinator gets `allow_agents = [the three specialists]` and
+`delegation_mode = "prefer"`, the specialists `allow_agents = []`. A taken id
+exits 2 and changes nothing; a failed write removes the workspaces it created.
+`--prefix P` makes the ids `P-coordinator`, `P-researcher`, ...; `--coordinator`
+names the coordinator; without `--non-interactive` (or `--json`) it asks first.
+Agent entries record `created_via` (`operator`, or `template` for `--role` and
+the preset) and `created_by`. `agents add` and `team create` exit 2 when run
+from inside an agent's own session.
 
 `agents bind` match flags: `--channel` (entry type, required), `--account`
 (entry name; omit for every entry of the type), `--peer-kind group|direct`

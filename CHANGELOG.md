@@ -7,6 +7,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- **Agent team preset, role templates and delegation mode.** `agentos agents
+  team create [--prefix P] [--coordinator ID] [--workspace-root DIR]
+  [--non-interactive] [--json]` adds a coordinator, researcher, writer and
+  reviewer in one config write, each with its own workspace and a short role
+  contract in `AGENTS.md` (plus `SOUL.md` and `IDENTITY.md`) that requires human
+  approval before external sends, publication, purchases, deletion or
+  production changes. The coordinator gets `allow_agents` for the three
+  specialists and `delegation_mode = "prefer"`; the specialists get
+  `allow_agents = []` and return artifacts to the coordinator. All ids are
+  checked first and a failed run leaves nothing behind. `agents add <id> --role
+  <role>` seeds one bundled role without overwriting existing files.
+  `subagents.delegation_mode` (`prefer` | `suggest` | `off`, per agent or in
+  `[agents_defaults.subagents]`) adds a `## Delegation` section naming the
+  allowed target agents to the agent's system prompt; unset leaves the prompt
+  unchanged, and it never changes tool policy. Agent entries record
+  `created_via` / `created_by`, `agents list --tree` groups the team, and
+  `agents.create` / `agents.update` accept `subagents`. `agents_defaults` is now
+  operator-only for an agent's connection, and `agents add` / `agents team
+  create` refuse to run inside an agent's own session.
 - **Agent routing bindings.** Top-level `[[bindings]]` rules route inbound
   channel messages to an agent by `channel` (entry type), `account` (entry
   name; omitted = every entry of that type), `peer_kind` + `peer_id`,
