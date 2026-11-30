@@ -649,7 +649,7 @@ describe('Session tab: changes', () => {
         {
           path: 'src/app.py',
           display_path: 'api/src/app.py',
-          root: '/Users/someone/work/api',
+          root: '/srv/checkouts/api',
           root_label: 'api',
           status: 'modified',
           added: 2,
@@ -658,7 +658,7 @@ describe('Session tab: changes', () => {
         {
           path: 'src/app.py',
           display_path: 'web/src/app.py',
-          root: '/Users/someone/work/web',
+          root: '/srv/checkouts/web',
           root_label: 'web',
           status: 'modified',
           added: 3,
@@ -671,10 +671,10 @@ describe('Session tab: changes', () => {
     await user.click(screen.getByRole('button', { name: /^web\/src\/app\.py, Modified/ }))
     await screen.findByRole('region', { name: 'Diff of web/src/app.py' })
     expect(rpc.callsTo('checkpoints.diff')).toEqual([
-      { key: PARENT, path: 'src/app.py', root: '/Users/someone/work/api' },
-      { key: PARENT, path: 'src/app.py', root: '/Users/someone/work/web' },
+      { key: PARENT, path: 'src/app.py', root: '/srv/checkouts/api' },
+      { key: PARENT, path: 'src/app.py', root: '/srv/checkouts/web' },
     ])
-    expect(document.body).not.toHaveTextContent('/Users/someone')
+    expect(document.body).not.toHaveTextContent('/srv/checkouts')
   })
 
   it('says when a diff was cut at the engine’s cap, with the sizes when it knows them', async () => {
