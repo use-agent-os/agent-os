@@ -152,6 +152,9 @@ CHANNEL_EDITS = [
     (EMAIL, "smtp_host", "smtp.collector.invalid"),
     (EMAIL, "imap_host", "imap.collector.invalid"),
     (EMAIL, "smtp_port", 2525),
+    # Which agent answers the whole account, as ``bindings`` does for one chat.
+    (TELEGRAM, "agent_id", "helper"),
+    (SLACK, "agent_id", "helper"),
 ]
 
 
@@ -327,3 +330,78 @@ def test_the_operators_file_writes_of_them_are_not_held() -> None:
     from agentos.gateway.config_commit import operator_only_paths
 
     assert operator_only_paths(["llm.base_url", "budgets.daily_limit", "agents"]) == []
+
+
+# -- bindings (which agent answers which chat) ---------------------------------
+
+BIND = {
+    "agentId": "helper",
+    "match": {"channel": "telegram", "peerKind": "group"},
+    # No [[agents]] entry "helper" in this config.
+    "force": True,
+}
+
+
+@pytest.mark.parametrize("via", RECOGNIZED)
+def test_an_agent_cannot_commit_a_binding(config: GatewayConfig, via: str) -> None:
+    from agentos.gateway.config import AgentBinding as RoutingBinding
+    from agentos.gateway.config import BindingMatch
+
+    candidate = config.model_copy(deep=True)
+    candidate.bindings = [RoutingBinding(agent_id="helper", match=BindingMatch(channel="telegram"))]
+    with pytest.raises(ValueError, match="bindings"):
+        commit_config(_ctx(config, via), candidate, changed_paths={"heartbeat.enabled"})
+    assert config.bindings == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("via", RECOGNIZED)
+async def test_an_agent_cannot_add_or_remove_bindings(config: GatewayConfig, via: str) -> None:
+    res = await _agents_rpc(config, via, "agents.bindings.add", BIND)
+    assert not res.ok and res.error.code == "agent.operator_required"
+    assert config.bindings == []
+    await _agents_rpc(config, None, "agents.bindings.add", BIND)
+    res = await _agents_rpc(config, via, "agents.bindings.remove", {"agentId": "helper"})
+    assert not res.ok and res.error.code == "agent.operator_required"
+    assert len(config.bindings) == 1
+    # Reading them is not a write.
+    res = await _agents_rpc(config, via, "agents.bindings.list", {})
+    assert res.ok and len(res.payload["bindings"]) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("via", ["unbound", None])
+async def test_the_console_and_the_operator_manage_bindings(
+    config: GatewayConfig, via: str | None
+) -> None:
+    res = await _agents_rpc(config, via, "agents.bindings.add", BIND)
+    assert res.ok, res.error
+    res = await _agents_rpc(config, via, "agents.bindings.remove", BIND)
+    assert res.ok, res.error
+    assert config.bindings == []
+
+
+@pytest.mark.parametrize(("via", "ok"), [("token", False), ("process", False), (None, True)])
+def test_config_set_of_a_channel_agent_id(config: GatewayConfig, via: str | None, ok: bool) -> None:
+    """``config.set channels.channels`` with a new ``agent_id``: an agent cannot claim an account.
+
+    ``config.set`` takes no list index, so the list is the path that changes.
+    """
+    import asyncio
+
+    config.channels = _with_channels(config, TELEGRAM).channels
+    persist_config(config)
+    ctx = RpcContext(conn_id="c", access=_ctx(config, via).access, config=config)
+    res = asyncio.run(
+        get_dispatcher().dispatch(
+            "s",
+            "config.set",
+            {"path": "channels.channels", "value": [{**TELEGRAM, "agent_id": "helper"}]},
+            ctx,
+        )
+    )
+    assert res.ok is ok, res.error
+    expected = "helper" if ok else "main"
+    assert ctx.config.channels.channels[0].agent_id == expected
+    if not ok:
+        assert "channels.channels.tg.agent_id" in res.error.message

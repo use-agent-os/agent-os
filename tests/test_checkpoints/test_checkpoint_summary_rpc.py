@@ -120,3 +120,74 @@ async def test_channel_and_node_callers_are_refused() -> None:
             await handler({"key": KEY}, _ctx(ConnectionSurface.CHANNEL))
         assert caught.value.code == "FORBIDDEN"
         assert caught.value.details["code"] == "session.read_forbidden"
+
+
+CHILD = "agent:main:subagent:kid1"
+STRANGER = "agent:main:webchat:stranger"
+
+
+def _agent_ctx(bound: str | None, via: str = "token") -> RpcContext:
+    from types import SimpleNamespace
+
+    from agentos.gateway.agent_surface import AgentBinding
+
+    parents = {CHILD: KEY}
+
+    async def _get_session(key: str) -> object:
+        return SimpleNamespace(session_key=key, spawned_by=parents.get(key))
+
+    access = AccessContext(
+        surface=ConnectionSurface.CONTROL,
+        admitted=True,
+        credential_verified=False,
+        agent=AgentBinding(via=via, session_key=bound),
+    )
+    manager = SimpleNamespace(storage=SimpleNamespace(get_session=_get_session))
+    return RpcContext(conn_id="c", access=access, config=GatewayConfig(), session_manager=manager)
+
+
+@pytest.mark.asyncio
+async def test_agent_callers_read_only_their_own_session_and_its_children() -> None:
+    for method in ("checkpoints.summary", "checkpoints.diff"):
+        # Own session, and a session it spawned: allowed.
+        for key in (KEY, CHILD):
+            res = await _call(method, {"key": key}, _agent_ctx(KEY))
+            assert res.ok, (method, key, res.error)
+        # Its parent, a stranger, or anything from a binding without a session: refused.
+        for bound, key in ((CHILD, KEY), (KEY, STRANGER), (None, KEY)):
+            res = await _call(method, {"key": key}, _agent_ctx(bound))
+            assert not res.ok and res.error.code == "FORBIDDEN", (method, bound, key)
+            assert res.error.details["code"] == "session.read_forbidden"
+            assert res.error.details["reason"] == "agent_scope"
+        # An unbound connection (the operator's own console on loopback) is the operator.
+        res = await _call(method, {"key": STRANGER}, _agent_ctx(None, via="unbound"))
+        assert res.ok, res.error
+
+
+@needs_git
+@pytest.mark.asyncio
+async def test_diff_restages_once_when_the_cached_tree_is_gone(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentos.checkpoints.store import CheckpointError
+
+    _seed(workspace)
+    assert (await _call("checkpoints.summary", {"key": KEY})).ok
+    staged: list[int] = []
+    real_tree, real_patch = CheckpointStore.current_tree, CheckpointStore.patch
+
+    def _tree(self: CheckpointStore) -> str:
+        staged.append(1)
+        return real_tree(self)
+
+    def _patch_once(self: CheckpointStore, *args: object, **kwargs: object):
+        monkeypatch.setattr(CheckpointStore, "patch", real_patch)
+        raise CheckpointError("fatal: bad object")  # the tree was pruned away
+
+    monkeypatch.setattr(CheckpointStore, "current_tree", _tree)
+    monkeypatch.setattr(CheckpointStore, "patch", _patch_once)
+    res = await _call("checkpoints.diff", {"key": KEY, "path": "a.txt"})
+    assert res.ok, res.error
+    assert "+more" in res.payload["text"] and staged == [1]
+    assert res.payload["root_label"] == workspace.name
+    assert res.payload["total_bytes"] == len(res.payload["text"].encode())

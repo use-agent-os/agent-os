@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import shutil
 import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -133,7 +137,11 @@ def test_summary_counts_lines_and_lists_every_kind_of_change(workspace: Path) ->
         "removed": 1,
         "binary": False,
         "root": None,
+        "root_label": "work space",
+        "display_path": "keep.py",
+        "lossy_path": False,
     }
+    assert payload["partial"] is False
     assert files["drop.txt"]["status"] == "deleted" and files["drop.txt"]["removed"] == 2
     assert files["new_name.md"]["status"] == "renamed"
     assert files["new_name.md"]["old_path"] == "old_name.md"
@@ -247,7 +255,13 @@ def test_summary_is_cached_until_a_new_checkpoint_ttl_or_refresh(
 
     (workspace / "a.txt").write_text("1\n2\n3\n")  # no checkpoint yet: still cached
     assert summary.session_changes(SESSION).roots[0] is first
-    assert summary.session_changes(SESSION, refresh=True).roots[0].added == 2
+    with monkeypatch.context() as patched:
+        now = [time.monotonic()]
+        patched.setattr(summary.time, "monotonic", lambda: now[0])
+        # refresh re-stages, but not more often than REFRESH_MIN_SECONDS.
+        assert summary.session_changes(SESSION, refresh=True).roots[0].added == 1
+        now[0] += summary.REFRESH_MIN_SECONDS
+        assert summary.session_changes(SESSION, refresh=True).roots[0].added == 2
 
     summary.clear_cache()
     cached = summary.session_changes(SESSION).roots[0]
@@ -353,3 +367,231 @@ def test_diff_refuses_paths_outside_the_change_list(workspace: Path) -> None:
         summary.session_diff(changes, "same.txt")
     with pytest.raises(ValueError):
         summary.session_diff(changes, "../a.txt")
+
+
+# -- review round 1 -----------------------------------------------------------------
+
+
+@needs_git
+def test_whole_diff_over_several_workspaces_marks_each_and_stops_at_the_cut(
+    tmp_path: Path,
+) -> None:
+    first, second = tmp_path / "one", tmp_path / "two"
+    for root in (first, second):
+        root.mkdir()
+        (root / "big.txt").write_text("")
+        _snap(root)
+        (root / "big.txt").write_text("".join(f"{root.name} {n:04d}\n" for n in range(200)))
+    changes = summary.session_changes(SESSION)
+
+    whole = summary.session_diff(changes, None, max_bytes=summary.MAX_DIFF_BYTES)
+    assert whole["truncated"] is False and whole["root"] is None and whole["root_label"] is None
+    assert whole["text"].startswith(summary.root_separator("one"))
+    assert summary.root_separator("two") in whole["text"]
+    assert whole["total_bytes"] == len(whole["text"].encode())
+
+    capped = summary.session_diff(changes, None, max_bytes=600)
+    assert capped["truncated"] is True and len(capped["text"].encode()) <= 600
+    assert capped["text"].startswith(summary.root_separator("one"))
+    # Cut inside the first workspace: nothing of the second is glued on.
+    assert "two" not in capped["text"] and capped["total_bytes"] is None
+
+
+@needs_git
+def test_root_labels_are_short_and_unique(tmp_path: Path) -> None:
+    roots = [tmp_path / "a" / "app", tmp_path / "b" / "app", tmp_path / "solo"]
+    for root in roots:
+        root.mkdir(parents=True)
+        (root / "f.txt").write_text("1\n")
+        _snap(root)
+        (root / "f.txt").write_text("2\n")
+    payload = summary.summary_payload(summary.session_changes(SESSION))
+    assert sorted(r["label"] for r in payload["roots"]) == ["a/app", "b/app", "solo"]
+    assert sorted(f["display_path"] for f in payload["files"]) == [
+        "a/app/f.txt",
+        "b/app/f.txt",
+        "solo/f.txt",
+    ]
+    assert all(str(tmp_path) not in f["display_path"] for f in payload["files"])
+
+
+@needs_git
+def test_capped_diff_reports_the_whole_size(workspace: Path) -> None:
+    (workspace / "big.txt").write_text("")
+    _snap(workspace)
+    (workspace / "big.txt").write_text("".join(f"row {n:05d}\n" for n in range(5000)))
+    changes = summary.session_changes(SESSION)
+    full = summary.session_diff(changes, "big.txt", max_bytes=summary.MAX_DIFF_BYTES)
+    capped = summary.session_diff(changes, "big.txt", max_bytes=2048)
+    assert full["total_bytes"] == len(full["text"].encode())
+    assert capped["truncated"] is True and capped["total_bytes"] == full["total_bytes"]
+    assert capped["root_label"] == "work space"
+
+
+def _fake_git(store: CheckpointStore, monkeypatch: pytest.MonkeyPatch, code: str) -> None:
+    monkeypatch.setattr(store, "_argv", lambda *args: [sys.executable, "-c", code])
+
+
+def test_git_timeout_kills_a_silent_git_and_frees_the_store(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentos.checkpoints.store import CheckpointError, _lock_for
+
+    store = CheckpointStore(workspace, CheckpointPolicy(timeout_seconds=0.5))
+    _fake_git(store, monkeypatch, "import time; time.sleep(60)")
+    started = time.monotonic()
+    with pytest.raises(CheckpointError, match="timed out"):
+        store.patch("a", "b", max_bytes=1024)
+    assert time.monotonic() - started < 10
+    lock = _lock_for(store.key)
+    assert lock.acquire(blocking=False)
+    lock.release()
+
+
+def test_a_chatty_git_stderr_cannot_block_the_diff(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentos.checkpoints.store import CheckpointError
+
+    store = CheckpointStore(workspace, CheckpointPolicy(timeout_seconds=20))
+    # 1 MiB on stderr before any stdout: a pipe nobody reads would stall it.
+    noisy = "import sys; sys.stderr.write('x' * (1 << 20)); sys.stderr.flush(); print('diff')"
+    _fake_git(store, monkeypatch, noisy)
+    started = time.monotonic()
+    text, truncated, total = store.patch("a", "b", max_bytes=1024)
+    assert text.strip() == "diff" and truncated is False and total == len(text.encode())
+    assert time.monotonic() - started < 10
+    _fake_git(store, monkeypatch, "import sys; sys.stderr.write('boom\\n'); sys.exit(3)")
+    with pytest.raises(CheckpointError, match="boom"):
+        store.patch("a", "b", max_bytes=1024)
+
+
+@needs_git
+def test_sessions_sharing_a_workspace_stage_it_once(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = "agent:main:webchat:other"
+    (workspace / "a.txt").write_text("1\n")
+    _snap(workspace, session=SESSION)
+    (workspace / "a.txt").write_text("1\n2\n")
+    _snap(workspace, session=other)
+    (workspace / "a.txt").write_text("1\n2\n3\n")
+    calls: list[str] = []
+    real = CheckpointStore.current_tree
+
+    def _counted(self: CheckpointStore) -> str:
+        calls.append(self.key)
+        return real(self)
+
+    monkeypatch.setattr(CheckpointStore, "current_tree", _counted)
+    assert summary.session_changes(SESSION).roots[0].added == 2
+    assert summary.session_changes(other).roots[0].added == 1
+    assert len(calls) == 1
+    # A checkpoint taken after the staging means the workspace moved on.
+    (workspace / "a.txt").write_text("1\n2\n3\n4\n")
+    _snap(workspace, session=other, turn=2)
+    assert summary.session_changes(other).roots[0].added == 2
+    assert summary.session_changes(SESSION).roots[0].added == 3
+    assert len(calls) == 2
+
+
+def test_normalize_rel_path_keeps_spaces_at_the_ends() -> None:
+    assert summary.normalize_rel_path(" lead.txt ") == " lead.txt "
+
+
+@needs_git
+def test_paths_with_spaces_unicode_and_newlines(workspace: Path) -> None:
+    names = ["with space.txt", "dir ü/naïve 文件.md"]
+    if sys.platform != "win32":
+        names.append("new\nline.txt")
+    for name in names:
+        (workspace / name).parent.mkdir(parents=True, exist_ok=True)
+        (workspace / name).write_text("1\n")
+    _snap(workspace)
+    for name in names:
+        (workspace / name).write_text("1\n2\n")
+    changes = summary.session_changes(SESSION)
+    payload = summary.summary_payload(changes)
+    assert sorted(f["path"] for f in payload["files"]) == sorted(names)
+    assert not any(f["lossy_path"] for f in payload["files"])
+    for name in names:
+        diff = summary.session_diff(changes, name)
+        assert diff["path"] == name and "+2" in diff["text"], name
+
+
+@needs_git
+@pytest.mark.skipif(sys.platform in {"win32", "darwin"}, reason="needs a byte-name filesystem")
+def test_non_utf8_file_name_is_replaced_and_marked(workspace: Path) -> None:
+    raw = os.path.join(os.fsencode(workspace), b"caf\xe9.txt")
+    with open(raw, "wb") as handle:
+        handle.write(b"1\n")
+    _snap(workspace)
+    with open(raw, "wb") as handle:
+        handle.write(b"1\n2\n")
+    changes = summary.session_changes(SESSION)
+    payload = summary.summary_payload(changes)
+    [entry] = payload["files"]
+    assert entry["path"] == "caf�.txt" and entry["lossy_path"] is True
+    json.dumps(payload, ensure_ascii=False).encode("utf-8")  # no lone surrogates
+    diff = summary.session_diff(changes, entry["path"])
+    assert diff["path"] == entry["path"] and "+2" in diff["text"]
+    json.dumps(diff, ensure_ascii=False).encode("utf-8")
+
+
+@needs_git
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_symlink_is_diffed_as_a_link_never_followed(tmp_path: Path, workspace: Path) -> None:
+    secret = tmp_path / "outside-secret.txt"
+    secret.write_text("TOP SECRET CONTENT\n")
+    (workspace / "a.txt").write_text("1\n")
+    _snap(workspace)
+    (workspace / "link").symlink_to(secret)
+    changes = summary.session_changes(SESSION)
+    files = _by_path(summary.summary_payload(changes))
+    assert files["link"]["status"] == "added"
+    diff = summary.session_diff(changes, "link")
+    assert "new file mode 120000" in diff["text"] and str(secret) in diff["text"]
+    assert "TOP SECRET" not in diff["text"]
+    assert "TOP SECRET" not in summary.session_diff(changes, None)["text"]
+
+
+@needs_git
+def test_pruned_baseline_falls_back_to_the_oldest_remaining_checkpoint(workspace: Path) -> None:
+    (workspace / "a.txt").write_text("1\n")
+    _snap(workspace, turn=1)
+    (workspace / "a.txt").write_text("1\n2\n")
+    _snap(workspace, turn=2)
+    (workspace / "a.txt").write_text("1\n2\n3\n")
+    before = summary.session_changes(SESSION).roots[0]
+    assert before.added == 2
+    CheckpointStore(workspace, CheckpointPolicy(max_per_workspace=1)).prune()
+    after = summary.session_changes(SESSION).roots[0]
+    assert after.baseline.id != before.baseline.id and after.baseline.turn == 2
+    assert after.added == 1
+
+
+@needs_git
+def test_current_tree_while_snapshots_run(workspace: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    (workspace / "seed.txt").write_text("0\n")
+    _snap(workspace)
+    store = CheckpointStore(workspace)
+
+    def _snapshots() -> None:
+        for n in range(8):
+            (workspace / f"f{n}.txt").write_text(f"{n}\n")
+            store.snapshot(session=SESSION, turn=n + 2, tool="write_file")
+
+    def _trees() -> list[str]:
+        return [store.current_tree() for _ in range(8)]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        writer = pool.submit(_snapshots)
+        reader = pool.submit(_trees)
+        writer.result(timeout=60)
+        trees = reader.result(timeout=60)
+    assert all(len(tree) >= 40 for tree in trees)
+    newest = store.list(session=SESSION)[0]
+    assert store.current_tree() == newest.tree
+    assert len(store.changes(store.list(session=SESSION)[-1].tree, newest.tree)) == 8

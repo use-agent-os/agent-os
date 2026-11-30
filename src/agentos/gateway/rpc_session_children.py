@@ -11,6 +11,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from agentos.gateway.access import CONTROL_ONLY
 from agentos.gateway.protocol import ErrorCode
 from agentos.gateway.rpc import RpcContext, get_dispatcher
 from agentos.gateway.rpc.registry import RpcHandlerError, require_params_dict
@@ -52,6 +53,10 @@ _SESSION_STATES = {
     "killed": "cancelled",
 }
 _TERMINAL = frozenset({"done", "failed", "cancelled"})
+#: A status this module does not know (a newer writer, a bad row) is shown as
+#: failed, never as running: a stuck "Working" row is worse than a red one.
+#: ``task_status`` keeps the raw value.
+_UNKNOWN_STATE = "failed"
 
 
 def _clip(text: str, limit: int) -> str:
@@ -79,16 +84,24 @@ def child_label(session: Any) -> tuple[str, str]:
     return _clip(key.rsplit(":", 1)[-1] or key, LABEL_CHARS), "key"
 
 
-def _child_state(session: Any, tasks: list[Any]) -> dict[str, Any]:
-    """Status and run times from the child's task rows (oldest first)."""
+def _child_state(session: Any, tasks: list[Any], first_start: int | None = None) -> dict[str, Any]:
+    """Status and run times from the child's task rows (oldest first).
+
+    *first_start* is the earliest task start of the child over all its task
+    rows (*tasks* may be only the newest ones). A finished child's run spans
+    its first start to its latest turn's end, so it includes idle time
+    between follow-up turns.
+    """
     statuses = [str(_enum_value(getattr(t, "status", None)) or "") for t in tasks]
     active = [t for t, s in zip(tasks, statuses, strict=True) if s in {"queued", "running"}]
     running = [t for t in active if _enum_value(getattr(t, "status", None)) == "running"]
     current = running[-1] if running else (active[-1] if active else (tasks[-1] if tasks else None))
     if current is not None:
         task_status = str(_enum_value(getattr(current, "status", None)) or "")
-        status = _TASK_STATES.get(task_status, "running")
+        status = _TASK_STATES.get(task_status, _UNKNOWN_STATE)
         started = [t.started_at for t in tasks if getattr(t, "started_at", None) is not None]
+        if first_start is not None:
+            started.append(first_start)
         started_at = min(started) if started else None
         ended_at = getattr(current, "finished_at", None) if status in _TERMINAL else None
         return {
@@ -100,10 +113,11 @@ def _child_state(session: Any, tasks: list[Any]) -> dict[str, Any]:
             "ended_at": ended_at,
         }
     session_status = str(_enum_value(getattr(session, "status", None)) or "")
-    status = _SESSION_STATES.get(session_status, "running")
+    status = _SESSION_STATES.get(session_status, _UNKNOWN_STATE)
     return {
         "status": status,
-        "task_status": None,
+        # The raw session status when it is not one of the known ones.
+        "task_status": session_status or None if session_status not in _SESSION_STATES else None,
         "task_id": None,
         "terminal_reason": None,
         "started_at": getattr(session, "started_at", None),
@@ -126,7 +140,34 @@ def _usage(session: Any) -> dict[str, Any] | None:
     }
 
 
-def child_row(ctx: RpcContext, session: Any, tasks: list[Any]) -> dict[str, Any]:
+def _agent_name(ctx: RpcContext, agent_id: str) -> str | None:
+    """The agent's display name, as ``agents.list`` shows it (``None`` if unknown)."""
+    getter = getattr(getattr(ctx, "agent_registry", None), "get_agent_name", None)
+    if not callable(getter):
+        return None
+    try:
+        name = getter(agent_id)
+    except Exception:  # noqa: BLE001 - a name is decoration, never a failure
+        return None
+    return name if isinstance(name, str) and name else None
+
+
+def _duration_ms(state: dict[str, Any], now_ms: int) -> int | None:
+    started = state.get("started_at")
+    if not isinstance(started, int):
+        return None
+    ended = state.get("ended_at")
+    return max(0, (ended if isinstance(ended, int) else now_ms) - started)
+
+
+def child_row(
+    ctx: RpcContext,
+    session: Any,
+    tasks: list[Any],
+    *,
+    first_start: int | None = None,
+    now_ms: int | None = None,
+) -> dict[str, Any]:
     key = str(getattr(session, "session_key", "") or "")
     agent_id = str(getattr(session, "agent_id", None) or "main")
     origin = getattr(session, "origin", None)
@@ -136,6 +177,7 @@ def child_row(ctx: RpcContext, session: Any, tasks: list[Any]) -> dict[str, Any]
     row: dict[str, Any] = {
         "key": key,
         "agent_id": agent_id,
+        "agent_name": _agent_name(ctx, agent_id),
         "runtime": runtime,
         "label": label,
         "label_source": label_source,
@@ -147,8 +189,21 @@ def child_row(ctx: RpcContext, session: Any, tasks: list[Any]) -> dict[str, Any]
     }
     if runtime == "acp":
         row["acp_agent"] = origin.get("agent_id")
-    row.update(_child_state(session, tasks))
+    state = _child_state(session, tasks, first_start)
+    row.update(state)
+    row["duration_ms"] = _duration_ms(state, int(time.time() * 1000) if now_ms is None else now_ms)
     return row
+
+
+async def _first_task_starts(storage: Any, keys: list[str]) -> dict[str, int]:
+    """Earliest task start per child over every task row, when the storage can say."""
+    query = getattr(storage, "first_agent_task_starts", None)
+    if not callable(query) or not keys:
+        return {}
+    try:
+        return dict(await query(keys))
+    except Exception:  # noqa: BLE001 - fall back to the rows already read
+        return {}
 
 
 async def _page_children(storage: Any, key: str, limit: int, offset: int) -> tuple[list, int]:
@@ -189,7 +244,7 @@ def _bounded(params: dict, name: str, default: int, *, minimum: int, maximum: in
     return min(int(value), maximum)
 
 
-@_d.method("sessions.children")
+@_d.method("sessions.children", CONTROL_ONLY)
 async def _handle_sessions_children(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     """The children one session spawned, in spawn order.
 
@@ -199,7 +254,7 @@ async def _handle_sessions_children(params: dict | None, ctx: RpcContext) -> dic
     """
     key = _require_key(params)
     params = require_params_dict(params)
-    authorize_session_read(ctx, key)
+    await authorize_session_read(ctx, key)
     limit = _bounded(params, "limit", DEFAULT_LIMIT, minimum=1, maximum=MAX_LIMIT)
     offset = _bounded(params, "offset", 0, minimum=0, maximum=1_000_000)
     now_ms = int(time.time() * 1000)
@@ -213,14 +268,24 @@ async def _handle_sessions_children(params: dict | None, ctx: RpcContext) -> dic
             details={"code": "session.not_found"},
         )
     sessions, total = await _page_children(storage, key, limit, offset)
-    tasks_by_key = await _list_task_rows_by_session(ctx, storage, [s.session_key for s in sessions])
+    keys = [canonicalize_session_key(s.session_key) for s in sessions]
+    tasks_by_key = await _list_task_rows_by_session(ctx, storage, keys)
+    first_starts = await _first_task_starts(storage, keys)
     children = []
     for session in sessions:
         tasks = sorted(
             tasks_by_key.get(canonicalize_session_key(session.session_key), []),
             key=lambda t: (int(getattr(t, "created_at", 0) or 0), str(getattr(t, "task_id", ""))),
         )
-        children.append(child_row(ctx, session, tasks))
+        children.append(
+            child_row(
+                ctx,
+                session,
+                tasks,
+                first_start=first_starts.get(canonicalize_session_key(session.session_key)),
+                now_ms=now_ms,
+            )
+        )
     return {
         "key": key,
         "children": children,

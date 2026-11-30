@@ -110,13 +110,16 @@ AGENT_REFUSED_CONFIG_ROOTS: tuple[str, ...] = (
     # Agent definitions: each one's tools, model, workspace and prompt
     # (``agents.create`` / ``agents.update`` write here).
     "agents",
+    # Which agent answers which chat: an agent re-pointing a chat at itself,
+    # or at one with wider tools (``agents.bindings.add`` writes here).
+    "bindings",
 )
 
 #: Endpoint fields inside the entries of a keyed collection: a provider
 #: profile (keyed by provider) and a channel (keyed by ``name``). Changing one
 #: on an existing entry -- or giving a new entry one that differs from the
 #: field's default -- sends that entry's credential, or its messages,
-#: somewhere else.
+#: somewhere else (for a channel's ``agent_id``: to another agent).
 OPERATOR_ONLY_ENTRY_FIELDS: dict[str, tuple[str, ...]] = {
     "provider_profiles": ("base_url", "proxy", "router.judge_base_url"),
     "channels.channels": (
@@ -128,6 +131,9 @@ OPERATOR_ONLY_ENTRY_FIELDS: dict[str, tuple[str, ...]] = {
         "imap_port",
         "smtp_host",
         "smtp_port",
+        # Which agent answers the whole account: an agent pointing it at
+        # itself is the same change ``bindings`` refuses for one chat.
+        "agent_id",
     ),
 }
 

@@ -22,6 +22,7 @@ import secrets
 import shutil
 import stat
 import subprocess
+import tempfile
 import threading
 import time
 from collections.abc import Iterable, Sequence
@@ -44,6 +45,8 @@ _MAX_DETAIL_CHARS = 160
 _COOLDOWN_SECONDS = 60.0
 _TOO_BIG_COOLDOWN_SECONDS = 300.0
 _PRUNE_INTERVAL_SECONDS = 3600.0
+#: How far past its cap a capped diff is still counted for ``total_bytes``.
+_PATCH_COUNT_CEILING = 16 * 1024 * 1024
 
 #: Directory names git is told to ignore on top of the workspace's own
 #: ``.gitignore``: dependency and build trees nobody wants to roll back.
@@ -558,62 +561,92 @@ class CheckpointStore:
         paths: Sequence[str] = (),
         *,
         max_bytes: int,
-    ) -> tuple[str, bool]:
+    ) -> tuple[str, bool, int | None]:
         """Unified diff *base_tree* -> *now_tree* (optionally for *paths*), capped.
 
-        Returns ``(text, truncated)``; git's output is read only up to the cap.
+        Returns ``(text, truncated, total_bytes)``. Git's output is kept only
+        up to the cap; past it the rest is counted, not stored, so
+        ``total_bytes`` is the size of the whole diff, or ``None`` when it is
+        over :data:`_PATCH_COUNT_CEILING` or the count ran out of time.
         """
         args: tuple[str, ...] = ("diff", "--no-color", "--no-ext-diff", "-M", base_tree, now_tree)
         if paths:
             args += ("--", *(":(literal)" + p.replace("\\", "/") for p in paths))
         deadline = time.monotonic() + self.policy.timeout_seconds
         with _lock_for(self.key):
-            data, truncated = self._git_capped(args, max_bytes, deadline)
+            data, truncated, total = self._git_capped(args, max_bytes, deadline)
         if truncated:
             cut = data.rfind(b"\n")
             data = data[: cut + 1] if cut > 0 else data
-        return data.decode("utf-8", "replace"), truncated
+        return data.decode("utf-8", "replace"), truncated, total
 
-    def _git_capped(self, args: tuple[str, ...], limit: int, deadline: float) -> tuple[bytes, bool]:
-        """Run git and keep at most *limit* bytes of its output."""
-        proc = subprocess.Popen(  # noqa: S603 - fixed argv, no shell
-            self._argv(*args),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            cwd=self.root,
-            env=_git_env(),
-            **_subprocess_kwargs(),
-        )
-        stream = proc.stdout
-        assert isinstance(stream, io.BufferedReader)
-        data = bytearray()
-        truncated = False
-        try:
-            while True:
-                if time.monotonic() > deadline:
-                    raise CheckpointError(f"git {args[0]} timed out")
-                chunk = stream.read1(65536)
-                if not chunk:
-                    break
-                data += chunk
-                if len(data) > limit:
-                    truncated = True
-                    break
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-            with contextlib.suppress(Exception):
-                stream.close()
-            stderr = b""
-            if proc.stderr is not None:
+    def _git_capped(
+        self, args: tuple[str, ...], limit: int, deadline: float
+    ) -> tuple[bytes, bool, int | None]:
+        """Run git, keep at most *limit* bytes of its output and count the rest.
+
+        A timer kills git at *deadline* even while it prints nothing (a read
+        alone would block past it, holding the store lock). stderr goes to a
+        temporary file, so a chatty git cannot fill a pipe nobody reads.
+        """
+        with tempfile.TemporaryFile() as errors:
+            try:
+                proc = subprocess.Popen(  # noqa: S603 - fixed argv, no shell
+                    self._argv(*args),
+                    stdout=subprocess.PIPE,
+                    stderr=errors,
+                    cwd=self.root,
+                    env=_git_env(),
+                    **_subprocess_kwargs(),
+                )
+            except OSError as exc:
+                raise CheckpointError(f"git is not usable: {exc}") from exc
+            expired = threading.Event()
+
+            def _expire() -> None:
+                expired.set()
+                with contextlib.suppress(OSError):
+                    proc.kill()
+
+            timer = threading.Timer(max(0.0, deadline - time.monotonic()), _expire)
+            timer.daemon = True
+            timer.start()
+            stream = proc.stdout
+            assert isinstance(stream, io.BufferedReader)
+            data = bytearray()
+            truncated = False
+            total: int | None = 0
+            try:
+                while chunk := stream.read1(65536):
+                    if not truncated:
+                        data += chunk
+                        if len(data) > limit:
+                            truncated = True
+                            total = len(data)
+                            del data[limit:]
+                    elif total is not None:
+                        total += len(chunk)
+                        if total > _PATCH_COUNT_CEILING:
+                            total = None
+                            break
+            finally:
+                timer.cancel()
+                if proc.poll() is None:
+                    proc.kill()
                 with contextlib.suppress(Exception):
-                    stderr = proc.stderr.read()
-                    proc.stderr.close()
-            proc.wait()
-        if not truncated and proc.returncode != 0:
-            message = stderr.decode("utf-8", "replace").strip().splitlines()
-            raise CheckpointError(f"git {args[0]} failed: {message[-1] if message else '?'}")
-        return bytes(data[:limit]), truncated
+                    stream.close()
+                proc.wait()
+            if expired.is_set():
+                if not truncated:
+                    raise CheckpointError(f"git {args[0]} timed out")
+                total = None  # the text is complete up to the cap; the count is not
+            elif not truncated and proc.returncode != 0:
+                errors.seek(0)
+                message = errors.read().decode("utf-8", "replace").strip().splitlines()
+                raise CheckpointError(f"git {args[0]} failed: {message[-1] if message else '?'}")
+        if not truncated:
+            total = len(data)
+        return bytes(data), truncated, total
 
     def restore(self, checkpoint: Checkpoint, path: str | None = None) -> RestoreResult:
         """Put the workspace (or one path of it) back to *checkpoint*.

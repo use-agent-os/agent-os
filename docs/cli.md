@@ -49,7 +49,7 @@ available without `uv tool list` or `pip show`.
 | `agentos replay` | Replay a recorded turn from the decision log. |
 | `agentos migrate` | Import state from external agent runtimes. |
 | `agentos models` | Inspect available models. |
-| `agentos agents` | Manage durable agents. |
+| `agentos agents` | Manage durable agents and the bindings that route channel messages to them. |
 | `agentos mcp` | Manage the MCP servers AgentOS connects to as a client: `list`, `status`, `add`, `remove`, `enable`, `disable`, `probe`, `doctor`. |
 | `agentos mcp-server` | Run the AgentOS MCP server bridge. |
 | `agentos dist` | Emit a reproducible workspace-state inventory. |
@@ -1744,6 +1744,14 @@ Read: [`features/memory.md`](features/memory.md)
 agentos agents list
 agentos agents add research --name Research --workspace /path/to/research --model gpt-5.4-mini --description "research agent"
 agentos agents delete research -f
+agentos agents add ops --bind telegram:personal:group=-1001234567890   # add + bind
+agentos agents bind --agent ops --channel slack --team T012345 [--account NAME] [--json]
+agentos agents bind --agent ops --channel telegram --peer-kind direct --peer 12345
+agentos agents bindings [--agent ops] [--json]     # in the order they are tried
+agentos agents list --bindings
+agentos agents unbind --agent ops --channel slack --team T012345   # exact match
+agentos agents unbind --index 2 [--agent ops --channel slack ...]  # one rule by #
+agentos agents unbind --agent ops --all
 agentos cron list
 agentos cron add --every 1h --text "Summarize important updates" --name hourly-summary
 agentos cron status <job-id>
@@ -1752,6 +1760,23 @@ agentos cron remove <job-id> -y --json
 agentos cron runs <job-id>
 agentos cron output <job-id>
 ```
+
+`agents bind` match flags: `--channel` (entry type, required), `--account`
+(entry name; omit for every entry of the type), `--peer-kind group|direct`
+with `--peer ID`, `--guild` (Discord), `--team` (Slack). The most specific
+matching rule wins (peer, peer kind, guild, team, account, channel), then the
+first in config; unmatched messages go to the channel entry's `agent_id`.
+`bind` refuses a match another rule already has, and refuses an agent no
+`[[agents]]` entry defines unless `--force`; it warns (exit 0) when the agent
+is disabled or forced. A binding to an unknown or disabled agent falls back
+to the channel entry's `agent_id`. Slack `--team` / `--peer` are stored
+upper-case. `unbind --index N` removes rule `#N` only (the `--agent` and match
+flags given with it must be that rule's); `unbind --all` takes `--agent` and
+no match flag. In `--bind`, everything after `group=` / `direct=` is the peer
+id, `:` included. Routing changes need a gateway restart.
+RPC: `agents.bindings.list|add|remove` (operator only; `add` takes `force`,
+`remove` takes `index`). Read:
+[`agents.md#routing`](agents.md#routing)
 
 `--job-kind` picks what fires: `reminder` (delivers `--text` verbatim, no LLM),
 `script` (runs a file, no LLM), `agent_turn` (the agent runs `--text` as a
