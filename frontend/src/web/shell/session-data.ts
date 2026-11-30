@@ -45,18 +45,16 @@ export async function fetchSessions(rpc: WsRpcClient): Promise<SessionRow[]> {
  * Returns the unsubscribe, which also drops a pending run.
  */
 export function onSessionsChanged(rpc: WsRpcClient, run: () => void): () => void {
-  let timer: ReturnType<typeof setTimeout> | null = null
+  let timer: ReturnType<typeof setTimeout> | undefined
   const off = rpc.on('sessions.changed', () => {
-    if (timer) return
-    timer = setTimeout(() => {
-      timer = null
+    timer ??= setTimeout(() => {
+      timer = undefined
       run()
     }, SESSIONS_CHANGED_THROTTLE_MS)
   })
   return () => {
     off()
-    if (timer) clearTimeout(timer)
-    timer = null
+    clearTimeout(timer)
   }
 }
 
