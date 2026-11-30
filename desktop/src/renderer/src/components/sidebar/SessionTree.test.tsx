@@ -76,10 +76,14 @@ function Where() {
   return <output data-testid="where">{useLocation().pathname}</output>
 }
 
+/** The list the mounted sidebar reads: set it to what the gateway would answer next. */
+let listed: (sessions: Raw[]) => void = () => {}
+
 function mount(sessions: Raw[] = family(), path = '/sessions') {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity, staleTime: Infinity } },
   })
+  listed = (next) => act(() => void client.setQueryData(['sessions'], { sessions: next }))
   client.setQueryData(['projects'], {
     projects: [{ project_id: 'p1', name: 'Roadmap', agent_id: 'main' }],
   })
@@ -854,6 +858,57 @@ describe('unread subagents', () => {
   })
 })
 
+describe('a parent that goes away', () => {
+  it('archived, takes the open subagent’s row with it; Archived brings both back, opened', () => {
+    useSessionMarks.setState({ archived: new Set([P]) })
+    mount(family(), sessionPath(C_DONE))
+    // The chat stays open; the list has no row for it or for anything under the archived session.
+    expect(where()).toBe(sessionPath(C_DONE))
+    expect(drawn()).toEqual(['Weekly digest'])
+    // Nor does a search find a subagent of an archived session.
+    act(() => useUi.getState().setSessionQuery('pricing'))
+    expect(drawn()).toEqual([])
+    act(() => useUi.getState().setSessionQuery(''))
+    // With archived sessions shown, it is back under its parent, open and marked.
+    act(() => useSessionView.getState().set({ archived: true }))
+    expect(drawn()).toContain('  Compare pricing tiers')
+    expect(link('Compare pricing tiers')).toHaveAttribute('aria-current', 'page')
+    expect(link('Launch plan review')).toHaveAttribute('data-archived', 'true')
+    act(() => useUi.getState().setSessionQuery('pricing'))
+    expect(drawn()).toEqual(['Launch plan review', '  Compare pricing tiers'])
+  })
+
+  it('deleted, leaves its subagents as rows of their own, still told as subagents', async () => {
+    rpcCall.mockImplementation(async (method) =>
+      method === 'sessions.delete' ? { deleted: [P], errors: [] } : {},
+    )
+    mount()
+    fireEvent.click(twist('Launch plan review'))
+    fireEvent.contextMenu(link('Launch plan review'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete…' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(rpcCall).toHaveBeenCalledWith('sessions.delete', { key: P }))
+    // The gateway's next list: the session is gone, its subagents are not.
+    listed(family().filter((r) => r.key !== P))
+    await waitFor(() => expect(shown('Launch plan review')).toBe(false))
+    // Top-level now, newest first like any session; the grandchild still under its own parent.
+    expect(drawn()).toEqual([
+      'Draft the migration guide',
+      'Collect screenshots',
+      'Benchmark cold start',
+      'Translate the notes',
+      'Compare pricing tiers',
+      'Weekly digest',
+    ])
+    expect(document.querySelectorAll('.mac-session-item[data-subagent]')).toHaveLength(5)
+    expect(document.querySelector('[data-depth]')).toBeNull()
+    expect(link('Compare pricing tiers').querySelector('.sv-avatar')).not.toBeNull()
+    fireEvent.click(twist('Draft the migration guide'))
+    expect(drawn()).toContain('  Check the samples in the guide')
+    rpcCall.mockImplementation(async () => ({}))
+  })
+})
+
 describe('dragging onto "Sessions"', () => {
   const moves = () => rpcCall.mock.calls.filter(([m]) => m === 'sessions.patch')
   function dropOnSessions(key: string) {
@@ -941,6 +996,20 @@ describe('project folders', () => {
       'check',
     )
     expect(within(link('Launch plan review')).getByText('5 subagents, running')).toBeTruthy()
+  })
+
+  it('leaves a closed folder closed for the open subagent inside it, ready when it is opened', () => {
+    useUi.setState({ openFolders: new Set() })
+    mount(filed(), sessionPath(C_STOP))
+    // A closed folder is the user's: the open chat does not open it, as for
+    // any session filed there. Nothing of the family is drawn anywhere else.
+    expect(document.querySelector('.proj-folder')).toHaveAttribute('data-open', 'false')
+    expect(drawn()).toEqual(['Weekly digest'])
+    // The parents above it are open all the same, so opening the folder shows it.
+    expect(useSessionTree.getState().open.has(P)).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Show chats' }))
+    expect(link('Translate the notes')).toHaveAttribute('aria-current', 'page')
+    expect(link('Translate the notes')).toHaveAttribute('data-nested', 'true')
   })
 
   it('ranges a Shift-click from a nested row in a folder into the loose list', () => {
