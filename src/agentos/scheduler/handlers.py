@@ -760,41 +760,27 @@ async def _cancel_spawned_children(
 
     Only that turn's own children and their descendants: a job bound to a
     shared session (``--session-target session``) must not stop subagents
-    another turn of that session started. Returns how many were stopped.
+    another turn of that session started. They are stopped the way aborting a
+    run stops its children (``run_abort.stop_child_sessions``): deepest first,
+    harness turns included, their pending approval prompts withdrawn. Returns
+    how many were stopped.
     """
-    from agentos.gateway.run_abort import PARENT_ABORT_SOURCE, find_live_descendants
+    from agentos.gateway.run_abort import stop_child_sessions
     from agentos.gateway.subagent_announce import spawn_group_sessions
 
-    cancel = getattr(task_runtime, "cancel", None)
-    active_task_ids = getattr(task_runtime, "active_task_ids", None)
-    if not callable(cancel) or not callable(active_task_ids):
+    if not callable(getattr(task_runtime, "cancel", None)) or not callable(
+        getattr(task_runtime, "active_task_ids", None)
+    ):
         return 0
-    targets: list[str] = []
     try:
-        for child in await spawn_group_sessions(session_key, task_id, session_manager=sm):
-            # Deepest first, so a child stopped before its own children cannot
-            # start or wake one of them on the way down.
-            targets.extend(reversed(await find_live_descendants(task_runtime, sm, child)))
-            if active_task_ids(child):
-                targets.append(child)
+        children = await spawn_group_sessions(session_key, task_id, session_manager=sm)
+        stopped = await stop_child_sessions(task_runtime, sm, children)
     except Exception:
-        log.warning(
-            "agent_run_handler.child_lookup_failed", session_key=session_key, exc_info=True
-        )
-    stopped = 0
-    for target in targets:
-        try:
-            await cancel(
-                session_key=target, source=PARENT_ABORT_SOURCE, reason=PARENT_ABORT_SOURCE
-            )
-            stopped += 1
-        except Exception:
-            log.warning(
-                "agent_run_handler.child_cancel_failed", child_session_key=target, exc_info=True
-            )
+        log.warning("agent_run_handler.child_cancel_failed", session_key=session_key, exc_info=True)
+        return 0
     if stopped:
-        log.info("agent_run_handler.subagents_stopped", session_key=session_key, count=stopped)
-    return stopped
+        log.info("agent_run_handler.subagents_stopped", session_key=session_key, count=len(stopped))
+    return len(stopped)
 
 
 async def _cancel_runtime_task(task_runtime: Any, task_id: str) -> None:
@@ -846,7 +832,7 @@ def make_system_event_handler(
                     "kind": "cron",
                     "source_tool": f"cron:{job.id}",
                 },
-        )
+            )
 
         await delivery_chain.notify_start(job, text)
         heartbeat_loop = heartbeat_loop_ref() if heartbeat_loop_ref else None
@@ -898,6 +884,7 @@ def make_system_event_handler(
             heartbeat_kwargs["delivery_override"] = delivery_override
         run_once_now = getattr(heartbeat_loop, "run_once_now", None)
         if callable(run_once_now):
+
             async def _run_once():
                 run_once_kwargs: dict[str, Any] = {
                     "reason": reason,
@@ -912,6 +899,7 @@ def make_system_event_handler(
                 return await run_once_now(**run_once_kwargs)
 
         else:
+
             async def _run_once():
                 return await heartbeat_service.run_once(**heartbeat_kwargs)
 
