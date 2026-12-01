@@ -500,3 +500,48 @@ def test_config_set_of_a_channel_agent_id(config: GatewayConfig, via: str | None
     assert ctx.config.channels.channels[0].agent_id == expected
     if not ok:
         assert "channels.channels.tg.agent_id" in res.error.message
+
+
+@pytest.mark.parametrize(
+    ("via", "ok"), [("token", False), ("process", False), ("unbound", False), (None, True)]
+)
+def test_config_set_cannot_move_an_account_by_renaming_its_entry(
+    config: GatewayConfig, via: str | None, ok: bool
+) -> None:
+    """Remove the entry and re-add its credentials under a new name: the same account.
+
+    The caller writes the token back as ``[redacted]``; ``config.set`` restores
+    it from the entry it replaces, so the new entry's default ``agent_id``
+    (``main``) would take the whole account away from ``helper``.
+    """
+    import asyncio
+
+    config.channels = _with_channels(config, {**TELEGRAM, "agent_id": "helper"}).channels
+    persist_config(config)
+    ctx = RpcContext(conn_id="c", access=_ctx(config, via).access, config=config)
+    renamed = {"name": "tg-2", "type": "telegram", "token": "[redacted]"}
+    res = asyncio.run(
+        get_dispatcher().dispatch(
+            "s", "config.set", {"path": "channels.channels", "value": [renamed]}, ctx
+        )
+    )
+    assert res.ok is ok, res.error
+    [entry] = ctx.config.channels.channels
+    if ok:
+        assert (entry.name, entry.token, entry.agent_id) == ("tg-2", "t", "main")
+    else:
+        assert "channels.channels.tg-2.agent_id" in res.error.message
+        assert (entry.name, entry.agent_id) == ("tg", "helper")
+
+
+@pytest.mark.parametrize("via", RECOGNIZED)
+def test_an_agent_may_rename_an_entry_that_keeps_its_agent(config: GatewayConfig, via: str) -> None:
+    config.channels = _with_channels(config, {**TELEGRAM, "agent_id": "helper"}).channels
+    persist_config(config)
+    renamed = {**TELEGRAM, "name": "tg-2", "agent_id": "helper"}
+    commit_config(_ctx(config, via), _with_channels(config, renamed))
+    assert [(e.name, e.agent_id) for e in config.channels.channels] == [("tg-2", "helper")]
+    # Another account (a different token) is a new entry: the default applies.
+    other = {**TELEGRAM, "name": "tg-3", "token": "other"}
+    commit_config(_ctx(config, via), _with_channels(config, other))
+    assert [(e.name, e.agent_id) for e in config.channels.channels] == [("tg-3", "main")]

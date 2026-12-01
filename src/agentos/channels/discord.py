@@ -1314,10 +1314,16 @@ class DiscordChannel:
         message_id = data.get("id")
         channel_type = self._channel_type(data.get("channel_type"))
         thread_id = self._native_thread_id(data, channel_type)
-        referenced_message_id = data.get("message_reference", {}).get("message_id")
+        reference = data.get("message_reference") or {}
+        referenced_message_id = reference.get("message_id")
         parent_channel_id = data.get("thread_parent_channel_id")
-        if not isinstance(parent_channel_id, str):
-            parent_channel_id = data.get("message_reference", {}).get("channel_id")
+        if not isinstance(parent_channel_id, str) and referenced_message_id == channel_id:
+            # A thread started from a message has that message's id, and its
+            # starter message refers back to it in the parent channel. Any other
+            # reference (a reply, a forward from elsewhere) names no parent.
+            parent_channel_id = reference.get("channel_id")
+        elif not isinstance(parent_channel_id, str):
+            parent_channel_id = None
         conversation_kind = self._conversation_kind(data, channel_type, thread_id)
         is_group = conversation_kind in {"group", "group_dm", "thread", "topic"}
 

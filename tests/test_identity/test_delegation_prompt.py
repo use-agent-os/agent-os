@@ -16,6 +16,7 @@ from agentos.gateway.config import (
     AgentEntryConfig,
     AgentSubagentDefaults,
     GatewayConfig,
+    SessionAccessConfig,
 )
 
 TOOLS = ["sessions_spawn", "read_file"]
@@ -77,6 +78,21 @@ def test_targets_skip_self_disabled_and_unknown_agents() -> None:
 def test_wildcard_expands_to_the_other_enabled_agents() -> None:
     config = _team()
     config.agents[0].subagents.allow_agents = ["*"]  # type: ignore[union-attr]
+    assert delegation_targets(config, "coordinator") == ["researcher", "writer", "reviewer"]
+
+
+def test_targets_leave_out_agents_session_access_keeps_out_of_reach() -> None:
+    """``sessions_spawn`` would refuse them for the agent's own turns: do not advertise them."""
+    config = _team(delegation_mode="prefer")
+    config.session_access = SessionAccessConfig(allow_pairs=[["coordinator", "writer"]])
+    assert delegation_targets(config, "coordinator") == ["writer"]
+    config.session_access = SessionAccessConfig(allow_pairs=[["*", "researcher"], ["x", "*"]])
+    assert delegation_targets(config, "coordinator") == ["researcher"]
+    config.session_access = SessionAccessConfig(agent_to_agent=False)
+    assert delegation_targets(config, "coordinator") == []
+    assert render_delegation_block(config, "coordinator", TOOLS) is None
+    # The default policy (no pairs) reaches every allowed agent.
+    config.session_access = SessionAccessConfig()
     assert delegation_targets(config, "coordinator") == ["researcher", "writer", "reviewer"]
 
 

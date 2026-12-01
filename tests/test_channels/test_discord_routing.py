@@ -303,3 +303,39 @@ async def test_discord_group_dm_interaction_uses_cached_group_session() -> None:
     assert ChannelManager._build_session_key("discord", msg) == (
         "agent:main:discord:group:group-dm-channel"
     )
+
+
+async def test_discord_uncached_thread_takes_its_parent_only_from_its_starter_message() -> None:
+    """A thread the cache never saw: a forward into it does not name its parent."""
+    channel = DiscordChannel(DiscordChannelConfig(token="token"))
+    base = {
+        "channel_id": "thread-x",
+        "guild_id": "guild-1",
+        "channel_type": 11,
+        "author": {"id": "user-1"},
+        "content": "hi",
+    }
+
+    forwarded = channel.parse_event(
+        {
+            **base,
+            "id": "msg-1",
+            "message_reference": {"type": 1, "channel_id": "other-channel", "message_id": "m-9"},
+        }
+    )
+    reply = channel.parse_event(
+        {**base, "id": "msg-2", "message_reference": {"channel_id": "thread-x", "message_id": "m"}}
+    )
+    starter = channel.parse_event(
+        {
+            **base,
+            "id": "msg-3",
+            "type": 21,
+            "message_reference": {"channel_id": "parent-channel", "message_id": "thread-x"},
+        }
+    )
+
+    assert forwarded.metadata["conversation_kind"] == "thread"
+    assert forwarded.metadata["native_parent_channel_id"] is None
+    assert reply.metadata["native_parent_channel_id"] is None
+    assert starter.metadata["native_parent_channel_id"] == "parent-channel"

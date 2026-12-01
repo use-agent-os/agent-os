@@ -1,9 +1,10 @@
-"""The bundled role templates ship in the wheel (they are package data, not code)."""
+"""The bundled role templates ship in the wheel and the sdist (package data, not code)."""
 
 from __future__ import annotations
 
 import shutil
 import subprocess
+import tarfile
 import zipfile
 from pathlib import Path
 
@@ -38,3 +39,23 @@ def test_wheel_contains_every_role_file(tmp_path: Path) -> None:
     for role in ROLE_NAMES:
         for name in (*ROLE_FILE_NAMES, "role.toml"):
             assert f"agentos/agents/role_templates/{role}/{name}" in names
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="uv not on PATH")
+def test_sdist_contains_every_role_file(tmp_path: Path) -> None:
+    result = subprocess.run(
+        ["uv", "build", "--sdist", "--out-dir", str(tmp_path)],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert result.returncode == 0, f"uv build failed: {result.stderr}"
+    sdists = list(tmp_path.glob("use_agent_os-*.tar.gz"))
+    assert len(sdists) == 1, f"Expected 1 sdist, got {sdists}"
+    with tarfile.open(sdists[0]) as sdist:
+        # Each member sits under the ``<name>-<version>/`` root directory.
+        names = {name.partition("/")[2] for name in sdist.getnames()}
+    for role in ROLE_NAMES:
+        for name in (*ROLE_FILE_NAMES, "role.toml"):
+            assert f"src/agentos/agents/role_templates/{role}/{name}" in names

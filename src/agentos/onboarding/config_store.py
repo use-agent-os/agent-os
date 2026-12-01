@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import tempfile
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -90,6 +92,75 @@ def load_config(path: str | Path | None = None) -> GatewayConfig:
         cfg.mark_runtime_secret("llm.api_key")
     cfg.config_path = str(target)
     return cfg
+
+
+class ConfigChangedError(RuntimeError):
+    """The config file changed between a command reading it and writing it."""
+
+
+def config_file_bytes(path: str | Path) -> bytes | None:
+    """The config file's bytes, ``None`` when there is no file yet."""
+    try:
+        return Path(path).read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+@contextlib.contextmanager
+def config_write_lock(path: str | Path) -> Iterator[None]:
+    """Hold an exclusive cross-process lock for a write to the config at *path*.
+
+    The lock is a sibling ``<name>.lock`` file, never the config itself, which
+    ``persist_config`` replaces. Not reentrant: take it once per write.
+    """
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.with_name(target.name + ".lock").open("a+b") as lock_file:
+        if os.name == "nt":  # pragma: no cover - exercised on Windows CI.
+            import msvcrt
+
+            if lock_file.seek(0, os.SEEK_END) == 0:
+                lock_file.write(b"\0")
+                lock_file.flush()
+            lock_file.seek(0)
+            msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)  # type: ignore[attr-defined]
+            try:
+                yield
+            finally:
+                lock_file.seek(0)
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)  # type: ignore[attr-defined]
+        else:
+            import fcntl
+
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)  # type: ignore[attr-defined]
+            try:
+                yield
+            finally:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)  # type: ignore[attr-defined]
+
+
+def persist_config_unchanged_since(
+    config: GatewayConfig,
+    base: bytes | None,
+    *,
+    path: str | Path,
+    restart_required: bool = False,
+) -> PersistResult:
+    """``persist_config``, unless the file is no longer *base* (what was read).
+
+    Two commands that each read the config, change it and write it back would
+    otherwise lose the first one's change. Under :func:`config_write_lock` the
+    check and the write are one step for every writer that takes the lock; a
+    writer that does not (a running gateway) is still caught when it wrote
+    before the check.
+    """
+    with config_write_lock(path):
+        if config_file_bytes(path) != base:
+            raise ConfigChangedError(
+                f"{path} changed while this command ran (another agentos command or the "
+                "gateway wrote it); nothing was saved. Run the command again."
+            )
+        return persist_config(config, path=path, restart_required=restart_required)
 
 
 def validate_config_payload(payload: dict[str, Any]) -> GatewayConfig:

@@ -224,6 +224,30 @@ def test_doctor_status_says_restart_pending_when_running_set_differs() -> None:
     assert binding_doctor_rows(cfg)["pending"] is False
 
 
+def test_restart_pending_ignores_changes_routing_does_not_see() -> None:
+    """Rules moved past another tier, or a new comment, route as before."""
+    peer = _b("ops", channel="telegram", peer_kind="group", peer_id="-100")
+    account = _b("main", channel="telegram", account="personal")
+    group = _b("ops", channel="telegram", peer_kind="group")
+    # Two rules for the same chat: the first in config wins.
+    same_chat = _b("main", channel="telegram", peer_kind="group", peer_id="-100")
+    running = [peer, same_chat, account, group]
+
+    def pending(bindings: list[AgentBinding]) -> bool:
+        cfg = _config(agents=[AgentEntryConfig(id="ops")], bindings=bindings)
+        return bool(binding_doctor_rows(cfg, running=running)["pending"])
+
+    assert pending([account, group, peer, same_chat]) is False
+    commented = peer.model_copy(update={"comment": "the ops group"})
+    assert pending([commented, same_chat, account, group]) is False
+    # Order inside a tier decides which of two matching rules wins.
+    assert pending([same_chat, peer, account, group]) is True
+    # A removed rule, or one routed to another agent.
+    assert pending([peer, same_chat, account]) is True
+    rerouted = group.model_copy(update={"agent_id": "main"})
+    assert pending([peer, same_chat, account, rerouted]) is True
+
+
 def test_human_doctor_output_keeps_toml_table_names(capsys: pytest.CaptureFixture[str]) -> None:
     """``[[agents]]`` in a finding's text is not swallowed as Rich markup."""
     from agentos.cli.doctor_cmd import _render_report

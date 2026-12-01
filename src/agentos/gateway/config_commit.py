@@ -506,6 +506,38 @@ def _entry_field_default(entry: Any, dotted: str) -> Any:
     return _entry_field(value, rest) if rest else value
 
 
+def _entry_secrets(entry: Any) -> dict[str, Any]:
+    """The entry's non-empty credential fields (``token``, ``api_key``, ...)."""
+    from agentos.gateway.config import is_sensitive_config_key
+
+    secrets: dict[str, Any] = {}
+    for name in getattr(type(entry), "model_fields", {}):
+        value = getattr(entry, name, None)
+        if is_sensitive_config_key(name) and isinstance(value, str) and value:
+            secrets[name] = value
+    return secrets
+
+
+def _renamed_from(entry: Any, removed: Iterable[Any]) -> Any:
+    """The removed entry *entry* re-adds under a new name, else ``None``.
+
+    Same type and a credential in common: the same account, so its guarded
+    fields stay what they were. A redacted secret written back under a new
+    name is restored from the old entry (``rpc_config``), which is how a
+    caller that never saw the token can carry it over.
+    """
+    secrets = _entry_secrets(entry)
+    if not secrets:
+        return None
+    for old in removed:
+        if getattr(old, "type", None) != getattr(entry, "type", None):
+            continue
+        old_secrets = _entry_secrets(old)
+        if any(old_secrets.get(name) == value for name, value in secrets.items()):
+            return old
+    return None
+
+
 def refuse_agent_entry_endpoint_change(ctx: Any, source: Any, new_config: Any) -> None:
     """Refuse a config write by which an agent would re-point a provider or channel.
 
@@ -513,7 +545,8 @@ def refuse_agent_entry_endpoint_change(ctx: Any, source: Any, new_config: Any) -
     ``smtp_host`` sits inside a dict or list that diffs as one path, so no
     root check sees it (``config_roots.OPERATOR_ONLY_ENTRY_FIELDS``). An
     existing entry must keep its value; a new entry must keep the field's
-    default. Removing an entry stays allowed.
+    default, or, when it re-adds a removed entry's credentials under another
+    name, that entry's value. Removing an entry stays allowed.
     """
     from agentos.config_roots import OPERATOR_ONLY_ENTRY_FIELDS, UNBOUND_REFUSED_ENTRY_FIELDS
     from agentos.gateway.agent_surface import agent_binding, recognized_agent
@@ -526,8 +559,12 @@ def refuse_agent_entry_endpoint_change(ctx: Any, source: Any, new_config: Any) -
     touched: list[str] = []
     for collection, fields in guarded.items():
         before = _keyed_entries(source, collection)
-        for key, entry in _keyed_entries(new_config, collection).items():
+        after = _keyed_entries(new_config, collection)
+        removed = [entry for key, entry in before.items() if key not in after]
+        for key, entry in after.items():
             old = before.get(key)
+            if old is None:
+                old = _renamed_from(entry, removed)
             for field in fields:
                 value = _entry_field(entry, field)
                 if value is _MISSING:

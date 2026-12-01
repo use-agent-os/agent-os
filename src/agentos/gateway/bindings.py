@@ -89,9 +89,9 @@ def _text(value: Any) -> str | None:
 def _thread_parent_id(meta: dict[str, Any], peer_id: str) -> str | None:
     """The parent channel of a thread message, or ``None`` outside a thread.
 
-    Discord fills ``native_parent_channel_id`` from ``message_reference`` for
-    any reply or forward, so outside a thread it names the channel the quoted
-    message came from, not the one this message is in.
+    ``native_parent_channel_id`` is only trusted on a thread message: an
+    adapter may set it from a message reference, which outside a thread names
+    the channel the quoted message came from, not the one this message is in.
     """
     if meta.get("conversation_kind") != "thread" and not meta.get("native_thread_id"):
         return None
@@ -316,8 +316,18 @@ def binding_doctor_rows(
             for entry in entries
         ],
         "shadowed": shadowed_bindings(bindings),
-        "pending": running is not None and list(running) != bindings,
+        "pending": running is not None and _routing_order(running) != _routing_order(bindings),
     }
+
+
+def _routing_order(bindings: Sequence[AgentBinding]) -> list[tuple[BindingMatch, str]]:
+    """What routing reads of *bindings*: each rule's match and agent, in the order tried.
+
+    Moving a rule past one of another tier, or editing a ``comment``, leaves it
+    unchanged. Reordering two rules of one tier still counts, even when their
+    matches cannot overlap.
+    """
+    return [(binding.match, binding.agent_id) for _, binding in ranked_bindings(bindings)]
 
 
 def unknown_agent_ids(

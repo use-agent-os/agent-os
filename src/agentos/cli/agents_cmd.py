@@ -20,7 +20,13 @@ from agentos.agents import roles as agent_roles
 from agentos.agents.registry import AgentRegistry
 from agentos.gateway.bindings import UnknownBindingAgentError, describe_match
 from agentos.gateway.config import BindingMatch
-from agentos.onboarding.config_store import default_config_path, load_config, persist_config
+from agentos.onboarding.config_store import (
+    ConfigChangedError,
+    config_file_bytes,
+    default_config_path,
+    load_config,
+    persist_config_unchanged_since,
+)
 from agentos.session.keys import normalize_agent_id
 
 agents_app = typer.Typer(help="Manage durable agents.")
@@ -203,16 +209,26 @@ def _load_registry(config_path: Path | None) -> tuple[Path, Any, AgentRegistry]:
     return target, cfg, AgentRegistry(cfg, config_path=target, persist_changes=False)
 
 
+def _load_for_write(config_path: Path | None) -> tuple[Path, Any, AgentRegistry, bytes | None]:
+    """:func:`_load_registry` plus the file as read, for :func:`_persist_agents_config`."""
+    target, cfg, registry = _load_registry(config_path)
+    return target, cfg, registry, config_file_bytes(target)
+
+
 def _fail(exc: Exception) -> None:
     typer.secho(f"Error: {exc}", fg=typer.colors.RED, err=True)
     raise typer.Exit(code=2) from exc
 
 
-def _persist_agents_config(cfg: Any, target: Path, *, quiet: bool) -> Any:
-    if not quiet:
-        return persist_config(cfg, path=target, restart_required=True)
-    with redirect_stdout(StringIO()):
-        return persist_config(cfg, path=target, restart_required=True)
+def _persist_agents_config(cfg: Any, target: Path, base: bytes | None, *, quiet: bool) -> Any:
+    """Write *cfg*, refusing when the file is no longer *base*: another run wrote it."""
+    try:
+        if not quiet:
+            return persist_config_unchanged_since(cfg, base, path=target, restart_required=True)
+        with redirect_stdout(StringIO()):
+            return persist_config_unchanged_since(cfg, base, path=target, restart_required=True)
+    except ConfigChangedError as exc:
+        _fail(exc)
 
 
 @agents_app.command("list")
@@ -298,7 +314,7 @@ def agents_add(
 ) -> None:
     """Add a durable agent entry to config."""
     _refuse_agent_session("Adding an agent")
-    target, cfg, registry = _load_registry(config_path)
+    target, cfg, registry, base = _load_for_write(config_path)
     application: agent_roles.RoleApplication | None = None
     try:
         matches = [_parse_bind_spec(spec) for spec in bind or []]
@@ -335,7 +351,7 @@ def agents_add(
         }
 
     try:
-        persist = _persist_agents_config(cfg, target, quiet=json_output)
+        persist = _persist_agents_config(cfg, target, base, quiet=json_output)
     except BaseException:
         if application is not None:
             agent_roles.rollback_role(application)
@@ -366,27 +382,31 @@ def agents_delete(
 ) -> None:
     """Delete a durable agent entry from config."""
     _refuse_agent_session("Deleting an agent")
-    target, cfg, registry = _load_registry(config_path)
+    target, cfg, registry, base = _load_for_write(config_path)
     if not force:
         typer.confirm(f"Delete agent {agent_id!r} from config?", abort=True)
 
+    pruned: list[str] = []
     try:
-        asyncio.run(registry.delete_agent(agent_id))
+        pruned = asyncio.run(registry.delete_agent(agent_id))
     except (ValueError, KeyError) as exc:
         _fail(exc)
 
-    persist = _persist_agents_config(cfg, target, quiet=json_output)
+    persist = _persist_agents_config(cfg, target, base, quiet=json_output)
     payload = {
         "id": normalize_agent_id(agent_id),
         "deleted": True,
         "workspaceDeleted": False,
         "stateDeleted": False,
+        "removedFromAllowAgents": pruned,
     }
     if json_output:
         _print_json(payload)
         return
 
     typer.echo(f"Agent deleted: {agent_id}")
+    if pruned:
+        typer.echo(f"Removed from allow_agents of: {', '.join(pruned)}")
     typer.echo(f"Config: {persist.path}")
     typer.echo("Workspace and state were left untouched.")
     _print_restart_notice()
@@ -450,7 +470,7 @@ def agents_bind(
 ) -> None:
     """Route matching inbound channel messages to an agent."""
     _refuse_agent_session("Binding a channel to an agent")
-    target, cfg, registry = _load_registry(config_path)
+    target, cfg, registry, base = _load_for_write(config_path)
     try:
         match = _match_from_options(
             channel=channel,
@@ -469,7 +489,7 @@ def agents_bind(
         _fail(exc)
 
     warning = _agent_warning(cfg, binding["agentId"])
-    persist = _persist_agents_config(cfg, target, quiet=json_output)
+    persist = _persist_agents_config(cfg, target, base, quiet=json_output)
     if json_output:
         _print_json({**binding, "warnings": [warning] if warning else []})
         return
@@ -507,7 +527,7 @@ def agents_unbind(
 ) -> None:
     """Remove a routing binding (the rule with exactly these match fields)."""
     _refuse_agent_session("Removing a routing binding")
-    target, cfg, registry = _load_registry(config_path)
+    target, cfg, registry, base = _load_for_write(config_path)
     match_flags = {
         "--account": account,
         "--peer-kind": peer_kind,
@@ -551,7 +571,7 @@ def agents_unbind(
     except ValueError as exc:
         _fail(exc)
 
-    persist = _persist_agents_config(cfg, target, quiet=json_output)
+    persist = _persist_agents_config(cfg, target, base, quiet=json_output)
     if json_output:
         _print_json({"removed": removed})
         return
@@ -678,7 +698,7 @@ def team_create(
 
     _refuse_agent_session("Creating a team")
 
-    target, cfg, registry = _load_registry(config_path)
+    target, cfg, registry, base = _load_for_write(config_path)
     applications: list[agent_roles.RoleApplication] = []
     try:
         root = workspace_root or resolve_agent_workspace_dir("team", cfg).parent
@@ -716,7 +736,7 @@ def team_create(
         created = asyncio.run(
             registry.create_agents(agent_roles.team_entries(members, parallelism=parallelism))
         )
-        persist = _persist_agents_config(cfg, target, quiet=json_output)
+        persist = _persist_agents_config(cfg, target, base, quiet=json_output)
     except BaseException as exc:
         for application in reversed(applications):
             agent_roles.rollback_role(application)
