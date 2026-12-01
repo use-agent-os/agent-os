@@ -176,15 +176,18 @@ def _cron_job_agent_id(job: Any) -> str:
 
 
 def _operator_caller(ctx: Any) -> bool:
-    """True when the call comes from an interactive CLI or Web session.
+    """True when the call speaks for the operator's own CLI or Web session.
 
-    Scripts and elevated tool policies hand an unattended job a real shell, so
-    every path that creates, inherits, or edits one is gated on the same answer.
+    Scripts, elevated tool policies and delegation hand an unattended job a
+    real shell or other sessions, so every path that creates, inherits, or
+    edits one is gated on the same answer. The envelope kind is not enough: a
+    turn a channel sender queued onto a console session runs in that
+    session's WEB envelope with the sender's ceiling, and is not the owner
+    (:func:`agentos.tools.authority.operator_caller`).
     """
-    from agentos.tools.types import CallerKind
+    from agentos.tools.authority import operator_caller
 
-    caller_kind = getattr(ctx, "caller_kind", None) if ctx is not None else None
-    return caller_kind in (CallerKind.CLI, CallerKind.WEB)
+    return operator_caller(ctx)
 
 
 async def _check_cron_target_session(ctx: Any, session_key: str) -> None:

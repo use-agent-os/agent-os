@@ -91,6 +91,7 @@ class _FakeScheduler:
             delivery=kwargs.get("delivery") or DeliveryConfig(),
             creator_session_key=kwargs.get("creator_session_key", "") or "",
             creator_sender_id=kwargs.get("creator_sender_id", "") or "",
+            tool_policy=kwargs.get("tool_policy") or {},
         )
         self.jobs.append(job)
         return job
@@ -608,6 +609,8 @@ async def test_a_job_bound_to_a_session_obeys_session_access(fake_scheduler, mon
         raw = await cron_tool(**add, target_session_key="agent:main:custom:report")
     assert json.loads(raw)["status"] == "scheduled"
     job_id = json.loads(raw)["job_id"]
+    # Not the owner: the job it wrote is pinned to no elevation.
+    assert fake_scheduler.add_calls[-1]["tool_policy"]["elevated"] == "off"
     with _with_ctx(queued):
         with pytest.raises(Exception, match=r"session_access\.visibility is 'agent'"):
             await cron_tool(
