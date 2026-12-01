@@ -324,9 +324,10 @@ started it once:
 - When the parent yielded to its subagents, the chat gets the parent's own
   answer from the wake turn and nothing else. No separate line is sent per
   subagent, whether it succeeded, failed or was cut off by a restart.
-- When the parent's turn ended without yielding (a subagent started in the
-  background that nobody waits for), no wake turn follows, so the gateway sends
-  one line when it finishes: `Subagent <agent name> completed with status
+- When the parent did not yield to it (`sessions_yield` without a
+  `session_key`; typically a subagent started in the background by a turn that
+  then ended), no wake turn follows, so the gateway sends one line when it
+  finishes: `Subagent <agent name> completed with status
   <status>.`, then the first 500 characters of its answer. It names the agent
   (its ACP harness name, its `[[agents]]` name, or its id); a session key is
   never written into chat text.

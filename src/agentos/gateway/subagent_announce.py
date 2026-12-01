@@ -722,9 +722,9 @@ async def _chat_hears_another_way(
 ) -> bool:
     """Whether the parent's chat learns of this child without the completion notice.
 
-    The notice (:func:`_announce_to_parent_channel`) is for a child nobody
-    answers for: one started in the background by a turn that then ended. It
-    is not sent as well when
+    The notice (:func:`_announce_to_parent_channel`) is for a child its parent
+    did not yield to: typically one started in the background by a turn that
+    then ended. It is not sent as well when
 
     * the parent yielded to this child's group: its wake turn answers the chat
       with every result, so the notice was the same result a second time;

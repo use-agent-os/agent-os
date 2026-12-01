@@ -174,8 +174,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   When the session behind a chat yielded to its subagents, the chat received a raw
   `Subagent agent:<id>:subagent:<id> completed with status …` line next to the session's
   own answer, and again after `/abort` or a restart. That line is now sent only for a
-  subagent nobody waits for (started in the background by a turn that then ended), and
-  it names the agent instead of showing a session key; a scheduled run sends none. If
+  subagent its parent did not yield to (typically one started in the background by a turn
+  that then ended), and it names the agent instead of showing a session key; a scheduled run sends none. If
   the answering turn fails or times out, the chat is told once in fixed words. `/abort`
   in a chat that is waiting for its team replies `Stopped 6 subagent runs this chat was
   waiting for.` instead of `No turn is currently running.`. A confirmation asked off a
