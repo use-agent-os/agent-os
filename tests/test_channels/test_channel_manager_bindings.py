@@ -260,3 +260,29 @@ async def test_resolver_error_falls_back_to_entry_agent(monkeypatch: pytest.Monk
     with capture_logs() as logs:
         assert builder(TG_DM) == "agent:main:personal:direct:42"
     assert [e["event"] for e in logs] == ["routing.binding_resolve_failed"]
+
+
+@pytest.mark.asyncio
+async def test_unusable_winning_rule_does_not_fall_through_to_a_lower_rule() -> None:
+    """The winning rule's agent is unknown: the entry's agent answers, not the next rule's.
+
+    Trying the next rule would let a typo in a narrow rule hand the chat to a
+    broad one written for other chats; the entry's agent is what the chat had
+    before any rule named it.
+    """
+    cfg = GatewayConfig(
+        agents=[AgentEntryConfig(id="ops")],
+        bindings=[
+            _b("ghost", channel="telegram", peer_kind="group", peer_id="-100123"),
+            _b("ops", channel="telegram", peer_kind="group"),
+        ],
+    )
+    entries = [TelegramChannelEntry(name="personal", token="123:abc", agent_id="main")]
+    manager = ChannelManager.from_config(
+        entries, turn_runner=None, session_manager=None, config=cfg
+    )
+    manager._channels["personal"] = _Adapter()  # type: ignore[assignment]  # no network
+    builder = await _key_builder(manager, "personal")
+    assert builder(TG_GROUP) == "agent:main:personal:group:-100123:thread:7"
+    # Another group still takes the lower rule.
+    assert builder(TG_TOPIC_ONLY) == "agent:ops:personal:group:-100999"

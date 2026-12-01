@@ -111,6 +111,26 @@ async def test_undo_of_a_team_and_route_removes_both_and_keeps_the_workspaces(en
     assert original["status"] == "applied"
 
 
+async def test_undo_of_a_created_agent_leaves_other_allow_agents_as_they_were(env) -> None:
+    """An undo puts back the config from before the proposal, a stale name included.
+
+    ``ops`` names ``research-writer`` before the team exists; deleting the
+    team's writer on undo must not prune it out of ``ops`` as ``agents delete``
+    would.
+    """
+    env.cfg.agents[0] = AgentEntryConfig(
+        id="ops", subagents={"allow_agents": ["research-writer", "elsewhere"]}
+    )
+    applied = await _apply(env, TEAM)
+    assert "research-writer" in _ids(env)
+
+    undone = await env.service.revert(applied["id"], decider=OPERATOR)
+
+    assert undone["status"] == "applied"
+    assert _ids(env) == {"ops"}
+    assert env.cfg.agents[0].subagents.allow_agents == ["research-writer", "elsewhere"]
+
+
 async def test_undo_restores_what_a_change_overwrote(env) -> None:
     env.cfg.agents[0] = AgentEntryConfig(id="ops", model="small")
     change = [

@@ -912,7 +912,9 @@ async def apply_revert(registry: AgentRegistry, changes: list[dict[str, Any]]) -
     if access:
         await registry.set_session_access(access)
     for agent_id in reversed(created_agent_ids(changes)):
-        await registry.delete_agent(agent_id)
+        # The rows above already put every other agent's fields back as they
+        # were, ``allow_agents`` included: pruning now would change them again.
+        await registry.delete_agent(agent_id, prune=False)
         removed.append(agent_id)
     return removed
 
