@@ -361,6 +361,44 @@ async def test_agent_callers_list_only_their_own_children(store: SessionStorage)
         assert res.error.details["reason"] == "agent_scope"
 
 
+@pytest.mark.parametrize("visibility", ["all", "agent", "tree", "self"])
+async def test_own_session_children_are_listed_under_every_session_visibility(
+    store: SessionStorage, visibility: str
+) -> None:
+    from agentos.gateway.config import SessionAccessConfig
+
+    mgr = await _parent(store)
+    await store.upsert_session(_child(1, created_at=1_000))
+    await store.upsert_session(_child(2, created_at=2_000, parent="agent:main:subagent:0001"))
+    config = GatewayConfig(session_access=SessionAccessConfig(visibility=visibility))
+
+    def _with(ctx: RpcContext) -> RpcContext:
+        ctx.config = config
+        return ctx
+
+    dispatcher = get_dispatcher()
+    # Its own session's children: every mode, "self" included. Listing them is
+    # a read of its own session, which [session_access] does not restrict.
+    own = await dispatcher.dispatch(
+        "1", "sessions.children", {"key": PARENT}, _with(_agent_children_ctx(mgr, PARENT))
+    )
+    assert own.ok and own.payload["total"] == 1, (visibility, own.error)
+    # A child's children (or anyone else's): never.
+    res = await dispatcher.dispatch(
+        "1",
+        "sessions.children",
+        {"key": "agent:main:subagent:0001"},
+        _with(_agent_children_ctx(mgr, PARENT)),
+    )
+    assert not res.ok and res.error.code == "FORBIDDEN", visibility
+    assert res.error.details["reason"] == "agent_scope"
+    # The gateway owner's console: any session.
+    res = await dispatcher.dispatch(
+        "1", "sessions.children", {"key": "agent:main:subagent:0001"}, _with(_ctx(mgr))
+    )
+    assert res.ok and res.payload["total"] == 1, (visibility, res.error)
+
+
 async def test_started_at_is_the_first_start_over_every_task_row(store: SessionStorage) -> None:
     mgr = await _parent(store)
     node = _child(1, created_at=1_000)

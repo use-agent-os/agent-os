@@ -1516,6 +1516,21 @@ async def cron(
                 inherited_policy = dict(getattr(source_job, "tool_policy", None) or {})
                 inherited_policy.pop(CRON_REQUESTER_KEY, None)
                 tool_policy = inherited_policy or None
+            elif isinstance(tool_policy, dict) and _delegating_caller(ctx):
+                # A policy passed with the clone replaces the source's, but it
+                # cannot drop what the source denied: deny and write-deny globs
+                # only accumulate, as on update.
+                source_policy = dict(getattr(source_job, "tool_policy", None) or {})
+                tool_policy = dict(tool_policy)
+                deny = _policy_deny(source_policy) | _policy_deny(tool_policy)
+                if deny:
+                    tool_policy["deny"] = sorted(deny)
+                globs = list(
+                    dict.fromkeys(_policy_globs(source_policy) + _policy_globs(tool_policy))
+                )
+                tool_policy.pop("workspaceWriteDenyGlobs", None)
+                if globs:
+                    tool_policy["workspace_write_deny_globs"] = globs
             if not tz:
                 tz = str(getattr(source_job, "tz", "") or "")
 

@@ -14,7 +14,6 @@ resume a harness session the requester (or one of its children) owns.
 
 from __future__ import annotations
 
-import importlib
 import json
 import os
 import uuid
@@ -64,7 +63,7 @@ def _agent_allowed(acp_config: Any, agent_id: str) -> bool:
     return "*" in allowed or agent_id in {normalize_agent_id(a) for a in allowed}
 
 
-def _fallback_check_spawn_allowed(acp_config: Any, agent_id: str) -> None:
+def _check_launch_rules(acp_config: Any, agent_id: str) -> None:
     if not getattr(acp_config, "enabled", True):
         raise AcpAgentNotAllowedError("ACP is disabled ([acp] enabled = false)")
     if get_harness(agent_id) is None and agent_id not in launch_overrides(acp_config):
@@ -77,20 +76,21 @@ def _fallback_check_spawn_allowed(acp_config: Any, agent_id: str) -> None:
 
 
 def check_spawn_allowed(acp_config: Any, agent_id: str, *, requester_ctx: Any) -> None:
-    """Delegate to ``agentos.acp.policy`` when present, else the local rules.
+    """Apply ``agentos.acp.policy.check_spawn_allowed`` plus the gateway-side checks.
 
-    The local rules always run too: an unknown harness id is refused even if
-    the policy module only looks at allow-lists.
+    The local launch rules run first (an unknown harness id is refused even
+    if it is allow-listed), then the policy module, then the sandbox check the
+    policy module cannot see (whether the turn's own commands run sandboxed).
     """
-    _fallback_check_spawn_allowed(acp_config, agent_id)
-    try:
-        checker = importlib.import_module("agentos.acp.policy").check_spawn_allowed
-    except (ImportError, AttributeError):
-        checker = None
-    if checker is not None:
-        checker(acp_config, agent_id, requester_ctx=requester_ctx)
+    from agentos.acp.policy import check_spawn_allowed as policy_check_spawn_allowed
+
+    _check_launch_rules(acp_config, agent_id)
+    policy_check_spawn_allowed(acp_config, agent_id, requester_ctx=requester_ctx)
     refusal = acp_drive_refusal(requester_ctx)
     if refusal is not None:
+        # The policy module already refused a requester without host tools
+        # ("restricted_requester") or with its own confinement; what is left
+        # here is a turn whose commands run under the sandbox.
         raise AcpAgentNotAllowedError(
             f"ACP harness sessions run on the host with their own file and shell tools: {refusal}",
             agent_id=normalize_agent_id(agent_id),

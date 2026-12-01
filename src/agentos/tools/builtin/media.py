@@ -1125,6 +1125,22 @@ def _publish_generated_audio_artifact(
     return payload
 
 
+def _gate_generated_audio_write(
+    output_path: str | None, *, response_format: str, prefix: str, artifact_source: str
+) -> None:
+    """Refuse a write this context may not make before the provider is called.
+
+    The path is resolved with the requested format; the write checks the
+    path the provider's answer gives again.
+    """
+    target = _resolve_generated_audio_path(
+        output_path, response_format=response_format, mime_type="", prefix=prefix
+    )
+    from agentos.tools.builtin.filesystem import gate_confined_write
+
+    gate_confined_write(artifact_source, target, output_path or str(target))
+
+
 def _write_generated_audio_payload(
     result: AudioGenerationResult | VoiceConversionResult | MusicGenerationResult,
     *,
@@ -1376,6 +1392,12 @@ async def voice_convert(
         getattr(provider_config, "voice_conversion_model", "") or "eleven_multilingual_sts_v2"
     )
     output_format = str(getattr(provider_config, "music_output_format", "") or "mp3_44100_128")
+    _gate_generated_audio_write(
+        output_path,
+        response_format=output_format,
+        prefix="voice-converted",
+        artifact_source="voice_convert",
+    )
     resolved, audio_bytes, mime_type = await _resolve_supported_audio_file_for_tool(
         tool_name="voice_convert",
         path=source_audio,
@@ -1552,6 +1574,12 @@ async def dubbing_download(
             missing_capability="advanced_dubbing",
             note="ElevenLabs dubbing provider is disabled or not configured.",
         )
+    _gate_generated_audio_write(
+        output_path,
+        response_format="mp3",
+        prefix="dubbed-audio",
+        artifact_source="dubbing_download",
+    )
     provider = _elevenlabs_provider(config)
     final_status = "unknown"
     if wait_for_completion:
@@ -1638,14 +1666,19 @@ async def music_generate(
     final_prompt = prompt.strip()
     if style and style.strip():
         final_prompt = f"{final_prompt}\nStyle: {style.strip()}"
+    output_format = str(getattr(provider_config, "music_output_format", "") or "mp3_44100_128")
+    _gate_generated_audio_write(
+        output_path,
+        response_format=output_format,
+        prefix="generated-music",
+        artifact_source="music_generate",
+    )
     try:
         result = await _elevenlabs_provider(config).generate_music(
             MusicGenerationRequest(
                 prompt=final_prompt,
                 model_id=str(getattr(provider_config, "music_model", "") or "music_v1"),
-                output_format=str(
-                    getattr(provider_config, "music_output_format", "") or "mp3_44100_128"
-                ),
+                output_format=output_format,
                 duration_seconds=duration_seconds,
                 force_instrumental=True,
             )
@@ -1699,10 +1732,16 @@ async def song_generate(
         prompt_parts.append(f"Vocal style: {vocal_style.strip()}")
     if backing_style and backing_style.strip():
         prompt_parts.append(f"Backing style: {backing_style.strip()}")
-    provider = _elevenlabs_provider(config)
-    lyrics_text = lyrics.strip()
     model_id = str(getattr(provider_config, "music_model", "") or "music_v1")
     output_format = str(getattr(provider_config, "music_output_format", "") or "mp3_44100_128")
+    _gate_generated_audio_write(
+        output_path,
+        response_format=output_format,
+        prefix="generated-song",
+        artifact_source="song_generate",
+    )
+    provider = _elevenlabs_provider(config)
+    lyrics_text = lyrics.strip()
     try:
         result = await provider.generate_music(
             MusicGenerationRequest(
@@ -2004,6 +2043,9 @@ async def tts(
     )
     output_format = str(getattr(tts_config, "output_format", "") or "mp3_44100_128")
     timeout_seconds = float(getattr(tts_config, "timeout_seconds", 120.0) or 120.0)
+    _gate_generated_audio_write(
+        output_path, response_format=output_format, prefix="speech", artifact_source="tts"
+    )
     provider = _elevenlabs_provider(config)
     try:
         result = await provider.text_to_speech(
