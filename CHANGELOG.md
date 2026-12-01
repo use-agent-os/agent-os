@@ -164,6 +164,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   ([#4112](https://github.com/use-agent-os/agent-os/issues/4112)).
 
 ### Fixed
+- **A scheduled job run as a team role is that role.** A cron run loaded only `AGENTS.md`,
+  `TOOLS.md` and `HEARTBEAT.md`, so a coordinator's persona (`SOUL.md`) and name
+  (`IDENTITY.md`) were missing; both now load, within the usual bootstrap budget and after
+  those three, so a long persona cannot push the run's instructions out of it, and
+  `USER.md`, `BOOTSTRAP.md` and private memory still stay out. Its subagents now run at the
+  job agent's own `subagents.max_concurrent_children` rather than `main`'s (the run's session
+  key names no agent), so a team's coordinator runs its whole team at once on a schedule.
+  The chat approval card for `team.create` shows the coordinator's
+  `subagents.max_concurrent_children`; the in-agent `cron add` result names `agent_id` and
+  `delegation`; CLI commands dial the `port` of the config the gateway loads
+  (`./agentos.toml`, else `config.toml` in the state directory) when neither
+  `AGENTOS_GATEWAY_URL` nor `AGENTOS_GATEWAY_CONFIG_PATH` is set, always on this machine
+  (that config's `host` is not dialled unless it is loopback); and an unknown key in a
+  channel entry is logged (`channels.entry_unknown_keys`) instead of dropped silently
+  ([#4135](https://github.com/use-agent-os/agent-os/issues/4135)).
 - **Approve / Deny buttons in your own direct message show up while the command waits.**
   The agent waits for the approval inside its reply, but the prompt was only sent once
   the reply had ended, so no buttons appeared until the wait ran out and the command was

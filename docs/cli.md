@@ -513,6 +513,23 @@ run:
   restarting the gateway from this environment; override in an emergency with
   `AGENTOS_ALLOW_VERSION_SKEW=1`.
 
+### Which gateway a command dials
+
+Gateway-connected commands (`cron`, `sessions`, `skills`, `chat`, ...) dial
+`AGENTOS_GATEWAY_URL` when it is set, else the host and `port` of the file
+`AGENTOS_GATEWAY_CONFIG_PATH` names, else the `port` of the config the gateway
+itself loads (`./agentos.toml`, else `config.toml` in the state directory) on
+this machine, else `ws://localhost:18791/ws`. The token comes from the same
+config, or from `AGENTOS_GATEWAY_TOKEN`.
+
+A config found that way gives the port only. Its `host` is not dialled unless
+it is a loopback address (a wildcard bind such as `0.0.0.0` is dialled as
+loopback), so an `agentos.toml` in the directory you happen to be in cannot
+send your token to another machine. For a gateway bound to another address, or
+on another machine, set `AGENTOS_GATEWAY_URL` or `AGENTOS_GATEWAY_CONFIG_PATH`.
+A `gateway run --port` override is not written anywhere: point
+`AGENTOS_GATEWAY_URL` at a gateway started that way.
+
 ### Update notifications
 
 On gateway-connected commands the CLI checks PyPI at most once every 24h and,

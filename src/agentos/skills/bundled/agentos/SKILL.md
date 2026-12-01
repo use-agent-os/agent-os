@@ -945,7 +945,9 @@ ACP harnesses work there. In that chat the owner can type `/permissions bypass|o
 (`/elevated` too; never `full`, never above `permissions.default_mode`; anywhere else it is refused)
 or press **Allow for this session** on a prompt to stop being asked until `/new` or `/reset`. Groups, other senders, merged batches, email and queued or woken turns
 are unchanged. From that chat the `cron` tool may also schedule a team job: `tool_policy.delegation`
-and `agent_id` (another configured agent, run isolated, delivered back to that DM); elevation only
+and `agent_id` (another configured agent, run isolated, delivered back to that DM; the run loads
+that agent's `SOUL.md`/`IDENTITY.md`, never `USER.md`, and uses its `subagents.max_concurrent_children`;
+the `add` result names `agent_id` and `delegation`); elevation only
 `bypass` and only when `owner_dm_mode = "bypass"` (re-capped at every run, so under `on` the job
 has no shell and a warned command is refused; a session's `/permissions` grant never raises it);
 scripts stay console-only, `tool_policy.requester`

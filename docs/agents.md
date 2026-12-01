@@ -265,8 +265,10 @@ max_concurrent_children = 2`). A new team's coordinator gets
 preset's coordinator runs its researcher, writer and reviewer together (`3`)
 and a CMO with five specialists runs all five (`5`). This holds for
 `agentos agents team create`, with or without `--roles`, and for `team.create`
-from chat; the approval card shows the value in the coordinator's entry, and
-the CLI prints it. Undo removes it with the team.
+from chat; the approval card shows the value in the coordinator's entry (in
+the console) or as a `subagents.max_concurrent_children=N` line under the
+change (in a chat), and the CLI prints it. A scheduled job run as the
+coordinator uses the same value. Undo removes it with the team.
 
 The gateway's own cap still applies: at most `max_nested_concurrency +
 max_concurrency - subagent_reserved_slots` child runs at once across all
