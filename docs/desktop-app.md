@@ -95,6 +95,24 @@ opens in Trade when you pick it in the sidebar; every other chat opens in Chat.
 The strip next to the pill shows **AWAITING** while a decision is waiting
 for you and **RUNNING** while a mission is in flight.
 
+### Agent and project of a new chat
+
+On the Chat home, two chips sit under the composer until the first message:
+
+- **Agent** is who answers the chat about to start. Its menu lists your
+  agents and ends with **Manage agents…**, which opens Settings › Agents.
+  The agent you pick stays for the next new chat.
+- **Project** is where the chat is filed: **No project**, one of your
+  projects, or **New project in sidebar**. Picking a project also switches to
+  that project's agent, unless you already picked an agent yourself. The chat
+  is filed before its first message is sent, so that first reply already
+  reads the project's brief. If the gateway refuses the filing, the message is
+  still sent and a notice says the chat was not filed.
+
+Once the chat has started the chips are gone; the project chip in the chat's
+header moves it to another project. The Trading desk's project is not offered
+here: its chats start from Trade.
+
 ### Run modes
 
 The sliders button left of the paperclip in the composer opens **Run modes**

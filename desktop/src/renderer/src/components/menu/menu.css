@@ -32,6 +32,21 @@
   left: 0;
   transform-origin: top left;
 }
+/* Above the control instead: a chip near the foot of the window. A long
+   list scrolls inside the panel rather than run off the top. */
+.mac-menu[data-placement='anchor'][data-side='top'] {
+  top: auto;
+  bottom: calc(100% + 4px);
+  max-height: min(60vh, 420px);
+  overflow-y: auto;
+  transform-origin: bottom right;
+}
+.mac-menu[data-placement='anchor'][data-side='top'][data-align='start'] {
+  transform-origin: bottom left;
+}
+.mac-menu[data-placement='anchor'][data-side='top'] > * {
+  flex-shrink: 0;
+}
 /* Floating: at the pointer, or under a control but portalled out of a
    scrolling ancestor. */
 .mac-menu[data-placement='float'] {

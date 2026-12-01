@@ -237,6 +237,26 @@
   text-align: center;
 }
 
+/* Under the home's composer: the agent and the project of the chat about to
+   start, as two chips (the header's project chip and its sibling). Only on
+   the home; the composer above it is the page's one loud control. */
+.chat-home-targets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  max-width: var(--chat-col);
+  margin: -4px auto 0;
+  padding: 0 0 12px;
+}
+.chat-home-targets .proj-chip {
+  height: 24px;
+  max-width: 240px;
+  padding: 0 8px 0 7px;
+}
+
 .chat-desktop-offline {
   display: flex;
   height: 100%;

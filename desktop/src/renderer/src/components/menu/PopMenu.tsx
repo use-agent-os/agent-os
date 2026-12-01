@@ -379,17 +379,21 @@ export function PopMenu({
 
 /**
  * A menu hung under its trigger, inside the trigger's positioned parent.
- * For headers and chips that are not inside a scroller.
+ * For headers and chips that are not inside a scroller. `side="top"` hangs
+ * it above instead, for a chip near the foot of the window; a long list
+ * scrolls inside the panel there.
  */
 export function Menu({
   onClose,
   label,
   align = 'end',
+  side = 'bottom',
   children,
 }: {
   onClose: () => void
   label?: string
   align?: 'start' | 'end'
+  side?: 'top' | 'bottom'
   children: ReactNode
 }) {
   const ref = useRef<HTMLDivElement>(null)
@@ -408,6 +412,7 @@ export function Menu({
         className="mac-menu app-no-drag"
         data-placement="anchor"
         data-align={align}
+        data-side={side === 'top' ? 'top' : undefined}
         role="menu"
         aria-label={label}
         onPointerMove={onPointerMove}
