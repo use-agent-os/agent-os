@@ -804,3 +804,76 @@ async def test_other_file_writers_keep_the_confinement(
     finally:
         skill_tools._loader = previous_loader
     assert not (tmp_path / "skills" / "dummy-skill").exists()
+
+
+async def test_a_refused_write_spends_no_request_or_provider_call(
+    sandbox_off, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentos.tools.builtin import media, web
+
+    monkeypatch.chdir(tmp_path)
+    no_sandbox = _sandboxed_child(tmp_path, sandboxed=True)
+    homeless_lockdown = _sandboxed_child(None, workspace_lockdown=True)
+    globbed = _sandboxed_child(tmp_path, write_deny_globs=("*.env", "*.mp3"))
+
+    def _no_request(**_kwargs: Any) -> Any:
+        raise AssertionError("sent the request")
+
+    def _no_provider(_config: Any) -> Any:
+        raise AssertionError("called the audio provider")
+
+    monkeypatch.setattr(web, "ssrf_guarded_client", _no_request)
+    monkeypatch.setattr(media, "_resolve_audio_config", lambda: SimpleNamespace())
+    monkeypatch.setattr(media, "_audio_configured", lambda _config: True)
+    monkeypatch.setattr(media, "_audio_provider_config", lambda _config: SimpleNamespace())
+    monkeypatch.setattr(media, "_elevenlabs_provider", _no_provider)
+    consent = {"consent": True}
+    calls = (
+        lambda: web.http_request(url="https://example.com/x", output_path="app.env"),
+        lambda: media.tts(text="hello", voice="dummy-voice", output_path="speech.mp3"),
+        lambda: media.music_generate(prompt="a tune", output_path="tune.mp3"),
+        lambda: media.song_generate(lyrics="la la", output_path="song.mp3"),
+        lambda: media.dubbing_download(dubbing_id="d1", language_code="en", output_path="dub.mp3"),
+        lambda: media.voice_convert(
+            source_audio="missing.wav",
+            target_voice="dummy-voice",
+            output_path="voice.mp3",
+            consent_metadata=consent,
+        ),
+    )
+    for ctx, refusal in (
+        (no_sandbox, "sandbox is off"),
+        (homeless_lockdown, "workspace lockdown"),
+        (globbed, "write deny policy"),
+    ):
+        token = current_tool_context.set(ctx)
+        try:
+            for call in calls:
+                with pytest.raises(ToolError, match=refusal):
+                    await call()
+        finally:
+            current_tool_context.reset(token)
+    assert list(tmp_path.iterdir()) == []
+
+
+async def test_a_requester_without_host_tools_is_refused_as_restricted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # agentos.acp.policy is part of this package, so there is no fallback:
+    # the spawn check always goes through it and keeps its refusal labels.
+    monkeypatch.setattr(acp_spawn, "get_harness", lambda _agent_id: object())
+    acp = SimpleNamespace(
+        enabled=True,
+        allowed_agents=["*"],
+        permission_mode="approve-reads",
+        non_interactive_permissions="deny",
+        agents={},
+    )
+    for ctx, reason in (
+        (ToolContext(denied_tools={"exec_command"}), "restricted_requester"),
+        (ToolContext(allowed_tools={"read_file"}), "restricted_requester"),
+        (ToolContext(workspace_lockdown=True), "sandboxed_requester"),
+    ):
+        with pytest.raises(AcpAgentNotAllowedError) as refused:
+            acp_spawn.check_spawn_allowed(acp, "claude", requester_ctx=ctx)
+        assert refused.value.details["reason"] == reason, ctx

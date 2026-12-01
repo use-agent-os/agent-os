@@ -255,6 +255,15 @@ async def http_request(
 
     content: bytes | None = body.encode() if body else None
 
+    if output_path is not None:
+        # A write this context may not make, or a file already there, is
+        # refused before the request is sent; the save checks both again. The
+        # digest only names the default path.
+        target = _resolve_fetch_output_path("", output_path)
+        gate_confined_write("http_request", target, output_path)
+        if target.exists():
+            raise ToolError("output_path already exists")
+
     # Metadata-and-gateway policy at connect time: http_request keeps reaching
     # localhost and LAN services on purpose, but a rebinding domain must not be
     # able to swap a public answer for the instance-credential endpoint or the
