@@ -373,7 +373,10 @@ async def end_session_team(
     prompts. Its descendants are stopped the way an abort stops them, and
     nothing of theirs arrives later: the wakes the session is still owed are
     dropped. A subagent that waited for its children is reported to its
-    parent once, as cancelled by *source*, before its row goes.
+    parent once, as cancelled by *source*, before its row goes. So are the
+    children stopped here, to this session: their reports are waited for
+    (within the abort's bound), so they are made to the conversation that
+    is ending and not to the next one, or to a row that is gone.
     """
     from agentos.gateway.subagent_announce import forget_owed_wakes
 
@@ -385,6 +388,7 @@ async def end_session_team(
         reason=reason,
         runs=[],
         own_approvals=False,
+        await_reports=True,
     )
     await forget_owed_wakes(canonicalize_session_key(session_key))
     return outcome
@@ -400,6 +404,7 @@ async def abort_session_runs(
     wait_timeout_s: float | None = None,
     runs: list[str] | None = None,
     own_approvals: bool = True,
+    await_reports: bool = False,
 ) -> AbortOutcome:
     """Abort ``session_key``'s runs and its descendants' runs; see the module doc.
 
@@ -407,6 +412,11 @@ async def abort_session_runs(
     abort was asked for; only those are stopped (a turn queued after the abort
     is not), defaulting to whatever is active now. ``own_approvals=False``
     leaves the session's own pending prompts to the caller.
+
+    A stopped child's run is ended before its report to its parent is made.
+    ``await_reports`` waits for those reports too, within the same bound:
+    for a caller about to remove what they are made to
+    (:func:`end_session_team`).
     """
     session_key = canonicalize_session_key(session_key)
     publications = task_runtime.terminal_publications
@@ -458,6 +468,7 @@ async def abort_session_runs(
             return True
         return not task_runtime.is_task_active(run_id)
 
+    stopped_runs: list[tuple[str, str]] = []
     for run_id in own_runs:
         if await _settle(run_id):
             outcome.aborted.append(run_id)
@@ -469,6 +480,7 @@ async def abort_session_runs(
         settled = True
         for run_id in child_runs.get(child, []):
             settled = await _settle(run_id) and settled
+            stopped_runs.append((child, run_id))
         if settled and acp is not None and _acp_turn_active(acp, child):
             # A harness turn with no runtime task (or one that outlived it).
             remaining = deadline - time.monotonic()
@@ -488,6 +500,7 @@ async def abort_session_runs(
         for run_id in run_ids:
             # A wake turn that slipped in and was stopped just now.
             settled = await _settle(run_id) and settled
+            stopped_runs.append((key, run_id))
         if not settled:
             if key not in outcome.still_running:
                 outcome.still_running.append(key)
@@ -495,4 +508,10 @@ async def abort_session_runs(
             outcome.aborted.extend(r for r in run_ids if r not in outcome.aborted)
         elif key not in outcome.children_aborted:
             outcome.children_aborted.append(key)
+    wait_reported = getattr(task_runtime, "wait_reported", None)
+    if await_reports and callable(wait_reported):
+        for child, run_id in stopped_runs:
+            remaining = max(0.0, deadline - time.monotonic())
+            if not await wait_reported(run_id, timeout=remaining):
+                log.warning("sessions.abort.report_still_pending", child=child, run=run_id)
     return outcome

@@ -22,6 +22,7 @@ import asyncio
 import builtins
 import functools
 import time
+import weakref
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
@@ -273,6 +274,9 @@ class _RuntimeTask:
     fresh_user_session: bool = False
     stream_event_sink: TaskStreamEventSink | None = None
     done: asyncio.Event = field(default_factory=asyncio.Event)
+    #: Set once the run's end has been through the terminal listener (a child
+    #: run's report to its parent), which runs after ``done``.
+    reported: asyncio.Event = field(default_factory=asyncio.Event)
     terminal_emitted: bool = False
     cancel_requested: bool = False
     acquired_slot: bool = False
@@ -541,6 +545,11 @@ class TaskRuntime:
             evictable=self._lock_is_evictable,
         )
         self._tasks: dict[str, _RuntimeTask] = {}
+        #: ``reported`` of the runs that left ``_tasks`` (they ended), for
+        #: as long as the run is still being wound up: see ``wait_reported``.
+        self._reporting: weakref.WeakValueDictionary[str, asyncio.Event] = (
+            weakref.WeakValueDictionary()
+        )
         self._pending_by_session: dict[str, list[_RuntimeTask]] = {}
         self._running_by_session: dict[str, _RuntimeTask] = {}
         self._last_envelope_by_session: dict[str, RouteEnvelope] = {}
@@ -1152,6 +1161,24 @@ class TaskRuntime:
             return await self.status(task_id)
         await asyncio.wait_for(runtime_task.done.wait(), timeout=timeout)
         return await self.status(task_id)
+
+    async def wait_reported(self, task_id: str, timeout: float | None = None) -> bool:
+        """Wait until the ended run *task_id* has been reported to its parent.
+
+        :meth:`wait` returns when the run's end is persisted; a child run's
+        report (the terminal listener) is made after that. ``False`` when
+        *timeout* ran out first. A run this runtime does not hold has
+        nothing left to report.
+        """
+        runtime_task = self._tasks.get(task_id)
+        reported = runtime_task.reported if runtime_task else self._reporting.get(task_id)
+        if reported is None:
+            return True
+        try:
+            await asyncio.wait_for(reported.wait(), timeout=timeout)
+        except TimeoutError:
+            return False
+        return True
 
     async def wait_inline(
         self,
@@ -2518,6 +2545,7 @@ class TaskRuntime:
             if self._running_by_session.get(task.envelope.session_key) is task:
                 self._running_by_session.pop(task.envelope.session_key, None)
             self._tasks.pop(task.task_id, None)
+            self._reporting[task.task_id] = task.reported
             # Keep the short write lock stable for this session. Popping it can
             # split callers across old/new lock objects while callbacks or
             # late lifecycle events still reference the old one. The dict grows
@@ -2662,13 +2690,16 @@ class TaskRuntime:
             )
         )
         task.done.set()
-        await self._notify_subagent_terminal(
-            task,
-            status,
-            terminal_reason=terminal_reason,
-            error_class=error_class,
-            error_message=error_message,
-        )
+        try:
+            await self._notify_subagent_terminal(
+                task,
+                status,
+                terminal_reason=terminal_reason,
+                error_class=error_class,
+                error_message=error_message,
+            )
+        finally:
+            task.reported.set()
 
     async def _publish_owed_terminal_frame(
         self,

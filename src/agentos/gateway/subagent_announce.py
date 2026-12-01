@@ -29,6 +29,7 @@ from agentos.gateway.subagent_wakes import (
 from agentos.gateway.task_runtime import SubagentCompletionEvent
 from agentos.session.keys import is_acp_key
 from agentos.session.models import AgentTaskStatus, SessionStatus
+from agentos.session.storage import StaleEpochError
 from agentos.session.terminal_reply import is_context_payload_too_large, sanitize_agent_error
 from agentos.tools import output_schema as output_schema_mod
 from agentos.tools.types import ToolAuthority
@@ -305,16 +306,26 @@ async def announce_subagent_completion(
                 return
             append_message = getattr(session_manager, "append_message", None)
             if callable(append_message):
-                await append_message(
-                    event.parent_session_key,
-                    role="system",
-                    content=json.dumps(payload, ensure_ascii=False),
-                    provenance={
-                        "kind": "internal_system",
-                        "source_session_key": event.child_session_key,
-                        "source_tool": "subagent_completion",
-                    },
-                )
+                try:
+                    await append_message(
+                        event.parent_session_key,
+                        role="system",
+                        content=json.dumps(payload, ensure_ascii=False),
+                        provenance={
+                            "kind": "internal_system",
+                            "source_session_key": event.child_session_key,
+                            "source_tool": "subagent_completion",
+                        },
+                    )
+                except (KeyError, StaleEpochError):
+                    # Deleted, or its chat reset, between the look above and
+                    # this write: the conversation it reported to is gone.
+                    log.info(
+                        "subagent_announce.parent_gone",
+                        child_session_key=event.child_session_key,
+                        parent_session_key=event.parent_session_key,
+                    )
+                    return
 
         if event_emitter is not None:
             await event_emitter(

@@ -78,7 +78,7 @@ from agentos.gateway.subagent_wakes import (
 )
 from agentos.gateway.task_runtime import TERMINAL_STATUSES, TaskRuntime
 from agentos.session.manager import SessionManager
-from agentos.session.storage import SessionStorage
+from agentos.session.storage import SessionStorage, StaleEpochError
 from agentos.tools.authority import AUTHORITY_METADATA_KEY
 from agentos.tools.builtin import agents as agents_tool
 from agentos.tools.builtin import sessions as sessions_tool
@@ -1593,6 +1593,100 @@ async def test_resetting_your_chat_stops_the_team_and_nothing_arrives_later(
     assert (await rig.wake_rows())[group_key(MAIN, main_task)] == "dropped"
     assert rig.announce_errors == []
     await _nothing_left_over(rig)
+
+
+@pytest.mark.parametrize("op", ["sessions.reset", "sessions.delete", "SessionManager.delete"])
+@pytest.mark.parametrize("working", ["two plain children", "the coordinator's wake turn"])
+async def test_resetting_or_deleting_your_chat_waits_for_the_reports_of_what_it_stops(
+    rigs: Callable[[_Team, _Chat], _Rig], storage: SessionStorage, op: str, working: str
+) -> None:
+    manager = SessionManager(storage, inject_time_prefix=False)
+    chat = _Chat()
+    if working == "two plain children":
+        team = _Team(manager, {"main": ["writer", "designer"]})
+        rig = rigs(team, chat)
+        await rig.ask("write and draw the note")
+        await _specialists_working(rig, "writer", "designer")
+        stopped = [team.key("writer"), team.key("designer")]
+    else:
+        team = _team(manager, hold_wake=frozenset({"coordinator"}))
+        rig = rigs(team, chat)
+        await rig.ask("plan the launch with the team")
+        coordinator = await _yielded(rig, "coordinator")
+        team.gate.set()
+        await _until(lambda: len(team.turns_of("coordinator")) == 2, "the coordinator's wake")
+        stopped = [coordinator]
+    old_session_id = (await rig.manager.get_session(MAIN)).session_id
+
+    if op == "sessions.reset":
+        answer = await _handle_sessions_reset({"key": MAIN}, rig.rpc())
+        assert answer["reset"] is True
+    elif op == "sessions.delete":
+        answer = await _handle_sessions_delete({"key": MAIN}, rig.rpc())
+        assert answer == {"deleted": [MAIN], "errors": []}
+    else:
+        rig.manager.attach_task_runtime(rig.runtime)
+        await rig.manager.delete(MAIN)
+
+    # Each child it stopped has reported by now, to the conversation that
+    # ended: none of those reports is still on its way.
+    assert rig.announcing == 0
+    for key in stopped:
+        report = await storage.get_child_report(key)
+        assert report is not None, key
+        assert (report["status"], report["cancel_source"]) == ("cancelled", "parent_abort")
+    _release(team)
+    await _settled(rig)
+
+    assert rig.announce_errors == []
+    assert len(team.turns_of("main")) == 1
+    assert chat.sent == []
+    assert await rig.running_sessions() == []
+    assert await rig.owed_wakes() == {}
+    if op == "sessions.reset":
+        assert (await rig.manager.get_session(MAIN)).session_id != old_session_id
+        assert await rig.completions_on(MAIN) == []
+        await _nothing_left_over(rig)
+    else:
+        assert await rig.manager.get_session(MAIN) is None
+
+
+@pytest.mark.parametrize(
+    "error",
+    [KeyError(f"Session not found: {MAIN}"), StaleEpochError("Epoch mismatch")],
+    ids=["deleted", "reset"],
+)
+async def test_a_report_whose_parent_goes_during_its_write_is_dropped_quietly(
+    rigs: Callable[[_Team, _Chat], _Rig],
+    storage: SessionStorage,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+) -> None:
+    manager = SessionManager(storage, inject_time_prefix=False)
+    team = _Team(manager, {"main": ["writer"]})
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.ask("write the note")
+    await _specialists_working(rig, "writer")
+    real_append = manager.append_message
+
+    async def _append(session_key: str, *args: Any, **kwargs: Any) -> Any:
+        if session_key == MAIN and kwargs.get("role") == "system":
+            raise error
+        return await real_append(session_key, *args, **kwargs)
+
+    monkeypatch.setattr(manager, "append_message", _append)
+    team.gate.set()
+    await _until(lambda: (len(team.turns_of("main"))) == 2, "main's wake")
+    await _settled(rig)
+
+    # The writer is over and reported; the line its parent's transcript lost
+    # is no failure of the announce.
+    assert rig.announce_errors == []
+    report = await storage.get_child_report(team.key("writer"))
+    assert report is not None and report["status"] == "succeeded"
+    assert (await rig.manager.get_session(team.key("writer"))).status == "done"
+    assert await rig.completions_on(MAIN) == []
 
 
 async def _coordinator_whose_wake_cannot_be_delivered(
