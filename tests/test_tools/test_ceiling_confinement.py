@@ -610,3 +610,47 @@ async def test_inherited_lockdown_confines_writes_and_fails_closed_without_a_wor
         current_tool_context.reset(token)
     assert not outside.exists()
     assert not (tmp_path / "a.txt").exists()
+
+
+async def test_a_sandbox_denial_is_never_re_run_on_the_host(
+    sandbox_on, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentos.sandbox.integration import get_runtime
+    from agentos.sandbox.types import ALLOW
+    from agentos.tools.builtin import code_exec
+
+    async def _denied(request: Any, **_kwargs: Any) -> SandboxResult:
+        return SandboxResult(
+            returncode=1,
+            stdout="",
+            stderr="",
+            wall_time_s=0.0,
+            backend_used="fake",
+            backend_notes=("deny file-write-create",),
+        )
+
+    async def _approve(*_args: Any, **_kwargs: Any) -> Any:
+        return ALLOW
+
+    host_runs: list[Any] = []
+
+    async def _host(*args: Any, **_kwargs: Any) -> Any:
+        host_runs.append(args)
+        raise AssertionError("re-ran on the host")
+
+    runtime = get_runtime()
+    assert runtime is not None
+    monkeypatch.setattr(runtime.gate, "gate", _approve)
+    monkeypatch.setattr(shell, "run_under_backend", _denied)
+    monkeypatch.setattr(code_exec, "run_under_backend", _denied)
+    monkeypatch.setattr(shell.asyncio, "create_subprocess_shell", _host)
+    monkeypatch.setattr(code_exec.asyncio, "create_subprocess_exec", _host)
+    child = _sandboxed_child(tmp_path, sandboxed=True)
+
+    for tool_name, arguments in (
+        ("exec_command", {"command": "echo hi > out.txt"}),
+        ("execute_code", {"code": "print(1)"}),
+    ):
+        result = await _call(child, tool_name, **arguments)
+        assert "cannot be re-run outside the sandbox" in str(result.content), tool_name
+    assert host_runs == []
