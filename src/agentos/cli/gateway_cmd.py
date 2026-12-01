@@ -98,7 +98,7 @@ def _enforce_config_approval_or_exit(config: GatewayConfig) -> None:
         raise typer.Exit(code=EX_CONFIG) from exc
     if held:
         console.print(
-            "[yellow]Held operator-only settings:[/yellow] "
+            "[yellow]Held owner-only settings:[/yellow] "
             + escape(", ".join(held))
             + " differ in the config file from what you last approved, so the gateway runs "
             "on the approved values. Run `agentos config reload` from your own terminal "
