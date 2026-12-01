@@ -146,6 +146,33 @@ describe('operations, risks, edit', () => {
     expect(op!.roles[1]).toMatchObject({ skills: ['seo-audit'], persona: null })
     expect(isEmojiAvatar('📣')).toBe(true)
     expect(isEmojiAvatar('https://example.com/a.png')).toBe(false)
+    for (const emoji of [
+      '🛠️',
+      '1\ufe0f\u20e3',
+      '#\ufe0f\u20e3',
+      '👍🏽',
+      '👩\u200d💻',
+      '🇫🇷',
+      '©️',
+      '‼️',
+    ]) {
+      expect(isEmojiAvatar(emoji)).toBe(true)
+    }
+    for (const text of [
+      'Привет',
+      '\u202e\u202e',
+      '📣\u2028é',
+      '📣\u0085',
+      '📣 📣',
+      '\u200b📣',
+      '\u200d\ufe0f',
+      '1\u20e3a',
+      '1',
+      '📣'.repeat(9),
+      '',
+    ]) {
+      expect(isEmojiAvatar(text)).toBe(false)
+    }
     // Without a coordinator named, the first role leads.
     const [first] = teamRoles({ op: 'team.create', roles: [{ id: 'a' }, { id: 'b' }] })
     expect(first).toMatchObject({ id: 'a', name: 'a', lead: true })

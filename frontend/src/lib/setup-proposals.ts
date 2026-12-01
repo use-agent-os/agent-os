@@ -204,10 +204,32 @@ export function teamRoles(operation: SetupOperation): TeamRole[] {
   return [...all.filter((r) => r.lead), ...all.filter((r) => !r.lead)]
 }
 
-/** Whether an avatar is an emoji to draw (short, no ASCII) rather than a URL or a path. */
+const KEYCAP = '\u20e3'
+/** A pictograph: a symbol, a keycap, or one of the emoji Unicode files as punctuation. */
+const PICTOGRAPH = /^[\p{So}\u203c\u2049\u3030\u303d\u20e3]$/u
+/** What only shapes an emoji: a skin tone, VS16, a mark, the joiner, a flag tag. */
+const EMOJI_PART = /^[\p{Sk}\p{Mn}\p{Me}\u200d\u{e0020}-\u{e007f}]$/u
+
+/**
+ * Whether an avatar is one short emoji (sequence) to draw rather than a URL, a path or text.
+ * The same rule as the gateway's `is_emoji_avatar`: at least one pictograph, the rest only
+ * what emoji sequences are built from, ASCII only as a keycap's base (1️⃣).
+ */
 export function isEmojiAvatar(avatar: string): boolean {
   const chars = [...avatar]
-  return chars.length <= 8 && chars.every((c) => (c.codePointAt(0) ?? 0) >= 0x80)
+  if (chars.length === 0 || chars.length > 8) return false
+  const keycap = avatar.includes(KEYCAP)
+  let pictograph = false
+  for (const c of chars) {
+    if (c < '\u0080') {
+      if (!keycap || !'0123456789#*'.includes(c)) return false
+    } else if (PICTOGRAPH.test(c)) {
+      pictograph = true
+    } else if (!EMOJI_PART.test(c)) {
+      return false
+    }
+  }
+  return pictograph
 }
 
 /** Operations whose fields are checked against the exact changes (the rest are shown as filed). */

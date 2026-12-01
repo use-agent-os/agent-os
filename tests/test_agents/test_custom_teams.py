@@ -185,6 +185,62 @@ def test_a_long_prefix_or_team_member_id_is_refused_when_filed(
     assert op["prefix"] == "p" * 40
 
 
+@pytest.mark.parametrize(
+    "avatar",
+    [
+        "📣",
+        "🛠️",
+        "1️⃣",  # keycap 1
+        "#️⃣",  # keycap #
+        "👍🏽",  # skin tone
+        "👩‍💻",  # ZWJ sequence
+        "🇫🇷",  # flag
+        "©️",
+        "‼️",
+    ],
+)
+def test_an_emoji_avatar_is_recognised(avatar: str) -> None:
+    assert agent_roles.is_emoji_avatar(avatar)
+    team = {"op": "team.create", "roles": [{"id": "a", "avatar": avatar}, {"id": "b"}]}
+    assert parse_operations([team])[0]["roles"][0]["avatar"] == avatar
+
+
+@pytest.mark.parametrize(
+    "avatar",
+    [
+        "Привет",  # letters
+        "‮‮",  # bidi override
+        "📣 é",  # line separator
+        "📣\u0085",  # next line (Cc)
+        "📣 📣",  # space
+        "📣 ",  # no-break space
+        "​📣",  # zero-width space (Cf)
+        "‍️",  # only joiners
+        "1⃣a",  # ASCII letter beside a keycap
+        "1",
+        "📣" * 9,
+        "",
+    ],
+)
+def test_text_that_is_not_an_emoji_is_not_an_emoji_avatar(avatar: str) -> None:
+    assert not agent_roles.is_emoji_avatar(avatar)
+    team = {"op": "team.create", "roles": [{"id": "a", "avatar": avatar}, {"id": "b"}]}
+    # Trailing whitespace is trimmed before the check, so "📣\u0085" files as "📣".
+    if avatar.strip() and not agent_roles.is_emoji_avatar(avatar.strip()):
+        with pytest.raises(SetupOperationError, match="avatar must be"):
+            parse_operations([team])
+
+
+def test_identity_md_keeps_the_avatar_on_one_line() -> None:
+    text = agent_roles.identity_text(name="Ops", avatar="https://x.example/a.png\nName: evil")
+    assert text.splitlines() == [
+        "# IDENTITY.md",
+        "",
+        "Name: Ops",
+        "Avatar: https://x.example/a.png Name: evil",
+    ]
+
+
 def test_without_roles_team_create_parses_exactly_as_before() -> None:
     assert parse_operations([{"op": "team.create", "prefix": "editorial"}]) == [
         {"op": "team.create", "prefix": "editorial"}

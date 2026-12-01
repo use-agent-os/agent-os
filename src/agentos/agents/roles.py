@@ -16,6 +16,7 @@ import os
 import re
 import stat
 import tomllib
+import unicodedata
 from dataclasses import dataclass, field
 from importlib.resources import files
 from pathlib import Path
@@ -479,9 +480,41 @@ def _one_line(text: str) -> str:
     return " ".join(text.split())
 
 
+#: The combining keycap: ``1`` + VS16 + this is the emoji 1️⃣.
+_KEYCAP = "\u20e3"
+_KEYCAP_BASES = frozenset("0123456789#*")
+#: Emoji that Unicode files as punctuation (‼ ⁉ 〰 〽), not as symbols.
+_EMOJI_PUNCTUATION = frozenset("\u203c\u2049\u3030\u303d")
+_ZWJ = "\u200d"
+
+
+def _emoji_part(char: str) -> bool:
+    """A character that only shapes an emoji: a skin tone, VS16, a joiner, a flag tag."""
+    category = unicodedata.category(char)
+    return category in ("Sk", "Mn", "Me") or char == _ZWJ or "\U000e0020" <= char <= "\U000e007f"
+
+
 def is_emoji_avatar(avatar: str) -> bool:
-    """Whether *avatar* is an emoji (short, no ASCII) rather than a URL or a path."""
-    return len(avatar) <= 8 and not any(char.isascii() for char in avatar)
+    """Whether *avatar* is one short emoji (sequence) rather than a URL, a path or text.
+
+    At least one character is a pictograph (a symbol, or a keycap); the rest
+    may only be what emoji sequences are built from. Letters, whitespace,
+    controls, line separators and invisible format characters other than the
+    zero-width joiner are refused; ASCII only as a keycap's base (``1️⃣``).
+    """
+    if not 0 < len(avatar) <= 8:
+        return False
+    keycap = _KEYCAP in avatar
+    pictograph = False
+    for char in avatar:
+        if char.isascii():
+            if not (keycap and char in _KEYCAP_BASES):
+                return False
+        elif unicodedata.category(char) == "So" or char in _EMOJI_PUNCTUATION or char == _KEYCAP:
+            pictograph = True
+        elif not _emoji_part(char):
+            return False
+    return pictograph
 
 
 def custom_role_template(member: TeamMember, members: list[TeamMember]) -> RoleTemplate:
@@ -539,6 +572,7 @@ def identity_text(*, name: str | None, avatar: str | None, theme: str | None = N
     if name:
         lines.append(f"Name: {_one_line(name)}")
     if avatar:
+        avatar = _one_line(avatar)
         lines.append(f"Emoji: {avatar}" if is_emoji_avatar(avatar) else f"Avatar: {avatar}")
     if theme:
         lines.append(f"Theme: {theme}")
