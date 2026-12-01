@@ -527,7 +527,9 @@ async def report_sessions_left_running(
     path (*listener*): with its last run's own outcome, or, when that run
     yielded to children and the wake was dropped since, as cancelled
     (:func:`end_waiting_session`). One that still waits for a wake to come
-    is left to it.
+    is left to it, and so is one whose wake is only held back while restart
+    recovery resumes a turn on it (:func:`settle_wakes_held_for_recovery`
+    sends that wake).
 
     Run it after the restart announce and before the wake reconcile, which
     then finds the parents' groups complete. Returns how many were reported.
@@ -582,6 +584,8 @@ async def _report_session_left_running(
     )
     if ended_at >= started_ms:
         return False  # this process's own run: its end reports it
+    if await _wake_held_for_recovery(session_key):
+        return False  # not lost: the recovery's settling sends its wake
     task_id = str(_row_value(run, "task_id"))
     wake = await _wake_row(session_key, task_id)
     if wake is not None and wake.get("state") == DROPPED and status == AgentTaskStatus.SUCCEEDED:
@@ -624,6 +628,25 @@ async def _report_session_left_running(
     )
     await listener(event)
     return True
+
+
+async def _wake_held_for_recovery(session_key: str) -> bool:
+    """Whether a wake of *session_key* is held back for restart recovery.
+
+    Read from the outbox rows (:data:`PARENT_RECOVERING_REASON`), not from
+    the recovery itself: a hold can outlive the boot that wrote it.
+    """
+    outbox = get_wake_outbox()
+    if outbox is None:
+        return False
+    try:
+        rows = await outbox.dropped(parent_session_key=session_key, reason=PARENT_RECOVERING_REASON)
+    except Exception:  # noqa: BLE001 - unreadable: left alone rather than ended
+        log.warning(
+            "subagent_announce.held_wakes_read_failed", session_key=session_key, exc_info=True
+        )
+        return True
+    return bool(rows)
 
 
 def _parent_recovering(turn_recovery: Any | None, parent_session_key: str) -> bool:
@@ -718,13 +741,19 @@ async def settle_wakes_held_for_recovery(
     user's message cancelled the resume, a later boot closed or reported it --
     no turn ever told the parent about those children, so each held group goes
     back to ``awaiting`` and wakes the parent once, like any closed group whose
-    children have ended (or when its last child ends).
+    children have ended (or when its last child ends). So it does for a
+    subagent parent that has not reported yet, resumed turn or not: a
+    subagent's own turns are never resumed, so the turn that was is somebody
+    else's (a message typed into its session), and its answer for its parent
+    still is the wake turn.
 
     The outbox rows make this work across restarts: a wake held on one boot
     is sent when a later boot settles the recovery. Returns how many wakes
     were sent.
     """
 
+    if resumed and await _still_to_report(parent_session_key, session_manager=session_manager):
+        resumed = False
     held = _tracker.settle_held(parent_session_key, resumed=resumed)
     outbox = get_wake_outbox()
     if resumed:
@@ -2452,6 +2481,16 @@ async def _parent_report(session_key: str, *, session_manager: Any) -> dict[str,
     return report if isinstance(report, dict) else None
 
 
+async def _still_to_report(session_key: str, *, session_manager: Any) -> bool:
+    """Whether *session_key* is a subagent that has not ended yet."""
+    row = await _read_child_row(session_key, session_manager=session_manager)
+    if row is None or not _row_value(row, "spawned_by"):
+        return False
+    if is_acp_key(session_key) or _origin_from_session(row).get("kind") == "acp":
+        return False
+    return not await _ended(row, session_manager=session_manager)
+
+
 async def _ended(row: Any, *, session_manager: Any) -> bool:
     """Whether the spawned session *row* is over: reported, or its row finished.
 
@@ -2624,8 +2663,9 @@ async def _last_spawned_run(session_key: str, *, session_manager: Any) -> Any | 
 async def spawned_run_open(session_key: str, *, session_manager: Any) -> bool:
     """Whether *session_key* is a subagent whose report is still to come.
 
-    It waits for its children (:func:`waits_for_its_children`), or a turn of
-    its spawned run is queued or running (its wake, already sent). The end
+    It waits for its children (a wake is owed, or held back while restart
+    recovery resumes a turn on it), or a turn of its spawned run is queued
+    or running (its wake, already sent). The end
     of any other turn on it -- ``subagents steer``, a message typed into its
     session -- must not finish the session: its report does.
     """
@@ -2634,7 +2674,7 @@ async def spawned_run_open(session_key: str, *, session_manager: Any) -> bool:
         return False
     if await _ended(row, session_manager=session_manager):
         return False
-    if await _owed_wake_groups(session_key):
+    if await _owed_wake_groups(session_key) or await _wake_held_for_recovery(session_key):
         return True
     run = await _last_spawned_run(session_key, session_manager=session_manager)
     return run is not None and str(_row_value(run, "status") or "") in _LIVE_TASK_STATUSES

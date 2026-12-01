@@ -60,12 +60,14 @@ from agentos.gateway.rpc_sessions import _handle_sessions_delete, _handle_sessio
 from agentos.gateway.run_abort import abort_session_runs
 from agentos.gateway.subagent_announce import (
     PARENT_FINISHED_REASON,
+    PARENT_RECOVERING_REASON,
     WAKE_UNDELIVERED_SOURCE,
     _tracker,
     announce_subagent_completion,
     deliver_pending_wake,
     end_parent_of_dropped_wake,
     reconcile_awaiting_wakes,
+    settle_wakes_held_for_recovery,
 )
 from agentos.gateway.subagent_wakes import (
     MAX_PENDING_AGE_S,
@@ -135,7 +137,8 @@ class _Team:
 
     A turn whose message starts with :data:`ASIDE` is somebody else's
     (``subagents steer``, a message typed into the session): it is answered
-    on the spot and kept apart, in ``asides``.
+    on the spot and kept apart, in ``asides``; with *hold_asides* it stays in
+    its turn until ``aside_gate`` is set.
     """
 
     def __init__(
@@ -149,6 +152,7 @@ class _Team:
         second_wave: dict[str, list[str]] | None = None,
         hold_after_yield: frozenset[str] = frozenset(),
         hold_wake: frozenset[str] = frozenset(),
+        hold_asides: bool = False,
     ) -> None:
         self.manager = manager
         self.plan = plan
@@ -160,6 +164,9 @@ class _Team:
         self.hold_wake = hold_wake
         self.after_yield = asyncio.Event()
         self.wake_gate = asyncio.Event()
+        self.aside_gate = asyncio.Event()
+        if not hold_asides:
+            self.aside_gate.set()
         self.roles: dict[str, str] = {top: "main"}
         self.turns: list[tuple[str, str, str, dict[str, Any]]] = []
         self.asides: list[tuple[str, str, str]] = []
@@ -189,6 +196,7 @@ class _Team:
             role = self.roles[run.session_key]
             if run.message.startswith(ASIDE):
                 self.asides.append((run.session_key, run.run_kind, run.message))
+                await self.aside_gate.wait()
                 await self.manager.append_message(
                     run.session_key, role="assistant", content=f"{role}: noted"
                 )
@@ -830,24 +838,45 @@ async def test_a_coordinator_whose_turn_fails_after_yielding_is_reported_once(
     assert len(chat.sent) == 1
 
 
-async def _recover(rig: _Rig) -> None:
+class _Recovering:
+    """Restart recovery, as the boot sees it: the sessions whose turn it resumes."""
+
+    def __init__(self, *session_keys: str) -> None:
+        self.session_keys = set(session_keys)
+
+    def is_recovering(self, session_key: str) -> bool:
+        return session_key in self.session_keys
+
+    async def wait_scanned(self) -> None:
+        return None
+
+
+async def _recover(rig: _Rig, recovery: _Recovering | None = None) -> None:
     """The gateway's boot-time recovery of subagent reports and wakes, in its order."""
     await _recover_subagent_wakes(
-        SimpleNamespace(session_manager=rig.manager, turn_recovery=None),
+        SimpleNamespace(session_manager=rig.manager, turn_recovery=recovery),
         listener=rig._announce,
         task_runtime=rig.runtime,
     )
 
 
-async def _reboot(rig: _Rig, rigs: Callable[[_Team, _Chat], _Rig], storage: SessionStorage) -> _Rig:
-    """Kill *rig*'s process and boot a new one on the same store, as the gateway does."""
+async def _reboot(
+    rig: _Rig,
+    rigs: Callable[[_Team, _Chat], _Rig],
+    storage: SessionStorage,
+    recovery: _Recovering | None = None,
+) -> _Rig:
+    """Kill *rig*'s process and boot a new one on the same store, as the gateway does.
+
+    *recovery* names the sessions whose interrupted turn the new process resumes.
+    """
     await rig.crash()
     await storage.mark_abandoned_agent_tasks()
     _forget_spawn_groups()
     team = rig.team
     team.manager = SessionManager(storage, inject_time_prefix=False)
     rebooted = rigs(team, rig.chat)
-    await _recover(rebooted)
+    await _recover(rebooted, recovery)
 
     # The wake worker takes over what the dead process had recorded but not
     # sent (its claim's lease has run out by the time a gateway is back up).
@@ -1109,6 +1138,7 @@ def _release(team: _Team) -> None:
     team.gate.set()
     team.after_yield.set()
     team.wake_gate.set()
+    team.aside_gate.set()
 
 
 async def _nothing_left_over(rig: _Rig) -> None:
@@ -1718,6 +1748,71 @@ async def test_a_coordinator_left_running_with_no_wake_to_come_is_ended_and_repo
         assert len(chat.sent) == 1
     assert rig.announce_errors == []
     await _nothing_left_over(rig)
+
+
+@pytest.mark.parametrize("resumed", [False, True], ids=["not resumed", "resumed"])
+async def test_a_coordinator_whose_wake_is_held_for_restart_recovery_is_left_to_it(
+    rigs: Callable[[_Team, _Chat], _Rig], storage: SessionStorage, resumed: bool
+) -> None:
+    team = _team(SessionManager(storage, inject_time_prefix=False), hold_asides=True)
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.ask("plan the launch with the team")
+    coordinator = await _yielded(rig, "coordinator")
+    (yield_task,) = await rig.runtime.list(session_key=coordinator)
+    await _specialists_working(rig)
+    # A message typed into the coordinator's session is running when the
+    # gateway dies: restart recovery resumes that turn.
+    await rig.runtime.send(coordinator, f"{ASIDE} how is it going?")
+    await _until(lambda: len(team.asides) == 1, "the typed turn")
+
+    rebooted = await _reboot(rig, rigs, storage, _Recovering(coordinator))
+    await _settled(rebooted)
+
+    # Its wake is held, not lost: the boot ends nobody and tells nobody.
+    row = await storage.get_subagent_wake(group_key(coordinator, yield_task.task_id))
+    assert row is not None
+    assert (row["state"], row["reason"]) == ("dropped", PARENT_RECOVERING_REASON)
+    assert (await rebooted.manager.get_session(coordinator)).status == "running"
+    assert await storage.get_child_report(coordinator) is None
+    assert await rebooted.completions_on(MAIN) == []
+    assert len(team.turns_of("coordinator")) == 1
+    assert len(team.turns_of("main")) == 1
+    assert chat.sent == []
+    # A hold outlives the boot that wrote it: the next boot leaves it too.
+    _forget_spawn_groups()
+    await _recover(rebooted)
+    await _settled(rebooted)
+    assert (await rebooted.manager.get_session(coordinator)).status == "running"
+    assert await rebooted.completions_on(MAIN) == []
+
+    team.aside_gate.set()
+    if resumed:
+        again = await rebooted.runtime.send(coordinator, f"{ASIDE} how is it going?")
+        assert (await rebooted.runtime.wait(again.task_id, timeout=5)).status == "succeeded"
+    sent = await settle_wakes_held_for_recovery(
+        coordinator,
+        resumed=resumed,
+        session_manager=rebooted.manager,
+        task_runtime=rebooted.runtime,
+    )
+    assert sent == 1
+    await _until(lambda: bool(chat.sent), "your chat")
+    await _settled(rebooted)
+
+    # The recovery is over, and the typed turn was never its answer: it is
+    # woken once with what became of its team, and main hears its summary.
+    assert [kind for kind, _meta in team.turns_of("coordinator")] == [run_kinds.SUBAGENT] * 2
+    assert "Subagents: 0/3 succeeded" in team.messages_of("coordinator")[1]
+    (reported,) = await rebooted.completions_on(MAIN)
+    assert (reported["child_session_key"], reported["status"]) == (coordinator, "succeeded")
+    assert reported["result"]["text"].startswith("COORDINATOR-SUMMARY (Subagents: 0/3")
+    assert (await rebooted.manager.get_session(coordinator)).status == "done"
+    assert len(team.turns_of("main")) == 2
+    assert "Subagents: 1/1 succeeded" in team.messages_of("main")[1]
+    assert len(chat.sent) == 1
+    assert rebooted.announce_errors == []
+    await _nothing_left_over(rebooted)
 
 
 async def _crash_in_the_announce_of(
