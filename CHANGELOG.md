@@ -170,6 +170,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   ([#4112](https://github.com/use-agent-os/agent-os/issues/4112)).
 
 ### Fixed
+- **A team coordinator that you reach through another agent is woken when its team is done,
+  and its answer reaches your chat.** When main handed a job to a coordinator that handed it
+  on to its specialists, the coordinator was never woken once they finished (only a gateway
+  restart did, minutes later), and even then its summary stayed in its own session. The
+  coordinator now counts as running until its specialists are in; it is woken once, its wake
+  turn runs as the subagent it is (same parent, same limits) and reports its summary to
+  main, which wakes and answers you, once. This holds at every level up to the spawn depth
+  limit and across a restart between the specialists finishing and the wake. Stopping main
+  while the coordinator waits stops the whole team: the specialists are cancelled, the
+  coordinator ends as killed, and main does not answer your chat afterwards. A restart while
+  the coordinator's turn runs reports it to main once, as abandoned. Main hears from the
+  coordinator exactly once whatever happens while it waits: a wake already on its way when
+  you stop it is not sent, a coordinator main kills is reported as cancelled at once (not
+  "succeeded" at the next restart), and a `subagents steer` or a message typed into its
+  session no longer finishes it and loses the team's result. `sessions.abort` lists a
+  coordinator it ended while it waited. Scheduled runs and top-level sessions are unchanged
+  ([#4133](https://github.com/use-agent-os/agent-os/issues/4133)).
 - **A scheduled job run as a team role is that role.** A cron run loaded only `AGENTS.md`,
   `TOOLS.md` and `HEARTBEAT.md`, so a coordinator's persona (`SOUL.md`) and name
   (`IDENTITY.md`) were missing; both now load, within the usual bootstrap budget and after

@@ -38,6 +38,7 @@ from agentos.gateway.routing import (
     PARENT_COLLECTS_METADATA_KEY,
     RouteEnvelope,
     SourceKind,
+    build_subagent_route_envelope,
     without_operator_origin,
 )
 from agentos.gateway.session_lifecycle import TaskLifecycleEvent, TaskLifecycleListener
@@ -899,11 +900,24 @@ class TaskRuntime:
         no explicit *authority*, the turn takes the ceiling that turn ran
         under, from memory or the task ledger, so a wake never runs with more
         than the turn that caused it. A turn without a ceiling adds none.
+        When that turn was a subagent's run on this same session (a team
+        coordinator that yielded to children of its own), the queued turn
+        continues it as the subagent it is, on its spawn route: its end is
+        reported to the coordinator's own parent like the first turn's would
+        have been (:meth:`_continued_child_route`).
         """
         session_key = canonicalize_session_key(session_key)
+        child_route: RouteEnvelope | None = None
         if authority is None and origin_task_id:
             authority = await self._task_ceiling(origin_task_id)
+            child_route = await self._continued_child_route(
+                session_key, origin_task_id, authority=authority
+            )
         if idempotency_key is None:
+            if child_route is not None:
+                return await self._send_as_child(
+                    child_route, message, provenance, stream_event_sink
+                )
             return await self._send(
                 session_key, message, provenance, stream_event_sink, authority=authority
             )
@@ -911,6 +925,14 @@ class TaskRuntime:
             existing = await self._task_with_idempotency_key(session_key, idempotency_key)
             if existing is not None:
                 return existing
+            if child_route is not None:
+                return await self._send_as_child(
+                    child_route,
+                    message,
+                    provenance,
+                    stream_event_sink,
+                    idempotency_key=idempotency_key,
+                )
             return await self._send(
                 session_key,
                 message,
@@ -919,6 +941,81 @@ class TaskRuntime:
                 idempotency_key=idempotency_key,
                 authority=authority,
             )
+
+    async def _continued_child_route(
+        self,
+        session_key: str,
+        origin_task_id: str,
+        *,
+        authority: ToolAuthority | None,
+    ) -> RouteEnvelope | None:
+        """The spawn route of the subagent run *origin_task_id*, when it ran on *session_key*.
+
+        ``None`` for any other turn, and for a child under a scheduled run
+        (its parent collects inline and is never told twice). Read from the
+        live task, else from the ledger row (the task may have finished, or
+        the gateway restarted).
+        """
+        live = self._tasks.get(origin_task_id)
+        if live is not None:
+            run_kind = live.run_kind
+            origin_session_key = live.envelope.session_key
+            agent_id: str | None = live.envelope.agent_id
+            metadata: Any = live.envelope.metadata
+        else:
+            row = await self._storage.get_agent_task(origin_task_id)
+            if row is None:
+                return None
+            run_kind = str(getattr(row, "run_kind", "") or "")
+            origin_session_key = str(getattr(row, "session_key", "") or "")
+            agent_id = getattr(row, "agent_id", None)
+            details = getattr(row, "details", None)
+            metadata = details.get("metadata") if isinstance(details, dict) else None
+        if run_kind != run_kinds.SUBAGENT or not isinstance(metadata, dict):
+            return None
+        if canonicalize_session_key(origin_session_key) != session_key:
+            return None
+        parent_session_key = metadata.get("parent_session_key")
+        if not isinstance(parent_session_key, str) or not parent_session_key:
+            return None
+        if metadata.get(PARENT_COLLECTS_METADATA_KEY) is True:
+            return None
+        parent_task_id = metadata.get("parent_task_id")
+        run_id = metadata.get("run_id")
+        try:
+            spawn_depth = int(metadata.get("spawn_depth") or 0)
+        except (TypeError, ValueError):
+            spawn_depth = 0
+        return build_subagent_route_envelope(
+            session_key=session_key,
+            parent_session_key=parent_session_key,
+            agent_id=agent_id,
+            run_id=run_id if isinstance(run_id, str) else None,
+            parent_task_id=parent_task_id if isinstance(parent_task_id, str) else None,
+            spawn_depth=spawn_depth,
+            origin="subagent_wake",
+            authority=authority,
+        )
+
+    async def _send_as_child(
+        self,
+        route: RouteEnvelope,
+        message: str,
+        provenance: dict[str, Any] | None,
+        stream_event_sink: TaskStreamEventSink | None,
+        *,
+        idempotency_key: str | None = None,
+    ) -> TaskHandle:
+        envelope = replace(route, input_provenance=provenance or route.input_provenance)
+        return await self.enqueue(
+            envelope,
+            message,
+            mode="followup",
+            run_kind=run_kinds.SUBAGENT,
+            stream_event_sink=stream_event_sink,
+            update_envelope_cache=False,
+            idempotency_key=idempotency_key,
+        )
 
     async def _task_ceiling(self, task_id: str) -> ToolAuthority | None:
         """The authority ceiling task *task_id* ran under, if it had one.
@@ -1242,6 +1339,51 @@ class TaskRuntime:
             if task.envelope.session_key not in keys:
                 keys.append(task.envelope.session_key)
         return keys
+
+    async def announce_child_end(self, event: SubagentCompletionEvent) -> None:
+        """Report a child's end that no task of this runtime will report.
+
+        A team coordinator stopped or killed while it waits for its own
+        children has no turn running to end
+        (``subagent_announce.end_waiting_session``): its end goes to its parent
+        through the same terminal listener a turn's end does. Its last turn's ledger
+        row (*event*'s task, the one that yielded) records that end first, so
+        what reads the row (its parent's group summary, the session's last
+        run) tells the same as the report: that turn's work was never
+        delivered.
+        """
+        existing = await self._storage.get_agent_task(event.task_id)
+        if (
+            existing is not None
+            and event.status == AgentTaskStatus.CANCELLED
+            # A turn that was itself stopped already records how.
+            and getattr(existing, "status", None) != AgentTaskStatus.CANCELLED
+        ):
+            current = getattr(existing, "details", None)
+            details = dict(current) if isinstance(current, dict) else {}
+            source = event.cancel_source or "unknown"
+            details["cancellation"] = {"source": source, "reason": event.terminal_reason}
+            turn_outcome = outcome_from_error(code=event.terminal_reason).to_dict()
+            turn_outcome["cancellation_source"] = source
+            details["turn_outcome"] = turn_outcome
+            await self._storage.update_agent_task(
+                event.task_id,
+                status=AgentTaskStatus.CANCELLED,
+                terminal_reason=event.terminal_reason,
+                details=details,
+            )
+        if self._terminal_listener is None:
+            return
+        try:
+            await self._terminal_listener(event)
+        except Exception:
+            log.warning(
+                "task_runtime.subagent_terminal_listener_failed",
+                task_id=event.task_id,
+                child_session_key=event.child_session_key,
+                parent_session_key=event.parent_session_key,
+                exc_info=True,
+            )
 
     # -- server-side pending inputs and mid-turn steering --------------------
 

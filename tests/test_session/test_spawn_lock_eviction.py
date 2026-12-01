@@ -19,6 +19,17 @@ class _MemoryStorage:
     async def upsert_session(self, node: SessionNode) -> None:
         self.sessions[node.session_key] = node
 
+    async def finish_session(
+        self, session_key: str, *, status: str, ended_at: int, runtime_ms: int | None
+    ) -> bool:
+        node = self.sessions.get(session_key)
+        if node is None:
+            return False
+        node.status, node.ended_at, node.updated_at = status, ended_at, ended_at
+        if runtime_ms is not None:
+            node.runtime_ms = runtime_ms
+        return True
+
     async def list_sessions(
         self,
         agent_id=None,

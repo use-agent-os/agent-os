@@ -305,6 +305,33 @@ async def test_finish_sets_status(manager):
 
 
 @pytest.mark.asyncio
+async def test_an_append_racing_a_finish_does_not_put_the_session_back_to_running(manager):
+    key = "agent:main:main"
+    await manager.create(key)
+    storage = manager.storage
+    real_append = storage.append_transcript_entry
+
+    async def _finished_meanwhile(entry, **kwargs):
+        # The append has read the session row; somebody finishes the session
+        # before it writes back (a child reports to a parent being ended).
+        stored = await real_append(entry, **kwargs)
+        await manager.finish(key, status=SessionStatus.KILLED)
+        return stored
+
+    storage.append_transcript_entry = _finished_meanwhile
+    try:
+        await manager.append_message(key, "system", "a child's report", token_count=7)
+    finally:
+        storage.append_transcript_entry = real_append
+
+    node = await manager.get_session(key)
+    assert node.status == SessionStatus.KILLED
+    assert node.ended_at is not None
+    assert node.total_tokens == 7
+    assert node.total_tokens_fresh is False
+
+
+@pytest.mark.asyncio
 async def test_finish_failed(manager):
     await manager.create("agent:main:main")
     node = await manager.finish("agent:main:main", status=SessionStatus.FAILED)

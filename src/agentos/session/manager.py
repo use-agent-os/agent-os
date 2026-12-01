@@ -30,7 +30,7 @@ from agentos.session.compaction_state import (
     build_structured_summary_from_text,
     extract_compaction_obligations,
 )
-from agentos.session.keys import canonicalize_session_key, normalize_agent_id
+from agentos.session.keys import canonicalize_session_key, is_acp_key, normalize_agent_id
 from agentos.session.models import (
     MemoryDurableReceipt,
     ProjectNode,
@@ -42,7 +42,11 @@ from agentos.session.models import (
     TranscriptEntry,
 )
 from agentos.session.naming import normalize_session_name
-from agentos.session.runtime_state import evict_session_runtime_state
+from agentos.session.runtime_state import (
+    end_waiting_session,
+    evict_session_runtime_state,
+    session_waits_for_children,
+)
 from agentos.session.storage import SessionStorage
 from agentos.session.tokenizer import estimate_tokens
 
@@ -449,21 +453,43 @@ class SessionManager:
         )
         return True
 
-    async def kill_session(self, session_key: str) -> SessionNode:
+    async def kill_session(
+        self, session_key: str, *, source: str = "agent_tool_kill"
+    ) -> SessionNode:
         """Mark a session as killed and (when policy allows) cascade to children.
 
         Cascade is gated by the parent agent's
         ``subagents.cascade_on_parent_kill`` policy (default True) so workflows
         that intentionally rely on orphan children completing can opt out.
         Children are killed first so the parent's KILLED status persists.
+
+        A subagent killed while it waits for its children has no turn whose
+        end would tell its parent: it is reported as cancelled by *source*
+        (the parent agent's ``subagents kill``; ``parent_session_kill`` for
+        the sessions the cascade reaches).
         """
         session_key = canonicalize_session_key(session_key)
         node = await self._storage.get_session(session_key)
+        waiting = (
+            node is not None
+            and bool(node.spawned_by)
+            # A coding-harness session has no children of its own to wait for.
+            and not is_acp_key(session_key)
+            and self._task_runtime is not None
+            and await session_waits_for_children(session_key, session_manager=self)
+        )
 
         if node is not None and await self._cascade_on_kill(node):
             await self._cascade_kill_children(session_key)
 
-        return await self.finish(session_key, status=SessionStatus.KILLED)
+        finished = await self.finish(session_key, status=SessionStatus.KILLED)
+        if waiting:
+            await end_waiting_session(
+                session_key, source=source, session_manager=self, task_runtime=self._task_runtime
+            )
+            # Its wake, enqueued while it was being killed: that turn's end reports it.
+            await self._cancel_task_runtime(session_key, reason=source)
+        return finished
 
     async def _cascade_on_kill(self, node: SessionNode) -> bool:
         """Resolve cascade_on_parent_kill for the session being killed."""
@@ -502,7 +528,7 @@ class SessionManager:
                 continue
             await self._cancel_task_runtime(child_key, reason="parent_session_kill")
             try:
-                await self.kill_session(child_key)
+                await self.kill_session(child_key, source="parent_session_kill")
             except KeyError:
                 # Child already gone — fine.
                 continue
@@ -917,7 +943,13 @@ class SessionManager:
         node.updated_at = now
         if node.started_at:
             node.runtime_ms = now - node.started_at
-        await self._storage.upsert_session(node)
+        # Only the end itself: the row as read above may be stale by now.
+        await self._storage.finish_session(
+            session_key,
+            status=status,
+            ended_at=now,
+            runtime_ms=node.runtime_ms if node.started_at else None,
+        )
         # Finished, not gone: a later turn (a follow-up to a child, a resume)
         # continues the same stream, so its position and replay buffer stay.
         self._evict_session_runtime_state(session_key, deleted=False)
@@ -1181,11 +1213,13 @@ class SessionManager:
             # (and touched the session, or was cut short doing so).
             return entry
 
-        node.updated_at = _now_ms()
-        if token_count and turn_usage is None:
-            node.total_tokens += token_count
-            node.total_tokens_fresh = False
-        await self._storage.upsert_session(node)
+        # Only what an append changes: the row as read above may be stale by
+        # now (the session was finished meanwhile), and must not be put back.
+        await self._storage.touch_session(
+            session_key,
+            updated_at=_now_ms(),
+            added_tokens=token_count if token_count and turn_usage is None else None,
+        )
         # Notify memory sync of new message delta
         if self._memory_sync_notify is not None:
             byte_count = len(content.encode("utf-8")) if content else 0

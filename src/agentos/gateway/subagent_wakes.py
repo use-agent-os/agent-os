@@ -43,7 +43,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, cast
 
 import structlog
 
@@ -145,6 +145,28 @@ class SubagentWakeOutbox:
             now_ms=self._clock(),
             state=AWAITING,
         )
+
+    async def row(
+        self, *, parent_session_key: str, parent_task_id: str | None
+    ) -> dict[str, Any] | None:
+        """The group's row, or ``None`` when it has none."""
+
+        return cast(
+            "dict[str, Any] | None",
+            await self._storage.get_subagent_wake(group_key(parent_session_key, parent_task_id)),
+        )
+
+    async def owed(self, parent_session_key: str) -> list[dict[str, Any]]:
+        """The parent's groups whose wake is still to come: awaiting or pending."""
+
+        rows: list[dict[str, Any]] = []
+        for state in (AWAITING, PENDING):
+            rows.extend(
+                await self._storage.list_subagent_wakes(
+                    state, parent_session_key=parent_session_key
+                )
+            )
+        return rows
 
     async def awaiting(self, limit: int = 200) -> list[dict[str, Any]]:
         """Groups closed by their parent whose wake has not been written yet."""

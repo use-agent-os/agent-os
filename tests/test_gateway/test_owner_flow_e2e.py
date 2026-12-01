@@ -1,17 +1,17 @@
-"""The owner's team flow, through the real task runtime: two known gaps.
+"""The owner's team flow, through the real task runtime: two gaps, now fixed.
 
 Found by an end-to-end smoke of the owner flow (your own DM sets up a team, the
 coordinator fans out, a warned command asks in the DM). Each test drives the real
-``TaskRuntime`` and session store; only the model's part is scripted. Both are
-``xfail(strict=True)`` until fixed: a fix turns them into passing tests.
+``TaskRuntime`` and session store, with the gateway's session lifecycle listener;
+only the model's part is scripted. Both were strict xfails until fixed:
 
 * A nested coordinator (a subagent that starts subagents of its own and yields)
-  is never woken when they finish: its own turn ending finishes its session, and
-  ``SessionManager.finish`` evicts the in-memory "group closed" mark that the
-  children's announce checks.
-* In your own DM the approval prompt is only sent once the turn has ended, but
-  the engine's tool batch waits for the approval inside the turn: no prompt is
-  sent until the wait times out.
+  was never woken when they finished: its own turn ending finished its session,
+  and ``SessionManager.finish`` evicted the in-memory "group closed" mark that
+  the children's announce checked (#4133).
+* In your own DM the approval prompt was only sent once the turn had ended, but
+  the engine's tool batch waits for the approval inside the turn: no prompt was
+  sent until the wait timed out (#4134).
 """
 
 from __future__ import annotations
@@ -36,6 +36,7 @@ from agentos.engine.tool_projection import _pending_approval_payload
 from agentos.engine.types import ToolResultEvent
 from agentos.gateway import subagent_announce
 from agentos.gateway.approval_queue import reset_approval_queue
+from agentos.gateway.boot import _make_task_session_lifecycle_listener
 from agentos.gateway.channel_dispatch import run_channel_dispatch
 from agentos.gateway.config import GatewayConfig
 from agentos.gateway.routing import RouteEnvelope, SourceKind, tool_context_from_envelope
@@ -119,16 +120,6 @@ class _Team:
             current_tool_context.reset(token)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Bug A: a nested coordinator is never woken. Its own turn ends after sessions_yield, "
-        "the announce to its parent calls SessionManager.finish on it, which evicts the "
-        "in-memory closed-group mark (session/runtime_state.py -> _tracker.evict); the "
-        "children's announce then fails the _group_closed gate (subagent_announce.py:224-228) "
-        "and the outbox row stays 'awaiting'."
-    ),
-)
 async def test_a_nested_coordinator_is_woken_when_its_specialists_finish(
     storage: SessionStorage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -141,10 +132,17 @@ async def test_a_nested_coordinator_is_woken_when_its_specialists_finish(
     async def _announce(event: Any) -> None:
         await announce_subagent_completion(event, session_manager=manager, task_runtime=runtime)
 
+    async def _no_events(*_args: Any) -> None:
+        return None
+
     runtime = TaskRuntime(
         storage=storage,
         turn_handler=team,
         terminal_listener=_announce,
+        # The gateway's own: session statuses are what it writes.
+        lifecycle_listener=_make_task_session_lifecycle_listener(
+            session_manager=manager, event_emitter=_no_events
+        ),
         max_concurrency=4,
         running_heartbeat_interval_s=None,
     )
