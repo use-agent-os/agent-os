@@ -29,10 +29,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   already carries one and is being changed; plain jobs are unaffected and such a job can
   still be paused. The in-agent `cron` tool now asks whether the turn speaks for the owner,
   not only which session it runs in, so a turn a channel sender queued on a console session
-  is not the owner. Under a delegating run, every subagent collects its own subagents inline
-  and nothing under the run is ever woken, after a restart included;
+  is not the owner, either for those grants or for aiming a job at a channel. Under a
+  delegating run, every subagent collects its own subagents inline and nothing under the
+  run is ever woken, after a restart included (an output-schema correction turn too);
   `sessions_spawn(runtime="acp")` is refused there; the run stops its subagents the way an
-  abort does (harness turns and pending approvals included); a subagent that failed or was
+  abort does (harness turns and pending approvals included; one that fails to stop does
+  not keep the others running); a subagent that failed or was
   cancelled fails the run, named; subagent text in the output is marked untrusted and cut
   per child; and a subagent whose session is never marked finished no longer holds the run
   to its timeout ([#4114](https://github.com/use-agent-os/agent-os/issues/4114)).
