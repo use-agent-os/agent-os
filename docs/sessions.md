@@ -318,7 +318,9 @@ which agents may spawn or message each other. One check covers
 `session_key`), `session_pin`, `session_search`, the `acp` tool's per-session
 actions and its `sessions` listing, and `cron` jobs bound to a named session
 (`session_target = "session"`), and the `checkpoints.summary` / `checkpoints.diff`
-reads an agent's own connection makes of the sessions it spawned. The defaults are fully open, which is how AgentOS
+reads an agent's own connection makes of the sessions it spawned
+(`sessions.children` of the agent's own session is a read of its own session
+and lists every run it spawned in every mode). The defaults are fully open, which is how AgentOS
 behaved before the section existed, and the section is not written to the
 config file while it is at its defaults.
 

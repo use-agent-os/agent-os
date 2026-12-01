@@ -362,7 +362,7 @@ async def test_agent_callers_list_only_their_own_children(store: SessionStorage)
 
 
 @pytest.mark.parametrize("visibility", ["all", "agent", "tree", "self"])
-async def test_children_reads_follow_session_visibility(
+async def test_own_session_children_are_listed_under_every_session_visibility(
     store: SessionStorage, visibility: str
 ) -> None:
     from agentos.gateway.config import SessionAccessConfig
@@ -377,7 +377,8 @@ async def test_children_reads_follow_session_visibility(
         return ctx
 
     dispatcher = get_dispatcher()
-    # Its own session's children: every mode.
+    # Its own session's children: every mode, "self" included. Listing them is
+    # a read of its own session, which [session_access] does not restrict.
     own = await dispatcher.dispatch(
         "1", "sessions.children", {"key": PARENT}, _with(_agent_children_ctx(mgr, PARENT))
     )

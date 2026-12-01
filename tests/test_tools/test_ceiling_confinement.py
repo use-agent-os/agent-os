@@ -856,21 +856,19 @@ async def test_a_refused_write_spends_no_request_or_provider_call(
     assert list(tmp_path.iterdir()) == []
 
 
-async def test_the_fallback_names_a_requester_without_host_tools_restricted(
+async def test_a_requester_without_host_tools_is_refused_as_restricted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import importlib
-
-    real_import = importlib.import_module
-
-    def _no_policy(name: str, *args: Any) -> Any:
-        if name == "agentos.acp.policy":
-            raise ImportError(name)
-        return real_import(name, *args)
-
-    monkeypatch.setattr(acp_spawn.importlib, "import_module", _no_policy)
+    # agentos.acp.policy is part of this package, so there is no fallback:
+    # the spawn check always goes through it and keeps its refusal labels.
     monkeypatch.setattr(acp_spawn, "get_harness", lambda _agent_id: object())
-    acp = SimpleNamespace(enabled=True, allowed_agents=["*"], agents={})
+    acp = SimpleNamespace(
+        enabled=True,
+        allowed_agents=["*"],
+        permission_mode="approve-reads",
+        non_interactive_permissions="deny",
+        agents={},
+    )
     for ctx, reason in (
         (ToolContext(denied_tools={"exec_command"}), "restricted_requester"),
         (ToolContext(allowed_tools={"read_file"}), "restricted_requester"),

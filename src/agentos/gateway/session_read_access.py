@@ -65,6 +65,9 @@ async def _visibility_denial(
         ctx=caller,
         mgr=get_session_storage(getattr(ctx, "session_manager", None)),
         access=getattr(getattr(ctx, "config", None), "session_access", None),
+        # The child link _parent_of admitted, legacy parent_session_key rows
+        # included, so both checks agree on what "a session it spawned" is.
+        legacy_parent=True,
     )
 
 

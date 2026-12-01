@@ -264,24 +264,52 @@ async def test_http_request_output_path_saves_inside_fetch_directory(
 
 
 @pytest.mark.asyncio
-async def test_http_request_output_path_rejects_existing_file(
+async def test_http_request_output_path_rejects_existing_file_before_the_request(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    raw = b'{"ok":true}'
     monkeypatch.chdir(tmp_path)
     existing_path = tmp_path / ".fetch" / "raw.json"
     existing_path.parent.mkdir()
     existing_path.write_bytes(b"keep")
-    _patch_response(
-        monkeypatch,
-        httpx.Response(
-            200,
-            content=raw,
-            headers={"content-type": "application/json"},
-            request=httpx.Request("GET", "https://example.test/data"),
-        ),
+
+    def _no_request(**_kwargs: object) -> None:
+        raise AssertionError("the request must not be sent")
+
+    monkeypatch.setattr(web.httpx, "AsyncClient", _no_request)
+
+    with pytest.raises(ToolError, match="output_path already exists"):
+        await _original_http_request()(
+            url="https://example.test/data",
+            output_path="raw.json",
+        )
+
+    assert existing_path.read_bytes() == b"keep"
+
+
+@pytest.mark.asyncio
+async def test_http_request_output_path_rejects_a_file_created_during_the_request(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    existing_path = tmp_path / ".fetch" / "raw.json"
+    response = httpx.Response(
+        200,
+        content=b'{"ok":true}',
+        headers={"content-type": "application/json"},
+        request=httpx.Request("GET", "https://example.test/data"),
     )
+    _patch_response(monkeypatch, response)
+    fake_client = web.httpx.AsyncClient
+    real_send = fake_client.send
+
+    async def _send_then_race(self: object, request: httpx.Request, **kwargs: object) -> object:
+        existing_path.parent.mkdir(exist_ok=True)
+        existing_path.write_bytes(b"keep")
+        return await real_send(self, request, **kwargs)
+
+    monkeypatch.setattr(fake_client, "send", _send_then_race)
 
     with pytest.raises(ToolError, match="output_path already exists"):
         await _original_http_request()(

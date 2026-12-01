@@ -129,6 +129,10 @@ STRANGER = "agent:main:webchat:stranger"
 GRANDCHILD = "agent:main:subagent:kid2"
 SIBLING = "agent:main:subagent:kid3"
 OTHER_AGENT_CHILD = "agent:writer:subagent:kid4"
+# Rows from before spawned_by existed: only parent_session_key links them.
+LEGACY_CHILD = "agent:main:subagent:old1"
+LEGACY_OTHER_AGENT_CHILD = "agent:writer:subagent:old2"
+LEGACY_GRANDCHILD = "agent:main:subagent:old3"
 
 
 def _agent_ctx(bound: str | None, via: str = "token", config: object = None) -> RpcContext:
@@ -138,8 +142,18 @@ def _agent_ctx(bound: str | None, via: str = "token", config: object = None) -> 
 
     parents = {CHILD: KEY, GRANDCHILD: CHILD, SIBLING: STRANGER, OTHER_AGENT_CHILD: KEY}
 
+    legacy_parents = {
+        LEGACY_CHILD: KEY,
+        LEGACY_OTHER_AGENT_CHILD: KEY,
+        LEGACY_GRANDCHILD: LEGACY_CHILD,
+    }
+
     async def _get_session(key: str) -> object:
-        return SimpleNamespace(session_key=key, spawned_by=parents.get(key))
+        return SimpleNamespace(
+            session_key=key,
+            spawned_by=parents.get(key),
+            parent_session_key=legacy_parents.get(key),
+        )
 
     access = AccessContext(
         surface=ConnectionSurface.CONTROL,
@@ -180,8 +194,9 @@ async def test_agent_reads_follow_session_visibility(visibility: str) -> None:
     for method in ("checkpoints.summary", "checkpoints.diff"):
         res = await _call(method, {"key": KEY}, _agent_ctx(KEY, config=config))
         assert res.ok, (method, visibility, res.error)
-        # A session it spawned, also another agent's: every mode but `self`.
-        for key in (CHILD, OTHER_AGENT_CHILD):
+        # A session it spawned, also another agent's, also a legacy row linked
+        # only by parent_session_key: every mode but `self`.
+        for key in (CHILD, OTHER_AGENT_CHILD, LEGACY_CHILD, LEGACY_OTHER_AGENT_CHILD):
             res = await _call(method, {"key": key}, _agent_ctx(KEY, config=config))
             if visibility == "self":
                 assert not res.ok and res.error.code == "FORBIDDEN", (method, key)
@@ -191,7 +206,7 @@ async def test_agent_reads_follow_session_visibility(visibility: str) -> None:
             else:
                 assert res.ok, (method, visibility, key, res.error)
         # A grandchild, a sibling or a stranger: never, whatever the mode allows a tool.
-        for key in (GRANDCHILD, SIBLING, STRANGER):
+        for key in (GRANDCHILD, LEGACY_GRANDCHILD, SIBLING, STRANGER):
             res = await _call(method, {"key": key}, _agent_ctx(KEY, config=config))
             assert not res.ok and res.error.code == "FORBIDDEN", (method, visibility, key)
             assert res.error.details["reason"] == "agent_scope"
@@ -210,10 +225,9 @@ async def test_agent_pair_rules_do_not_hide_the_sessions_it_spawned() -> None:
         SessionAccessConfig(allow_pairs=[["main", "main"]]),
     ):
         config = GatewayConfig(session_access=access)
-        res = await _call(
-            "checkpoints.summary", {"key": OTHER_AGENT_CHILD}, _agent_ctx(KEY, config=config)
-        )
-        assert res.ok, (access, res.error)
+        for key in (OTHER_AGENT_CHILD, LEGACY_OTHER_AGENT_CHILD):
+            res = await _call("checkpoints.summary", {"key": key}, _agent_ctx(KEY, config=config))
+            assert res.ok, (access, key, res.error)
 
 
 @needs_git

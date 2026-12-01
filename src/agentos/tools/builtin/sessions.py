@@ -251,6 +251,7 @@ async def _session_visibility_denial(
     *,
     child_answer: bool = False,
     access: Any = None,
+    legacy_parent: bool = False,
 ) -> str | None:
     """Why ``[session_access]`` hides *session_key* from this caller, or None.
 
@@ -266,6 +267,8 @@ async def _session_visibility_denial(
     a page of a child's final answer (``child_answer``) is -- the rest of a
     completion this session was already handed. *access* is the
     ``[session_access]`` section to apply, the gateway's by default.
+    *legacy_parent* also counts a row with only ``parent_session_key`` as
+    spawned, for a caller that already admits such a row as its child.
     """
     if ctx is None or operator_caller(ctx):
         return None
@@ -280,7 +283,7 @@ async def _session_visibility_denial(
     visibility = getattr(access, "visibility", "all")
     # The same ``spawned_by`` link ``sessions_list`` walks, so what a caller can
     # read is what it is listed.
-    in_tree = await _session_in_caller_scope(mgr, ctx, target, legacy_parent=False)
+    in_tree = await _session_in_caller_scope(mgr, ctx, target, legacy_parent=legacy_parent)
     if visibility == "self":
         if in_tree and child_answer:
             return None
@@ -310,6 +313,7 @@ async def session_access_denial(
     mgr: Any = None,
     child_answer: bool = False,
     access: Any = None,
+    legacy_parent: bool = False,
 ) -> str | None:
     """:func:`_session_visibility_denial` for callers outside this module.
 
@@ -332,7 +336,12 @@ async def session_access_denial(
         except ToolError:
             mgr = None
     return await _session_visibility_denial(
-        mgr, ctx, session_key, child_answer=child_answer, access=access
+        mgr,
+        ctx,
+        session_key,
+        child_answer=child_answer,
+        access=access,
+        legacy_parent=legacy_parent,
     )
 
 

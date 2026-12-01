@@ -14,9 +14,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `cron update` already did. `http_request(output_path=...)`, `tts`, `music_generate`,
   `song_generate`, `voice_convert` and `dubbing_download` refuse a write their
   confinement forbids before the request or provider call, so a certain refusal spends
-  no API call. An agent's own gateway connection reading `checkpoints.summary` /
+  no API call; `http_request` also refuses an `output_path` that already exists before
+  sending. An agent's own gateway connection reading `checkpoints.summary` /
   `checkpoints.diff` of a session it spawned now follows `[session_access]`: under
-  `visibility = "self"` it is refused
+  `visibility = "self"` it is refused, and a spawned session from before `spawned_by`
+  existed counts as spawned there too, so `visibility = "tree"` does not refuse it
   ([#4120](https://github.com/use-agent-os/agent-os/issues/4120),
   [#4081](https://github.com/use-agent-os/agent-os/issues/4081)).
 - **An agent's connection can no longer un-pin a cron job's elevation.** A job pinned
