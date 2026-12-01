@@ -433,6 +433,61 @@ async def test_persona_set_refuses_to_overwrite_through_a_symlink(tmp_path: Path
     assert outside.read_text(encoding="utf-8") == "keep"
 
 
+_IDENTITY = """# IDENTITY.md
+
+- **Name:** Ops
+- **Creature:** a night owl
+- **Vibe:** dry
+- **Emoji:** 🦉
+- **Theme:** midnight
+
+Notes the owner wrote.
+"""
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        (
+            {"avatar": "🛠"},
+            {"name": "Ops", "emoji": "🛠", "creature": "a night owl", "theme": "midnight"},
+        ),
+        (
+            {"name": "Operations"},
+            {"name": "Operations", "emoji": "🦉", "vibe": "dry", "theme": "midnight"},
+        ),
+        (
+            {"name": "Operations", "avatar": "https://example.com/o.png"},
+            {"name": "Operations", "emoji": None, "avatar": "https://example.com/o.png"},
+        ),
+    ],
+)
+async def test_persona_set_keeps_the_identity_fields_it_does_not_set(
+    tmp_path: Path, fields: dict[str, Any], expected: dict[str, Any]
+) -> None:
+    workspace = tmp_path / "ops-ws"
+    workspace.mkdir()
+    (workspace / "IDENTITY.md").write_text(_IDENTITY, encoding="utf-8")
+    cfg = GatewayConfig(agents=[{"id": "ops", "name": "Ops label", "workspace": str(workspace)}])
+
+    await _apply(cfg, [_persona(overwrite=True, **fields)], tmp_path)
+
+    text = (workspace / "IDENTITY.md").read_text(encoding="utf-8")
+    identity = parse_identity(text)
+    for key, value in expected.items():
+        assert getattr(identity, key) == value
+    assert "Notes the owner wrote." in text
+    # name is what the agent goes by; the config label stays as it was.
+    assert cfg.agents[0].name == "Ops label"
+
+
+def test_merge_identity_adds_a_missing_field_and_drops_a_contradicting_one() -> None:
+    merged = agent_roles.merge_identity(
+        "# IDENTITY.md\n\nEmoji: 🦉\nAvatar: old.png\nTheme: x\n", name="Ops", avatar="🛠"
+    )
+    assert merged == "# IDENTITY.md\n\nEmoji: 🛠\nTheme: x\nName: Ops\n"
+
+
 def test_replace_file_leaves_a_hard_link_untruncated(tmp_path: Path) -> None:
     outside = tmp_path / "outside.md"
     outside.write_text("keep", encoding="utf-8")

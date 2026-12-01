@@ -442,7 +442,7 @@ can be undone once.
 | `binding.remove` | `match`, `agent_id?` | stops a route |
 | `agent.set` | `agent_id`, `skills?`, `model?`, `delegation_mode?`, `allow_agents?` | changes an existing agent |
 | `session_access.set` | `visibility?`, `agent_to_agent?`, `allow_pairs?` | changes `[session_access]` |
-| `agent.persona.set` | `agent_id`, `persona?`, `instructions?`, `name?`, `avatar?`, `overwrite?` | writes the agent's `SOUL.md`, `AGENTS.md` and `IDENTITY.md`; a file already there is replaced only with `overwrite: true` |
+| `agent.persona.set` | `agent_id`, `persona?`, `instructions?`, `name?`, `avatar?`, `overwrite?` | writes the agent's `SOUL.md`, `AGENTS.md` and `IDENTITY.md`; a file already there is replaced only with `overwrite: true`. `name` and `avatar` change only those lines of an existing `IDENTITY.md` |
 
 `match` takes `channel` (required), `account`, `peer_kind` (`direct` or `group`),
 `peer_id`, `guild_id` and `team_id`. A proposal holds at most 10 changes; a
@@ -450,7 +450,9 @@ can be undone once.
 routes fits in one proposal.
 
 `agent.persona.set` changes no config, so it has no diff rows; the risk notes say
-which files it writes and that Undo leaves them as they are. A proposal that only
+which files it writes and that Undo leaves them as they are. `name` is the name
+the agent goes by (`IDENTITY.md`); the `name` in its `[[agents]]` entry, the label
+the console and `agentos agents list` show, stays as it is. A proposal that only
 sets personas leaves `config.toml` untouched when applied and has no Undo (the
 gateway refuses it with `not_revertable`); file another persona change instead. Like a custom role,
 it carries no tools or `allow_agents`. `AGENTS.md` and `SOUL.md` are the agent's

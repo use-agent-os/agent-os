@@ -203,6 +203,11 @@ def _check_plain_file(path: Path, info: os.stat_result) -> None:
         raise UnsafeWorkspaceError(f"{path} is not a plain file; not overwriting it")
 
 
+def read_seed_file(path: str | Path) -> str | None:
+    """The text of a workspace seed file, ``None`` when absent; refuses links and non-files."""
+    return _read_regular_file(Path(path))
+
+
 def _replace_file(path: Path, text: str) -> None:
     """Overwrite the regular file at *path* in place, never following a symlink.
 
@@ -576,6 +581,36 @@ def identity_text(*, name: str | None, avatar: str | None, theme: str | None = N
         lines.append(f"Emoji: {avatar}" if is_emoji_avatar(avatar) else f"Avatar: {avatar}")
     if theme:
         lines.append(f"Theme: {theme}")
+    return "\n".join(lines) + "\n"
+
+
+_IDENTITY_LABEL = re.compile(r"^\s*(?:[-*+]\s+)?[*_`]*([A-Za-z]+)[*_`]*\s*:")
+
+
+def merge_identity(existing: str, *, name: str | None, avatar: str | None) -> str:
+    """*existing* ``IDENTITY.md`` with only its name and/or avatar line replaced.
+
+    Every other line (theme, creature, vibe, notes) stays as it was. A field
+    the file does not have yet is added at its end.
+    """
+    wanted: dict[str, str] = {}
+    if name:
+        wanted["name"] = f"Name: {_one_line(name)}"
+    if avatar:
+        avatar = _one_line(avatar)
+        wanted["avatar"] = f"Emoji: {avatar}" if is_emoji_avatar(avatar) else f"Avatar: {avatar}"
+    given = set(wanted)
+    lines: list[str] = []
+    for line in existing.splitlines():
+        match = _IDENTITY_LABEL.match(line)
+        label = match.group(1).lower() if match else ""
+        key = "avatar" if label == "emoji" else label
+        if key not in given:
+            lines.append(line)
+        elif key in wanted:
+            lines.append(wanted.pop(key))
+        # else: a second name or avatar line would contradict the new one; drop it
+    lines.extend(wanted.values())
     return "\n".join(lines) + "\n"
 
 

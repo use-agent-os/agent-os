@@ -755,7 +755,9 @@ async def _apply_persona_set(
     """Write the agent's seed files; a file already there is replaced only with ``overwrite``.
 
     Persona text is content, not access: this changes no config, so tools and
-    ``allow_agents`` stay under ``agent.set`` and its console rule.
+    ``allow_agents`` stay under ``agent.set``. ``name`` is the name the agent goes
+    by (``IDENTITY.md``); the config's ``name``, the label in agent lists, stays. An
+    existing ``IDENTITY.md`` keeps every field the operation does not set.
     """
     agent_id = str(operation["agent_id"])
     entry = registry.agent_entry(agent_id)
@@ -772,6 +774,13 @@ async def _apply_persona_set(
                 "set overwrite to true to replace them"
             )
     if not dry_run:
+        if overwrite and "IDENTITY.md" in files:
+            # Only the name and/or avatar given change; the file's other fields stay.
+            existing = agent_roles.read_seed_file(workspace / "IDENTITY.md")
+            if existing is not None:
+                files["IDENTITY.md"] = agent_roles.merge_identity(
+                    existing, name=operation.get("name"), avatar=operation.get("avatar")
+                )
         template = agent_roles.RoleTemplate(
             name=agent_id, title=entry.name or agent_id, emoji="", description="", files=files
         )
