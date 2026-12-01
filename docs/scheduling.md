@@ -351,7 +351,10 @@ The result is delivered back to the direct message the job was created from.
 
 The job is marked as created from your direct message (`tool_policy.requester =
 "owner_dm"`; the tool's `get` shows `"from_your_dm": true`) and that mark only
-ever lowers it. Every run is capped again with the settings in force then: if
+ever lowers it. AgentOS writes the mark; a `tool_policy.requester` passed to the
+tool is refused from a chat (and dropped from the console), so no job can be
+claimed as created from your direct message after the fact. A clone is marked
+again only when your direct message makes it. Every run is capped again with the settings in force then: if
 you later set `owner_dm_mode = "on"` or `"off"`, or turn the sandbox on, the job
 runs without elevation and so without a shell. A warned command in it is refused
 (the run is unattended, so there is nobody to ask) and the refusal is part of the
@@ -365,6 +368,11 @@ What stays the console's:
 - giving delegation or elevation to a job that was not created from your direct
   message, and running, editing, cloning or removing an elevated or delegating
   job created on the console;
+- running a console `agent_turn` job that would run above what your direct
+  message may do unattended: one with no elevation of its own runs at
+  `cron_default_mode` (`bypass` by default), so with `owner_dm_mode = "on"` it is
+  run from the console. A job pinned to `elevated: "off"`, a reminder or a
+  system event can be run from your direct message;
 - a turn your direct message only queued, woke or spawned: a `sessions_send`
   to a console session and anything that turn queues in turn keeps the chat
   rules, however many hops on. So does everyone else's chat, a group message
@@ -372,7 +380,10 @@ What stays the console's:
 
 From the console (`agentos cron update --elevated` / `--delegation`, or the
 same switches in the Web UI), giving such a job a grant makes it a console job:
-the mark is dropped and the cap no longer applies.
+the mark is dropped and the cap no longer applies. Only an edit that raises a
+grant does that (elevation above the job's current value, or delegation turned
+on); renaming the job or changing its schedule in the Web UI, which always sends
+the elevation switch as it stands, keeps the mark and the cap.
 
 ### Tools beyond the cron baseline
 

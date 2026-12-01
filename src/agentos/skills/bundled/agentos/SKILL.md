@@ -945,7 +945,9 @@ ACP harnesses work there. Groups, other senders, merged batches, email and queue
 are unchanged. From that chat the `cron` tool may also schedule a team job: `tool_policy.delegation`
 and `agent_id` (another configured agent, run isolated, delivered back to that DM); elevation only
 `bypass` and only when `owner_dm_mode = "bypass"` (re-capped at every run, so under `on` the job
-has no shell and a warned command is refused); scripts stay console-only. A turn that DM only
+has no shell and a warned command is refused); scripts stay console-only, `tool_policy.requester`
+is never accepted from a chat, and that DM runs a console job only if it would not run above the
+DM's own reach (a plain one runs at `cron_default_mode`). A turn that DM only
 queued, woke or spawned keeps the chat rules, and nobody else may pass `agent_id`.
 It is the owner's setting: an agent's config write cannot change it. `agentos doctor` flags an
 approver the channel does not admit. Apps decide with `setup.proposals.list|get|approve|deny`

@@ -43,8 +43,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `"bypass"` may it be elevated to `bypass` (never `full`). Scripts, `delivery.mode =
   "channel"` and grants on console jobs stay console-only, and a turn your direct message
   only queued, woke or spawned, every other chat, and an agent's own turn keep every
-  refusal, `agent_id` included. Granting such a job elevation or delegation from the
-  console makes it a console job. See
+  refusal, `agent_id` included. The mark is written by AgentOS only (a
+  `tool_policy.requester` from a chat is refused), and your direct message runs a
+  console job only when it would not run above that reach. Raising such a job's
+  elevation or turning on delegation from the console makes it a console job; an
+  edit that grants nothing (a rename, a new schedule) keeps the cap. See
   [`docs/scheduling.md`](docs/scheduling.md#schedule-a-team-job-from-your-own-direct-message)
   ([#4123](https://github.com/use-agent-os/agent-os/issues/4123)).
 - **A new team's coordinator runs the whole team at once.** `agentos agents team create`

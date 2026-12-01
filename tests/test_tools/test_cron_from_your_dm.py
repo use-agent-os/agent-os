@@ -594,3 +594,132 @@ async def test_your_console_granting_a_dm_job_lifts_the_dm_cap() -> None:
     await _handle_cron_update({"id": "job", "elevated": "bypass"}, ctx)
 
     assert job.tool_policy == {"delegation": True, "elevated": "bypass"}
+
+
+# ── Review round 1 ───────────────────────────────────────────────────────────
+
+
+async def test_your_dm_cannot_stamp_the_owner_dm_mark_on_a_console_job(sched) -> None:
+    dm = _your_dm()
+    plain = await _call(
+        _console(), action="add", schedule=_SCHEDULE, task=_TASK, job_kind="agent_turn"
+    )
+    forged = {CRON_REQUESTER_KEY: CRON_OWNER_DM_REQUESTER}
+    with pytest.raises(ToolError, match="set by AgentOS"):
+        await _call(dm, action="update", job_id=plain["job_id"], tool_policy=forged)
+    with pytest.raises(ToolError, match="only be given to a job created there"):
+        await _call(dm, action="update", job_id=plain["job_id"], tool_policy={"delegation": True})
+    with pytest.raises(ToolError, match="set by AgentOS"):
+        await _call(dm, action="add", clone_from=plain["job_id"], tool_policy=forged)
+    with pytest.raises(ToolError, match="set by AgentOS"):
+        await _add_team_job(dm, tool_policy={"delegation": True, **forged})
+    job = await sched.get_job(plain["job_id"])
+    assert not job.tool_policy
+    assert len(await sched.list_jobs()) == 1
+
+
+async def test_your_console_cannot_stamp_the_mark_either(sched) -> None:
+    added = await _add_team_job(
+        _console(), tool_policy={"delegation": True, CRON_REQUESTER_KEY: CRON_OWNER_DM_REQUESTER}
+    )
+    job = await sched.get_job(added["job_id"])
+    assert job.tool_policy == {"delegation": True}
+
+
+async def test_your_dm_clones_its_own_job_and_the_clone_is_marked_again(sched) -> None:
+    dm = _your_dm()
+    added = await _add_team_job(dm)
+    clone = await _call(dm, action="add", clone_from=added["job_id"], agent_id="cmo", name="second")
+    job = await sched.get_job(clone["job_id"])
+    assert job.tool_policy["delegation"] is True
+    assert job.tool_policy[CRON_REQUESTER_KEY] == CRON_OWNER_DM_REQUESTER
+    console_clone = await _call(
+        _console(), action="add", clone_from=added["job_id"], agent_id="cmo"
+    )
+    console_job = await sched.get_job(console_clone["job_id"])
+    assert CRON_REQUESTER_KEY not in console_job.tool_policy
+
+
+def _rpc_edit(job: Any) -> RpcContext:
+    class _Sched:
+        async def get_job(self, _job_id: str) -> Any:
+            return job
+
+        async def update_job(self, _job_id: str, **patch: Any) -> Any:
+            for key, value in patch.items():
+                setattr(job, key, value)
+            return job
+
+    access = AccessContext(
+        surface=ConnectionSurface.CONTROL, admitted=True, credential_verified=True
+    )
+    return RpcContext(conn_id="c", access=access, cron_scheduler=_Sched(), config=_config())
+
+
+def _dm_job(**policy: Any) -> Any:
+    from agentos.scheduler.types import CronJob
+
+    return CronJob(
+        id="job",
+        name="plan",
+        handler_key="agent_run",
+        payload=make_agent_turn_payload(_TASK, "cmo"),
+        session_target=SessionTarget.ISOLATED,
+        tool_policy={**policy, CRON_REQUESTER_KEY: CRON_OWNER_DM_REQUESTER},
+    )
+
+
+@pytest.mark.parametrize(
+    ("stored", "edit"),
+    [
+        ({"delegation": True, "elevated": "bypass"}, {"name": "renamed", "elevated": "bypass"}),
+        ({"delegation": True, "elevated": "off"}, {"name": "renamed", "elevated": False}),
+        ({"delegation": True, "elevated": "off"}, {"elevated": False, "delegation": True}),
+        ({"delegation": True, "elevated": "bypass"}, {"elevated": False}),
+    ],
+)
+async def test_a_console_edit_that_grants_nothing_keeps_the_dm_cap(
+    stored: dict[str, Any], edit: dict[str, Any]
+) -> None:
+    job = _dm_job(**stored)
+    await _handle_cron_update({"id": "job", **edit}, _rpc_edit(job))
+    assert job.tool_policy[CRON_REQUESTER_KEY] == CRON_OWNER_DM_REQUESTER
+    assert _run_ctx(job, mode="on").elevated is None
+
+
+@pytest.mark.parametrize(
+    ("stored", "edit"),
+    [
+        ({"elevated": "off"}, {"delegation": True}),
+        ({"delegation": True, "elevated": "bypass"}, {"elevated": "full"}),
+        ({"delegation": True, "elevated": "off"}, {"elevated": None}),
+    ],
+)
+async def test_a_console_edit_that_raises_a_grant_makes_it_a_console_job(
+    stored: dict[str, Any], edit: dict[str, Any]
+) -> None:
+    job = _dm_job(**stored)
+    await _handle_cron_update({"id": "job", **edit}, _rpc_edit(job))
+    assert CRON_REQUESTER_KEY not in job.tool_policy
+
+
+async def test_your_dm_runs_a_console_job_only_within_its_own_reach(sched, monkeypatch) -> None:
+    plain = await _call(
+        _console(), action="add", schedule=_SCHEDULE, task=_TASK, job_kind="agent_turn"
+    )
+    pinned = await _call(
+        _console(),
+        action="add",
+        schedule=_SCHEDULE,
+        task=_TASK,
+        job_kind="agent_turn",
+        tool_policy={"elevated": "off"},
+    )
+    reminder = await _call(_console(), action="add", schedule=_SCHEDULE, task="stand up")
+    with pytest.raises(ToolError, match="cron_default_mode.*AgentOS console"):
+        await _call(_your_dm(), action="run", job_id=plain["job_id"])
+    await _call(_your_dm(), action="run", job_id=pinned["job_id"])
+    await _call(_your_dm(), action="run", job_id=reminder["job_id"])
+    # Under owner_dm_mode = "bypass" your DM reaches what cron_default_mode gives.
+    _set_mode(monkeypatch, "bypass")
+    await _call(_your_dm("bypass"), action="run", job_id=plain["job_id"])

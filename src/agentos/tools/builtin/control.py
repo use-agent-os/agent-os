@@ -351,11 +351,39 @@ def _check_console_only_job(ctx: Any, job: Any, verb: str) -> None:
         what = "an elevated cron job"
     elif cron_tool_policy_delegation(tool_policy):
         what = "a delegating cron job"
+    elif (
+        verb == "running"
+        and kind == AGENT_TURN_KIND
+        and _owner_dm_caller(ctx)
+        and _runs_above_owner_dm(tool_policy)
+    ):
+        # A plain console job runs at cron_default_mode; firing it from your
+        # direct message would run it above what that direct message may do.
+        what = "a cron job elevated by cron_default_mode beyond your direct message's reach"
     else:
         return
     raise SafeToolError(
         f"{verb} {what} requires an interactive CLI or Web caller; do it from the AgentOS console"
     )
+
+
+_ELEVATION_RANK = {"off": 0, "bypass": 1, "full": 2}
+
+
+def _runs_above_owner_dm(tool_policy: Any) -> bool:
+    """True when an agent_turn job's run would be elevated past your direct message's cap."""
+    from agentos.permissions import configured_cron_default_elevated, normalize_cron_elevated
+
+    try:
+        mode = normalize_cron_elevated(
+            tool_policy.get("elevated") if isinstance(tool_policy, dict) else None
+        )
+    except ValueError:
+        mode = "off"
+    if mode is None:
+        mode = configured_cron_default_elevated(_gateway_config) or "off"
+    cap = _owner_dm_elevation_cap() or "off"
+    return _ELEVATION_RANK.get(mode, 0) > _ELEVATION_RANK.get(cap, 0)
 
 
 def _delegating_caller(ctx: Any) -> bool:
@@ -458,7 +486,9 @@ def _creator_authority_policy(tool_policy: Any, ctx: Any) -> dict[str, Any]:
 
 
 #: tool_policy keys your own direct message may set beyond the narrowing ones.
-_OWNER_DM_GRANT_KEYS = frozenset({"delegation", "elevated", "requester"})
+#: Never ``requester``: the mark is proof the job was created there, so only
+#: :func:`_owner_dm_job_policy` writes it.
+_OWNER_DM_GRANT_KEYS = frozenset({"delegation", "elevated"})
 
 
 def _owner_dm_policy_only_narrows(tool_policy: Any) -> bool:
@@ -1296,11 +1326,24 @@ async def cron(
 
     # Scheduled jobs belong to a profile, not to the session that created them.
     # The creator session remains delivery/display metadata only.
-    from agentos.permissions import cron_tool_policy_delegation, cron_tool_policy_elevated
+    from agentos.permissions import (
+        CRON_REQUESTER_KEY,
+        cron_tool_policy_delegation,
+        cron_tool_policy_elevated,
+    )
     from agentos.tools.types import CallerKind, current_tool_context
 
     ctx = current_tool_context.get()
     channel_caller = ctx is not None and ctx.caller_kind is CallerKind.CHANNEL
+    # The owner_dm mark says your own direct message created the job, which lets it
+    # run, edit and grant that job later. AgentOS writes it (_owner_dm_job_policy);
+    # a caller never does, or any job could be claimed by stamping it.
+    if isinstance(tool_policy, dict) and CRON_REQUESTER_KEY in tool_policy:
+        if not _operator_caller(ctx):
+            raise SafeToolError(
+                f"tool_policy.{CRON_REQUESTER_KEY} is set by AgentOS, not by the caller"
+            )
+        tool_policy = {k: v for k, v in tool_policy.items() if k != CRON_REQUESTER_KEY}
     # Your own direct message: the one channel caller that may give a job delegation,
     # bounded elevation and another agent. Never a turn derived from it.
     owner_dm_caller = _owner_dm_caller(ctx)
@@ -1468,7 +1511,11 @@ async def cron(
                 inherited_args = payload_args(source_payload)
                 script_args = inherited_args or None
             if tool_policy is None:
-                tool_policy = dict(getattr(source_job, "tool_policy", None) or {}) or None
+                # Not the owner_dm mark: the clone is marked again only if your
+                # direct message makes it (_owner_dm_job_policy).
+                inherited_policy = dict(getattr(source_job, "tool_policy", None) or {})
+                inherited_policy.pop(CRON_REQUESTER_KEY, None)
+                tool_policy = inherited_policy or None
             if not tz:
                 tz = str(getattr(source_job, "tz", "") or "")
 

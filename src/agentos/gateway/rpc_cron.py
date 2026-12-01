@@ -1266,21 +1266,29 @@ async def _handle_cron_update(params: dict | None, ctx: RpcContext) -> dict[str,
         # Toggling elevation or delegation alone must not drop the allow/deny
         # lists already on the job — merge into the stored policy instead of
         # replacing it.
-        merged = dict(current_job.tool_policy or {})
+        current_policy = dict(current_job.tool_policy or {})
+        merged = dict(current_policy)
+        grants_more = False
         if "elevated" in params:
             mode = normalize_cron_elevated(params["elevated"])
             if mode is None:
                 merged.pop("elevated", None)
             else:
                 merged["elevated"] = mode
+            grants_more = _elevation_rank(merged, ctx.config) > _elevation_rank(
+                current_policy, ctx.config
+            )
         if "delegation" in params:
             if normalize_cron_delegation(params["delegation"]):
                 merged["delegation"] = True
+                grants_more = grants_more or not cron_tool_policy_delegation(current_policy)
             else:
                 merged.pop("delegation", None)
-        if cron_tool_policy_elevated(merged) or cron_tool_policy_delegation(merged):
-            # A grant set here is your console's decision now, so the cap a job
-            # created from your own direct message carries no longer applies.
+        if grants_more:
+            # A grant raised here is your console's decision now, so the cap a job
+            # created from your own direct message carries no longer applies. The
+            # editor always sends the toggle, so one left as it was (a rename, a new
+            # schedule) keeps the job yours from your direct message, cap and all.
             merged.pop(CRON_REQUESTER_KEY, None)
         patch["tool_policy"] = merged
 
@@ -1291,6 +1299,20 @@ async def _handle_cron_update(params: dict | None, ctx: RpcContext) -> dict[str,
     if job is None:
         raise KeyError(f"Cron job not found: {params['id']}")
     return _job_to_wire(job, config=ctx.config)
+
+
+_ELEVATION_RANK = {"off": 0, "bypass": 1, "full": 2}
+
+
+def _elevation_rank(tool_policy: dict[str, Any], config: Any) -> int:
+    """How far a job's policy elevates its runs; no explicit mode is ``cron_default_mode``."""
+    try:
+        mode = normalize_cron_elevated(tool_policy.get("elevated"))
+    except ValueError:
+        mode = "off"
+    if mode is None:
+        mode = configured_cron_default_elevated(config) or "off"
+    return _ELEVATION_RANK.get(mode, 0)
 
 
 @_d.method("cron.remove")

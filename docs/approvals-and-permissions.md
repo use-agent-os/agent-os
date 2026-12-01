@@ -134,7 +134,9 @@ turn your direct message queued, and anything that turn queues in turn, is still
 recorded as started from your direct message and keeps the chat rules (not
 elevated, no scripts, no delegation, no other agent), however many hops on. For
 the same reason the chat cannot run, edit or remove a script, elevated or
-delegating job created on the console; do that from the console.
+delegating job created on the console, nor run a console job that would run above
+its own reach (a plain console job runs at `cron_default_mode`); do that from the
+console.
 
 **Who can change it.** `setup_approvers` and `permissions.owner_dm_mode` are
 yours alone: an agent's config write, or a console that has not proved it is
