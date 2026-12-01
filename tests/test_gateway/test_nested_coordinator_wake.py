@@ -678,7 +678,6 @@ async def _specialists_working(rig: _Rig, *roles: str) -> None:
         await _until(lambda r=role: len(rig.team.turns_of(r)) == 1, role)
 
 
-@pytest.mark.xfail(strict=True, reason="stop does not reach a waiting coordinator yet")
 async def test_stopping_main_stops_a_waiting_coordinator_and_its_whole_team(
     rigs: Callable[[_Team, _Chat], _Rig], storage: SessionStorage
 ) -> None:
@@ -703,6 +702,9 @@ async def test_stopping_main_stops_a_waiting_coordinator_and_its_whole_team(
     # was told it was stopped, without a wake: your chat stays quiet.
     assert len(team.turns_of("coordinator")) == 1
     assert (await rig.manager.get_session(coordinator)).status == "killed"
+    # Its last run, the one that yielded, records the stop like its report.
+    stopped = await storage.get_agent_task(yield_task.task_id)
+    assert stopped is not None and stopped.status == "cancelled"
     (reported,) = await rig.completions_on(MAIN)
     assert (reported["child_session_key"], reported["status"]) == (coordinator, "cancelled")
     assert reported["cancel_source"] == "parent_abort"
@@ -721,7 +723,6 @@ async def test_stopping_main_stops_a_waiting_coordinator_and_its_whole_team(
     assert chat.sent == []
 
 
-@pytest.mark.xfail(strict=True, reason="stop does not reach a waiting coordinator yet")
 async def test_stopping_main_stops_two_levels_of_waiting_coordinators(
     rigs: Callable[[_Team, _Chat], _Rig], storage: SessionStorage
 ) -> None:
@@ -756,7 +757,6 @@ async def test_stopping_main_stops_two_levels_of_waiting_coordinators(
     assert set((await rig.wake_rows()).values()) == {"dropped"}
 
 
-@pytest.mark.xfail(strict=True, reason="stop does not reach a waiting coordinator yet")
 async def test_stopping_a_waiting_coordinator_itself_wakes_main_once(
     rigs: Callable[[_Team, _Chat], _Rig], storage: SessionStorage
 ) -> None:

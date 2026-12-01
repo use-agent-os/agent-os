@@ -1340,6 +1340,45 @@ class TaskRuntime:
                 keys.append(task.envelope.session_key)
         return keys
 
+    async def announce_child_end(self, event: SubagentCompletionEvent) -> None:
+        """Report a child's end that no task of this runtime will report.
+
+        A team coordinator stopped while it waits for its own children has no
+        turn running to end (``run_abort``): its end goes to its parent through
+        the same terminal listener a turn's end does. Its last turn's ledger
+        row (*event*'s task, the one that yielded) records that end first, so
+        what reads the row (its parent's group summary, the session's last
+        run) tells the same as the report: that turn's work was never
+        delivered.
+        """
+        existing = await self._storage.get_agent_task(event.task_id)
+        if existing is not None and event.status == AgentTaskStatus.CANCELLED:
+            current = getattr(existing, "details", None)
+            details = dict(current) if isinstance(current, dict) else {}
+            source = event.cancel_source or "unknown"
+            details["cancellation"] = {"source": source, "reason": event.terminal_reason}
+            turn_outcome = outcome_from_error(code=event.terminal_reason).to_dict()
+            turn_outcome["cancellation_source"] = source
+            details["turn_outcome"] = turn_outcome
+            await self._storage.update_agent_task(
+                event.task_id,
+                status=AgentTaskStatus.CANCELLED,
+                terminal_reason=event.terminal_reason,
+                details=details,
+            )
+        if self._terminal_listener is None:
+            return
+        try:
+            await self._terminal_listener(event)
+        except Exception:
+            log.warning(
+                "task_runtime.subagent_terminal_listener_failed",
+                task_id=event.task_id,
+                child_session_key=event.child_session_key,
+                parent_session_key=event.parent_session_key,
+                exc_info=True,
+            )
+
     # -- server-side pending inputs and mid-turn steering --------------------
 
     def accepts_steering(self, session_key: str) -> bool:

@@ -94,6 +94,14 @@ class SpawnGroupTracker:
     def is_woken(self, group_key: tuple[str, str]) -> bool:
         return group_key in self._woken
 
+    def closed_unwoken(self, parent_session_key: str) -> list[str]:
+        """The parent task ids of the parent's closed groups not woken yet."""
+        return [
+            task_id
+            for parent, task_id in self._closed - self._woken
+            if parent == parent_session_key
+        ]
+
     def discard_woken(self, group_key: tuple[str, str]) -> None:
         self._woken.discard(group_key)
 
@@ -417,6 +425,8 @@ SCHEDULED_RUN_REASON = "scheduled_run"
 #: Outbox drop reason for a group whose parent is a subagent that has already
 #: finished (and been reported): the boot reconcile does not wake it.
 PARENT_FINISHED_REASON = "parent_finished"
+#: Outbox drop reason for a group whose parent was stopped (``run_abort``).
+PARENT_ABORTED_REASON = "parent_aborted"
 
 
 async def _drop_wake_for_recovering_parent(
@@ -1761,7 +1771,7 @@ async def _prepare_parent_wake(
             await outbox.drop(
                 parent_session_key=parent_session_key,
                 parent_task_id=parent_task_id,
-                reason="parent_aborted",
+                reason=PARENT_ABORTED_REASON,
             )
         return None
     outcome = _build_subagent_group_outcome(payloads)
@@ -2095,6 +2105,92 @@ async def _reports_after_its_wake(event: SubagentCompletionEvent, *, session_man
         parent_session_key=child, parent_task_id=task_id, session_manager=session_manager
     )
     return not _only_agent_stops(payloads)
+
+
+async def _owed_wake_groups(session_key: str) -> list[str]:
+    """Parent task ids of *session_key*'s closed groups whose wake is still to come."""
+    groups = set(_tracker.closed_unwoken(session_key))
+    outbox = get_wake_outbox()
+    if outbox is not None:
+        try:
+            rows = await outbox.owed(session_key)
+        except Exception:  # noqa: BLE001 - the in-memory marks still count
+            log.warning("subagent_announce.owed_wakes_read_failed", session_key=session_key)
+            rows = []
+        groups.update(
+            task_id for row in rows if isinstance(task_id := row.get("parent_task_id"), str)
+        )
+    return sorted(groups)
+
+
+async def waits_for_its_children(session_key: str, *, session_manager: Any) -> bool:
+    """Whether *session_key* is a subagent waiting, between turns, for its children's wake.
+
+    A team coordinator that yielded: its session is ``running`` with no turn
+    running (:func:`_reports_after_its_wake`), and a group of its still owes
+    it a wake. Stopping the run above it has to reach through it to its
+    children, and end it (:func:`stop_waiting_coordinator`).
+    """
+    row = await _read_child_row(session_key, session_manager=session_manager)
+    if row is None or not _row_value(row, "spawned_by"):
+        return False
+    if _session_status(row) in _TERMINAL_SESSION_STATUSES:
+        return False
+    return bool(await _owed_wake_groups(session_key))
+
+
+async def stop_waiting_coordinator(
+    session_key: str, *, source: str, session_manager: Any, task_runtime: Any
+) -> bool:
+    """End a coordinator stopped while it waits for its children (``run_abort``).
+
+    Its children were stopped with it, so no wake will come: every group
+    still owing it one is dropped (``parent_aborted``), and it is reported to
+    its parent as ``cancelled`` by *source*, the way a stopped turn would
+    be. That report finishes its session; a parent stopped as well (*source*
+    ``parent_abort``) is not woken by it. Returns whether it was reported.
+    """
+    outbox = get_wake_outbox()
+    for group_task_id in await _owed_wake_groups(session_key):
+        _tracker.mark_woken((session_key, group_task_id))
+        if outbox is not None:
+            await outbox.drop(
+                parent_session_key=session_key,
+                parent_task_id=group_task_id,
+                reason=PARENT_ABORTED_REASON,
+            )
+    row = await _read_child_row(session_key, session_manager=session_manager)
+    parent_session_key = _row_value(row, "spawned_by") if row is not None else None
+    if not isinstance(parent_session_key, str) or not parent_session_key:
+        return False
+    if _session_status(row) in _TERMINAL_SESSION_STATUSES:
+        return False
+    list_tasks = getattr(get_session_storage(session_manager), "list_agent_tasks", None)
+    if not callable(list_tasks):
+        return False
+    tasks = await list_tasks(session_key=session_key, limit=1, newest_first=True)
+    if not tasks:
+        return False
+    task = tasks[-1]
+    details = _row_value(task, "details")
+    metadata = details.get("metadata") if isinstance(details, dict) else None
+    parent_task_id = metadata.get("parent_task_id") if isinstance(metadata, dict) else None
+    announce = getattr(task_runtime, "announce_child_end", None)
+    if not callable(announce):
+        return False
+    await announce(
+        SubagentCompletionEvent(
+            parent_session_key=parent_session_key,
+            child_session_key=session_key,
+            task_id=str(_row_value(task, "task_id")),
+            status=AgentTaskStatus.CANCELLED,
+            terminal_reason="cancelled",
+            agent_id=_row_value(row, "agent_id") or _row_value(task, "agent_id"),
+            parent_task_id=parent_task_id if isinstance(parent_task_id, str) else None,
+            cancel_source=source,
+        )
+    )
+    return True
 
 
 async def _list_spawn_group_sessions(
