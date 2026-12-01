@@ -781,8 +781,9 @@ Things to know:
   rules an earlier rule makes unreachable (`agents.binding.shadowed`), and
   channels that still answer as `main` while other agents exist
   (`agents.channel.unbound_default`). Against a running gateway,
-  `agents.binding.restart_pending` says the config's bindings are not the
-  ones it routes with yet.
+  `agents.binding.restart_pending` says the config's bindings would route some
+  message differently from the ones it routes with. Moving a rule, or editing
+  a `comment`, without changing where any message goes is not reported.
 - **Owner only.** An agent's own connection cannot add or remove
   bindings; the RPCs `agents.bindings.add` / `agents.bindings.remove` fail
   with `agent.operator_required` for it. Nor can it change a channel entry's

@@ -316,18 +316,61 @@ def binding_doctor_rows(
             for entry in entries
         ],
         "shadowed": shadowed_bindings(bindings),
-        "pending": running is not None and _routing_order(running) != _routing_order(bindings),
+        "pending": running is not None and not routes_alike(running, bindings),
     }
 
 
-def _routing_order(bindings: Sequence[AgentBinding]) -> list[tuple[BindingMatch, str]]:
-    """What routing reads of *bindings*: each rule's match and agent, in the order tried.
+_Rule = tuple[tuple[str | None, ...], str]
 
-    Moving a rule past one of another tier, or editing a ``comment``, leaves it
-    unchanged. Reordering two rules of one tier still counts, even when their
-    matches cannot overlap.
+
+def _rule(binding: AgentBinding) -> _Rule:
+    match = binding.match
+    return tuple(getattr(match, name) for name in _MATCH_FIELDS), binding.agent_id
+
+
+def _order_matters(first: _Rule, second: _Rule) -> bool:
+    """Whether two rules of one tier route some message differently by which is tried first.
+
+    Only when they send it to different agents and one message can match both:
+    no field both set to different values. Two rules for different peers never
+    compete: a rule for the chat itself beats one for its thread's parent
+    whatever their order (``BindingTable.resolve``).
     """
-    return [(binding.match, binding.agent_id) for _, binding in ranked_bindings(bindings)]
+    if first[1] == second[1]:
+        return False
+    return all(a is None or b is None or a == b for a, b in zip(first[0], second[0], strict=True))
+
+
+def routes_alike(old: Sequence[AgentBinding], new: Sequence[AgentBinding]) -> bool:
+    """Whether *old* and *new* route every message to the same agent.
+
+    Each tier must hold the same rules (match and agent; a ``comment`` is not
+    read), and any two of them whose order matters must keep it. Moving a rule
+    past one of another tier, or past one it cannot compete with, changes
+    nothing. Conservative: a rule no message can reach (shadowed) still counts.
+    """
+    tiers_old: dict[str, list[_Rule]] = {}
+    tiers_new: dict[str, list[_Rule]] = {}
+    for bindings, tiers in ((old, tiers_old), (new, tiers_new)):
+        for _, binding in ranked_bindings(bindings):
+            tiers.setdefault(binding_tier(binding.match), []).append(_rule(binding))
+    if tiers_old.keys() != tiers_new.keys():
+        return False
+    for tier, rules in tiers_old.items():
+        other = tiers_new[tier]
+        if sorted(rules, key=repr) != sorted(other, key=repr):
+            return False
+        # Two orders are the same up to swapping rules that do not compete
+        # exactly when every competing pair keeps its relative order.
+        distinct = list(dict.fromkeys(rules))
+        for index, first in enumerate(distinct):
+            for second in distinct[index + 1 :]:
+                if not _order_matters(first, second):
+                    continue
+                pair = (first, second)
+                if [r for r in rules if r in pair] != [r for r in other if r in pair]:
+                    return False
+    return True
 
 
 def unknown_agent_ids(

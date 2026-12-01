@@ -251,7 +251,8 @@ def test_restart_pending_ignores_changes_routing_does_not_see() -> None:
 # One rule per tier, two that overlap in every tier, on one Discord guild.
 _TIER_RULES = [
     _b("a", channel="discord", peer_kind="group", peer_id="thread-1"),
-    _b("b", channel="discord", peer_kind="group", peer_id="parent-1"),
+    _b("b", channel="discord", peer_kind="group", peer_id="thread-1", account="work"),
+    _b("p", channel="discord", peer_kind="group", peer_id="parent-1"),
     _b("c", channel="discord", peer_kind="group"),
     _b("d", channel="discord", peer_kind="group", account="work"),
     _b("e", channel="discord", guild_id="g1"),
@@ -282,8 +283,9 @@ def _routes(bindings: list[AgentBinding]) -> list[str | None]:
 def test_restart_pending_never_misses_a_routing_change_and_flags_every_tier_swap() -> None:
     """Both directions, against what routing does for messages that hit every tier.
 
-    Not pending must mean every message routes as before; and swapping two
-    rules of one tier is pending (conservative: even where no message differs).
+    Not pending must mean every message routes as before; swapping two rules
+    of one tier that compete for a message is pending, and swapping two that
+    cannot is not.
     """
     import random
 
@@ -309,12 +311,32 @@ def test_restart_pending_never_misses_a_routing_change_and_flags_every_tier_swap
     assert binding_doctor_rows(_config(bindings=moved), running=rules)["pending"] is False
     assert _routes(moved) == _routes(rules)
 
-    pairs = {"peer": (0, 1), "peer_kind": (2, 3), "guild": (4, 5), "team": (6, 7)}
+    pairs = {"peer": (0, 1), "peer_kind": (3, 4), "guild": (5, 6), "team": (7, 8)}
     for tier, (first, second) in pairs.items():
         swapped = rules[:]
         swapped[first], swapped[second] = swapped[second], swapped[first]
         cfg = _config(bindings=swapped)
         assert binding_doctor_rows(cfg, running=rules)["pending"] is True, tier
+        assert _routes(swapped) != _routes(rules), tier
+    # A thread's rule and its parent's never compete; nor do two other chats.
+    parent_first = [rules[2], rules[0], rules[1], *rules[3:]]
+    assert binding_doctor_rows(_config(bindings=parent_first), running=rules)["pending"] is False
+    other_chat = _b("q", channel="discord", peer_kind="group", peer_id="other")
+    assert (
+        binding_doctor_rows(_config(bindings=[other_chat, *rules]), running=[*rules, other_chat])[
+            "pending"
+        ]
+        is False
+    )
+    # The same rules for one chat, both to one agent: order picks no other agent.
+    twin = rules[1].model_copy(update={"agent_id": "a"})
+    alike = [rules[0], twin, *rules[2:]]
+    assert (
+        binding_doctor_rows(_config(bindings=[twin, rules[0], *rules[2:]]), running=alike)[
+            "pending"
+        ]
+        is False
+    )
 
 
 def test_human_doctor_output_keeps_toml_table_names(capsys: pytest.CaptureFixture[str]) -> None:
