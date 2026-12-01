@@ -210,9 +210,14 @@ def _load_registry(config_path: Path | None) -> tuple[Path, Any, AgentRegistry]:
 
 
 def _load_for_write(config_path: Path | None) -> tuple[Path, Any, AgentRegistry, bytes | None]:
-    """:func:`_load_registry` plus the file as read, for :func:`_persist_agents_config`."""
+    """:func:`_load_registry` plus the file as read, for :func:`_persist_agents_config`.
+
+    The bytes are read first: a write that lands while the config is being
+    parsed then differs from them, and the save refuses it.
+    """
+    base = config_file_bytes(config_path or default_config_path())
     target, cfg, registry = _load_registry(config_path)
-    return target, cfg, registry, config_file_bytes(target)
+    return target, cfg, registry, base
 
 
 def _fail(exc: Exception) -> None:

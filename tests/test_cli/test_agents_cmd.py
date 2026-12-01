@@ -680,6 +680,29 @@ def test_agents_write_refuses_when_the_config_changed_since_it_was_read(tmp_path
     assert [a.id for a in load_config(target).agents] == ["first", "racer", "second"]
 
 
+def test_agents_write_refuses_a_write_that_landed_while_it_was_loading(tmp_path, monkeypatch):
+    """A write between this run's two reads (the bytes, the parsed config) is caught too."""
+    from agentos.cli import agents_cmd
+
+    target = _setenv(monkeypatch, tmp_path)
+    assert runner.invoke(app, ["agents", "add", "first", "--json"]).exit_code == 0
+    real_load = agents_cmd.load_config
+
+    def load_then_another_run_writes(path):
+        loaded = real_load(path)
+        cfg = real_load(target)
+        cfg.agents.append(cfg.agents[0].model_copy(update={"id": "racer"}))
+        persist_config(cfg, path=target)
+        return loaded
+
+    monkeypatch.setattr(agents_cmd, "load_config", load_then_another_run_writes)
+    result = runner.invoke(app, ["agents", "add", "second", "--json"])
+
+    assert result.exit_code == 2
+    assert "changed while this command ran" in result.output
+    assert [a.id for a in load_config(target).agents] == ["first", "racer"]
+
+
 def test_agents_list_json_carries_the_provenance_and_subagent_fields(tmp_path, monkeypatch):
     _setenv(monkeypatch, tmp_path)
     assert _team_create(tmp_path).exit_code == 0
