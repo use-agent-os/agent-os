@@ -41,6 +41,21 @@ TELEGRAM_CEILING = ToolAuthority(
     session_key="agent:writer:telegram:direct:42",
 )
 OPERATOR_CEILING = ToolAuthority(caller_kind="web")
+#: A sandboxed, write-restricted channel turn's ceiling.
+CONFINED_CEILING = dataclasses.replace(
+    TELEGRAM_CEILING,
+    allowed_tools=None,
+    sandboxed=True,
+    workspace_lockdown=True,
+    write_deny_globs=("*.env", "secrets/**"),
+)
+
+
+def _assert_confined(envelope: RouteEnvelope) -> None:
+    ctx = _wake_context(envelope)
+    assert ctx.authority_ceiling is not None and ctx.authority_ceiling.sandboxed
+    assert ctx.workspace_lockdown is True
+    assert ctx.workspace_write_deny_globs == ["*.env", "secrets/**"]
 
 
 def _storage() -> Any:
@@ -172,6 +187,20 @@ async def test_wake_ceiling_survives_a_gateway_restart() -> None:
     ceiling = authority_from_metadata(envelope.metadata)
     assert ceiling is not None and ceiling.caller_kind == "channel"
     assert not operator_caller(_wake_context(envelope))
+
+
+@pytest.mark.asyncio
+async def test_wake_keeps_the_sandbox_lockdown_and_globs_live_and_after_restart() -> None:
+    """Subagent-completion and background-completion wakes both send with origin_task_id."""
+    storage = _storage()
+    console = _Console(storage)
+    origin = await console.origin_turn(CONFINED_CEILING)
+    await console.hold_console()
+    _assert_confined(await console.wake(origin_task_id=origin))
+
+    restarted = _Console(storage)
+    await restarted.hold_console()
+    _assert_confined(await restarted.wake(origin_task_id=origin))
 
 
 @pytest.mark.asyncio
@@ -358,6 +387,21 @@ async def test_goal_continuation_carries_the_setting_turns_ceiling_across_restar
     envelope = console.seen[-1]
     ceiling = authority_from_metadata(envelope.metadata)
     assert ceiling is not None and ceiling.caller_kind == "channel"
+
+
+@pytest.mark.asyncio
+async def test_goal_continuation_keeps_the_setting_turns_confinement() -> None:
+    storage = _GoalStorage()
+    first_process = _goal_service(storage, MagicMock())
+    await _set_goal_from(CONFINED_CEILING, first_process)
+    await first_process.pause(CONSOLE)
+
+    console = _Console(_storage())
+    console.gate.set()
+    await _goal_service(storage, console.runtime).resume(CONSOLE)
+    await asyncio.sleep(0.1)
+
+    _assert_confined(console.seen[-1])
 
 
 @pytest.mark.asyncio

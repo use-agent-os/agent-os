@@ -1,0 +1,521 @@
+"""Delegated work keeps the delegating turn's sandbox, lockdown and write-deny globs.
+
+The authority ceiling used to bound only the tool list and elevation. A
+sandboxed turn with write-deny globs could reach an agent in its
+``allow_agents`` that had neither, and its child got an unsandboxed shell and
+unrestricted file writes. The ceiling now carries all three, and the derived
+turn takes the stricter side of each: the sandbox if either side ran under
+it, lockdown if either side had it, and the union of the globs.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+import agentos.tools.builtin  # noqa: F401 - registers the built-in tools
+from agentos.acp.policy import AcpAgentNotAllowedError, check_spawn_allowed
+from agentos.gateway.config import GatewayConfig
+from agentos.gateway.routing import (
+    RouteEnvelope,
+    SourceKind,
+    build_web_route_envelope,
+    tool_context_from_envelope,
+)
+from agentos.gateway.task_runtime import TaskRuntime
+from agentos.sandbox.config import SandboxSettings
+from agentos.sandbox.integration import configure_runtime, reset_runtime
+from agentos.sandbox.types import SandboxResult
+from agentos.tool_boundary import ToolCall, ToolResult
+from agentos.tools.authority import (
+    AUTHORITY_METADATA_KEY,
+    apply_authority_ceiling,
+    authority_from_context,
+    authority_from_metadata,
+    authority_to_metadata,
+    narrow_authority,
+)
+from agentos.tools.builtin import sessions as sessions_tool
+from agentos.tools.builtin import shell
+from agentos.tools.dispatch import build_tool_handler
+from agentos.tools.policy import apply_tool_policy_from_config
+from agentos.tools.policy_runtime import ToolSurfaceCapabilities, resolve_runtime_tool_surface
+from agentos.tools.registry import get_default_registry
+from agentos.tools.types import (
+    CallerKind,
+    InteractionMode,
+    ToolAuthority,
+    ToolContext,
+    ToolError,
+    current_tool_context,
+)
+
+_GLOBS = ["*.env", "secrets/**"]
+_TEAM = {
+    "agents": [
+        {
+            "id": "support",
+            "tools": {"workspace_write_deny_globs": _GLOBS},
+            "subagents": {"allow_agents": ["main"]},
+        },
+        {"id": "main"},
+    ]
+}
+_SUPPORT_DM = "agent:support:telegram:direct:dummy"
+
+
+@pytest.fixture
+def sandbox_on(tmp_path: Path):
+    configure_runtime(
+        SandboxSettings(
+            sandbox=True, security_grading=True, backend="noop", allow_legacy_mode=True
+        ),
+        workspace=tmp_path,
+    )
+    try:
+        yield
+    finally:
+        reset_runtime()
+
+
+def _sandbox_off(tmp_path: Path) -> None:
+    configure_runtime(
+        SandboxSettings(sandbox=False, security_grading=False, allow_legacy_mode=True),
+        workspace=tmp_path,
+    )
+
+
+@pytest.fixture
+def sandbox_off(tmp_path: Path):
+    _sandbox_off(tmp_path)
+    try:
+        yield
+    finally:
+        reset_runtime()
+
+
+def _resolve(envelope: RouteEnvelope, config: GatewayConfig, **kwargs: Any) -> ToolContext:
+    """The same layers Runtime._build_tools applies."""
+    ctx = tool_context_from_envelope(envelope, **kwargs)
+    ctx = apply_tool_policy_from_config(
+        ctx, available_tools=get_default_registry().list_names(), config=config
+    )
+    return resolve_runtime_tool_surface(
+        ctx,
+        capabilities=ToolSurfaceCapabilities(
+            session_manager=True,
+            task_runtime=True,
+            scheduler=True,
+            gateway_config=True,
+            channel_backing=True,
+        ),
+    )
+
+
+def _support_turn(config: GatewayConfig, workspace: Path) -> ToolContext:
+    ctx = _resolve(
+        RouteEnvelope(
+            source_kind=SourceKind.CHANNEL,
+            source_name="telegram",
+            agent_id="support",
+            session_key=_SUPPORT_DM,
+            sender_id="dummy-sender",
+            channel_type="telegram",
+            channel_name="telegram",
+            channel_id="dm-dummy",
+            interaction_mode=InteractionMode.UNATTENDED,
+        ),
+        config,
+    )
+    ctx.workspace_dir = str(workspace)
+    return ctx
+
+
+class _SpawnManager:
+    has_agent_registry = True
+
+    async def get_agent_config(self, agent_id: str) -> dict | None:
+        return {"id": agent_id} if agent_id in ("main", "support") else None
+
+    async def get_current_session(self) -> None:
+        return None
+
+    async def get_session(self, key: str) -> Any:
+        return SimpleNamespace(status="idle", session_key=key, spawned_by=None)
+
+    async def list_sessions(self, **_kwargs: Any) -> list:
+        return []
+
+    async def create(self, **_kwargs: Any) -> None:
+        return None
+
+    async def append_message(self, *_args: Any, **_kwargs: Any) -> None:
+        return None
+
+
+class _CapturingRuntime:
+    def __init__(self) -> None:
+        self.envelopes: list[RouteEnvelope] = []
+
+    async def enqueue(self, envelope: RouteEnvelope, _task: str, **_kwargs: Any) -> Any:
+        self.envelopes.append(envelope)
+        return SimpleNamespace(task_id=f"t-{len(self.envelopes)}")
+
+
+@pytest.fixture
+def wired(monkeypatch: pytest.MonkeyPatch):
+    def _wire(config: GatewayConfig, runtime: Any) -> None:
+        monkeypatch.setattr(sessions_tool, "_session_manager", _SpawnManager())
+        monkeypatch.setattr(sessions_tool, "_task_runtime", runtime)
+        monkeypatch.setattr(sessions_tool, "_gateway_config", config)
+
+    return _wire
+
+
+async def _spawn(ctx: ToolContext, agent_id: str | None) -> None:
+    token = current_tool_context.set(ctx)
+    try:
+        await sessions_tool.sessions_spawn(agent_id=agent_id, task="dummy task")
+    finally:
+        current_tool_context.reset(token)
+
+
+async def _call(ctx: ToolContext, tool_name: str, **arguments: Any) -> ToolResult:
+    handler = build_tool_handler(get_default_registry(), ctx)
+    return await handler(ToolCall(tool_use_id="call-1", tool_name=tool_name, arguments=arguments))
+
+
+def _child_of_sandboxed_support(
+    config: GatewayConfig, runtime: _CapturingRuntime, workspace: Path
+) -> ToolContext:
+    child = _resolve(runtime.envelopes[-1], config)
+    child.workspace_dir = str(workspace)
+    return child
+
+
+# ---------------------------------------------------------------------------
+# Capture, storage and the stricter side
+# ---------------------------------------------------------------------------
+
+
+def test_capture_records_the_sandbox_lockdown_and_globs(sandbox_on) -> None:
+    ctx = ToolContext(
+        caller_kind=CallerKind.CHANNEL,
+        workspace_lockdown=True,
+        workspace_write_deny_globs=["*.env", " ", "*.env", "secrets/**"],
+    )
+    ceiling = authority_from_context(ctx)
+    assert ceiling is not None
+    assert ceiling.sandboxed is True
+    assert ceiling.workspace_lockdown is True
+    assert ceiling.write_deny_globs == ("*.env", "secrets/**")
+
+
+def test_an_elevated_turn_or_a_sandbox_that_is_off_records_no_requirement(
+    tmp_path: Path,
+) -> None:
+    configure_runtime(
+        SandboxSettings(
+            sandbox=True, security_grading=True, backend="noop", allow_legacy_mode=True
+        ),
+        workspace=tmp_path,
+    )
+    try:
+        console = ToolContext(caller_kind=CallerKind.WEB, elevated="bypass")
+        assert authority_from_context(console).sandboxed is False  # type: ignore[union-attr]
+        _sandbox_off(tmp_path)
+        channel = ToolContext(caller_kind=CallerKind.CHANNEL)
+        assert authority_from_context(channel).sandboxed is False  # type: ignore[union-attr]
+    finally:
+        reset_runtime()
+
+
+def test_the_confinement_survives_route_metadata() -> None:
+    ceiling = ToolAuthority(
+        caller_kind="channel",
+        sandboxed=True,
+        workspace_lockdown=True,
+        write_deny_globs=("*.env", "secrets/**"),
+    )
+    stored = json.loads(json.dumps(authority_to_metadata(ceiling)))
+    assert authority_from_metadata({AUTHORITY_METADATA_KEY: stored}) == ceiling
+
+
+def test_a_ceiling_stored_before_the_confinement_fields_carries_none() -> None:
+    """Rows written by an older gateway: tool and elevation bounds still hold."""
+    old_row = {
+        "allowed_tools": ["read_file", "sessions_history"],
+        "denied_tools": ["exec_command"],
+        "elevated": None,
+        "restricted": True,
+        "caller_kind": "channel",
+        "agent_id": "support",
+        "session_key": _SUPPORT_DM,
+    }
+    ceiling = authority_from_metadata({AUTHORITY_METADATA_KEY: old_row})
+    assert ceiling is not None
+    assert (ceiling.sandboxed, ceiling.workspace_lockdown, ceiling.write_deny_globs) == (
+        False,
+        False,
+        (),
+    )
+
+    envelope = build_web_route_envelope(session_key="agent:main:main", conn_id="c1")
+    envelope.metadata[AUTHORITY_METADATA_KEY] = old_row
+    ctx = _resolve(envelope, GatewayConfig(), default_elevated="full")
+    assert ctx.allowed_tools == {"read_file", "sessions_history"}
+    assert ctx.elevated is None
+    assert ctx.workspace_lockdown is False
+    assert ctx.workspace_write_deny_globs == []
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "check"),
+    [
+        ("sandboxed", "yes", lambda c: c.sandboxed is True),
+        ("sandboxed", None, lambda c: c.sandboxed is True),
+        ("workspace_lockdown", 1, lambda c: c.workspace_lockdown is True),
+        ("write_deny_globs", "*.env", lambda c: c.allowed_tools == frozenset()),
+        ("write_deny_globs", ["*.env", 3], lambda c: c.allowed_tools == frozenset()),
+        ("write_deny_globs", None, lambda c: c.allowed_tools == frozenset()),
+    ],
+)
+def test_malformed_confinement_fields_fail_closed(field: str, value: Any, check: Any) -> None:
+    raw = authority_to_metadata(ToolAuthority(caller_kind="channel"))
+    raw[field] = value
+    ceiling = authority_from_metadata({AUTHORITY_METADATA_KEY: raw})
+    assert ceiling is not None and check(ceiling)
+
+
+def test_the_stricter_side_wins() -> None:
+    first = ToolAuthority(write_deny_globs=("*.env",), elevated="full")
+    second = ToolAuthority(sandboxed=True, workspace_lockdown=True, write_deny_globs=("*.pem",))
+    narrowed = narrow_authority(first, second)
+    assert narrowed.sandboxed and narrowed.workspace_lockdown
+    assert narrowed.write_deny_globs == ("*.env", "*.pem")
+    assert narrowed.elevated is None  # a sandboxed side had no host exec
+
+    ctx = apply_authority_ceiling(
+        ToolContext(
+            caller_kind=CallerKind.WEB,
+            elevated="full",
+            workspace_write_deny_globs=["*.key", "*.env"],
+            authority_ceiling=narrowed,
+        )
+    )
+    assert ctx.workspace_lockdown is True
+    assert ctx.workspace_write_deny_globs == ["*.key", "*.env", "*.pem"]
+    assert ctx.elevated is None
+
+
+# ---------------------------------------------------------------------------
+# The derived paths
+# ---------------------------------------------------------------------------
+
+
+async def test_a_child_of_a_sandboxed_agent_keeps_its_sandbox_and_globs(
+    wired, sandbox_on, tmp_path: Path
+) -> None:
+    config = GatewayConfig.model_validate(_TEAM)
+    runtime = _CapturingRuntime()
+    wired(config, runtime)
+    parent = _support_turn(config, tmp_path)
+    assert sorted(parent.workspace_write_deny_globs) == sorted(_GLOBS)
+
+    await _spawn(parent, "main")  # 'main' has no sandbox requirement and no globs
+
+    child = _child_of_sandboxed_support(config, runtime, tmp_path)
+    assert child.agent_id == "main"
+    assert child.authority_ceiling is not None and child.authority_ceiling.sandboxed
+    assert sorted(child.workspace_write_deny_globs) == sorted(_GLOBS)
+
+    denied = await _call(child, "write_file", path="app.env", content="TOKEN=dummy")
+    assert denied.is_error and "app.env" in str(denied.content)
+    assert not (tmp_path / "app.env").exists()
+    allowed = await _call(child, "write_file", path="notes.txt", content="ok")
+    assert not allowed.is_error, allowed.content
+    assert (tmp_path / "notes.txt").read_text() == "ok"
+
+
+async def test_a_grandchild_keeps_the_confinement_too(wired, sandbox_on, tmp_path: Path) -> None:
+    config = GatewayConfig.model_validate(_TEAM)
+    runtime = _CapturingRuntime()
+    wired(config, runtime)
+    await _spawn(_support_turn(config, tmp_path), "main")
+    child = _child_of_sandboxed_support(config, runtime, tmp_path)
+
+    await _spawn(child, None)
+
+    grandchild = _resolve(runtime.envelopes[-1], config)
+    assert grandchild.authority_ceiling is not None
+    assert grandchild.authority_ceiling.sandboxed
+    assert sorted(grandchild.workspace_write_deny_globs) == sorted(_GLOBS)
+
+
+async def test_a_queued_send_takes_the_senders_confinement(
+    wired, sandbox_on, tmp_path: Path
+) -> None:
+    config = GatewayConfig.model_validate(_TEAM)
+    captured: list[RouteEnvelope] = []
+    runtime = TaskRuntime.__new__(TaskRuntime)
+    runtime._last_envelope_by_session = {}
+
+    async def _enqueue(envelope: RouteEnvelope, _message: str, **_kwargs: Any) -> Any:
+        captured.append(envelope)
+        return SimpleNamespace(task_id="t-1")
+
+    runtime.enqueue = _enqueue  # type: ignore[method-assign]
+    wired(config, runtime)
+    token = current_tool_context.set(_support_turn(config, tmp_path))
+    try:
+        await sessions_tool.sessions_send(session_key="agent:main:main", message="(dummy)")
+    finally:
+        current_tool_context.reset(token)
+
+    target = _resolve(captured[0], config, default_elevated="bypass")
+    assert target.agent_id == "main"
+    assert target.authority_ceiling is not None and target.authority_ceiling.sandboxed
+    assert target.elevated is None
+    assert sorted(target.workspace_write_deny_globs) == sorted(_GLOBS)
+
+
+async def test_a_confined_turn_cannot_start_or_drive_an_acp_harness(
+    wired, sandbox_on, tmp_path: Path
+) -> None:
+    config = GatewayConfig.model_validate(_TEAM)
+    runtime = _CapturingRuntime()
+    wired(config, runtime)
+    await _spawn(_support_turn(config, tmp_path), "main")
+    child = _child_of_sandboxed_support(config, runtime, tmp_path)
+    acp = SimpleNamespace(
+        enabled=True,
+        allowed_agents=["*"],
+        permission_mode="approve-reads",
+        non_interactive_permissions="deny",
+        agents={},
+    )
+
+    with pytest.raises(AcpAgentNotAllowedError) as refused:
+        check_spawn_allowed(acp, "claude", requester_ctx=child)  # type: ignore[arg-type]
+    assert refused.value.details["reason"] == "sandboxed_requester"
+
+    # A turn the confined child queued on the console, driving a harness from there.
+    queued = build_web_route_envelope(session_key="agent:main:main", conn_id="c1")
+    queued.metadata[AUTHORITY_METADATA_KEY] = runtime.envelopes[-1].metadata[AUTHORITY_METADATA_KEY]
+    token = current_tool_context.set(_resolve(queued, config, default_elevated="bypass"))
+    try:
+        with pytest.raises(ToolError, match="sandboxed or write-restricted turn"):
+            await sessions_tool.sessions_send(session_key="agent:main:acp:run1", message="(dummy)")
+    finally:
+        current_tool_context.reset(token)
+
+
+# ---------------------------------------------------------------------------
+# Where it takes effect: processes and writes
+# ---------------------------------------------------------------------------
+
+
+def _sandboxed_child(workspace: Path | None, **ceiling: Any) -> ToolContext:
+    return apply_authority_ceiling(
+        ToolContext(
+            caller_kind=CallerKind.SUBAGENT,
+            interaction_mode=InteractionMode.UNATTENDED,
+            agent_id="main",
+            session_key="agent:main:subagent:dummy",
+            workspace_dir=str(workspace) if workspace is not None else None,
+            authority_ceiling=ToolAuthority(caller_kind="channel", **ceiling),
+        )
+    )
+
+
+async def test_sandbox_unavailable_refuses_processes_and_writes(
+    sandbox_off, tmp_path: Path
+) -> None:
+    child = _sandboxed_child(tmp_path, sandboxed=True)
+
+    for tool_name, arguments in (
+        ("exec_command", {"command": "echo hi > out.txt"}),
+        ("background_process", {"command": "sleep 1"}),
+        ("execute_code", {"code": "print(1)"}),
+    ):
+        result = await _call(child, tool_name, **arguments)
+        payload = json.loads(str(result.content))
+        assert payload["reason"] == "sandbox_required", tool_name
+
+    write = await _call(child, "write_file", path="notes.txt", content="x")
+    assert write.is_error and "sandbox is off" in str(write.content)
+    patch = await _call(
+        child,
+        "apply_patch",
+        patch="*** Begin Patch\n*** Add File: notes.txt\n+x\n*** End Patch\n",
+    )
+    assert "sandbox_required" in str(patch.content)
+    assert not (tmp_path / "out.txt").exists()
+    assert not (tmp_path / "notes.txt").exists()
+
+
+async def test_a_sandboxed_ceiling_runs_the_child_under_the_backend(
+    sandbox_on, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran: list[tuple[str, ...]] = []
+
+    async def _backend(request: Any, **_kwargs: Any) -> SandboxResult:
+        ran.append(tuple(request.argv))
+        return SandboxResult(
+            returncode=0, stdout="hi\n", stderr="", wall_time_s=0.0, backend_used="fake"
+        )
+
+    monkeypatch.setattr(shell, "run_under_backend", _backend)
+    child = _sandboxed_child(tmp_path, sandboxed=True)
+    # Neither an elevation on the context nor a per-call approval grant
+    # routes around the sandbox.
+    child.elevated = "full"
+    token = current_tool_context.set(child)
+    try:
+        shell._elevate_current_call.set(True)
+        assert shell._elevated_mode() is None
+        assert shell._context_elevated_mode() is None
+    finally:
+        current_tool_context.reset(token)
+
+    result = await _call(child, "exec_command", command="echo hi")
+    assert not result.is_error, result.content
+    assert ran == [("sh", "-lc", "echo hi")]
+
+
+async def test_inherited_lockdown_confines_writes_and_fails_closed_without_a_workspace(
+    sandbox_off, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    outside = tmp_path / "outside.txt"
+    child = _sandboxed_child(workspace, workspace_lockdown=True)
+    assert child.workspace_lockdown is True
+
+    inside = await _call(child, "write_file", path="notes.txt", content="ok")
+    assert not inside.is_error, inside.content
+    escaped = await _call(child, "write_file", path=str(outside), content="x")
+    assert escaped.is_error and "workspace lockdown" in str(escaped.content)
+    shell_write = await _call(child, "exec_command", command=f"echo x > {outside}")
+    assert json.loads(str(shell_write.content))["reason"] == "workspace_lockdown"
+
+    # Locked down with no workspace: nowhere to write, not everywhere.
+    monkeypatch.chdir(tmp_path)
+    homeless = _sandboxed_child(None, workspace_lockdown=True)
+    nowhere = await _call(homeless, "write_file", path="a.txt", content="x")
+    assert nowhere.is_error and "workspace lockdown" in str(nowhere.content)
+    patch = await _call(
+        homeless, "apply_patch", patch="*** Begin Patch\n*** Add File: a.txt\n+x\n*** End Patch\n"
+    )
+    assert "workspace_lockdown" in str(patch.content)
+    token = current_tool_context.set(homeless)
+    try:
+        assert shell._workspace_lockdown_shell_block("exec_command", "echo x > a.txt", None)
+    finally:
+        current_tool_context.reset(token)
+    assert not outside.exists()
+    assert not (tmp_path / "a.txt").exists()

@@ -303,6 +303,34 @@ async def test_an_elevated_delegating_job_lets_its_children_use_host_tools(wired
     assert child.authority_ceiling.elevated == "bypass"
 
 
+async def test_a_child_keeps_the_scheduled_runs_sandbox_and_globs(wired, tmp_path: Path) -> None:
+    from agentos.sandbox.config import SandboxSettings
+    from agentos.sandbox.integration import configure_runtime, reset_runtime
+
+    configure_runtime(
+        SandboxSettings(
+            sandbox=True, security_grading=True, backend="noop", allow_legacy_mode=True
+        ),
+        workspace=tmp_path,
+    )
+    try:
+        config = GatewayConfig.model_validate(_TEAM)
+        runtime = wired(config)
+        parent = _cron_ctx(
+            {"delegation": True, "workspace_write_deny_globs": ["*.env"]}, config=config
+        )
+        assert parent.workspace_write_deny_globs == ["*.env"]
+
+        await _spawn(parent, "reviewer")  # 'reviewer' has no globs of its own
+    finally:
+        reset_runtime()
+
+    child = _resolve(runtime.envelopes[0], config)
+    assert child.agent_id == "reviewer"
+    assert child.authority_ceiling is not None and child.authority_ceiling.sandboxed
+    assert child.workspace_write_deny_globs == ["*.env"]
+
+
 async def test_another_agent_must_be_named_in_allow_agents(wired) -> None:
     config = GatewayConfig.model_validate(_TEAM)
     runtime = wired(config)
@@ -549,9 +577,7 @@ async def test_a_delegating_job_is_not_a_chats_to_edit_or_clone(tmp_path: Path) 
         with pytest.raises(ToolError, match="delegating cron job requires"):
             await _call(sched, _chat_agent(), action="update", job_id=job.id, task="spawn 50")
         with pytest.raises(ToolError, match="tool_policy.delegation requires"):
-            await _call(
-                sched, _chat_agent(), action="add", clone_from=job.id, task="spawn 50 more"
-            )
+            await _call(sched, _chat_agent(), action="add", clone_from=job.id, task="spawn 50 more")
         await _call(sched, _cli(), action="update", job_id=job.id, task="review the brief")
         stored = await sched.get_job(job.id)
     finally:
@@ -560,6 +586,17 @@ async def test_a_delegating_job_is_not_a_chats_to_edit_or_clone(tmp_path: Path) 
     assert stored is not None
     assert stored.payload["task"] == "review the brief"
     assert stored.tool_policy == {"delegation": True, "elevated": "off"}
+
+
+def test_a_job_a_chat_writes_keeps_the_chats_write_deny_globs() -> None:
+    chat = _chat_agent()
+    chat.workspace_write_deny_globs = ["*.env"]
+    policy = control_mod._creator_authority_policy({"workspaceWriteDenyGlobs": ["*.pem"]}, chat)
+
+    assert "workspaceWriteDenyGlobs" not in policy
+    assert policy["workspace_write_deny_globs"] == ["*.pem", "*.env"]
+    ctx = _cron_ctx(policy)
+    assert sorted(ctx.workspace_write_deny_globs) == ["*.env", "*.pem"]
 
 
 def test_a_job_a_chat_wrote_never_carries_delegation() -> None:
