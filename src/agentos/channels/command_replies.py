@@ -67,7 +67,7 @@ def format_channel_compact_reply(
 def format_channel_success_reply(*, name: str, method: str, payload: Any) -> str | None:
     """Render a successful RPC payload when the command has a human-facing view."""
     if method == "sessions.abort" and isinstance(payload, dict) and "aborted" in payload:
-        return "Turn aborted." if payload["aborted"] else "No turn is currently running."
+        return _format_abort(payload)
     if method == "router.hold.clear" and isinstance(payload, dict) and "cleared" in payload:
         if payload["cleared"]:
             return "Automatic model routing restored."
@@ -108,6 +108,22 @@ def format_channel_success_reply(*, name: str, method: str, payload: Any) -> str
     if method == "gateway.restart":
         return _format_restart(payload)
     return None
+
+
+def _format_abort(payload: dict[str, Any]) -> str:
+    """What ``/abort`` stopped: this chat's own turn and the subagent runs under it.
+
+    A chat that is waiting for its team has no turn of its own running, so the
+    stopped children are what tells whether anything was running.
+    """
+    children = payload.get("children_aborted")
+    count = len(children) if isinstance(children, list) else 0
+    runs = f"{count} subagent run{'s' if count != 1 else ''}"
+    if payload["aborted"]:
+        return f"Turn aborted. Stopped {runs} it started." if count else "Turn aborted."
+    if count:
+        return f"Stopped {runs} this chat was waiting for."
+    return "No turn is currently running."
 
 
 def _format_restart(payload: Any) -> str | None:
