@@ -906,3 +906,119 @@ def test_a_bypass_session_applies_setup_changes_like_the_bypass_mode(monkeypatch
     chat_permissions.set_session_mode(DM_KEY, "bypass")
     assert decide().apply
     assert not decide(requires_console=True).apply
+
+
+# ── /permissions as a Slack or Discord native slash command ─────────────────
+
+
+async def _native_permissions(channel: Any, prefix: str, msg: IncomingMessage) -> str:
+    """Route a native ``/permissions bypass`` as the dispatcher does; return the reply."""
+    key = ChannelManager._build_session_key(prefix, msg)
+    envelope = build_channel_route_envelope(msg, session_key=key, session_prefix=prefix)
+    assert not channel_dispatch._should_skip_unmentioned(channel, msg, key, envelope)
+    payload = await _permissions_rpc(envelope)
+    return str(payload["text"])
+
+
+def _slack_slash(channel_id: str, channel_name: str, **extra: Any) -> dict[str, Any]:
+    return {
+        "command": "/permissions",
+        "text": "bypass",
+        "user_id": SLACK_USER,
+        "channel_id": channel_id,
+        "channel_name": channel_name,
+        "team_id": "T1",
+        **extra,
+    }
+
+
+async def _slack_native(monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any]) -> str:
+    adapter = _slack(monkeypatch)
+    adapter.team_id = "T1"
+    adapter.policy = replace(adapter.policy, allowlist_enabled=False)
+    assert adapter._ingest_slash_command(payload)
+    msg = adapter._queue.get_nowait()
+    assert msg.content == "/permissions bypass"
+    return await _native_permissions(adapter, "sl", msg)
+
+
+async def test_slack_native_permissions_works_in_your_own_dm(monkeypatch) -> None:
+    reply = await _slack_native(monkeypatch, _slack_slash(SLACK_DM, "directmessage"))
+
+    assert "Session mode set to bypass" in reply
+    assert dict(chat_permissions._overrides.items()) == {SLACK_KEY: "bypass"}
+
+
+@pytest.mark.parametrize(
+    ("payload", "why"),
+    [
+        (_slack_slash("G42", "mpdm-u42--u99-1"), "a multi-person DM"),
+        (_slack_slash("C42", "general"), "a channel"),
+        (_slack_slash("D42", "privategroup"), "a D id Slack does not call a DM"),
+        (_slack_slash("D42", "directmessage", team_id="T2"), "another workspace"),
+        (_slack_slash("D42", "directmessage", is_ext_shared_channel="true"), "Slack Connect"),
+        (_slack_slash("D42", ""), "no channel name"),
+    ],
+)
+async def test_slack_native_permissions_anywhere_else_is_refused(monkeypatch, payload, why) -> None:
+    assert await _slack_native(monkeypatch, payload) == chat_permissions.REFUSAL, why
+    assert dict(chat_permissions._overrides.items()) == {}
+
+
+def _discord_slash(channel_payload: dict[str, Any] | None, **extra: Any) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "type": 2,
+        "id": "int-slash",
+        "token": "tok",
+        "application_id": "app",
+        "channel_id": DISCORD_DM,
+        "user": {"id": DISCORD_USER},
+        "data": {
+            "name": "permissions",
+            "options": [{"name": "args", "type": 3, "value": "bypass"}],
+        },
+        **extra,
+    }
+    if channel_payload is not None:
+        data["channel"] = channel_payload
+    return data
+
+
+async def _discord_native(monkeypatch: pytest.MonkeyPatch, data: dict[str, Any]) -> str:
+    channel, _posts = _discord(monkeypatch)
+    await channel._handle_interaction(data)
+    msg = await channel.receive()
+    assert msg.content.startswith("/permissions")
+    return await _native_permissions(channel, "dc", msg)
+
+
+async def test_discord_native_permissions_works_in_your_own_dm(monkeypatch) -> None:
+    reply = await _discord_native(monkeypatch, _discord_slash({"id": DISCORD_DM, "type": 1}))
+
+    assert "Session mode set to bypass" in reply
+    assert dict(chat_permissions._overrides.items()) == {DISCORD_KEY: "bypass"}
+
+
+@pytest.mark.parametrize(
+    ("data", "why"),
+    [
+        (_discord_slash({"id": DISCORD_DM, "type": 3}), "a group DM"),
+        (_discord_slash(None), "no channel type at all"),
+        (
+            _discord_slash(
+                {"id": "chan1", "type": 0},
+                guild_id="g1",
+                member={"user": {"id": DISCORD_USER}},
+                user=None,
+            ),
+            "a guild channel",
+        ),
+        (
+            _discord_slash({"id": DISCORD_DM, "type": 1}, user={"id": DISCORD_USER, "bot": True}),
+            "a bot",
+        ),
+    ],
+)
+async def test_discord_native_permissions_anywhere_else_is_refused(monkeypatch, data, why) -> None:
+    assert await _discord_native(monkeypatch, data) == chat_permissions.REFUSAL, why
+    assert dict(chat_permissions._overrides.items()) == {}

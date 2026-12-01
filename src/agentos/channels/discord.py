@@ -1154,7 +1154,32 @@ class DiscordChannel:
                 "reply_target_id": data.get("id"),
             },
         )
+        if self._interaction_is_direct_1to1(data, channel_type):
+            msg.metadata[DIRECT_1TO1_METADATA_KEY] = True
         self.enqueue(msg)
+
+    @staticmethod
+    def _interaction_is_direct_1to1(data: dict[str, Any], cached_type: int | None) -> bool:
+        """Whether a slash command came from the invoker's own one-to-one DM.
+
+        Only on Discord's word: no guild and no member, a person (not a bot), and a
+        type-1 channel, read from the interaction's ``channel`` or, without it, from the
+        channel type Discord reported earlier. A group DM (type 3) or an unknown type is not.
+        """
+        user = data.get("user")
+        if (
+            data.get("guild_id") is not None
+            or isinstance(data.get("member"), dict)
+            or not isinstance(user, dict)
+            or not user.get("id")
+            or user.get("bot") is True
+        ):
+            return False
+        channel = data.get("channel")
+        channel_type = channel.get("type") if isinstance(channel, dict) else None
+        if channel_type is None:
+            channel_type = cached_type
+        return channel_type in _DISCORD_DM_CHANNEL_TYPES
 
     # ------------------------------------------------------------------
     # Lifecycle

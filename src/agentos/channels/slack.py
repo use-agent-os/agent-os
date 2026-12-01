@@ -1059,17 +1059,30 @@ class SlackChannel:
         if not command.startswith("/"):
             return False
         text = str(payload.get("text") or "").strip()
-        self.enqueue(
-            self.parse_event(
-                {
-                    "user": str(payload.get("user_id") or "unknown"),
-                    "channel": str(payload.get("channel_id") or self.slack_channel_id),
-                    "text": f"{command} {text}".strip(),
-                    "team": payload.get("team_id"),
-                    "interaction_type": "slash_command",
-                }
-            )
+        message = self.parse_event(
+            {
+                "user": str(payload.get("user_id") or "unknown"),
+                "channel": str(payload.get("channel_id") or self.slack_channel_id),
+                "text": f"{command} {text}".strip(),
+                "team": payload.get("team_id"),
+                "interaction_type": "slash_command",
+            }
         )
+        # A slash command names its conversation by ``channel_name``: ``directmessage``
+        # for a one-to-one DM (a multi-person DM is ``mpdm-...``). The proof needs that,
+        # a D conversation from this bot's own workspace, and no Slack Connect sharing.
+        if (
+            payload.get("channel_name") == "directmessage"
+            and str(payload.get("is_ext_shared_channel") or "").lower() not in {"true", "1"}
+            and self._is_own_workspace_im(
+                payload.get("channel_id"),
+                "im",
+                payload.get("user_team") or payload.get("team_id"),
+                payload.get("team_id"),
+            )
+        ):
+            message.metadata[DIRECT_1TO1_METADATA_KEY] = True
+        self.enqueue(message)
         return True
 
     async def send_setup_card(self, user_id: str, view: dict[str, Any]) -> str | None:
