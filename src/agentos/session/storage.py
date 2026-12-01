@@ -8,7 +8,7 @@ import logging
 import re
 import sqlite3
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, datetime
 from functools import wraps
 from itertools import product
@@ -23,6 +23,7 @@ from agentos.session.models import (
     ProjectNode,
     SessionContextState,
     SessionNode,
+    SessionStatus,
     SessionSummary,
     TranscriptEntry,
 )
@@ -1155,6 +1156,23 @@ class SessionStorage:
             rows = await cur.fetchall()
         return [SessionNode(**_deserialize_row(dict(r))) for r in rows]
 
+    async def list_running_spawned_sessions(
+        self, *, updated_since_ms: int, limit: int = 500
+    ) -> list[SessionNode]:
+        """Spawned sessions still ``running``, touched since *updated_since_ms*.
+
+        Oldest first, so a child comes before the children it spawned.
+        """
+        sql = (
+            "SELECT * FROM sessions WHERE status = ? AND spawned_by IS NOT NULL "
+            "AND spawned_by != '' AND updated_at >= ? "
+            "ORDER BY created_at ASC, session_key ASC LIMIT ?"
+        )
+        params = (str(SessionStatus.RUNNING), updated_since_ms, limit)
+        async with self.conn.execute(sql, params) as cur:
+            rows = await cur.fetchall()
+        return [SessionNode(**_deserialize_row(dict(r))) for r in rows]
+
     async def list_child_sessions(
         self, parent_key: str, *, limit: int = 100, offset: int = 0
     ) -> list[SessionNode]:
@@ -1519,6 +1537,26 @@ class SessionStorage:
             rows = list(reversed(rows))
         return [AgentTaskRecord(**_deserialize_row(dict(row))) for row in rows]
 
+    async def latest_agent_task(
+        self, session_key: str, *, run_kinds: Iterable[str]
+    ) -> AgentTaskRecord | None:
+        """The newest task of *session_key* with one of *run_kinds*, if any.
+
+        Filtered in SQL, so it is found however many tasks of other kinds the
+        session ran since.
+        """
+        kinds = sorted({str(kind) for kind in run_kinds})
+        if not kinds:
+            return None
+        placeholders = ", ".join("?" for _ in kinds)
+        sql = (
+            f"SELECT * FROM agent_tasks WHERE session_key = ? AND run_kind IN ({placeholders}) "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 1"
+        )
+        async with self.conn.execute(sql, [canonicalize_session_key(session_key), *kinds]) as cur:
+            row = await cur.fetchone()
+        return AgentTaskRecord(**_deserialize_row(dict(row))) if row is not None else None
+
     async def _child_reports(self, session_key: str) -> list[tuple[str, dict[str, Any]]]:
         """``(task_id, details)`` of *session_key*'s runs reported to its parent."""
         async with self.conn.execute(
@@ -1547,6 +1585,28 @@ class SessionStorage:
         task_id, details = reports[0]
         return {**details[CHILD_REPORT_KEY], "task_id": task_id}
 
+    async def has_child_completion(self, parent_session_key: str, child_session_key: str) -> bool:
+        """Whether *parent_session_key*'s transcript holds a completion of the child.
+
+        The line a child's report leaves on its parent's transcript, live or
+        archived by a compaction. It is how a report made by a gateway from
+        before :meth:`record_child_report` can still be told.
+        """
+        params = (
+            canonicalize_session_key(parent_session_key),
+            canonicalize_session_key(child_session_key),
+        )
+        for table in ("transcript_entries", "compacted_transcript_entries"):
+            sql = (
+                f"SELECT 1 FROM {table} WHERE session_key = ? "
+                "AND provenance_source_tool = 'subagent_completion' "
+                "AND provenance_source_session_key = ? LIMIT 1"
+            )
+            async with self.conn.execute(sql, params) as cur:
+                if await cur.fetchone() is not None:
+                    return True
+        return False
+
     @_serialized_write
     async def record_child_report(
         self,
@@ -1555,6 +1615,7 @@ class SessionStorage:
         task_id: str,
         report: dict[str, Any],
         once_per_session: bool,
+        session_status: str | None = None,
     ) -> bool:
         """Record that the run *task_id* is being reported to its parent, once.
 
@@ -1563,6 +1624,10 @@ class SessionStorage:
         one spawned run, however many turns it took). The mark lives in the
         run's ledger row (``details``), so it holds across restarts. A run
         without a ledger row has nothing to be marked on and is never refused.
+
+        With *session_status* the session's end is written in the same
+        transaction as the mark: a crash right after it cannot leave a
+        session that is reported and still ``running``.
         """
         session_key = canonicalize_session_key(session_key)
         reported = await self._child_reports(session_key)
@@ -1584,6 +1649,13 @@ class SessionStorage:
             "UPDATE agent_tasks SET details = ? WHERE task_id = ?",
             (_serialize(details), task_id),
         )
+        if session_status is not None:
+            now = _now_ms()
+            await self.conn.execute(
+                "UPDATE sessions SET status = ?, ended_at = ?, updated_at = ? "
+                "WHERE session_key = ?",
+                (str(session_status), now, now, session_key),
+            )
         await self.conn.commit()
         return True
 

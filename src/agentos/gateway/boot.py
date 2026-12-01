@@ -693,16 +693,19 @@ async def _recover_subagent_wakes(svc: Any, *, listener: Any, task_runtime: Any)
 
     After the turn-recovery scan, so a parent whose interrupted turn is being
     resumed is not woken a second time; then the restart announce of
-    abandoned children; then the reconcile of closed groups whose wake was
-    never written.
+    abandoned children; then the report of subagents the previous process
+    left running with no run; then the reconcile of closed groups whose wake
+    was never written.
     """
 
     from agentos.gateway.subagent_announce import (
         announce_restart_abandoned_children,
         reconcile_awaiting_wakes,
+        report_sessions_left_running,
     )
     from agentos.gateway.turn_recovery import MAX_AGE_MS as _RECOVERY_MAX_AGE_MS
 
+    started_ms = int(time.time() * 1000)
     recovery = getattr(svc, "turn_recovery", None)
     if recovery is not None:
         await recovery.wait_scanned()
@@ -715,6 +718,17 @@ async def _recover_subagent_wakes(svc: Any, *, listener: Any, task_runtime: Any)
         )
     except Exception:  # noqa: BLE001 - boot carries on without it
         log.warning("gateway.subagent_restart_announce_failed", exc_info=True)
+    try:
+        await report_sessions_left_running(
+            session_manager=svc.session_manager,
+            task_runtime=task_runtime,
+            listener=listener,
+            max_age_ms=_RECOVERY_MAX_AGE_MS,
+            started_ms=started_ms,
+            turn_recovery=recovery,
+        )
+    except Exception:  # noqa: BLE001 - boot carries on without it
+        log.warning("gateway.subagent_left_running_report_failed", exc_info=True)
     try:
         await reconcile_awaiting_wakes(
             session_manager=svc.session_manager,
@@ -3381,7 +3395,10 @@ async def start_gateway_server(
 
     from agentos.gateway.background_completion import BackgroundCompletionManager
     from agentos.gateway.event_bridge import EventBridge
-    from agentos.gateway.subagent_announce import set_background_completion_manager
+    from agentos.gateway.subagent_announce import (
+        end_parent_of_dropped_wake,
+        set_background_completion_manager,
+    )
     from agentos.gateway.task_runtime import TaskRun, TaskRuntime
 
     runtime_event_bridge = EventBridge(
@@ -3444,8 +3461,21 @@ async def start_gateway_server(
     )
     set_background_completion_manager(background_completion_manager)
     if _wake_outbox is not None:
-        # A wake the outbox gives up on is the group's terminal failure.
-        _wake_outbox.set_drop_listener(background_completion_manager.emit_wake_dropped)
+
+        async def _wake_given_up(
+            parent_session_key: str, parent_task_id: str | None, reason: str
+        ) -> None:
+            # A wake the outbox gives up on is the group's terminal failure,
+            # and the end of a subagent parent that waited for it.
+            await end_parent_of_dropped_wake(
+                parent_session_key,
+                parent_task_id,
+                reason,
+                session_manager=svc.session_manager,
+                task_runtime=task_runtime,
+            )
+
+        _wake_outbox.set_drop_listener(_wake_given_up)
 
     async def _subagent_completion_listener(event: Any) -> None:
         from agentos.gateway.subagent_announce import announce_subagent_completion

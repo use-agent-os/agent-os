@@ -274,6 +274,43 @@ async def _drain_task_runtime_for_reset(task_runtime: Any, session_key: str) -> 
     )
 
 
+async def _end_session_team(
+    task_runtime: Any,
+    session_manager: Any,
+    session_key: str,
+    *,
+    source: str,
+    reason: str,
+    op: str,
+) -> None:
+    """Stop what still works for a session that is reset or deleted.
+
+    After its own runs were drained: its subagents (and theirs) are stopped
+    like under ``sessions.abort``, so no result of theirs arrives in the
+    fresh conversation or for a session that is gone, and a subagent that
+    waited for its children is reported to its parent once
+    (:func:`agentos.gateway.run_abort.end_session_team`). Best effort, like
+    the drain.
+    """
+    if not hasattr(task_runtime, "terminal_publications"):
+        return  # a runtime without run trees to stop (a test double)
+    from agentos.gateway.run_abort import end_session_team
+
+    try:
+        outcome = await end_session_team(
+            task_runtime, session_manager, session_key, source=source, reason=reason
+        )
+    except Exception:
+        log.warning(f"sessions.{op}.team_stop_failed", session_key=session_key, exc_info=True)
+        return
+    if outcome.still_running:
+        log.warning(
+            f"sessions.{op}.team_still_running",
+            session_key=session_key,
+            still_running=outcome.still_running,
+        )
+
+
 async def _drain_task_runtime_for_session(
     task_runtime: Any,
     session_key: str,
@@ -2202,6 +2239,16 @@ async def _handle_sessions_reset(params: dict | None, ctx: RpcContext) -> dict[s
     # corrupted one.  drain() is idempotent when no task is running.
     if task_runtime is not None:
         await _drain_task_runtime_for_reset(task_runtime, key)
+        # A team still working for the old conversation is stopped with it,
+        # as Stop would: its results must not turn up in the new one.
+        await _end_session_team(
+            task_runtime,
+            ctx.session_manager,
+            key,
+            source="sessions_reset",
+            reason="session_reset",
+            op="reset",
+        )
 
     force = bool((params or {}).get("force", False))
 
@@ -2506,6 +2553,17 @@ async def _handle_sessions_delete(params: dict | None, ctx: RpcContext) -> dict:
                     )
                 except Exception:
                     log.warning("sessions.delete.task_cancel_failed", session_key=canonical)
+                # Before the row goes: a subagent that waited for its children
+                # still owes its parent its end, and whatever worked for the
+                # session has nobody left to answer to.
+                await _end_session_team(
+                    task_runtime,
+                    ctx.session_manager,
+                    canonical,
+                    source="sessions_delete",
+                    reason="session_deleted",
+                    op="delete",
+                )
             evict_session_runtime_state(canonical)
             clear_session_epoch(ctx.session_manager, canonical)
             node = await _session_node_or_none(storage, canonical)
