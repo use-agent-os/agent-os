@@ -504,28 +504,91 @@ above") instead of each holding a form. Two ways in:
   into your browser (`--unlock` never opens a browser itself, and `--unlock --open` is
   refused: a browser's command line is readable by other processes). The link carries a **single-use nonce**, not the operator secret: the
   console redeems it over its own connection, the gateway makes that connection the
-  operator's and hands the tab a session proof (kept in `sessionStorage`, ended by a
-  gateway restart or **Lock again**). The link works once and for two minutes; the
+  operator's and hands the browser a session proof it remembers (see
+  [Remembered browsers](#remembered-browsers)). The link works once and for two minutes; the
   address bar is cleaned at once, and the browser's history entry is
   harmless once the nonce is spent or expired. The nonce is only as private as your
   terminal output and address bar during those two minutes: the gateway refuses to
   redeem it for a connection it recognizes as an agent's, but not for an unbound
-  process that could read it. `agentos console --lock-all` ends every unlocked tab. A
-  link used twice, or expired, says so and asks for a new one.
+  process that could read it. `agentos console --lock-all` forgets every remembered
+  browser. A link used twice, or expired, says so and asks for a new one.
 - Or paste the gateway's operator secret (the file `wallets/operator.secret` in the
-  state folder) into the bar.
+  state folder) into the bar. The console trades it at once for the same remembered
+  proof and drops the secret, which changes at every gateway restart.
 
-Either stays in this tab's `sessionStorage` (never `localStorage`), goes only in the
-WebSocket handshake, and only to the gateway the console is served from (a loopback
-or `wss` URL on the page's own host and port; never a gateway address you typed
-into Settings). The secret changes at every gateway restart and the proof ends with
-it (the bar then says it was not accepted); while an agent runs a command the
-gateway will not trust the connection ("An agent command is running"): try again
-when it finishes.
+Both go only in the WebSocket handshake, and only to the gateway the console is served
+from (a loopback or `wss` URL on the page's own host and port; never a gateway address
+you typed into Settings). While an agent runs a command the gateway will not trust
+the connection ("An agent command is running"): try again when it finishes. A proof the
+gateway no longer knows (forgotten, expired, or `--lock-all`) is refused and the bar
+asks again.
+
+#### Remembered browsers
+
+You unlock a browser **once**. The gateway keeps only a digest of the proof (in its
+database, with when it was created and last used, and a name such as "Chrome on
+Linux"), and the browser keeps the proof in `localStorage`, so closing the tab,
+opening another one or restarting the gateway does not lock it again. It stays
+unlocked until **30 days after its last use** (each connect slides that forward;
+`[setup] console_remember_days` changes it, 1 to 90), and never longer than **90 days
+after you unlocked it**: after that the browser asks to be unlocked again however often
+it is used. At most 32 browsers are remembered; a new one replaces the least recently
+used. The unlock bar then says **This
+browser is remembered** with **Forget**, and **Settings › Approvals** lists every
+remembered browser (this one marked, last used, remembered until) with a **Forget** for
+each. `agentos console --lock-all` forgets all of them, and works while the gateway is
+stopped too (it then deletes the stored proofs from the gateway's database). An agent's
+connection can neither present, list nor forget them.
+
+**The trade-off, plainly:** a remembered browser's storage can be read by any process
+running as the same OS user, and while its proof is valid that is the operator's standing
+on this gateway: it can approve proposals, edit agents and routes, and undo changes. That
+includes a detached process of your user that is not a descendant of an agent's exec: the
+gateway recognizes an agent by its token, its process tree and its exec window, so a
+process an agent left running after those end looks like you. Forget the browser on a
+shared or untrusted account, and do not remember one you would not hand your
+`operator.secret` to.
+
+The console's own origin also serves downloads (artifacts, attachments, the legacy
+`/api/v1/...` routes and download tickets). Audited: every one is sent as an
+`attachment` with `Content-Security-Policy: default-src 'none'; sandbox` and
+`X-Content-Type-Options: nosniff`, so a file an agent published cannot run as a page
+next to the console and read its storage; the legacy session-key routes had no CSP or
+`nosniff` before and now do. Nothing else on that origin serves agent-chosen content.
+
+Settings › Approvals also holds **Setup requests from chat**: **Apply my own setup
+requests at once** (`[setup] auto_apply`: `operator`, `all` or `never`) and how long a
+browser stays remembered. With `operator`, a change to an agent's own access, or one that
+widens session access, still shows as a pending card with one click to approve.
 
 ![The same Inbox after opening the single-use link: the bar is gone and the cards can be decided](assets/setup-approvals/web-inbox-unlocked-by-link-dark.png)
 
 ![Opening the same link a second time: it was already used](assets/setup-approvals/web-unlock-link-used-dark.png)
+
+**Applied at once.** When you ask an agent for a setup change in your own chat, in an
+unlocked console, and the session has full access, the change is applied at once and the
+chat shows an **Applied** card instead of an approval card: who asked and where, the
+agent's one-line summary (still labelled as the agent's words), what changed (the exact
+diff, one fold per entry), **Restart now** when a restart is needed, and **Undo**. Undo
+puts the previous settings back; if something else changed them since, it says which
+paths and does nothing. An undone card reads **Undone** and, for a team, says its
+workspace folders stay on disk. Requests that are not yours still come as the approval
+card above. See [`agents.md`](agents.md#set-up-agents-from-chat).
+
+![An Applied card with Undo](assets/setup-approvals/web-card-applied-undo-dark.png)
+
+![The same card after Undo](assets/setup-approvals/web-card-undone-dark.png)
+
+![A change to the agent's own routes asked from an unlocked console: it still waits as a pending card, one click to approve (`auto_apply = "operator"`)](assets/setup-approvals/web-card-own-routes-pending-dark.png)
+
+![The gateway's own notice after an automatic apply: the agent answered only "Done.", and the transcript still says what was applied and how to undo it](assets/setup-approvals/web-gateway-notice-dark.png)
+
+![The same request arriving as a turn another turn queued (`sessions_send`) on the operator's own session: the gateway files it as a pending proposal, and the agent says why it waits](assets/setup-approvals/web-card-queued-turn-pending-dark.png)
+
+![Settings › Approvals after a gateway restart: the browser is still unlocked and listed as remembered, with Forget](assets/setup-approvals/web-remembered-browsers-dark.png)
+
+Screenshots come from a scratch gateway (throwaway state, a scripted stand-in for the model
+that calls the real `tool_search` and `propose_setup` tools).
 
 **What the card also shows.** A request that only the console may decide
 (`requiresConsole`: it widens session access or changes the requesting agent

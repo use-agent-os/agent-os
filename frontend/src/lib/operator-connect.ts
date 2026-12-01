@@ -7,11 +7,13 @@
  */
 import type { WsRpcClient } from '@/lib/ws-rpc'
 
-const HELD = ['agentos.operatorSecret', 'agentos.operatorProof']
-
 function wantsProof(): boolean {
   try {
-    return location.hash.includes('unlock=') || HELD.some((key) => sessionStorage.getItem(key))
+    return (
+      location.hash.includes('unlock=') ||
+      !!sessionStorage.getItem('agentos.operatorSecret') ||
+      !!localStorage.getItem('agentos.operatorProof')
+    )
   } catch {
     return false
   }

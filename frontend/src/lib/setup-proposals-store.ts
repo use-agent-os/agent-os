@@ -26,6 +26,8 @@ export interface SetupResult {
   applied?: unknown
   restartRequired?: boolean
   restartReasons?: string[]
+  /** An undo's agents that were removed, by id: their workspace folders stay on disk. */
+  keptWorkspaces?: Record<string, string>
   error?: { code?: string; message?: string }
   reason?: string
 }
@@ -51,15 +53,23 @@ export interface SetupProposal {
    * requesting agent's own definition or routes. Only the console decides.
    */
   requiresConsole?: boolean
+  /** `revert` for the undo of an applied proposal; `revertOf` names that proposal. */
+  kind?: 'proposal' | 'revert'
+  revertOf?: string | null
+  /** Set on an applied proposal once an undo was applied: the undo's id. */
+  revertedBy?: string | null
   /**
-   * Who decided: an operator connection (`surface` `control`, ...), or a chat
+   * Who decided: an operator connection (`surface` `control`, ...), a chat
    * approver (`surface` `channel` / `channel_code`, with the channel entry's name
-   * and the approver's platform user id).
+   * and the approver's platform user id), or the gateway applying the operator's
+   * own request at once (`surface` `auto`, with `origin`: the surface that turn
+   * came from).
    */
   decidedBy: {
     kind?: string
     connId?: string
     surface?: string
+    origin?: string
     channel?: string
     senderId?: string
   } | null

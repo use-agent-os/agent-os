@@ -27,12 +27,14 @@ beforeEach(() => {
 afterEach(() => history.replaceState(null, '', '/'))
 
 describe('what this tab holds', () => {
-  it('keeps the secret and the session proof in sessionStorage only', () => {
+  it('keeps the secret per tab and the remembered proof across tabs and restarts', () => {
     storeOperatorSecret('s3cret')
     storeOperatorProof('proof-1')
     expect(sessionStorage.getItem('agentos.operatorSecret')).toBe('s3cret')
-    expect(sessionStorage.getItem('agentos.operatorProof')).toBe('proof-1')
-    expect(JSON.stringify({ ...localStorage })).not.toMatch(/s3cret|proof-1/)
+    expect(localStorage.getItem('agentos.operatorProof')).toBe('proof-1')
+    // The rotating secret never reaches durable storage; the proof never sits in the tab's.
+    expect(JSON.stringify({ ...localStorage })).not.toContain('s3cret')
+    expect(JSON.stringify({ ...sessionStorage })).not.toContain('proof-1')
     expect(operatorAuthFor('ws://127.0.0.1:18791/ws', PAGE)).toEqual({
       operatorSecret: 's3cret',
       operatorProof: 'proof-1',
@@ -104,9 +106,11 @@ describe('the unlock link', () => {
     const rpc = rpcFor(`ws://${location.host}/ws`, () => ({ proof: 'tab-proof' }))
     const hello = { auth: { operator: { proved: false, via: 'unbound', presented: false } } }
     expect(await redeemUnlockNonce(rpc as never, 'nonce-1', hello)).toBe(true)
-    expect(rpc.calls).toEqual([['operator.unlock.redeem', { nonce: 'nonce-1' }]])
+    expect(rpc.calls).toEqual([
+      ['operator.unlock.redeem', { nonce: 'nonce-1', label: expect.stringMatching(/\S/) }],
+    ])
     expect(readOperatorProof()).toBe('tab-proof')
-    expect(JSON.stringify({ ...sessionStorage })).not.toContain('nonce-1')
+    expect(JSON.stringify({ ...sessionStorage, ...localStorage })).not.toContain('nonce-1')
     expect(unlockState(useOperatorStanding.getState())).toBe('proved')
     // A late listener re-reading the same hello must not undo the grant.
     noteOperatorHello(hello)
@@ -190,7 +194,7 @@ describe('connectUnlocked', () => {
     expect(handlers).toHaveLength(1)
     rpc.currentUrl = url
     handlers[0]?.({})
-    expect(calls).toEqual([['operator.unlock.redeem', { nonce: 'n1' }]])
+    expect(calls).toEqual([['operator.unlock.redeem', { nonce: 'n1', label: expect.any(String) }]])
     expect(handlers).toHaveLength(0)
   })
 })

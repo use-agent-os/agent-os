@@ -8,7 +8,14 @@ import { SetupProposalCard } from './SetupProposalCard'
 export function SetupProposalDock({ sessionKey }: { sessionKey: string }) {
   const items = useSetupProposals((s) => s.items)
   const supported = useSetupProposals((s) => s.supported)
-  const mine = useMemo(() => proposalsForSession(items, sessionKey).slice(-3), [items, sessionKey])
+  const mine = useMemo(
+    () =>
+      proposalsForSession(items, sessionKey)
+        // The operator's own undo reads on the card it undid, not as a second card.
+        .filter((p) => !(p.kind === 'revert' && items[p.revertOf ?? '']?.revertedBy === p.id))
+        .slice(-3),
+    [items, sessionKey],
+  )
   if (!supported || mine.length === 0) return null
   return (
     <section className="sp-dock" aria-label={t('proposal.dock')}>

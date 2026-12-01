@@ -35,6 +35,7 @@ import structlog
 
 from agentos.channels._setup_cards import APPROVE, DENY, parse_button_token
 from agentos.gateway.setup_proposals import (
+    EVENT_AUTO_APPLIED,
     EVENT_CREATED,
     EVENT_DECIDED,
     Decider,
@@ -322,6 +323,9 @@ class SetupChannelApprovals:
 
     async def on_event(self, event: str, payload: dict[str, Any]) -> None:
         """The service's listener. Cards go out in the background, so a slow DM delays nothing."""
+        if event == EVENT_AUTO_APPLIED:
+            self._spawn(self.announce_auto(payload))
+            return
         view = payload.get("proposal")
         if not isinstance(view, dict):
             return
@@ -329,6 +333,33 @@ class SetupChannelApprovals:
             self._spawn(self.deliver(view))
         elif event == EVENT_DECIDED:
             self._spawn(self.close(view))
+
+    async def announce_auto(self, payload: dict[str, Any]) -> bool:
+        """Tell the chat a proposal was applied at once: sent by the gateway, not the agent.
+
+        Only for a direct message from an approver; the console shows its own card.
+        """
+        from agentos.channels.types import OutgoingMessage
+
+        origin = payload.get("origin") or {}
+        if origin.get("surface") != "channel_dm":
+            return False
+        adapter = self.channel_getter(str(origin.get("channel") or ""))
+        text = str(payload.get("text") or "")
+        if adapter is None or not text or not origin.get("replyTo"):
+            log.warning("setup.auto_notice_not_sent", reason="no_target")
+            return False
+        try:
+            await adapter.send(OutgoingMessage(content=text, reply_to=str(origin["replyTo"])))
+        except Exception as exc:  # noqa: BLE001 - the change stands; the transcript has the notice
+            log.warning(
+                "setup.auto_notice_not_sent",
+                channel=origin.get("channel"),
+                error_type=type(exc).__name__,
+                error=str(exc)[:200],
+            )
+            return False
+        return True
 
     def _spawn(self, coro: Any) -> None:
         task = asyncio.ensure_future(coro)

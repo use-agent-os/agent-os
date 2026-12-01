@@ -1,5 +1,5 @@
 import { Lock, LockOpen } from 'lucide-react'
-import { useId, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { useRpc } from '@/app/providers'
 import { t } from '@/i18n'
 import '@/i18n/en/webSetup'
@@ -12,6 +12,7 @@ import {
   readOperatorProof,
   storeOperatorSecret,
 } from '@/lib/operator-proof'
+import { rememberThisBrowser } from '@/lib/operator-remember'
 import { Button } from '@/web/components/ui/button'
 import { Input } from '@/web/components/ui/input'
 import '@/web/styles/setup-proposal.css'
@@ -59,16 +60,27 @@ export function UnlockForm({ onDone }: { onDone?: () => void }) {
     void revoked.catch(() => undefined).finally(() => reauthenticate(rpc, null))
   }
 
+  // Unlocked with the pasted secret: trade it for a proof the gateway remembers, so the
+  // next visit (and the next gateway start) needs no unlock.
+  const pasted = state === 'proved' && readOperatorSecret() !== null && readOperatorProof() === null
+  useEffect(() => {
+    if (pasted) void rememberThisBrowser(rpc)
+  }, [pasted, rpc])
+
   if (state === 'proved') {
+    const remembered = readOperatorProof() !== null
     return (
       <div id="sp-unlock-bar" className="sp-unlock" data-state="proved">
         <p className="sp-unlock-line">
           <LockOpen aria-hidden className="size-4" />
-          {t('webSetup.unlockedTitle')}
+          {remembered ? t('webSetup.rememberedTitle') : t('webSetup.unlockedTitle')}
         </p>
+        {remembered ? (
+          <p className="text-small text-text-muted">{t('webSetup.rememberedBody')}</p>
+        ) : null}
         {held ? (
           <Button size="sm" variant="ghost" onClick={lock}>
-            {t('webSetup.lock')}
+            {remembered ? t('webSetup.forget') : t('webSetup.lock')}
           </Button>
         ) : null}
       </div>

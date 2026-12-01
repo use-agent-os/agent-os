@@ -52,6 +52,7 @@ export const webSetup = defineNamespace('webSetup', {
   opBindingRemove: 'Remove a chat route',
   opAgentSet: 'Change an agent',
   opSessionAccessSet: 'Change session access',
+  opRevert: 'Undo an applied setup change',
   opUnknown: 'Unknown operation',
   notWritten: 'not in the exact changes',
   notWrittenHint:
@@ -112,7 +113,7 @@ export const webSetup = defineNamespace('webSetup', {
   unlock: 'Unlock approvals',
   unlockTitle: 'Unlock approvals',
   unlockBody:
-    'Run agentos console --unlock in your terminal and open the single-use link it prints, or paste the gateway’s operator secret. It stays in this tab (session storage) and is sent only over the WebSocket.',
+    'Run agentos console --unlock in your terminal and open the single-use link it prints, or paste the gateway’s operator secret. You unlock once: this browser is remembered, and the secret is sent only over the WebSocket.',
   unlockWhere:
     'The secret is the file wallets/operator.secret in the AgentOS state folder. A link works once and for two minutes.',
   unlockLink: 'Unlock approvals to decide this',
@@ -134,9 +135,58 @@ export const webSetup = defineNamespace('webSetup', {
   unlockRetry: 'Try again',
   unlockedTitle: 'Approvals are unlocked',
   lock: 'Lock again',
+  rememberedTitle: 'This browser is remembered',
+  rememberedBody:
+    'It stays unlocked across gateway restarts, until you forget it or leave it unused for the remembered period (Settings › Approvals). Anything running as your user on this computer can read this browser’s storage.',
+  forget: 'Forget',
+  forgetting: 'Forgetting…',
+  forgetFailed: "Couldn't forget it: {message}",
+  rememberedHeading: 'Remembered browsers',
+  rememberedHint:
+    'Browsers you unlocked once stay unlocked until {days} days after their last use. Forget one to lock it; agentos console --lock-all forgets every one.',
+  rememberedNone: 'No browser is remembered.',
+  rememberedThis: 'This browser',
+  rememberedLastUsed: 'Last used {time}',
+  rememberedExpires: 'Remembered until {date}',
+  rememberedUnavailable:
+    'Unlock approvals in this browser to see and forget the remembered browsers.',
+  rememberedLoadFailed: "Couldn't load the remembered browsers: {message}",
   editLocked: 'Unlock to edit',
   editLockedAgents:
     'Unlock approvals to edit agents: this browser has not proved it is the operator.',
+
+  // Settings: [setup]
+  autoApplyTitle: 'Setup requests from chat',
+  autoApplyLabel: 'Apply my own setup requests at once',
+  autoApplyHelp:
+    'operator: when you ask an agent to set something up in your own chat and it runs with full access, the change applies at once and you can undo it. A change to an agent’s own access, or one that widens session access, still waits for one click. all: those apply at once too, from this console, the desktop app or the terminal (never from a chat). never: every change waits for your approval.',
+  rememberDaysLabel: 'Remember an unlocked browser for (days)',
+  rememberDaysHelp:
+    'How long a browser you unlocked stays unlocked after its last use (1 to 90). Using it again starts the clock over, but a browser is locked again 90 days after you unlocked it, however often it is used.',
+
+  // Applied at once (the operator's own request)
+  appliedTitle: 'Applied',
+  appliedCardLabel: 'Setup applied at once: {status}',
+  appliedFrom: 'You asked {agent} in {where}; it applied this at once.',
+  whereConsole: 'this console',
+  whereDesktop: 'the desktop app',
+  whereCli: 'the terminal',
+  whereChannel: 'a chat with the bot',
+  appliedChanges: 'What changed',
+  appliedUndoHint: 'Undo puts the previous settings back, as long as nothing else changed them.',
+  undo: 'Undo',
+  undoing: 'Undoing…',
+  undoLocked: 'Unlock approvals to undo',
+  undoneTitle: 'Undone',
+  undoneBody: 'The previous settings are back.',
+  undoneByRequest: 'Undid {id}.',
+  undoKept: 'Workspace folders stay on disk: {paths}',
+  undoFailed: "Couldn't undo: {message}",
+  undoConflictTitle: 'This can’t be undone',
+  undoConflictBody:
+    'The configuration changed since, and undoing would overwrite that. Change it back by hand or ask the agent for the setup you want now.',
+  undoNotRevertable: 'Only an applied change that was not already undone can be undone.',
+  appliedAskedTo: 'Ask the agent to undo it, or press Undo.',
 
   // Chat channels
   consoleOnlyTitle: 'Approve here: chat channels can’t approve this',

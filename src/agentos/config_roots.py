@@ -38,6 +38,8 @@ OPERATOR_ONLY_CONFIG_ROOTS: tuple[str, ...] = (
     # Tool allow/deny, the HTTP tools.invoke surface, SSRF exceptions.
     "tools",
     "permissions",
+    # Whether an agent's setup change applies at once or waits for approval.
+    "setup",
     "sandbox",
     "auth",
     "safety",
@@ -153,6 +155,10 @@ OPERATOR_ONLY_ENTRY_FIELDS: dict[str, tuple[str, ...]] = {
 UNBOUND_REFUSED_CONFIG_ROOTS: tuple[str, ...] = (
     "trading",
     "gateway_control",
+    # ``auto_apply`` and ``console_remember_days``: whether an agent's setup change applies
+    # at once, and how long a browser stays unlocked. A connection that has not proved the
+    # operator (``unbound``, or an agent that lost its token) must not loosen either.
+    "setup",
 )
 
 #: Roots an agent may only change through a setup proposal, refused to *every*

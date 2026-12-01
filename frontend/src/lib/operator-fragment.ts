@@ -11,6 +11,7 @@ import {
   useOperatorStanding,
 } from '@/lib/operator-standing'
 import { operatorAuthFor, proofAllowedFor, storeOperatorProof } from '@/lib/operator-proof'
+import { browserLabel } from '@/lib/operator-remember'
 import type { WsRpcClient } from '@/lib/ws-rpc'
 
 const FRAGMENT = 'unlock'
@@ -33,8 +34,8 @@ export function takeUnlockNonce(): string | null {
 
 /**
  * Spend the nonce on this connection: the gateway makes it the operator's and
- * returns the session proof this tab keeps for reconnects. Never sent to a
- * gateway other than the console's own.
+ * returns the session proof this browser remembers for every later connect.
+ * Never sent to a gateway other than the console's own.
  */
 export async function redeemUnlockNonce(
   rpc: Pick<WsRpcClient, 'call' | 'currentUrl'>,
@@ -49,7 +50,10 @@ export async function redeemUnlockNonce(
     return false
   }
   try {
-    const res = await rpc.call<{ proof?: string }>('operator.unlock.redeem', { nonce })
+    const res = await rpc.call<{ proof?: string }>('operator.unlock.redeem', {
+      nonce,
+      label: browserLabel(),
+    })
     if (typeof res?.proof === 'string' && res.proof) storeOperatorProof(res.proof)
     noteOperatorGranted()
     return true

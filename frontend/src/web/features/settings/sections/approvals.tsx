@@ -8,9 +8,10 @@ import {
   SlidersHorizontal,
   Zap,
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webSetAccess'
+import '@/i18n/en/webSetup'
 import { gate, requireConnection, type Gate } from '@/lib/disabled-reason'
 import { cn } from '@/lib/utils'
 import {
@@ -37,6 +38,10 @@ import { useConfigEditor } from '../config-editor'
 import { ConfigField, useRegisterFields } from '../fields'
 import { SaveBar } from '../SaveBar'
 import { Disclosure, Notice } from '../ui'
+
+const RememberedBrowsers = lazy(async () => ({
+  default: (await import('@/web/features/setup/RememberedBrowsers')).RememberedBrowsers,
+}))
 
 // Settings › Approvals (overhaul-control-ui 7.7, Appendix A "Approvals"): the
 // global default mode (gateway config, explicit save), the approval strategy
@@ -325,6 +330,8 @@ export function ApprovalsSection() {
     { id: 'permissions.cron_default_mode', label: t('webSetAccess.apCronMode') },
     { id: 'approvals.strategy', label: t('webSetAccess.apStrategyTitle') },
     { id: 'approvals.elevated', label: t('webSetAccess.apElevatedTitle') },
+    { id: 'setup.auto_apply', label: t('webSetup.autoApplyLabel') },
+    { id: 'approvals.remembered', label: t('webSetup.rememberedHeading') },
   ])
 
   // The monitor publishes the strategy and pending list; refresh on entry.
@@ -361,6 +368,41 @@ export function ApprovalsSection() {
           disabled={configDisabled}
         />
         <GateReason gate={write} className="pb-2" />
+      </section>
+      <section aria-labelledby="approvals-setup" className="set-card flex flex-col pb-2">
+        <SectionHeader
+          id="approvals-setup"
+          title={t('webSetup.autoApplyTitle')}
+          icon={<Zap />}
+          className="mb-1"
+        />
+        <ConfigField
+          editor={editor}
+          path="setup.auto_apply"
+          label={t('webSetup.autoApplyLabel')}
+          help={t('webSetup.autoApplyHelp')}
+          type={{ kind: 'enum', options: ['operator', 'all', 'never'] }}
+          disabled={configDisabled}
+        />
+        <ConfigField
+          editor={editor}
+          path="setup.console_remember_days"
+          label={t('webSetup.rememberDaysLabel')}
+          help={t('webSetup.rememberDaysHelp')}
+          type={{ kind: 'number' }}
+          disabled={configDisabled}
+        />
+      </section>
+      <section aria-labelledby="approvals-remembered" className="set-card flex flex-col gap-2 pb-3">
+        <SectionHeader
+          id="approvals-remembered"
+          title={t('webSetup.rememberedHeading')}
+          icon={<ShieldCheck />}
+          className="mb-1"
+        />
+        <Suspense fallback={null}>
+          <RememberedBrowsers />
+        </Suspense>
       </section>
       <StrategySetting write={write} />
       <ElevatedSetting globalMode={savedDefault} />

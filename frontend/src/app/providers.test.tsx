@@ -138,7 +138,7 @@ describe('AppProviders connection settings', () => {
 
   it('sends the operator proof to the console’s own loopback gateway, and only there', async () => {
     stubFetchOk()
-    sessionStorage.setItem('agentos.operatorProof', 'tab-proof')
+    localStorage.setItem('agentos.operatorProof', 'tab-proof')
     sessionStorage.setItem('agentos.operatorSecret', 's3cret')
     setLocation('http://127.0.0.1:18791/control/')
     const own = renderProviders()
@@ -161,7 +161,7 @@ describe('AppProviders connection settings', () => {
 
   it('does not send the proof when the page is not the gateway’s own origin', async () => {
     stubFetchOk() // ws://127.0.0.1:18791 while the page is localhost:3000 (a dev server)
-    sessionStorage.setItem('agentos.operatorProof', 'tab-proof')
+    localStorage.setItem('agentos.operatorProof', 'tab-proof')
     renderProviders()
     await waitFor(() =>
       expect(connectMock).toHaveBeenCalledWith('ws://127.0.0.1:18791/ws', undefined),
@@ -181,9 +181,12 @@ describe('AppProviders connection settings', () => {
     const hello = onMock.mock.calls.filter(([event]) => event === '_hello').map(([, h]) => h)
     hello.forEach((handler) => handler({ auth: { operator: { proved: false, via: 'unbound' } } }))
     await waitFor(() =>
-      expect(callMock).toHaveBeenCalledWith('operator.unlock.redeem', { nonce: 'one-shot' }),
+      expect(callMock).toHaveBeenCalledWith('operator.unlock.redeem', {
+        nonce: 'one-shot',
+        label: expect.any(String),
+      }),
     )
-    await waitFor(() => expect(sessionStorage.getItem('agentos.operatorProof')).toBe('tab-proof'))
+    await waitFor(() => expect(localStorage.getItem('agentos.operatorProof')).toBe('tab-proof'))
     expect(
       callMock.mock.calls.filter(([method]) => method === 'operator.unlock.redeem'),
     ).toHaveLength(1)

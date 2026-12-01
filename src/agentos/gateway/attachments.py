@@ -169,10 +169,14 @@ def register_attachment_routes(
                 status_code=409,
             )
 
+        from agentos.gateway.download_grants import SANDBOX_HEADERS
+
         return FileResponse(
             path,
             media_type=_safe_media_type(request.query_params.get("mime")),
             filename=_safe_download_name(request.query_params.get("name")),
+            # Served from the console's own origin: never as a page that could read its storage.
+            headers=dict(SANDBOX_HEADERS),
         )
 
     app.router.routes.append(

@@ -117,3 +117,29 @@ def test_artifact_download_reports_not_found_and_integrity_errors(tmp_path: Path
 
     assert missing.status_code == 404
     assert mismatch.status_code == 409
+
+
+def test_artifact_download_never_serves_a_page_from_the_console_origin(tmp_path: Path) -> None:
+    """An agent-published HTML file must not run as a script-capable page next to the console."""
+    pytest.importorskip("starlette.testclient")
+    from starlette.testclient import TestClient
+
+    ref = ArtifactStore(tmp_path).publish_bytes(
+        b"<script>1</script>",
+        session_id="session-1",
+        session_key="agent:main:webchat:ok",
+        name="page.html",
+        mime="text/html",
+        source="publish_artifact",
+    )
+
+    with TestClient(_app(tmp_path)) as client:
+        response = client.get(
+            f"/api/v1/artifacts/{ref.id}?sessionKey=agent:main:webchat:ok",
+            headers={"Authorization": "Bearer secret"},
+        )
+
+    assert response.status_code == 200
+    assert response.headers["content-disposition"].startswith("attachment")
+    assert response.headers["content-security-policy"] == "default-src 'none'; sandbox"
+    assert response.headers["x-content-type-options"] == "nosniff"

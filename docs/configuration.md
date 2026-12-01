@@ -1665,6 +1665,34 @@ agentos acp doctor
 
 Changes apply after a gateway restart. Read: [`acp-agents.md`](acp-agents.md)
 
+## Setup
+
+```toml
+[setup]
+auto_apply = "operator"        # "operator" | "all" | "never"
+console_remember_days = 30     # 1-90
+```
+
+`auto_apply` decides what happens to a `propose_setup` request from chat (an agent
+asking to create agents, a team, a chat route, session access). With `"operator"` (the
+default), the operator's own request is **applied at once** and can be undone: the turn
+was started by the operator themself on a proved surface (the desktop app, an unlocked
+web console, the CLI, or a direct message from a channel's `setup_approvers`) and the
+session runs with unrestricted authority (exec without approval, no sandbox, no tool
+policy, workspace lockdown, write-deny globs or restricting ceiling; see
+`[permissions]` below). Every other request waits for approval, and so does a change
+that only the console may decide (the requesting agent's own access or routes, or wider
+`session_access`): that stays a pending card, one click away. `"all"` also applies those
+at once from a console, desktop or CLI turn (never from a chat DM). `"never"` keeps
+approval for every change. Elevation `bypass` qualifies as unrestricted although it keeps
+the sensitive-path floor a shell cannot cross; see
+[`agents.md`](agents.md#applied-at-once). The gateway announces every automatic apply in
+the requesting session (and in the chat, for a direct message). `console_remember_days`
+is how long a browser you unlocked stays remembered after its last use (sliding, never
+more than 90 days after it was unlocked); see [`web-ui.md`](web-ui.md#remembered-browsers).
+`[setup]` is operator-only: an agent, or a console that has not proved the operator,
+cannot change it. See [`agents.md`](agents.md#set-up-agents-from-chat).
+
 ## Sandbox and Permissions
 
 Inspect or change posture:

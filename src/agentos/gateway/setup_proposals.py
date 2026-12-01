@@ -22,6 +22,7 @@ import json
 import secrets
 import time
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -30,16 +31,21 @@ import structlog
 
 from agentos.agents.registry import AgentRegistry
 from agentos.agents.roles import RoleApplication
+from agentos.agents.scope import resolve_agent_workspace_dir
 from agentos.agents.setup_ops import (
     Requester,
     SetupOperationError,
     affected_agents_and_channels,
     apply_operations,
+    apply_revert,
     assess_risks,
     config_changes,
+    created_agent_ids,
     parse_operations,
     refuse_secret_text,
     requires_console,
+    revert_conflicts,
+    revert_requires_console,
     rollback_seeded,
 )
 from agentos.gateway.bindings import binding_doctor_rows
@@ -49,6 +55,7 @@ from agentos.gateway.config_commit import (
     config_revision,
     pending_restart_metadata,
 )
+from agentos.gateway.setup_auto_apply import AutoApplyDecision, decide_auto_apply
 from agentos.health.evaluator import agent_binding_findings
 from agentos.health.model import HealthFinding
 
@@ -61,6 +68,7 @@ STATUSES: tuple[str, ...] = ("pending", "approved", "denied", "expired", "failed
 
 EVENT_CREATED = "setup.proposal.created"
 EVENT_DECIDED = "setup.proposal.decided"
+EVENT_AUTO_APPLIED = "setup.proposal.auto_applied"
 
 #: The deciders that come from a chat channel: a button press and a typed code.
 CHANNEL_SURFACES = frozenset({"channel", "channel_code"})
@@ -69,6 +77,11 @@ CONSOLE_REQUIRED_MESSAGE = (
     "approve it in the console"
 )
 STALE_MESSAGE = "the config changed after this was filed; ask the agent to propose again"
+MAX_UNDO_LIST = 6
+
+#: Set while the service applies a proposal at once: the ordinary decision notice is held back,
+#: and :meth:`SetupProposalService._apply_at_once` posts its own (:func:`_auto_notice`).
+_QUIET: ContextVar[bool] = ContextVar("setup_proposals_quiet", default=False)
 
 #: ``emit(event, payload)``; may be a coroutine function. The gateway wires it to
 #: the Control connections; a channel worker can add its own listener here.
@@ -95,9 +108,14 @@ class Decider:
     #: the platform user id of the approver. The console and RPC deciders leave both unset.
     channel: str | None = None
     sender_id: str | None = None
+    #: For ``surface == "auto"``: the surface the operator's own turn came from
+    #: (``console``, ``desktop``, ``cli`` or ``channel_dm``).
+    origin: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         wire: dict[str, Any] = {"kind": "operator", "connId": self.conn_id, "surface": self.surface}
+        if self.origin is not None:
+            wire["origin"] = self.origin
         if self.channel is not None:
             wire["channel"] = self.channel
             wire["senderId"] = self.sender_id
@@ -123,6 +141,7 @@ def proposal_hash(
     base_revision: str,
     requester: dict[str, Any],
     requires_console: bool = False,
+    revert_of: str | None = None,
 ) -> str:
     """The content hash an approval must present: everything the operator was shown.
 
@@ -149,6 +168,8 @@ def proposal_hash(
     }
     if requires_console:
         payload["requiresConsole"] = True
+    if revert_of:
+        payload["revertOf"] = revert_of
     text = json.dumps(payload, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -163,6 +184,7 @@ def _hash_of_row(row: dict[str, Any]) -> str:
         base_revision=row["base_revision"],
         requester=row["requester"],
         requires_console=bool(row.get("requires_console")),
+        revert_of=row.get("revert_of"),
     )
 
 
@@ -184,6 +206,9 @@ def _view(row: dict[str, Any]) -> dict[str, Any]:
         "changes": row["changes"],
         "risks": row["risks"],
         "requiresConsole": bool(row.get("requires_console")),
+        "kind": row.get("kind") or "proposal",
+        "revertOf": row.get("revert_of"),
+        "revertedBy": row.get("reverted_by"),
         "affected": row["affected"],
         "requester": row["requester"],
         "baseRevision": row["base_revision"],
@@ -206,6 +231,38 @@ _FAILURE_REASONS: dict[str, str] = {
 }
 
 
+def _auto_notice(row: dict[str, Any], *, for_agent: bool) -> str:
+    """The gateway's own words for a proposal it applied at once.
+
+    Fixed text plus the proposal id and counts, never the agent's summary or error text. It is
+    posted whatever the agent says afterwards, so a change cannot go unannounced.
+    """
+    if row["status"] != "applied":
+        text = _notice(row)
+        return text if for_agent else text.removeprefix("AgentOS notice, not a request: ")
+    pid = row["id"]
+    result = row.get("result") or {}
+    count = len(result.get("applied") or [])
+    restart = " It needs a gateway restart to take effect." if result.get("restartRequired") else ""
+    if row.get("kind") == "revert":
+        body = (
+            f"setup proposal {row.get('revert_of')} was undone at once at your request. "
+            f"Its changes were reverted.{restart}"
+        )
+        return (
+            f"AgentOS notice, not a request: {body} Tell the user the outcome."
+            if for_agent
+            else f"AgentOS: {body}"
+        )
+    body = (
+        f"setup proposal {pid} was applied at once at your request ({count} change(s)).{restart} "
+        f"To undo it, press Undo in the console or ask to undo proposal {pid}."
+    )
+    if for_agent:
+        return f"AgentOS notice, not a request: {body} Tell the user the outcome."
+    return f"AgentOS: {body}"
+
+
 def _notice(row: dict[str, Any]) -> str:
     """The message posted into the requesting session. It states a fact; it asks for nothing.
 
@@ -216,6 +273,32 @@ def _notice(row: dict[str, Any]) -> str:
     pid = row["id"]
     status = row["status"]
     result = row.get("result") or {}
+    if row.get("kind") == "revert":
+        original = row.get("revert_of")
+        if status == "applied":
+            restart = (
+                " The change needs a gateway restart to take effect."
+                if result.get("restartRequired")
+                else ""
+            )
+            return (
+                f"AgentOS notice, not a request: the operator undid setup proposal {original}. "
+                f"Its changes were reverted.{restart} Tell the user the outcome."
+            )
+        if status == "denied":
+            return (
+                f"AgentOS notice, not a request: the operator declined to undo setup proposal "
+                f"{original}. Nothing changed. Tell the user."
+            )
+        if status == "expired":
+            return (
+                f"AgentOS notice, not a request: the request to undo setup proposal {original} "
+                "expired without a decision. Nothing changed."
+            )
+        return (
+            f"AgentOS notice, not a request: undoing setup proposal {original} did not happen. "
+            "Nothing changed. Tell the user why."
+        )
     if status == "applied":
         restart = (
             " The change needs a gateway restart to take effect."
@@ -282,8 +365,15 @@ class SetupProposalService:
         agent_id: str,
         session_key: str | None,
         caller_kind: str | None,
+        tool_context: Any = None,
     ) -> dict[str, Any]:
-        """File a proposal. Raises :class:`SetupProposalError`; never writes config."""
+        """File a proposal. Raises :class:`SetupProposalError`.
+
+        It writes config only when the gateway decides, from *tool_context* (the turn's own
+        context, never the agent's words), that the operator's own request applies at once
+        (:mod:`agentos.gateway.setup_auto_apply`); then the returned view is the applied (or
+        failed) proposal. The view carries ``auto``: the decision and, when it waits, why.
+        """
         text = " ".join(str(summary or "").split())
         if not text:
             raise SetupProposalError(
@@ -321,12 +411,14 @@ class SetupProposalService:
                 details={"findings": preview.new_errors},
             )
 
+        decision = self._decide_auto(tool_context, preview.requires_console)
         base_revision = config_revision(self.registry.config)
         requester_wire = {"agentId": agent_id, "sessionKey": session_key, "callerKind": caller_kind}
         proposal_id = f"sp_{secrets.token_hex(8)}"
         row: dict[str, Any] = {
             "id": proposal_id,
             "status": "pending",
+            "kind": "proposal",
             "summary": text,
             "operations": operations,
             "changes": preview.changes,
@@ -356,8 +448,6 @@ class SetupProposalService:
                 f"{agent_id} already has {MAX_PENDING_PER_AGENT} pending proposals (the limit is "
                 f"{MAX_PENDING_PER_AGENT}); wait for the operator to decide one",
             )
-        view = _view(row)
-        await self._emit(EVENT_CREATED, {"proposal": view})
         log.info(
             "setup.proposal.created",
             proposal_id=proposal_id,
@@ -365,8 +455,100 @@ class SetupProposalService:
             session_key=session_key,
             caller_kind=caller_kind,
             operations=len(operations),
+            auto_apply=decision.reason,
         )
+        if decision.apply:
+            return await self._apply_at_once(row, decision)
+        view = _view(row)
+        await self._emit(EVENT_CREATED, {"proposal": view})
+        view["auto"] = {
+            "decision": "pending",
+            "reason": decision.reason,
+            "reasonText": decision.pending_text(),
+        }
         return view
+
+    def _decide_auto(self, tool_context: Any, requires_console_flag: bool) -> AutoApplyDecision:
+        mode = str(getattr(getattr(self.registry.config, "setup", None), "auto_apply", "operator"))
+        return decide_auto_apply(tool_context, mode=mode, requires_console=requires_console_flag)
+
+    async def _apply_at_once(
+        self, row: dict[str, Any], decision: AutoApplyDecision
+    ) -> dict[str, Any]:
+        """Apply a filed proposal as the operator's own request: the same path as an approval.
+
+        The decider records ``surface = "auto"`` and the surface the operator's turn came from.
+        The requesting agent reads the outcome in its tool result, so nothing is posted to its
+        transcript. A refusal on the way (stale revision, doctor gate, a change that no longer
+        applies) leaves the proposal ``failed`` and nothing written.
+        """
+        origin = decision.origin
+        assert origin is not None
+        decider = Decider(
+            conn_id=f"auto:{origin.surface}",
+            surface="auto",
+            channel=origin.channel,
+            sender_id=origin.sender_id,
+            origin=origin.surface,
+        )
+        token = _QUIET.set(True)
+        try:
+            try:
+                view = await self.approve(
+                    row["id"], content_hash=row["content_hash"], decider=decider
+                )
+            except SetupProposalError as exc:
+                log.info("setup.proposal.auto_refused", proposal_id=row["id"], code=exc.code)
+                view = _view(await self._load(row["id"]))
+        finally:
+            _QUIET.reset(token)
+        if view["status"] in ("applied", "failed"):
+            await self._announce_auto(view, origin)
+        auto: dict[str, Any] = {"decision": "applied", "reason": decision.reason}
+        if view["status"] == "failed":
+            code = (view["result"] or {}).get("error", {}).get("code")
+            auto["failure"] = _FAILURE_REASONS.get(str(code), "it could not be applied")
+        view["auto"] = auto
+        return view
+
+    async def _announce_auto(self, view: dict[str, Any], origin: Any) -> None:
+        """Post the gateway's notice for an automatic apply: transcript, and a DM's chat.
+
+        Both are the gateway's doing, not the agent's reply: the agent may say nothing, or
+        something else. The transcript entry lands in the requesting session; for a chat
+        direct message the listeners (the channel layer) also send it to that chat.
+        """
+        session_key = (view.get("requester") or {}).get("sessionKey")
+        manager = self._session_manager
+        if session_key and manager is not None:
+            try:
+                await manager.inject_message(
+                    session_key,
+                    _auto_notice(view, for_agent=True),
+                    provenance={
+                        "kind": "internal_system",
+                        "source": "setup_proposal",
+                        "proposal_id": view["id"],
+                        "status": view["status"],
+                        "auto": True,
+                    },
+                )
+            except Exception as exc:  # the change stands even if the notice cannot land
+                log.warning("setup.proposal.notice_failed", proposal_id=view["id"], error=str(exc))
+        await self._emit(
+            EVENT_AUTO_APPLIED,
+            listeners_only=True,
+            payload={
+                "proposal": view,
+                "origin": {
+                    "surface": origin.surface,
+                    "channel": origin.channel,
+                    "senderId": origin.sender_id,
+                    "replyTo": origin.reply_to,
+                },
+                "text": _auto_notice(view, for_agent=False),
+            },
+        )
 
     # ── Reading ──────────────────────────────────────────────────────────────
 
@@ -401,7 +583,10 @@ class SetupProposalService:
                 f"proposal {proposal_id} is already {row['status']}",
                 details={"status": row["status"]},
             )
-        if row.get("requires_console") and decider.surface in CHANNEL_SURFACES:
+        if row.get("requires_console") and (
+            decider.surface in CHANNEL_SURFACES
+            or (decider.surface == "auto" and decider.origin == "channel_dm")
+        ):
             raise SetupProposalError("console_required", CONSOLE_REQUIRED_MESSAGE)
         recomputed = _hash_of_row(row)
         if not (
@@ -443,17 +628,30 @@ class SetupProposalService:
         preview = await self._verified_preview(row, requester, from_status="approved")
 
         seeded: list[RoleApplication] = []
+        reverting = await self._revert_target(row)
+        kept: dict[str, str] = {}
+        if reverting is not None:
+            kept = {
+                agent_id: str(resolve_agent_workspace_dir(agent_id, self.registry.config))
+                for agent_id in created_agent_ids(reverting["changes"])
+            }
         try:
             # The batch restores the config if its write fails; rollback_seeded
             # removes the role workspaces the same failure would otherwise leave.
             async with self.registry.batch(expected_revision=row["base_revision"]):
-                applied = await apply_operations(
-                    self.registry,
-                    row["operations"],
-                    requester=requester,
-                    seeded=seeded,
-                    workspace_root=self._workspace_root,
-                )
+                if reverting is not None:
+                    removed = await apply_revert(self.registry, reverting["changes"])
+                    applied = [
+                        {"op": "revert", "revertOf": reverting["id"], "removedAgents": removed}
+                    ]
+                else:
+                    applied = await apply_operations(
+                        self.registry,
+                        row["operations"],
+                        requester=requester,
+                        seeded=seeded,
+                        workspace_root=self._workspace_root,
+                    )
         except Exception as exc:
             rollback_seeded(seeded)
             log.warning("setup.proposal.apply_failed", proposal_id=proposal_id, error=str(exc))
@@ -471,6 +669,9 @@ class SetupProposalService:
             "restartReasons": reasons,
             "warnings": preview.warnings,
         }
+        if reverting is not None:
+            result["keptWorkspaces"] = kept
+            await self._storage.mark_setup_reverted(reverting["id"], row["id"], self._now())
         view = await self._finish(
             row,
             from_status="approved",
@@ -517,6 +718,202 @@ class SetupProposalService:
         )
         log.info("setup.proposal.denied", proposal_id=proposal_id, decided_by=decider.to_dict())
         return view
+
+    # ── Undo ─────────────────────────────────────────────────────────────────
+
+    async def propose_revert(
+        self,
+        original_id: str,
+        *,
+        agent_id: str,
+        session_key: str | None,
+        caller_kind: str | None,
+        tool_context: Any = None,
+    ) -> dict[str, Any]:
+        """The agent asks to undo an applied proposal; the same auto-apply rules decide it.
+
+        An agent may undo only a proposal it requested itself: another agent's change is the
+        operator's to take back, and a pending undo filed here would otherwise stand in the
+        way of the operator's own Undo.
+        """
+        original = await self._load(str(original_id).strip())
+        if str(original.get("requester_agent_id")) != agent_id:
+            raise SetupProposalError(
+                "not_revertable",
+                f"proposal {original['id']} was requested by another agent; "
+                "only the operator can undo it",
+            )
+        requester = Requester(agent_id=agent_id, session_key=session_key, caller_kind=caller_kind)
+        row, preview = await self._build_revert(str(original_id).strip(), requester)
+        decision = self._decide_auto(tool_context, preview.requires_console)
+        await self._store(row, agent_id)
+        log.info(
+            "setup.proposal.created",
+            proposal_id=row["id"],
+            agent_id=agent_id,
+            session_key=session_key,
+            caller_kind=caller_kind,
+            revert_of=row["revert_of"],
+            auto_apply=decision.reason,
+        )
+        if decision.apply:
+            return await self._apply_at_once(row, decision)
+        view = _view(row)
+        await self._emit(EVENT_CREATED, {"proposal": view})
+        view["auto"] = {
+            "decision": "pending",
+            "reason": decision.reason,
+            "reasonText": decision.pending_text(),
+        }
+        return view
+
+    async def revert(self, original_id: str, *, decider: Decider) -> dict[str, Any]:
+        """The operator undoes an applied proposal now: file the revert and apply it.
+
+        Refused, with the paths named, when the config changed since in a way the undo
+        would overwrite. The undo is a proposal of its own, linked to the original.
+        """
+        original = await self._load(original_id)
+        requester = _requester_of(original)
+        live = await self._storage.find_setup_revert(original_id)
+        if live is not None and live["status"] == "pending":
+            # An undo an agent filed and nobody decided: the operator's own Undo replaces it.
+            await self.deny(
+                live["id"], reason="superseded by the operator's own undo", decider=decider
+            )
+        row, _preview = await self._build_revert(original_id, requester)
+        await self._store(row, requester.agent_id, enforce_room=False)
+        log.info(
+            "setup.proposal.created",
+            proposal_id=row["id"],
+            agent_id=requester.agent_id,
+            revert_of=original_id,
+            decided_by=decider.to_dict(),
+        )
+        return await self.approve(row["id"], content_hash=row["content_hash"], decider=decider)
+
+    async def _build_revert(
+        self, original_id: str, requester: Requester
+    ) -> tuple[dict[str, Any], _Preview]:
+        now = self._now()
+        await self._sweep(now)
+        original = await self._load(original_id)
+        if original.get("kind") == "revert":
+            raise SetupProposalError(
+                "not_revertable", "an undo cannot be undone; ask for the change again instead"
+            )
+        if original["status"] != "applied":
+            raise SetupProposalError(
+                "not_revertable",
+                f"proposal {original_id} is {original['status']}; only an applied one can be "
+                "undone",
+                details={"status": original["status"]},
+            )
+        if original.get("reverted_by"):
+            raise SetupProposalError(
+                "already_reverted",
+                f"proposal {original_id} was already undone by {original['reverted_by']}",
+            )
+        live = await self._storage.find_setup_revert(original_id)
+        if live is not None:
+            raise SetupProposalError(
+                "already_reverted",
+                f"proposal {original_id} already has an undo ({live['id']}, {live['status']})",
+            )
+        preview = await self._preview_revert(original, requester)
+        if preview.new_errors:
+            raise SetupProposalError(
+                "doctor_error",
+                "undoing this would leave the routing config with errors; nothing was filed",
+                details={"findings": preview.new_errors},
+            )
+        summary = " ".join(f"Undo {original_id}: {original['summary']}".split())
+        row: dict[str, Any] = {
+            "id": f"sp_{secrets.token_hex(8)}",
+            "status": "pending",
+            "kind": "revert",
+            "revert_of": original_id,
+            "summary": summary[:MAX_SUMMARY_CHARS],
+            "operations": [{"op": "revert", "of": original_id}],
+            "changes": preview.changes,
+            "risks": preview.risks,
+            "affected": original["affected"],
+            "requester": {
+                "agentId": requester.agent_id,
+                "sessionKey": requester.session_key,
+                "callerKind": requester.caller_kind,
+            },
+            "requester_agent_id": requester.agent_id,
+            "requires_console": preview.requires_console,
+            "base_revision": config_revision(self.registry.config),
+            "content_hash": "",
+            "created_at": now,
+            "expires_at": now + PROPOSAL_TTL_MS,
+            "decided_at": None,
+            "decided_by": None,
+            "result": {"warnings": preview.warnings},
+            "updated_at": now,
+        }
+        row["content_hash"] = _hash_of_row(row)
+        return row, preview
+
+    async def _preview_revert(self, original: dict[str, Any], requester: Requester) -> _Preview:
+        """What undoing *original* would change, or a refusal naming what stands in the way."""
+        base = self.registry.config
+        changes = original["changes"]
+        conflicts = revert_conflicts(base, changes)
+        if conflicts:
+            raise SetupProposalError(
+                "revert_conflict",
+                "this cannot be undone: "
+                + "; ".join(conflicts[:MAX_UNDO_LIST])
+                + ". Change it back by hand, or ask for the new setup you want.",
+                details={"conflicts": conflicts},
+            )
+        candidate = base.model_copy(deep=True)
+        try:
+            removed = await apply_revert(AgentRegistry(candidate, persist_changes=False), changes)
+        except (KeyError, ValueError, OSError) as exc:
+            raise SetupProposalError("invalid_operation", f"undo does not apply: {exc}") from exc
+        before = {_finding_key(f) for f in _doctor_findings(base) if f.severity == "error"}
+        findings = _doctor_findings(candidate)
+        risks = [
+            f"removes agent {agent_id}; its workspace stays on disk, only its config entry goes"
+            for agent_id in removed
+        ]
+        return _Preview(
+            changes=config_changes(base, candidate),
+            risks=risks,
+            warnings=[f.to_dict() for f in findings if f.severity == "warn"],
+            new_errors=[
+                f.to_dict()
+                for f in findings
+                if f.severity == "error" and _finding_key(f) not in before
+            ],
+            requires_console=revert_requires_console(base, candidate, requester=requester),
+        )
+
+    async def _revert_target(self, row: dict[str, Any]) -> dict[str, Any] | None:
+        """The original proposal a ``revert`` row undoes; ``None`` for an ordinary proposal."""
+        if row.get("kind") != "revert":
+            return None
+        return await self._load(str(row["revert_of"]))
+
+    async def _store(
+        self, row: dict[str, Any], agent_id: str, *, enforce_room: bool = True
+    ) -> None:
+        inserted = await self._storage.insert_setup_proposal_if_room(
+            row,
+            agent_id=agent_id,
+            now_ms=row["created_at"],
+            limit=MAX_PENDING_PER_AGENT if enforce_room else 10**6,
+        )
+        if not inserted:
+            raise SetupProposalError(
+                "too_many_pending",
+                f"{agent_id} already has {MAX_PENDING_PER_AGENT} pending proposals (the limit is "
+                f"{MAX_PENDING_PER_AGENT}); wait for the operator to decide one",
+            )
 
     # ── Internals ────────────────────────────────────────────────────────────
 
@@ -577,7 +974,10 @@ class SetupProposalService:
             )
             raise SetupProposalError("stale_revision", STALE_MESSAGE)
         try:
-            preview = await self._preview(row["operations"], requester)
+            if row.get("kind") == "revert":
+                preview = await self._preview_revert(await self._load(row["revert_of"]), requester)
+            else:
+                preview = await self._preview(row["operations"], requester)
         except SetupProposalError as exc:
             await self._fail(row, self._now(), exc.code, exc.message, from_status=from_status)
             raise
@@ -674,7 +1074,7 @@ class SetupProposalService:
         """
         session_key = (row.get("requester") or {}).get("sessionKey")
         manager = self._session_manager
-        if not session_key or manager is None:
+        if not session_key or manager is None or _QUIET.get():
             return
         try:
             await manager.inject_message(
@@ -706,8 +1106,11 @@ class SetupProposalService:
         except Exception:  # noqa: BLE001 - a hint, never a reason to fail a filing
             return {"buttons": [], "codes": []}
 
-    async def _emit(self, event: str, payload: dict[str, Any]) -> None:
-        targets = [*([self._emit_fn] if self._emit_fn is not None else []), *self._listeners]
+    async def _emit(
+        self, event: str, payload: dict[str, Any], *, listeners_only: bool = False
+    ) -> None:
+        primary = [] if listeners_only or self._emit_fn is None else [self._emit_fn]
+        targets = [*primary, *self._listeners]
         for target in targets:
             try:
                 outcome = target(event, payload)

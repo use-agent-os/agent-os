@@ -34,7 +34,7 @@ from agentos import run_kinds
 from agentos.engine.outcome import completed_outcome, outcome_from_error
 from agentos.engine.steering import SteeringMessage, bind_steering
 from agentos.engine.turn_progress import TurnStopSignal, bind_turn_stop_signal
-from agentos.gateway.routing import RouteEnvelope, SourceKind
+from agentos.gateway.routing import RouteEnvelope, SourceKind, without_operator_origin
 from agentos.gateway.session_lifecycle import TaskLifecycleEvent, TaskLifecycleListener
 from agentos.gateway.terminal_events import TerminalPublications, runtime_terminal_frame
 from agentos.gateway.turn_recovery_route import route_snapshot
@@ -51,7 +51,7 @@ from agentos.tools.authority import (
     authority_to_metadata,
     narrow_authority,
 )
-from agentos.tools.types import ToolAuthority
+from agentos.tools.types import ToolAuthority, current_tool_context
 from agentos.util.bounded_registry import BoundedRegistry
 
 log = structlog.get_logger(__name__)
@@ -938,6 +938,9 @@ class TaskRuntime:
         authority: ToolAuthority | None = None,
     ) -> TaskHandle:
         cached = self._last_envelope_by_session.get(session_key)
+        if cached is not None:
+            # A turn the runtime sends is derived work, never the operator's own.
+            cached = without_operator_origin(cached)
         if authority is not None:
             # Built from the target's route (reply target, channel admission)
             # but not its authority: the cached envelope's elevation is the
@@ -1242,6 +1245,15 @@ class TaskRuntime:
             and not running.cancel_requested
             and not running.terminal_emitted
         )
+
+    def running_turn_is_operators(self, session_key: str) -> bool:
+        """True when the session's running turn is one the operator started themself.
+
+        A steering message joins that turn and would be read under its authority, so only
+        the operator's own connection may steer it (``rpc_sessions._steer_fallback_reason``).
+        """
+        running = self._running_by_session.get(canonicalize_session_key(session_key))
+        return running is not None and running.envelope.runtime_state.operator_origin is not None
 
     def pending_inputs(self, session_key: str) -> builtins.list[dict[str, Any]]:
         """The session's queued messages, oldest first (``chat.history``).
@@ -1609,6 +1621,14 @@ class TaskRuntime:
                 # equal (None == None) and keep merging as before.
                 return None
             if (
+                candidate.envelope.runtime_state.operator_origin
+                != envelope.runtime_state.operator_origin
+            ):
+                # The same rule for the operator origin: text never joins a pending
+                # turn with a different origin (None included), or it would run as
+                # the operator's own, or lose the operator's origin, by joining.
+                return None
+            if (
                 no_memory_capture
                 or candidate.run_kind != run_kind
                 or candidate.envelope.input_provenance != envelope.input_provenance
@@ -1682,6 +1702,11 @@ class TaskRuntime:
 
     async def _execute(self, task: _RuntimeTask) -> None:
         bind_turn_stop_signal(task.stop_signal)
+        # A turn queued from inside a tool call (sessions_send, a subagent spawn, a wake) is
+        # created in that call's context, which would hand it the *sender's* tool context:
+        # tool dispatch prefers the one bound here over the turn's own. Start clean, so the
+        # turn runs with its own authority and origin and never the sender's.
+        current_tool_context.set(None)
         session_key = task.envelope.session_key
         write_lock = self._pin_lock(self._session_locks, session_key)
         execution_lock = self._pin_lock(self._session_execution_locks, session_key)

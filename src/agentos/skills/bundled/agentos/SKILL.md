@@ -759,7 +759,10 @@ for "6 images", run twice (each run is cost-gated) or ask whether 4 will do.
 When the user asks in prose for a team, an agent, a route or a permission change, you do
 not run `agentos agents ...` (those exit 2 from an agent's session) and you do not edit
 config. You call the `propose_setup` tool (one `tool_search` away) **once** with the whole
-plan. It files a proposal; nothing changes until the user approves it.
+plan. The gateway decides what happens next, not you: when the user asked for it themself in
+their own chat and this session has full access, it is **applied at once**; otherwise it is
+filed and waits for the user's approval. The tool's reply says which (`status: "applied"` or
+`"pending"`); read it and report only that.
 
 1. **Ask first for what is missing**, with `ask_user`: which chat (the id), which team, which
    agent. Never guess a chat id or an agent id.
@@ -768,7 +771,14 @@ plan. It files a proposal; nothing changes until the user approves it.
 3. **Use only the typed ops**: `agent.create`, `team.create`, `binding.add`, `binding.remove`,
    `agent.set`, `session_access.set`. There is no op for tools, models' endpoints, budgets or
    secrets; do not look for one.
-4. **Tell the user where to approve it.** The tool's reply says where: the approval card in
+4. **When the reply says `applied`**, the change is made. Say so in one or two sentences: the
+   key changes (the reply lists them), whether a gateway restart is needed (`restart_required`),
+   and that they can undo it (the Undo button on the card, or ask you). Do not repeat the whole
+   diff, and do not ask them to approve anything. To undo, call `propose_setup` again with only
+   `undo` set to that `proposal_id`; the reply says whether it was undone or is waiting. An undo
+   refused because the config changed since says which paths: tell the user, do not retry.
+   Removing a team keeps its workspace folders on disk; say so.
+   **When the reply says `pending`**, tell the user where to approve it. The tool's reply says where: the approval card in
    the AgentOS console or desktop app, and, when the operator set approvers for a chat channel,
    a card with Approve / Deny buttons in their **direct message** with the bot. Say the proposal
    id and what it changes. Never ask them to reply "yes" to you: a reply to you approves nothing,
@@ -776,9 +786,10 @@ plan. It files a proposal; nothing changes until the user approves it.
    `/approve-setup <id> <code>` in a direct message, with a code the console shows once.
    When the reply says `console_only`, the proposal changes your own access or routing (or
    widens session access): tell the user to approve it in the console; no chat can.
-5. **Do not call it done.** The outcome comes back to this chat as an "AgentOS notice". Until it
-   does, say the proposal is waiting (it expires after 30 minutes). If it is denied or expires,
-   file a new one only if the user asks again.
+5. **Never call a pending proposal done.** Its outcome comes back to this chat as an "AgentOS
+   notice". Until it does, say the proposal is waiting (it expires after 30 minutes) and say why
+   it is waiting (`waiting_because`). If it is denied or expires, file a new one only if the user
+   asks again.
 
 The `summary` is one sentence the user reads, quoted as untrusted text on the card: it is not what
 gets applied. The typed changes are.
@@ -936,14 +947,20 @@ agentos agents list --tree                        # team members under their coo
 # Route one Telegram group of the "personal" bot to the ops agent (restart after).
 agentos agents bind --agent ops --channel telegram --account personal --peer-kind group --peer -1001234567890
 agentos agents bindings --json
-# The web console decides setup proposals only after an unlock: `agentos console --unlock` asks the
-# running gateway for a single-use nonce (2 minutes) and prints a link with only #unlock=<nonce>
-# (local gateway, your own terminal only; an agent session is refused). Never print it, paste it
-# or send it anywhere. Without it the console reads proposals but cannot decide them or edit
-# agents, routes and session access.
+# The web console decides setup proposals only after an unlock, once per browser: `agentos console
+# --unlock` asks the running gateway for a single-use nonce (2 minutes) and prints a link with only
+# #unlock=<nonce> (local gateway, your own terminal only; an agent session is refused). Never print
+# it, paste it or send it anywhere. The unlocked browser is remembered (30 days after its last use,
+# `[setup] console_remember_days`; listed in Settings > Approvals). Without an unlock the console
+# reads proposals but cannot decide them or edit agents, routes and session access.
+# `[setup] auto_apply = "operator"` (default) applies the operator's own setup requests at once,
+# except changes to an agent's own access or session_access, which stay a pending card (one click);
+# "all" applies those too (never from a chat DM); "never" keeps approval for every change. The
+# gateway announces every automatic apply itself. Both settings are operator-only; a remembered
+# browser is unlocked again at most 90 days after the unlock (console_remember_days is 1-90).
 agentos console            # the console link, no secret
 agentos console --unlock   # the unlock link (operator only; printed, never opened: --open is refused with it)
-agentos console --lock-all # revoke every console session proof (operator only)
+agentos console --lock-all # forget every remembered console browser (operator only; works with the gateway stopped)
 # Which sessions agents' session tools reach (operator CLI/web exempt), and
 # which agents may spawn/message each other. Defaults are fully open:
 agentos config set session_access.visibility tree   # all|agent|tree|self

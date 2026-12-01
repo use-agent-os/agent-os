@@ -117,6 +117,47 @@ def authority_restricted(ctx: ToolContext | None) -> bool:
     return ctx.tool_policy_restricted or ctx.allowed_tools is not None
 
 
+#: The exec tool whose availability, with host elevation, makes a session unrestricted.
+_EXEC_TOOL = "exec_command"
+
+
+def unrestricted_authority(ctx: ToolContext | None, *, sandbox_enabled: bool) -> str | None:
+    """Why *ctx* is not unrestricted, or ``None`` when it is.
+
+    Unrestricted means the session runs with the operator's own breadth: host exec with
+    no approval prompt (elevation ``bypass`` or ``full`` after the ceiling), no sandbox, no
+    allowlist and no tool policy narrowing it, the exec tool not denied, no workspace
+    lockdown or write-deny globs, and no restricting ceiling. Anything this cannot
+    establish counts as restricted: unknown is not unrestricted.
+
+    ``bypass`` qualifies on purpose (it is the console default), but it is not ``full``:
+    it keeps the sensitive-path floor, which a shell under ``bypass`` cannot write through.
+    An automatic apply writes the gateway's config through the registry, so it grants
+    something a ``bypass`` shell cannot do. This check is a gate on who may ask, not a claim
+    that the shell could do the same.
+    """
+    if ctx is None:
+        return "no tool context"
+    ceiling = ctx.authority_ceiling
+    if ceiling is not None and (
+        ceiling.restricted or ceiling.allowed_tools is not None or ceiling.denied_tools
+    ):
+        return "a restricting authority ceiling"
+    if sandbox_enabled:
+        return "the sandbox is on"
+    if ctx.tool_policy_restricted or ctx.allowed_tools is not None:
+        return "a tool policy narrows the session"
+    if _EXEC_TOOL in ctx.denied_tools:
+        return "exec is denied"
+    if ctx.workspace_lockdown:
+        return "the workspace is locked down"
+    if ctx.workspace_write_deny_globs:
+        return "a write-deny policy narrows the session"
+    if context_elevated(ctx) not in ("bypass", "full"):
+        return "exec is not unrestricted (elevation is not bypass or full)"
+    return None
+
+
 def narrow_authority(first: ToolAuthority, second: ToolAuthority | None) -> ToolAuthority:
     """The intersection of two ceilings (provenance kept from *first*)."""
     if second is None:

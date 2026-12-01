@@ -2470,6 +2470,15 @@ async def build_services(
         )
         # A proposal approved by the last gateway process, and cut off before its write.
         await reconcile_setup_proposals(setup_service)
+        # Browsers the operator unlocked and the gateway remembers survive the restart.
+        from agentos.gateway.agent_surface import get_agent_surface
+
+        remembered = get_agent_surface().proofs
+        remembered.bind_storage(session_storage)
+        remembered.configure(
+            lifetime_days=lambda: int(getattr(config.setup, "console_remember_days", 30))
+        )
+        await remembered.load()
         set_setup_service(setup_service)
         set_setup_proposals(setup_service)
 

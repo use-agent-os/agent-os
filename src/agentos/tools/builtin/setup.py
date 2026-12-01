@@ -1,9 +1,11 @@
-"""The ``propose_setup`` tool: an agent asks for setup changes, the operator decides.
+"""The ``propose_setup`` tool: an agent files setup changes for the operator.
 
-The tool files one proposal and returns at once. It never writes config: the
-operator approves or denies it, and the outcome comes back to this session as
-a notice. The service is injected by gateway boot (like ``agents_list``), so
-this module does not import the gateway.
+The tool files one proposal and returns at once. It never writes config and never decides
+whether the change applies: the gateway does, from the turn's own context
+(``gateway.setup_auto_apply``). The operator's own request on a proved surface with
+unrestricted authority applies at once and the reply says so; any other waits for the
+operator's decision, and the outcome comes back to this session as a notice. The service is
+injected by gateway boot (like ``agents_list``), so this module does not import the gateway.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from agentos.tools.registry import tool
 from agentos.tools.types import ToolError, current_tool_context
 
 _service: Any = None
+_MAX_CHANGE_LINES = 12
 
 
 def set_setup_proposals(service: Any | None) -> None:
@@ -76,15 +79,19 @@ _CHANGE_SCHEMA: dict[str, Any] = {
 @tool(
     name="propose_setup",
     description=(
-        "Ask the operator to set up agents, teams or routing. Files one proposal for the "
-        "operator to approve in AgentOS; nothing changes until they approve it. Use one call "
-        "for the whole plan (a team plus the chat routes to it). Ops: agent.create (optional "
-        "role), team.create (prefix, coordinator), binding.add / binding.remove (route a chat "
-        "to an agent), agent.set (skills, model, delegation_mode, allow_agents), "
-        "session_access.set (visibility, agent_to_agent, allow_pairs). Ask the user first for "
-        "anything missing: which chat, which team, which agent. After the call, tell the user "
-        "the proposal id, what it changes and where to approve it (the reply says where); never "
-        "say it is done, and never ask them to reply yes to you: that approves nothing."
+        "Set up agents, teams or routing for the operator. One call files the whole plan (a "
+        "team plus the chat routes to it). Ops: agent.create (optional role), team.create "
+        "(prefix, coordinator), binding.add / binding.remove (route a chat to an agent), "
+        "agent.set (skills, model, delegation_mode, allow_agents), session_access.set "
+        "(visibility, agent_to_agent, allow_pairs). Ask the user first for anything missing: "
+        "which chat, which team, which agent. When the operator asked for this themself in "
+        "their own chat and this session has full access, the gateway applies it at once and "
+        "the reply says status applied, with what changed and how to undo it: report it in "
+        "one or two sentences (the key changes, a restart if one is needed, and that they can "
+        "undo it). Otherwise it waits for the operator's approval and the reply says where: "
+        "tell them what you proposed and where to approve it, and never say it is done. Never "
+        "ask them to reply yes to you: that approves nothing. To take back a change that was "
+        "applied, call again with only undo set to its proposal id; it follows the same rules."
     ),
     params={
         "summary": {
@@ -98,12 +105,20 @@ _CHANGE_SCHEMA: dict[str, Any] = {
             "items": _CHANGE_SCHEMA,
             "description": "The typed changes, applied together or not at all.",
         },
+        "undo": {
+            "type": "string",
+            "description": "The id of an applied proposal to undo; give it instead of changes.",
+        },
     },
-    required=["summary", "changes"],
+    required=[],
     # One tool_search away: it costs no schema in ordinary requests.
     defer_loading=True,
 )
-async def propose_setup(summary: str, changes: list[dict[str, Any]]) -> str:
+async def propose_setup(
+    summary: str | None = None,
+    changes: list[dict[str, Any]] | None = None,
+    undo: str | None = None,
+) -> str:
     service = _service
     if service is None:
         raise ToolError("Setup proposals are not available in this gateway")
@@ -112,23 +127,103 @@ async def propose_setup(summary: str, changes: list[dict[str, Any]]) -> str:
         # Fail closed: a filing with no caller would be booked to main, and main
         # is the agent the operator trusts most.
         raise ToolError("propose_setup needs the calling agent's context; nothing was filed")
+    if undo is not None and (changes or summary):
+        raise ToolError("give either undo, or summary and changes, not both")
+    if undo is None and not (changes and summary):
+        raise ToolError("summary and changes are required (or undo, to take back a change)")
+    caller = {
+        "agent_id": ctx.agent_id,
+        "session_key": ctx.session_key,
+        "caller_kind": ctx.caller_kind.value,
+        "tool_context": ctx,
+    }
     try:
-        view = await service.propose(
-            summary=summary,
-            changes=changes,
-            agent_id=ctx.agent_id,
-            session_key=ctx.session_key,
-            caller_kind=ctx.caller_kind.value,
-        )
+        if undo is not None:
+            view = await service.propose_revert(str(undo), **caller)
+        else:
+            view = await service.propose(summary=summary, changes=changes, **caller)
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
+    auto = view.get("auto") or {}
+    if auto.get("decision") == "applied":
+        return _applied_reply(view, auto)
+    return _pending_reply(service, view, auto)
+
+
+def _change_lines(rows: list[dict[str, Any]]) -> list[str]:
+    """One short line per changed path; the whole diff stays on the proposal."""
+    lines: list[str] = []
+    for row in rows[:_MAX_CHANGE_LINES]:
+        before, after = row.get("before"), row.get("after")
+        if before is None:
+            lines.append(f"added {row['path']}")
+        elif after is None:
+            lines.append(f"removed {row['path']}")
+        else:
+            lines.append(f"changed {row['path']}")
+    if len(rows) > _MAX_CHANGE_LINES:
+        lines.append(f"... and {len(rows) - _MAX_CHANGE_LINES} more")
+    return lines
+
+
+def _applied_reply(view: dict[str, Any], auto: dict[str, Any]) -> str:
+    """The tool result for a proposal the gateway applied (or tried to) at once."""
+    pid = view["id"]
+    is_undo = view.get("kind") == "revert"
+    if view["status"] != "applied":
+        why = auto.get("failure") or "it could not be applied"
+        return json.dumps(
+            {
+                "proposal_id": pid,
+                "status": "failed",
+                "applied": False,
+                "instruction": (
+                    f"Not applied ({why}). Nothing changed. Tell the user why in a sentence; "
+                    "file a new proposal only if they still want it."
+                ),
+            }
+        )
+    result = view.get("result") or {}
+    restart = bool(result.get("restartRequired"))
+    kept = result.get("keptWorkspaces") or {}
+    reply: dict[str, Any] = {
+        "proposal_id": pid,
+        "status": "applied",
+        "applied": True,
+        "summary": view["summary"],
+        "changes": _change_lines(view.get("changes") or []),
+        "restart_required": restart,
+    }
+    if not is_undo:
+        reply["undo"] = {"how": "call propose_setup with undo set to this proposal_id"}
+    if kept:
+        reply["kept_workspaces"] = sorted(kept.values())
+    tail = " The change needs a gateway restart to take effect." if restart else ""
+    if is_undo:
+        tail += " The removed agents' workspaces stay on disk." if kept else ""
+        instruction = (
+            "Applied: the earlier change was undone." + tail + " Tell the user in one or two "
+            "sentences what was reverted."
+        )
+    else:
+        instruction = (
+            "Applied at once because the operator asked for it themself." + tail + " Tell the "
+            "user in one or two sentences: the key changes, any restart needed, and that they "
+            f"can undo it (Undo on the card, or ask you to undo proposal {pid})."
+        )
+    reply["instruction"] = instruction
+    return json.dumps(reply)
+
+
+def _pending_reply(service: Any, view: dict[str, Any], auto: dict[str, Any]) -> str:
+    """The tool result for a proposal that waits for the operator's decision."""
     expires = datetime.fromtimestamp(int(view["expiresAt"]) / 1000, tz=UTC).isoformat()
     channels = _approval_channels(service)
     where = (
         "in the AgentOS console (the approval card; the desktop app decides directly, the "
-        "web console first needs the user to run `agentos console --unlock` in their own "
-        "terminal and open the link it prints. You cannot do that for them and must never "
-        "ask for or repeat a link or secret)"
+        "web console first needs the user to unlock it once: they run `agentos console "
+        "--unlock` in their own terminal and open the link it prints. You cannot do that for "
+        "them and must never ask for or repeat a link or secret)"
     )
     approve_in = ["console"]
     if view.get("requiresConsole"):
@@ -149,15 +244,18 @@ async def propose_setup(summary: str, changes: list[dict[str, Any]]) -> str:
                 "sent to the bot in a direct message"
             )
         approve_in = [*approve_in, *buttons, *codes]
+    why = auto.get("reasonText")
     return json.dumps(
         {
             "proposal_id": view["id"],
             "status": view["status"],
+            "applied": False,
             "summary": view["summary"],
             "expires_at": expires,
             "risks": view["risks"],
             "approve_in": approve_in,
             "console_only": bool(view.get("requiresConsole")),
+            "waiting_because": why,
             "instruction": (
                 f"Waiting for the operator's approval {where}. Tell the user what you proposed, "
                 "where to approve it, and that nothing changes until they approve it. Never ask "

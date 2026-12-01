@@ -6,7 +6,74 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+- **The operator's own setup requests now apply at once.** When you ask an agent in your
+  own chat to set up agents, a team, a chat route or session access, `propose_setup`
+  applies the change immediately (same validation, revision check, doctor gate, provenance
+  and audit as an approval) and the agent tells you what changed, whether a restart is
+  needed and how to undo it. Before, every request waited for an approval card and, in
+  the web console, an unlock link. The gateway decides this when the request is filed, not
+  the agent: the turn must have been started by the operator themself on a proved surface
+  (the desktop app, an unlocked console, the CLI, or a direct message from a
+  `setup_approvers` sender) and the session must run with unrestricted authority (exec
+  without approval, no sandbox, no narrowing tool policy or ceiling). Group chats, other
+  agents, queued, wake, goal, cron and subagent turns, unbound connections and restricted
+  sessions keep the approval card. A change only the console may decide (an agent's own
+  access or routes, wider session access) stays a pending card with one click, unless you
+  set `[setup] auto_apply = "all"`, which applies it from a console, desktop or CLI turn
+  (never from a chat DM). The gateway itself announces every automatic apply in the
+  requesting session and, for a chat DM, in that chat. Elevation `bypass` counts as
+  unrestricted, but it keeps the sensitive-path floor a shell cannot cross, so this grants
+  something a `bypass` shell cannot do. **Behaviour change:** requests that used to wait for
+  you now apply when they qualify; set `[setup] auto_apply = "never"` to keep approval for
+  every change. See
+  [`docs/agents.md`](docs/agents.md#set-up-agents-from-chat).
+- The web console is unlocked **once per browser**, not once per gateway start. The
+  proof `agentos console --unlock` (or the pasted operator secret) buys is kept as a
+  digest in the gateway database, survives restarts and lasts 30 days after its last use
+  (`[setup] console_remember_days`, 1-90), and never more than 90 days after it was
+  unlocked; at most 32 are kept, least recently used first. `agentos console --lock-all`
+  also works while the gateway is stopped. A remembered browser's storage can be read by any
+  process running as the same OS user; see [`docs/web-ui.md`](docs/web-ui.md#remembered-browsers).
+
+### Fixed
+- **Security: a turn merged from several messages no longer carries one sender's operator
+  origin.** A chat debounce window that merged text from more than one sender, and a
+  `collect`-mode message joining a pending turn with a different origin, could have run
+  someone else's words as the operator's own request. Both now refuse to merge or mark.
+- **Security: the authority ceiling a queued turn runs under.** The `current_tool_context`
+  variable of the sending tool call was inherited by turns another turn queued
+  (`sessions_send`, subagent spawn, wake), which tool dispatch prefers over the turn's own
+  context: the queued turn ran with the sender's authority and origin instead of the ceiling
+  it was queued with. It no longer inherits it.
+- **Security: an agent can no longer block the operator's Undo.** An agent undoes only the
+  proposals it requested, and the operator's Undo replaces a pending agent undo.
+- A message from another sender sent in `steer` mode into the operator's running turn now
+  queues behind it instead of interrupting it.
+- `[setup]` is refused to a connection that has not proved the operator, as it already was
+  to an agent.
+- The legacy `/api/v1/artifacts` and `/api/v1/attachments` downloads now carry the same
+  `Content-Security-Policy: default-src 'none'; sandbox` and `nosniff` as download tickets.
+- The link `agentos console --unlock` prints now opens the Inbox (`/control/inbox#unlock=...`).
+  It used to open the console root, which redirects to the chat and dropped the
+  `#unlock=<nonce>` fragment before the console could redeem it, so the link did nothing.
+
 ### Added
+- **Undo for applied setup changes.** `setup.proposals.revert` (operator only) applies the
+  inverse of an applied proposal and records it as a proposal of its own, linked to the
+  original; the agent can ask for the same with `propose_setup(undo=<proposal id>)` and
+  it follows the same auto-apply rules. It is refused, naming the paths
+  (`setup.revert_conflict`), when the config changed since in a way it would overwrite.
+  Undoing a team removes the agents it created and keeps their workspace folders.
+  Migration V021 adds `kind`, `revert_of` and `reverted_by` to `setup_proposals`.
+- **Applied card with Undo** in the web console and the desktop app: what changed, a
+  restart action when one is needed, **Undo**, and the state after it.
+- **Remembered browsers.** Settings › Approvals lists them (this one marked, last used,
+  remembered until) with **Forget**; `operator.session.list|forget|remember`;
+  `agentos console --lock-all` forgets all. Migration V022 adds `operator_proofs`. An
+  agent's connection can neither present, list nor forget a proof.
+- `[setup]` config section (`auto_apply = "operator" | "all" | "never"`, `console_remember_days`),
+  operator-only.
 - Setup approval cards in the web console and the desktop app. A setup proposal an
   agent filed shows as a card in the chat that asked, in the Inbox (web) and in
   Needs you (desktop): the agent's summary as untrusted plain text, risk notes,

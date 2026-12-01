@@ -120,7 +120,8 @@ async def test_a_pending_proposal_filed_before_the_upgrade_lists_and_approves(
     row = dict(src.execute("SELECT * FROM setup_proposals").fetchone())
     src.close()
     assert row["content_hash"] == _legacy_hash(row)
-    row.pop("requires_console")
+    for column in ("requires_console", "kind", "revert_of", "reverted_by"):
+        row.pop(column)
 
     old = sqlite3.connect(tmp_path / "old.db")
     old.execute(V019_TABLE)

@@ -51,6 +51,26 @@ class ToolAuthority:
     session_key: str | None = None
 
 
+@dataclass(frozen=True)
+class OperatorOrigin:
+    """Who started this turn, when the gateway can prove it was the operator themself.
+
+    Set once, where a turn is admitted, and never read from a message or a tool
+    argument: ``console`` / ``desktop`` / ``cli`` for a connection that proved the
+    operator (no agent binding), ``channel_dm`` for a direct message from a listed
+    ``setup_approvers`` sender. Turns the runtime derives (queued, wake, subagent,
+    cron, goal continuation) never carry one. ``via`` is how the connection proved it.
+    """
+
+    surface: str
+    via: str | None = None
+    channel: str | None = None
+    sender_id: str | None = None
+    #: A ``channel_dm`` origin: where the gateway's own notice for this turn goes (the chat
+    #: the message came from). Used only to send; never to decide anything.
+    reply_to: str | None = None
+
+
 @dataclass
 class ToolContext:
     """Constructed at the entry point, flows through to tool list building.
@@ -101,6 +121,8 @@ class ToolContext:
     authority_ceiling: ToolAuthority | None = None
     # A config/job policy layer narrowed this context's tool surface.
     tool_policy_restricted: bool = False
+    # Set only for a turn the operator started themself (see ``OperatorOrigin``).
+    operator_origin: OperatorOrigin | None = None
     tool_result_budget_policy: Any | None = None
     tool_result_budget_tracker_factory: Callable[[], Any] | None = None
     tool_run_budget_policy: Any | None = None

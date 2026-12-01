@@ -240,9 +240,130 @@ other, is set in `[session_access]`; see
 
 ## Set up agents from chat
 
-When the user asks an agent to set up a team, a route or an agent, the agent does
-not change the config. It calls the `propose_setup` tool once with the whole plan:
-a list of typed changes that are applied together or not at all.
+Ask an agent in your own chat: "set up a research team and route my Telegram work
+group to it". The agent calls the `propose_setup` tool once with the whole plan, and
+**when the request is yours, it is applied at once**: the agent tells you in a
+sentence or two what changed, whether a restart is needed, and that you can undo it.
+There is no card to approve and no unlock link. A request that is not yours (another
+agent, a group chat, a scheduled or queued turn, a restricted session) waits as a
+proposal for your approval instead, as [below](#when-it-waits-approval).
+
+```mermaid
+flowchart TD
+    A["propose_setup(typed changes)"] --> B{"auto_apply"}
+    B -- "never" --> P
+    B -- "operator or all" --> C{"Did the operator start this turn<br/>on a proved surface?"}
+    C -- "no: group chat, other agent, cron,<br/>queued / wake / goal turn, subagent,<br/>unbound connection, agent token" --> P
+    C -- "yes: console, desktop or CLI that proved the operator,<br/>or a DM from a setup_approvers sender" --> D{"Unrestricted session?<br/>host exec without approval, no sandbox,<br/>no tool policy or ceiling"}
+    D -- "no or unknown" --> P
+    D -- "yes" --> E{"Console-only change<br/>(session access, self access)?"}
+    E -- "no" --> F
+    E -- "yes, auto_apply = operator" --> P
+    E -- "yes, auto_apply = all,<br/>from a chat DM" --> P
+    E -- "yes, auto_apply = all,<br/>console, desktop or CLI" --> F["Applied at once<br/>(same validation, revision check,<br/>doctor gate, provenance, audit)"]
+    P["Pending proposal:<br/>approve in the console, desktop<br/>or a chat DM"]
+    F --> N["The gateway posts its own notice:<br/>proposal id, what changed, how to undo"]
+    N --> U["Undo: the inverse change"]
+```
+
+### Applied at once
+
+A proposal is applied at once, through the same path as an approval, only when
+the gateway can show **all three** of these. The gateway decides when the proposal is
+filed; the agent cannot ask for it, and nothing it writes is read.
+
+1. **The operator started the turn themself, on a proved surface**: the desktop app,
+   a console that proved the operator (an unlocked browser, or the operator secret),
+   the CLI on the operator's own account, or a direct message from a sender listed in
+   `setup_approvers` of that channel (the same direct-message rules as
+   [approving from chat](channels.md#approve-setup-proposals-from-chat)). This is
+   judged by who started the turn, recorded when it was admitted, never by the
+   envelope a turn runs in: a turn another turn queued (`sessions_send`), a wake
+   after a subagent or background command, a goal continuation, a cron job and a
+   subagent never count, even on the operator's session. Neither does an
+   unbound connection (the console before it was unlocked), an agent token, or a
+   process an agent's shell started.
+2. **The session runs with unrestricted authority.** Host exec without an approval
+   prompt (elevation `bypass` or `full`, the default for the console and the CLI), no
+   sandbox, no tool allowlist or policy narrowing the session, `exec_command` not
+   denied, no workspace lockdown or write-deny globs, and no restricting authority
+   ceiling from a turn that started this one. When this cannot be established the
+   session counts as restricted. In a chat DM, exec needs approval unless you set
+   `/elevated bypass` in that chat first.
+
+   This is a check on *who may ask*, not a claim that a shell could do the same.
+   `bypass` skips approval prompts but keeps the sensitive-path floor (the config file,
+   credentials and the like stay off limits to a shell); only `full` drops it. A setup
+   change is written to the gateway's config by the gateway itself, so applying it at
+   once grants something a `bypass` shell cannot do. `bypass` qualifies anyway because
+   it is the console default; set `auto_apply = "never"` if you do not want that.
+3. **`[setup] auto_apply` is `"operator"` or `"all"`.** `"operator"` (the default)
+   applies your own requests **except** the ones only the console may decide: a change
+   to the requesting agent's own access or routes, or one that widens `session_access`.
+   Those stay a pending card, one click in the console or desktop app. `"all"` applies
+   those at once too, from a console, desktop or CLI turn, and still never from a chat
+   direct message. `"never"` keeps approval for every change; see
+   [`configuration.md`](configuration.md#setup).
+
+| Where the request came from | Decision | Why |
+|---|---|---|
+| Console unlocked in this browser, desktop app, or CLI (full access) | applied | the operator, proved by the gateway |
+| Your direct message, a `setup_approvers` sender, with `/elevated bypass` | applied (not a console-only change) | the operator, in the chat you approve from |
+| The same DM without full exec | pending | a chat turn's exec asks first; unknown is restricted |
+| Console-only change (own access, session access) from the console, desktop or CLI | pending; applied with `auto_apply = "all"` | one click, unless you opted in |
+| Console-only change from a chat DM | pending, always | those need the console |
+| Several messages merged into one turn (a chat debounce window, a `collect` queue) from more than one sender, or with different origins | pending | the merged text is nobody's own request |
+| Group chat, or a DM from anyone else | pending | not the operator |
+| Console before it was unlocked (unbound), agent token, exec window | pending | proves nothing, or is an agent |
+| `sessions_send` from another session, wake, goal continuation, cron, subagent | pending | derived work is never the operator's own turn |
+| Restricted, sandboxed or tool-policy session | pending | it does not have the authority a shell would |
+| `[setup] auto_apply = "never"` | pending | switched off |
+
+**The gateway announces every automatic apply.** The moment a proposal is applied (or
+fails) at once, the gateway itself posts a fixed notice into the requesting session
+(the proposal id, the number of changes, whether a restart is needed and how to undo it)
+and, for a chat direct message, sends the same text to that chat. It does not depend on
+what the agent says next: an agent that stays silent or words it differently cannot
+hide a change. The notice never repeats the agent's own summary.
+
+**What this does and does not cover**
+
+| Covered | Not covered |
+|---|---|
+| Text from other senders, other agents and derived turns (queued, wake, goal, cron, subagent, recovered after a restart, heartbeat, hook, flow) never counts as yours, and merging messages never promotes it | A process of your own OS user outside the agent's exec tree can read what you can: the operator file, and a remembered browser's proof ([`web-ui.md`](web-ui.md#remembered-browsers)) |
+| An agent can undo only what it requested; your Undo replaces an agent's pending one | An exec-capable agent that escaped the descendant check is treated as that process, not as an agent |
+| `[setup]` cannot be changed by an agent or an unproved console | A `bypass` session already trusts the agent with its shell, but auto-apply adds config writes the sensitive-path floor would block there |
+| Every automatic apply is announced by the gateway and recorded (`decidedBy.surface = "auto"`) | Undo reverts config; workspace folders an undone team created stay on disk |
+
+What the agent receives is either `status: "applied"` (with the changes, whether a
+restart is needed, and the proposal id to undo) or `status: "pending"` (with where to
+approve it). It reports an applied change in one or two sentences, and never calls a
+pending one done. The proposal is stored as applied with `decidedBy.surface =
+"auto"` and the surface the turn came from (`origin`), the agents it created carry
+`created_via = "agent_proposal"`, and the structured log records
+`setup.proposal.created` with the decision and `setup.proposal.applied`. A change
+that does not apply on the way (the config moved, the doctor gate) is recorded as
+failed and nothing is written. The gateway's own notice (above) is posted either way.
+
+### Undo
+
+Every applied proposal can be undone in one action: **Undo** on its card (web and
+desktop), the `setup.proposals.revert` RPC, or by asking the agent, which calls
+`propose_setup` with only `undo` set to the proposal id. The undo is the inverse of the
+stored diff and is recorded as a proposal of its own (`kind = "revert"`, linked to the
+original), applied by the same path. It follows the same rules as any request: your own
+turn on a proved surface applies it at once, anything else files a pending undo.
+
+It is **refused, with the paths named**, when the config changed since in a way the
+undo would overwrite (an agent or route you edited, removed or re-added by hand): change
+it back yourself, or ask for the setup you want now. An undo that would leave an error
+in the routing config is refused too. Undoing a team removes the agents it created and
+their routes; **their workspace folders stay on disk**, and the result says where (a
+team with the same ids cannot be created again until those folders are removed or their
+unfinished `BOOTSTRAP` files finished). An undo is not itself undoable, and each proposal
+can be undone once.
+
+### What the agent can ask for
 
 | Change (`op`) | Fields | What it does |
 |---|---|---|
@@ -256,7 +377,8 @@ a list of typed changes that are applied together or not at all.
 `match` takes `channel` (required), `account`, `peer_kind` (`direct` or `group`),
 `peer_id`, `guild_id` and `team_id`. A proposal holds at most 10 changes.
 
-Filing never writes config. The change is checked against a copy of the config:
+Filing validates and never writes config by itself; applying does. The change is
+checked against a copy of the config:
 an unknown agent, a taken id, a route another rule already has, an unknown role
 or a field outside the list is refused at once. Free text (`summary`, `name`,
 `description`, `comment`) that holds a credential is refused too; the refusal
@@ -268,10 +390,10 @@ Moving a chat is a `binding.remove` and a `binding.add` of the same `match` in o
 proposal; the note then says it moves the chat. Clearing an agent's `allow_agents`
 (`null`) is flagged as a widening, and a change to `allow_pairs` is judged by the
 pairs it allows: an empty list allows every pair, so naming one narrows it. The
-proposal then waits as `pending` for 30 minutes, and an agent has at most five
-pending at a time. The agent tells the user it is waiting for their
-approval and where to give it; the operator decides it in the console or desktop
-app, from a chat channel (below), or through the `setup.proposals.*` RPCs (see
+proposal is then applied at once if it is the operator's own request (above), and
+otherwise waits as `pending` for 30 minutes; an agent has at most five pending at a
+time. A waiting proposal is decided in the console or desktop app, from a chat
+channel (below), or through the `setup.proposals.*` RPCs (see
 [`cli.md`](cli.md#setup-proposals-setupproposals)).
 
 The operator sees the summary, the diff, the risks, the agents and channels
@@ -302,9 +424,10 @@ queued message started. `propose_setup` is not available to subagents.
 Each proposal is approved on its own. Standing grants (approving a class of changes
 once) are not part of this.
 
-### Ask in chat, approve where you are
+### When it waits: approval
 
-A request such as "set up a research team and route my Telegram work group to it",
+A request that is not the operator's own, or that runs in a restricted session, waits
+for approval. A request such as "set up a research team and route my Telegram work group to it",
 "give the writer only the docs skills" or "let the coordinator delegate to the
 reviewer" becomes one `propose_setup` call. The bundled `agentos` skill has worked
 examples for it; the agent asks for what is missing first (which chat, which
@@ -382,10 +505,15 @@ and in the Inbox) and in the desktop app (above that chat's composer, and in
 
 ![A pending setup request in the web console: the agent's words in a set-apart box, a warning that it moves a Telegram group, the operations, the agents it affects with avatars, the exact diff and Approve / Deny](assets/setup-approvals/web-card-inline-pending-dark.png)
 
-In the web console, deciding needs an unlock: until you open the single-use link
-`agentos console --unlock` prints (copy it into your browser; it is never opened for you; or paste the operator secret), the card says
-**Approvals are locked in this browser** and its buttons are disabled; the page's one
-unlock bar sits under the header. Settings › Agents is read-only the same way. `agentos console --lock-all` locks every unlocked tab again. The
+In the web console, deciding needs an unlock, **once per browser**: until you open the
+single-use link `agentos console --unlock` prints (copy it into your browser; it is never
+opened for you; or paste the operator secret), the card says **Approvals are locked in
+this browser** and its buttons are disabled; the page's one unlock bar sits under the
+header. Settings › Agents is read-only the same way. After that unlock the browser is
+**remembered**: it stays unlocked across tabs and gateway restarts until 30 days after
+you last use it (`[setup] console_remember_days`, never more than 90 days after you unlocked it), is listed in Settings › Approvals
+(**This browser is remembered, Forget**), and `agentos console --lock-all` forgets every
+one. See [`web-ui.md`](web-ui.md#remembered-browsers) for what that costs. The
 desktop app holds the secret for a gateway it started and decides without it. A
 request that only the console may decide says "Approve here: chat channels can't
 approve this"; a decided card says who decided it ("Approved by ... on <channel>").

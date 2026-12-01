@@ -72,6 +72,7 @@ from agentos.session.keys import canonicalize_session_key, normalize_agent_id, p
 from agentos.session.naming import normalize_session_name
 from agentos.session.runtime_state import evict_session_runtime_state
 from agentos.session.terminal_reply import build_terminal_reply, sanitize_agent_error
+from agentos.tools.types import OperatorOrigin
 
 _d = get_dispatcher()
 log = structlog.get_logger(__name__)
@@ -193,6 +194,34 @@ def _trusted_elevated_hint(ctx: RpcContext, source_hint: dict[str, Any]) -> str 
             return None
         return value
     return None
+
+
+def _operator_origin(ctx: RpcContext, source_hint: dict[str, Any]) -> OperatorOrigin | None:
+    """The proved operator behind this ``sessions.send``, or ``None``.
+
+    Only an admitted Control connection with no agent binding that the gateway saw
+    prove the operator (``AccessContext.operator_via``) is the operator's own. Any
+    agent binding, ``unbound`` included, and any connection that proved nothing is not,
+    whatever ``_source`` claims.
+    """
+    from agentos.gateway.agent_surface import agent_binding
+
+    access = ctx.access
+    via = getattr(access, "operator_via", None)
+    if (
+        not access.admitted
+        or access.surface is not ConnectionSurface.CONTROL
+        or agent_binding(ctx) is not None
+        or not via
+    ):
+        return None
+    if via == "desktop":
+        surface = "desktop"
+    elif source_hint.get("caller_kind") == "cli" or source_hint.get("channel_kind") == "cli":
+        surface = "cli"
+    else:
+        surface = "console"
+    return OperatorOrigin(surface=surface, via=str(via))
 
 
 def _normalize_session_send_source_hint(params: dict[str, Any]) -> dict[str, Any]:
@@ -1070,9 +1099,11 @@ _PERSISTED_IDEMPOTENCY_SCAN = 50
 #: ``steer_fallback`` of an explicit ``steer`` send that interrupted instead:
 #: it carries attachments (they need a new turn's setup), or the session has
 #: no running turn that takes steering messages (nothing runs, a turn still
-#: starting, a coding-harness turn).
+#: starting, a coding-harness turn). ``operator_turn`` is the exception: the running turn
+#: is the operator's and the sender is not, so the message queues behind it (``followup``).
 STEER_FALLBACK_ATTACHMENTS = "attachments"
 STEER_FALLBACK_NO_STEERABLE_TURN = "no_steerable_turn"
+STEER_FALLBACK_OPERATOR_TURN = "operator_turn"
 
 
 def _steer_fallback_reason(
@@ -1081,8 +1112,12 @@ def _steer_fallback_reason(
     *,
     requested_mode: object,
     has_attachments: bool,
+    sender_is_operator: bool = True,
 ) -> str | None:
     """``None`` when a send joins the running turn as a steering message.
+
+    Only the operator's own connection steers a turn the operator started: a message
+    from any other connection would be read under that turn's authority.
 
     Otherwise, for an explicit ``steer`` send, why it falls back to
     interrupt (a ``STEER_FALLBACK_*`` value); ``""`` for any other mode.
@@ -1100,7 +1135,12 @@ def _steer_fallback_reason(
         accepted = bool(accepts(session_key))
     except Exception:  # noqa: BLE001 - steering is an optimisation over interrupt
         accepted = False
-    return None if accepted else STEER_FALLBACK_NO_STEERABLE_TURN
+    if not accepted:
+        return STEER_FALLBACK_NO_STEERABLE_TURN
+    is_operators = getattr(task_runtime, "running_turn_is_operators", None)
+    if not sender_is_operator and callable(is_operators) and is_operators(session_key):
+        return STEER_FALLBACK_OPERATOR_TURN
+    return None
 
 
 def _recorded_idempotency(params: dict[str, Any], field: str) -> str | None:
@@ -1272,6 +1312,7 @@ async def _sessions_send_impl(params: dict | None, ctx: RpcContext) -> dict:
     elevated_hint = _trusted_elevated_hint(ctx, source_hint)
     if elevated_hint is not None:
         route_envelope.metadata["elevated"] = elevated_hint
+    route_envelope.runtime_state.operator_origin = _operator_origin(ctx, source_hint)
 
     capture_controls = _normalize_memory_capture_controls(params)
     input_provenance = capture_controls["input_provenance"]
@@ -1306,6 +1347,7 @@ async def _sessions_send_impl(params: dict | None, ctx: RpcContext) -> dict:
         key,
         requested_mode=params.get("queueMode") or params.get("queue_mode"),
         has_attachments=bool(raw_attachments),
+        sender_is_operator=route_envelope.runtime_state.operator_origin is not None,
     )
     steer_running_turn = steer_fallback is None
 
@@ -1409,7 +1451,14 @@ async def _sessions_send_impl(params: dict | None, ctx: RpcContext) -> dict:
             # Nothing running takes it: ``steer`` keeps its old meaning and
             # replaces whatever runs (a coding-harness turn, a turn still
             # starting) with this message.
-            runtime_mode = "steer" if steer_running_turn else "interrupt"
+            if steer_running_turn:
+                runtime_mode = "steer"
+            elif steer_fallback == STEER_FALLBACK_OPERATOR_TURN:
+                # Not the operator's: it must neither steer nor cancel the turn the operator
+                # started, so it waits its turn.
+                runtime_mode = "followup"
+            else:
+                runtime_mode = "interrupt"
         else:
             runtime_mode = requested_mode
         try:

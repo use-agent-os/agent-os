@@ -1,25 +1,39 @@
 import './setup-proposal.css'
-import { AlertTriangle, ChevronRight, ClipboardCheck, Clock, Lock } from 'lucide-react'
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronRight,
+  ClipboardCheck,
+  Clock,
+  Lock,
+  Undo2,
+} from 'lucide-react'
 import { useEffect, useId, useState } from 'react'
 import { useRpc } from '@/app/providers'
 import { unlockState, useOperatorStanding } from '@/lib/operator-standing'
 import {
+  autoApplied,
+  canUndo,
   decidedByChannel,
   diffEntries,
+  keptWorkspaces,
   formatCountdown,
   hasSensitiveLines,
   operationLines,
   proposalView,
   rawDiff,
+  revertConflicts,
   riskNotes,
   URGENT_MS,
   type DiffEntry,
   type ProposalState,
 } from '@/lib/setup-proposals'
-import type { SetupProposal } from '@/lib/setup-proposals-store'
+import { useSetupProposals, type SetupProposal } from '@/lib/setup-proposals-store'
 import {
   approveProposal,
   denyProposal,
+  ensureProposal,
+  undoProposal,
   loadCodeChannels,
   mintApprovalCode,
   restartGatewaySafely,
@@ -37,6 +51,7 @@ function fill(template: string, vars: Record<string, string | number>): string {
 }
 
 const OPS = new Set([
+  'revert',
   'agent.create',
   'team.create',
   'binding.add',
@@ -377,26 +392,9 @@ function Result({
   view: ReturnType<typeof proposalView>
 }) {
   const rpc = useRpc()
-  const [restart, setRestart] = useState<'idle' | 'busy' | 'done'>('idle')
   const [ask, setAsk] = useState<'idle' | 'busy' | 'done'>('idle')
   const [error, setError] = useState<string | null>(null)
   const sessionKey = proposal.requester.sessionKey
-
-  const doRestart = async () => {
-    setRestart('busy')
-    setError(null)
-    try {
-      await restartGatewaySafely(rpc, sessionKey)
-      setRestart('done')
-    } catch (e) {
-      setRestart('idle')
-      setError(
-        fill(t('proposal.result.restart.failed'), {
-          message: e instanceof Error ? e.message : String(e),
-        }),
-      )
-    }
-  }
 
   const reask = async () => {
     if (!sessionKey) return
@@ -437,21 +435,7 @@ function Result({
         </p>
       ) : null}
       {view.state === 'applied' ? <p>{t('proposal.result.applied')}</p> : null}
-      {view.restartRequired ? (
-        <div className="sp__restart" role="status">
-          <div>
-            <p className="sp__strong">{t('proposal.result.restart')}</p>
-            <p className="sp__muted">{t('proposal.result.restart.body')}</p>
-          </div>
-          <Button variant="primary" disabled={restart !== 'idle'} onClick={() => void doRestart()}>
-            {restart === 'busy'
-              ? t('proposal.result.restart.busy')
-              : restart === 'done'
-                ? t('proposal.result.restart.done')
-                : t('proposal.result.restart.go')}
-          </Button>
-        </div>
-      ) : null}
+      {view.restartRequired ? <RestartRow sessionKey={sessionKey} /> : null}
       {view.state === 'denied' ? (
         <p>
           {t('proposal.result.denied')}{' '}
@@ -485,12 +469,222 @@ function Result({
   )
 }
 
+/** The gateway has to restart before an applied change takes effect: say so and offer it. */
+function RestartRow({ sessionKey }: { sessionKey: string | null }) {
+  const rpc = useRpc()
+  const [restart, setRestart] = useState<'idle' | 'busy' | 'done'>('idle')
+  const [error, setError] = useState<string | null>(null)
+  const go = async () => {
+    setRestart('busy')
+    setError(null)
+    try {
+      await restartGatewaySafely(rpc, sessionKey)
+      setRestart('done')
+    } catch (e) {
+      setRestart('idle')
+      setError(
+        fill(t('proposal.result.restart.failed'), {
+          message: e instanceof Error ? e.message : String(e),
+        }),
+      )
+    }
+  }
+  return (
+    <>
+      <div className="sp__restart" role="status">
+        <div>
+          <p className="sp__strong">{t('proposal.result.restart')}</p>
+          <p className="sp__muted">{t('proposal.result.restart.body')}</p>
+        </div>
+        <Button variant="primary" disabled={restart !== 'idle'} onClick={() => void go()}>
+          {restart === 'busy'
+            ? t('proposal.result.restart.busy')
+            : restart === 'done'
+              ? t('proposal.result.restart.done')
+              : t('proposal.result.restart.go')}
+        </Button>
+      </div>
+      {error ? (
+        <p role="alert" className="sp__error">
+          {error}
+        </p>
+      ) : null}
+    </>
+  )
+}
+
+function whereLabel(origin: string | null): string {
+  switch (origin) {
+    case 'console':
+      return t('proposal.applied.whereConsole')
+    case 'cli':
+      return t('proposal.applied.whereCli')
+    case 'channel_dm':
+      return t('proposal.applied.whereChannel')
+    default:
+      return t('proposal.applied.whereDesktop')
+  }
+}
+
+/** The undo's refusal as a sentence, and the paths a conflict names. */
+function undoRefusal(error: unknown): { text: string; conflicts: string[] } {
+  switch (rpcErrorCode(error)) {
+    case 'setup.revert_conflict':
+      return { text: t('proposal.undo.conflict'), conflicts: revertConflicts(error) }
+    case 'setup.not_revertable':
+    case 'setup.already_reverted':
+      return { text: t('proposal.undo.notRevertable'), conflicts: [] }
+    case 'setup.operator_required':
+      return { text: t('proposal.error.operator'), conflicts: [] }
+    default:
+      return {
+        text: fill(t('proposal.undo.failed'), {
+          message: error instanceof Error ? error.message : String(error),
+        }),
+        conflicts: [],
+      }
+  }
+}
+
 /**
- * A setup request an agent filed, as the desktop shows it. The agent's summary
+ * A setup request the gateway applied at once because the operator asked for it
+ * themself: what changed, a restart if one is needed, and Undo. Once undone it
+ * says so; the undo of one (an agent undid it for the operator) reads as undone.
+ */
+function AppliedCard({ proposal }: { proposal: SetupProposal }) {
+  const rpc = useRpc()
+  const titleId = useId()
+  const standing = useOperatorStanding()
+  const proved = unlockState(standing) === 'proved'
+  const isUndo = (proposal.kind ?? 'proposal') === 'revert'
+  const revert = useSetupProposals((s) =>
+    proposal.revertedBy ? s.items[proposal.revertedBy] : undefined,
+  )
+  const undone = isUndo || !!proposal.revertedBy
+  const [busy, setBusy] = useState(false)
+  const [refusal, setRefusal] = useState<{ text: string; conflicts: string[] } | null>(null)
+  const entries = diffEntries(proposal.changes)
+  const origin = autoApplied(proposal)?.origin ?? null
+  const kept = keptWorkspaces(isUndo ? proposal : (revert ?? proposal))
+  // Once undone, the restart that matters is the undo's, not the original change's.
+  const restartNeeded =
+    (undone && !isUndo ? revert?.result?.restartRequired : proposal.result?.restartRequired) ===
+    true
+
+  useEffect(() => {
+    if (proposal.revertedBy) void ensureProposal(rpc, proposal.revertedBy)
+  }, [rpc, proposal.revertedBy])
+
+  const undo = async () => {
+    setBusy(true)
+    setRefusal(null)
+    try {
+      await undoProposal(rpc, proposal)
+    } catch (e) {
+      setRefusal(undoRefusal(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <article className="sp" data-state={undone ? 'undone' : 'applied'} aria-labelledby={titleId}>
+      <header className="sp__head">
+        <span className="sp__icon" aria-hidden>
+          {undone ? (
+            <Undo2 className="size-4" strokeWidth={1.75} />
+          ) : (
+            <CheckCircle2 className="size-4" strokeWidth={1.75} />
+          )}
+        </span>
+        <div className="sp__who">
+          <h3 id={titleId} className="sp__title">
+            {undone ? t('proposal.undone.title') : t('proposal.applied.title')}
+          </h3>
+          <p className="sp__muted sp__requester">
+            <SubagentAvatar seed={proposal.requester.agentId} size={16} />
+            {isUndo
+              ? fill(t('proposal.undone.of'), { id: proposal.revertOf ?? '' })
+              : fill(t('proposal.applied.from'), {
+                  agent: proposal.requester.agentId,
+                  where: whereLabel(origin),
+                })}
+          </p>
+        </div>
+        <div className="sp__meta">
+          <span className="sp__status" data-state={undone ? 'denied' : 'applied'} aria-hidden>
+            {undone ? t('proposal.undone.title') : t('proposal.status.applied')}
+          </span>
+        </div>
+      </header>
+
+      <div className="sp__untrusted" role="group" aria-label={t('proposal.untrusted')}>
+        <p className="sp__label">{t('proposal.untrusted')}</p>
+        <p className="sp__summary">{proposal.summary}</p>
+      </div>
+
+      <section className="sp__block" aria-label={t('proposal.applied.changes')}>
+        <h4 className="sp__label">{t('proposal.applied.changes')}</h4>
+        {entries.length === 0 ? (
+          <p className="sp__muted">{t('proposal.changes.none')}</p>
+        ) : (
+          entries.map((entry) => <DiffView key={entry.path} entry={entry} pinOpen={false} />)
+        )}
+      </section>
+
+      {restartNeeded ? <RestartRow sessionKey={proposal.requester.sessionKey} /> : null}
+
+      {undone ? (
+        <div className="sp__result" data-state="undone">
+          <p>{t('proposal.undone.body')}</p>
+          {kept.length > 0 ? (
+            <p className="sp__muted" data-testid="kept-workspaces">
+              {fill(t('proposal.undone.kept'), { paths: kept.map((k) => k.path).join(', ') })}
+            </p>
+          ) : null}
+        </div>
+      ) : canUndo(proposal) ? (
+        <div className="sp__actions">
+          {!proved ? (
+            <div className="sp__locked" role="note">
+              <Lock className="size-3.5" strokeWidth={1.75} aria-hidden />
+              <p>{t('proposal.undo.locked')}</p>
+            </div>
+          ) : null}
+          <div className="sp__buttons">
+            <Button disabled={!proved || busy} onClick={() => void undo()}>
+              {busy ? t('proposal.undo.busy') : t('proposal.undo')}
+            </Button>
+            <span className="sp__muted">{t('proposal.undo.hint')}</span>
+          </div>
+          {refusal ? (
+            <div role="alert" className="sp__error">
+              <p>{refusal.text}</p>
+              {refusal.conflicts.length > 0 ? (
+                <ul>
+                  {refusal.conflicts.map((c) => (
+                    <li key={c}>
+                      <code>{c}</code>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </article>
+  )
+}
+
+/**
+ * A setup request an agent filed, as the desktop shows it: the approval card
+ * while it waits, the "Applied" card (with Undo) when the gateway applied it at
+ * once for the operator. The agent's summary
  * is untrusted text in a set-apart box; the diff and the risks come from the
  * gateway. Logic is shared with the web console (`@/lib/setup-*`).
  */
-export function SetupProposalCard({ proposal }: { proposal: SetupProposal }) {
+function RequestCard({ proposal }: { proposal: SetupProposal }) {
   const titleId = useId()
   const now = useNow(1000, proposal.status === 'pending', proposal.expiresAt)
   const view = proposalView(proposal, now)
@@ -620,4 +814,11 @@ export function SetupProposalCard({ proposal }: { proposal: SetupProposal }) {
       )}
     </article>
   )
+}
+
+export function SetupProposalCard({ proposal }: { proposal: SetupProposal }) {
+  const applied =
+    proposal.status === 'applied' &&
+    (autoApplied(proposal) !== null || (proposal.kind ?? 'proposal') === 'revert')
+  return applied ? <AppliedCard proposal={proposal} /> : <RequestCard proposal={proposal} />
 }
