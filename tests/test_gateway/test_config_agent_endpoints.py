@@ -666,6 +666,116 @@ def test_an_agent_may_add_another_account_or_keep_the_copy_on_its_agent(
     }
 
 
+OTHER_MAIL = {
+    **EMAIL,
+    "name": "mail-2",
+    "imap_username": "other",
+    "from_address": "other@example.com",
+}
+# Each first write that would free ``helper``'s mailbox for a later re-add.
+RELEASES = {
+    "removed": [],
+    "imap-login-changed": [{**HELPER_MAIL, "imap_username": "gone"}],
+    "from-address-changed": [{**HELPER_MAIL, "from_address": "gone@example.com"}],
+    "type-changed": [{**TELEGRAM, "name": "mail", "agent_id": "helper"}],
+}
+
+
+@pytest.mark.parametrize("method", WRITERS)
+@pytest.mark.parametrize("via", ["token", "unbound"])
+@pytest.mark.parametrize("case", sorted(RELEASES))
+def test_an_agent_cannot_free_a_mailbox_to_re_add_it_on_another_agent(
+    config: GatewayConfig, via: str, method: str, case: str
+) -> None:
+    """A second write sees no trace of the first, so the first is the one refused."""
+    config.channels = _with_channels(config, HELPER_MAIL).channels
+    persist_config(config)
+    res, ctx = _write_channels(config, via, method, RELEASES[case])
+    assert not res.ok
+    assert "user's to change" in res.error.message
+    assert [(e.name, e.agent_id) for e in ctx.config.channels.channels] == [("mail", "helper")]
+    if via == "unbound":
+        assert "channels.channels.mail (removing it or changing its addresses" in res.error.message
+    # Your own connection may; and the re-add is then a new entry like any other.
+    res, ctx = _write_channels(config, None, method, RELEASES[case])
+    assert res.ok, res.error
+    if via == "unbound":
+        res, ctx = _write_channels(config, via, method, [*RELEASES[case], OTHER_MAIL])
+        assert res.ok, res.error
+
+
+@pytest.mark.parametrize("via", ["token", "unbound"])
+def test_an_agent_may_still_edit_rename_or_disable_a_bound_mailbox(
+    config: GatewayConfig, via: str
+) -> None:
+    config.channels = _with_channels(config, HELPER_MAIL, TELEGRAM).channels
+    persist_config(config)
+    kept = {**HELPER_MAIL, "name": "mail-2", "enabled": False, "imap_folder": "Agent"}
+    res, ctx = _write_channels(config, via, "config.set", [kept])
+    assert res.ok, res.error
+    assert [(e.name, e.agent_id) for e in ctx.config.channels.channels] == [("mail-2", "helper")]
+    # A mailbox on the default agent, like an entry with no addresses, may go.
+    config.channels = _with_channels(config, EMAIL).channels
+    persist_config(config)
+    res, ctx = _write_channels(config, via, "config.set", [])
+    assert res.ok, res.error
+
+
+@pytest.mark.parametrize("via", ["token", "unbound"])
+def test_a_password_does_not_make_a_bound_mailbox_removable(
+    config: GatewayConfig, via: str
+) -> None:
+    """Else: add a password, remove the entry, re-add it without one -- three writes."""
+    config.channels = _with_channels(config, {**HELPER_MAIL, "imap_password": "x"}).channels
+    persist_config(config)
+    res, ctx = _write_channels(config, via, "config.set", [])
+    assert not res.ok
+    assert "channels.channels.mail (removing it or changing its addresses" in res.error.message
+    assert [(e.name, e.agent_id) for e in ctx.config.channels.channels] == [("mail", "helper")]
+
+
+@pytest.mark.parametrize("method", WRITERS)
+@pytest.mark.parametrize("via", ["token", "unbound"])
+def test_an_agent_cannot_point_another_entry_at_a_bound_mailbox(
+    config: GatewayConfig, via: str, method: str
+) -> None:
+    """An entry that keeps its name but takes on ``helper``'s mailbox is a copy of it."""
+    config.channels = _with_channels(config, HELPER_MAIL, OTHER_MAIL).channels
+    persist_config(config)
+    taken = {**OTHER_MAIL, "imap_username": "ME"}
+    res, ctx = _write_channels(config, via, method, [HELPER_MAIL, taken])
+    assert not res.ok
+    assert "channels.channels.mail-2.agent_id (it is the account of 'mail'" in res.error.message
+    assert [e.imap_username for e in ctx.config.channels.channels] == ["me", "other"]
+    res, _ = _write_channels(config, None, method, [HELPER_MAIL, taken])
+    assert res.ok, res.error
+
+
+@pytest.mark.parametrize("shared", ["smtp_username", "smtp_password"])
+def test_a_new_mailbox_may_share_the_relay_login_of_another(
+    config: GatewayConfig, shared: str
+) -> None:
+    """One outgoing relay login serves many mailboxes; it does not name the mailbox."""
+    relay = {"smtp_username": "apikey", "smtp_password": "relay-secret"}
+    config.channels = _with_channels(config, {**HELPER_MAIL, **relay}).channels
+    persist_config(config)
+    entries = [
+        {**HELPER_MAIL, "smtp_username": "apikey", "smtp_password": "[redacted]"},
+        {**OTHER_MAIL, shared: relay[shared]},
+    ]
+    res, ctx = _write_channels(config, "unbound", "config.set", entries)
+    assert res.ok, res.error
+    assert {e.name: e.agent_id for e in ctx.config.channels.channels} == {
+        "mail": "helper",
+        "mail-2": "main",
+    }
+    # The mailbox itself (its IMAP login) is still matched, and the error says to what.
+    same = {**OTHER_MAIL, "name": "mail-3", "imap_username": "me", shared: relay[shared]}
+    res, _ = _write_channels(config, "unbound", "config.set", [*entries[:1], same])
+    assert not res.ok
+    assert "channels.channels.mail-3.agent_id (it is the account of 'mail'" in res.error.message
+
+
 def test_admission_checks_every_entry_of_a_repeated_name(config: GatewayConfig) -> None:
     from agentos.gateway.config_commit import refuse_agent_channel_admission
 

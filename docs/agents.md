@@ -788,7 +788,12 @@ Things to know:
   bindings; the RPCs `agents.bindings.add` / `agents.bindings.remove` fail
   with `agent.operator_required` for it. Nor can it change a channel entry's
   `agent_id` through a config write (`config.set` / `config.patch`), which
-  would route the whole account to it.
+  would route the whole account to it. Adding the same account again under
+  another name keeps the `agent_id` it had. An email entry that answers as an
+  agent other than `main` can't be removed or given other addresses
+  (`imap_username`, `from_address`) by an agent's write: the addresses are
+  what identify the mailbox, so a later write could otherwise add it back on
+  `main`. Remove or re-address it yourself.
 
 The same rules in `config.toml`:
 

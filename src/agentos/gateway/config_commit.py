@@ -527,22 +527,40 @@ def _entry_secrets(entry: Any) -> dict[str, Any]:
 #: email channel may have no password (a relay that trusts the host), so its
 #: addresses are what tell one mailbox from another.
 _ACCOUNT_FIELDS: dict[str, tuple[str, ...]] = {
-    "email": ("from_address", "imap_username", "smtp_username"),
+    "email": ("from_address", "imap_username"),
 }
+
+#: Credentials that do not tell one account of a type from another: mailboxes
+#: of their own commonly send through one relay login (``smtp_username`` is
+#: left out of :data:`_ACCOUNT_FIELDS` for the same reason).
+_SHARED_SECRET_FIELDS: dict[str, tuple[str, ...]] = {
+    "email": ("smtp_password",),
+}
+
+
+def _account_ids(entry: Any) -> set[str]:
+    """The addresses that name the account behind *entry* (an email entry's)."""
+    ids: set[str] = set()
+    for name in _ACCOUNT_FIELDS.get(str(getattr(entry, "type", "")), ()):
+        value = getattr(entry, name, None)
+        if isinstance(value, str) and value.strip():
+            ids.add(f"id:{value.strip().lower()}")
+    return ids
 
 
 def _account_keys(entry: Any) -> set[str]:
     """What identifies the account behind *entry*: its credentials, its addresses."""
-    keys = {f"secret:{value}" for value in _entry_secrets(entry).values()}
-    for name in _ACCOUNT_FIELDS.get(str(getattr(entry, "type", "")), ()):
-        value = getattr(entry, name, None)
-        if isinstance(value, str) and value.strip():
-            keys.add(f"id:{value.strip().lower()}")
-    return keys
+    shared = _SHARED_SECRET_FIELDS.get(str(getattr(entry, "type", "")), ())
+    keys = {
+        f"secret:{value}" for name, value in _entry_secrets(entry).items() if name not in shared
+    }
+    return keys | _account_ids(entry)
 
 
-def _same_account_as(entry: Any, existing: Iterable[Any]) -> list[Any]:
-    """The existing entries *entry*, under a name of its own, signs in as.
+def _same_account_as(
+    entry: Any, existing: Iterable[tuple[str, Any]], *, beyond: Iterable[Any] = ()
+) -> list[tuple[str, Any]]:
+    """The existing ``(name, entry)`` pairs *entry* signs in as.
 
     A credential or address in common is the same account, whatever the type
     or the name -- a copy added beside the original, or one that replaces it.
@@ -551,16 +569,51 @@ def _same_account_as(entry: Any, existing: Iterable[Any]) -> list[Any]:
     carry it over. An entry with nothing to tell its account by may be any
     entry of its type. An entry with no ``type`` (a provider profile) signs in
     as no account.
+
+    *beyond* is what the entry was under its own name: only a credential or
+    address it did not already hold counts, so an edit that gives an existing
+    entry another entry's account is matched to that one too.
     """
     kind = getattr(entry, "type", None)
     if not isinstance(kind, str):
         return []
     keys = _account_keys(entry)
+    held = [_account_keys(old) for old in beyond]
+    if held:
+        gained = keys.difference(*held)
+        return [(name, old) for name, old in existing if gained & _account_keys(old)]
     return [
-        old
-        for old in existing
+        (name, old)
+        for name, old in existing
         if (keys & _account_keys(old)) or (not keys and getattr(old, "type", None) == kind)
     ]
+
+
+def _released_accounts(before: list[tuple[str, Any]], after: list[tuple[str, Any]]) -> list[str]:
+    """Entries whose addresses this write would free from the agent they answer as.
+
+    A mailbox is matched by its addresses, and :func:`_same_account_as` only
+    sees the config being replaced: once an entry is gone, or re-addressed, a
+    later write could add the same mailbox as a new entry on the default
+    agent. So each address of an entry that answers as another agent must stay
+    on an entry that answers as that agent. An entry matched by a credential
+    alone needs no such rule: a later write cannot name a token it never saw.
+    """
+    kept: set[tuple[str, str]] = set()
+    for _, entry in after:
+        agent = _entry_field(entry, "agent_id")
+        kept.update((account, agent) for account in _account_ids(entry) if isinstance(agent, str))
+    released: list[str] = []
+    for key, old in before:
+        agent = _entry_field(old, "agent_id")
+        if not isinstance(agent, str) or agent == _entry_field_default(old, "agent_id"):
+            continue
+        if any((account, agent) not in kept for account in _account_ids(old)):
+            released.append(
+                f"{key} (removing it or changing its addresses: they are what keeps this "
+                f"mailbox on agent '{agent}')"
+            )
+    return released
 
 
 def refuse_agent_entry_endpoint_change(ctx: Any, source: Any, new_config: Any) -> None:
@@ -571,8 +624,11 @@ def refuse_agent_entry_endpoint_change(ctx: Any, source: Any, new_config: Any) -
     root check sees it (``config_roots.OPERATOR_ONLY_ENTRY_FIELDS``). An
     existing entry must keep its value; a new entry must keep the field's
     default, or, when it signs in as the account of an entry already there
-    (kept, disabled or removed), that entry's value. A name may not appear
-    more often than it did. Removing an entry stays allowed.
+    (kept, disabled or removed), that entry's value. An existing entry that
+    takes on another entry's account must keep that entry's value as well. A
+    name may not appear more often than it did. Removing an entry stays
+    allowed, except a mailbox that answers as an agent of its own
+    (:func:`_released_accounts`).
     """
     from agentos.config_roots import OPERATOR_ONLY_ENTRY_FIELDS, UNBOUND_REFUSED_ENTRY_FIELDS
     from agentos.gateway.agent_surface import agent_binding, recognized_agent
@@ -593,20 +649,30 @@ def refuse_agent_entry_endpoint_change(ctx: Any, source: Any, new_config: Any) -
         for key, count in counts.items():
             if count > max(1, len(by_name.get(key, ()))):
                 touched.append(f"{collection}.{key} (a second entry of that name)")
-        existing = [entry for _, entry in before]
+        if "agent_id" in fields:
+            touched.extend(f"{collection}.{name}" for name in _released_accounts(before, after))
         for key, entry in after:
-            olds = by_name.get(key) or _same_account_as(entry, existing)
+            olds: list[tuple[str | None, Any]] = [(None, old) for old in by_name.get(key, ())]
+            olds += _same_account_as(
+                entry,
+                [pair for pair in before if pair[0] != key],
+                beyond=[old for _, old in olds],
+            )
             for field in fields:
                 value = _entry_field(entry, field)
                 if value is _MISSING:
                     continue
-                references = [_entry_field(old, field) for old in olds] or [_MISSING]
-                references = [
-                    _entry_field_default(entry, field) if ref is _MISSING else ref
-                    for ref in references
+                default = _entry_field_default(entry, field)
+                differs = [
+                    name
+                    for name, old in olds or [(None, _MISSING)]
+                    if value != (default if (ref := _entry_field(old, field)) is _MISSING else ref)
                 ]
-                if any(value != reference for reference in references):
-                    touched.append(f"{collection}.{key}.{field}")
+                if not differs:
+                    continue
+                matched = ", ".join(sorted({f"'{name}'" for name in differs if name is not None}))
+                note = f" (it is the account of {matched}, whose value it must keep)"
+                touched.append(f"{collection}.{key}.{field}" + (note if matched else ""))
     if touched:
         raise ValueError(
             "these settings are the user's to change; an agent cannot set "
