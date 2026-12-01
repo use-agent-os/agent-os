@@ -11,29 +11,55 @@ import { plain } from './text'
 export const DIFF_BLOCK_LINES = 200
 
 export interface DiffBlock {
-  /** The block's lines, joined by `\n`, without a trailing one. */
+  /** The block's lines, each with its line feed: the blocks' texts in a row are the diff. */
   text: string
   lines: number
-  /** Its widest line in columns (tabs expanded), for the block's size while it is skipped. */
+  /** Its widest line, and that line's columns (tabs expanded, wide glyphs as two). */
+  widest: string
   cols: number
 }
 
+// Glyphs a monospace stack draws about two columns wide: CJK, Hangul,
+// fullwidth forms, emoji.
+const WIDE =
+  /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]|\p{Extended_Pictographic}/u
+
 function columns(line: string, tabSize: number): number {
   let col = 0
-  for (const char of line) col = char === '\t' ? col + tabSize - (col % tabSize) : col + 1
+  for (const char of line) {
+    if (char === '\t') col += tabSize - (col % tabSize)
+    else col += char.codePointAt(0)! >= 0x1100 && WIDE.test(char) ? 2 : 1
+  }
   return col
 }
 
-/** `text` in blocks of `size` lines; the blocks joined by `\n` give back `text` minus one trailing newline. */
+/**
+ * `text` in blocks of `size` lines. Every line keeps its line feed, so a
+ * blank line at a block's end still takes its row and the blocks' texts in a
+ * row give back `text`. A carriage return, alone or before a line feed, is
+ * one line break, as the HTML parser reads it.
+ */
 export function diffBlocks(text: string, tabSize: number, size = DIFF_BLOCK_LINES): DiffBlock[] {
-  const lines = (text.endsWith('\n') ? text.slice(0, -1) : text).split('\n')
+  const source = text.replace(/\r\n?/g, '\n')
+  if (!source) return []
+  const ended = source.endsWith('\n')
+  const lines = (ended ? source.slice(0, -1) : source).split('\n')
+  const step = Math.max(1, Math.floor(size) || 1)
   const blocks: DiffBlock[] = []
-  for (let at = 0; at < lines.length; at += size) {
-    const slice = lines.slice(at, at + size)
+  for (let at = 0; at < lines.length; at += step) {
+    const end = Math.min(lines.length, at + step)
+    let widest = lines[at]!
+    let cols = columns(widest, tabSize)
+    for (let i = at + 1; i < end; i++) {
+      const n = columns(lines[i]!, tabSize)
+      if (n > cols) [widest, cols] = [lines[i]!, n]
+    }
+    const last = end === lines.length
     blocks.push({
-      text: slice.join('\n'),
-      lines: slice.length,
-      cols: Math.max(0, ...slice.map((line) => columns(line, tabSize))),
+      text: lines.slice(at, end).join('\n') + (last && !ended ? '' : '\n'),
+      lines: end - at,
+      widest,
+      cols,
     })
   }
   return blocks
@@ -59,10 +85,18 @@ export function highlightDiffBlocks(text: string, tabSize: number): HighlightedB
   }))
 }
 
-/**
- * A block's size while it is skipped, for the stylesheet's
- * `contain-intrinsic-size`: its widest line, and a line height per line.
- */
+/** A block's height while it is skipped, for the stylesheet's `contain-intrinsic-block-size`. */
 export function blockSize(block: DiffBlock): CSSProperties {
-  return { '--diff-cols': block.cols, '--diff-lines': block.lines } as CSSProperties
+  return { '--diff-lines': block.lines } as CSSProperties
+}
+
+/**
+ * The diff's widest line. The stylesheet lays it out once, unseen, on the
+ * `pre` (`data-widest`), so the diff is as wide as it will get before the
+ * skipped blocks are drawn and the horizontal scroll range stays put.
+ */
+export function widestLine(blocks: DiffBlock[]): string {
+  let at: DiffBlock | undefined
+  for (const block of blocks) if (!at || block.cols > at.cols) at = block
+  return at?.widest ?? ''
 }

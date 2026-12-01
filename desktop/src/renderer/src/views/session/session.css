@@ -463,12 +463,25 @@
 /* A long list or diff lays out only what is near the viewport; the rest
    keeps its last size (or the estimate set on it) and stays in the document
    for find, select and copy. */
-/* --diff-cols and --diff-lines are set per block (diff-blocks.ts). */
+/* --diff-lines is set per block (diff-blocks.ts). */
 .sv-diff__block {
   content-visibility: auto;
-  contain-intrinsic-size: auto calc(var(--diff-cols) * 1ch) auto calc(var(--diff-lines) * 1lh);
+  contain-intrinsic-block-size: auto calc(var(--diff-lines) * 1lh);
 }
+/* The widest line, laid out unseen (with a block's gutters): the diff has
+   its full width before the skipped blocks are drawn. */
+.sv-diff__src::before {
+  content: attr(data-widest);
+  display: block;
+  height: 0;
+  padding: 0 12px;
+  overflow: hidden;
+  visibility: hidden;
+}
+/* No shrinking: a skipped row is size-contained, so the list's flex column
+   would squeeze it to nothing. */
 .sv-changes__item {
+  flex-shrink: 0;
   content-visibility: auto;
   contain-intrinsic-block-size: auto 28px;
 }

@@ -428,15 +428,31 @@
   /* A long list or diff lays out only what is near the viewport; the rest
      keeps its last size (or the estimate set on it) and stays in the
      document for find, select and copy. */
+  /* A row as it is drawn: its 18px line and padding (`.target` sets the
+     minimum, 24px, or 44px for a coarse pointer). */
   .ws-changes-item {
     content-visibility: auto;
-    contain-intrinsic-block-size: auto 36px;
+    contain-intrinsic-block-size: auto 30px;
   }
-  /* --diff-cols and --diff-lines are set per block (diff-blocks.ts). */
+  @media (pointer: coarse) {
+    .ws-changes-item {
+      contain-intrinsic-block-size: auto 44px;
+    }
+  }
+  /* --diff-lines is set per block (diff-blocks.ts). */
   .ws-diff-block {
     display: block;
     content-visibility: auto;
-    contain-intrinsic-size: auto calc(var(--diff-cols) * 1ch) auto calc(var(--diff-lines) * 1lh);
+    contain-intrinsic-block-size: auto calc(var(--diff-lines) * 1lh);
+  }
+  /* The widest line, laid out unseen: the diff has its full width before
+     the skipped blocks are drawn. */
+  .ws-diff .ws-code-text::before {
+    content: attr(data-widest);
+    display: block;
+    height: 0;
+    overflow: hidden;
+    visibility: hidden;
   }
   .ws-diff .hljs-addition {
     display: inline-block;

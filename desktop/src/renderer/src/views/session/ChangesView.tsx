@@ -17,7 +17,7 @@ import {
   shownPath,
   type ChangedFileWire,
 } from '@/lib/session-panel/changes'
-import { blockSize, highlightDiffBlocks } from '@/lib/session-panel/diff-blocks'
+import { blockSize, highlightDiffBlocks, widestLine } from '@/lib/session-panel/diff-blocks'
 import { plain } from '@/lib/session-panel/text'
 import {
   diffGone,
@@ -110,6 +110,7 @@ function DiffBody({ sessionKey, file }: { sessionKey: string; file: ChangedFileW
   const text = query.data?.text ?? ''
   // The tab stop of `.sv-diff__src` (session.css).
   const blocks = useMemo(() => highlightDiffBlocks(text, 4), [text])
+  const widest = useMemo(() => widestLine(blocks), [blocks])
   const shownBytes = useMemo(() => new TextEncoder().encode(text).length, [text])
   const path = shownPath(file)
   const totalBytes = query.data?.total_bytes
@@ -175,7 +176,7 @@ function DiffBody({ sessionKey, file }: { sessionKey: string; file: ChangedFileW
         tabIndex={0}
         data-selectable
       >
-        <pre className="sv-diff__src">
+        <pre className="sv-diff__src" data-widest={widest}>
           {blocks.map((block, i) => (
             <code
               key={i}

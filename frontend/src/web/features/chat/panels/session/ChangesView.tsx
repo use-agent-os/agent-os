@@ -19,7 +19,7 @@ import {
   type ChangedFileWire,
   type ChangeStatus,
 } from '@/lib/session-panel/changes'
-import { blockSize, highlightDiffBlocks } from '@/lib/session-panel/diff-blocks'
+import { blockSize, highlightDiffBlocks, widestLine } from '@/lib/session-panel/diff-blocks'
 import { plain } from '@/lib/session-panel/text'
 import {
   diffGone,
@@ -130,6 +130,7 @@ function DiffBody({ sessionKey, file }: { sessionKey: string; file: ChangedFileW
   const text = query.data?.text ?? ''
   // `.ws-code` keeps the default tab stop of 8.
   const blocks = useMemo(() => highlightDiffBlocks(text, 8), [text])
+  const widest = useMemo(() => widestLine(blocks), [blocks])
   const shownBytes = useMemo(() => new TextEncoder().encode(text).length, [text])
   const path = shownPath(file)
   const totalBytes = query.data?.total_bytes
@@ -205,7 +206,7 @@ function DiffBody({ sessionKey, file }: { sessionKey: string; file: ChangedFileW
         tabIndex={0}
         className="ws-code ws-diff scroll-contained"
       >
-        <pre className="ws-code-text">
+        <pre className="ws-code-text" data-widest={widest}>
           {blocks.map((block, i) => (
             <code
               key={i}

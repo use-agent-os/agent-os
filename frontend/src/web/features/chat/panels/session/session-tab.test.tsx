@@ -1078,6 +1078,9 @@ describe('Session tab: bidi controls in a diff', () => {
 describe('Session tab: a long list and a long diff', () => {
   it('lays them out in pieces the browser can skip, with every line still there', async () => {
     const lines = Array.from({ length: 450 }, (_, i) => `+line ${i}\tend`)
+    // Blank lines on both sides of the first cut (the diff's lines 199 and 200), and a CRLF.
+    lines[197] = lines[198] = ''
+    lines[300] = '+crlf\r'
     const text = `diff --git a/big.py b/big.py\n@@ -0,0 +1,450 @@\n${lines.join('\n')}\n`
     const files = Array.from({ length: 1000 }, (_, i) => ({
       path: `src/f${i}.py`,
@@ -1102,14 +1105,19 @@ describe('Session tab: a long list and a long diff', () => {
     const diff = await screen.findByRole('region', { name: 'Diff of src/f0.py' })
     await waitFor(() => expect(diff.querySelectorAll('code.ws-diff-block')).toHaveLength(3))
     const blocks = [...diff.querySelectorAll<HTMLElement>('code.ws-diff-block')]
-    // 452 lines: 200, 200, 52; joined again they are the diff.
-    expect(blocks.map((b) => b.textContent!.split('\n').length)).toEqual([200, 200, 52])
-    expect(blocks.map((b) => b.textContent).join('\n')).toBe(text.slice(0, -1))
-    // Each block is coloured on its own and keeps its size while skipped.
+    // 452 lines: 200, 200, 52. The text of the whole is the diff, blank lines included.
+    expect(blocks.map((b) => b.style.getPropertyValue('--diff-lines'))).toEqual([
+      '200',
+      '200',
+      '52',
+    ])
+    expect(blocks[0]!.textContent!.endsWith('+line 196\tend\n\n')).toBe(true)
+    expect(blocks[1]!.textContent!.startsWith('\n+line 199\tend\n')).toBe(true)
+    const pre = diff.querySelector('pre')!
+    expect(pre.textContent).toBe(text.replace('\r\n', '\n'))
+    // The widest line (the `diff --git` header) holds the diff's width while blocks are skipped.
+    expect(pre.dataset.widest).toBe('diff --git a/big.py b/big.py')
     expect([...blocks[2]!.querySelectorAll('.hljs-addition')].at(-1)).toHaveTextContent('+line 449')
-    // Its widest line is the `diff --git` header, 28 columns.
-    expect(blocks[0]!.style.getPropertyValue('--diff-lines')).toBe('200')
-    expect(blocks[0]!.style.getPropertyValue('--diff-cols')).toBe('28')
   })
 })
 
