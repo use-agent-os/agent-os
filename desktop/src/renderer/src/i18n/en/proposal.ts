@@ -39,7 +39,13 @@ export const proposal = {
   'proposal.op.binding.remove': 'Remove a chat route',
   'proposal.op.agent.set': 'Change an agent',
   'proposal.op.session_access.set': 'Change session access',
+  'proposal.op.agent.persona.set': "Set an agent's persona",
   'proposal.op.revert': 'Undo an applied setup change',
+  'proposal.roles': 'Roles of the new team',
+  'proposal.role.lead': 'Coordinator',
+  'proposal.role.leadHint': 'May hand work to every other role.',
+  'proposal.role.persona': 'Persona (SOUL.md)',
+  'proposal.role.instructions': 'Instructions (AGENTS.md)',
   'proposal.op.unknown': 'Unknown operation',
 
   'proposal.approve': 'Approve',

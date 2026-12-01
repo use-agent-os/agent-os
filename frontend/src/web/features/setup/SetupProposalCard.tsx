@@ -24,6 +24,7 @@ import {
   editTarget,
   hasSensitiveLines,
   formatCountdown,
+  isEmojiAvatar,
   operationLines,
   proposalView,
   rawDiff,
@@ -31,6 +32,7 @@ import {
   URGENT_MS,
   type DiffEntry,
   type ProposalState,
+  type TeamRole,
 } from '@/lib/setup-proposals'
 import type { SetupProposal } from '@/lib/setup-proposals-store'
 import {
@@ -98,6 +100,8 @@ function opLabel(op: string): string {
       return t('webSetup.opAgentSet')
     case 'session_access.set':
       return t('webSetup.opSessionAccessSet')
+    case 'agent.persona.set':
+      return t('webSetup.opPersonaSet')
     case 'revert':
       return t('webSetup.opRevert')
     default:
@@ -225,6 +229,74 @@ export function DiffView({ entry, pinOpen }: { entry: DiffEntry; pinOpen: boolea
         ))}
       </ul>
     </details>
+  )
+}
+
+/** Agent-written seed-file text: folded, shown in full as plain text when opened. */
+function SeedText({ label, text }: { label: string; text: string }) {
+  return (
+    <details className="sp-seed">
+      <summary>{label}</summary>
+      <p className="sp-seed-text">{text}</p>
+    </details>
+  )
+}
+
+/** A custom team's roles, coordinator first. Avatars are text: a URL is never loaded. */
+function RoleList({ roles }: { roles: TeamRole[] }) {
+  return (
+    <ul role="list" className="sp-roles" aria-label={t('webSetup.rolesLabel')}>
+      {roles.map((role) => (
+        <li key={role.id} className="sp-role" data-lead={role.lead || undefined}>
+          {role.avatar && isEmojiAvatar(role.avatar) ? (
+            <span className="sp-role-emoji" aria-hidden>
+              {role.avatar}
+            </span>
+          ) : (
+            <SubagentAvatar seed={role.id} size={24} />
+          )}
+          <div className="sp-role-body">
+            <p className="sp-role-head">
+              <strong>{role.name}</strong> <code>{role.id}</code>
+              {role.lead ? (
+                <Badge tone="info" title={t('webSetup.roleLeadHint')}>
+                  {t('webSetup.roleLead')}
+                </Badge>
+              ) : null}
+            </p>
+            {role.description ? (
+              <p className="text-small text-text-muted">{role.description}</p>
+            ) : null}
+            {role.model || role.skills || (role.avatar && !isEmojiAvatar(role.avatar)) ? (
+              <span className="sp-op-fields">
+                {role.model ? (
+                  <span className="sp-chip">
+                    <span className="sp-chip-key">{t('webSetup.roleModel')}</span> {role.model}
+                  </span>
+                ) : null}
+                {role.skills ? (
+                  <span className="sp-chip">
+                    <span className="sp-chip-key">{t('webSetup.roleSkills')}</span>{' '}
+                    {role.skills.join(', ')}
+                  </span>
+                ) : null}
+                {role.avatar && !isEmojiAvatar(role.avatar) ? (
+                  <span className="sp-chip">
+                    <span className="sp-chip-key">{t('webSetup.roleAvatar')}</span> {role.avatar}
+                  </span>
+                ) : null}
+              </span>
+            ) : null}
+            {role.persona ? (
+              <SeedText label={t('webSetup.rolePersona')} text={role.persona} />
+            ) : null}
+            {role.instructions ? (
+              <SeedText label={t('webSetup.roleInstructions')} text={role.instructions} />
+            ) : null}
+          </div>
+        </li>
+      ))}
+    </ul>
   )
 }
 
@@ -743,6 +815,16 @@ export function SetupProposalCard({
                   </span>
                 ))}
               </span>
+              {op.roles.length > 0 ? <RoleList roles={op.roles} /> : null}
+              {op.texts.map((item) => (
+                <SeedText
+                  key={item.key}
+                  label={t(
+                    item.key === 'persona' ? 'webSetup.rolePersona' : 'webSetup.roleInstructions',
+                  )}
+                  text={item.text}
+                />
+              ))}
             </li>
           ))}
         </ol>

@@ -19,6 +19,7 @@ import {
   keptWorkspaces,
   formatCountdown,
   hasSensitiveLines,
+  isEmojiAvatar,
   operationLines,
   proposalView,
   rawDiff,
@@ -27,6 +28,7 @@ import {
   URGENT_MS,
   type DiffEntry,
   type ProposalState,
+  type TeamRole,
 } from '@/lib/setup-proposals'
 import { useSetupProposals, type SetupProposal } from '@/lib/setup-proposals-store'
 import {
@@ -58,6 +60,7 @@ const OPS = new Set([
   'binding.remove',
   'agent.set',
   'session_access.set',
+  'agent.persona.set',
 ])
 const SECTIONS = new Set(['agents', 'bindings', 'session_access'])
 
@@ -66,6 +69,76 @@ const opLabel = (op: string) =>
 const sectionLabel = (s: string) =>
   t((SECTIONS.has(s) ? `proposal.section.${s}` : 'proposal.section.other') as MessageKey)
 const statusLabel = (s: ProposalState) => t(`proposal.status.${s}` as MessageKey)
+
+/** Agent-written seed-file text: folded, shown in full as plain text when opened. */
+function SeedText({ label, text }: { label: string; text: string }) {
+  return (
+    <details className="sp__seed">
+      <summary>{label}</summary>
+      <p className="sp__seed-text">{text}</p>
+    </details>
+  )
+}
+
+/** A custom team's roles, coordinator first. Avatars are text: a URL is never loaded. */
+function RoleList({ roles }: { roles: TeamRole[] }) {
+  return (
+    <ul className="sp__roles" aria-label={t('proposal.roles')}>
+      {roles.map((role) => {
+        const emoji = role.avatar && isEmojiAvatar(role.avatar) ? role.avatar : null
+        const link = role.avatar && !emoji ? role.avatar : null
+        return (
+          <li key={role.id} className="sp__role" data-lead={role.lead || undefined}>
+            {emoji ? (
+              <span className="sp__role-emoji" aria-hidden>
+                {emoji}
+              </span>
+            ) : (
+              <SubagentAvatar seed={role.id} size={22} />
+            )}
+            <div className="sp__role-body">
+              <p className="sp__role-head">
+                <span className="sp__strong">{role.name}</span>{' '}
+                <code className="sp__muted">{role.id}</code>
+                {role.lead ? (
+                  <span className="sp__tag" title={t('proposal.role.leadHint')}>
+                    {t('proposal.role.lead')}
+                  </span>
+                ) : null}
+              </p>
+              {role.description ? <p className="sp__muted">{role.description}</p> : null}
+              {role.model || role.skills || link ? (
+                <span className="sp__chips">
+                  {role.model ? (
+                    <span className="sp__chip">
+                      <span className="sp__muted">model</span> {role.model}
+                    </span>
+                  ) : null}
+                  {role.skills ? (
+                    <span className="sp__chip">
+                      <span className="sp__muted">skills</span> {role.skills.join(', ')}
+                    </span>
+                  ) : null}
+                  {link ? (
+                    <span className="sp__chip">
+                      <span className="sp__muted">avatar</span> {link}
+                    </span>
+                  ) : null}
+                </span>
+              ) : null}
+              {role.persona ? (
+                <SeedText label={t('proposal.role.persona')} text={role.persona} />
+              ) : null}
+              {role.instructions ? (
+                <SeedText label={t('proposal.role.instructions')} text={role.instructions} />
+              ) : null}
+            </div>
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
 
 function refusalText(error: unknown): string {
   switch (rpcErrorCode(error)) {
@@ -765,6 +838,16 @@ function RequestCard({ proposal }: { proposal: SetupProposal }) {
                   </span>
                 ))}
               </span>
+              {op.roles.length > 0 ? <RoleList roles={op.roles} /> : null}
+              {op.texts.map((item) => (
+                <SeedText
+                  key={item.key}
+                  label={t(
+                    item.key === 'persona' ? 'proposal.role.persona' : 'proposal.role.instructions',
+                  )}
+                  text={item.text}
+                />
+              ))}
             </li>
           ))}
         </ol>

@@ -147,6 +147,21 @@ export function rawDiff(changes: readonly SetupChange[]): string {
 
 // ── operations, risks, affected ──────────────────────────────────────────────
 
+/** One custom role of a `team.create`, as the card shows it. */
+export interface TeamRole {
+  id: string
+  name: string
+  description: string | null
+  persona: string | null
+  instructions: string | null
+  skills: string[] | null
+  model: string | null
+  /** An emoji, an https URL or a workspace path: always shown as text, never loaded. */
+  avatar: string | null
+  /** The coordinator: it may hand work to every other role. */
+  lead: boolean
+}
+
 export interface OperationLine {
   op: string
   /**
@@ -155,6 +170,44 @@ export interface OperationLine {
    * (`role` only seeds files in the workspace): it must not read as a setting.
    */
   fields: Array<{ key: string; value: string; written: boolean }>
+  /** A custom team's roles, coordinator first (empty for every other operation). */
+  roles: TeamRole[]
+  /** Long seed-file text (`persona`, `instructions`) shown folded, in full, not as chips. */
+  texts: Array<{ key: string; text: string }>
+}
+
+/** Fields shown in their own block rather than as chips: a list of roles, a seed file's text. */
+const BLOCK_FIELDS = new Set(['roles', 'persona', 'instructions'])
+
+function text(value: unknown): string | null {
+  return typeof value === 'string' && value !== '' ? value : null
+}
+
+/** The custom roles of a `team.create`, coordinator first; `[]` for the preset team. */
+export function teamRoles(operation: SetupOperation): TeamRole[] {
+  if (operation.op !== 'team.create' || !Array.isArray(operation.roles)) return []
+  const roles = operation.roles.filter(
+    (r): r is Record<string, unknown> => typeof r === 'object' && r !== null,
+  )
+  const leadId = text(operation.coordinator) ?? text(roles[0]?.id)
+  const all = roles.map((r): TeamRole => ({
+    id: text(r.id) ?? '?',
+    name: text(r.name) ?? text(r.id) ?? '?',
+    description: text(r.description),
+    persona: text(r.persona),
+    instructions: text(r.instructions),
+    skills: Array.isArray(r.skills) ? r.skills.map(String) : null,
+    model: text(r.model),
+    avatar: text(r.avatar),
+    lead: text(r.id) === leadId,
+  }))
+  return [...all.filter((r) => r.lead), ...all.filter((r) => !r.lead)]
+}
+
+/** Whether an avatar is an emoji to draw (short, no ASCII) rather than a URL or a path. */
+export function isEmojiAvatar(avatar: string): boolean {
+  const chars = [...avatar]
+  return chars.length <= 8 && chars.every((c) => (c.codePointAt(0) ?? 0) >= 0x80)
 }
 
 /** Operations whose fields are checked against the exact changes (the rest are shown as filed). */
@@ -169,15 +222,27 @@ export function operationLines(
     for (const v of flattenValue(c.after).values()) inChanges.add(v)
     for (const v of flattenValue(c.before).values()) inChanges.add(v)
   }
-  return operations.map(({ op, ...rest }) => ({
-    op,
-    fields: [...flattenValue(rest)].map(([key, value]) => ({
-      key,
-      value,
-      written:
-        !CHECKED_OPS.has(op) || changes.length === 0 || key === 'agent_id' || inChanges.has(value),
-    })),
-  }))
+  return operations.map((operation) => {
+    const { op, ...rest } = operation
+    const chips = Object.fromEntries(Object.entries(rest).filter(([k]) => !BLOCK_FIELDS.has(k)))
+    return {
+      op,
+      fields: [...flattenValue(chips)].map(([key, value]) => ({
+        key,
+        value,
+        written:
+          !CHECKED_OPS.has(op) ||
+          changes.length === 0 ||
+          key === 'agent_id' ||
+          inChanges.has(value),
+      })),
+      roles: teamRoles(operation),
+      texts: (['persona', 'instructions'] as const).flatMap((key) => {
+        const value = text(rest[key])
+        return value === null ? [] : [{ key, text: value }]
+      }),
+    }
+  })
 }
 
 /** Settings that widen what an agent can do or reach: a new agent's block must not hide them. */
