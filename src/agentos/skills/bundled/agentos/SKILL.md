@@ -1047,7 +1047,7 @@ agentos trade probe                     # is the swap route (the AgentOS DEX, no
 agentos trade tokens --chain robinhood AAPL --json     # verified Stock Tokens are flagged
 agentos trade quote --chain base --in ETH --out USDC --amount 0.01 --json
 agentos trade swap --chain base --in ETH --out USDC --amount 0.01 --wait --json
-agentos trade orders --status awaiting_approval [--kind swap|send|revoke|bridge|lp_collect|lp_remove|lp_add] / approve <id> [--yes] / reject <id>   # approve (owner-only) shows the order — every leg of a multisend — and asks; --yes is required with --json
+agentos trade orders --status awaiting_approval [--kind swap|send|revoke|bridge|lp_collect|lp_remove|lp_add] / approve <id> [--yes] / reject <id>   # approve (owner-only) shows the order — every leg of a multisend — and asks; --yes is required with --json or when stdin is not a terminal
 agentos trade send --chain base --token USDC --to <addr> --amount 25 --json   # several --to = one batch; agent sends always wait for approval
 agentos trade allowances --json / revoke --chain base --token <addr> --spender <addr>   # live ERC-20 allowances (logs re-read at most once a minute; --full at once); approve(spender, 0)
 agentos trade decode --chain base <txhash> --json / network --json   # explain a tx; head block, gas, RPC health

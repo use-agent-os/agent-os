@@ -40,8 +40,12 @@ import pytest
 
 from agentos import run_kinds
 from agentos.agents.limits import MAX_SPAWN_DEPTH
+from agentos.channels.command_replies import format_channel_success_reply
 from agentos.gateway import subagent_announce
-from agentos.gateway.background_completion import BackgroundCompletionManager
+from agentos.gateway.background_completion import (
+    WAKE_FAILED_NOTICE,
+    BackgroundCompletionManager,
+)
 from agentos.gateway.boot import _make_task_session_lifecycle_listener
 from agentos.gateway.config import GatewayConfig
 from agentos.gateway.routing import (
@@ -285,8 +289,12 @@ class _Rig:
     async def _announce(self, event: Any) -> None:
         self.announcing += 1
         try:
+            # As the gateway wires it: the announce can reach your chat too.
             await announce_subagent_completion(
-                event, session_manager=self.manager, task_runtime=self.runtime
+                event,
+                session_manager=self.manager,
+                task_runtime=self.runtime,
+                channel_manager=self.chat,
             )
         finally:
             self.announcing -= 1
@@ -1353,3 +1361,196 @@ async def test_main_hears_from_the_coordinator_exactly_once_whatever_happens_to_
         assert len(team.turns_of("main")) == 2
         assert len(chat.sent) == 1
     await _nothing_left_over(rig)
+
+
+# ---------------------------------------------- what reaches your chat, and how often
+
+
+class _Named:
+    """The agent registry's part: the name ``agents.list`` shows."""
+
+    def get_agent_name(self, agent_id: str) -> str | None:
+        return {"main": "Launch Lead"}.get(agent_id)
+
+
+def _session_keys_in(texts: list[str]) -> list[str]:
+    return [text for text in texts if ":subagent:" in text or "agent:" in text]
+
+
+async def test_a_team_run_reaches_your_chat_as_one_message_without_session_keys(
+    rigs: Callable[[_Team, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    """Main's answer is the one message: no completion notice next to it (#4146)."""
+    team = _team(SessionManager(storage, inject_time_prefix=False))
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.ask("plan the launch with the team")
+    await _yielded(rig, "coordinator")
+
+    team.gate.set()
+    await _until(lambda: bool(chat.sent), "your chat")
+    await _settled(rig)
+
+    (answer,) = chat.texts()
+    assert answer.startswith(
+        "MAIN-SUMMARY (Subagents: 1/1 succeeded) [COORDINATOR-SUMMARY (Subagents: 3/3 succeeded)"
+    )
+    assert all(done in answer for done in ("WRITER-DONE", "DESIGNER-DONE", "ANALYST-DONE"))
+    assert _session_keys_in(chat.texts()) == []
+    # The consoles still get every completion: it is recorded on main's session.
+    assert len(await rig.completions_on(MAIN)) == 1
+
+
+async def test_abort_in_your_chat_says_what_it_stopped_and_nothing_else_arrives(
+    rigs: Callable[[_Team, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    """``/abort`` while main waits for its team: one honest reply, no notice after it."""
+    team = _team(SessionManager(storage, inject_time_prefix=False))
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.ask("plan the launch with the team")
+    await _yielded(rig, "coordinator")
+    await _specialists_working(rig)
+
+    outcome = await rig.stop_main()
+    # What ``sessions.abort`` answers, rendered as every chat adapter renders it.
+    reply = format_channel_success_reply(
+        name="abort",
+        method="sessions.abort",
+        payload={
+            "aborted": outcome.aborted,
+            "children_aborted": outcome.children_aborted,
+            "key": MAIN,
+        },
+    )
+    team.gate.set()
+    await _settled(rig)
+
+    assert reply == "Stopped 4 subagent runs this chat was waiting for."
+    assert chat.sent == []
+    assert len(team.turns_of("main")) == 1
+
+
+class _Background:
+    """Main starts one helper in the background and answers without waiting for it."""
+
+    top = MAIN
+
+    def __init__(self, manager: SessionManager) -> None:
+        self.manager = manager
+        self.roles: dict[str, str] = {MAIN: "main"}
+        self.gate = asyncio.Event()
+        self.turns: list[str] = []
+
+    async def __call__(self, run: Any) -> None:
+        ctx = tool_context_from_envelope(run.envelope)
+        ctx.task_id = run.task_id
+        token = current_tool_context.set(ctx)
+        try:
+            self.turns.append(run.session_key)
+            if run.session_key == MAIN:
+                spawned = json.loads(await sessions_tool.sessions_spawn(task="dig up the numbers"))
+                self.roles[spawned["session_key"]] = "helper"
+                reply = "Started. I will not wait for it."
+            else:
+                await self.gate.wait()
+                reply = "HELPER-DONE: 42"
+            await self.manager.append_message(run.session_key, role="assistant", content=reply)
+        finally:
+            current_tool_context.reset(token)
+
+
+async def test_a_background_helper_nobody_waits_for_still_tells_your_chat_by_name(
+    rigs: Callable[[Any, _Chat], _Rig],
+    storage: SessionStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No wake turn follows, so the notice is the only word your chat gets: it stays."""
+    monkeypatch.setattr(agents_tool, "_agent_registry", _Named())
+    team = _Background(SessionManager(storage, inject_time_prefix=False))
+    chat = _Chat()
+    rig = rigs(team, chat)
+    main_task = await rig.ask("look into the numbers")
+    await rig.runtime.wait(main_task, timeout=5)
+    assert chat.sent == []
+
+    team.gate.set()
+    await _until(lambda: bool(chat.sent), "your chat")
+    await _settled(rig)
+
+    (notice,) = chat.texts()
+    assert notice == "Subagent Launch Lead completed with status succeeded.\nHELPER-DONE: 42"
+    assert _session_keys_in([notice]) == []
+    assert chat.sent[0].reply_to == CHAT
+    # Main was not woken: it never yielded to the helper.
+    assert team.turns.count(MAIN) == 1
+    assert await rig.wake_rows() == {}
+
+
+async def test_a_scheduled_run_that_reports_into_a_chat_sends_no_completion_notice(
+    rigs: Callable[[_Team, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    """The run's output is delivered to the job's target; the announce adds nothing to it."""
+    plan = {"main": ["coordinator"], "coordinator": ["writer", "designer"]}
+    manager = SessionManager(storage, inject_time_prefix=False)
+    team = _Team(manager, plan, top=CRON)
+    chat = _Chat()
+    rig = rigs(team, chat)
+    # The run's session knows a chat (a job that reports into one).
+    await manager.get_or_create(CRON, last_channel="tg", last_to=CHAT)
+    team.gate.set()
+    run_task = await rig.ask("morning report", cron=True)
+    await rig.runtime.wait(run_task, timeout=10)
+    await _settled(rig)
+
+    assert "COORDINATOR-SUMMARY inline" in team.inline_results["main"]
+    assert len(await rig.completions_on(CRON)) == 1
+    assert chat.sent == []
+
+
+class _BrokenAnswer(_Background):
+    """Main yields to its helper; the wake turn that was to answer breaks."""
+
+    async def __call__(self, run: Any) -> None:
+        if run.session_key != MAIN or MAIN not in self.turns:
+            await self._first(run)
+            return
+        self.turns.append(run.session_key)
+        raise RuntimeError("the model call broke: HELPER-DONE")
+
+    async def _first(self, run: Any) -> None:
+        ctx = tool_context_from_envelope(run.envelope)
+        ctx.task_id = run.task_id
+        token = current_tool_context.set(ctx)
+        try:
+            self.turns.append(run.session_key)
+            if run.session_key == MAIN:
+                spawned = json.loads(await sessions_tool.sessions_spawn(task="dig up the numbers"))
+                self.roles[spawned["session_key"]] = "helper"
+                await sessions_tool.sessions_yield()
+                reply = "Waiting for the helper."
+            else:
+                await self.gate.wait()
+                reply = "HELPER-DONE: 42"
+            await self.manager.append_message(run.session_key, role="assistant", content=reply)
+        finally:
+            current_tool_context.reset(token)
+
+
+async def test_a_wake_turn_that_breaks_tells_your_chat_once_in_fixed_words(
+    rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    """With no completion notice before it, a broken answer must not be silence."""
+    team = _BrokenAnswer(SessionManager(storage, inject_time_prefix=False))
+    chat = _Chat()
+    rig = rigs(team, chat)
+    main_task = await rig.ask("look into the numbers")
+    await rig.runtime.wait(main_task, timeout=5)
+
+    team.gate.set()
+    await _until(lambda: bool(chat.sent), "your chat")
+    await _settled(rig)
+
+    assert chat.texts() == [WAKE_FAILED_NOTICE]
+    assert "HELPER-DONE" not in chat.texts()[0] and "RuntimeError" not in chat.texts()[0]
+    assert team.turns.count(MAIN) == 2

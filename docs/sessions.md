@@ -318,6 +318,32 @@ aborted parent is not woken at all.
 - Deleting a session (or pruning stale sessions) deletes its wake records.
   Delivered, given-up and awaiting records are deleted after 7 days.
 
+**What a chat channel receives.** A subagent's result reaches the chat that
+started it once:
+
+- When the parent yielded to its subagents, the chat gets the parent's own
+  answer from the wake turn and nothing else. No separate line is sent per
+  subagent, whether it succeeded, failed or was cut off by a restart.
+- When the parent's turn ended without yielding (a subagent started in the
+  background that nobody waits for), no wake turn follows, so the gateway sends
+  one line when it finishes: `Subagent <agent name> completed with status
+  <status>.`, then the first 500 characters of its answer. It names the agent
+  (its ACP harness name, its `[[agents]]` name, or its id); a session key is
+  never written into chat text.
+- A scheduled run sends neither: it collects its subagents inside its turn and
+  its output goes to the job's delivery target.
+- After `/abort` nothing more arrives. The reply to `/abort` says what was
+  stopped: `Turn aborted.`, `Turn aborted. Stopped 2 subagent runs it started.`,
+  `Stopped 6 subagent runs this chat was waiting for.` (the chat was waiting
+  for its team and had no turn of its own running), or `No turn is currently
+  running.` when nothing was.
+- If the wake turn itself fails or times out, the chat is told once, in fixed
+  words, that the answer could not be written; ask again to get the results,
+  which are in the parent session's transcript.
+
+The console and the desktop app are unchanged: every completion is still
+recorded on the parent session and sent as `session.event.subagent_completion`.
+
 ## Structured Subagent Results
 
 `sessions_spawn` takes an optional `output_schema`, a JSON Schema object the

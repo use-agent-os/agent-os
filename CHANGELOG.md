@@ -170,6 +170,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   ([#4112](https://github.com/use-agent-os/agent-os/issues/4112)).
 
 ### Fixed
+- **Your chat gets a team's result once, and `/abort` says what it stopped (#4146).**
+  When the session behind a chat yielded to its subagents, the chat received a raw
+  `Subagent agent:<id>:subagent:<id> completed with status …` line next to the session's
+  own answer, and again after `/abort` or a restart. That line is now sent only for a
+  subagent nobody waits for (started in the background by a turn that then ended), and
+  it names the agent instead of showing a session key; a scheduled run sends none. If
+  the answering turn fails or times out, the chat is told once in fixed words. `/abort`
+  in a chat that is waiting for its team replies `Stopped 6 subagent runs this chat was
+  waiting for.` instead of `No turn is currently running.`. A confirmation asked off a
+  terminal (`agentos cron run <id>` without `--yes` in a script or an agent's shell)
+  exits 2 and names `--yes` instead of waiting forever; this applies to every command
+  that asks first (`cron remove`, `channels start`, `trade approve`, …), so piping `y`
+  into one no longer answers it. An approved setup card in chat names the agents it
+  created (`Created agents (6): cmo, researcher, …`).
 - **A team coordinator that you reach through another agent is woken when its team is done,
   and its answer reaches your chat.** When main handed a job to a coordinator that handed it
   on to its specialists, the coordinator was never woken once they finished (only a gateway
