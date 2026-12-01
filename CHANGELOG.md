@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Security
+- **Delegated work keeps the sandbox, workspace lockdown and write-deny globs of the turn
+  that started it.** The authority ceiling carried to subagents (nested ones included),
+  `sessions_send` turns, completion wakes, goal continuations and a scheduled run's
+  subagents bounded only tools and elevation, so a sandboxed agent with write-deny globs
+  could reach an agent in its `allow_agents` with neither and get an unsandboxed shell and
+  unrestricted file writes. The ceiling now carries all three and the stricter side wins:
+  the derived turn's commands run under the sandbox (refused, with its file writes, when
+  the sandbox is off; no elevation or approval routes around it), lockdown applies if
+  either side had it, and the globs are combined. Such a turn cannot start or drive an ACP
+  harness, `apply_patch` now honours workspace lockdown, and a job a chat schedules keeps
+  the chat's write-deny globs. Work queued before the upgrade keeps its tool and elevation
+  bounds; malformed fields deny everything. See
+  [`docs/tools-and-sandbox.md`](docs/tools-and-sandbox.md#delegated-work-and-caller-authority)
+  ([#4115](https://github.com/use-agent-os/agent-os/issues/4115)).
+
 ### Added
 - **A scheduled job can delegate to subagents.** `agentos cron add --delegation` (off by
   default, `agent_turn` jobs only) lets a cron turn start subagents with `sessions_spawn` and

@@ -145,17 +145,40 @@ the turn that started it:
   widen it, and elevation is capped at the caller's — including a target
   session's `/elevated` mode. Your own Web or CLI session is unrestricted, so
   work it starts behaves as before.
+- **The caller's confinement travels with it.** The ceiling also records
+  whether the caller's commands ran under the sandbox, whether its workspace
+  was locked down, and its `workspace_write_deny_globs`. For each, the stricter
+  side wins:
+  - *Sandbox.* Work a sandboxed turn started runs its shell, background and
+    Python commands under the sandbox backend. No elevation reaches it, and an
+    approved command still runs in the sandbox rather than on the host. If the
+    sandbox is off when that work runs (switched off since, say), its
+    commands and file writes are refused instead of run on the host.
+  - *Workspace lockdown.* Writes stay inside the derived turn's own workspace
+    (and scratch directory). With neither, it has nowhere to write.
+  - *Write-deny globs.* The derived turn gets the caller's globs on top of its
+    own.
+
+  A subagent, wake or continuation turn started by a sandboxed agent with
+  write-deny globs therefore cannot get an unsandboxed shell or write a
+  denied path by reaching an agent in its `allow_agents` that has neither.
+  The same applies to nested subagents, completion wakes after a subagent or
+  background command, goal continuations, and subagents of a scheduled run.
+  Work queued before this change has no record of confinement and keeps the
+  tool and elevation bounds it was stored with.
 - **Cross-agent delegation** follows `subagents.allow_agents` when it is set.
   When it is not, a caller whose tools were narrowed by policy (an agent or
   channel `tools` policy, a cron allowlist) may not spawn or message another
   agent. Your own Web or CLI session may still message any session.
 - **ACP harnesses** run their own shell and file tools, so a caller whose
   policy withholds `exec_command` or `write_file` can neither start nor drive
-  one.
+  one. Neither can a workspace-locked caller, or one started by a sandboxed,
+  workspace-locked or write-deny-glob turn: the harness runs on the host,
+  outside all of them.
 - **Cron jobs** created or edited from a chat channel, or by any other
   turn that did not come from you, are stored with `tool_policy.elevated = "off"` plus a
-  `deny` list of every tool their creator could not use, so
-  `permissions.cron_default_mode` never elevates them. Such a turn may pass a
+  `deny` list of every tool their creator could not use (and the creator's
+  write-deny globs), so `permissions.cron_default_mode` never elevates them. Such a turn may pass a
   `tool_policy` that only denies tools, and may not rewrite the task of an
   `agent_turn` job that relies on the default elevation. Cron turns never get
   `sessions_send`, and get `sessions_spawn` only when you switched
