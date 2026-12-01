@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- **A scheduled job can delegate to subagents.** `agentos cron add --delegation` (off by
+  default, `agent_turn` jobs only) lets a cron turn start subagents with `sessions_spawn` and
+  wait for them, so a coordinator and its team can run on a schedule, or a job can have an
+  independent reviewer check its output before delivery. A scheduled run is one-shot, so in
+  a cron turn `sessions_yield` waits for the subagents and returns their results in the same
+  turn; the run's session is never woken, including after a restart. The run owns its
+  subagents: it collects the ones its turn left running under the job's `--timeout` and
+  stops whatever is still running when it ends. A subagent never gets more tools than the
+  job, another agent still has to be named in `subagents.allow_agents`, and only an
+  interactive CLI or Web caller may create, edit or clone a delegating job. Without the
+  flag a cron turn still cannot reach `sessions_spawn`, whatever its tool policy says. See
+  [`docs/scheduling.md`](docs/scheduling.md#delegate-to-subagents)
+  ([#4112](https://github.com/use-agent-os/agent-os/issues/4112)).
+
 ### Changed
 - **Desktop keyboard shortcuts now match the Claude desktop app.** Where the two apps share
   an action they share the key: ⌘B shows or hides the sidebar (was ⇧⌘S), ⇧⌘F opens Files

@@ -107,6 +107,13 @@ def _validate_job_kind(value: Any) -> str:
     return normalized
 
 
+_DELEGATION_HELP = (
+    "Let this agent_turn job start subagents (sessions_spawn) and wait for them inside "
+    "its run. A subagent never gets more tools than the job itself, and another agent "
+    "must be named in the job agent's subagents.allow_agents. Off by default."
+)
+
+
 def _resolve_elevated(
     elevated: bool | None,
     elevated_mode: str | None,
@@ -776,6 +783,11 @@ def cron_add(
             "full (also disables it — only with a specific reason)."
         ),
     ),
+    delegation: bool | None = typer.Option(
+        None,
+        "--delegation/--no-delegation",
+        help=_DELEGATION_HELP,
+    ),
     tool_policy: str | None = typer.Option(
         None,
         "--tool-policy",
@@ -920,6 +932,10 @@ def cron_add(
     resolved_elevated = _resolve_elevated(elevated, elevated_mode)
     if resolved_elevated is not None:
         params["elevated"] = resolved_elevated
+    # A bool only when the flag was given: a direct call (tests) passes typer's
+    # OptionInfo default through, which means "not given".
+    if isinstance(delegation, bool):
+        params["delegation"] = delegation
     concurrency_policy = _validate_concurrency(concurrency)
     if concurrency_policy is not None:
         params["concurrency"] = concurrency_policy
@@ -1052,6 +1068,11 @@ def cron_update(
             "full (also disables it — only with a specific reason)."
         ),
     ),
+    delegation: bool | None = typer.Option(
+        None,
+        "--delegation/--no-delegation",
+        help=_DELEGATION_HELP,
+    ),
     tool_policy: str | None = typer.Option(
         None,
         "--tool-policy",
@@ -1143,6 +1164,10 @@ def cron_update(
     resolved_elevated = _resolve_elevated(elevated, elevated_mode)
     if resolved_elevated is not None:
         params["elevated"] = resolved_elevated
+    # A bool only when the flag was given: a direct call (tests) passes typer's
+    # OptionInfo default through, which means "not given".
+    if isinstance(delegation, bool):
+        params["delegation"] = delegation
     concurrency_policy = _validate_concurrency(concurrency)
     if concurrency_policy is not None:
         params["concurrency"] = concurrency_policy

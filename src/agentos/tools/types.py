@@ -249,6 +249,15 @@ CRON_ELEVATED_ALLOW: frozenset[str] = CRON_AGENT_ALLOW | CRON_ELEVATED_EXTRA_ALL
 # are never granted to an elevated cron turn by omission.
 CRON_ELEVATED_DENY: frozenset[str] = CRON_AGENT_DENY - CRON_ELEVATED_EXTRA_ALLOW
 
+# What a cron job gains when its operator opts in to delegation
+# (``tool_policy["delegation"] = True``): start subagents and wait for them
+# inside the run. ``sessions_send`` stays denied (it reaches sessions the run
+# did not start), and so do ``subagents`` and ``acp`` (interactive and operator
+# tools). A child never runs with more than the cron turn itself: the spawn
+# carries the turn's authority as a ceiling, and reaching another agent still
+# needs that agent named in ``subagents.allow_agents``.
+CRON_DELEGATION_EXTRA_ALLOW: frozenset[str] = frozenset({"sessions_spawn", "sessions_yield"})
+
 
 # How calls to one tool may overlap with other calls in the same model turn.
 #

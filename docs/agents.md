@@ -539,6 +539,11 @@ agentos cron add \
   --name research-hourly-summary
 ```
 
+A scheduled turn works alone by default. To run a team on a schedule, schedule
+its coordinator with `--delegation`: the turn may then start the agents in its
+`allow_agents` and wait for their results inside the run. See
+[`scheduling.md`](scheduling.md#delegate-to-subagents).
+
 Each channel entry answers as one agent, its `agent_id` (default `main`).
 Bindings can send part of a channel's traffic to another agent; see
 [Routing](#routing).

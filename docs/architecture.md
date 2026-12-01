@@ -189,6 +189,10 @@ flowchart TB
   once with their results. The wake turn runs under the authority ceiling of
   the turn that spawned the child, never more: a child a channel turn
   spawned does not wake its parent with the operator's reach.
+- A scheduled run is the exception: it is one-shot, so it is never woken.
+  Its `sessions_yield` waits for the children and returns their results in
+  the same turn (a job needs `--delegation` to spawn at all); see
+  [`scheduling.md`](scheduling.md#delegate-to-subagents).
 - The **Session** panel of the web console and the desktop app reads
   `checkpoints.summary` (lines added and removed since the session's first
   checkpoint), `checkpoints.diff` (the changed files' diff) and

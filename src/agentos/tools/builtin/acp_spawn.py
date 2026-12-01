@@ -476,6 +476,7 @@ async def spawn_acp_session(
         parent_task_id=parent_task_id,
         spawn_depth=spawn_depth,
         origin="sessions_spawn_acp",
+        parent_collects=sessions_tool.waits_for_children_inline(ctx),
     )
     message_id = getattr(entry, "message_id", None)
     enqueue_kwargs: dict[str, Any] = {"mode": "followup", "run_kind": run_kinds.ACP}
@@ -501,10 +502,12 @@ async def spawn_acp_session(
         "task_id": handle.task_id,
         "status": "queued",
         "spawn_depth": spawn_depth,
-        "completion_delivery": "pushed_to_parent_session",
-        "yield_instruction": (
-            "Call sessions_yield with no session_key after spawning; the harness result "
-            "is pushed back to this session when the turn finishes."
+        **sessions_tool.completion_hint(
+            ctx,
+            pushed=(
+                "Call sessions_yield with no session_key after spawning; the harness result "
+                "is pushed back to this session when the turn finishes."
+            ),
         ),
     }
     if worktree_info is not None:

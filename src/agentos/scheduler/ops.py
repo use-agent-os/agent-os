@@ -6,7 +6,11 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from agentos.permissions import CRON_ELEVATED_MODES, normalize_cron_elevated
+from agentos.permissions import (
+    CRON_ELEVATED_MODES,
+    normalize_cron_delegation,
+    normalize_cron_elevated,
+)
 from agentos.session.keys import normalize_agent_id
 from agentos.tools.policy_config import normalize_tool_profile
 
@@ -61,8 +65,8 @@ def _normalized_tool_policy(
     *,
     handler_key: str,
 ) -> dict[str, Any]:
-    """Canonicalise ``tool_policy["profile"]`` and ``["elevated"]``, and gate
-    elevation to agent turns.
+    """Canonicalise ``tool_policy["profile"]``, ``["elevated"]`` and
+    ``["delegation"]``, and gate elevation and delegation to agent turns.
 
     This runs here, not only at the RPC boundary, because the ``cron`` builtin
     tool hands its ``tool_policy`` argument straight to ``add`` — validating
@@ -83,6 +87,18 @@ def _normalized_tool_policy(
     policy = dict(tool_policy or {})
     if "profile" in policy:
         policy["profile"] = normalize_tool_profile(policy["profile"])
+    if "delegation" in policy:
+        # Stored only when on, so a job that does not delegate keeps the policy
+        # shape it always had. Same handler rule as elevation, for the same
+        # reason: only an ``agent_run`` turn reads the job's tool policy.
+        if normalize_cron_delegation(policy.pop("delegation")):
+            if handler_key != "agent_run":
+                raise ValueError(
+                    "cron delegation is only supported for agent_turn jobs; reminder, "
+                    "system_event and script jobs never run an agent turn with the job's "
+                    "tool policy"
+                )
+            policy["delegation"] = True
     if "elevated" not in policy:
         return policy
     mode = normalize_cron_elevated(policy["elevated"])
@@ -459,12 +475,17 @@ class SchedulerOps:
                 tool_policy_value,
                 handler_key=job.handler_key,
             )
-        elif job.tool_policy.get("elevated") and job.handler_key != "agent_run":
-            # A kind conversion can strand elevation on a handler that never
-            # runs an agent turn — a shape `add` refuses to create. Dropping it
-            # is a privilege reduction, so it needs no ceremony; keeping it
-            # would leave a job elevated on paper and read-only in practice.
-            job.tool_policy = {k: v for k, v in job.tool_policy.items() if k != "elevated"}
+        elif (
+            job.tool_policy.get("elevated") or job.tool_policy.get("delegation")
+        ) and job.handler_key != "agent_run":
+            # A kind conversion can strand elevation or delegation on a handler
+            # that never runs an agent turn — a shape `add` refuses to create.
+            # Dropping them is a privilege reduction, so it needs no ceremony;
+            # keeping them would leave a job elevated on paper and read-only in
+            # practice.
+            job.tool_policy = {
+                k: v for k, v in job.tool_policy.items() if k not in ("elevated", "delegation")
+            }
         job.delivery = _normalize_delivery_for_target(
             session_target=job.session_target,
             delivery=job.delivery,

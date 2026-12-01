@@ -2052,6 +2052,13 @@ inventing a name, since an unknown one is rejected when the job is written.
 Elevation is only accepted on agent-turn jobs; reminders and system events
 never run an agent turn with the job's tool policy.
 
+`--delegation` / `--no-delegation` (agent-turn jobs only, off by default) lets
+the job's turn start subagents with `sessions_spawn` and wait for them inside
+the run. A subagent never gets more tools than the job itself, another agent
+must be named in the job agent's `subagents.allow_agents`, and subagents still
+running at the job's `--timeout` are stopped. `cron list --json` shows it as
+`delegation`. See [`scheduling.md`](scheduling.md#delegate-to-subagents).
+
 **What you are accepting.** Every time the job fires, with nobody watching, an
 LLM decides which shell commands run on this host as you, and they run — no
 approval prompt, no sandbox, with your environment variables and API keys
@@ -2067,7 +2074,8 @@ Still enforced: the never-bypassable command denylist; the sensitive-path block
 on *destructive* operations against `~/.ssh`, `.env*` and private keys, which
 `bypass` keeps and `full` disables; workspace lockdown and write-deny globs; no
 private-memory reads (force-denied for every cron caller, and no tool policy can
-revive them); no `cron` tool, so the job cannot schedule or elevate another; and
+revive them); no `cron` tool, so the job cannot schedule or elevate another; no
+`sessions_spawn` unless you also passed `--delegation`; and
 no `message` tool, so output goes only where you configured delivery. Note the
 sensitive-path block does not stop a *read* of a secret file — once
 `exec_command` is on, secrets on disk are reachable.

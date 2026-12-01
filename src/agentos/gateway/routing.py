@@ -11,7 +11,11 @@ import structlog
 
 from agentos.channel_pairing import ChannelAdmission
 from agentos.channels.types import IncomingMessage
-from agentos.permissions import CRON_ELEVATED_MODES, cron_tool_policy_elevated
+from agentos.permissions import (
+    CRON_ELEVATED_MODES,
+    cron_tool_policy_delegation,
+    cron_tool_policy_elevated,
+)
 from agentos.session.keys import normalize_agent_id, parse_agent_id
 from agentos.tools.authority import (
     AUTHORITY_METADATA_KEY,
@@ -23,6 +27,7 @@ from agentos.tools.policy import apply_tool_policy_layer
 from agentos.tools.types import (
     CRON_AGENT_ALLOW,
     CRON_AGENT_DENY,
+    CRON_DELEGATION_EXTRA_ALLOW,
     CRON_ELEVATED_ALLOW,
     CRON_ELEVATED_DENY,
     SUBAGENT_TOOL_DENY,
@@ -341,6 +346,10 @@ def build_cron_route_envelope(
     )
 
 
+#: Route metadata of a child whose parent collects its result inline.
+PARENT_COLLECTS_METADATA_KEY = "parent_collects"
+
+
 def build_subagent_route_envelope(
     *,
     session_key: str,
@@ -351,11 +360,16 @@ def build_subagent_route_envelope(
     spawn_depth: int = 0,
     origin: str = "sessions_spawn",
     authority: ToolAuthority | None = None,
+    parent_collects: bool = False,
 ) -> RouteEnvelope:
     """Build a route for a child subagent run.
 
     *authority* is the parent's tool authority; the child's surface is
     clipped to it (see :mod:`agentos.tools.authority`).
+
+    *parent_collects* marks a child whose parent takes its result inside its
+    own turn (a scheduled run): the completion is recorded, but the parent's
+    session is never woken for it, not even after a restart.
     """
     metadata: dict[str, Any] = {
         "parent_session_key": parent_session_key,
@@ -364,6 +378,8 @@ def build_subagent_route_envelope(
         "spawn_depth": spawn_depth,
         "origin": origin,
     }
+    if parent_collects:
+        metadata[PARENT_COLLECTS_METADATA_KEY] = True
     if authority is not None:
         metadata[AUTHORITY_METADATA_KEY] = authority_to_metadata(authority)
     return RouteEnvelope(
@@ -442,6 +458,19 @@ def tool_context_from_envelope(
                 agent_id=envelope.agent_id,
                 mode=cron_elevated,
                 source=cron_source,
+            )
+        if cron_tool_policy_delegation(tool_policy):
+            # The operator let this job hand work to subagents. Each child is
+            # clipped to this turn's surface (the spawn carries it as a
+            # ceiling), and another agent still has to be named in
+            # ``subagents.allow_agents``; see ``CRON_DELEGATION_EXTRA_ALLOW``.
+            cron_baseline_allow = cron_baseline_allow | CRON_DELEGATION_EXTRA_ALLOW
+            cron_baseline_deny = cron_baseline_deny - CRON_DELEGATION_EXTRA_ALLOW
+            log.info(
+                "cron_delegation_tool_surface",
+                job_id=envelope.metadata.get("job_id"),
+                job_name=envelope.metadata.get("job_name"),
+                agent_id=envelope.agent_id,
             )
         allowed_tools = set(cron_baseline_allow)
         denied_tools = set(cron_baseline_deny)

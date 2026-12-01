@@ -72,6 +72,31 @@ def cron_tool_policy_elevated(tool_policy: Any) -> str | None:
         return None
 
 
+def normalize_cron_delegation(value: Any) -> bool | None:
+    """Validate a cron job's delegation opt-in. Write-side, strict.
+
+    ``True`` lets the job's turn start subagents and wait for them. ``None``
+    means the key was not given. Only a real boolean is accepted: a truthy
+    string must not switch on a surface the caller did not spell out.
+    """
+
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    raise ValueError("cron delegation must be true or false")
+
+
+def cron_tool_policy_delegation(tool_policy: Any) -> bool:
+    """Read the delegation opt-in out of a persisted cron tool policy. Never raises.
+
+    Like :func:`cron_tool_policy_elevated`, the read side is lenient about a
+    row it cannot make sense of: anything but a literal ``True`` reads as off.
+    """
+
+    return isinstance(tool_policy, Mapping) and tool_policy.get("delegation") is True
+
+
 def configured_default_elevated(config: Any) -> str | None:
     permissions = getattr(config, "permissions", None)
     mode = normalize_permission_mode(
