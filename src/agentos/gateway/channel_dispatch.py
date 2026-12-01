@@ -620,7 +620,12 @@ async def run_channel_dispatch(
                 config,
             )
             approval_prompts = _RuntimeApprovalPrompts.maybe_start(
-                channel, msg, session_key, task_runtime, stream_relay
+                channel,
+                msg,
+                session_key,
+                task_runtime,
+                stream_relay,
+                interactive=_route_is_interactive(route_envelope, config),
             )
             # Ghost-turn fix: enqueue BEFORE appending to transcript.
             # If enqueue raises TaskQueueFullError the user message is never
@@ -1015,7 +1020,7 @@ async def _dispatch_combined_message_after_debounce(channel: Any, combined: Any,
 
     transcript_watermark = await _transcript_watermark(session_manager, session_key)
     stream_relay = _RuntimeChannelStreamRelay.maybe_start(channel, msg, task_runtime, config)
-    approval_prompts = _RuntimeApprovalPrompts.maybe_start(channel, msg, session_key, task_runtime, stream_relay)  # noqa: E501
+    approval_prompts = _RuntimeApprovalPrompts.maybe_start(channel, msg, session_key, task_runtime, stream_relay, interactive=_route_is_interactive(route_envelope, config))  # noqa: E501
     # Ghost-turn fix: enqueue BEFORE appending to transcript (same as
     # run_channel_dispatch). On TaskQueueFullError, transcript is not written.
     # Reservation is released in the finally block below regardless of outcome.
@@ -1768,6 +1773,12 @@ class _RuntimeApprovalPrompts:
     :meth:`deliver` sends them once the turn has ended (a pending approval ends a chat
     turn), after the reply text. Each approval goes out once; one already resolved by
     then (answered in the console) is not sent.
+
+    Only an interactive turn (your own direct message) gets prompts: any other channel
+    turn runs unattended, so nobody in its chat may answer one. A tool result only
+    names the approval: the prompt is built from the approval queue's entry, and only
+    for an entry this turn's own session raised, so a tool that returns
+    approval-shaped output can neither post a prompt nor record who may press.
     """
 
     def __init__(
@@ -1792,7 +1803,11 @@ class _RuntimeApprovalPrompts:
         session_key: str,
         task_runtime: Any,
         stream_relay: _RuntimeChannelStreamRelay | None,
+        *,
+        interactive: bool,
     ) -> _RuntimeApprovalPrompts | None:
+        if not interactive:
+            return None
         enqueue = getattr(task_runtime, "enqueue", None)
         if not callable(enqueue) or not accepts_keyword_arg(enqueue, "stream_event_sink"):
             return None
@@ -1819,25 +1834,45 @@ class _RuntimeApprovalPrompts:
             await self._inner(event)
 
     async def deliver(self) -> None:
-        pending = [item for key, item in self._pending.items() if key not in self._sent]
+        approval_ids = [key for key in self._pending if key not in self._sent]
         self._pending.clear()
-        for item in pending:
-            approval_id = str(item["approval_id"])
+        for approval_id in approval_ids:
             self._sent.add(approval_id)
-            if _approval_already_resolved(approval_id):
+            prompt = _own_pending_approval_prompt(approval_id, self._session_key)
+            if prompt is None:
                 continue
             await _deliver_channel_approval_prompt(
-                self._channel, self._inbound, item, self._session_key
+                self._channel, self._inbound, prompt, self._session_key
             )
 
 
-def _approval_already_resolved(approval_id: str) -> bool:
+def _route_is_interactive(route_envelope: Any, config: Any) -> bool:
+    from agentos.gateway.routing import route_is_interactive
+
+    try:
+        return route_is_interactive(route_envelope, configured_owner_dm_mode(config))
+    except (TypeError, ValueError):  # an unreadable route is not interactive: no prompts
+        return False
+
+
+def _own_pending_approval_prompt(approval_id: str, session_key: str) -> dict[str, Any] | None:
+    """The prompt for *approval_id*, from the queue, when *session_key* raised it.
+
+    ``None`` when the queue has no such entry, it is already resolved (answered in the
+    console), or another session raised it: nothing a tool returned is trusted here.
+    """
+    from agentos.gateway.approval_channel_relay import prompt_fields
+
     try:
         from agentos.gateway.approval_queue import get_approval_queue
 
-        return bool(get_approval_queue().get(approval_id).resolved)
-    except Exception:  # noqa: BLE001 - unknown here means: still send the prompt
-        return False
+        entry = get_approval_queue().get(approval_id)
+    except Exception:  # noqa: BLE001 - no entry on record: no prompt
+        return None
+    params = entry.params if isinstance(entry.params, dict) else {}
+    if entry.resolved or not session_key or params.get("sessionKey") != session_key:
+        return None
+    return prompt_fields(entry)
 
 
 class _RuntimeChannelStreamRelay:

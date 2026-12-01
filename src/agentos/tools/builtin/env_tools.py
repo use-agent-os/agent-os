@@ -26,7 +26,12 @@ import structlog
 
 from agentos import env_catalog, env_policy, env_store
 from agentos.tools.registry import tool
-from agentos.tools.types import ToolError
+from agentos.tools.types import (
+    InteractionMode,
+    ToolError,
+    UnsupportedSurfaceError,
+    current_tool_context,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -98,6 +103,16 @@ def _gate_env_set(name: str, approval_id: str | None) -> str | None:
         return None
 
     settings = queue.get_settings()
+    ctx = current_tool_context.get()
+    if (
+        settings.mode not in {"auto-approve", "auto-deny"}
+        and ctx is not None
+        and ctx.interaction_mode is InteractionMode.UNATTENDED
+    ):
+        raise UnsupportedSurfaceError(
+            "Tool 'env_set' requires the gateway owner's approval, but this run is "
+            "unattended. Ask the gateway owner to set it from the console."
+        )
     new_id = queue.request(namespace=_ENV_APPROVAL_NAMESPACE, params=params)
     if settings.mode == "auto-approve":
         queue.resolve(new_id, True, resolved_by="policy")

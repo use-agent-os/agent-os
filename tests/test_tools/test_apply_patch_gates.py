@@ -15,6 +15,7 @@ from agentos.tools.types import (
     InteractionMode,
     ToolContext,
     ToolError,
+    UnsupportedSurfaceError,
     current_tool_context,
 )
 
@@ -208,6 +209,38 @@ async def test_apply_patch_workspace_escape_requests_patch_level_approval(
     assert params["args"]["fingerprint"]
     assert params["args"]["outside_paths"] == [str(outside.resolve())]
     assert params["warning"] == payload["warning"]
+    assert outside.read_text(encoding="utf-8") == "old\n"
+
+
+@pytest.mark.asyncio
+async def test_apply_patch_workspace_escape_is_refused_on_an_unattended_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No human to ask: refused before any approval exists, like shell and write_file."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("old\n", encoding="utf-8")
+    monkeypatch.setattr(patch_tool, "_default_patch_root", lambda: tmp_path.resolve())
+    token = current_tool_context.set(
+        ToolContext(workspace_dir=str(workspace), interaction_mode=InteractionMode.UNATTENDED)
+    )
+    apply_patch = _original_async(patch_tool.apply_patch)
+    try:
+        with pytest.raises(UnsupportedSurfaceError, match="unattended"):
+            await apply_patch(
+                """*** Begin Patch
+*** Update File: outside.txt
+@@@ -1,1 +1,1 @@@
+-old
++new
+*** End Patch"""
+            )
+    finally:
+        current_tool_context.reset(token)
+
+    assert get_approval_queue().list_pending() == []
     assert outside.read_text(encoding="utf-8") == "old\n"
 
 

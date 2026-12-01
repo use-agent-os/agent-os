@@ -609,6 +609,19 @@ def _is_owner_dm_route(envelope: RouteEnvelope, owner_dm_mode: str | None) -> bo
     )
 
 
+def route_is_interactive(envelope: RouteEnvelope, owner_dm_mode: str | None) -> bool:
+    """Whether a turn on this route runs interactive (a human there may answer it).
+
+    The same rule :func:`tool_context_from_envelope` applies: the envelope's own mode,
+    or a channel route that is your own direct message (:func:`_is_owner_dm_route`).
+    """
+    if _interaction_mode(envelope.interaction_mode) is InteractionMode.INTERACTIVE:
+        return True
+    return _caller_kind(envelope.source_kind) is CallerKind.CHANNEL and _is_owner_dm_route(
+        envelope, owner_dm_mode
+    )
+
+
 def _interaction_mode(value: InteractionMode | str) -> InteractionMode:
     if isinstance(value, InteractionMode):
         return value

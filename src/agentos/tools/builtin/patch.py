@@ -19,7 +19,13 @@ from agentos.sandbox.integration import sandboxed
 from agentos.tools.path_aliases import resolve_workspace_alias
 from agentos.tools.path_policy import reject_foreign_host_path
 from agentos.tools.registry import tool
-from agentos.tools.types import SafeToolError, ToolError, current_tool_context
+from agentos.tools.types import (
+    InteractionMode,
+    SafeToolError,
+    ToolError,
+    UnsupportedSurfaceError,
+    current_tool_context,
+)
 from agentos.tools.write_tracking import record_workspace_file_write
 
 log = structlog.get_logger(__name__)
@@ -696,6 +702,19 @@ def _request_patch_approval(plan: _PatchApprovalPlan) -> dict[str, object] | Non
 
     queue = get_approval_queue()
     settings = queue.get_settings()
+    ctx = current_tool_context.get()
+    if (
+        settings.mode not in {"auto-approve", "auto-deny"}
+        and ctx is not None
+        and ctx.interaction_mode is InteractionMode.UNATTENDED
+    ):
+        # Like shell and write_file: an unattended run has no human to ask, and a
+        # prompt it raised could be answered by whoever the run's chat lets press.
+        raise UnsupportedSurfaceError(
+            "Tool 'apply_patch' requires human approval for this patch "
+            f"({plan.warning}), but this run is unattended. Keep the patch inside "
+            "the workspace, or apply it from an interactive surface."
+        )
     approval_id = queue.request(
         namespace=_APPLY_PATCH_APPROVAL_NAMESPACE,
         params=plan.params,
