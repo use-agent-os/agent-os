@@ -566,8 +566,13 @@ epoch milliseconds. A Control connection the gateway recognises as an agent's
 its own session:
 `sessions.children` of its own session, and `checkpoints.*` of its own session
 or of a session it spawned. Anything else answers `FORBIDDEN` with
-`details: {code: "session.read_forbidden", reason: "agent_scope"}`; your
-own CLI and console read any session.
+`details: {code: "session.read_forbidden", reason: "agent_scope"}`. A session
+it spawned is also subject to [`[session_access]`](sessions.md): under
+`visibility = "self"` it is refused with `reason: "session_access"`.
+`sessions.children` of its own session is a read of its own session, so
+`[session_access]` does not filter it: it lists every run that session
+spawned in every visibility mode, `"self"` included. Your own CLI and console
+read any session.
 
 | Method | Purpose |
 | --- | --- |

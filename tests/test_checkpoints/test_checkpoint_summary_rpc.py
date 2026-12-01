@@ -126,15 +126,34 @@ CHILD = "agent:main:subagent:kid1"
 STRANGER = "agent:main:webchat:stranger"
 
 
-def _agent_ctx(bound: str | None, via: str = "token") -> RpcContext:
+GRANDCHILD = "agent:main:subagent:kid2"
+SIBLING = "agent:main:subagent:kid3"
+OTHER_AGENT_CHILD = "agent:writer:subagent:kid4"
+# Rows from before spawned_by existed: only parent_session_key links them.
+LEGACY_CHILD = "agent:main:subagent:old1"
+LEGACY_OTHER_AGENT_CHILD = "agent:writer:subagent:old2"
+LEGACY_GRANDCHILD = "agent:main:subagent:old3"
+
+
+def _agent_ctx(bound: str | None, via: str = "token", config: object = None) -> RpcContext:
     from types import SimpleNamespace
 
     from agentos.gateway.agent_surface import AgentBinding
 
-    parents = {CHILD: KEY}
+    parents = {CHILD: KEY, GRANDCHILD: CHILD, SIBLING: STRANGER, OTHER_AGENT_CHILD: KEY}
+
+    legacy_parents = {
+        LEGACY_CHILD: KEY,
+        LEGACY_OTHER_AGENT_CHILD: KEY,
+        LEGACY_GRANDCHILD: LEGACY_CHILD,
+    }
 
     async def _get_session(key: str) -> object:
-        return SimpleNamespace(session_key=key, spawned_by=parents.get(key))
+        return SimpleNamespace(
+            session_key=key,
+            spawned_by=parents.get(key),
+            parent_session_key=legacy_parents.get(key),
+        )
 
     access = AccessContext(
         surface=ConnectionSurface.CONTROL,
@@ -143,7 +162,9 @@ def _agent_ctx(bound: str | None, via: str = "token") -> RpcContext:
         agent=AgentBinding(via=via, session_key=bound),
     )
     manager = SimpleNamespace(storage=SimpleNamespace(get_session=_get_session))
-    return RpcContext(conn_id="c", access=access, config=GatewayConfig(), session_manager=manager)
+    return RpcContext(
+        conn_id="c", access=access, config=config or GatewayConfig(), session_manager=manager
+    )
 
 
 @pytest.mark.asyncio
@@ -162,6 +183,51 @@ async def test_agent_callers_read_only_their_own_session_and_its_children() -> N
         # An unbound connection (the operator's own console on loopback) is the operator.
         res = await _call(method, {"key": STRANGER}, _agent_ctx(None, via="unbound"))
         assert res.ok, res.error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("visibility", ["all", "agent", "tree", "self"])
+async def test_agent_reads_follow_session_visibility(visibility: str) -> None:
+    from agentos.gateway.config import SessionAccessConfig
+
+    config = GatewayConfig(session_access=SessionAccessConfig(visibility=visibility))
+    for method in ("checkpoints.summary", "checkpoints.diff"):
+        res = await _call(method, {"key": KEY}, _agent_ctx(KEY, config=config))
+        assert res.ok, (method, visibility, res.error)
+        # A session it spawned, also another agent's, also a legacy row linked
+        # only by parent_session_key: every mode but `self`.
+        for key in (CHILD, OTHER_AGENT_CHILD, LEGACY_CHILD, LEGACY_OTHER_AGENT_CHILD):
+            res = await _call(method, {"key": key}, _agent_ctx(KEY, config=config))
+            if visibility == "self":
+                assert not res.ok and res.error.code == "FORBIDDEN", (method, key)
+                assert res.error.details["code"] == "session.read_forbidden"
+                assert res.error.details["reason"] == "session_access"
+                assert "visibility is 'self'" in res.error.message
+            else:
+                assert res.ok, (method, visibility, key, res.error)
+        # A grandchild, a sibling or a stranger: never, whatever the mode allows a tool.
+        for key in (GRANDCHILD, LEGACY_GRANDCHILD, SIBLING, STRANGER):
+            res = await _call(method, {"key": key}, _agent_ctx(KEY, config=config))
+            assert not res.ok and res.error.code == "FORBIDDEN", (method, visibility, key)
+            assert res.error.details["reason"] == "agent_scope"
+        # The gateway owner's own console reads any session in every mode.
+        for key in (STRANGER, CHILD, SIBLING):
+            res = await _call(method, {"key": key}, _agent_ctx(None, "unbound", config))
+            assert res.ok, (method, visibility, key, res.error)
+
+
+@pytest.mark.asyncio
+async def test_agent_pair_rules_do_not_hide_the_sessions_it_spawned() -> None:
+    from agentos.gateway.config import SessionAccessConfig
+
+    for access in (
+        SessionAccessConfig(agent_to_agent=False),
+        SessionAccessConfig(allow_pairs=[["main", "main"]]),
+    ):
+        config = GatewayConfig(session_access=access)
+        for key in (OTHER_AGENT_CHILD, LEGACY_OTHER_AGENT_CHILD):
+            res = await _call("checkpoints.summary", {"key": key}, _agent_ctx(KEY, config=config))
+            assert res.ok, (access, key, res.error)
 
 
 @needs_git

@@ -265,3 +265,53 @@ async def test_a_non_operator_update_never_drops_a_jobs_write_deny_globs(sched, 
     assert "workspaceWriteDenyGlobs" not in job.tool_policy
     assert job.tool_policy["workspace_write_deny_globs"] == ["*.env", "*.pem"]
     assert sorted(_cron_ctx(job).workspace_write_deny_globs) == ["*.env", "*.pem"]
+
+
+@pytest.mark.parametrize("key", ["workspace_write_deny_globs", "workspaceWriteDenyGlobs"])
+async def test_a_non_operator_clone_keeps_the_source_jobs_denies_and_globs(sched, key: str) -> None:
+    agent = ToolContext(caller_kind=CallerKind.AGENT, session_key="agent:main:webchat:abc")
+    added = await _call(
+        agent,
+        action="add",
+        schedule=_SCHEDULE,
+        task="Tidy the notes",
+        job_kind="agent_turn",
+        tool_policy={"deny": ["web_fetch"], "workspace_write_deny_globs": ["*.env"]},
+    )
+    clone = await _call(
+        agent,
+        action="add",
+        clone_from=added["job_id"],
+        tool_policy={"deny": ["browser"], key: ["*.pem"]},
+    )
+    emptied = await _call(
+        agent, action="add", clone_from=added["job_id"], tool_policy={"deny": [], key: []}
+    )
+
+    job = await sched.get_job(clone["job_id"])
+    assert "workspaceWriteDenyGlobs" not in job.tool_policy
+    assert job.tool_policy["deny"] == ["browser", "web_fetch"]
+    assert job.tool_policy["workspace_write_deny_globs"] == ["*.env", "*.pem"]
+    assert sorted(_cron_ctx(job).workspace_write_deny_globs) == ["*.env", "*.pem"]
+    job = await sched.get_job(emptied["job_id"])
+    assert job.tool_policy == {
+        "deny": ["web_fetch"],
+        "elevated": "off",
+        "workspace_write_deny_globs": ["*.env"],
+    }
+
+
+async def test_your_console_clone_takes_the_policy_it_is_given(sched) -> None:
+    added = await _call(
+        _cli_ctx(),
+        action="add",
+        schedule=_SCHEDULE,
+        task="Tidy the notes",
+        job_kind="agent_turn",
+        tool_policy={"deny": ["web_fetch"], "workspace_write_deny_globs": ["*.env"]},
+    )
+    clone = await _call(
+        _cli_ctx(), action="add", clone_from=added["job_id"], tool_policy={"deny": ["browser"]}
+    )
+    job = await sched.get_job(clone["job_id"])
+    assert job.tool_policy == {"deny": ["browser"]}
