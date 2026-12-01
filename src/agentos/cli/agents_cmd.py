@@ -227,7 +227,7 @@ def _persist_agents_config(cfg: Any, target: Path, base: bytes | None, *, quiet:
             return persist_config_unchanged_since(cfg, base, path=target, restart_required=True)
         with redirect_stdout(StringIO()):
             return persist_config_unchanged_since(cfg, base, path=target, restart_required=True)
-    except ConfigChangedError as exc:
+    except (ConfigChangedError, OSError) as exc:
         _fail(exc)
 
 
@@ -382,9 +382,10 @@ def agents_delete(
 ) -> None:
     """Delete a durable agent entry from config."""
     _refuse_agent_session("Deleting an agent")
-    target, cfg, registry, base = _load_for_write(config_path)
     if not force:
         typer.confirm(f"Delete agent {agent_id!r} from config?", abort=True)
+    # Read after the prompt: a write while it waited is not a change under us.
+    target, cfg, registry, base = _load_for_write(config_path)
 
     pruned: list[str] = []
     try:

@@ -1819,7 +1819,11 @@ removes the agent from every other agent's `subagents.allow_agents` (a list it
 empties stays `[]`: delegate to no one) and prints whose; `--json` returns them
 as `removedFromAllowAgents`. `add`, `delete`, `bind`, `unbind` and
 `team create` exit 2 and write nothing when the config file changed while they
-ran (another command or the gateway wrote it): run the command again.
+ran (another command or the gateway wrote it): run the command again. They
+take a lock on `<config>.lock` (mode `0600`) for the write and wait up to 30s
+for another command holding it, then exit 2 the same way; a lock file left by a
+command that crashed blocks nothing. `agents delete` asks to confirm before it
+reads the config.
 
 `agents bind` match flags: `--channel` (entry type, required), `--account`
 (entry name; omit for every entry of the type), `--peer-kind group|direct`

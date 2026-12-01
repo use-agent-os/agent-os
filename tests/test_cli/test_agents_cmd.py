@@ -9,7 +9,12 @@ import pytest
 from typer.testing import CliRunner
 
 from agentos.cli.main import app
-from agentos.onboarding.config_store import load_config, persist_config
+from agentos.onboarding.config_store import (
+    ConfigChangedError,
+    ConfigLockTimeoutError,
+    load_config,
+    persist_config,
+)
 
 runner = CliRunner()
 
@@ -517,18 +522,29 @@ def test_team_create_is_all_or_nothing_when_a_workspace_is_unsafe(tmp_path, monk
     assert sorted(p.name for p in (tmp_path / "ws").iterdir()) == ["reviewer"]
 
 
-def test_team_create_rolls_workspaces_back_when_the_config_write_fails(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "error",
+    [
+        OSError("disk full"),
+        ConfigChangedError("changed while this command ran"),
+        ConfigLockTimeoutError("another agentos command has been writing"),
+    ],
+)
+def test_team_create_rolls_workspaces_back_when_the_config_write_fails(
+    tmp_path, monkeypatch, error
+):
     target = _setenv(monkeypatch, tmp_path)
     from agentos.cli import agents_cmd
 
     def _boom(*_a, **_k):
-        raise OSError("disk full")
+        raise error
 
     monkeypatch.setattr(agents_cmd, "persist_config_unchanged_since", _boom)
 
     result = _team_create(tmp_path)
 
     assert result.exit_code == 2
+    assert str(error) in result.output
     assert not target.exists() or load_config(target).agents == []
     assert not (tmp_path / "ws").exists()
 
