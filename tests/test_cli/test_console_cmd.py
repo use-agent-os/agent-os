@@ -62,7 +62,7 @@ def test_unlock_puts_only_the_nonce_in_the_fragment(
     result = runner.invoke(app, ["console", "--unlock"])
     assert result.exit_code == 0, result.output
     assert minted == [("operator.unlock.mint", {})]
-    assert result.stdout.strip() == f"http://127.0.0.1:18791/control/#unlock={NONCE}"
+    assert result.stdout.strip() == f"http://127.0.0.1:18791/control/inbox#unlock={NONCE}"
     assert SECRET not in result.output
     assert "120 seconds" in result.output and "Single-use" in result.output
 

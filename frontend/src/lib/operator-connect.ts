@@ -7,32 +7,10 @@
  */
 import type { WsRpcClient } from '@/lib/ws-rpc'
 
-const LINK = 'unlock='
-
-/**
- * The unlock fragment the page was opened with, read as this module loads. The router
- * redirects `/` to the chat and a redirect drops the fragment, so by the time the
- * connection starts the address no longer carries the nonce; it is taken from here, once.
- */
-let landed: string | null = (() => {
-  try {
-    return location.hash.includes(LINK) ? location.hash : null
-  } catch {
-    return null
-  }
-})()
-
-function takeLanded(): string | null {
-  const hash = landed ?? (location.hash.includes(LINK) ? location.hash : null)
-  landed = null
-  return hash
-}
-
 function wantsProof(): boolean {
   try {
     return (
-      landed !== null ||
-      location.hash.includes(LINK) ||
+      location.hash.includes('unlock=') ||
       !!sessionStorage.getItem('agentos.operatorSecret') ||
       !!localStorage.getItem('agentos.operatorProof')
     )
@@ -53,6 +31,6 @@ export function connectWithOperatorProof(
     return
   }
   void import('@/lib/operator-fragment').then((m) => {
-    if (stillWanted()) m.connectUnlocked(rpc, url, token, takeLanded())
+    if (stillWanted()) m.connectUnlocked(rpc, url, token)
   })
 }

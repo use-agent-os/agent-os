@@ -35,7 +35,7 @@ def console_url(
     config_path: str | Path | None = None,
     nonce: str | None = None,
 ) -> str:
-    """The console URL for the gateway, with ``#unlock=<nonce>`` when *nonce* is given."""
+    """The console URL for the gateway; with *nonce*, the Inbox with ``#unlock=<nonce>``."""
     from agentos.cli.gateway_rpc import _target_gateway_url
 
     ws = urlparse(_target_gateway_url(gateway_url=gateway_url, config_path=config_path))
@@ -46,6 +46,10 @@ def console_url(
 
         base = str(load_config(config_path).control_ui.base_path or _DEFAULT_BASE_PATH)
     path = "/" + base.strip("/") + "/" if base.strip("/") else "/"
+    if nonce:
+        # The Inbox is where setup requests wait, and unlike the console root it does not
+        # redirect, which would drop the fragment before the console could redeem it.
+        path += "inbox"
     fragment = f"{CONSOLE_UNLOCK_FRAGMENT}={quote(nonce, safe='')}" if nonce else ""
     return urlunparse((scheme, ws.netloc, path, "", "", fragment))
 

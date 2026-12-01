@@ -29,6 +29,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   (`[setup] console_remember_days`). A remembered browser's storage can be read by any
   process running as the same OS user; see [`docs/web-ui.md`](docs/web-ui.md#remembered-browsers).
 
+### Fixed
+- The link `agentos console --unlock` prints now opens the Inbox (`/control/inbox#unlock=...`).
+  It used to open the console root, which redirects to the chat and dropped the
+  `#unlock=<nonce>` fragment before the console could redeem it, so the link did nothing.
+- A turn another turn queues from inside a tool call (`sessions_send`, a subagent spawn, a
+  wake) no longer inherits the sender's tool context. Tool dispatch prefers the context
+  variable over the turn's own context, so the queued turn ran with the sender's authority
+  instead of the ceiling and origin it was queued with.
+
 ### Added
 - **Undo for applied setup changes.** `setup.proposals.revert` (operator only) applies the
   inverse of an applied proposal and records it as a proposal of its own, linked to the

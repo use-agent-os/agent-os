@@ -39,17 +39,17 @@ import type { WsRpcClient } from '@/lib/ws-rpc'
 const SECRET_KEY = 'agentos.operatorSecret'
 const PROOF_KEY = 'agentos.operatorProof'
 
-function read(area: 'session' | 'local', key: string): string | null {
+function read(key: string, local = false): string | null {
   try {
-    return (area === 'session' ? sessionStorage : localStorage).getItem(key) || null
+    return (local ? localStorage : sessionStorage).getItem(key) || null
   } catch {
     return null
   }
 }
 
-function write(area: 'session' | 'local', key: string, value: string | null): void {
+function write(key: string, value: string | null, local = false): void {
   try {
-    const store = area === 'session' ? sessionStorage : localStorage
+    const store = local ? localStorage : sessionStorage
     if (value) store.setItem(key, value)
     else store.removeItem(key)
   } catch {
@@ -57,11 +57,10 @@ function write(area: 'session' | 'local', key: string, value: string | null): vo
   }
 }
 
-export const readOperatorSecret = (): string | null => read('session', SECRET_KEY)
-export const storeOperatorSecret = (secret: string | null): void =>
-  write('session', SECRET_KEY, secret)
-export const readOperatorProof = (): string | null => read('local', PROOF_KEY)
-export const storeOperatorProof = (proof: string | null): void => write('local', PROOF_KEY, proof)
+export const readOperatorSecret = (): string | null => read(SECRET_KEY)
+export const storeOperatorSecret = (secret: string | null): void => write(SECRET_KEY, secret)
+export const readOperatorProof = (): string | null => read(PROOF_KEY, true)
+export const storeOperatorProof = (proof: string | null): void => write(PROOF_KEY, proof, true)
 
 const LOOPBACK = /^(localhost|127(\.\d{1,3}){3}|\[::1\]|::1)$/i
 
