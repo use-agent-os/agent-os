@@ -15,10 +15,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   unrestricted file writes. The ceiling now carries all three and the stricter side wins:
   the derived turn's commands run under the sandbox (refused, with its file writes, when
   the sandbox is off; no elevation or approval routes around it), lockdown applies if
-  either side had it, and the globs are combined. Such a turn cannot start or drive an ACP
-  harness, `apply_patch` now honours workspace lockdown, and a job a chat schedules keeps
-  the chat's write-deny globs. Work queued before the upgrade keeps its tool and elevation
-  bounds; malformed fields deny everything. See
+  either side had it, and the globs are combined. The same checks now cover git,
+  `http_request` output, generated images and audio and the skill writers, and a command
+  the sandbox denies is never re-run on the host for such work. No turn confined by the
+  sandbox, lockdown or write-deny globs (its own or inherited) can start or drive an ACP
+  harness, by spawn, `sessions_send` or `subagents steer`; your own console under the
+  default `bypass` elevation still can. `apply_patch` now honours workspace lockdown, an
+  approval can no longer lift elevation above the ceiling, and a job a chat schedules or
+  edits keeps the write-deny globs it already had plus the chat's. Work queued before the
+  upgrade keeps its tool and elevation bounds. A malformed stored ceiling fails closed:
+  bad tool lists or globs deny every tool, a bad `sandboxed` or `workspace_lockdown`
+  reads as on. See
   [`docs/tools-and-sandbox.md`](docs/tools-and-sandbox.md#delegated-work-and-caller-authority)
   ([#4115](https://github.com/use-agent-os/agent-os/issues/4115)).
 

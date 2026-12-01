@@ -149,15 +149,21 @@ the turn that started it:
   whether the caller's commands ran under the sandbox, whether its workspace
   was locked down, and its `workspace_write_deny_globs`. For each, the stricter
   side wins:
-  - *Sandbox.* Work a sandboxed turn started runs its shell, background and
-    Python commands under the sandbox backend. No elevation reaches it, and an
-    approved command still runs in the sandbox rather than on the host. If the
-    sandbox is off when that work runs (switched off since, say), its
-    commands and file writes are refused instead of run on the host.
+  - *Sandbox.* Work a sandboxed turn started runs its shell, background,
+    Python and git commands under the sandbox backend. No elevation reaches
+    it, an approved command still runs in the sandbox rather than on the
+    host, and a command the sandbox denies is not offered a re-run outside
+    it. If the sandbox is off when that work runs (switched off since, say),
+    its commands and file writes are refused instead of run on the host.
   - *Workspace lockdown.* Writes stay inside the derived turn's own workspace
     (and scratch directory). With neither, it has nowhere to write.
   - *Write-deny globs.* The derived turn gets the caller's globs on top of its
     own.
+
+  These apply to every tool that writes a file: `write_file`, `edit_file`,
+  `apply_patch`, shell redirections, `http_request` with `output_path`,
+  generated images and audio, and `skill_create` / `skill_edit` /
+  `skill_delete`.
 
   A subagent, wake or continuation turn started by a sandboxed agent with
   write-deny globs therefore cannot get an unsandboxed shell or write a
@@ -172,9 +178,11 @@ the turn that started it:
   agent. Your own Web or CLI session may still message any session.
 - **ACP harnesses** run their own shell and file tools, so a caller whose
   policy withholds `exec_command` or `write_file` can neither start nor drive
-  one. Neither can a workspace-locked caller, or one started by a sandboxed,
-  workspace-locked or write-deny-glob turn: the harness runs on the host,
-  outside all of them.
+  one (spawn, `sessions_send` or `subagents steer`). Neither can a caller
+  that is confined itself (its commands run under the sandbox, or it has
+  workspace lockdown or write-deny globs) or that was started by such a turn:
+  the harness runs on the host, outside all of them. Your own Web or CLI
+  session runs elevated (`bypass`) by default, so it can still use one.
 - **Cron jobs** created or edited from a chat channel, or by any other
   turn that did not come from you, are stored with `tool_policy.elevated = "off"` plus a
   `deny` list of every tool their creator could not use (and the creator's
