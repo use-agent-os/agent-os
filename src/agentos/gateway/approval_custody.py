@@ -18,10 +18,17 @@ is a subagent or coding-agent child -- each ancestor in turn, by either:
   its route is what says which chat it talks to.
 
 A key that names a different channel or chat ends the walk with a refusal.
+
+In a group, channel or thread chat that is not enough: the prompt sits where
+every member can see it, so only the person whose message started the turn
+(recorded with the prompt) or a ``setup_approvers`` sender of that channel
+entry may press Approve / Deny. A direct message is unchanged.
 """
 
 from __future__ import annotations
 
+import re
+from collections import OrderedDict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -30,6 +37,7 @@ import structlog
 
 from agentos.gateway.session_index import SessionIndex, get_session_index
 from agentos.session.keys import is_child_session_key
+from agentos.tools.types import TurnRequester
 
 log = structlog.get_logger(__name__)
 
@@ -41,9 +49,98 @@ _SHARED_KINDS = frozenset({"group", "channel"})
 class CustodyDecision:
     allowed: bool
     #: ``session-key`` | ``delivery-route`` | ``no-session`` | ``other-channel``
-    #: | ``other-chat`` | ``not-delivered-here``
+    #: | ``other-chat`` | ``not-delivered-here`` | ``requester`` | ``setup-approver``
+    #: | ``not-requester``
     reason: str
     session_key: str = ""
+    #: Plain-text name of who may decide, for the refusal shown in the chat.
+    requester_name: str = ""
+
+
+#: The human whose message started a turn (``ToolContext.requester``).
+Requester = TurnRequester
+
+_MAX_RECORDS = 4096
+_PROMPT_REQUESTERS: OrderedDict[str, Requester | None] = OrderedDict()
+_CHILD_REQUESTERS: OrderedDict[str, Requester | None] = OrderedDict()
+_UNSAFE_NAME = re.compile(r"[^\w .,'()-]", re.UNICODE)
+
+
+def display_name(requester: Requester | None) -> str:
+    """A name safe to put in chat text: no mentions, markup or control characters."""
+    if requester is None:
+        return ""
+    raw = requester.name or requester.sender_id
+    cleaned = " ".join(_UNSAFE_NAME.sub("", raw).split())[:40]
+    return cleaned or "the person who asked"
+
+
+def _remember(store: OrderedDict[str, Any], key: str, value: Any) -> None:
+    store[key] = value
+    store.move_to_end(key)
+    while len(store) > _MAX_RECORDS:
+        store.popitem(last=False)
+
+
+def note_child_requester(child_key: str, parent_key: str, requester: Requester | None) -> None:
+    """Record, at spawn time, who may decide the approval prompts ``child_key`` relays.
+
+    A child outlives the turn that spawned it, and later turns of the same group
+    session are other people's, so the record is fixed now: ``requester`` is the
+    spawning turn's own (``ToolContext.requester``), and a child spawned by a child
+    inherits its parent's record. No record -- a turn with no one human sender, or a
+    restart since -- leaves the relayed prompt to ``setup_approvers`` only.
+    """
+    if not child_key:
+        return
+    if is_child_session_key(parent_key) or parent_key.startswith("subagent:"):
+        requester = _CHILD_REQUESTERS.get(parent_key)
+    elif requester is not None and not requester.sender_id:
+        requester = None
+    _remember(_CHILD_REQUESTERS, child_key, requester)
+
+
+def child_requester(child_key: str) -> Requester | None:
+    """Who the spawning turn of ``child_key`` was from (None: not on record)."""
+    return _CHILD_REQUESTERS.get(child_key)
+
+
+def record_prompt_requester(approval_id: str, requester: Requester | None) -> None:
+    """Record who may decide ``approval_id`` in a shared chat (None: nobody but approvers)."""
+    if approval_id:
+        _remember(_PROMPT_REQUESTERS, str(approval_id), requester)
+
+
+def prompt_requester(approval_id: str) -> Requester | None:
+    return _PROMPT_REQUESTERS.get(str(approval_id))
+
+
+def is_setup_approver(channel_name: str, sender_id: str) -> bool:
+    from agentos.gateway.setup_channels import get_setup_channel_approvals
+
+    approvals = get_setup_channel_approvals()
+    return approvals is not None and approvals.is_approver(channel_name, sender_id)
+
+
+def has_setup_approvers(channel_name: str) -> bool:
+    from agentos.gateway.setup_channels import get_setup_channel_approvals
+
+    approvals = get_setup_channel_approvals()
+    return approvals is not None and approvals.has_approvers(channel_name)
+
+
+def requester_custody(
+    approval_id: str, *, channel_name: str, sender_id: str, is_dm: bool
+) -> CustodyDecision:
+    """Who in a shared chat may press: the requester or a setup approver. DMs are unchanged."""
+    if is_dm:
+        return CustodyDecision(True, "requester")
+    recorded = prompt_requester(approval_id)
+    if recorded is not None and recorded.sender_id and recorded.sender_id == sender_id:
+        return CustodyDecision(True, "requester")
+    if is_setup_approver(channel_name, sender_id):
+        return CustodyDecision(True, "setup-approver")
+    return CustodyDecision(False, "not-requester", requester_name=display_name(recorded))
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,12 +181,31 @@ def channel_custody(
     sender_id: str,
     chat_id: str,
     index: SessionIndex | None = None,
+    is_dm: bool | None = None,
 ) -> CustodyDecision:
     """Decide whether ``sender_id`` in ``chat_id`` on ``channel_name`` may resolve ``entry``.
 
     ``entry`` is a ``PendingApproval`` (anything with ``params`` and
-    ``audience_session_keys``).
+    ``audience_session_keys``). ``is_dm`` is the adapter's positive direct-message
+    signal for the pressed chat; when given, anything but ``True`` also needs the
+    sender to be the requester or a setup approver (:func:`requester_custody`).
     """
+    decision = _chat_custody(entry, channel_name, sender_id, chat_id, index)
+    if not decision.allowed or is_dm is None:
+        return decision
+    approval_id = str(getattr(entry, "approval_id", "") or "")
+    return requester_custody(
+        approval_id, channel_name=channel_name, sender_id=sender_id, is_dm=is_dm
+    )
+
+
+def _chat_custody(
+    entry: Any,
+    channel_name: str,
+    sender_id: str,
+    chat_id: str,
+    index: SessionIndex | None,
+) -> CustodyDecision:
     keys = _candidate_keys(entry)
     if not keys:
         return CustodyDecision(False, "no-session")
@@ -116,6 +232,14 @@ def channel_custody(
     return CustodyDecision(False, "not-delivered-here", keys[0])
 
 
+def custody_refusal_text(decision: CustodyDecision) -> str:
+    """The short refusal shown to the person who pressed."""
+    if decision.reason == "not-requester":
+        who = decision.requester_name or "the person who asked or a setup approver"
+        return f"Only {who} can approve this."
+    return "Unauthorized: Approval does not belong to this chat."
+
+
 def log_custody_refusal(decision: CustodyDecision, *, channel: str, approval_id: str) -> None:
     log.warning(
         "approval.custody_refused",
@@ -129,7 +253,16 @@ def log_custody_refusal(decision: CustodyDecision, *, channel: str, approval_id:
 __all__ = [
     "ChannelKey",
     "CustodyDecision",
+    "Requester",
     "channel_custody",
+    "child_requester",
+    "custody_refusal_text",
+    "display_name",
+    "has_setup_approvers",
+    "note_child_requester",
+    "prompt_requester",
+    "record_prompt_requester",
+    "requester_custody",
     "log_custody_refusal",
     "parse_channel_session_key",
 ]

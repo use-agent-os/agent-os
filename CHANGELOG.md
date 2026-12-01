@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Security
+- **Only the requester can resolve an exec approval in a group chat.** The Approve / Deny
+  prompt for a gated tool run (and a subagent's, relayed to its parent's chat) stays in the
+  group, but any admitted member could press it. Now only the person whose message started
+  the turn, or a sender in that channel entry's `setup_approvers`, may decide; anyone else is
+  refused with a short note and the approval stays pending. The prompt names who can approve.
+  With no human requester and no `setup_approvers`, the group prompt has no buttons and
+  points to the console. Direct messages are unchanged
+  ([#4100](https://github.com/use-agent-os/agent-os/issues/4100)).
+
 ### Changed
 - **The operator's own setup requests now apply at once.** When you ask an agent in your
   own chat to set up agents, a team, a chat route or session access, `propose_setup`

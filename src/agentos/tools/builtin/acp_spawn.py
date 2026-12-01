@@ -28,6 +28,7 @@ from agentos import run_kinds
 from agentos.acp.registry import get_harness, normalize_agent_id
 from agentos.acp.types import AcpAgentNotAllowedError, AcpError
 from agentos.gateway.acp_wiring import acp_config_of, acp_state_dir
+from agentos.gateway.approval_custody import note_child_requester
 from agentos.session.keys import build_acp_session_key, is_acp_key, parse_agent_id
 from agentos.tools import output_schema as output_schema_mod
 from agentos.tools.types import SafeToolError, ToolError, current_tool_context
@@ -462,6 +463,8 @@ async def spawn_acp_session(
         if worktree_info is not None:
             await _discard_worktree(worktree_info)
         raise
+    # Who may answer the harness's approval prompts relayed to a group chat.
+    note_child_requester(session_key, parent_session_key, ctx.requester if ctx else None)
     # The spawning turn's context decides whether an operator can answer the
     # harness's permission prompts (cron / channel automation cannot).
     manager.bind_permissions(session_key, requester_ctx=ctx)

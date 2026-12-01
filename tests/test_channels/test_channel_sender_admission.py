@@ -20,6 +20,7 @@ from agentos.channels.discord import DiscordChannel, DiscordChannelConfig
 from agentos.channels.msteams import MSTeamsChannel, MSTeamsChannelConfig
 from agentos.channels.slack import SlackChannel
 from agentos.channels.types import IncomingMessage, OutgoingMessage
+from agentos.gateway.approval_custody import Requester, record_prompt_requester
 from agentos.gateway.approval_queue import get_approval_queue, reset_approval_queue
 from agentos.gateway.channel_dispatch import _should_skip_unmentioned, run_channel_dispatch
 from agentos.gateway.routing import build_channel_route_envelope
@@ -278,6 +279,7 @@ def _discord_component(approval_id: str, user_id: str) -> dict[str, Any]:
         "id": f"int-{user_id}",
         "token": "token123",
         "channel_id": "dm-555",
+        "channel": {"id": "dm-555", "type": 1},  # a DM: no guild, 1:1 channel
         "user": {"id": user_id},
         "message": {"content": "Approval requested"},
         "data": {"custom_id": f"approve:{approval_id}"},
@@ -323,6 +325,7 @@ async def test_slack_approval_button_requires_admission(store) -> None:
             "sessionKey": "agent:main:slack:channel:C12345",
         },
     )
+    record_prompt_requester(approval_id, Requester(OPERATOR))
     channel = _slack(store, allowed_user_ids=[OPERATOR])
 
     def payload(user_id: str) -> dict[str, Any]:

@@ -137,6 +137,17 @@ actions). A refused sender gets no reply unless pairing just issued them a
 code; a refused Discord slash command is answered with "not authorized" so the
 deferred interaction does not hang.
 
+**Who may press an exec approval in a group.** The Approve / Deny prompt for a gated
+tool run stays in the chat the turn came from. In a direct message the admitted sender
+decides it. In a group, channel or thread only the person whose message started the
+turn, or a sender listed in the channel entry's `setup_approvers`, may press; any other
+member is told "Only <name> can approve this." and the approval stays pending. A prompt
+relayed from a subagent or coding agent belongs to the person whose message spawned it,
+even after others speak in the group. A prompt with no human requester (cron, a child
+spawned by such a turn or before a restart) shows buttons only if `setup_approvers` is
+set, and otherwise points to the console. See
+[`cli.md`](cli.md#platform-native-interactive-approvals).
+
 A Discord or Slack channel with neither setting **fails closed**: it still
 connects and can deliver outbound messages (cron results, notifications), but
 refuses every inbound sender. The gateway logs `channel.admission_closed` at
