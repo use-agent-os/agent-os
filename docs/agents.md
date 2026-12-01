@@ -286,7 +286,7 @@ filed; the agent cannot ask for it, and nothing it writes is read.
 2. **The session runs with unrestricted authority.** Host exec without an approval
    prompt (elevation `bypass` or `full`, the default for the console and the CLI), no
    sandbox, no tool allowlist or policy narrowing the session, `exec_command` not
-   denied, no workspace confinement or write-deny globs, and no restricting authority
+   denied, no workspace lockdown or write-deny globs, and no restricting authority
    ceiling from a turn that started this one. When this cannot be established the
    session counts as restricted. In a chat DM, exec needs approval unless you set
    `/elevated bypass` in that chat first.

@@ -325,7 +325,6 @@ async def test_auto_apply_never_keeps_approval_for_every_change(env) -> None:
         pytest.param(_ctx(tool_policy_restricted=True), id="tool-policy"),
         pytest.param(_ctx(denied_tools={"exec_command"}), id="exec-denied"),
         pytest.param(_ctx(workspace_lockdown=True), id="workspace-lockdown"),
-        pytest.param(_ctx(workspace_strict=True), id="workspace-confinement"),
         pytest.param(_ctx(workspace_write_deny_globs=["**/.env"]), id="write-deny-globs"),
         pytest.param(
             _ctx(authority_ceiling=ToolAuthority(restricted=True, elevated="full")),
@@ -356,6 +355,14 @@ async def test_a_sandboxed_session_waits_for_approval(env, monkeypatch) -> None:
 
     assert view["status"] == "pending"
     assert view["auto"]["reason"] == "restricted"
+
+
+def test_the_default_console_context_is_unrestricted() -> None:
+    """A gateway with a workspace builds every turn with ``workspace_strict`` on: that is the
+    default, not a narrowing, and must not switch the feature off."""
+    ctx = _ctx(workspace_strict=True, workspace_dir="/tmp/workspace")
+
+    assert decide_auto_apply(ctx, mode="operator", requires_console=False, sandbox_on=False).apply
 
 
 def test_full_elevation_and_bypass_are_both_unrestricted() -> None:

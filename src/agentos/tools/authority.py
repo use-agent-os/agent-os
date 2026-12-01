@@ -127,7 +127,7 @@ def unrestricted_authority(ctx: ToolContext | None, *, sandbox_enabled: bool) ->
     Unrestricted means the session runs with the operator's own breadth: host exec with
     no approval prompt (elevation ``bypass`` or ``full`` after the ceiling), no sandbox, no
     allowlist and no tool policy narrowing it, the exec tool not denied, no workspace
-    confinement or write-deny globs, and no restricting ceiling. Anything this cannot
+    lockdown or write-deny globs, and no restricting ceiling. Anything this cannot
     establish counts as restricted: unknown is not unrestricted.
 
     ``bypass`` qualifies on purpose (it is the console default), but it is not ``full``:
@@ -151,8 +151,6 @@ def unrestricted_authority(ctx: ToolContext | None, *, sandbox_enabled: bool) ->
         return "exec is denied"
     if ctx.workspace_lockdown:
         return "the workspace is locked down"
-    if ctx.workspace_strict:
-        return "writes are confined to the workspace"
     if ctx.workspace_write_deny_globs:
         return "a write-deny policy narrows the session"
     if context_elevated(ctx) not in ("bypass", "full"):

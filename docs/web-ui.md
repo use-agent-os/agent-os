@@ -579,6 +579,10 @@ card above. See [`agents.md`](agents.md#set-up-agents-from-chat).
 
 ![The same card after Undo](assets/setup-approvals/web-card-undone-dark.png)
 
+![A change to the agent's own routes asked from an unlocked console: it still waits as a pending card, one click to approve (`auto_apply = "operator"`)](assets/setup-approvals/web-card-own-routes-pending-dark.png)
+
+![The gateway's own notice after an automatic apply: the agent answered only "Done.", and the transcript still says what was applied and how to undo it](assets/setup-approvals/web-gateway-notice-dark.png)
+
 ![The same request arriving as a turn another turn queued (`sessions_send`) on the operator's own session: the gateway files it as a pending proposal, and the agent says why it waits](assets/setup-approvals/web-card-queued-turn-pending-dark.png)
 
 ![Settings › Approvals after a gateway restart: the browser is still unlocked and listed as remembered, with Forget](assets/setup-approvals/web-remembered-browsers-dark.png)

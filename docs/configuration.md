@@ -1679,7 +1679,7 @@ default), the operator's own request is **applied at once** and can be undone: t
 was started by the operator themself on a proved surface (the desktop app, an unlocked
 web console, the CLI, or a direct message from a channel's `setup_approvers`) and the
 session runs with unrestricted authority (exec without approval, no sandbox, no tool
-policy, workspace confinement, write-deny globs or restricting ceiling; see
+policy, workspace lockdown, write-deny globs or restricting ceiling; see
 `[permissions]` below). Every other request waits for approval, and so does a change
 that only the console may decide (the requesting agent's own access or routes, or wider
 `session_access`): that stays a pending card, one click away. `"all"` also applies those
