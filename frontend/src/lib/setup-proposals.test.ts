@@ -170,9 +170,19 @@ describe('operations, risks, edit', () => {
       '1',
       '📣'.repeat(9),
       '',
+      // Tags spelling "hi" after a pictograph: invisible text, not a flag.
+      '📣\u{e0068}\u{e0069}',
+      '\u{1f3f4}\u{e0067}\u{e0062}',
+      '⃣',
+      '📣⃣',
+      '️📣',
     ]) {
       expect(isEmojiAvatar(text)).toBe(false)
     }
+    // Scotland: the black flag, tags "gbsct", the cancel tag.
+    expect(isEmojiAvatar('\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}')).toBe(
+      true,
+    )
     // Without a coordinator named, the first role leads.
     const [first] = teamRoles({ op: 'team.create', roles: [{ id: 'a' }, { id: 'b' }] })
     expect(first).toMatchObject({ id: 'a', name: 'a', lead: true })

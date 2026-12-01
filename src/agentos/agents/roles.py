@@ -29,6 +29,7 @@ from agentos.identity.bootstrap import (
     ensure_agent_workspace,
 )
 from agentos.session.keys import normalize_agent_id
+from agentos.text_encoding import BOM_PROBE_BYTES, bom_encoding
 
 COORDINATOR_ROLE = "coordinator"
 SPECIALIST_ROLES: tuple[str, ...] = ("researcher", "writer", "reviewer")
@@ -193,7 +194,8 @@ def _read_regular_file(path: Path) -> str | None:
     _check_plain_file(path, info)
     fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
     with os.fdopen(fd, "rb") as handle:
-        return handle.read().decode("utf-8", errors="replace")
+        data = handle.read()
+    return data.decode(bom_encoding(data[:BOM_PROBE_BYTES]), errors="replace")
 
 
 def _check_plain_file(path: Path, info: os.stat_result) -> None:
@@ -500,35 +502,42 @@ def _one_line(text: str) -> str:
 
 #: The combining keycap: ``1`` + VS16 + this is the emoji 1️⃣.
 _KEYCAP = "\u20e3"
-_KEYCAP_BASES = frozenset("0123456789#*")
+#: A keycap is only ever ``0``-``9``, ``#`` or ``*``, an optional VS16, then the keycap mark.
+_KEYCAP_SEQUENCE = re.compile("[0-9#*]\ufe0f?\u20e3")
+#: Tag characters only spell a subdivision flag: the black flag, tags, the cancel tag (🏴󠁧󠁢󠁳󠁣󠁴󠁿).
+_FLAG_SEQUENCE = re.compile("\U0001f3f4[\U000e0020-\U000e007e]+\U000e007f")
+_TAGS = re.compile("[\U000e0020-\U000e007f]")
 #: Emoji that Unicode files as punctuation (‼ ⁉ 〰 〽), not as symbols.
 _EMOJI_PUNCTUATION = frozenset("\u203c\u2049\u3030\u303d")
 _ZWJ = "\u200d"
 
 
 def _emoji_part(char: str) -> bool:
-    """A character that only shapes an emoji: a skin tone, VS16, a joiner, a flag tag."""
-    category = unicodedata.category(char)
-    return category in ("Sk", "Mn", "Me") or char == _ZWJ or "\U000e0020" <= char <= "\U000e007f"
+    """A character that only shapes an emoji: a skin tone, VS16, a mark, the joiner."""
+    return unicodedata.category(char) in ("Sk", "Mn", "Me") or char == _ZWJ
 
 
 def is_emoji_avatar(avatar: str) -> bool:
     """Whether *avatar* is one short emoji (sequence) rather than a URL, a path or text.
 
-    At least one character is a pictograph (a symbol, or a keycap); the rest
-    may only be what emoji sequences are built from. Letters, whitespace,
+    It starts with a pictograph (a symbol, or a keycap's base); the rest may
+    only be what emoji sequences are built from. Letters, whitespace,
     controls, line separators and invisible format characters other than the
-    zero-width joiner are refused; ASCII only as a keycap's base (``1️⃣``).
+    zero-width joiner are refused; ASCII only as a keycap's base (``1️⃣``),
+    the keycap mark only after one, and tag characters only inside a
+    subdivision flag, so nothing invisible can be spelled with them.
     """
-    if not 0 < len(avatar) <= 8:
+    if not 0 < len(avatar) <= 8 or _emoji_part(avatar[0]):
         return False
-    keycap = _KEYCAP in avatar
-    pictograph = False
-    for char in avatar:
-        if char.isascii():
-            if not (keycap and char in _KEYCAP_BASES):
-                return False
-        elif unicodedata.category(char) == "So" or char in _EMOJI_PUNCTUATION or char == _KEYCAP:
+    rest, keycaps = _KEYCAP_SEQUENCE.subn("", avatar)
+    rest = _FLAG_SEQUENCE.sub("\U0001f3f4", rest)
+    if _TAGS.search(rest):
+        return False
+    pictograph = keycaps > 0
+    for char in rest:
+        if char.isascii() or char == _KEYCAP:
+            return False
+        if unicodedata.category(char) == "So" or char in _EMOJI_PUNCTUATION:
             pictograph = True
         elif not _emoji_part(char):
             return False
@@ -603,26 +612,30 @@ _IDENTITY_LABEL = re.compile(r"^\s*(?:[-*+]\s+)?[*_`]*([A-Za-z]+)[*_`]*\s*:")
 def merge_identity(existing: str, *, name: str | None, avatar: str | None) -> str:
     """*existing* ``IDENTITY.md`` with only its name and/or avatar line replaced.
 
-    Every other line (theme, creature, vibe, notes) stays as it was. A field
-    the file does not have yet is added at its end.
+    Every other line (theme, creature, vibe, notes) stays as it was; an emoji
+    replaces only the ``Emoji:`` line and an image only the ``Avatar:`` line,
+    since an identity may have both. A field the file does not have yet is
+    added at its end.
     """
     wanted: dict[str, str] = {}
     if name:
         wanted["name"] = f"Name: {_one_line(name)}"
     if avatar:
         avatar = _one_line(avatar)
-        wanted["avatar"] = f"Emoji: {avatar}" if is_emoji_avatar(avatar) else f"Avatar: {avatar}"
+        if is_emoji_avatar(avatar):
+            wanted["emoji"] = f"Emoji: {avatar}"
+        else:
+            wanted["avatar"] = f"Avatar: {avatar}"
     given = set(wanted)
     lines: list[str] = []
-    for line in existing.splitlines():
+    for line in existing.removeprefix("\ufeff").splitlines():
         match = _IDENTITY_LABEL.match(line)
-        label = match.group(1).lower() if match else ""
-        key = "avatar" if label == "emoji" else label
+        key = match.group(1).lower() if match else ""
         if key not in given:
             lines.append(line)
         elif key in wanted:
             lines.append(wanted.pop(key))
-        # else: a second name or avatar line would contradict the new one; drop it
+        # else: a second line for the same field would contradict the new one; drop it
     lines.extend(wanted.values())
     return "\n".join(lines) + "\n"
 

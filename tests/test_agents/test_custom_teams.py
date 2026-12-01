@@ -197,6 +197,7 @@ def test_a_long_prefix_or_team_member_id_is_refused_when_filed(
         "🇫🇷",  # flag
         "©️",
         "‼️",
+        "\U0001f3f4\U000e0067\U000e0062\U000e0073\U000e0063\U000e0074\U000e007f",  # Scotland
     ],
 )
 def test_an_emoji_avatar_is_recognised(avatar: str) -> None:
@@ -220,6 +221,11 @@ def test_an_emoji_avatar_is_recognised(avatar: str) -> None:
         "1",
         "📣" * 9,
         "",
+        "📣\U000e0068\U000e0069",  # tags spelling "hi": invisible text, not a flag
+        "\U0001f3f4\U000e0067\U000e0062",  # a flag's tags without the cancel tag
+        "\u20e3",  # a keycap mark with no base
+        "📣\u20e3",  # a keycap mark after a pictograph
+        "\ufe0f📣",  # a leading VS16
     ],
 )
 def test_text_that_is_not_an_emoji_is_not_an_emoji_avatar(avatar: str) -> None:
@@ -458,7 +464,7 @@ Notes the owner wrote.
         ),
         (
             {"name": "Operations", "avatar": "https://example.com/o.png"},
-            {"name": "Operations", "emoji": None, "avatar": "https://example.com/o.png"},
+            {"name": "Operations", "emoji": "🦉", "avatar": "https://example.com/o.png"},
         ),
     ],
 )
@@ -483,9 +489,33 @@ async def test_persona_set_keeps_the_identity_fields_it_does_not_set(
 
 def test_merge_identity_adds_a_missing_field_and_drops_a_contradicting_one() -> None:
     merged = agent_roles.merge_identity(
-        "# IDENTITY.md\n\nEmoji: 🦉\nAvatar: old.png\nTheme: x\n", name="Ops", avatar="🛠"
+        "# IDENTITY.md\n\nEmoji: 🦉\nTheme: x\nEmoji: 🐺\n", name="Ops", avatar="🛠"
     )
     assert merged == "# IDENTITY.md\n\nEmoji: 🛠\nTheme: x\nName: Ops\n"
+
+
+def test_merge_identity_keeps_emoji_and_image_avatar_apart() -> None:
+    existing = "Emoji: 🦉\nAvatar: avatars/me.png\nTheme: x\n"
+
+    image = agent_roles.merge_identity(existing, name=None, avatar="https://x.example/a.png")
+    emoji = agent_roles.merge_identity(existing, name=None, avatar="🛠")
+
+    assert image == "Emoji: 🦉\nAvatar: https://x.example/a.png\nTheme: x\n"
+    assert emoji == "Emoji: 🛠\nAvatar: avatars/me.png\nTheme: x\n"
+
+
+def test_merge_identity_reads_past_a_byte_order_mark(tmp_path: Path) -> None:
+    path = tmp_path / "IDENTITY.md"
+    path.write_bytes(b"\xef\xbb\xbfName: Old\nTheme: x\n")
+
+    existing = agent_roles.read_seed_file(path)
+    assert existing is not None
+    merged = agent_roles.merge_identity(existing, name="New", avatar=None)
+
+    assert merged == "Name: New\nTheme: x\n"
+    assert agent_roles.merge_identity("\ufeffName: Old\n", name="New", avatar=None) == (
+        "Name: New\n"
+    )
 
 
 def test_replace_file_leaves_a_hard_link_untruncated(tmp_path: Path) -> None:

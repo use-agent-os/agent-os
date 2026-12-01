@@ -205,25 +205,38 @@ export function teamRoles(operation: SetupOperation): TeamRole[] {
 }
 
 const KEYCAP = '\u20e3'
-/** A pictograph: a symbol, a keycap, or one of the emoji Unicode files as punctuation. */
-const PICTOGRAPH = /^[\p{So}\u203c\u2049\u3030\u303d\u20e3]$/u
-/** What only shapes an emoji: a skin tone, VS16, a mark, the joiner, a flag tag. */
-const EMOJI_PART = /^[\p{Sk}\p{Mn}\p{Me}\u200d\u{e0020}-\u{e007f}]$/u
+/** A keycap is only ever 0-9, # or *, an optional VS16, then the keycap mark. */
+const KEYCAP_SEQUENCE = /[0-9#*]\ufe0f?\u20e3/gu
+/** Tag characters only spell a subdivision flag: the black flag, tags, the cancel tag. */
+const FLAG_SEQUENCE = /\u{1f3f4}[\u{e0020}-\u{e007e}]+\u{e007f}/gu
+const TAGS = /[\u{e0020}-\u{e007f}]/u
+/** A pictograph: a symbol, or one of the emoji Unicode files as punctuation. */
+const PICTOGRAPH = /^[\p{So}\u203c\u2049\u3030\u303d]$/u
+/** What only shapes an emoji: a skin tone, VS16, a mark, the joiner. */
+const EMOJI_PART = /^[\p{Sk}\p{Mn}\p{Me}\u200d]$/u
 
 /**
  * Whether an avatar is one short emoji (sequence) to draw rather than a URL, a path or text.
- * The same rule as the gateway's `is_emoji_avatar`: at least one pictograph, the rest only
- * what emoji sequences are built from, ASCII only as a keycap's base (1️⃣).
+ * The same rule as the gateway's `is_emoji_avatar`: it starts with a pictograph, the rest is
+ * only what emoji sequences are built from, ASCII only as a keycap's base (1️⃣), the keycap
+ * mark only after one, and tag characters only inside a subdivision flag.
  */
 export function isEmojiAvatar(avatar: string): boolean {
   const chars = [...avatar]
-  if (chars.length === 0 || chars.length > 8) return false
-  const keycap = avatar.includes(KEYCAP)
-  let pictograph = false
-  for (const c of chars) {
-    if (c < '\u0080') {
-      if (!keycap || !'0123456789#*'.includes(c)) return false
-    } else if (PICTOGRAPH.test(c)) {
+  const [first] = chars
+  if (first === undefined || chars.length > 8 || EMOJI_PART.test(first)) return false
+  let keycaps = 0
+  const rest = avatar
+    .replace(KEYCAP_SEQUENCE, () => {
+      keycaps += 1
+      return ''
+    })
+    .replace(FLAG_SEQUENCE, '\u{1f3f4}')
+  if (TAGS.test(rest)) return false
+  let pictograph = keycaps > 0
+  for (const c of rest) {
+    if (c < '\u0080' || c === KEYCAP) return false
+    if (PICTOGRAPH.test(c)) {
       pictograph = true
     } else if (!EMOJI_PART.test(c)) {
       return false
