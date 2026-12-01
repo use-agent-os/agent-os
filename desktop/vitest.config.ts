@@ -26,7 +26,8 @@ export default defineConfig({
     environment: 'jsdom',
     setupFiles: ['src/renderer/src/test/setup.ts'],
     globals: false,
-    passWithNoTests: true,
+    // No passWithNoTests: CI's desktop job is a required check, so an
+    // `include` glob that matches nothing must fail it, not pass with 0 tests.
     include: ['src/**/*.test.{ts,tsx}'],
   },
 })

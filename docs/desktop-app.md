@@ -522,7 +522,7 @@ switched on that cannot work, such as a missing key.
 | Group | Sections |
 | --- | --- |
 | (top) | Overview |
-| Agent | Providers, Pilot Router, Memory, Capabilities, Skills, Channels, Environment, Trading |
+| Agent | Providers, Pilot Router, Memory, Capabilities, Skills, Agents, Channels, Environment, Trading |
 | App | Gateway, Appearance, Notifications, Security, Behaviour, Shortcuts |
 | More | Advanced, About |
 
@@ -572,6 +572,19 @@ when Settings closes.
 - **Skills** opens on a summary strip (installed, ready, needs setup, offered
   to the agent); **Needs setup** opens the Skills panel on those skills, and a card lists
   where skills come from.
+- **Agents** is the Web UI's Agents screen inside the app: every agent the
+  gateway runs under a summary strip (agents, custom, switched off), each
+  with its ID, model, tools and skills. **New agent** opens a sheet for the
+  ID, display name, description, tools and whether it is enabled, with the
+  workspace and agent directory under **Advanced**; **Edit** reopens it for
+  an agent of yours with the ID locked and saves only the fields you changed,
+  and closing a sheet with unsaved edits asks first. **Delete** asks first and
+  keeps the agent's sessions. The built-in `main` agent cannot be edited:
+  **Customize** starts a new agent from it. The Trading desk's own agent is
+  listed as app-managed and is not edited here. **Chat** starts a new session
+  with that agent and closes Settings. Agents are yours to change: connected
+  to a gateway the app did not start, the page is read-only and says how to
+  change that. A search field appears once there are six agents or more.
 - **Trading** carries its on/off switch in the page head and opens on a
   summary strip: the wallets, the amount above which the agent asks you, and
   the daily cap. Below: the swap route (the AgentOS DEX, with **Test

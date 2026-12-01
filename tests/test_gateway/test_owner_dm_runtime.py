@@ -5,8 +5,10 @@ In a running gateway every channel turn goes through the task runtime
 drives that path with a real ``TaskRuntime``, a real session store, the real Telegram
 adapter (parsing the platform's raw update and the button press; only its HTTP calls are
 faked), the real approval queue and the real ``exec_command`` tool. The model is a
-scripted stand-in: on your message it runs ``rm target.txt``; on your press it retries
-with the approval id, as the tool result tells it to.
+scripted stand-in: on your message it runs ``rm target.txt`` and ends the turn without
+waiting for the approval; on your press (passed on as a message, since nothing waits)
+it retries with the approval id, as the tool result tells it to. A turn that waits for
+the approval inside the turn, as the engine's does, is ``test_dm_approval_in_turn``.
 
 The prompt must reach the chat once, with buttons, on a streaming and a non-streaming
 adapter, and pressing Approve must run the command.
@@ -242,7 +244,6 @@ async def test_your_dm_gets_buttons_and_approve_runs_the_command(
     channel = gw.channel
     try:
         channel.enqueue(channel.parse_incoming(_update(OWNER, "delete target.txt", 1)))
-        # The prompt goes out once the turn has ended.
         await _until(lambda: bool(channel.buttons()), "the approval prompt")
 
         prompts = channel.buttons()

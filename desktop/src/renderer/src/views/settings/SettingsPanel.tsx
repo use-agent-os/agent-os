@@ -2,6 +2,7 @@ import './settings.css'
 import {
   Bell,
   Blocks,
+  Bot,
   Brain,
   CandlestickChart,
   Cpu,
@@ -31,6 +32,7 @@ import { useMemoryTab } from './memory/tab-store'
 import { registerJump } from './overview/jumps'
 import { AboutPane } from './panes/AboutPane'
 import { AdvancedPane } from './panes/AdvancedPane'
+import { AgentsPane } from './panes/AgentsPane'
 import { AppearancePane } from './panes/AppearancePane'
 import { BehaviourPane } from './panes/BehaviourPane'
 import { CapabilitiesPane } from './panes/CapabilitiesPane'
@@ -55,6 +57,7 @@ const PANE: Record<SettingsSection, () => React.JSX.Element> = {
   memory: MemoryPane,
   capabilities: CapabilitiesPane,
   skills: SkillsPane,
+  agents: AgentsPane,
   channels: ChannelsPane,
   environment: EnvironmentPane,
   trading: TradingPane,
@@ -78,6 +81,7 @@ const ICON: Record<SettingsSection, LucideIcon> = {
   memory: Brain,
   capabilities: Blocks,
   skills: Puzzle,
+  agents: Bot,
   channels: MessagesSquare,
   environment: KeyRound,
   trading: CandlestickChart,

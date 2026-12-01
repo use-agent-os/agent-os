@@ -1292,7 +1292,7 @@ class SlackChannel:
 
         # 3. Resolve Approval Queue
         try:
-            resolve_press(queue, entry, act)
+            resumed = resolve_press(queue, entry, act)
         except ValueError:
             response_url = payload.get("response_url")
             if response_url:
@@ -1342,6 +1342,9 @@ class SlackChannel:
             except Exception as exc:
                 log.warning("slack.interactive_response_post_failed", error=str(exc))
 
+        if resumed:
+            # The turn waiting on this approval took the answer and goes on.
+            return
         msg = self.parse_event(
             {
                 "user": user_id,
