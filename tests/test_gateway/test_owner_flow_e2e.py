@@ -1,17 +1,17 @@
-"""The owner's team flow, through the real task runtime: two known gaps.
+"""The owner's team flow, through the real task runtime: two gaps, now fixed.
 
 Found by an end-to-end smoke of the owner flow (your own DM sets up a team, the
 coordinator fans out, a warned command asks in the DM). Each test drives the real
-``TaskRuntime`` and session store; only the model's part is scripted. Both are
-``xfail(strict=True)`` until fixed: a fix turns them into passing tests.
+``TaskRuntime`` and session store, with the gateway's session lifecycle listener;
+only the model's part is scripted. Both were strict xfails until fixed:
 
 * A nested coordinator (a subagent that starts subagents of its own and yields)
-  is never woken when they finish: its own turn ending finishes its session, and
-  ``SessionManager.finish`` evicts the in-memory "group closed" mark that the
-  children's announce checks.
-* In your own DM the approval prompt is only sent once the turn has ended, but
-  the engine's tool batch waits for the approval inside the turn: no prompt is
-  sent until the wait times out.
+  was never woken when they finished: its own turn ending finished its session,
+  and ``SessionManager.finish`` evicted the in-memory "group closed" mark that
+  the children's announce checked (#4133).
+* In your own DM the approval prompt was only sent once the turn had ended, but
+  the engine's tool batch waits for the approval inside the turn: no prompt was
+  sent until the wait timed out (#4134).
 """
 
 from __future__ import annotations
@@ -296,15 +296,6 @@ def _press(prompt: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Bug B: _RuntimeApprovalPrompts (gateway/channel_dispatch.py) only sends the DM's "
-        "approval prompt from deliver(), after the runtime turn ends, but the engine's "
-        "ToolBatchExecutor waits for the approval inside the turn (engine/tool_batch.py "
-        "_approve_then_retry): no prompt until the wait times out, then the approval is gone."
-    ),
-)
 @pytest.mark.usefixtures("_exec_env")
 async def test_your_dm_gets_the_prompt_while_the_engine_waits_for_it(
     storage: SessionStorage, tmp_path: Path

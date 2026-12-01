@@ -1777,10 +1777,14 @@ class _RuntimeApprovalPrompts:
     The in-process turn paths send a prompt the moment the tool result arrives
     (``_run_turn_batch_path`` / ``_run_turn_streaming_path``). A turn that runs on the
     task runtime reaches the chat only through its stream sink, so this sink (wrapping
-    the stream relay's, when there is one) collects each pending approval, and
-    :meth:`deliver` sends them once the turn has ended (a pending approval ends a chat
-    turn), after the reply text. Each approval goes out once; one already resolved by
-    then (answered in the console) is not sent.
+    the stream relay's, when there is one) does the same: the engine's tool batch waits
+    for the approval inside the turn (``ToolBatchExecutor``), so the prompt is sent as
+    soon as its tool result is seen, after the event has gone on to the relay. A prompt
+    that could not go out (the chat's send failed, also as plain text) is tried again:
+    by a later event for the same approval (the call's retry), once more after
+    :attr:`RETRY_DELAY_S` while the approval is still pending, and by :meth:`deliver`
+    once the turn has ended. Each approval goes out once; one already resolved
+    (answered in the console) is not sent.
 
     Only an interactive turn (your own direct message) gets prompts: any other channel
     turn runs unattended, so nobody in its chat may answer one. A tool result only
@@ -1788,6 +1792,9 @@ class _RuntimeApprovalPrompts:
     for an entry this turn's own session raised, so a tool that returns
     approval-shaped output can neither post a prompt nor record who may press.
     """
+
+    #: Seconds before a prompt that could not be sent is tried once more mid-turn.
+    RETRY_DELAY_S = 2.0
 
     def __init__(
         self,
@@ -1805,6 +1812,9 @@ class _RuntimeApprovalPrompts:
         self._session_grant = session_grant
         self._pending: dict[str, dict[str, Any]] = {}
         self._sent: set[str] = set()
+        #: approval id -> its one delayed retry (:meth:`_retry_later`).
+        self._retries: dict[str, asyncio.Task[None]] = {}
+        self._turn_ended = asyncio.Event()
 
     @classmethod
     def maybe_start(
@@ -1842,28 +1852,68 @@ class _RuntimeApprovalPrompts:
         return stream_relay.emit if stream_relay is not None else None
 
     async def emit(self, event: Any) -> None:
+        approval_id = ""
         if isinstance(event, ToolResultEvent):
             pending = _pending_approval_payload(event.result, event.tool_name)
             if pending is not None:
-                self._pending.setdefault(str(pending["approval_id"]), pending)
+                approval_id = str(pending["approval_id"])
+                self._pending.setdefault(approval_id, pending)
         if self._inner is not None:
             await self._inner(event)
+        if approval_id and not await self._send(approval_id):
+            self._retry_later(approval_id)
 
     async def deliver(self) -> None:
+        """Send what is still unsent once the turn has ended (after its reply)."""
+        self._turn_ended.set()  # a delayed retry goes now instead of sleeping on
+        if self._retries:
+            await asyncio.gather(*self._retries.values(), return_exceptions=True)
         approval_ids = [key for key in self._pending if key not in self._sent]
         self._pending.clear()
         for approval_id in approval_ids:
-            self._sent.add(approval_id)
-            prompt = _own_pending_approval_prompt(approval_id, self._session_key)
-            if prompt is None:
-                continue
-            await _deliver_channel_approval_prompt(
+            await self._send(approval_id)
+
+    async def _send(self, approval_id: str) -> bool:
+        """Send *approval_id*'s prompt unless it went out already; ``False`` if that failed.
+
+        A prompt that could not be sent is dropped from ``_sent``, so the next try
+        (a later event, the delayed retry, :meth:`deliver`) sends it.
+        """
+        if approval_id in self._sent:
+            return True
+        self._sent.add(approval_id)
+        prompt = _own_pending_approval_prompt(approval_id, self._session_key)
+        if prompt is None:
+            return True
+        sent = False
+        try:
+            sent = await _deliver_channel_approval_prompt(
                 self._channel,
                 self._inbound,
                 prompt,
                 self._session_key,
                 session_grant=self._session_grant,
             )
+        except Exception as exc:  # noqa: BLE001 - the turn goes on; it is tried again
+            log.warning("channel_dispatch.runtime_approval_prompt_failed", error=str(exc))
+        finally:
+            if not sent:
+                self._sent.discard(approval_id)
+        return sent
+
+    def _retry_later(self, approval_id: str) -> None:
+        """Try *approval_id*'s prompt once more after :attr:`RETRY_DELAY_S`, once per turn.
+
+        Without it, a brief send error would leave the turn waiting for the approval
+        with no buttons in the chat until the wait runs out.
+        """
+        if approval_id not in self._retries and not self._turn_ended.is_set():
+            self._retries[approval_id] = asyncio.create_task(self._retry(approval_id))
+
+    async def _retry(self, approval_id: str) -> None:
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._turn_ended.wait(), self.RETRY_DELAY_S)
+        await self._send(approval_id)
 
 
 def _route_is_interactive(route_envelope: Any, config: Any) -> bool:
@@ -2403,12 +2453,14 @@ async def _deliver_channel_approval_prompt(
     session_key: str = "",
     *,
     session_grant: bool = False,
-) -> None:
+) -> bool:
     """Send the approval prompt, degrading to plain text if rendering fails.
 
     The turn loops around this call only catch ``TimeoutError``, so anything
     raised while building the platform's interactive payload would unwind the
-    whole turn and leave the user with silence.
+    whole turn and leave the user with silence. Returns whether a prompt reached
+    the chat (with buttons, or as the plain-text fallback); ``False`` only when
+    both sends failed.
 
     *session_grant* is set only by your own direct message's turn
     (:class:`_RuntimeApprovalPrompts`); the prompt then also offers "Allow for this
@@ -2436,7 +2488,7 @@ async def _deliver_channel_approval_prompt(
         audience = replace(audience, session_grant=True)
     try:
         await _send_channel_approval_prompt(channel, inbound, pending, audience)
-        return
+        return True
     except Exception as exc:  # noqa: BLE001 - a dead prompt must not kill the turn
         log.warning(
             "channel_dispatch.approval_prompt_failed",
@@ -2461,6 +2513,8 @@ async def _deliver_channel_approval_prompt(
             error_type=type(exc).__name__,
             error=str(exc),
         )
+        return False
+    return True
 
 
 _ALLOW_SESSION_LABEL = "Allow for this session"
@@ -2590,6 +2644,14 @@ async def _send_channel_approval_prompt(
             }
         ]
 
+    if audience.buttons:
+        from agentos.gateway.approval_custody import record_prompt_chat
+
+        record_prompt_chat(
+            str(approval_id or ""),
+            channel_name=_channel_config_name(channel),
+            chat_id=str(inbound.channel_id or ""),
+        )
     msg = OutgoingMessage(
         content=text,
         reply_to=inbound.channel_id,

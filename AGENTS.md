@@ -192,11 +192,16 @@ and must not end up looking like the web console.
 - Touched `desktop/**`? Run `cd desktop && npm run check` (tsc for node + web
   targets, eslint, prettier, vitest) before committing. Touching
   `frontend/src` from a desktop change means running the frontend gate too.
-- CI's `desktop` job runs that check on Ubuntu whenever `desktop/**`, the
-  console source outside `frontend/src/web/`, or the console's `package*.json`
-  changes. It installs with `npm ci --force --ignore-scripts` because the
-  manifest declares `os: darwin`. It is a check only: the app still ships from
-  the macOS release workflow.
+- CI's `desktop` job runs that check on Ubuntu, and must pass, when a PR
+  touches `desktop/**`; anything under `frontend/**` except
+  `frontend/src/web/**` (so `frontend/package*.json` and the console's configs
+  count); `.github/workflows/ci.yml` or `.github/scripts/classify-ci-changes.sh`
+  (where the gate is defined); or `.ci/run-all`. A change to
+  `desktop-release.yml` alone does not run it (the check runs none of that
+  workflow's steps; actionlint and `tests/test_ci` cover it). It installs with
+  `npm ci --force --ignore-scripts` because the manifest declares
+  `os: darwin`. It is a check only: the app still ships from the macOS release
+  workflow.
 - Not part of the Python wheel or `build_control_ui.py`; packaging is
   `cd desktop && npm run package:mac`.
 - The renderer must never import `electron` or Node APIs; everything crosses

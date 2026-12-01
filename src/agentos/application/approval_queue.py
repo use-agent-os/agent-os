@@ -159,6 +159,8 @@ class ApprovalQueue:
         resolved_retention: float = DEFAULT_RESOLVED_RETENTION_SECONDS,
     ):
         self._pending: dict[str, PendingApproval] = {}
+        #: approval id -> how many :meth:`wait` calls in this process are waiting on it.
+        self._waiting: dict[str, int] = {}
         self._timeout = default_timeout
         self._poll_interval = max(0.01, float(poll_interval))
         # A row can be resolved right up to the end of its lifespan and is
@@ -451,10 +453,31 @@ class ApprovalQueue:
         self._pending[approval_id] = entry
         return entry
 
+    def is_awaited(self, approval_id: str) -> bool:
+        """Whether a :meth:`wait` in this process is waiting on ``approval_id`` right now.
+
+        A turn waits for its tool call's approval inside the turn and runs the call the
+        moment it is answered; a chat press that answers it must not start a turn too.
+        """
+        return self._waiting.get(approval_id, 0) > 0
+
     async def wait(self, approval_id: str, timeout: float | None = None) -> bool:
         entry = self.get(approval_id)
         if entry.resolved:
             return entry.approved
+        self._waiting[approval_id] = self._waiting.get(approval_id, 0) + 1
+        try:
+            return await self._wait_unresolved(approval_id, entry, timeout)
+        finally:
+            left = self._waiting.get(approval_id, 0) - 1
+            if left > 0:
+                self._waiting[approval_id] = left
+            else:
+                self._waiting.pop(approval_id, None)
+
+    async def _wait_unresolved(
+        self, approval_id: str, entry: PendingApproval, timeout: float | None
+    ) -> bool:
         t = timeout if timeout is not None else self._timeout
         now = time.monotonic()
         deadline = now + t

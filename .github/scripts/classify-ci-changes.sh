@@ -50,7 +50,9 @@ mark_frontend_changed() {
 # The desktop check (tsc, eslint, prettier, vitest) reads desktop/ and the
 # console source it imports through `@/` (frontend/src, not frontend/src/web:
 # scripts/ui-closure.mjs finds the desktop reaching no file there), plus the
-# console's npm install it installs from.
+# console's npm install it installs from. desktop-release.yml is left out on
+# purpose: the check runs none of its steps (they need a Mac), so a change to
+# it is covered by actionlint and tests/test_ci instead.
 mark_desktop_changed() {
   docs_only=false
   desktop_changed=true
