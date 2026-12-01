@@ -80,7 +80,9 @@ class OperatorOrigin:
     reply_to: str | None = None
     #: A ``channel_dm`` origin on a platform that authenticates the sender id itself
     #: (Telegram, Slack, Discord), not one whose sender a message can claim (an email
-    #: ``From``). Only such a direct message can be your own (``authority.owner_dm``).
+    #: ``From``), whose adapter also proved a one-to-one DM from a person in the bot's
+    #: own workspace (``channels.types.DIRECT_1TO1_METADATA_KEY``). Only such a direct
+    #: message can be your own (``authority.owner_dm``).
     verified_sender: bool = False
 
 

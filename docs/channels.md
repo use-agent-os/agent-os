@@ -173,9 +173,10 @@ A direct message from a sender listed in the channel entry's `setup_approvers`
 runs with `permissions.owner_dm_mode` (default `"on"`), so a warned command asks
 with **Approve** / **Deny** buttons in that chat instead of failing as
 unattended, and `agents_list`, `subagents` and coding agents work there. Anyone
-else's direct message, a group message (yours included), a debounce batch that
-merged two senders, email, and a turn the gateway queued on that session stay as
-before. Set `owner_dm_mode = "off"` to keep the old behaviour. See
+else's direct message, a group message (yours included), a Slack multi-person DM
+or Slack Connect sender from another workspace, a Telegram edit, a Discord group
+DM, a debounce batch that merged two senders, email, and a turn the gateway
+queued on that session stay as before. Set `owner_dm_mode = "off"` to keep the old behaviour. See
 [Your own direct message](approvals-and-permissions.md#your-own-direct-message).
 
 ## Approve Setup Proposals From Chat

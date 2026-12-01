@@ -83,8 +83,18 @@ for the console.
 **What counts as your own direct message.** All of these, judged when the
 gateway admits the message, never from what the message says:
 
-- a one-to-one chat: the adapter marks it as not a group and the session key is a
-  direct one (a Slack multi-person DM, a group, a channel or a thread is not);
+- a one-to-one chat the platform itself proves, with a person, and a direct
+  session key:
+  - Telegram: a new message (not an edit, not a channel post) in a private chat
+    whose id is the sender's, from a user that is not a bot;
+  - Slack: a `D` conversation of type `im` (a multi-person DM is never one), with
+    the sender, and every workspace the event names, being the bot's own
+    workspace (a Slack Connect user from another workspace is not you);
+  - Discord: a channel outside any guild that Discord says is type 1 (a group DM
+    is type 3; when the type is not known yet the gateway asks Discord once, and if
+    that fails the message is not yours), not from a bot or a webhook;
+
+  a group, a channel, a thread or anything the adapter cannot prove is not;
 - one sender: a debounce window that merged messages from two people is not
   anyone's own request;
 - that sender is listed in `setup_approvers` of **that** channel entry (a listing

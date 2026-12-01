@@ -20,7 +20,7 @@ import pytest
 import agentos.tools.builtin  # noqa: F401 - registers the builtin tools
 from agentos.acp.policy import check_spawn_allowed
 from agentos.acp.types import AcpAgentNotAllowedError
-from agentos.channels.types import IncomingMessage
+from agentos.channels.types import DIRECT_1TO1_METADATA_KEY, IncomingMessage
 from agentos.config_roots import AGENT_REFUSED_CONFIG_ROOTS, UNBOUND_REFUSED_CONFIG_ROOTS
 from agentos.gateway import channel_dispatch
 from agentos.gateway.access import ConnectionSurface
@@ -116,12 +116,18 @@ def _admitted_route(
     key: str | None = None,
     sender_ids: frozenset[str] | None = None,
     channel: Any = None,
+    proven: bool | None = None,
 ) -> Any:
-    """The route of one inbound message, through the channel's real admission."""
+    """The route of one inbound message, through the channel's real admission.
+
+    *proven* is the adapter's one-to-one proof (``DIRECT_1TO1_METADATA_KEY``); by
+    default a DM carries it, as a real Telegram private chat with the sender does.
+    """
     key = key or f"agent:main:tg:direct:{sender}"
-    msg = IncomingMessage(
-        sender_id=sender, channel_id=sender, content="hi", metadata={"is_group": is_group}
-    )
+    metadata: dict[str, Any] = {"is_group": is_group}
+    if proven if proven is not None else not is_group:
+        metadata[DIRECT_1TO1_METADATA_KEY] = True
+    msg = IncomingMessage(sender_id=sender, channel_id=sender, content="hi", metadata=metadata)
     envelope = build_channel_route_envelope(msg, session_key=key, session_prefix="tg")
     skipped = channel_dispatch._should_skip_unmentioned(
         channel or _Channel(), msg, key, envelope, sender_ids=sender_ids
@@ -260,6 +266,22 @@ async def test_a_real_debounced_batch_with_a_strangers_text_is_not_you(monkeypat
 
     assert msg.sender_id == OWNER  # the merged turn runs under the first sender's id
     assert not _is_owner(ctx)
+    assert ctx.elevated is None
+
+
+def test_a_dm_the_adapter_did_not_prove_one_to_one_is_not_you(monkeypatch) -> None:
+    # A Slack multi-person DM, a Slack Connect sender, a Telegram edit, a Discord group
+    # DM of unknown type: "not a group" and a direct key, but no adapter proof.
+    _install_approvers(monkeypatch, [OWNER])
+    envelope = _admitted_route(proven=False)
+
+    ctx = _ctx(envelope, "bypass")
+
+    # The setup-approver mark is unchanged (the setup-code flow reads it).
+    assert envelope.runtime_state.operator_origin is not None
+    assert envelope.runtime_state.operator_origin.verified_sender is False
+    assert not _is_owner(ctx)
+    assert ctx.interaction_mode is InteractionMode.UNATTENDED
     assert ctx.elevated is None
 
 

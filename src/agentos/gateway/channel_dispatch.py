@@ -1261,15 +1261,28 @@ def _warn_missing_mention_hook(channel: Any) -> None:
 
 
 def _is_direct_message(msg: IncomingMessage, session_key: str) -> bool:
-    """A positive direct-message signal: the adapter said so and the session key is direct.
+    """The adapter calls it no group and the session key is direct.
 
-    A Slack multi-person DM, or a message with no ``is_group`` at all, is not one.
+    Enough for the setup-approver mark, not for your own direct message: that also
+    needs the platform's proof (:func:`_is_proven_direct_1to1`).
     """
     from agentos.session.keys import derive_chat_type
 
     return (msg.metadata or {}).get("is_group") is False and derive_chat_type(
         session_key
     ) == "direct"
+
+
+def _is_proven_direct_1to1(msg: IncomingMessage) -> bool:
+    """The adapter proved a one-to-one DM from a person (``DIRECT_1TO1_METADATA_KEY``).
+
+    Absent is unproven: a Slack multi-person DM or another workspace's sender, a
+    Telegram edit or non-private chat, a Discord group DM or unknown channel type, and
+    every bot or webhook never carry it.
+    """
+    from agentos.channels.types import DIRECT_1TO1_METADATA_KEY
+
+    return (msg.metadata or {}).get(DIRECT_1TO1_METADATA_KEY) is True
 
 
 def _mark_operator_dm(
@@ -1284,7 +1297,8 @@ def _mark_operator_dm(
     A debounced batch carries every sender it merged in *sender_ids*; text from more than
     one sender is nobody's own request, so such a batch is never marked. The mark is what
     makes the turn your own direct message (``agentos.tools.authority.owner_dm``) when
-    ``permissions.owner_dm_mode`` is not ``"off"`` and the platform verifies the sender.
+    ``permissions.owner_dm_mode`` is not ``"off"``, the platform verifies the sender, and
+    the adapter proved a one-to-one DM (:func:`_is_proven_direct_1to1`).
     """
     from agentos.gateway.setup_channels import get_setup_channel_approvals
     from agentos.tools.types import OperatorOrigin
@@ -1307,7 +1321,7 @@ def _mark_operator_dm(
         channel=name,
         sender_id=sender,
         reply_to=str(msg.channel_id or "") or None,
-        verified_sender=approvals.verifies_sender(name),
+        verified_sender=approvals.verifies_sender(name) and _is_proven_direct_1to1(msg),
     )
 
 

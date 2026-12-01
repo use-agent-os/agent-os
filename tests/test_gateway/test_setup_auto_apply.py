@@ -17,7 +17,7 @@ import pytest
 
 import agentos.tools.builtin  # noqa: F401 - registers the builtin tools
 from agentos.agents.registry import AgentRegistry
-from agentos.channels.types import IncomingMessage
+from agentos.channels.types import DIRECT_1TO1_METADATA_KEY, IncomingMessage
 from agentos.gateway import channel_dispatch
 from agentos.gateway import setup_proposals as sp
 from agentos.gateway.access import ConnectionSurface
@@ -664,9 +664,9 @@ def _install_approvers(monkeypatch, approvers: list[str]) -> None:
 
 
 def _dm(sender: str, *, is_group: Any = False, key: str = "agent:main:tg:direct:42"):
-    msg = IncomingMessage(
-        sender_id=sender, channel_id=sender, content="hi", metadata={"is_group": is_group}
-    )
+    # A Telegram private chat with the sender proves a one-to-one DM.
+    metadata = {"is_group": is_group, DIRECT_1TO1_METADATA_KEY: is_group is False}
+    msg = IncomingMessage(sender_id=sender, channel_id=sender, content="hi", metadata=metadata)
     return msg, key
 
 

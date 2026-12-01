@@ -32,7 +32,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Added
 - **Your own direct message counts as you.** On Telegram, Slack and Discord, a direct
   message from one sender listed in that channel entry's `setup_approvers` (admitted by the
-  channel, not a merged batch of several senders, not work another turn started) now gets
+  channel, a one-to-one chat the platform itself proves — never a Slack multi-person DM, a
+  Slack Connect sender from another workspace, a Telegram edit, a Discord group DM, a bot or
+  a webhook —, not a merged batch of several senders, not work another turn started) now gets
   your console's trust: a warned command (`rm`, `pip install`, a write outside the
   workspace) asks with **Approve** / **Deny** buttons in that chat instead of failing as
   unattended, `agents_list`, `subagents` and ACP harnesses work there (harness prompts

@@ -47,12 +47,36 @@ from agentos.channels.contract import (
     ChannelPlatformManifest,
     ChannelSendResult,
 )
-from agentos.channels.types import Attachment, ChannelHealth, IncomingMessage, OutgoingMessage
+from agentos.channels.types import (
+    DIRECT_1TO1_METADATA_KEY,
+    Attachment,
+    ChannelHealth,
+    IncomingMessage,
+    OutgoingMessage,
+)
 from agentos.engine.native_commands import telegram_bot_commands
 from agentos.env import trust_env as _trust_env
 from agentos.gateway.audio_transcription import MAX_TRANSCRIPTION_BYTES
 
 log = structlog.get_logger(__name__)
+
+
+def _is_private_chat_with(chat: Any, sender: Any) -> bool:
+    """Telegram's own proof of a one-to-one DM: a private chat whose id is the sender's.
+
+    A private chat's id is the user's id; a group, a channel, an unknown chat type, a
+    bot sender or a chat with someone else is not one.
+    """
+    if not isinstance(chat, dict) or not isinstance(sender, dict):
+        return False
+    sender_id = str(sender.get("id") or "")
+    return (
+        chat.get("type") == "private"
+        and bool(sender_id)
+        and str(chat.get("id") or "") == sender_id
+        and sender.get("is_bot") is not True
+    )
+
 
 CAPABILITY_TIER = "GREEN-shipping"
 
@@ -1200,6 +1224,8 @@ class TelegramChannel:
             "chat_id": chat_id,
             "message_id": str(msg.get("message_id", "")),
         }
+        if _is_private_chat_with(chat, sender):
+            metadata[DIRECT_1TO1_METADATA_KEY] = True
         username = sender.get("username")
         if username:
             metadata["sender_username"] = str(username)
@@ -1213,6 +1239,7 @@ class TelegramChannel:
         self.enqueue(virtual_msg)
 
     def parse_incoming(self, update: dict[str, Any]) -> IncomingMessage:
+        fresh = isinstance(update.get("message"), dict)
         msg = (
             update.get("message")
             or update.get("edited_message")
@@ -1227,12 +1254,16 @@ class TelegramChannel:
         is_group = chat_type in {"group", "supergroup", "channel"}
         message_id = msg.get("message_id", "")
 
-        metadata = {
+        metadata: dict[str, Any] = {
             "is_group": is_group,
             "chat_type": chat_type,
             "chat_id": str(chat.get("id", self.config.default_chat_id)),
             "message_id": str(message_id),
         }
+        # Only a fresh message proves a one-to-one DM: an edit re-sends text that
+        # already ran, and a channel post has no person behind it.
+        if fresh and _is_private_chat_with(chat, sender):
+            metadata[DIRECT_1TO1_METADATA_KEY] = True
         username = sender.get("username")
         if username:
             metadata["sender_username"] = str(username)

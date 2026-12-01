@@ -47,6 +47,7 @@ from agentos.channels.contract import (
     ChannelSendResult,
 )
 from agentos.channels.types import (
+    DIRECT_1TO1_METADATA_KEY,
     Attachment,
     ChannelHealth,
     IncomingMessage,
@@ -621,6 +622,7 @@ class DiscordChannel:
             msg_id = str(data.get("id") or "")
             if msg_id and not self._dedupe.check_and_add(f"message:{msg_id}"):
                 return
+            await self._learn_dm_channel_type(data)
             msg = self.parse_event(self._annotate_channel_context(data))
             self.enqueue(msg)
         elif event_type == "MESSAGE_REACTION_ADD":
@@ -663,6 +665,35 @@ class DiscordChannel:
         parent_id = data.get("parent_id")
         if isinstance(channel_id, str) and channel_id and isinstance(parent_id, str) and parent_id:
             self._thread_parent_channels[channel_id] = parent_id
+
+    async def _learn_dm_channel_type(self, data: dict[str, Any]) -> None:
+        """Ask Discord for the type of a guildless channel the cache does not know.
+
+        ``MESSAGE_CREATE`` need not say whether a guildless channel is a one-to-one DM
+        (type 1) or a group DM (type 3), and only the first proves a direct message
+        (:data:`DIRECT_1TO1_METADATA_KEY`). When the lookup fails the type stays unknown,
+        and the message is not proven.
+        """
+        channel_id = data.get("channel_id")
+        if (
+            data.get("guild_id") is not None
+            or "channel_type" in data
+            or not isinstance(channel_id, str)
+            or not channel_id
+            or self._channel_types.get(channel_id) is not None
+        ):
+            return
+        try:
+            resp = await self._get_client().get(
+                f"/channels/{channel_id}", headers=self._auth_headers()
+            )
+            resp.raise_for_status()
+            channel = resp.json()
+        except Exception as exc:
+            log.warning("discord.channel_type_lookup_failed", error=str(exc))
+            return
+        if isinstance(channel, dict) and str(channel.get("id") or "") == channel_id:
+            self._cache_channel_context(channel)
 
     def _annotate_channel_context(self, data: dict[str, Any]) -> dict[str, Any]:
         channel_id = data.get("channel_id")
@@ -1004,6 +1035,16 @@ class DiscordChannel:
                 "is_group": is_group,
             },
         )
+        channel = data.get("channel")
+        if (
+            guild_id is None
+            and not isinstance(member, dict)
+            and isinstance(channel, dict)
+            and channel.get("type") in _DISCORD_DM_CHANNEL_TYPES
+            and isinstance(user, dict)
+            and user.get("bot") is not True
+        ):
+            msg.metadata[DIRECT_1TO1_METADATA_KEY] = True
         self.enqueue(msg)
 
     async def _handle_interaction(self, data: dict[str, Any]) -> None:
@@ -1226,6 +1267,15 @@ class DiscordChannel:
             "native_root_id": referenced_message_id,
             "reply_target_id": message_id,
         }
+        # A one-to-one DM only on Discord's word: no guild and a type-1 channel, never
+        # an unknown type (a group DM is type 3), and a person, not a bot or a webhook.
+        if (
+            data.get("guild_id") is None
+            and channel_type in _DISCORD_DM_CHANNEL_TYPES
+            and author.get("bot") is not True
+            and not data.get("webhook_id")
+        ):
+            metadata[DIRECT_1TO1_METADATA_KEY] = True
 
         return IncomingMessage(
             sender_id=author.get("id", "unknown"),
