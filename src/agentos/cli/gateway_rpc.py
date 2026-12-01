@@ -21,6 +21,17 @@ def default_gateway_url() -> str:
         return normalize_gateway_url(gateway_url)
     if config_path := os.environ.get("AGENTOS_GATEWAY_CONFIG_PATH"):
         return gateway_url_from_config(config_path)
+    # The config the gateway itself would load (``./agentos.toml``, else
+    # ``~/.agentos/config.toml``), as the token below is read from: a ``port``
+    # set there is where the gateway listens, so the CLI dials it too.
+    from agentos.onboarding.config_store import resolve_config_path
+
+    implicit, _source = resolve_config_path(None)
+    if implicit.is_file():
+        try:
+            return gateway_url_from_config(implicit)
+        except Exception:  # noqa: BLE001 - an unreadable config keeps the default
+            pass
     return normalize_gateway_url("ws://localhost:18791/ws")
 
 

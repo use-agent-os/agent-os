@@ -158,6 +158,31 @@ def format_operation(operation: dict[str, Any]) -> str:
     return "\n".join(format_operation_lines(operation))
 
 
+def _team_lane_lines(view: dict[str, Any], operation: dict[str, Any]) -> list[str]:
+    """What a ``team.create`` sets beyond its roles: the coordinator's child limit.
+
+    The value is in the proposal's diff (``changes``), not in the operation, so
+    without this the chat card left out what the console card shows.
+    """
+    if operation.get("op") != "team.create":
+        return []
+    lines: list[str] = []
+    for change in view.get("changes") or []:
+        if not isinstance(change, dict):
+            continue
+        path, after = str(change.get("path") or ""), change.get("after")
+        subagents = after.get("subagents") if isinstance(after, dict) else None
+        limit = subagents.get("max_concurrent_children") if isinstance(subagents, dict) else None
+        if path.startswith("agents.") and isinstance(limit, int):
+            agent = path.removeprefix("agents.")
+            lines.append(
+                sanitize(
+                    f"{agent}: subagents.max_concurrent_children={limit} (runs {limit} at once)"
+                )
+            )
+    return lines
+
+
 def _expiry(expires_at_ms: Any) -> str:
     try:
         moment = datetime.fromtimestamp(int(expires_at_ms) / 1000, tz=UTC)
@@ -206,6 +231,7 @@ def build_card_text(
             first, *rest = format_operation_lines(operation)
             facts.append(f"{index}. {first}")
             facts.extend(f"   {line}" for line in rest)
+            facts.extend(f"    {line}" for line in _team_lane_lines(view, operation))
         if risks:
             facts.append("Risk notes:")
             facts.extend(f"- {sanitize(item)}" for item in risks)
