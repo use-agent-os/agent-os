@@ -11,6 +11,7 @@ import { quickAsk } from './en/quick-ask'
 import { sessionTab } from './en/session-tab'
 import { sessions } from './en/sessions'
 import { settings } from './en/settings'
+import { agents } from './en/settings-agents'
 import { capabilities } from './en/settings-capabilities'
 import { memory } from './en/settings-memory'
 import { overview } from './en/settings-overview'
@@ -32,6 +33,7 @@ const en = {
   ...overview,
   ...memory,
   ...capabilities,
+  ...agents,
   ...setup,
   ...notifications,
   ...trading,
