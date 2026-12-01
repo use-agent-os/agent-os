@@ -71,6 +71,11 @@ _DISCORD_MESSAGE_TEXT_LIMIT = 2000
 #: caches evict least-recently-used entries instead of growing for the life
 #: of the connection. Sized for channels, not sessions, hence the override.
 _MAX_CACHED_CHANNEL_CONTEXTS = 10_000
+#: A guildless channel's type lookup (``GET /channels/{id}``) is awaited before its
+#: message is handled, so it is short; one that failed is not retried for that
+#: channel until the backoff has passed (its messages stay unproven meanwhile).
+_CHANNEL_TYPE_LOOKUP_TIMEOUT_S = 3.0
+_CHANNEL_TYPE_LOOKUP_BACKOFF_S = 60.0
 
 # Gateway intents bitmask
 GATEWAY_INTENTS = (
@@ -220,6 +225,15 @@ class DiscordChannel:
         default_factory=lambda: BoundedRegistry(
             name="DiscordChannel._channel_types",
             max_entries=_MAX_CACHED_CHANNEL_CONTEXTS,
+        ),
+        init=False,
+        repr=False,
+    )
+    _channel_type_lookup_failed: BoundedRegistry[str, bool] = field(
+        default_factory=lambda: BoundedRegistry(
+            name="DiscordChannel._channel_type_lookup_failed",
+            max_entries=_MAX_CACHED_CHANNEL_CONTEXTS,
+            ttl_seconds=_CHANNEL_TYPE_LOOKUP_BACKOFF_S,
         ),
         init=False,
         repr=False,
@@ -672,7 +686,9 @@ class DiscordChannel:
         ``MESSAGE_CREATE`` need not say whether a guildless channel is a one-to-one DM
         (type 1) or a group DM (type 3), and only the first proves a direct message
         (:data:`DIRECT_1TO1_METADATA_KEY`). When the lookup fails the type stays unknown,
-        and the message is not proven.
+        and the message is not proven; that channel is not looked up again until
+        :data:`_CHANNEL_TYPE_LOOKUP_BACKOFF_S` has passed, so a rate-limited or down
+        API does not hold up every message.
         """
         channel_id = data.get("channel_id")
         if (
@@ -681,19 +697,25 @@ class DiscordChannel:
             or not isinstance(channel_id, str)
             or not channel_id
             or self._channel_types.get(channel_id) is not None
+            or channel_id in self._channel_type_lookup_failed
         ):
             return
         try:
             resp = await self._get_client().get(
-                f"/channels/{channel_id}", headers=self._auth_headers()
+                f"/channels/{channel_id}",
+                headers=self._auth_headers(),
+                timeout=_CHANNEL_TYPE_LOOKUP_TIMEOUT_S,
             )
             resp.raise_for_status()
             channel = resp.json()
         except Exception as exc:
             log.warning("discord.channel_type_lookup_failed", error=str(exc))
+            self._channel_type_lookup_failed[channel_id] = True
             return
         if isinstance(channel, dict) and str(channel.get("id") or "") == channel_id:
             self._cache_channel_context(channel)
+        if self._channel_types.get(channel_id) is None:
+            self._channel_type_lookup_failed[channel_id] = True
 
     def _annotate_channel_context(self, data: dict[str, Any]) -> dict[str, Any]:
         channel_id = data.get("channel_id")

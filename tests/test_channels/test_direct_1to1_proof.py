@@ -289,6 +289,36 @@ async def test_anything_else_on_discord_is_not_proven(
     assert not _proven(await _dc_receive(channel, data)), why
 
 
+async def test_a_failed_discord_lookup_is_not_retried_for_every_message() -> None:
+    channel = _discord(fail=True)
+
+    for n in range(3):
+        assert not _proven(await _dc_receive(channel, _dc_message(id=f"m{n}")))
+
+    assert channel.lookups == ["/channels/dm-1"]  # type: ignore[attr-defined]
+
+
+async def test_a_failed_discord_lookup_is_retried_after_the_backoff() -> None:
+    from agentos.channels import discord as discord_module
+    from agentos.util.bounded_registry import BoundedRegistry
+
+    now = [0.0]
+    channel = _discord(fail=True)
+    channel._channel_type_lookup_failed = BoundedRegistry(
+        name="test",
+        ttl_seconds=discord_module._CHANNEL_TYPE_LOOKUP_BACKOFF_S,
+        time_source=lambda: now[0],
+        register=False,
+    )
+    await _dc_receive(channel, _dc_message())
+    now[0] = discord_module._CHANNEL_TYPE_LOOKUP_BACKOFF_S - 1
+    await _dc_receive(channel, _dc_message(id="m2"))
+    now[0] = discord_module._CHANNEL_TYPE_LOOKUP_BACKOFF_S + 1
+    await _dc_receive(channel, _dc_message(id="m3"))
+
+    assert channel.lookups == ["/channels/dm-1", "/channels/dm-1"]  # type: ignore[attr-defined]
+
+
 async def test_a_guild_message_needs_no_lookup() -> None:
     channel = _discord({"id": "c1", "type": 1})
 
