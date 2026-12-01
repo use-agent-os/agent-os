@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.1] - 2026-12-01
+
 ### Security
 - **Only the requester can resolve an exec approval in a group chat.** The Approve / Deny
   prompt for a gated tool run (and a subagent's, relayed to its parent's chat) stays in the
