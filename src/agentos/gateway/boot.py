@@ -3697,6 +3697,7 @@ async def start_gateway_server(
             workspace_resolver=_cron_workspace_resolver,
             default_elevated=lambda: configured_default_elevated(config),
             cron_default_elevated=lambda: configured_cron_default_elevated(config),
+            owner_dm_mode=lambda: configured_owner_dm_mode(config),
         )
         system_handler = make_system_event_handler(
             delivery_chain=delivery_chain,

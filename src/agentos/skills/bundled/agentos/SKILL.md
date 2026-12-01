@@ -944,7 +944,14 @@ default `on`): warned commands ask with buttons in that chat, and `agents_list`,
 ACP harnesses work there. In that chat the owner can type `/permissions bypass|on|off|status`
 (`/elevated` too; never `full`, never above `permissions.default_mode`; anywhere else it is refused)
 or press **Allow for this session** on a prompt to stop being asked until `/new` or `/reset`. Groups, other senders, merged batches, email and queued or woken turns
-are unchanged; cron jobs created from that chat keep the chat rules.
+are unchanged. From that chat the `cron` tool may also schedule a team job: `tool_policy.delegation`
+and `agent_id` (another configured agent, run isolated, delivered back to that DM); elevation only
+`bypass` and only when `owner_dm_mode = "bypass"` (re-capped at every run, so under `on` the job
+has no shell and a warned command is refused; a session's `/permissions` grant never raises it);
+scripts stay console-only, `tool_policy.requester`
+is never accepted from a chat, and that DM runs a console job only if it would not run above the
+DM's own reach (a plain one runs at `cron_default_mode`). A turn that DM only
+queued, woke or spawned keeps the chat rules, and nobody else may pass `agent_id`.
 It is the owner's setting: an agent's config write cannot change it. `agentos doctor` flags an
 approver the channel does not admit. Apps decide with `setup.proposals.list|get|approve|deny`
 (approve needs the `contentHash` that `get` returned; agent connections are refused) and mint
@@ -1098,11 +1105,15 @@ agentos cron add --every 10m --job-kind agent_turn --script watch_rss.py \
 # job CAN run shell-based skills unattended, with no approval prompt, no sandbox,
 # host shell as the user. --no-elevated opts one job out of that, running it
 # read-only instead. See docs/cli.md before suggesting either. Jobs the in-agent
-# cron tool creates from a chat are stored elevated=off and are never elevated.
+# cron tool creates from a chat are stored elevated=off and are never elevated,
+# except from the owner's own DM with owner_dm_mode="bypass" (capped at bypass).
+# The owner's own DM may also give the cron tool tool_policy.delegation and
+# agent_id (e.g. agent_id="cmo" for "every morning the CMO plans content"); scripts
+# stay console-only. See docs/scheduling.md#schedule-a-team-job-from-your-own-direct-message.
 agentos cron add --every 6h --agent main --no-elevated --name "LP check" --text "..."
 # A cron turn cannot start subagents unless the job has --delegation (agent_turn
-# only, off by default, owner-only: not settable from a chat, and refused from
-# an agent's shell with cron.operator_required). The turn then gets
+# only, off by default, owner-only: not settable from a chat other than the
+# owner's own DM, and refused from an agent's shell with cron.operator_required). The turn then gets
 # sessions_spawn + sessions_yield; in a cron turn sessions_yield WAITS for the
 # subagents and returns their results in the same turn, and so does every
 # subagent under the run for its own subagents (nothing under the run is ever

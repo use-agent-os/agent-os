@@ -11,6 +11,7 @@ from agentos.gateway.agent_surface import agent_binding
 from agentos.gateway.idempotency import run_idempotent
 from agentos.gateway.rpc import RpcContext, RpcHandlerError, RpcUnavailableError, get_dispatcher
 from agentos.permissions import (
+    CRON_REQUESTER_KEY,
     configured_cron_default_elevated,
     cron_tool_policy_delegation,
     cron_tool_policy_elevated,
@@ -1049,6 +1050,7 @@ async def _handle_cron_update(params: dict | None, ctx: RpcContext) -> dict[str,
             _refuse_agent_grant(
                 ctx, _job_grants(existing.tool_policy, existing.payload), "Changing"
             )
+            _refuse_agent_unpin(ctx, existing.tool_policy, params)
 
     patch = {}
     if "name" in params:
@@ -1259,25 +1261,21 @@ async def _handle_cron_update(params: dict | None, ctx: RpcContext) -> dict[str,
         if isinstance(patch.get("delivery"), DeliveryConfig) and isinstance(delivery_raw, dict):
             _keep_unsent_webhook_tokens(patch["delivery"], current_delivery, delivery_raw)
 
-    if "toolPolicy" in params or "tool_policy" in params:
-        patch["tool_policy"] = _tool_policy_from_params(params)
-    elif "elevated" in params or "delegation" in params:
-        # Toggling elevation or delegation alone must not drop the allow/deny
-        # lists already on the job — merge into the stored policy instead of
-        # replacing it.
-        merged = dict(current_job.tool_policy or {})
-        if "elevated" in params:
-            mode = normalize_cron_elevated(params["elevated"])
-            if mode is None:
-                merged.pop("elevated", None)
-            else:
-                merged["elevated"] = mode
-        if "delegation" in params:
-            if normalize_cron_delegation(params["delegation"]):
-                merged["delegation"] = True
-            else:
-                merged.pop("delegation", None)
-        patch["tool_policy"] = merged
+    new_policy = _updated_tool_policy(current_job.tool_policy, params)
+    if new_policy is not None:
+        current_policy = dict(current_job.tool_policy or {})
+        if CRON_REQUESTER_KEY in current_policy and (
+            agent_caller or not _policy_grants_more(new_policy, current_policy, ctx.config)
+        ):
+            # The cap a job created from your own direct message carries comes off
+            # only when your console raises a grant on it: then it is your
+            # console's decision. A replacement policy or a toggle left as it was
+            # (a rename, a new schedule) keeps the job yours from your direct
+            # message, cap and all, and an agent's connection never lifts it.
+            new_policy[CRON_REQUESTER_KEY] = current_policy[CRON_REQUESTER_KEY]
+        else:
+            new_policy.pop(CRON_REQUESTER_KEY, None)
+        patch["tool_policy"] = new_policy
 
     if patch:
         job = await scheduler.update_job(params["id"], **patch)
@@ -1286,6 +1284,80 @@ async def _handle_cron_update(params: dict | None, ctx: RpcContext) -> dict[str,
     if job is None:
         raise KeyError(f"Cron job not found: {params['id']}")
     return _job_to_wire(job, config=ctx.config)
+
+
+def _updated_tool_policy(current: Any, params: dict[str, Any]) -> dict[str, Any] | None:
+    """The policy a ``cron.update`` leaves on a job, or ``None`` when it leaves it alone.
+
+    ``toolPolicy`` replaces the stored policy. Toggling elevation or delegation
+    alone must not drop the allow/deny lists already on the job, so it merges
+    into the stored policy instead.
+    """
+    if "toolPolicy" in params or "tool_policy" in params:
+        return _tool_policy_from_params(params)
+    if "elevated" not in params and "delegation" not in params:
+        return None
+    merged = dict(current or {})
+    if "elevated" in params:
+        mode = normalize_cron_elevated(params["elevated"])
+        if mode is None:
+            merged.pop("elevated", None)
+        else:
+            merged["elevated"] = mode
+    if "delegation" in params:
+        if normalize_cron_delegation(params["delegation"]):
+            merged["delegation"] = True
+        else:
+            merged.pop("delegation", None)
+    return merged
+
+
+def _policy_grants_more(new: dict[str, Any], current: dict[str, Any], config: Any) -> bool:
+    """Whether *new* raises a grant over *current*: more elevation, or delegation turned on."""
+    if _elevation_rank(new, config) > _elevation_rank(current, config):
+        return True
+    return cron_tool_policy_delegation(new) and not cron_tool_policy_delegation(current)
+
+
+def _refuse_agent_unpin(ctx: RpcContext, current: Any, params: dict[str, Any]) -> None:
+    """Refuse an agent's connection clearing a job's explicit elevation.
+
+    A job pinned to ``elevated: "off"`` runs without elevation whatever the
+    configured cron default is; cleared, it runs at that default, which may
+    elevate now or after a config change. That is a grant, so it is the
+    user's decision, like setting one.
+    """
+    binding = agent_binding(ctx)
+    if binding is None:
+        return
+    current_policy = current if isinstance(current, dict) else {}
+    if "elevated" not in current_policy:
+        return
+    new_policy = _updated_tool_policy(current_policy, params)
+    if new_policy is None or "elevated" in new_policy:
+        return
+    raise RpcHandlerError(
+        "cron.operator_required",
+        f"Clearing this cron job's elevated: {current_policy['elevated']!r} lets it run at "
+        "the configured cron default instead, which is the user's decision; an agent cannot "
+        "make it. Keep elevated as it is, or ask the user to change it in the app or with "
+        "`agentos cron` from their own terminal.",
+        details={**binding.to_dict(), "grants": ["elevated"]},
+    )
+
+
+_ELEVATION_RANK = {"off": 0, "bypass": 1, "full": 2}
+
+
+def _elevation_rank(tool_policy: dict[str, Any], config: Any) -> int:
+    """How far a job's policy elevates its runs; no explicit mode is ``cron_default_mode``."""
+    try:
+        mode = normalize_cron_elevated(tool_policy.get("elevated"))
+    except ValueError:
+        mode = "off"
+    if mode is None:
+        mode = configured_cron_default_elevated(config) or "off"
+    return _ELEVATION_RANK.get(mode, 0)
 
 
 @_d.method("cron.remove")

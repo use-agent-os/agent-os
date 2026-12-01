@@ -2081,7 +2081,20 @@ shows it as `delegation`. See [`scheduling.md`](scheduling.md#delegate-to-subage
 gateway owner's: from an agent's shell (or any connection that proves no owner
 secret) `cron add` and `cron update` fail with `cron.operator_required`, and so
 does any `cron update` of a job that already has one of them, except pausing it
-(`--disabled`). Plain jobs are unaffected.
+(`--disabled`), and any `cron update` that clears a job's explicit elevation (a job
+pinned to `--no-elevated`, sent `"elevated": null` or a `--tool-policy` without
+`elevated`), since the job would then run at `cron_default_mode`. Other edits of
+plain jobs are unaffected.
+
+In chat, the in-agent `cron` tool takes delegation and an `agent_id` (another
+configured agent, the chat equivalent of `--agent`) from your own direct message
+too, and elevation from there only as `bypass` with `permissions.owner_dm_mode =
+"bypass"`; scripts stay console-only. Such a job is marked as created from your
+direct message and capped again at every run; from your own terminal, an update
+that raises a grant on it (`--elevated`, `--delegation`, or a `--tool-policy` that
+elevates it further or turns delegation on) makes it a console job, and any other
+update keeps the mark. An agent's connection never lifts it. See
+[`scheduling.md`](scheduling.md#schedule-a-team-job-from-your-own-direct-message).
 
 **What you are accepting.** Every time the job fires, with nobody watching, an
 LLM decides which shell commands run on this host as you, and they run — no

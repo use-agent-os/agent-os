@@ -310,7 +310,9 @@ Only you, the gateway owner, may switch delegation on, and only for
 (`--script`, or a `script` job) follow the same rule:
 
 - the in-agent `cron` tool takes them only from the owner's own CLI or Web
-  session. A turn someone else queued on that session (a channel sender's
+  session, and delegation (plus capped elevation, never a script) from
+  [your own direct message](#schedule-a-team-job-from-your-own-direct-message).
+  A turn someone else queued on that session (a channel sender's
   `sessions_send`) is not the owner, even though it runs there. A job the
   tool creates or edits for anyone else never delegates, and a chat cannot
   edit or clone a delegating job;
@@ -327,6 +329,65 @@ because you authorised the job when you gave it the grant.
 
 An `alsoAllow` list cannot stand in for the flag. In the in-agent tool and the
 RPC API the same switch is `tool_policy.delegation` / `delegation`.
+
+### Schedule a team job from your own direct message
+
+"Every morning at 8:00 the CMO plans content and assigns it to the team", sent
+from your phone to your main assistant, becomes a job like the one
+`agentos cron add --agent cmo --delegation` makes, when the message is
+[your own direct message](approvals-and-permissions.md#your-own-direct-message)
+(`permissions.owner_dm_mode` not `"off"`). The in-agent `cron` tool then accepts:
+
+- `tool_policy.delegation: true`, as above;
+- `agent_id`, to run the job as another configured agent (`main` or an enabled
+  `[[agents]]` entry; anything else is refused and the error lists the real
+  ones). Such a job always uses `session_target=isolated`. The same `agent_id`
+  lists, reads, edits, runs or removes that agent's jobs;
+- `tool_policy.elevated: "bypass"`, only when your direct message itself runs
+  warned commands without asking: `owner_dm_mode = "bypass"` and a console
+  `default_mode` of `bypass` or `full`. `"full"` is never accepted from a chat.
+
+The result is delivered back to the direct message the job was created from.
+
+The job is marked as created from your direct message (`tool_policy.requester =
+"owner_dm"`; the tool's `get` shows `"from_your_dm": true`) and that mark only
+ever lowers it. AgentOS writes the mark; a `tool_policy.requester` passed to the
+tool is refused from a chat (and dropped from the console), so no job can be
+claimed as created from your direct message after the fact. A clone is marked
+again only when your direct message makes it. Every run is capped again with the settings in force then: if
+you later set `owner_dm_mode = "on"` or `"off"`, or turn the sandbox on, the job
+runs without elevation and so without a shell. A warned command in it is refused
+(the run is unattended, so there is nobody to ask) and the refusal is part of the
+run's output in your direct message; it is never run silently, and no approval
+is left waiting. Subagents of the job are clipped to it as for any delegating job.
+
+What stays the console's:
+
+- scripts (`job_kind: "script"` or a pre-run `script`);
+- `delivery.mode = "channel"`, `target_session_key`, `profile` / `allow` lists;
+- giving delegation or elevation to a job that was not created from your direct
+  message, and running, editing, cloning or removing an elevated or delegating
+  job created on the console;
+- running a console `agent_turn` job that would run above what your direct
+  message may do unattended: one with no elevation of its own runs at
+  `cron_default_mode` (`bypass` by default), so with `owner_dm_mode = "on"` it is
+  run from the console. A job pinned to `elevated: "off"`, a reminder or a
+  system event can be run from your direct message;
+- a turn your direct message only queued, woke or spawned: a `sessions_send`
+  to a console session and anything that turn queues in turn keeps the chat
+  rules, however many hops on. So does everyone else's chat, a group message
+  from you, and an agent's own turn; none of them may name another agent.
+
+From your own console (`agentos cron update --elevated` / `--delegation` /
+`--tool-policy`, or the same switches in the Web UI), giving such a job a grant
+makes it a console job: the mark is dropped and the cap no longer applies. Only
+an edit that raises a grant does that (elevation above the job's current
+effective value, where no `elevated` counts as `cron_default_mode`, or delegation
+turned on); renaming the job, changing its schedule, or replacing its tool policy
+with one that grants no more keeps the mark and the cap. An agent's connection
+(its shell, or any connection that proves no owner secret) never lifts the cap,
+and it cannot clear the job's explicit `elevated` either: that is refused with
+`cron.operator_required` for every job, from your direct message or not.
 
 ### Tools beyond the cron baseline
 

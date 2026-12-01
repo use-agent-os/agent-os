@@ -7,6 +7,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Security
+- **An agent's connection can no longer un-pin a cron job's elevation.** A job pinned
+  to `elevated: "off"` runs without elevation whatever `cron_default_mode` says.
+  Before, an agent's shell (or any connection that proves no owner secret) could
+  clear that pin with `cron update` (`"elevated": null`, or a `--tool-policy` without
+  `elevated`), and the job then ran at `cron_default_mode` (`bypass` by default).
+  Such an update is now refused with `cron.operator_required`, like setting an
+  elevation; your own terminal and the app are unchanged
+  ([#4123](https://github.com/use-agent-os/agent-os/issues/4123)).
 - **Delegated work keeps the sandbox, workspace lockdown and write-deny globs of the turn
   that started it.** The authority ceiling carried to subagents (nested ones included),
   `sessions_send` turns, completion wakes, goal continuations and a scheduled run's
@@ -48,6 +56,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   Groups keep Approve / Deny as before. See
   [`docs/approvals-and-permissions.md`](docs/approvals-and-permissions.md#your-own-direct-message)
   ([#4122](https://github.com/use-agent-os/agent-os/issues/4122)).
+- **Schedule team jobs from your own direct message, including for another agent.**
+  "Every morning at 8:00 the CMO plans content and assigns it to the team", sent from your
+  own direct message, now just works: the in-agent `cron` tool accepts
+  `tool_policy.delegation` there, and a new optional `agent_id` runs the job as another
+  configured agent (validated against `main` and the enabled `[[agents]]`, always in an
+  isolated session) and lists, edits, runs or removes that agent's jobs. Results deliver
+  back to the direct message the job was created from. Such a job never runs above what
+  your direct message may do unattended: it is marked `tool_policy.requester = "owner_dm"`
+  and capped again at every run, so with `owner_dm_mode = "on"` it has no elevation (no
+  shell; a warned command is refused, never run and never left waiting) and only with
+  `"bypass"` may it be elevated to `bypass` (never `full`). Scripts, `delivery.mode =
+  "channel"` and grants on console jobs stay console-only, and a turn your direct message
+  only queued, woke or spawned, every other chat, and an agent's own turn keep every
+  refusal, `agent_id` included. The mark is written by AgentOS only (a
+  `tool_policy.requester` from a chat is refused), and your direct message runs a
+  console job only when it would not run above that reach. Raising such a job's
+  elevation or turning on delegation from your own console (toggle or
+  `--tool-policy`) makes it a console job; an edit that grants nothing (a rename, a
+  new schedule, a replacement policy that grants no more) keeps the cap, and an
+  agent's connection never lifts it. See
+  [`docs/scheduling.md`](docs/scheduling.md#schedule-a-team-job-from-your-own-direct-message)
+  ([#4123](https://github.com/use-agent-os/agent-os/issues/4123)).
 - **A new team's coordinator runs the whole team at once.** `agentos agents team create`
   (preset or `--roles`) and `team.create` from chat set the coordinator's
   `subagents.max_concurrent_children` to its number of specialists (3 for the preset, 5 for a

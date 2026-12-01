@@ -163,13 +163,28 @@ another session) is never your own message: it runs as before, unattended.
 message starts records you as the requester, the same as console work: a turn it
 sends to your console session is still yours. The ceiling of the turn that
 started it still applies (tools, elevation, sandbox, workspace lockdown and
-write-deny globs). A scheduled job you create from the chat keeps the chat rules
-for now (not elevated, no scripts, no delegation): your direct message asks
-before each warned command, and a job would run them later with nobody asked.
-That holds however many hops on: a console turn your direct message queued, and
-anything that turn queues in turn, is still recorded as started from your direct
-message. For the same reason the chat cannot run, edit or remove a script,
-elevated or delegating job you created on the console; do that from the console.
+write-deny globs).
+
+**Scheduled jobs.** From your direct message you can schedule a team job: one
+that delegates to subagents and runs as another configured agent, delivered back
+to your direct message (see
+[Schedule a team job from your own direct message](scheduling.md#schedule-a-team-job-from-your-own-direct-message)).
+Such a job runs unattended, with nobody to press Approve, so it never runs above
+what your direct message may do without asking: with `owner_dm_mode = "on"` it is
+not elevated at all (no shell, so a warned command is refused, never run), and
+only with `"bypass"` (and a console default of `bypass` or `full`) may it be
+elevated to `bypass`. The cap is checked again at every run. It follows
+`owner_dm_mode`, not the chat session's own mode: `/permissions bypass` or
+**Allow for this session** neither lets you elevate a job nor raises one already
+scheduled. Scripts stay
+console-only. Only the turn you start in your direct message gets this: a console
+turn your direct message queued, and anything that turn queues in turn, is still
+recorded as started from your direct message and keeps the chat rules (not
+elevated, no scripts, no delegation, no other agent), however many hops on. For
+the same reason the chat cannot run, edit or remove a script, elevated or
+delegating job created on the console, nor run a console job that would run above
+its own reach (a plain console job runs at `cron_default_mode`); do that from the
+console.
 
 **Who can change it.** `setup_approvers` and `permissions.owner_dm_mode` are
 yours alone: an agent's config write, or a console that has not proved it is
