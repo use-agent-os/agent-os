@@ -208,13 +208,18 @@ async def test_custom_roles_are_created_with_personas_skills_models_and_avatars(
     assert (root / "acme-content" / "AGENTS.md").read_text(encoding="utf-8") == (
         "Write in plain English.\n"
     )
-    assert parse_identity((root / "acme-cmo" / "IDENTITY.md").read_text()).emoji == "📣"
-    researcher = parse_identity((root / "acme-researcher" / "IDENTITY.md").read_text())
+    assert (
+        parse_identity((root / "acme-cmo" / "IDENTITY.md").read_text(encoding="utf-8")).emoji
+        == "📣"
+    )
+    researcher = parse_identity(
+        (root / "acme-researcher" / "IDENTITY.md").read_text(encoding="utf-8")
+    )
     assert (researcher.name, researcher.avatar) == (
         "Researcher",
         "https://example.com/researcher.png",
     )
-    designer = parse_identity((root / "acme-designer" / "IDENTITY.md").read_text())
+    designer = parse_identity((root / "acme-designer" / "IDENTITY.md").read_text(encoding="utf-8"))
     assert designer.avatar == "avatars/designer.png"
     assert len(seeded) == 6
 
