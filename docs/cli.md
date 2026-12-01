@@ -1937,8 +1937,10 @@ those that are), `setup.approver_required` (several approvers, none named;
 `requiresConsole` is set when the proposal is filed, from its typed operations and the
 config (not from the agent's words), and is part of the content hash. It is `true`
 when an operation widens `session_access`, or when the requesting agent is the target
-of `agent.set` or `binding.add`/`binding.remove`, or is named in an `allow_agents`
-list being set: an agent changing its own access or routing. Chat channels show such a
+of `agent.set`, `binding.add`/`binding.remove` or `agent.persona.set`, or is named in
+an `allow_agents` list being set: an agent changing its own access, routing or persona.
+It is also `true` for an `agent.persona.set` with `overwrite: true` on an agent that
+existed before the proposal, since `AGENTS.md` and `SOUL.md` are its system prompt. Chat channels show such a
 proposal without buttons and refuse presses and codes for it; the console decides it. Not a refusal but a proposal result: `interrupted` in
 `result.error.code` (see below).
 

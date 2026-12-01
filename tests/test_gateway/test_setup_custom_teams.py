@@ -141,8 +141,8 @@ async def test_persona_set_through_a_proposal_respects_overwrite(env) -> None:
     assert view["risks"] == [
         "rewrites SOUL.md in ops's workspace (Undo leaves these files as they are)"
     ]
-    # Persona text is content, not access: changing another agent's needs no console.
-    assert view["requiresConsole"] is False
+    # Overwriting an existing agent's files rewrites its system prompt: the console decides.
+    assert view["requiresConsole"] is True
 
     applied = await _approve(env, view)
 
@@ -173,3 +173,72 @@ async def test_a_failed_apply_puts_back_an_overwritten_persona(env) -> None:
 
     assert (ops_ws / "SOUL.md").read_text(encoding="utf-8") == "original"
     assert not (env.root / "workspaces" / "acme-cmo").exists()
+
+
+async def _file_as(env: Any, agent_id: str, changes: list[dict[str, Any]]) -> dict[str, Any]:
+    return await env.service.propose(
+        summary="Change a persona",
+        changes=changes,
+        agent_id=agent_id,
+        session_key=f"agent:{agent_id}:main",
+        caller_kind="web",
+    )
+
+
+@pytest.mark.parametrize(
+    ("requester", "change", "console"),
+    [
+        # The requesting agent's own persona, with or without overwrite.
+        ("ops", {"persona": "Me, louder."}, True),
+        ("ops", {"persona": "Me, louder.", "overwrite": True}, True),
+        # Another existing agent: filling in a missing file is chat-approvable,
+        # overwriting one is not.
+        ("main", {"persona": "New voice."}, False),
+        ("main", {"persona": "New voice.", "overwrite": True}, True),
+    ],
+)
+async def test_persona_set_needs_the_console_like_agent_set(
+    env, requester: str, change: dict[str, Any], console: bool
+) -> None:
+    view = await _file_as(
+        env, requester, [{"op": "agent.persona.set", "agent_id": "ops", **change}]
+    )
+
+    assert view["requiresConsole"] is console
+    if requester == "ops":
+        assert "changes the requesting agent's own persona files (ops)" in view["risks"]
+    if console:
+        chat = sp.Decider(conn_id="tg", surface="channel", channel="telegram", sender_id="1")
+        with pytest.raises(sp.SetupProposalError) as caught:
+            await env.service.approve(view["id"], content_hash=view["contentHash"], decider=chat)
+        assert caught.value.code == "console_required"
+
+
+async def test_persona_set_on_an_agent_created_in_the_same_proposal_needs_no_console(
+    env,
+) -> None:
+    view = await _file(
+        env,
+        [
+            TEAM,
+            {
+                "op": "agent.persona.set",
+                "agent_id": "acme-cmo",
+                "persona": "Calmer.",
+                "overwrite": True,
+            },
+        ],
+    )
+
+    assert view["requiresConsole"] is False
+    await _approve(env, view)
+    assert (env.root / "workspaces" / "acme-cmo" / "SOUL.md").read_text(
+        encoding="utf-8"
+    ) == "Calmer.\n"
+
+
+async def test_persona_set_on_main_is_refused_with_a_clear_reason(env) -> None:
+    for agent_id in ("main", "default"):
+        with pytest.raises(sp.SetupProposalError, match="cannot change main") as caught:
+            await _file(env, [{"op": "agent.persona.set", "agent_id": agent_id, "persona": "x"}])
+        assert caught.value.code == "invalid_operation"

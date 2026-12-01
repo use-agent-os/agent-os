@@ -99,7 +99,8 @@ _REFUSALS: dict[str, str] = {
     ),
     "console_required": (
         "This proposal can only be approved in the AgentOS console: it changes an agent's "
-        "own access or routing, or widens session access."
+        "own access, routing or persona files, rewrites an existing agent's persona files, "
+        "or widens session access."
     ),
     "no_codes": "This channel approves with the buttons on the card, not with a code.",
 }

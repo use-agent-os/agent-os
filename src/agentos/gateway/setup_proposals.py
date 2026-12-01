@@ -74,8 +74,8 @@ EVENT_AUTO_APPLIED = "setup.proposal.auto_applied"
 #: The deciders that come from a chat channel: a button press and a typed code.
 CHANNEL_SURFACES = frozenset({"channel", "channel_code"})
 CONSOLE_REQUIRED_MESSAGE = (
-    "this proposal changes an agent's own access or routing, or widens session access: "
-    "approve it in the console"
+    "this proposal changes an agent's own access, routing or persona files, rewrites an "
+    "existing agent's persona files, or widens session access: approve it in the console"
 )
 STALE_MESSAGE = "the config changed after this was filed; ask the agent to propose again"
 MAX_UNDO_LIST = 6

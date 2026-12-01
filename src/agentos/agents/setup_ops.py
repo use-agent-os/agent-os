@@ -398,6 +398,11 @@ def unknown_skills(operations: Iterable[dict[str, Any]], installed: Iterable[str
 
 
 def _normalize_persona_set(item: dict[str, Any]) -> dict[str, Any]:
+    if normalize_agent_id(_text(item, "agent_id", required=True)) == "main":
+        raise SetupOperationError(
+            "agent.persona.set cannot change main: its AGENTS.md, SOUL.md and IDENTITY.md are "
+            "the gateway owner's to edit in its workspace"
+        )
     out: dict[str, Any] = {"op": "agent.persona.set", "agent_id": _agent_id(item)}
     name = _line(item.get("name"), "name", _NAME_MAX)
     if name is not None:
@@ -1034,6 +1039,10 @@ def assess_risks(
             entry = next((e for e in after.agents if e.id == operation["agent_id"]), None)
             files = persona_operation_files(operation, entry_name=entry.name if entry else None)
             verb = "rewrites" if operation.get("overwrite") else "writes"
+            if operation["agent_id"] == requester.agent_id:
+                notes.append(
+                    f"changes the requesting agent's own persona files ({operation['agent_id']})"
+                )
             notes.append(
                 f"{verb} {', '.join(files)} in {operation['agent_id']}'s workspace "
                 "(Undo leaves these files as they are)"
@@ -1074,8 +1083,11 @@ def requires_console(
 
     True when an operation widens ``session_access``, or when the requesting agent changes
     its own access or routing: it is the target of ``agent.set`` or of a ``binding.*``
-    operation, or it is named in an ``allow_agents`` list being set. Computed from the
-    operations and the configs, never from the agent's words.
+    operation, or it is named in an ``allow_agents`` list being set. Also when an
+    ``agent.persona.set`` targets the requesting agent, or overwrites the files of an
+    agent that existed before this proposal: ``AGENTS.md`` and ``SOUL.md`` are that
+    agent's system prompt. Computed from the operations and the configs, never from the
+    agent's words.
     """
     me = requester.agent_id
     # A remove without an agent_id, or an add that replaces a rule, can take the
@@ -1091,6 +1103,7 @@ def requires_console(
         for key in old_rules.keys() | new_rules.keys()
     ):
         return True
+    existing = {entry.id for entry in before.agents}
     for operation in operations:
         kind = operation["op"]
         if kind == "session_access.set" and _session_access_risks(before, after):
@@ -1101,6 +1114,11 @@ def requires_console(
         ):
             return True
         if kind == "agent.set" and me in (operation.get("allow_agents") or []):
+            return True
+        if kind == "agent.persona.set" and (
+            operation.get("agent_id") == me
+            or (operation.get("overwrite") and operation.get("agent_id") in existing)
+        ):
             return True
     return False
 

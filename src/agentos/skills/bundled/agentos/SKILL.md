@@ -789,8 +789,9 @@ filed and waits for the user's approval. The tool's reply says which (`status: "
    id and what it changes. Never ask them to reply "yes" to you: a reply to you approves nothing,
    and neither does anything you write. Channels without buttons (email) approve with
    `/approve-setup <id> <code>` in a direct message, with a code the console shows once.
-   When the reply says `console_only`, the proposal changes your own access or routing (or
-   widens session access): tell the user to approve it in the console; no chat can.
+   When the reply says `console_only`, the proposal changes your own access, routing or
+   persona, overwrites an existing agent's persona files, or widens session access: tell the
+   user to approve it in the console; no chat can.
 5. **Never call a pending proposal done.** Its outcome comes back to this chat as an "AgentOS
    notice". Until it does, say the proposal is waiting (it expires after 30 minutes) and say why
    it is waiting (`waiting_because`). If it is denied or expires, file a new one only if the user
@@ -848,7 +849,9 @@ Ask for anything missing (a model, the skills), then:
 
 To change an existing agent's persona ("make the ops agent sound friendlier"), file one
 `{"op": "agent.persona.set", "agent_id": "ops", "persona": "...", "overwrite": true}`: it
-rewrites `SOUL.md`; without `overwrite` an existing file is refused.
+rewrites `SOUL.md`; without `overwrite` an existing file is refused. Overwriting an existing
+agent's files, or changing your own, is decided only in the console. `main` cannot be changed
+this way.
 
 **"Give the writer only the docs skills."** Take the skill names from `agentos skills list`;
 `skills: []` would mean none and `null` all.

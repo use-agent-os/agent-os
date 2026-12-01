@@ -60,7 +60,7 @@ export const proposal = {
   'proposal.error.decided': 'This request was already decided.',
   'proposal.error.operator': 'This connection cannot decide this request.',
   'proposal.error.console':
-    'This request can only be decided in the console: it widens session access or changes the requesting agent itself.',
+    'This request can only be decided in the console: it widens session access, changes the requesting agent itself, or rewrites an existing agent’s persona files.',
   'proposal.error.noApprovers': 'That channel has no setup approver that takes a code.',
   'proposal.error.approver': 'Choose which approver the code is for.',
   'proposal.error.codeLimit': 'Too many codes for this request. Wait for one to expire.',
@@ -114,7 +114,7 @@ export const proposal = {
     'The agent filed this field, but it is not part of the exact changes below (for example a role only seeds files in the new workspace).',
   'proposal.consoleOnly.title': 'Approve here: chat channels can’t approve this',
   'proposal.consoleOnly.body':
-    'It widens session access or changes the requesting agent itself, so a chat button or code is refused.',
+    'It widens session access, changes the requesting agent itself, or rewrites an existing agent’s persona files, so a chat button or code is refused.',
   'proposal.decidedBy.channel': 'Approved by {sender} on {channel}',
   'proposal.decidedBy.denied': 'Denied by {sender} on {channel}',
   'proposal.decidedBy.channelCode': 'Approved by {sender} on {channel} with a one-time code',

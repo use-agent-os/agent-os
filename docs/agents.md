@@ -367,7 +367,8 @@ filed; the agent cannot ask for it, and nothing it writes is read.
    it is the console default; set `auto_apply = "never"` if you do not want that.
 3. **`[setup] auto_apply` is `"operator"` or `"all"`.** `"operator"` (the default)
    applies your own requests **except** the ones only the console may decide: a change
-   to the requesting agent's own access or routes, or one that widens `session_access`.
+   to the requesting agent's own access, routes or persona files, an `agent.persona.set`
+   that overwrites an existing agent's files, or one that widens `session_access`.
    Those stay a pending card, one click in the console or desktop app. `"all"` applies
    those at once too, from a console, desktop or CLI turn, and still never from a chat
    direct message. `"never"` keeps approval for every change; see
@@ -450,10 +451,14 @@ routes fits in one proposal.
 
 `agent.persona.set` changes no config, so it has no diff rows; the risk notes say
 which files it writes and that Undo leaves them as they are. Like a custom role,
-it carries no tools or `allow_agents`, and it does not by itself make a proposal
-console-only: those rules belong to `agent.set` and are unchanged. Without
-`overwrite`, a proposal that would replace an existing file is refused when it is
-filed. A failed apply puts back every file it replaced.
+it carries no tools or `allow_agents`. `AGENTS.md` and `SOUL.md` are the agent's
+system prompt, so it is decided like `agent.set`: only in the console when it
+targets the requesting agent itself, or when it overwrites (`overwrite: true`) the
+files of an agent that existed before the proposal. Setting the persona of an agent
+the same proposal creates, or filling in a file another agent does not have yet, can
+be approved from a chat. `main` is refused: its files are yours to edit in its
+workspace. Without `overwrite`, a proposal that would replace an existing file is
+refused when it is filed. A failed apply puts back every file it replaced.
 
 Filing validates and never writes config by itself; applying does. The change is
 checked against a copy of the config:

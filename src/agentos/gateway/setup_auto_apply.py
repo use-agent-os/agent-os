@@ -47,8 +47,9 @@ PENDING_REASONS: dict[str, str] = {
     ),
     "caller_mismatch": "the turn does not match the gateway owner's surface it claims",
     "console_required": (
-        "this change touches an agent's own access or routing, or widens session access, "
-        "so it waits for one click in the console or desktop app"
+        "this change touches an agent's own access, routing or persona files, rewrites an "
+        "existing agent's persona files, or widens session access, so it waits for one click "
+        "in the console or desktop app"
     ),
     "restricted": "this session does not run with unrestricted authority",
 }
