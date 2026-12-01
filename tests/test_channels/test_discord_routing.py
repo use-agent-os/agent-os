@@ -335,7 +335,39 @@ async def test_discord_uncached_thread_takes_its_parent_only_from_its_starter_me
         }
     )
 
+    # A forward of the starter message itself, and the same reference on a
+    # message outside any thread, name no parent either.
+    forwarded_starter = channel.parse_event(
+        {
+            **base,
+            "id": "msg-4",
+            "message_reference": {
+                "type": 1,
+                "channel_id": "parent-channel",
+                "message_id": "thread-x",
+            },
+        }
+    )
+    not_a_thread = channel.parse_event(
+        {
+            **base,
+            "channel_type": 0,
+            "id": "msg-5",
+            "message_reference": {"channel_id": "parent-channel", "message_id": "thread-x"},
+        }
+    )
+    no_channel = channel.parse_event(
+        {
+            **{k: v for k, v in base.items() if k != "channel_id"},
+            "id": "msg-6",
+            "message_reference": {"channel_id": "parent-channel", "message_id": "unknown"},
+        }
+    )
+
     assert forwarded.metadata["conversation_kind"] == "thread"
     assert forwarded.metadata["native_parent_channel_id"] is None
     assert reply.metadata["native_parent_channel_id"] is None
     assert starter.metadata["native_parent_channel_id"] == "parent-channel"
+    assert forwarded_starter.metadata["native_parent_channel_id"] is None
+    assert not_a_thread.metadata["native_parent_channel_id"] is None
+    assert no_channel.metadata["native_parent_channel_id"] is None
