@@ -246,8 +246,8 @@ function SeedText({ label, text }: { label: string; text: string }) {
 function RoleList({ roles }: { roles: TeamRole[] }) {
   return (
     <ul role="list" className="sp-roles" aria-label={t('webSetup.rolesLabel')}>
-      {roles.map((role) => (
-        <li key={role.id} className="sp-role" data-lead={role.lead || undefined}>
+      {roles.map((role, index) => (
+        <li key={`${role.id}-${index}`} className="sp-role" data-lead={role.lead || undefined}>
           {role.avatar && isEmojiAvatar(role.avatar) ? (
             <span className="sp-role-emoji" aria-hidden>
               {role.avatar}

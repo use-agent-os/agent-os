@@ -84,11 +84,11 @@ function SeedText({ label, text }: { label: string; text: string }) {
 function RoleList({ roles }: { roles: TeamRole[] }) {
   return (
     <ul className="sp__roles" aria-label={t('proposal.roles')}>
-      {roles.map((role) => {
+      {roles.map((role, index) => {
         const emoji = role.avatar && isEmojiAvatar(role.avatar) ? role.avatar : null
         const link = role.avatar && !emoji ? role.avatar : null
         return (
-          <li key={role.id} className="sp__role" data-lead={role.lead || undefined}>
+          <li key={`${role.id}-${index}`} className="sp__role" data-lead={role.lead || undefined}>
             {emoji ? (
               <span className="sp__role-emoji" aria-hidden>
                 {emoji}
