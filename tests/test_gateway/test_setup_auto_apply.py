@@ -683,7 +683,12 @@ def test_an_approvers_direct_message_is_marked(monkeypatch) -> None:
     origin = _marked(monkeypatch, msg, key)
 
     assert origin == OperatorOrigin(
-        "channel_dm", "setup_approvers", channel="tg", sender_id="42", reply_to="42"
+        "channel_dm",
+        "setup_approvers",
+        channel="tg",
+        sender_id="42",
+        reply_to="42",
+        verified_sender=True,
     )
 
 

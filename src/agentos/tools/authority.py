@@ -45,7 +45,12 @@ AUTHORITY_METADATA_KEY = "caller_authority"
 
 _ELEVATION_RANK: dict[str, int] = {"on": 1, "bypass": 2, "full": 3}
 _OPERATOR_CALLERS: frozenset[CallerKind] = frozenset({CallerKind.CLI, CallerKind.WEB})
-_OPERATOR_CALLER_VALUES: frozenset[str] = frozenset(kind.value for kind in _OPERATOR_CALLERS)
+#: The requester kind recorded for work your own direct message starts
+#: (:func:`owner_dm`): it counts as the operator's, like a CLI/Web one.
+OWNER_DM_REQUESTER = "owner_dm"
+_OPERATOR_CALLER_VALUES: frozenset[str] = frozenset(
+    {*(kind.value for kind in _OPERATOR_CALLERS), OWNER_DM_REQUESTER}
+)
 _DENY_ALL = ToolAuthority(
     allowed_tools=frozenset(),
     restricted=True,
@@ -87,15 +92,42 @@ def context_elevated(ctx: ToolContext) -> str | None:
     return cap_elevated(mode, ctx.authority_ceiling)
 
 
+def owner_dm(ctx: ToolContext | None) -> bool:
+    """Whether *ctx* is a turn you started in your own direct message.
+
+    All of these hold: the route marked it (``permissions.owner_dm_mode`` is not
+    ``"off"``), it is a channel turn, the gateway admitted it as a direct message
+    from one sender listed in that channel entry's ``setup_approvers``
+    (``OperatorOrigin(surface="channel_dm")``, never set for a merged batch of
+    several senders), on a platform that authenticates the sender id, and it
+    inherited no authority ceiling. The origin is never carried to a queued,
+    woken or spawned turn, so none of those is an owner DM.
+    """
+    if ctx is None or not ctx.owner_dm or ctx.caller_kind is not CallerKind.CHANNEL:
+        return False
+    origin = ctx.operator_origin
+    return (
+        origin is not None
+        and origin.surface == "channel_dm"
+        and origin.verified_sender
+        and bool(origin.sender_id)
+        and ctx.sender_id == origin.sender_id
+        and ctx.authority_ceiling is None
+    )
+
+
 def operator_caller(ctx: ToolContext | None) -> bool:
-    """Whether *ctx* speaks for the operator's own CLI/Web session.
+    """Whether *ctx* speaks for the operator: their own CLI/Web session or direct message.
 
     The envelope kind alone is not enough: a turn ``sessions_send`` queues on
     a web console session runs in that session's WEB envelope, but carries
     the ceiling of whoever sent it. It is the operator's only when it has no
-    ceiling, or the ceiling was itself captured from a CLI/Web caller. A
-    ceiling without a recorded caller kind is not the operator's.
+    ceiling, or the ceiling was itself captured from a CLI/Web caller or your
+    own direct message. A ceiling without a recorded caller kind is not the
+    operator's. Your own direct message (:func:`owner_dm`) is too.
     """
+    if owner_dm(ctx):
+        return True
     if ctx is None or ctx.caller_kind not in _OPERATOR_CALLERS:
         return False
     ceiling = ctx.authority_ceiling
@@ -106,8 +138,12 @@ def _requester_kind(ctx: ToolContext) -> str | None:
     """The caller kind to record for work *ctx* starts.
 
     A turn running in an operator envelope on someone else's behalf keeps
-    the original requester's kind, so a second hop cannot launder it.
+    the original requester's kind, so a second hop cannot launder it. Your
+    own direct message records :data:`OWNER_DM_REQUESTER`, so the work it
+    starts is yours the way console work is.
     """
+    if owner_dm(ctx):
+        return OWNER_DM_REQUESTER
     if ctx.caller_kind in _OPERATOR_CALLERS and not operator_caller(ctx):
         ceiling = ctx.authority_ceiling
         return ceiling.caller_kind if ceiling is not None else None
@@ -374,6 +410,7 @@ def apply_authority_ceiling(ctx: ToolContext) -> ToolContext:
 
 __all__ = [
     "AUTHORITY_METADATA_KEY",
+    "OWNER_DM_REQUESTER",
     "apply_authority_ceiling",
     "authority_from_context",
     "authority_from_metadata",
@@ -383,6 +420,7 @@ __all__ = [
     "context_elevated",
     "narrow_authority",
     "operator_caller",
+    "owner_dm",
     "sandbox_required",
     "sandbox_requirement_unmet",
     "turn_sandboxed",

@@ -76,7 +76,9 @@ async def test_a_batch_from_one_approver_is_still_the_operators(monkeypatch) -> 
     combined = await _debounced([_msg("42", "one"), _msg("42", "two")])
 
     assert combined.sender_ids == frozenset({"42"})
-    assert _admit(combined) == OperatorOrigin("channel_dm", "setup_approvers", "tg", "42", "42")
+    assert _admit(combined) == OperatorOrigin(
+        "channel_dm", "setup_approvers", "tg", "42", "42", verified_sender=True
+    )
 
 
 async def test_a_batch_with_another_sender_is_nobodys_own_request(monkeypatch) -> None:

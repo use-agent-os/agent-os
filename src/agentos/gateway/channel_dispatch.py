@@ -67,7 +67,7 @@ from agentos.gateway.attachment_ingest import AttachmentIngestResult, ingest_att
 from agentos.gateway.audio_transcription import MAX_TRANSCRIPTION_BYTES
 from agentos.gateway.session_events import build_sessions_changed_payload
 from agentos.paths import media_root_from_config
-from agentos.permissions import configured_default_elevated
+from agentos.permissions import configured_default_elevated, configured_owner_dm_mode
 from agentos.plan_mode import format_plan_as_text, plan_from_tool_result
 from agentos.session.keys import canonicalize_session_key as _canonicalize_session_key
 from agentos.session.terminal_reply import build_terminal_reply
@@ -1282,7 +1282,9 @@ def _mark_operator_dm(
     """Record on an admitted turn that a listed ``setup_approvers`` sender sent it in a DM.
 
     A debounced batch carries every sender it merged in *sender_ids*; text from more than
-    one sender is nobody's own request, so such a batch is never marked.
+    one sender is nobody's own request, so such a batch is never marked. The mark is what
+    makes the turn your own direct message (``agentos.tools.authority.owner_dm``) when
+    ``permissions.owner_dm_mode`` is not ``"off"`` and the platform verifies the sender.
     """
     from agentos.gateway.setup_channels import get_setup_channel_approvals
     from agentos.tools.types import OperatorOrigin
@@ -1305,6 +1307,7 @@ def _mark_operator_dm(
         channel=name,
         sender_id=sender,
         reply_to=str(msg.channel_id or "") or None,
+        verified_sender=approvals.verifies_sender(name),
     )
 
 
@@ -1585,6 +1588,7 @@ async def _run_turn_with_streaming(
         workspace_dir=str(workspace_dir),
         workspace_strict=workspace_strict,
         default_elevated=configured_default_elevated(config),
+        owner_dm_mode=configured_owner_dm_mode(config),
     )
     use_streaming = resolve_channel_stream_policy(channel).relay_stream
 
