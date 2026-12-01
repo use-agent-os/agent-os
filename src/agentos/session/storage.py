@@ -8,7 +8,7 @@ import logging
 import re
 import sqlite3
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, datetime
 from functools import wraps
 from itertools import product
@@ -1518,6 +1518,26 @@ class SessionStorage:
             # on another column and could reorder rows sharing a `created_at`.
             rows = list(reversed(rows))
         return [AgentTaskRecord(**_deserialize_row(dict(row))) for row in rows]
+
+    async def latest_agent_task(
+        self, session_key: str, *, run_kinds: Iterable[str]
+    ) -> AgentTaskRecord | None:
+        """The newest task of *session_key* with one of *run_kinds*, if any.
+
+        Filtered in SQL, so it is found however many tasks of other kinds the
+        session ran since.
+        """
+        kinds = sorted({str(kind) for kind in run_kinds})
+        if not kinds:
+            return None
+        placeholders = ", ".join("?" for _ in kinds)
+        sql = (
+            f"SELECT * FROM agent_tasks WHERE session_key = ? AND run_kind IN ({placeholders}) "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 1"
+        )
+        async with self.conn.execute(sql, [canonicalize_session_key(session_key), *kinds]) as cur:
+            row = await cur.fetchone()
+        return AgentTaskRecord(**_deserialize_row(dict(row))) if row is not None else None
 
     async def _child_reports(self, session_key: str) -> list[tuple[str, dict[str, Any]]]:
         """``(task_id, details)`` of *session_key*'s runs reported to its parent."""

@@ -1353,3 +1353,53 @@ async def test_main_hears_from_the_coordinator_exactly_once_whatever_happens_to_
         assert len(team.turns_of("main")) == 2
         assert len(chat.sent) == 1
     await _nothing_left_over(rig)
+
+
+@pytest.mark.parametrize("event", ["stop main", "stop coordinator", "kill coordinator"])
+async def test_a_coordinator_with_a_busy_history_is_still_ended_and_reported_once(
+    rigs: Callable[[_Team, _Chat], _Rig], storage: SessionStorage, event: str
+) -> None:
+    team = _team(SessionManager(storage, inject_time_prefix=False))
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.ask("plan the launch with the team")
+    coordinator = await _yielded(rig, "coordinator")
+    (yield_task,) = await rig.runtime.list(session_key=coordinator)
+    await _specialists_working(rig)
+    # More turns of somebody else's than any window over its history holds.
+    for n in range(21):
+        aside = await rig.runtime.send(coordinator, f"{ASIDE} question {n}")
+        assert (await rig.runtime.wait(aside.task_id, timeout=5)).status == "succeeded"
+    assert len(await storage.list_agent_tasks(session_key=coordinator)) == 22
+    assert (await rig.manager.get_session(coordinator)).status == "running"
+
+    if event == "stop main":
+        outcome = await rig.stop_main()
+        assert coordinator in outcome.children_aborted
+    elif event == "stop coordinator":
+        outcome = await rig.stop(coordinator)
+        assert outcome.aborted == [yield_task.task_id]
+    else:
+        await rig.main_calls_subagents("kill", coordinator)
+    _release(team)
+    if event != "stop main":
+        await _until(lambda: bool(chat.sent), "your chat")
+    await _settled(rig)
+
+    # The run it was spawned for is found behind the asides: ended, reported once.
+    status, cancel_source = _REPORTED[event]
+    (reported,) = await rig.completions_on(MAIN)
+    assert (reported["child_session_key"], reported["status"]) == (coordinator, status)
+    assert reported["cancel_source"] == cancel_source
+    assert len(team.turns_of("coordinator")) == 1
+    assert (await rig.manager.get_session(coordinator)).status == "killed"
+    stopped = await storage.get_agent_task(yield_task.task_id)
+    assert stopped is not None and stopped.status == "cancelled"
+    if event == "stop main":
+        assert len(team.turns_of("main")) == 1
+        assert chat.sent == []
+    else:
+        assert len(team.turns_of("main")) == 2
+        assert "Subagents: 0/1 succeeded" in team.messages_of("main")[1]
+        assert len(chat.sent) == 1
+    await _nothing_left_over(rig)

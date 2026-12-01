@@ -1627,11 +1627,20 @@ async def _list_latest_task_rows_for_sessions(
         except Exception:
             grouped = None
         if isinstance(grouped, dict):
-            return {
+            selected_by_session = {
                 key: selected
                 for key in keys
                 if (selected := _select_latest_task_row(grouped.get(key) or [])) is not None
             }
+            for key, selected in list(selected_by_session.items()):
+                if _row_value(selected, "run_kind") in run_kinds.CHILD_RUN_KINDS:
+                    continue
+                # Its spawned run is older than the window: other turns
+                # (``subagents steer``) ran on the session since.
+                run = await _last_spawned_run(key, session_manager=session_manager)
+                if run is not None and _task_status_value(_row_value(run, "status")):
+                    selected_by_session[key] = run
+            return selected_by_session
 
     list_tasks = getattr(storage, "list_agent_tasks", None)
     if not callable(list_tasks):
@@ -2304,13 +2313,15 @@ async def waits_for_its_children(session_key: str, *, session_manager: Any) -> b
 
 
 async def _last_spawned_run(session_key: str, *, session_manager: Any) -> Any | None:
-    """The ledger row of the newest turn *session_key* ran as the child it is."""
-    list_tasks = getattr(get_session_storage(session_manager), "list_agent_tasks", None)
-    if not callable(list_tasks):
+    """The ledger row of the newest turn *session_key* ran as the child it is.
+
+    Asked for by run kind: any number of other turns may have run on the
+    session since (``subagents steer``, messages typed into it).
+    """
+    latest = getattr(get_session_storage(session_manager), "latest_agent_task", None)
+    if not callable(latest):
         return None
-    tasks = await list_tasks(session_key=session_key, limit=20, newest_first=True)
-    runs = [t for t in tasks or [] if _row_value(t, "run_kind") in run_kinds.CHILD_RUN_KINDS]
-    return runs[-1] if runs else None
+    return await latest(session_key, run_kinds=run_kinds.CHILD_RUN_KINDS)
 
 
 async def spawned_run_open(session_key: str, *, session_manager: Any) -> bool:
