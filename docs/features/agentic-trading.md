@@ -162,7 +162,7 @@ calls themselves, and the model turns you route to a remote provider.
 
 Trading skills are held to a stricter standard than ordinary tools.
 
-- **Operator approval for every skill write that moves funds.** The skill
+- **Your approval for every skill write that moves funds.** The skill
   hot-wallet keys — `UNIV4_LP_PRIVATE_KEY`, `POOLSFUN_PRIVATE_KEY`,
   `GMGN_PRIVATE_KEY` — are held back from every process the agent can drive
   (its shell, `execute_code`, cron scripts, MCP servers, coding agents). AgentOS

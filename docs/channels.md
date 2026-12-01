@@ -94,8 +94,8 @@ agent, add a binding (`agentos agents bind`); see
 
 ## Sender Admission
 
-Every channel that can start an agent turn admits only senders the operator
-chose. A channel turn runs with the operator's tools (including the shell), so
+Every channel that can start an agent turn admits only senders you
+chose. A channel turn runs with your tools (including the shell), so
 "anyone who can message the bot" must never be the default.
 
 | Channel | How senders are admitted |
@@ -169,8 +169,8 @@ or remove ids.
 ## Approve Setup Proposals From Chat
 
 An agent that is asked to set up agents or routes files a *setup proposal* (see
-[Set up agents from chat](agents.md#set-up-agents-from-chat)). The operator
-normally approves it in the console or the desktop app. If you run AgentOS from a
+[Set up agents from chat](agents.md#set-up-agents-from-chat)). You
+normally approve it in the console or the desktop app. If you run AgentOS from a
 messaging app you can also approve it there, from a direct message with the bot.
 It is off until you list who may approve.
 
@@ -447,7 +447,7 @@ rules; there is no command privilege tier.
 
 `/restart [force]` is the one exception that is gated by configuration rather
 than by pairing: it asks the gateway to restart itself in place and is refused
-on every channel until the operator sets `[gateway_control] chat_restart =
+on every channel until you set `[gateway_control] chat_restart =
 true` (see [Configuration](configuration.md#gateway-control)). With the toggle
 on, any paired sender may use it; without it, the sender gets a reply naming
 the setting. The native command menus (Telegram, Discord, Slack) always list

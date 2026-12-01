@@ -55,7 +55,7 @@ Common names, derived by the engine when no `--name` is given:
 ## Lifecycle
 
 ```
-create ──(operator)────────────► armed ──► triggered ──► done
+create ──(owner)───────────────► armed ──► triggered ──► done
    └────(agent)──► awaiting_approval ┤        │           (filled / alerted)
                         │            │        ├─► armed   (fire failed, retry next tick; 3 in a row → paused)
                         ├─► rejected │        ├─► paused  (parked order expired, or nothing to sell)
@@ -66,10 +66,10 @@ create ──(operator)────────────► armed ──► t
 ```
 
 - **Who may create.** Any connection. An **agent-bound** connection
-  (`gateway/agent_surface.py`) always gets `awaiting_approval`; the operator
-  (desktop, CLI without agent markers) gets `armed` at once. `initiator` is
+  (`gateway/agent_surface.py`) always gets `awaiting_approval`; you, the gateway owner
+  (desktop, CLI without agent markers), get `armed` at once. `initiator` is
   never trusted from params, exactly as for orders and mandates.
-- **Approval** of a pending trigger is operator-only. A pending trigger
+- **Approval** of a pending trigger is owner-only. A pending trigger
   expires **24 h** after creation (`expires_at`).
 - **Arming** records `armed_at` and `armed_price_usd` (the price seen then,
   or `null`). For a `trail` condition the peak starts at the armed price and
@@ -117,7 +117,7 @@ create ──(operator)────────────► armed ──► t
   - A `pending` fire whose order never appeared is written off as `failed
     trading.interrupted` after 1 h; each tick re-checks open fires against
     their orders (restart safety).
-- **Fire now** (`trading.trigger.fire`, operator-only) acts at once on an
+- **Fire now** (`trading.trigger.fire`, owner-only) acts at once on an
   `armed` or `paused` trigger regardless of the condition; it is a fire with
   `manual = 1`. Exposed on the desk as *Fire now* (and *Sell now* / *Buy
   now* wording for the two kinds).
@@ -261,7 +261,7 @@ current price; quote missing on Robinhood Chain; a given quote == token; wallet
 fire-now on a trigger that failed its seal: it is stopped), plus
 `trading.disabled`, `wallet.locked`, `trading.unsupported_chain`,
 `trading.token_not_found`. At create, `slippagePct` may not exceed the agent
-slippage ceiling. Approving a trigger (or creating one as the operator) seals
+slippage ceiling. Approving a trigger (or creating one yourself) seals
 its terms with the vault key, so it needs an unlocked vault; a trigger whose
 row was changed outside the engine is stopped (`"integrity check failed (…)"`)
 instead of firing. While you have locked the vault, trading triggers wait
@@ -349,11 +349,11 @@ Agent-callable (create only proposes; reads are harmless):
 
 | method | params | returns |
 |---|---|---|
-| `trading.trigger.create` | `chainId`/`chain`, `kind`, `token`, `quote?`, `direction`, `price?` (string or number; required for below/above), `trailPct?` (required for trail), `amountUsd?`, `amountPct?`, `amount?`, `wallet?`, `slippagePct?`, `name?`, `validForSeconds?`, `sessionKey?` (operator only) | `trigger` payload |
+| `trading.trigger.create` | `chainId`/`chain`, `kind`, `token`, `quote?`, `direction`, `price?` (string or number; required for below/above), `trailPct?` (required for trail), `amountUsd?`, `amountPct?`, `amount?`, `wallet?`, `slippagePct?`, `name?`, `validForSeconds?`, `sessionKey?` (owner only) | `trigger` payload |
 | `trading.trigger.get` | `triggerId` | `trigger` payload |
 | `trading.trigger.list` | `all?`, `wallet?` | `triggers` payload |
 
-Operator-only (`@_operator_only`):
+Owner-only (`@_operator_only`):
 
 | method | params | returns |
 |---|---|---|
@@ -517,7 +517,7 @@ mono numerals, tinted status). `canWrite` is true only on the desktop desk.
 ## Tests
 
 - **Engine** (`tests/test_trading/test_triggers.py`, offline, fake clock,
-  `FakePrices`): create as agent parks / as operator arms; relative price
+  `FakePrices`): create as agent parks / as owner arms; relative price
   resolution and refusal without a price; default names; below/above/trail
   evaluation incl. peak tracking; two-tick confirmation and reset on a miss;
   unknown price neither fires nor resets; alert fires once and is done;

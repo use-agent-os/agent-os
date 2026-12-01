@@ -339,7 +339,7 @@ allow_pairs = [["coordinator", "researcher"], ["coordinator", "writer"]]
   list allows every pair. Pairs are directional: `["coordinator", "researcher"]`
   does not let `researcher` reach `coordinator`.
 - Cross-agent `sessions_spawn` and `sessions_send` must pass both the pair
-  policy and the caller's `subagents.allow_agents`. An operator's spawn skips
+  policy and the caller's `subagents.allow_agents`. A spawn you start yourself skips
   only the pair policy: it still obeys `allow_agents` when that is set. A refusal names the setting
   that refused it, for example
   `session_access.allow_pairs does not list ['coordinator', 'writer']`.
@@ -351,23 +351,23 @@ allow_pairs = [["coordinator", "researcher"], ["coordinator", "writer"]]
   the same refusal for a missing key as for a hidden one; `sessions_list`,
   `session_search` and `session_pin` leave hidden sessions out (a pin target
   or prefix only matches visible sessions).
-- The operator's CLI and web console are not limited by this section.
+- Your own CLI and web console are not limited by this section.
   Channel, cron, subagent and other agent callers are, and so is a turn one
   of them queued on a console session with `sessions_send`: the queued turn
   carries its sender's caller kind, and only a turn with no inherited
-  authority, or with one captured from a CLI or web caller, is the
-  operator's. The same holds for the turns that follow from one: a subagent
+  authority, or with one captured from a CLI or web caller, counts as
+  yours. The same holds for the turns that follow from one: a subagent
   or background-command completion wakes the parent session, and a `/goal`
   continuation turn runs, under the ceiling of the turn that spawned the
   child, started the command or set (or last refined) the goal. The ceiling
   is kept with the task record and the goal, so it survives a gateway
-  restart; a wake for a child an operator turn spawned stays the operator's.
+  restart; a wake for a child one of your own turns spawned stays yours.
   Text queued in `collect` mode with a different ceiling is never merged into
   a pending turn. A wake or continuation turn never starts from more than the
   turn behind it, and one whose origin carried no ceiling carries none.
-  A turn an inbound hook starts (`/api/v1/hooks/agent`) is operator-class
+  A turn an inbound hook starts (`/api/v1/hooks/agent`) counts as yours
   under `[session_access]`: it runs as a web turn with no ceiling, on the
-  strength of the operator-issued hooks token.
+  strength of the hooks token you issued.
 - Contexts that may not read private memory (group chats, cron, subagents)
   were already confined to their own session and its children; `self` narrows
   them further.

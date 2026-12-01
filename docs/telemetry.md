@@ -15,7 +15,7 @@ activation_ping = true
 
 or set `AGENTOS_OBSERVABILITY_ACTIVATION_PING=1`, or run
 `agentos config set observability.activation_ping true`. This is an
-operator-only setting, so after editing the config file by hand run
+owner-only setting (an agent cannot change it), so after editing the config file by hand run
 `agentos config reload` to apply it.
 
 It is always off when `DO_NOT_TRACK=1` is set in the environment of the gateway

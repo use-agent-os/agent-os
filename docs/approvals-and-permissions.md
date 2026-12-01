@@ -7,6 +7,13 @@ artifacts, post into channels, or call external services.
 Use this page before running unattended automation or giving a channel-connected
 agent broad tool access.
 
+AgentOS has one owner: you. There are no separate kinds of user; it only
+tells apart requests that came from you directly (your own chat, the console or
+desktop app you unlocked, your terminal) from input that did not: other agents and
+subagents, scheduled jobs, other members of a group chat, and content the agent read
+(web pages, files, emails). That input could be steered by someone else (prompt
+injection), so a change it asks for waits for your approval.
+
 ## Permission Profiles
 
 Single-shot automation accepts an explicit permission profile:
@@ -96,13 +103,13 @@ shell, background process or `execute_code` run was going. That covers
 `POST /api/approvals/resolve`, `POST /api/approvals/settings` and
 `POST /api/elevated-mode`; an `elevated` hint on `chat.send` /
 `sessions.send` from such a connection is ignored. The desktop app (it holds
-the operator secret) is never refused. A web console that connected while an
+the owner secret) is never refused. A web console that connected while an
 agent's shell was running is: reload it once the shell has finished, or answer
 in the app. Setup proposals (`setup.proposals.approve|deny`) are stricter: they
 refuse an unbound connection too. The web console unlocks them with a single-use
 link from `agentos console --unlock` (exchanged for a remembered proof the gateway
-mints and keeps as a digest, 30 days after last use) or by presenting the operator
-file's secret in its WebSocket handshake; see
+mints and keeps as a digest, 30 days after last use) or by presenting the gateway's
+unlock secret (the `operator.secret` file) in its WebSocket handshake; see
 [`cli.md`](cli.md#setup-proposals-setupproposals).
 
 The approval queue's database is not a way around this: a decision counts only

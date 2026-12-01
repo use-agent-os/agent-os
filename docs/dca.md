@@ -38,7 +38,7 @@ mandates.
 ## Lifecycle
 
 ```
-create ──(operator)──────────────► active ──► completed   (cap reached / runs reached)
+create ──(owner)─────────────────► active ──► completed   (cap reached / runs reached)
    └────(agent)──► awaiting_approval ─┤   ├─► stopped     (user)
                         │             │   └─► paused ⇄ active  (user, or auto-pause after 3 bad runs)
                         ├─► rejected  │
@@ -46,10 +46,10 @@ create ──(operator)──────────────► active ─�
 ```
 
 - **Who may create.** Any connection. An **agent-bound** connection (see
-  `gateway/agent_surface.py`) always gets `awaiting_approval`; the operator
-  (desktop, CLI without agent markers) gets `active` at once. The `initiator`
+  `gateway/agent_surface.py`) always gets `awaiting_approval`; you, the gateway owner
+  (desktop, CLI without agent markers), get `active` at once. The `initiator`
   param is never trusted, exactly as for orders.
-- **Approval** of a pending mandate is operator-only (`trading.dca.approve`,
+- **Approval** of a pending mandate is owner-only (`trading.dca.approve`,
   desktop card button, `agentos trade dca approve`). A pending mandate
   expires **24 h** after creation (`expires_at`), not after the order TTL:
   a proposal should survive the user being away.
@@ -64,8 +64,8 @@ create ──(operator)──────────────► active ─�
 - **A run** = one swap order with `initiator="agent"` (so the guardrails
   apply: the daily cap counts it, and a buy over the price-impact ceiling
   or without a price parks for approval). The per-order
-  `approval_threshold_usd` does **not** apply: the operator approved the
-  mandate with its `usd_per_run`, and only the operator can change it, so a
+  `approval_threshold_usd` does **not** apply: you approved the
+  mandate with its `usd_per_run`, and only you can change it, so a
   buy of any size inside the daily cap executes on its own. The threshold
   judges what an agent decides in a turn, not an automation the user
   already signed off. `session_key` =
@@ -105,7 +105,7 @@ create ──(operator)──────────────► active ─�
   `statusReason` = e.g. `"paused after 3 runs: insufficient USDC"`. A
   `max_price` skip does **not** count (waiting for a price is the point).
   Resume is manual.
-- **Buy now** (`trading.dca.run`, operator-only) fires a run immediately on
+- **Buy now** (`trading.dca.run`, owner-only) fires a run immediately on
   an `active` or `paused` mandate; it counts like any run and does **not**
   move the next scheduled buy.
 - **Stop** also rejects the mandate's buys still waiting for approval.
@@ -114,7 +114,7 @@ create ──(operator)──────────────► active ─�
   never completed while one of its buys is still open; it completes when
   that buy settles. The order note counts **buys**, not attempts
   (`buy 3/30` even after skipped runs).
-- **Update** (operator-only): `usdPerRun`, `capUsd`, `runsMax`,
+- **Update** (owner-only): `usdPerRun`, `capUsd`, `runsMax`,
   `everySeconds`, `maxPriceUsd`, `name` (`null` = not given; `runsMax: 0`
   removes the run limit, `maxPriceUsd: 0` removes the price guard; a cap
   below `usdPerRun` is allowed). Lowering the cap below what is
@@ -128,7 +128,7 @@ create ──(operator)──────────────► active ─�
 - **Removing the wallet** (`wallet.remove`) stops every mandate bound to it
   (`statusReason` `"wallet removed"`) and rejects its buys waiting for
   approval. Importing the same key again revives none of them.
-- **Sealed terms.** Approving a mandate (or creating one as the operator)
+- **Sealed terms.** Approving a mandate (or creating one yourself)
   seals its terms (wallet, chain, tokens, `usdPerRun`, `capUsd`, `runsMax`,
   `everySeconds`, `maxPriceUsd`, slippage) with the vault key, so it needs
   an unlocked vault; `update` re-seals. Every run checks the seal first: a
@@ -298,11 +298,11 @@ Agent-callable (create only proposes; reads are harmless):
 
 | method | params | returns |
 |---|---|---|
-| `trading.dca.create` | `chainId`/`chain`, `token`, `quote?`, `usdPerRun`, `capUsd?`, `runsMax?` (at least one of cap/runs; cap defaults to `usdPerRun × runsMax`), `everySeconds`, `maxPriceUsd?`, `wallet?`, `slippagePct?`, `name?`, `startNow?` (default true), `sessionKey?` (operator only; agents are bound) | `mandate` payload |
+| `trading.dca.create` | `chainId`/`chain`, `token`, `quote?`, `usdPerRun`, `capUsd?`, `runsMax?` (at least one of cap/runs; cap defaults to `usdPerRun × runsMax`), `everySeconds`, `maxPriceUsd?`, `wallet?`, `slippagePct?`, `name?`, `startNow?` (default true), `sessionKey?` (owner only; agents are bound) | `mandate` payload |
 | `trading.dca.get` | `mandateId` | `mandate` payload |
 | `trading.dca.list` | `all?`, `wallet?` | `mandates` payload |
 
-Operator-only (`@_operator_only`; an agent gets `trading.operator_required`):
+Owner-only (`@_operator_only`; an agent gets `trading.operator_required`):
 
 | method | params | returns |
 |---|---|---|
@@ -489,13 +489,13 @@ not like the web card. `canWrite` is true only on the desktop desk
   "only under 3000" → `--max-price 3000`; "how is my DCA doing" → `dca list
   --json` / `dca show <id> --json` and answer in one line, the card shows
   the rest; "pause/stop my DCA" → tell the user to use the card or the
-  Missions panel (operator-only), or run the command and report
+  Missions panel (owner-only), or run the command and report
   `trading.operator_required` plainly. Always report the mandate id.
 
 ## Tests
 
 - **Engine** (`tests/test_trading/test_dca.py`, offline, fake clock): create
-  as agent parks / as operator activates; approve → first run fires on
+  as agent parks / as owner activates; approve → first run fires on
   tick with `startNow`; drift-free schedule and single catch-up after a
   gap; sizing to the remainder and completion at the cap / at `runs_max`;
   `max_price` skip without bad-streak; auto-pause after 3 insufficient

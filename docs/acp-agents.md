@@ -194,7 +194,7 @@ If the harness cannot resume it, a fresh harness session starts in the
 same `cwd` and the turn's text begins with "Started a new `<harness>`
 session; the previous context could not be resumed." The user can also
 type into the child session directly; those turns are not announced to the
-parent. Only a session closed by an operator (`acp.close`, `agentos acp
+parent. Only a session you closed (`acp.close`, `agentos acp
 close`, `subagents kill`) refuses new turns; the refusal is logged
 (`acp.dispatch.turn_refused`), written to the child transcript as an
 `Error:` row for the person reading it ("This Claude Code session has
@@ -206,7 +206,7 @@ children with `runtime: "acp"`, `acp_idle` (finished, takes follow-ups) and
 spawning a harness loads it (otherwise one `tool_search` does). `acp.cancel` and
 `acp.close` refuse a key that is not an existing ACP session.
 
-The operator-only `acp` tool (not exposed by default) offers `agents`,
+The owner-only `acp` tool (not exposed by default) offers `agents`,
 `sessions`, `status`, `cancel`, `close`, `set_mode`, `set_model` and
 `doctor`.
 
@@ -308,8 +308,8 @@ anything.
   fresh, then reports `ACP_SESSION_INIT_FAILED`.
 - `persistent` sessions keep the harness process alive between turns until
   closed, cancelled or the gateway stops; `oneshot` sessions stop the
-  process after every turn and stay resumable (`idle`) until an operator
-  closes them.
+  process after every turn and stay resumable (`idle`) until you
+  close them.
 - A turn that has to resume (a oneshot follow-up, a persistent session
   after a gateway restart) but gets a fresh harness session instead starts
   its text with a one-line notice that the previous context was lost.
@@ -423,7 +423,7 @@ command, missing CLIs, and whether ACP `initialize` succeeds.
 - **`ACP_CWD_NOT_ALLOWED`.** The spawn's `cwd` is outside the workspace,
   the managed worktrees and `[acp] allowed_cwds`. Run the `agentos config
   set acp.allowed_cwds ...` command from the error message.
-- **`ACP_SESSION_CLOSED`.** The session was closed by an operator (`acp
+- **`ACP_SESSION_CLOSED`.** The session was closed by you (`acp
   close`, `subagents kill`). Spawn a new one; `resume_session_id` (in the
   error) continues the harness conversation.
 - **`ACP_UNAVAILABLE` from `agentos acp sessions/cancel/close`.** The

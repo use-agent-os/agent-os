@@ -483,8 +483,8 @@ status. **Approve** sends the id and content hash, **Deny** an optional reason,
 **Edit** opens Settings › Agents prefilled (agent creation only). Results:
 applied (with **Restart now**, a safe restart, when one is needed), denied, failed
 with the reason, expired, and out of date with **Ask the agent to propose again**.
-Updates arrive as `setup.proposal.created` / `decided` events when the console is
-the operator, and by polling `setup.proposals.list` every 20 s while the tab is
+Updates arrive as `setup.proposal.created` / `decided` events when the console has
+proved it is you, and by polling `setup.proposals.list` every 20 s while the tab is
 visible and on every reconnect.
 
 ![The Inbox's Setup requests group with a pending card](assets/setup-approvals/web-pending-list-dark.png)
@@ -502,9 +502,9 @@ above") instead of each holding a form. Two ways in:
 
 - Run `agentos console --unlock` in your own terminal and copy the link it prints
   into your browser (`--unlock` never opens a browser itself, and `--unlock --open` is
-  refused: a browser's command line is readable by other processes). The link carries a **single-use nonce**, not the operator secret: the
-  console redeems it over its own connection, the gateway makes that connection the
-  operator's and hands the browser a session proof it remembers (see
+  refused: a browser's command line is readable by other processes). The link carries a **single-use nonce**, not the gateway's unlock secret: the
+  console redeems it over its own connection, the gateway treats that connection as
+  you and hands the browser a session proof it remembers (see
   [Remembered browsers](#remembered-browsers)). The link works once and for two minutes; the
   address bar is cleaned at once, and the browser's history entry is
   harmless once the nonce is spent or expired. The nonce is only as private as your
@@ -512,7 +512,7 @@ above") instead of each holding a form. Two ways in:
   redeem it for a connection it recognizes as an agent's, but not for an unbound
   process that could read it. `agentos console --lock-all` forgets every remembered
   browser. A link used twice, or expired, says so and asks for a new one.
-- Or paste the gateway's operator secret (the file `wallets/operator.secret` in the
+- Or paste the gateway's unlock secret (the file `wallets/operator.secret` in the
   state folder) into the bar. The console trades it at once for the same remembered
   proof and drops the secret, which changes at every gateway restart.
 
@@ -541,7 +541,7 @@ stopped too (it then deletes the stored proofs from the gateway's database). An 
 connection can neither present, list nor forget them.
 
 **The trade-off, plainly:** a remembered browser's storage can be read by any process
-running as the same OS user, and while its proof is valid that is the operator's standing
+running as the same OS user, and while its proof is valid it has your standing
 on this gateway: it can approve proposals, edit agents and routes, and undo changes. That
 includes a detached process of your user that is not a descendant of an agent's exec: the
 gateway recognizes an agent by its token, its process tree and its exec window, so a
@@ -583,7 +583,7 @@ card above. See [`agents.md`](agents.md#set-up-agents-from-chat).
 
 ![The gateway's own notice after an automatic apply: the agent answered only "Done.", and the transcript still says what was applied and how to undo it](assets/setup-approvals/web-gateway-notice-dark.png)
 
-![The same request arriving as a turn another turn queued (`sessions_send`) on the operator's own session: the gateway files it as a pending proposal, and the agent says why it waits](assets/setup-approvals/web-card-queued-turn-pending-dark.png)
+![The same request arriving as a turn another turn queued (`sessions_send`) on your own session: the gateway files it as a pending proposal, and the agent says why it waits](assets/setup-approvals/web-card-queued-turn-pending-dark.png)
 
 ![Settings › Approvals after a gateway restart: the browser is still unlocked and listed as remembered, with Forget](assets/setup-approvals/web-remembered-browsers-dark.png)
 
@@ -1316,7 +1316,7 @@ For the chart payload shape, channel delivery limits, and artifact recovery, see
 
 ## Approvals
 
-Some tools require confirmation. The approvals area gives operators a durable
+Some tools require confirmation. The approvals area gives you a durable
 place to approve or deny sensitive actions instead of burying the decision in
 chat text.
 

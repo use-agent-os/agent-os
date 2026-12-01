@@ -257,7 +257,7 @@ What changes once the app is on an external gateway:
   toolbar shows **Gateway outdated** when a newer release exists, and you
   [upgrade it on the host](#upgrade).
 - **Wallets work.** A connection that authenticates with the gateway token from
-  another machine counts as the operator, so you can create, import and unlock
+  another machine counts as you (the gateway owner), so you can create, import and unlock
   wallets and approve orders from the app. See
   [Trading](features/trading.md). Anyone holding the token can do the same, so
   guard it like a wallet password.
