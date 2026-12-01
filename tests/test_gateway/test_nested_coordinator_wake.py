@@ -38,6 +38,7 @@ from agentos.gateway.routing import (
     tool_context_from_envelope,
 )
 from agentos.gateway.subagent_announce import (
+    PARENT_FINISHED_REASON,
     _tracker,
     announce_subagent_completion,
     reconcile_awaiting_wakes,
@@ -102,11 +103,13 @@ class _Team:
         *,
         top: str = MAIN,
         failing: frozenset[str] = frozenset(),
+        fail_after_yield: frozenset[str] = frozenset(),
     ) -> None:
         self.manager = manager
         self.plan = plan
         self.top = top
         self.failing = failing
+        self.fail_after_yield = fail_after_yield
         self.roles: dict[str, str] = {top: "main"}
         self.turns: list[tuple[str, str, str, dict[str, Any]]] = []
         self.gate = asyncio.Event()
@@ -143,6 +146,8 @@ class _Team:
                     spawned = json.loads(await sessions_tool.sessions_spawn(task=f"role={helper}"))
                     self.roles[spawned["session_key"]] = helper
                 yielded = await sessions_tool.sessions_yield()
+                if role in self.fail_after_yield:
+                    raise RuntimeError(f"{role} broke after handing off")
                 if '"status": "yielded"' in yielded:
                     reply = f"{role}: handed off"
                 else:  # a scheduled run: the results came back in this turn
@@ -519,3 +524,61 @@ async def test_a_top_level_parent_is_woken_as_before(
     assert len(await rig.completions_on(MAIN)) == 2
     assert len(chat.sent) == 1
     assert await rig.wake_rows() == {group_key(MAIN, main_task): "delivered"}
+
+
+async def test_a_coordinator_you_stop_while_it_waits_is_not_woken_again(
+    rigs: Callable[[_Team, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    team = _team(SessionManager(storage, inject_time_prefix=False))
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.ask("plan the launch with the team")
+    coordinator = await _yielded(rig, "coordinator")
+    (yield_task,) = await rig.runtime.list(session_key=coordinator)
+    for role in ("writer", "designer", "analyst"):
+        await _until(lambda r=role: len(team.turns_of(r)) == 1, role)
+
+    rig.manager.attach_task_runtime(rig.runtime)
+    await rig.manager.kill_session(coordinator)  # its specialists are stopped with it
+    await _settled(rig)
+
+    assert len(team.turns_of("coordinator")) == 1
+    rows = await rig.wake_rows()
+    assert rows[group_key(coordinator, yield_task.task_id)] == "dropped"
+    assert chat.sent == []
+
+
+async def test_a_coordinator_whose_turn_fails_after_yielding_is_reported_once(
+    rigs: Callable[[_Team, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    team = _team(
+        SessionManager(storage, inject_time_prefix=False),
+        fail_after_yield=frozenset({"coordinator"}),
+    )
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.ask("plan the launch with the team")
+    coordinator = await _yielded(rig, "coordinator")
+    (yield_task,) = await rig.runtime.list(session_key=coordinator)
+    # Its failure is reported at once: main is not left waiting.
+    await _until(lambda: len(team.turns_of("main")) == 2, "main to hear of the failure")
+
+    team.gate.set()
+    for role in ("writer", "designer", "analyst"):
+        await _until(lambda r=role: len(team.turns_of(r)) == 1, role)
+    await _settled(rig)
+    # Already reported as failed: its specialists do not wake it to report again.
+    assert len(team.turns_of("coordinator")) == 1
+    (reported,) = await rig.completions_on(MAIN)
+    assert reported["status"] == "failed"
+
+    # Nor does the next boot.
+    _forget_spawn_groups()
+    assert (
+        await reconcile_awaiting_wakes(session_manager=rig.manager, task_runtime=rig.runtime) == 0
+    )
+    row = await storage.get_subagent_wake(group_key(coordinator, yield_task.task_id))
+    assert row is not None
+    assert (row["state"], row["reason"]) == ("dropped", PARENT_FINISHED_REASON)
+    assert len(team.turns_of("coordinator")) == 1
+    assert len(chat.sent) == 1

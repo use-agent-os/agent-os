@@ -246,7 +246,9 @@ async def announce_subagent_completion(
             and not parent_collects
             and (
                 not parent_task_id
-                or await _group_closed_or_awaiting(event.parent_session_key, parent_task_id)
+                or await _group_closed_or_awaiting(
+                    event.parent_session_key, parent_task_id, session_manager=session_manager
+                )
             )
         ):
             parent_wake_payloads = await _build_parent_wake_payloads(
@@ -411,6 +413,9 @@ PARENT_RESUMED_REASON = "parent_resumed"
 
 #: Outbox drop reason for a group under a scheduled run: never woken.
 SCHEDULED_RUN_REASON = "scheduled_run"
+#: Outbox drop reason for a group whose parent is a subagent that has already
+#: finished (and been reported): the boot reconcile does not wake it.
+PARENT_FINISHED_REASON = "parent_finished"
 
 
 async def _drop_wake_for_recovering_parent(
@@ -584,6 +589,17 @@ async def reconcile_awaiting_wakes(
             )
             if not payloads:
                 continue  # children still running, or none recorded
+            under_scheduled_run = any(p.get(PARENT_COLLECTS_METADATA_KEY) is True for p in payloads)
+            # Under a scheduled run the wake below records that reason instead.
+            if not under_scheduled_run and await _finished_subagent(
+                parent_session_key, session_manager=session_manager
+            ):
+                await outbox.drop(
+                    parent_session_key=parent_session_key,
+                    parent_task_id=parent_task_id,
+                    reason=PARENT_FINISHED_REASON,
+                )
+                continue
             if _parent_recovering(turn_recovery, parent_session_key) and (
                 await _drop_wake_for_recovering_parent(parent_session_key, parent_task_id)
             ):
@@ -1081,9 +1097,10 @@ _PARENT_STEER_CANCEL_SOURCES = frozenset({"acp_steer"})
 #: Cancel sources that are the parent agent stopping its own child.
 _AGENT_STOP_CANCEL_SOURCES = frozenset({"agent_tool_kill", "acp_tool_cancel", "acp_tool_close"})
 #: Cancel source of a child stopped because the user aborted its parent
-#: (``gateway.run_abort.PARENT_ABORT_SOURCE``): the parent was stopped too, so
-#: waking it to report would restart the very run the user ended.
-_PARENT_ABORT_CANCEL_SOURCES = frozenset({"parent_abort"})
+#: (``gateway.run_abort.PARENT_ABORT_SOURCE``), or because its parent's session
+#: was killed (``SessionManager.kill_session``): the parent was stopped too, so
+#: waking it to report would restart the very run that was ended.
+_PARENT_ABORT_CANCEL_SOURCES = frozenset({"parent_abort", "parent_session_kill"})
 
 
 def _task_cancel_source(task_row: Any) -> str | None:
@@ -1930,7 +1947,9 @@ def _group_closed(parent_session_key: str, parent_task_id: str) -> bool:
     return _tracker.is_closed(parent_session_key, parent_task_id)
 
 
-async def _group_closed_or_awaiting(parent_session_key: str, parent_task_id: str) -> bool:
+async def _group_closed_or_awaiting(
+    parent_session_key: str, parent_task_id: str, *, session_manager: Any
+) -> bool:
     """Whether the parent closed this group: in memory, or by its ``awaiting`` outbox row.
 
     The in-memory mark does not survive a restart, nor the parent's own
@@ -1938,12 +1957,30 @@ async def _group_closed_or_awaiting(parent_session_key: str, parent_task_id: str
     ``sessions_yield`` wrote does: a team coordinator that is itself a
     subagent, or any parent after a restart, is still woken by its last
     child. Taking the wake from the row (``claim``) is atomic, so this and
-    the boot reconcile cannot both send it.
+    the boot reconcile cannot both send it. A subagent parent that has
+    finished meanwhile is not woken from the row (:func:`_finished_subagent`).
     """
     if _group_closed(parent_session_key, parent_task_id):
         return True
     row = await _wake_row(parent_session_key, parent_task_id)
-    return row is not None and row.get("state") == AWAITING
+    if row is None or row.get("state") != AWAITING:
+        return False
+    return not await _finished_subagent(parent_session_key, session_manager=session_manager)
+
+
+async def _finished_subagent(session_key: str, *, session_manager: Any) -> bool:
+    """Whether *session_key* is a subagent whose session has already finished.
+
+    Such a parent was reported to its own parent already (its yielding turn
+    failed, or it was killed); waking it would report it a second time. A
+    coordinator waiting for its children is still ``running``
+    (:func:`_reports_after_its_wake`). A top-level session's status follows
+    its last turn and says nothing about this, so it never counts.
+    """
+    row = await _read_child_row(session_key, session_manager=session_manager)
+    if row is None or not _row_value(row, "spawned_by"):
+        return False
+    return _session_status(row) in _TERMINAL_SESSION_STATUSES
 
 
 async def _wake_row(parent_session_key: str, parent_task_id: str) -> dict[str, Any] | None:
