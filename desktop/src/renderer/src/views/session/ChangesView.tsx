@@ -7,7 +7,6 @@ import {
   TriangleAlert,
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { highlightSource } from '@/lib/code-highlight'
 import {
   changeStatus,
   changesReason,
@@ -18,6 +17,7 @@ import {
   shownPath,
   type ChangedFileWire,
 } from '@/lib/session-panel/changes'
+import { blockSize, highlightDiffBlocks } from '@/lib/session-panel/diff-blocks'
 import { plain } from '@/lib/session-panel/text'
 import {
   diffGone,
@@ -108,8 +108,8 @@ function FileRow({
 function DiffBody({ sessionKey, file }: { sessionKey: string; file: ChangedFileWire }) {
   const query = useFileDiff(sessionKey, file)
   const text = query.data?.text ?? ''
-  // Display only: bidi controls could make a file name in the diff read as another.
-  const html = useMemo(() => highlightSource(plain(text), 'diff'), [text])
+  // The tab stop of `.sv-diff__src` (session.css).
+  const blocks = useMemo(() => highlightDiffBlocks(text, 4), [text])
   const shownBytes = useMemo(() => new TextEncoder().encode(text).length, [text])
   const path = shownPath(file)
   const totalBytes = query.data?.total_bytes
@@ -176,8 +176,15 @@ function DiffBody({ sessionKey, file }: { sessionKey: string; file: ChangedFileW
         data-selectable
       >
         <pre className="sv-diff__src">
-          {/* highlight.js output: escaped text in its own class-only spans. */}
-          <code className="hljs" dangerouslySetInnerHTML={{ __html: html }} />
+          {blocks.map((block, i) => (
+            <code
+              key={i}
+              className="hljs sv-diff__block"
+              style={blockSize(block)}
+              // highlight.js output: escaped text in its own class-only spans.
+              dangerouslySetInnerHTML={{ __html: block.html }}
+            />
+          ))}
         </pre>
       </div>
     </>
@@ -258,7 +265,7 @@ export function ChangesView({
             }}
           >
             {files.map((file) => (
-              <li key={fileId(file)}>
+              <li key={fileId(file)} className="sv-changes__item">
                 <FileRow
                   file={file}
                   selected={selected ? fileId(selected) === fileId(file) : false}
@@ -303,7 +310,7 @@ export function ChangesView({
           onClick={onBack}
         />
         <div className="sv-bar__title">
-          <p className="sv-bar__name">{t('sessionTab.diff.title')}</p>
+          <h3 className="sv-bar__name">{t('sessionTab.diff.title')}</h3>
           {summary && summary.available !== false ? (
             <p className="sv-bar__meta">
               {changesSummary(

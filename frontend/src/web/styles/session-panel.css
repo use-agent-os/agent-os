@@ -425,6 +425,19 @@
   .ws-diff .ws-code-text {
     padding-block: 10px;
   }
+  /* A long list or diff lays out only what is near the viewport; the rest
+     keeps its last size (or the estimate set on it) and stays in the
+     document for find, select and copy. */
+  .ws-changes-item {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 36px;
+  }
+  /* --diff-cols and --diff-lines are set per block (diff-blocks.ts). */
+  .ws-diff-block {
+    display: block;
+    content-visibility: auto;
+    contain-intrinsic-size: auto calc(var(--diff-cols) * 1ch) auto calc(var(--diff-lines) * 1lh);
+  }
   .ws-diff .hljs-addition {
     display: inline-block;
     min-width: 100%;

@@ -460,6 +460,18 @@
   background: transparent;
   color: var(--foreground);
 }
+/* A long list or diff lays out only what is near the viewport; the rest
+   keeps its last size (or the estimate set on it) and stays in the document
+   for find, select and copy. */
+/* --diff-cols and --diff-lines are set per block (diff-blocks.ts). */
+.sv-diff__block {
+  content-visibility: auto;
+  contain-intrinsic-size: auto calc(var(--diff-cols) * 1ch) auto calc(var(--diff-lines) * 1lh);
+}
+.sv-changes__item {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 28px;
+}
 /* Added and removed lines as bands from edge to edge (the 12 px gutters
    included, whatever the box sizing) in the palette's own ok and danger, in
    both themes (the highlighter's stock theme is dark only). */

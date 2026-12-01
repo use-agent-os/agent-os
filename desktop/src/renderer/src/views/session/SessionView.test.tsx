@@ -634,6 +634,8 @@ describe('Session tab: changes', () => {
     // Focus lands on Back; the title says how much changed.
     const back = screen.getByRole('button', { name: 'Back to the session' })
     expect(back).toHaveFocus()
+    // Under the workspace's h2, as the overview's groups are.
+    expect(screen.getByRole('heading', { level: 3, name: 'Changes' })).toBeVisible()
     expect(screen.getByText('4 files · +943 −12')).toBeVisible()
 
     const files = within(screen.getByRole('list', { name: 'Changed files' })).getAllByRole('button')
@@ -675,6 +677,36 @@ describe('Session tab: changes', () => {
     // Back returns to the overview, focus on the row that opened the changes.
     await user.click(back)
     expect(await screen.findByRole('button', { name: /^Changes \+943/ })).toHaveFocus()
+  })
+
+  it('lays out a long list and a long diff in pieces the app can skip, every line still there', async () => {
+    const lines = Array.from({ length: 450 }, (_, i) => `+line ${i}\tend`)
+    const text = `diff --git a/big.py b/big.py\n@@ -0,0 +1,450 @@\n${lines.join('\n')}\n`
+    const files = Array.from({ length: 1000 }, (_, i) => ({
+      path: `src/f${i}.py`,
+      status: 'added',
+      added: 1,
+      removed: 0,
+    }))
+    rpc
+      .handle('checkpoints.summary', { ...SUMMARY, files, files_changed: 1000 })
+      .handle('checkpoints.diff', { available: true, path: 'src/f0.py', text })
+    await openChanges()
+    const items = within(screen.getByRole('list', { name: 'Changed files' })).getAllByRole(
+      'listitem',
+    )
+    expect(items).toHaveLength(1000)
+    expect(items.every((item) => item.classList.contains('sv-changes__item'))).toBe(true)
+
+    const diff = await screen.findByRole('region', { name: 'Diff of src/f0.py' })
+    const blocks = [...diff.querySelectorAll<HTMLElement>('code.sv-diff__block')]
+    // 452 lines: 200, 200, 52; joined again they are the diff.
+    expect(blocks.map((b) => b.textContent!.split('\n').length)).toEqual([200, 200, 52])
+    expect(blocks.map((b) => b.textContent).join('\n')).toBe(text.slice(0, -1))
+    expect([...blocks[2]!.querySelectorAll('.hljs-addition')].at(-1)).toHaveTextContent('+line 449')
+    // Its widest line is the `diff --git` header, 28 columns (tab stop 4 elsewhere).
+    expect(blocks[0]!.style.getPropertyValue('--diff-cols')).toBe('28')
+    expect(blocks[0]!.style.getPropertyValue('--diff-lines')).toBe('200')
   })
 
   it('names the count in the singular for one file', async () => {

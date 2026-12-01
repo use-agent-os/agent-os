@@ -288,14 +288,14 @@ function SessionTabBody({ sessionKey, active }: ToolTabProps) {
     <div ref={root} tabIndex={-1} className="ws-session">
       {changes.supported ? (
         <section aria-labelledby={envHeading} className="ws-session-group">
-          <h3 id={envHeading} className="ws-session-heading">
+          <h2 id={envHeading} className="ws-session-heading">
             {t('webSession.sessionEnvironment')}
-          </h3>
+          </h2>
           <ChangesRow changes={changes} rowRef={changesRow} onOpen={() => setView('changes')} />
         </section>
       ) : null}
       <section aria-labelledby={subHeading} className="ws-session-group ws-session-group--fill">
-        <h3 id={subHeading} className="ws-session-heading">
+        <h2 id={subHeading} className="ws-session-heading">
           {t('webSession.sessionSubagents')}
           {list.phase === 'ready' && list.total > 0 ? (
             <>
@@ -307,7 +307,7 @@ function SessionTabBody({ sessionKey, active }: ToolTabProps) {
               </span>
             </>
           ) : null}
-        </h3>
+        </h2>
         <SubagentsBody list={list} active={active} autoLoaded={autoLoaded} />
       </section>
     </div>

@@ -2,7 +2,6 @@ import { ArrowLeft, FileDiff, FileWarning, GitCompare, RefreshCw } from 'lucide-
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webSession'
-import { highlightSource } from '@/lib/code-highlight'
 import { cn } from '@/lib/utils'
 import { EmptyState, ErrorState, Skeleton } from '@/web/components/ui/states'
 import { SimpleTooltip } from '@/web/components/ui/tooltip'
@@ -20,6 +19,7 @@ import {
   type ChangedFileWire,
   type ChangeStatus,
 } from '@/lib/session-panel/changes'
+import { blockSize, highlightDiffBlocks } from '@/lib/session-panel/diff-blocks'
 import { plain } from '@/lib/session-panel/text'
 import {
   diffGone,
@@ -128,8 +128,8 @@ function FileRow({
 function DiffBody({ sessionKey, file }: { sessionKey: string; file: ChangedFileWire }) {
   const query = useFileDiff(sessionKey, file)
   const text = query.data?.text ?? ''
-  // Display only: bidi controls could make a file name in the diff read as another.
-  const html = useMemo(() => highlightSource(plain(text), 'diff'), [text])
+  // `.ws-code` keeps the default tab stop of 8.
+  const blocks = useMemo(() => highlightDiffBlocks(text, 8), [text])
   const shownBytes = useMemo(() => new TextEncoder().encode(text).length, [text])
   const path = shownPath(file)
   const totalBytes = query.data?.total_bytes
@@ -206,11 +206,15 @@ function DiffBody({ sessionKey, file }: { sessionKey: string; file: ChangedFileW
         className="ws-code ws-diff scroll-contained"
       >
         <pre className="ws-code-text">
-          <code
-            className="hljs"
-            // Escaped text and hljs spans only (highlightSource sanitizes).
-            dangerouslySetInnerHTML={{ __html: html }}
-          />
+          {blocks.map((block, i) => (
+            <code
+              key={i}
+              className="hljs ws-diff-block"
+              style={blockSize(block)}
+              // Escaped text and hljs spans only (highlightSource sanitizes).
+              dangerouslySetInnerHTML={{ __html: block.html }}
+            />
+          ))}
         </pre>
       </div>
     </>
@@ -301,7 +305,7 @@ export function ChangesView({
             className="ws-changes-list scroll-contained"
           >
             {files.map((file) => (
-              <li key={fileId(file)}>
+              <li key={fileId(file)} className="ws-changes-item">
                 <FileRow
                   file={file}
                   selected={selected ? fileId(selected) === fileId(file) : false}
@@ -345,7 +349,7 @@ export function ChangesView({
           {t('webSession.changesBack')}
         </button>
         <div className="ws-viewer-title">
-          <p className="ws-viewer-name">{t('webSession.changesTitle')}</p>
+          <h2 className="ws-viewer-name">{t('webSession.changesTitle')}</h2>
           {summary && summary.available !== false ? (
             <p className="ws-viewer-meta">
               {tPlural('webSession.changesSummary', count(summary.files_changed), {
