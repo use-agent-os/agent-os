@@ -111,10 +111,15 @@ async def _run_job(
 class _Team:
     """A coordinator turn that hands work to five specialists and waits."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, hold_s: float) -> None:
         self.running = 0
         self.peak = 0
+        self.handed_out = asyncio.Event()
         self.all_running = asyncio.Event()
+        self.gave_up = False
+        # How long a specialist holds its slot for the whole team to be up,
+        # once all the work is handed out.
+        self._hold_s = hold_s
 
     async def __call__(self, manager: SessionManager, run: Any) -> None:
         ctx = tool_context_from_envelope(run.envelope)
@@ -122,9 +127,12 @@ class _Team:
         token = current_tool_context.set(ctx)
         try:
             if run.envelope.source_kind is SourceKind.CRON:
-                for n in range(SPECIALISTS):
-                    spawned = json.loads(await sessions_tool.sessions_spawn(task=f"part {n}"))
-                    assert spawned.get("status") != "error", spawned
+                try:
+                    for n in range(SPECIALISTS):
+                        spawned = json.loads(await sessions_tool.sessions_spawn(task=f"part {n}"))
+                        assert spawned.get("status") != "error", spawned
+                finally:
+                    self.handed_out.set()
                 await sessions_tool.sessions_yield()
                 reply = "Team brief done."
             else:
@@ -133,11 +141,14 @@ class _Team:
                 if self.running == SPECIALISTS:
                     self.all_running.set()
                 # Hold the slot until the whole team is up, or long enough to
-                # show that it never will be.
-                try:
-                    await asyncio.wait_for(self.all_running.wait(), timeout=0.5)
-                except TimeoutError:
-                    pass
+                # show that it never will be. The clock starts once all the
+                # work is handed out: how long the spawns take is not measured.
+                await self.handed_out.wait()
+                if not self.gave_up:
+                    try:
+                        await asyncio.wait_for(self.all_running.wait(), timeout=self._hold_s)
+                    except TimeoutError:
+                        self.gave_up = True
                 self.running -= 1
                 reply = "part done"
             await manager.append_message(run.session_key, role="assistant", content=reply)
@@ -148,7 +159,9 @@ class _Team:
 async def test_a_job_run_as_a_coordinator_runs_its_team_at_its_own_limit(
     storage: SessionStorage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    team = _Team()
+    # Released as soon as all five run together; the bound only ends a run
+    # where they never do.
+    team = _Team(hold_s=10.0)
 
     result = await _run_job(storage, monkeypatch, _job("cmo"), team)
 
@@ -162,7 +175,7 @@ async def test_a_job_run_as_a_coordinator_runs_its_team_at_its_own_limit(
 async def test_a_job_for_main_keeps_the_default_limit(
     storage: SessionStorage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    team = _Team()
+    team = _Team(hold_s=0.5)
 
     result = await _run_job(storage, monkeypatch, _job("main"), team)
 
