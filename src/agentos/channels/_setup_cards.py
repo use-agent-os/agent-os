@@ -132,13 +132,24 @@ def _value(value: Any) -> str:
 
 
 def format_operation_lines(operation: dict[str, Any]) -> list[str]:
-    """The op name, then one indented ``field=value`` line per field, each in full."""
+    """The op name, then one indented ``field=value`` line per field, each in full.
+
+    A list of objects (a custom team's ``roles``) gets a ``roles[1]:`` line per
+    object and one deeper line per field, so every role reads on its own.
+    """
     lines = [sanitize(operation.get("op", "?"))]
-    lines.extend(
-        f"    {sanitize(f'{key}={_value(value)}')}"
-        for key, value in operation.items()
-        if key != "op"
-    )
+    for key, value in operation.items():
+        if key == "op":
+            continue
+        if isinstance(value, list) and value and all(isinstance(item, dict) for item in value):
+            for index, item in enumerate(value, start=1):
+                lines.append(f"    {sanitize(f'{key}[{index}]:')}")
+                lines.extend(
+                    f"        {sanitize(f'{field}={_value(inner)}')}"
+                    for field, inner in item.items()
+                )
+            continue
+        lines.append(f"    {sanitize(f'{key}={_value(value)}')}")
     return lines
 
 

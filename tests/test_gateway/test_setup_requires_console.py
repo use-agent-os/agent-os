@@ -196,7 +196,8 @@ async def test_the_service_refuses_a_chat_decider_and_accepts_the_console(
 
 REFUSAL = (
     "This proposal can only be approved in the AgentOS console: it changes an agent's "
-    "own access or routing, or widens session access."
+    "own access, routing or persona files, rewrites an existing agent's persona files, "
+    "or widens session access."
 )
 
 

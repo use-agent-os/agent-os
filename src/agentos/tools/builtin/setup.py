@@ -16,6 +16,8 @@ from typing import Any
 
 from agentos.agents.setup_schema import (
     DELEGATION_MODES,
+    MAX_OPERATIONS,
+    MAX_TEAM_ROLES,
     OPERATION_NAMES,
     ROLE_NAMES,
     SESSION_VISIBILITIES,
@@ -47,6 +49,23 @@ _MATCH_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
+_ROLE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "description": "One custom team role. Persona and instructions are at most 8 KB each.",
+    "properties": {
+        "id": {"type": "string", "description": "lowercase role id, e.g. seo"},
+        "name": {"type": "string"},
+        "description": {"type": "string"},
+        "persona": {"type": "string", "description": "who the agent is (its SOUL.md)"},
+        "instructions": {"type": "string", "description": "how it works (its AGENTS.md)"},
+        "skills": {"type": "array", "items": {"type": "string"}},
+        "model": {"type": "string"},
+        "avatar": {"type": "string", "description": "an emoji or an https:// image URL"},
+    },
+    "required": ["id"],
+    "additionalProperties": False,
+}
+
 _CHANGE_SCHEMA: dict[str, Any] = {
     "type": "object",
     "description": "One typed change. Only the fields of its op are accepted.",
@@ -58,7 +77,21 @@ _CHANGE_SCHEMA: dict[str, Any] = {
         "model": {"type": ["string", "null"]},
         "role": {"type": "string", "enum": list(ROLE_NAMES)},
         "prefix": {"type": "string", "description": "team ids become <prefix>-<role>"},
-        "coordinator": {"type": "string", "description": "id of the team's coordinator"},
+        "coordinator": {
+            "type": "string",
+            "description": "id of the team's coordinator (with roles: one of the role ids)",
+        },
+        "roles": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": MAX_TEAM_ROLES,
+            "items": _ROLE_SCHEMA,
+            "description": "custom roles for team.create; the coordinator may hand work to all",
+        },
+        "persona": {"type": "string"},
+        "instructions": {"type": "string"},
+        "avatar": {"type": "string"},
+        "overwrite": {"type": "boolean", "description": "replace seed files already there"},
         "match": _MATCH_SCHEMA,
         "comment": {"type": "string"},
         "skills": {"type": ["array", "null"], "items": {"type": "string"}},
@@ -81,9 +114,12 @@ _CHANGE_SCHEMA: dict[str, Any] = {
     description=(
         "Set up agents, teams or routing for the gateway owner. One call files the whole plan "
         "(a team plus the chat routes to it). Ops: agent.create (optional role), team.create "
-        "(prefix, coordinator), binding.add / binding.remove (route a chat to an agent), "
-        "agent.set (skills, model, delegation_mode, allow_agents), session_access.set "
-        "(visibility, agent_to_agent, allow_pairs). Ask the user first for anything missing: "
+        "(prefix, coordinator; or custom roles with persona, instructions, skills, model and "
+        "avatar, up to 12, counted as one change), binding.add / binding.remove (route a chat "
+        "to an agent), agent.set (skills, model, delegation_mode, allow_agents), "
+        "agent.persona.set (an agent's persona, instructions, name, avatar; overwrite to "
+        "replace files already there), session_access.set (visibility, agent_to_agent, "
+        "allow_pairs). Ask the user first for anything missing: "
         "which chat, which team, which agent. When the gateway owner asked for this themself "
         "in their own chat and this session has full access, the gateway applies it at once and "
         "the reply says status applied, with what changed and how to undo it: report it in "
@@ -101,7 +137,7 @@ _CHANGE_SCHEMA: dict[str, Any] = {
         "changes": {
             "type": "array",
             "minItems": 1,
-            "maxItems": 10,
+            "maxItems": MAX_OPERATIONS,
             "items": _CHANGE_SCHEMA,
             "description": "The typed changes, applied together or not at all.",
         },
@@ -194,7 +230,9 @@ def _applied_reply(view: dict[str, Any], auto: dict[str, Any]) -> str:
         "changes": _change_lines(view.get("changes") or []),
         "restart_required": restart,
     }
-    if not is_undo:
+    # A proposal that changed no config (only an agent's persona files) has nothing to undo.
+    files_only = not is_undo and not view.get("changes")
+    if not is_undo and not files_only:
         reply["undo"] = {"how": "call propose_setup with undo set to this proposal_id"}
     if kept:
         reply["kept_workspaces"] = sorted(kept.values())
@@ -204,6 +242,12 @@ def _applied_reply(view: dict[str, Any], auto: dict[str, Any]) -> str:
         instruction = (
             "Applied: the earlier change was undone." + tail + " Tell the user in one or two "
             "sentences what was reverted."
+        )
+    elif files_only:
+        instruction = (
+            "Applied at once because the gateway owner asked for it themself." + tail + " Tell the "
+            "user in one or two sentences what was written. It only wrote workspace files, so "
+            "there is no Undo; another persona change can replace them."
         )
     else:
         instruction = (

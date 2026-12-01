@@ -79,6 +79,34 @@ describe('desktop SetupProposalCard', () => {
     expect(within(diff).getByLabelText('After')).toBeInTheDocument()
   })
 
+  it("lists a custom team's roles, coordinator first, each persona folded in full", () => {
+    standing(true)
+    const persona = '<b>Brand-first</b>\nand decisive.'
+    mount(
+      makeProposal({
+        operations: [
+          {
+            op: 'team.create',
+            roles: [
+              { id: 'cmo', name: 'CMO', persona, avatar: '📣' },
+              { id: 'seo', name: 'SEO', model: 'm-small', avatar: 'https://x.test/a.png' },
+            ],
+          },
+        ],
+      }),
+    )
+    const roles = screen.getByRole('list', { name: 'Roles of the new team' })
+    const items = within(roles).getAllByRole('listitem')
+    expect(items).toHaveLength(2)
+    expect(within(items[0]!).getByText('Coordinator')).toBeInTheDocument()
+    expect(within(items[1]!).getByText('m-small', { exact: false })).toBeInTheDocument()
+    expect(roles.querySelector('img[src^="https://x.test"]')).toBeNull()
+    const folded = within(items[0]!).getByText('Persona (SOUL.md)').closest('details')!
+    expect(folded.open).toBe(false)
+    expect(folded.querySelector('.sp__seed-text')?.textContent).toBe(persona)
+    expect(folded.querySelector('b')).toBeNull()
+  })
+
   it('approves with the id and content hash when this app is the operator', async () => {
     standing(true)
     const proposal = makeProposal()
@@ -289,6 +317,18 @@ describe('desktop applied card', () => {
     )
     expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled()
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
+  })
+
+  it('offers no Undo for a proposal that only wrote persona files', () => {
+    standing(true)
+    mount(
+      applied({
+        changes: [],
+        operations: [{ op: 'agent.persona.set', agent_id: 'ops', persona: 'Dry.' }],
+      }),
+    )
+    expect(screen.getByRole('heading', { name: 'Applied' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
   })
 
   it('offers the restart when the change needs one', async () => {

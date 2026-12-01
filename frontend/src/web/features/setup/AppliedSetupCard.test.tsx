@@ -126,6 +126,18 @@ describe('an applied card', () => {
 })
 
 describe('Undo', () => {
+  it('is not offered for a proposal that only wrote persona files', () => {
+    standing(true)
+    mount(
+      applied({
+        changes: [],
+        operations: [{ op: 'agent.persona.set', agent_id: 'ops', persona: 'Dry.' }],
+      }),
+    )
+
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+  })
+
   it('asks the gateway to revert and then shows the card as undone', async () => {
     standing(true)
     const proposal = applied()
