@@ -235,8 +235,12 @@ content, not access. Change those afterwards with `agent.set` (from chat) or
 in the config. The roles are checked the same way from the CLI and from chat:
 
 - ids are lowercase letters, digits, `-` and `_`, at most 40 characters,
-  distinct, and never a path (`../x`, `a/b`), `main` or a device name;
-- `persona` and `instructions` are at most 8 KB each;
+  distinct, and never a path (`../x`, `a/b`), `main` or a device name; a
+  prefix is at most 40 characters, and `<prefix>-<id>` at most 64;
+- an `avatar` is an emoji (keycaps such as 1️⃣ included), an `https://` image
+  URL, or an image path inside the agent's workspace;
+- `persona` and `instructions` are at most 8 KB each, and so is the
+  coordinator's `AGENTS.md` with the team roster appended;
 - free text (`name`, `description`, `persona`, `instructions`, `avatar`) that
   holds a credential is refused, naming the field and never the value;
 - a skill that no installed skill has is refused (when the skill list can be

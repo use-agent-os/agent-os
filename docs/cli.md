@@ -1791,8 +1791,8 @@ writer and reviewer in one config write, all ids checked first, with their
 workspaces; the coordinator gets `allow_agents = [the three specialists]` and
 `delegation_mode = "prefer"`, the specialists `allow_agents = []`. A taken id
 exits 2 and changes nothing; a failed write removes the workspaces it created.
-`--prefix P` makes the ids `P-coordinator`, `P-researcher`, ...; `--coordinator`
-names the coordinator; without `--non-interactive` (or `--json`) it asks first.
+`--prefix P` makes the ids `P-coordinator`, `P-researcher`, ... (a prefix of at
+most 40 characters, each id at most 64); `--coordinator` names the coordinator; without `--non-interactive` (or `--json`) it asks first.
 `--roles FILE` creates your own roles instead of the preset: a TOML file of
 `[[roles]]` tables (`id`, `name`, `description`, `persona`, `instructions`,
 `skills`, `model`, `avatar`; 2 to 12 roles) and an optional top-level

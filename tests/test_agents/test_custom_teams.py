@@ -590,6 +590,37 @@ def test_chat_card_lists_each_role_on_its_own_lines() -> None:
     assert "        persona=A careful editor who checks every claim." in lines
 
 
+async def test_the_coordinator_agents_md_with_its_roster_stays_within_8_kb(
+    tmp_path: Path,
+) -> None:
+    roles = [{"id": "lead", "instructions": "x" * 7000}] + [
+        {"id": f"role{n}", "description": "d" * 300} for n in range(11)
+    ]
+    team = {"op": "team.create", "roles": roles}
+
+    with pytest.raises(SetupOperationError, match=r"lead's AGENTS.md would be \d+ bytes"):
+        await _apply(GatewayConfig(), [team], tmp_path / "ws", dry_run=True)
+    with pytest.raises(ValueError, match="roster"):
+        agent_roles.plan_custom_team(
+            [
+                agent_roles.CustomRole(
+                    key=r["id"],
+                    name=r["id"],
+                    **{k: v for k, v in r.items() if k in ("instructions", "description")},
+                )
+                for r in roles
+            ],
+            workspace_root=tmp_path / "ws",
+        )
+    assert not (tmp_path / "ws").exists()
+
+    # The same instructions with a short roster fit.
+    team["roles"] = [roles[0], {"id": "helper"}]
+    await _apply(GatewayConfig(), [team], tmp_path / "ws")
+    text = (tmp_path / "ws" / "lead" / "AGENTS.md").read_text(encoding="utf-8")
+    assert len(text.encode("utf-8")) <= agent_roles.MAX_SEED_FILE_BYTES
+
+
 async def test_a_role_without_instructions_gets_the_human_approval_rule(tmp_path: Path) -> None:
     cfg = GatewayConfig()
     team = {"op": "team.create", "roles": [{"id": "lead"}, {"id": "helper"}]}

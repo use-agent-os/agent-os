@@ -470,15 +470,28 @@ def plan_custom_team(
     coordinator: str | None = None,
     workspace_root: str | Path,
 ) -> list[TeamMember]:
-    """The members of a custom team, coordinator first, each with its own workspace."""
+    """The members of a custom team, coordinator first, each with its own workspace.
+
+    The coordinator's ``AGENTS.md`` is checked as it will be written, with the
+    team roster appended: it too stays within :data:`MAX_SEED_FILE_BYTES`.
+    """
     keys = [role.key for role in roles]
     ids = custom_team_ids(keys, prefix, coordinator)
-    return _plan(
+    members = _plan(
         ids,
         workspace_root=workspace_root,
         custom={role.key: role for role in roles},
         lead=next(iter(ids)),
     )
+    lead = members[0]
+    size = len(custom_role_template(lead, members).files["AGENTS.md"].encode("utf-8"))
+    if size > MAX_SEED_FILE_BYTES:
+        raise ValueError(
+            f"{lead.agent_id}'s AGENTS.md would be {size} bytes with the team roster appended; "
+            f"the limit is {MAX_SEED_FILE_BYTES} (8 KB): shorten its instructions or the "
+            "roles' descriptions"
+        )
+    return members
 
 
 def _one_line(text: str) -> str:
