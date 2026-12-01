@@ -1016,7 +1016,7 @@ class DiscordChannel:
 
         # 3. Resolve Approval Queue
         try:
-            resolve_press(queue, entry, act)
+            resumed = resolve_press(queue, entry, act)
         except ValueError:
             client = self._get_client()
             try:
@@ -1057,7 +1057,10 @@ class DiscordChannel:
         except Exception as exc:
             log.warning("discord.component_response_failed", error=str(exc))
 
-        # 5. Enqueue the virtual message
+        # 5. Enqueue the virtual message -- unless the turn waiting on this approval
+        # took the answer and goes on: a message would start another turn.
+        if resumed:
+            return
         msg = IncomingMessage(
             sender_id=user_id,
             channel_id=channel_id,
@@ -1314,10 +1317,25 @@ class DiscordChannel:
         message_id = data.get("id")
         channel_type = self._channel_type(data.get("channel_type"))
         thread_id = self._native_thread_id(data, channel_type)
-        referenced_message_id = data.get("message_reference", {}).get("message_id")
+        reference = data.get("message_reference") or {}
+        referenced_message_id = reference.get("message_id")
         parent_channel_id = data.get("thread_parent_channel_id")
         if not isinstance(parent_channel_id, str):
-            parent_channel_id = data.get("message_reference", {}).get("channel_id")
+            # A thread started from a message has that message's id, and its
+            # starter message refers back to it (a plain reference, not a
+            # forward) in the parent channel. Any other reference -- a reply, a
+            # forward from elsewhere, one on a message outside a thread -- names
+            # no parent.
+            referenced_channel_id = reference.get("channel_id")
+            starter = (
+                thread_id is not None
+                and reference.get("type") in (None, 0)
+                and isinstance(referenced_message_id, str)
+                and referenced_message_id == channel_id
+                and isinstance(referenced_channel_id, str)
+                and referenced_channel_id != channel_id
+            )
+            parent_channel_id = referenced_channel_id if starter else None
         conversation_kind = self._conversation_kind(data, channel_type, thread_id)
         is_group = conversation_kind in {"group", "group_dm", "thread", "topic"}
 

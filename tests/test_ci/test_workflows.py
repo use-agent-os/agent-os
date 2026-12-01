@@ -442,6 +442,7 @@ def test_desktop_check_runs_on_linux_and_blocks_merge_when_it_fails() -> None:
     uses = [str(step.get("uses", "")) for step in steps]
 
     assert desktop["runs-on"] == "ubuntu-latest"
+    assert desktop["timeout-minutes"] == 15
     assert desktop["needs"] == "classify-changes"
     assert desktop["if"] == "needs.classify-changes.outputs.desktop_changed == 'true'"
     assert commands.count("npm --prefix frontend ci") == 1
@@ -450,6 +451,7 @@ def test_desktop_check_runs_on_linux_and_blocks_merge_when_it_fails() -> None:
     assert not any(u.startswith(("actions/setup-python", "astral-sh/setup-uv")) for u in uses)
 
     setup_node = next(step for step in steps if step.get("uses") == "actions/setup-node@v4")
+    assert setup_node["with"]["node-version"] == "22"
     assert setup_node["with"]["cache"] == "npm"
     cache_paths = set(setup_node["with"]["cache-dependency-path"].split())
     assert cache_paths == {"desktop/package-lock.json", "frontend/package-lock.json"}
@@ -457,6 +459,15 @@ def test_desktop_check_runs_on_linux_and_blocks_merge_when_it_fails() -> None:
     assert "desktop" in jobs["ci-result"]["needs"]
     text = (WORKFLOW_DIR / "ci.yml").read_text(encoding="utf-8")
     assert '"${desktop_changed}" == "true" && "${desktop_result}" != "success"' in text
+
+
+def test_desktop_vitest_fails_when_its_include_glob_matches_no_test() -> None:
+    """The desktop job is a required check: with passWithNoTests, a broken
+    `include` glob would let it pass having run zero tests."""
+    config = Path("desktop/vitest.config.ts").read_text(encoding="utf-8")
+
+    assert "include: ['src/**/*.test.{ts,tsx}']" in config
+    assert not re.search(r"^\s*passWithNoTests\s*:", config, re.MULTILINE)
 
 
 # The suite is split into timing-balanced shards; each matrix also has one

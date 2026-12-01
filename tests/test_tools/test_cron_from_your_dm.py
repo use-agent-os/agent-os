@@ -254,6 +254,9 @@ async def _warned_command(ctx: ToolContext) -> Any:
 async def test_your_dm_schedules_a_delegating_job_for_the_cmo(sched) -> None:
     added = await _add_team_job(_your_dm())
 
+    # The reply says who runs it and that it may hand work to the team.
+    assert (added["agent_id"], added["delegation"]) == ("cmo", True)
+
     job = await sched.get_job(added["job_id"])
     assert payload_agent_id(job.payload) == "cmo"
     assert job.session_target == SessionTarget.ISOLATED
@@ -586,6 +589,7 @@ async def test_your_console_is_unchanged(sched) -> None:
     )
     plain_job = await sched.get_job(plain["job_id"])
     assert payload_agent_id(plain_job.payload) == "main"
+    assert (plain["agent_id"], plain["delegation"]) == ("main", False)
     assert not plain_job.tool_policy
     assert _run_ctx(plain_job, mode="on").elevated == "bypass"
 

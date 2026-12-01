@@ -62,13 +62,20 @@ owner_dm_mode = "on"   # "on" (default) | "bypass" | "off"
 
 | `owner_dm_mode` | A warned command (`rm`, `pip install`, a write outside the workspace) |
 | --- | --- |
-| `on` (default) | asks: the chat gets the prompt with **Approve** / **Deny** buttons, and your press comes back as your next message, which carries on |
+| `on` (default) | asks: the chat gets the prompt with **Approve** / **Deny** buttons while the command waits, and the same reply carries on once you press |
 | `bypass` | runs without asking; the sensitive-path floor still applies |
 | `off` | fails with "requires human approval, but this run is unattended", as in anyone else's chat |
 
 Only your own direct message gets Approve / Deny buttons. In anyone else's chat a
 tool that needs approval (`exec_command`, `write_file`, `apply_patch` outside the
 workspace, `env_set`) fails instead of asking, and no buttons are sent.
+
+The command waits a few minutes for your press.
+**Approve** runs it and **Deny** refuses it, and the agent's reply goes on from there;
+the press starts no new message of its own. A press after the wait has run out is
+passed on as your next message ("Approve" / "Deny"), so the agent can try again. A
+press counts only in the chat the prompt was sent to: the same button pressed
+anywhere else is refused.
 
 Your direct message never runs above your console: the elevation is capped at
 `permissions.default_mode`, so with `agentos sandbox on` (`default_mode = "off"`)

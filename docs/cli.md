@@ -513,6 +513,23 @@ run:
   restarting the gateway from this environment; override in an emergency with
   `AGENTOS_ALLOW_VERSION_SKEW=1`.
 
+### Which gateway a command dials
+
+Gateway-connected commands (`cron`, `sessions`, `skills`, `chat`, ...) dial
+`AGENTOS_GATEWAY_URL` when it is set, else the host and `port` of the file
+`AGENTOS_GATEWAY_CONFIG_PATH` names, else the `port` of the config the gateway
+itself loads (`./agentos.toml`, else `config.toml` in the state directory) on
+this machine, else `ws://localhost:18791/ws`. The token comes from the same
+config, or from `AGENTOS_GATEWAY_TOKEN`.
+
+A config found that way gives the port only. Its `host` is not dialled unless
+it is a loopback address (a wildcard bind such as `0.0.0.0` is dialled as
+loopback), so an `agentos.toml` in the directory you happen to be in cannot
+send your token to another machine. For a gateway bound to another address, or
+on another machine, set `AGENTOS_GATEWAY_URL` or `AGENTOS_GATEWAY_CONFIG_PATH`.
+A `gateway run --port` override is not written anywhere: point
+`AGENTOS_GATEWAY_URL` at a gateway started that way.
+
 ### Update notifications
 
 On gateway-connected commands the CLI checks PyPI at most once every 24h and,
@@ -1814,7 +1831,16 @@ the preset) and `created_by`. `agents add`, `delete`, `bind`, `unbind` and
 `bindings` do not. `agents add` records `created_via = "operator"` unless
 `--role` is given. `team create` prints (and `--json` returns under `kept`) the
 role files it left alone in a workspace that already had them. `list --tree`
-ignores `--bindings`, and `--json` wins over `--tree`.
+ignores `--bindings`, and `--json` wins over `--tree`. `agents delete` also
+removes the agent from every other agent's `subagents.allow_agents` (a list it
+empties stays `[]`: delegate to no one) and prints whose; `--json` returns them
+as `removedFromAllowAgents`. `add`, `delete`, `bind`, `unbind` and
+`team create` exit 2 and write nothing when the config file changed while they
+ran (another command or the gateway wrote it): run the command again. They
+take a lock on `<config>.lock` (mode `0600`) for the write and wait up to 30s
+for another command holding it, then exit 2 the same way; a lock file left by a
+command that crashed blocks nothing. `agents delete` asks to confirm before it
+reads the config.
 
 `agents bind` match flags: `--channel` (entry type, required), `--account`
 (entry name; omit for every entry of the type), `--peer-kind group|direct`
@@ -1824,7 +1850,7 @@ first in config; unmatched messages go to the channel entry's `agent_id`.
 `bind` refuses a match another rule already has, and refuses an agent no
 `[[agents]]` entry defines unless `--force`; it warns (exit 0) when the agent
 is disabled or forced. A binding to an unknown or disabled agent falls back
-to the channel entry's `agent_id`. Slack `--team` / `--peer` are stored
+to the channel entry's `agent_id`, not to the next matching rule. Slack `--team` / `--peer` are stored
 upper-case. `unbind --index N` removes rule `#N` only (the `--agent` and match
 flags given with it must be that rule's); `unbind --all` takes `--agent` and
 no match flag. In `--bind`, everything after `group=` / `direct=` is the peer

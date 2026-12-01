@@ -945,7 +945,9 @@ ACP harnesses work there. In that chat the owner can type `/permissions bypass|o
 (`/elevated` too; never `full`, never above `permissions.default_mode`; anywhere else it is refused)
 or press **Allow for this session** on a prompt to stop being asked until `/new` or `/reset`. Groups, other senders, merged batches, email and queued or woken turns
 are unchanged. From that chat the `cron` tool may also schedule a team job: `tool_policy.delegation`
-and `agent_id` (another configured agent, run isolated, delivered back to that DM); elevation only
+and `agent_id` (another configured agent, run isolated, delivered back to that DM; the run loads
+that agent's `SOUL.md`/`IDENTITY.md`, never `USER.md`, and uses its `subagents.max_concurrent_children`;
+the `add` result names `agent_id` and `delegation`); elevation only
 `bypass` and only when `owner_dm_mode = "bypass"` (re-capped at every run, so under `on` the job
 has no shell and a warned command is refused; a session's `/permissions` grant never raises it);
 scripts stay console-only, `tool_policy.requester`
@@ -994,7 +996,7 @@ agentos acp sessions                         # then: agentos acp cancel|close <f
 agentos config set acp.permission_mode approve-reads   # reads auto-allowed, rest asks
 agentos agents add research --name Research --model gpt-5.4-mini --description "research agent"
 agentos agents add writer --skills summarize,docx   # only these skills ("" = none; default all)
-agentos agents delete research -f
+agentos agents delete research -f   # also drops it from other agents' allow_agents
 # A team (coordinator + researcher + writer + reviewer, role contracts, one config
 # write; exits 2 and changes nothing if an id exists; --prefix at most 40 characters,
 # each id at most 64). Restart after. User's call:

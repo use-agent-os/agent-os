@@ -265,8 +265,10 @@ max_concurrent_children = 2`). A new team's coordinator gets
 preset's coordinator runs its researcher, writer and reviewer together (`3`)
 and a CMO with five specialists runs all five (`5`). This holds for
 `agentos agents team create`, with or without `--roles`, and for `team.create`
-from chat; the approval card shows the value in the coordinator's entry, and
-the CLI prints it. Undo removes it with the team.
+from chat; the approval card shows the value in the coordinator's entry (in
+the console) or as a `subagents.max_concurrent_children=N` line under the
+change (in a chat), and the CLI prints it. A scheduled job run as the
+coordinator uses the same value. Undo removes it with the team.
 
 The gateway's own cap still applies: at most `max_nested_concurrency +
 max_concurrency - subagent_reserved_slots` child runs at once across all
@@ -303,8 +305,9 @@ with other agents and which ones:
 | `suggest` | Consider handing larger or specialised work to a listed agent. |
 | `off` | None; switches a global default off for this agent. |
 
-The listed agents are the agent's `subagents.allow_agents` entries that exist
-and are enabled (`["*"]` lists every other enabled agent). Only agents defined
+The listed agents are the agent's `subagents.allow_agents` entries that exist,
+are enabled and that `[session_access]` lets it reach (`agent_to_agent`,
+`allow_pairs`); `["*"]` lists every other such agent. Only agents defined
 in `[[agents]]` are listed: the built-in `main` is never advertised, even when
 `allow_agents` lets `sessions_spawn` reach it. The block appears
 only when the mode is set (per agent, else `[agents_defaults.subagents]`), the
@@ -735,7 +738,7 @@ A binding matches on:
 | `channel` (required) | The channel entry's `type`: `telegram`, `slack`, `discord`, ... |
 | `account` | The channel entry's `name`. Omitted: every entry of that type. |
 | `peer_kind` | `group` (groups, channels, threads) or `direct` (DMs). |
-| `peer_id` | With `peer_kind`: the group or channel id, or the DM sender's id. A message in a Discord thread matches its parent channel's id too; a reply or forward quoting another channel does not. |
+| `peer_id` | With `peer_kind`: the group or channel id, or the DM sender's id. A message in a Discord thread matches its parent channel's id too, once the gateway knows the thread's parent (from Discord's thread events, or the thread's own starter message); a reply or forward quoting another channel does not. |
 | `guild_id` | The Discord guild (server) id. |
 | `team_id` | The Slack workspace (team) id. |
 
@@ -768,7 +771,9 @@ Things to know:
   decide who may talk to the bot.
 - **A binding to an unknown or disabled agent falls back.** The message
   still runs, as the channel entry's `agent_id`: an unknown agent would have
-  no tool policy of its own and a disabled one none of its settings. The
+  no tool policy of its own and a disabled one none of its settings. It does
+  not go to the next rule that matches: a typo in a rule for one chat would
+  otherwise hand that chat to a broader rule written for other chats. The
   gateway logs `routing.binding_unknown_agent` /
   `routing.binding_disabled_agent` once at startup, and `agentos doctor`
   reports `agents.binding.unknown_agent` / `agents.binding.disabled_agent`
@@ -778,13 +783,19 @@ Things to know:
   rules an earlier rule makes unreachable (`agents.binding.shadowed`), and
   channels that still answer as `main` while other agents exist
   (`agents.channel.unbound_default`). Against a running gateway,
-  `agents.binding.restart_pending` says the config's bindings are not the
-  ones it routes with yet.
+  `agents.binding.restart_pending` says the config's bindings would route some
+  message differently from the ones it routes with. Moving a rule, or editing
+  a `comment`, without changing where any message goes is not reported.
 - **Owner only.** An agent's own connection cannot add or remove
   bindings; the RPCs `agents.bindings.add` / `agents.bindings.remove` fail
   with `agent.operator_required` for it. Nor can it change a channel entry's
   `agent_id` through a config write (`config.set` / `config.patch`), which
-  would route the whole account to it.
+  would route the whole account to it. Adding the same account again under
+  another name keeps the `agent_id` it had. An email entry that answers as an
+  agent other than `main` can't be removed or given other addresses
+  (`imap_username`, `from_address`) by an agent's write: the addresses are
+  what identify the mailbox, so a later write could otherwise add it back on
+  `main`. Remove or re-address it yourself.
 
 The same rules in `config.toml`:
 
@@ -807,7 +818,12 @@ agentos agents delete research --force
 ```
 
 Deleting an agent entry leaves workspace files and state untouched. Clean those
-up separately only when you are sure they are no longer needed.
+up separately only when you are sure they are no longer needed. The deleted id
+is also removed from every other agent's `subagents.allow_agents` (the console
+and `agents.delete` do the same, and `agents.delete` returns those agents' ids
+as `removedFromAllowAgents`); a list that held only it stays `[]`, so that
+agent still delegates to no one. Bindings and `session_access.allow_pairs` that
+name it are left for you: `agentos doctor` reports them.
 
 ## Agents vs Sessions vs Skills
 

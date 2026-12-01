@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import tomllib
+from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -472,16 +473,20 @@ def _refuse_agent_config_change(
 _MISSING: Any = object()
 
 
-def _keyed_entries(config: Any, collection: str) -> dict[str, Any]:
-    """The entries of a keyed collection: a dict by key, a list by ``name``."""
+def _keyed_entries(config: Any, collection: str) -> list[tuple[str, Any]]:
+    """The entries of a keyed collection: a dict by key, a list by ``name``.
+
+    Every entry of a list, a repeated ``name`` included: collapsing them would
+    leave all but one unchecked.
+    """
     node = config
     for part in collection.split("."):
         node = getattr(node, part, None)
     if isinstance(node, dict):
-        return {str(key): value for key, value in node.items()}
+        return [(str(key), value) for key, value in node.items()]
     if isinstance(node, list):
-        return {str(getattr(entry, "name", "")): entry for entry in node}
-    return {}
+        return [(str(getattr(entry, "name", "")), entry) for entry in node]
+    return []
 
 
 def _entry_field(entry: Any, dotted: str) -> Any:
@@ -506,6 +511,111 @@ def _entry_field_default(entry: Any, dotted: str) -> Any:
     return _entry_field(value, rest) if rest else value
 
 
+def _entry_secrets(entry: Any) -> dict[str, Any]:
+    """The entry's non-empty credential fields (``token``, ``api_key``, ...)."""
+    from agentos.gateway.config import is_sensitive_config_key
+
+    secrets: dict[str, Any] = {}
+    for name in getattr(type(entry), "model_fields", {}):
+        value = getattr(entry, name, None)
+        if is_sensitive_config_key(name) and isinstance(value, str) and value:
+            secrets[name] = value
+    return secrets
+
+
+#: Non-secret fields that name the account an entry of a type signs in as. An
+#: email channel may have no password (a relay that trusts the host), so its
+#: addresses are what tell one mailbox from another.
+_ACCOUNT_FIELDS: dict[str, tuple[str, ...]] = {
+    "email": ("from_address", "imap_username"),
+}
+
+#: Credentials that do not tell one account of a type from another: mailboxes
+#: of their own commonly send through one relay login (``smtp_username`` is
+#: left out of :data:`_ACCOUNT_FIELDS` for the same reason).
+_SHARED_SECRET_FIELDS: dict[str, tuple[str, ...]] = {
+    "email": ("smtp_password",),
+}
+
+
+def _account_ids(entry: Any) -> set[str]:
+    """The addresses that name the account behind *entry* (an email entry's)."""
+    ids: set[str] = set()
+    for name in _ACCOUNT_FIELDS.get(str(getattr(entry, "type", "")), ()):
+        value = getattr(entry, name, None)
+        if isinstance(value, str) and value.strip():
+            ids.add(f"id:{value.strip().lower()}")
+    return ids
+
+
+def _account_keys(entry: Any) -> set[str]:
+    """What identifies the account behind *entry*: its credentials, its addresses."""
+    shared = _SHARED_SECRET_FIELDS.get(str(getattr(entry, "type", "")), ())
+    keys = {
+        f"secret:{value}" for name, value in _entry_secrets(entry).items() if name not in shared
+    }
+    return keys | _account_ids(entry)
+
+
+def _same_account_as(
+    entry: Any, existing: Iterable[tuple[str, Any]], *, beyond: Iterable[Any] = ()
+) -> list[tuple[str, Any]]:
+    """The existing ``(name, entry)`` pairs *entry* signs in as.
+
+    A credential or address in common is the same account, whatever the type
+    or the name -- a copy added beside the original, or one that replaces it.
+    A redacted secret written back under a new name is restored from another
+    entry (``rpc_config``), which is how a caller that never saw the token can
+    carry it over. An entry with nothing to tell its account by may be any
+    entry of its type. An entry with no ``type`` (a provider profile) signs in
+    as no account.
+
+    *beyond* is what the entry was under its own name: only a credential or
+    address it did not already hold counts, so an edit that gives an existing
+    entry another entry's account is matched to that one too.
+    """
+    kind = getattr(entry, "type", None)
+    if not isinstance(kind, str):
+        return []
+    keys = _account_keys(entry)
+    held = [_account_keys(old) for old in beyond]
+    if held:
+        gained = keys.difference(*held)
+        return [(name, old) for name, old in existing if gained & _account_keys(old)]
+    return [
+        (name, old)
+        for name, old in existing
+        if (keys & _account_keys(old)) or (not keys and getattr(old, "type", None) == kind)
+    ]
+
+
+def _released_accounts(before: list[tuple[str, Any]], after: list[tuple[str, Any]]) -> list[str]:
+    """Entries whose addresses this write would free from the agent they answer as.
+
+    A mailbox is matched by its addresses, and :func:`_same_account_as` only
+    sees the config being replaced: once an entry is gone, or re-addressed, a
+    later write could add the same mailbox as a new entry on the default
+    agent. So each address of an entry that answers as another agent must stay
+    on an entry that answers as that agent. An entry matched by a credential
+    alone needs no such rule: a later write cannot name a token it never saw.
+    """
+    kept: set[tuple[str, str]] = set()
+    for _, entry in after:
+        agent = _entry_field(entry, "agent_id")
+        kept.update((account, agent) for account in _account_ids(entry) if isinstance(agent, str))
+    released: list[str] = []
+    for key, old in before:
+        agent = _entry_field(old, "agent_id")
+        if not isinstance(agent, str) or agent == _entry_field_default(old, "agent_id"):
+            continue
+        if any((account, agent) not in kept for account in _account_ids(old)):
+            released.append(
+                f"{key} (removing it or changing its addresses: they are what keeps this "
+                f"mailbox on agent '{agent}')"
+            )
+    return released
+
+
 def refuse_agent_entry_endpoint_change(ctx: Any, source: Any, new_config: Any) -> None:
     """Refuse a config write by which an agent would re-point a provider or channel.
 
@@ -513,7 +623,12 @@ def refuse_agent_entry_endpoint_change(ctx: Any, source: Any, new_config: Any) -
     ``smtp_host`` sits inside a dict or list that diffs as one path, so no
     root check sees it (``config_roots.OPERATOR_ONLY_ENTRY_FIELDS``). An
     existing entry must keep its value; a new entry must keep the field's
-    default. Removing an entry stays allowed.
+    default, or, when it signs in as the account of an entry already there
+    (kept, disabled or removed), that entry's value. An existing entry that
+    takes on another entry's account must keep that entry's value as well. A
+    name may not appear more often than it did. Removing an entry stays
+    allowed, except a mailbox that answers as an agent of its own
+    (:func:`_released_accounts`).
     """
     from agentos.config_roots import OPERATOR_ONLY_ENTRY_FIELDS, UNBOUND_REFUSED_ENTRY_FIELDS
     from agentos.gateway.agent_surface import agent_binding, recognized_agent
@@ -526,34 +641,53 @@ def refuse_agent_entry_endpoint_change(ctx: Any, source: Any, new_config: Any) -
     touched: list[str] = []
     for collection, fields in guarded.items():
         before = _keyed_entries(source, collection)
-        for key, entry in _keyed_entries(new_config, collection).items():
-            old = before.get(key)
+        after = _keyed_entries(new_config, collection)
+        by_name: dict[str, list[Any]] = {}
+        for key, entry in before:
+            by_name.setdefault(key, []).append(entry)
+        counts = Counter(key for key, _ in after)
+        for key, count in counts.items():
+            if count > max(1, len(by_name.get(key, ()))):
+                touched.append(f"{collection}.{key} (a second entry of that name)")
+        if "agent_id" in fields:
+            touched.extend(f"{collection}.{name}" for name in _released_accounts(before, after))
+        for key, entry in after:
+            olds: list[tuple[str | None, Any]] = [(None, old) for old in by_name.get(key, ())]
+            olds += _same_account_as(
+                entry,
+                [pair for pair in before if pair[0] != key],
+                beyond=[old for _, old in olds],
+            )
             for field in fields:
                 value = _entry_field(entry, field)
                 if value is _MISSING:
                     continue
-                if old is not None:
-                    reference = _entry_field(old, field)
-                    if reference is _MISSING:
-                        reference = _entry_field_default(entry, field)
-                else:
-                    reference = _entry_field_default(entry, field)
-                if value != reference:
-                    touched.append(f"{collection}.{key}.{field}")
+                default = _entry_field_default(entry, field)
+                differs = [
+                    name
+                    for name, old in olds or [(None, _MISSING)]
+                    if value != (default if (ref := _entry_field(old, field)) is _MISSING else ref)
+                ]
+                if not differs:
+                    continue
+                matched = ", ".join(sorted({f"'{name}'" for name in differs if name is not None}))
+                note = f" (it is the account of {matched}, whose value it must keep)"
+                touched.append(f"{collection}.{key}.{field}" + (note if matched else ""))
     if touched:
         raise ValueError(
             "these settings are the user's to change; an agent cannot set "
-            + ", ".join(sorted(touched))
+            + ", ".join(sorted(set(touched)))
         )
 
 
-def _admitted_user_ids(config: Any) -> dict[str, set[str]]:
+def _admitted_user_ids(config: Any) -> list[tuple[str, set[str]]]:
+    """Each channel's admitted ids, one pair per entry (a repeated name too)."""
     channels = getattr(getattr(config, "channels", None), "channels", None) or ()
-    return {
-        str(getattr(entry, "name", "")): {str(uid) for uid in entry.allowed_user_ids}
+    return [
+        (str(getattr(entry, "name", "")), {str(uid) for uid in entry.allowed_user_ids})
         for entry in channels
         if isinstance(getattr(entry, "allowed_user_ids", None), list)
-    }
+    ]
 
 
 def refuse_agent_channel_admission(ctx: Any, source: Any, new_config: Any) -> None:
@@ -570,11 +704,15 @@ def refuse_agent_channel_admission(ctx: Any, source: Any, new_config: Any) -> No
 
     if recognized_agent(ctx) is None:
         return
-    before = _admitted_user_ids(source)
+    before: dict[str, set[str]] = {}
+    for name, ids in _admitted_user_ids(source):
+        before.setdefault(name, set()).update(ids)
     added = sorted(
-        f"channels.{name}.allowed_user_ids"
-        for name, ids in _admitted_user_ids(new_config).items()
-        if ids - before.get(name, set())
+        {
+            f"channels.{name}.allowed_user_ids"
+            for name, ids in _admitted_user_ids(new_config)
+            if ids - before.get(name, set())
+        }
     )
     if added:
         raise ValueError(

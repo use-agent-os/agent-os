@@ -118,11 +118,11 @@ desktop/
             ├── views/settings/ # Settings sheet: SettingsPanel (grouped icon rail with
             │                 #   search + attention dots, then the section), sections.ts,
             │                 #   one pane per section in panes/ (overview, providers, router,
-            │                 #   memory, capabilities, skills, channels, environment, trading,
+            │                 #   memory, capabilities, skills, agents, channels, environment, trading,
             │                 #   gateway, appearance, notifications, security, behaviour,
             │                 #   shortcuts, advanced, about), overview/, memory/ and
             │                 #   capabilities/ for the larger ones, parts.tsx, logic.ts,
-            │                 #   channels-logic.ts
+            │                 #   channels-logic.ts, agents-logic.ts
             ├── components/   #   Sidebar + SidebarResizer, sidebar/ (project folders, session
             │                 #   list with its row menu and view menu), Toolbar, menu/ (PopMenu,
             │                 #   Menu, items, submenus), pet/, composer/, approval/,
@@ -199,6 +199,7 @@ stale form cannot overwrite a newer file.
 | Memory        | Four tabs: Remembered (the curated lists, `memory.curated.*`), Knowledge (documents, `memory.knowledge_base.*`), Try it (`memory.search`), Setup (embedding via `onboarding.memory_embedding.configure`; recall, nudges and limits via `config.patch`). Unsaved edits are parked per form (`memory/drafts.ts`).                                                                                                                                                                                                                                            |
 | Capabilities  | Web search, search on X, image generation and voice under a strip that says which service answers each; one card per capability saved through its guided write (`onboarding.search.configure`, `onboarding.x_search.configure`, `onboarding.imageGeneration.configure`, `onboarding.audio.configure`); **Test search** runs `search.query`.                                                                                                                                                                                                                |
 | Skills        | A summary strip (installed, ready, needs setup, offered to the agent) from `skills.list` and where skills come from; the library itself is the Skills panel (⌘⇧S), which **Needs setup** opens pre-filtered.                                                                                                                                                                                                                                                                                                                                               |
+| Agents        | The console's Agents screen: every agent from `agents.list` under a summary strip (agents, custom, switched off), with its ID, model, tools and skills. **New agent** and **Edit** open one sheet (`AgentSheet`; workspace and agent directory under Advanced): `agents.create` carries what was filled in, `agents.update` only the fields that changed. **Delete** (`agents.delete`) asks first; `main` is read-only with **Customize** (a new agent seeded from it), the Trading desk's own agent is app-managed. **Chat** is `sessions.create` for that agent. The registry is the gateway owner's: a window that proved no owner (`useOperatorStanding`, or an `agent.operator_required` refusal) is read-only and says why. |
 | Channels      | The console's Channels screen: every configured adapter from `channels.status` with status, connected time, restart count and the Telegram pairing list (`channels.pairing.*`); Add/Configure through a sheet built from the catalog's channel specs (`onboarding.channel.probe` + `upsert`), an Enabled switch (`onboarding.channel.enable`/`disable`), Restart (`channels.restart`) and Remove (`onboarding.channel.remove`), all with the snapshot revision; a managed gateway is restarted to apply, as Providers does.                                |
 | Environment   | The console's Environment screen: every variable grouped by what reads it, set / missing / shadowed summary, search and filter; `env.list/set/unset/import`, and `env.reveal` behind a confirm, hidden again after 30 s.                                                                                                                                                                                                                                                                                                                                   |
 | Trading       | Its on/off switch in the head, a summary strip, the swap route (the AgentOS DEX, with a Test), networks and their RPCs, the vault (unlock mode via `wallet.setUnlockMode`, asks for the password) and the agent's limits; written through `config.patch`, read-only when the gateway will not take trading changes from here.                                                                                                                                                                                                                              |
@@ -673,8 +674,19 @@ postinstall), run `node node_modules/electron/install.js` once; `npm run dev`
 then signs it on its `predev` step (see [Notifications](#notifications)).
 
 Pull requests run `npm run check` in CI too: the `desktop` job in
-`.github/workflows/ci.yml` runs on Ubuntu whenever this directory, or the
-console source it imports through `@/`, changes. The manifest's `os: darwin`
+`.github/workflows/ci.yml` runs on Ubuntu, and must pass, when a PR touches:
+
+- anything under `desktop/`;
+- anything under `frontend/` except `frontend/src/web/` (the renderer imports
+  the console's source through `@/` and installs its dependencies, so
+  `frontend/package.json` and `frontend/package-lock.json` count);
+- `.github/workflows/ci.yml` or `.github/scripts/classify-ci-changes.sh`, where
+  the gate is defined, or `.ci/run-all`.
+
+A change to `.github/workflows/desktop-release.yml` alone does not run it: the
+check runs none of that workflow's steps, so actionlint and `tests/test_ci`
+cover it instead. Vitest has no `passWithNoTests`, so a test glob that matches
+nothing fails the job rather than passing it. The manifest's `os: darwin`
 refuses `npm ci` on Linux, so the job uses `npm ci --force --ignore-scripts`:
 enough for the type-check, lint and tests, and it skips the macOS signing
 postinstall and the Electron download. Packaging and signing still need a

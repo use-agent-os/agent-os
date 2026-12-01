@@ -164,6 +164,23 @@ def _manager_unavailable(exc: Exception) -> ToolError:
     return ToolError(f"Session manager not available: {exc}")
 
 
+async def _agent_subagents(mgr: object, agent_id: str) -> dict:
+    """The agent entry's own ``subagents`` settings, ``{}`` when it has none."""
+    if mgr is None:
+        return {}
+    try:
+        get_agent_config = getattr(mgr, "get_agent_config", None)
+        if not callable(get_agent_config):
+            entry = None
+        else:
+            entry = await get_agent_config(agent_id)
+    except (AttributeError, NotImplementedError):
+        entry = None
+    if isinstance(entry, dict):
+        return entry.get("subagents") or {}
+    return {}
+
+
 async def _resolve_subagent_policy(mgr: object, agent_id: str) -> dict:
     """Merge per-agent and global subagent defaults. Per-agent wins."""
     global_defaults: dict = {}
@@ -173,20 +190,7 @@ async def _resolve_subagent_policy(mgr: object, agent_id: str) -> dict:
         if ad is not None and getattr(ad, "subagents", None) is not None:
             global_defaults = ad.subagents.model_dump(exclude_none=True)
 
-    per_agent: dict = {}
-    if mgr is not None:
-        try:
-            get_agent_config = getattr(mgr, "get_agent_config", None)
-            if not callable(get_agent_config):
-                entry = None
-            else:
-                entry = await get_agent_config(agent_id)
-        except (AttributeError, NotImplementedError):
-            entry = None
-        if isinstance(entry, dict):
-            per_agent = entry.get("subagents") or {}
-
-    return {**global_defaults, **per_agent}
+    return {**global_defaults, **(await _agent_subagents(mgr, agent_id))}
 
 
 def _session_access() -> Any:
@@ -230,6 +234,34 @@ def _pair_denial(access: Any, caller_agent_id: str, target_agent_id: str) -> str
 
 def _caller_agent_id(ctx: ToolContext) -> str:
     return normalize_agent_id(ctx.agent_id or parse_agent_id(ctx.session_key or ""))
+
+
+async def _agent_not_found(mgr: Any, ctx: ToolContext | None, agent_id: str) -> str:
+    """The error for a spawn to *agent_id*, which no agent entry defines.
+
+    A name the caller's ``allow_agents`` still lists says so, and where that
+    list is (the agent's own entry, or ``[agents_defaults.subagents]`` when the
+    agent sets none): the agent was deleted or renamed after the list was
+    written (a hand edit, or a delete the running gateway has not reloaded).
+    """
+    message = f"Agent not found: {agent_id}"
+    caller = _caller_agent_id(ctx) if ctx is not None else ""
+    if not caller:
+        return message
+    allowed = (await _resolve_subagent_policy(mgr, caller)).get("allow_agents") or []
+    if normalize_agent_id(agent_id) in {normalize_agent_id(str(name)) for name in allowed}:
+        if "allow_agents" in await _agent_subagents(mgr, caller):
+            where = f"'{caller}' still lists it in subagents.allow_agents"
+        else:
+            where = (
+                "[agents_defaults.subagents] allow_agents, which "
+                f"'{caller}' inherits, still lists it"
+            )
+        message += (
+            f". {where}, but no agent has that id any more (it was deleted or renamed); "
+            "ask the user to remove it from that list or to recreate the agent"
+        )
+    return message
 
 
 async def _session_agent_id(mgr: Any, session_key: str) -> str:
@@ -915,7 +947,7 @@ async def sessions_spawn(
             # actually attached. Embeddings without an AgentRegistry keep the
             # legacy "skip the existence check" behavior (PR 1 contract).
             if target_entry is None and getattr(mgr, "has_agent_registry", False):
-                raise ToolError(f"Agent not found: {resolved_agent_id}")
+                raise ToolError(await _agent_not_found(mgr, ctx, resolved_agent_id))
         except NotImplementedError:
             pass  # Agent config lookup not implemented — allow spawn attempt
 

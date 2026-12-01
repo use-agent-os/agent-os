@@ -257,11 +257,37 @@ class AgentRegistry:
         await self._persist()
         return self._entry_summary(next_entry)
 
-    async def delete_agent(self, agent_id: str) -> None:
+    async def delete_agent(self, agent_id: str, *, prune: bool = True) -> list[str]:
+        """Delete the agent, and drop it from every other agent's ``allow_agents``.
+
+        Returns the ids of the agents whose ``allow_agents`` named it. A list
+        left empty stays empty (``[]``: delegate to no one), never unset, which
+        could widen what that agent may reach. ``prune=False`` leaves the other
+        agents as they are (an undo putting back the config from before the
+        agent existed). If persisting fails the config is left as it was.
+        """
         normalized = self._normalize_user_agent_id(agent_id)
         index = self._require_index(normalized)
-        del self.config.agents[index]
-        await self._persist()
+        previous = self.config.agents
+        agents = [entry for position, entry in enumerate(previous) if position != index]
+        pruned: list[str] = []
+        for position, entry in enumerate(agents if prune else ()):
+            block = entry.subagents
+            if block is None or not block.allow_agents:
+                continue
+            kept = [a for a in block.allow_agents if normalize_agent_id(a) != normalized]
+            if len(kept) == len(block.allow_agents):
+                continue
+            subagents = block.model_copy(update={"allow_agents": kept})
+            agents[position] = entry.model_copy(update={"subagents": subagents})
+            pruned.append(entry.id)
+        self.config.agents = agents
+        try:
+            await self._persist()
+        except BaseException:
+            self.config.agents = previous
+            raise
+        return pruned
 
     async def list_bindings(self, *, agent_id: str | None = None) -> list[dict[str, Any]]:
         """Bindings in config order, optionally only those routing to *agent_id*."""
