@@ -1739,9 +1739,9 @@ async def _crash_in_the_announce_of(
     await asyncio.wait_for(reached.wait(), timeout=5)
     (key,) = rig.team.keys(role)
     assert (await rig.manager.get_session(key)).status == "running" or step != "_claim_report"
-    rebooted = await _reboot(rig, rigs, storage)
+    # Only the dead process is held there: the boot's own report goes through.
     crashed = True
-    return rebooted
+    return await _reboot(rig, rigs, storage)
 
 
 @pytest.mark.parametrize("team_shape", ["nested", "plain"])
