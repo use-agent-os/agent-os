@@ -745,13 +745,18 @@ def _task_runtime_cancel_grace_s(config: GatewayConfig) -> float:
 def _make_children_limit_resolver(
     session_manager: Any,
 ) -> Callable[[str], Awaitable[int | None]]:
-    """Resolve an agent's ``subagents.max_concurrent_children`` for its parent sessions."""
+    """Resolve an agent's ``subagents.max_concurrent_children`` for its parent sessions.
+
+    The agent is the parent session's stored one: a scheduled run's key
+    (``cron:<job>:run:<id>``) names no agent, so parsing it gave ``main`` and a
+    job run as a coordinator got main's limit instead of its own.
+    """
 
     async def _resolve(parent_session_key: str) -> int | None:
-        from agentos.session.keys import parse_agent_id
-        from agentos.tools.builtin.sessions import _resolve_subagent_policy
+        from agentos.tools.builtin.sessions import _resolve_subagent_policy, _session_agent_id
 
-        policy = await _resolve_subagent_policy(session_manager, parse_agent_id(parent_session_key))
+        agent_id = await _session_agent_id(session_manager, parent_session_key)
+        policy = await _resolve_subagent_policy(session_manager, agent_id)
         value = policy.get("max_concurrent_children")
         return int(value) if isinstance(value, int) and value >= 1 else None
 

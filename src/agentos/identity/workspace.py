@@ -33,7 +33,12 @@ BOOTSTRAP_FILENAMES = [
 ]
 
 _SUBAGENT_BOOTSTRAP_ALLOWLIST = frozenset({"AGENTS.md", "SOUL.md", "TOOLS.md"})
-_CRON_BOOTSTRAP_ALLOWLIST = frozenset({"AGENTS.md", "TOOLS.md", "HEARTBEAT.md"})
+# A scheduled run is the job's agent working unattended: it keeps that agent's
+# persona (SOUL.md) and name (IDENTITY.md) -- a team role's persona lives in
+# SOUL.md -- but not the per-user USER.md or the first-run BOOTSTRAP.md.
+_CRON_BOOTSTRAP_ALLOWLIST = frozenset(
+    {"AGENTS.md", "SOUL.md", "IDENTITY.md", "TOOLS.md", "HEARTBEAT.md"}
+)
 _SHARED_BOOTSTRAP_ALLOWLIST = frozenset({"AGENTS.md", "SOUL.md", "TOOLS.md"})
 
 
