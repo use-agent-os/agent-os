@@ -759,11 +759,14 @@ For security, interactive approvals are:
   turn came from, and a prompt for a subagent is relayed to its parent's chat, a group included. It
   is **not** limited to direct messages.
 - **Who may press it (exec approvals)**: in a direct message, the admitted sender, as before. In a
-  group, channel or thread only the person whose message started the turn (a relayed subagent
-  prompt: the person whose message started its parent's turn) or a sender listed in that channel
-  entry's `setup_approvers` may press Approve or Deny. Anyone else gets a short refusal ("Only
+  group, channel or thread only the person whose message started the turn (a relayed subagent or
+  coding-agent prompt: the person whose message started the turn that spawned it, recorded at
+  spawn time and inherited by its own children) or a sender listed in that channel entry's
+  `setup_approvers` may press Approve or Deny. A later message from someone else in the group does
+  not change who may decide a running child's prompts. Anyone else gets a short refusal ("Only
   Alice can approve this.") and the approval stays pending. The prompt names who can approve, in
-  plain text. When the requester is unknown (a cron or subagent turn with no human sender) only
+  plain text. When the requester is unknown (a cron turn, a child spawned by a turn with no one human
+  sender, or a child spawned before a gateway restart) only
   `setup_approvers` may decide; with none configured the prompt carries no buttons and says to
   approve in the console.
 - **Setup proposals are DM-only**: the card for an agent's setup proposal goes only to the direct

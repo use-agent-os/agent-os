@@ -142,8 +142,10 @@ tool run stays in the chat the turn came from. In a direct message the admitted 
 decides it. In a group, channel or thread only the person whose message started the
 turn, or a sender listed in the channel entry's `setup_approvers`, may press; any other
 member is told "Only <name> can approve this." and the approval stays pending. A prompt
-with no human requester (cron, a subagent with no chat sender) shows buttons only if
-`setup_approvers` is set, and otherwise points to the console. See
+relayed from a subagent or coding agent belongs to the person whose message spawned it,
+even after others speak in the group. A prompt with no human requester (cron, a child
+spawned by such a turn or before a restart) shows buttons only if `setup_approvers` is
+set, and otherwise points to the console. See
 [`cli.md`](cli.md#platform-native-interactive-approvals).
 
 A Discord or Slack channel with neither setting **fails closed**: it still
