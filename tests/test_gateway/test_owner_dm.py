@@ -53,7 +53,7 @@ from agentos.tools.authority import (
     operator_caller,
     owner_dm,
 )
-from agentos.tools.builtin import shell
+from agentos.tools.builtin import shell, shell_policy
 from agentos.tools.dispatch import build_tool_handler
 from agentos.tools.policy import ToolSurfaceCapabilities, resolve_runtime_tool_surface
 from agentos.tools.types import (
@@ -494,6 +494,10 @@ async def test_the_exec_tool_in_your_dm_returns_a_prompt_and_ends_the_turn(
     monkeypatch, _exec_env, tmp_path: Path
 ) -> None:
     _install_approvers(monkeypatch, [OWNER])
+    # Windows ships an empty default warnlist, so pin one that warns on rm:
+    # this is about what your DM does with a warned command, not which are.
+    warn_rm = shell_policy.SafeBinPolicy(denylist=[], allowlist=[], warnlist=[r"\brm\b"])
+    monkeypatch.setattr(shell_policy, "_policy", warn_rm)
     ctx = _ctx(_admitted_route(), "on", workspace_dir=str(tmp_path))
     handler = build_tool_handler(get_default_registry(), ctx)
 
