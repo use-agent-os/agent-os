@@ -123,6 +123,9 @@ AGENT_REFUSED_CONFIG_ROOTS: tuple[str, ...] = (
     # Fleet-wide subagent defaults (``allow_agents``, ``delegation_mode``): an
     # agent widening who it may spawn or how readily it hands work over.
     "agents_defaults",
+    # How much your own direct message may do (``permissions`` is operator-only
+    # already; named here so the refusal does not depend on that root alone).
+    "permissions.owner_dm_mode",
 )
 
 #: Endpoint fields inside the entries of a keyed collection: a provider
@@ -161,6 +164,8 @@ UNBOUND_REFUSED_CONFIG_ROOTS: tuple[str, ...] = (
     # at once, and how long a browser stays unlocked. A connection that has not proved the
     # operator (``unbound``, or an agent that lost its token) must not loosen either.
     "setup",
+    # Whether your own direct message runs host commands, and whether it asks first.
+    "permissions.owner_dm_mode",
 )
 
 #: Roots an agent may only change through a setup proposal, refused to *every*

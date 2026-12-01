@@ -316,12 +316,20 @@ class ToolsConfig(BaseModel):
 
 
 class PermissionsConfig(BaseModel):
-    """Default elevated-execution posture for interactive Control turns."""
+    """Default elevated-execution posture for interactive Control turns.
+
+    ``owner_dm_mode`` is the elevation of a turn you start in your own direct message
+    (a channel entry's ``setup_approvers`` sender, see ``agentos.tools.authority.owner_dm``):
+    ``"on"`` runs host commands and asks with Approve / Deny buttons in the chat for each
+    warned one, ``"bypass"`` runs warned commands without asking, ``"off"`` treats that
+    direct message like any other sender's (unattended, no elevation).
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     default_mode: Literal["off", "on", "bypass", "full"] = "bypass"
     cron_default_mode: Literal["off", "bypass", "full"] = "bypass"
+    owner_dm_mode: Literal["off", "on", "bypass"] = "on"
 
 
 class SetupConfig(BaseModel):

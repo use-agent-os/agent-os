@@ -13,6 +13,7 @@ from agentos.channel_pairing import ChannelAdmission
 from agentos.channels.types import IncomingMessage
 from agentos.permissions import (
     CRON_ELEVATED_MODES,
+    OWNER_DM_ELEVATED_MODES,
     cron_tool_policy_delegation,
     cron_tool_policy_elevated,
 )
@@ -422,12 +423,23 @@ def tool_context_from_envelope(
     workspace_strict: bool = False,
     default_elevated: str | None = None,
     cron_default_elevated: str | None = None,
+    owner_dm_mode: str | None = None,
 ) -> ToolContext:
-    """Build the runtime ToolContext from the canonical route envelope."""
+    """Build the runtime ToolContext from the canonical route envelope.
+
+    *owner_dm_mode* is ``permissions.owner_dm_mode`` (``configured_owner_dm_mode``):
+    a channel turn that is your own direct message (:func:`_is_owner_dm_route`) runs
+    interactive with that elevation (capped at *default_elevated*, the console's), so a
+    warned command asks with buttons in the chat.
+    ``None`` (off, or a caller that does not pass it) leaves every channel turn as it was.
+    """
     caller_kind = _caller_kind(envelope.source_kind)
     allowed_tools: set[str] | None = None
     denied_tools: set[str] = set()
     interaction_mode = _interaction_mode(envelope.interaction_mode)
+    owner_dm = caller_kind is CallerKind.CHANNEL and _is_owner_dm_route(envelope, owner_dm_mode)
+    if owner_dm:
+        interaction_mode = InteractionMode.INTERACTIVE
     cron_elevated: str | None = None
     cron_baseline_allow = CRON_AGENT_ALLOW
     cron_baseline_deny = CRON_AGENT_DENY
@@ -505,6 +517,11 @@ def tool_context_from_envelope(
     elevated = envelope.metadata.get("elevated") or default_elevated
     if caller_kind is CallerKind.CRON:
         elevated = cron_elevated if cron_elevated in CRON_ELEVATED_MODES else None
+    elif owner_dm:
+        # Only the configured mode, never a value from the message's own metadata, and
+        # never above the console's own default: with the sandbox on (``default_mode``
+        # "off") your direct message runs sandboxed like the console does.
+        elevated = _lower_elevation(owner_dm_mode, default_elevated)
     elif (
         elevated not in ("on", "bypass", "full")
         or caller_kind not in {CallerKind.CLI, CallerKind.WEB}
@@ -540,6 +557,7 @@ def tool_context_from_envelope(
             else None
         ),
         requester=(envelope.runtime_state.requester if caller_kind is CallerKind.CHANNEL else None),
+        owner_dm=owner_dm,
         # A child of a scheduled run carries the marker on its route, and
         # passes it on to its own children, however deep.
         scheduled_run=(
@@ -556,6 +574,52 @@ def tool_context_from_envelope(
             hard_denied=cron_baseline_deny,
         )
     return ctx
+
+
+_ELEVATION_RANK = {"on": 1, "bypass": 2, "full": 3}
+
+
+def _lower_elevation(first: str | None, second: str | None) -> str | None:
+    """The lower of two elevations; ``None`` when either is none."""
+    a, b = _ELEVATION_RANK.get(first or "", 0), _ELEVATION_RANK.get(second or "", 0)
+    if not a or not b:
+        return None
+    return first if a <= b else second
+
+
+def _is_owner_dm_route(envelope: RouteEnvelope, owner_dm_mode: str | None) -> bool:
+    """Whether this channel route is your own direct message, with the mode on.
+
+    The origin is set only where the gateway admits a single-sender direct message
+    from a listed ``setup_approvers`` sender (``channel_dispatch._mark_operator_dm``)
+    and is never carried to a derived turn (:func:`without_operator_origin`). A route
+    with an inherited ceiling is work someone else started, so it never qualifies.
+    """
+    if owner_dm_mode not in OWNER_DM_ELEVATED_MODES:
+        return False
+    if AUTHORITY_METADATA_KEY in envelope.metadata:
+        return False
+    origin = envelope.runtime_state.operator_origin
+    return (
+        origin is not None
+        and origin.surface == "channel_dm"
+        and origin.verified_sender
+        and bool(origin.sender_id)
+        and origin.sender_id == envelope.sender_id
+    )
+
+
+def route_is_interactive(envelope: RouteEnvelope, owner_dm_mode: str | None) -> bool:
+    """Whether a turn on this route runs interactive (a human there may answer it).
+
+    The same rule :func:`tool_context_from_envelope` applies: the envelope's own mode,
+    or a channel route that is your own direct message (:func:`_is_owner_dm_route`).
+    """
+    if _interaction_mode(envelope.interaction_mode) is InteractionMode.INTERACTIVE:
+        return True
+    return _caller_kind(envelope.source_kind) is CallerKind.CHANNEL and _is_owner_dm_route(
+        envelope, owner_dm_mode
+    )
 
 
 def _interaction_mode(value: InteractionMode | str) -> InteractionMode:

@@ -64,7 +64,11 @@ from agentos.gateway.websocket import get_registry
 from agentos.gateway.ws_transport import GatewayWebSocketProtocol
 from agentos.goals import get_goal_service, set_goal_service
 from agentos.paths import default_agentos_home
-from agentos.permissions import configured_cron_default_elevated, configured_default_elevated
+from agentos.permissions import (
+    configured_cron_default_elevated,
+    configured_default_elevated,
+    configured_owner_dm_mode,
+)
 from agentos.router_tiers import DEFAULT_ROUTER_STRATEGY
 from agentos.session.models import AgentTaskStatus
 from agentos.session.terminal_reply import build_terminal_reply, sanitize_agent_error
@@ -816,6 +820,7 @@ async def dispatch_task_runtime_turn(
         workspace_dir=str(workspace_dir),
         workspace_strict=workspace_strict,
         default_elevated=configured_default_elevated(config),
+        owner_dm_mode=configured_owner_dm_mode(config),
     )
     if (
         tool_context.channel_admission is not None

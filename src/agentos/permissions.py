@@ -14,6 +14,11 @@ PERMISSION_MODES = frozenset({"off", *ELEVATED_PERMISSION_MODES})
 # command would raise UnsupportedSurfaceError and kill the run.
 CRON_ELEVATED_MODES = frozenset({"bypass", "full"})
 
+# Your own direct message (``permissions.owner_dm_mode``): "on" asks with
+# Approve / Deny buttons in the chat, "bypass" does not ask. "full" is not
+# offered: a phone account is easier to take over than the console.
+OWNER_DM_ELEVATED_MODES = frozenset({"on", "bypass"})
+
 
 def normalize_permission_mode(value: Any, *, default: str = "off") -> str:
     mode = str(value if value is not None else default).strip().lower()
@@ -113,3 +118,16 @@ def configured_cron_default_elevated(config: Any) -> str | None:
     cron_default_mode = getattr(permissions, "cron_default_mode", "bypass")
     mode = normalize_permission_mode(cron_default_mode, default="bypass")
     return mode if mode in CRON_ELEVATED_MODES else None
+
+
+def configured_owner_dm_mode(config: Any) -> str | None:
+    """The elevation of a turn you start in your own direct message, or None when off.
+
+    Only a config that actually carries ``permissions.owner_dm_mode`` turns it on (the
+    real ``GatewayConfig`` always does, defaulting to ``"on"``). A missing config, a
+    missing ``permissions`` section or field, or an unknown value reads as off: this
+    widens a chat turn, so it fails closed.
+    """
+    permissions = getattr(config, "permissions", None)
+    mode = str(getattr(permissions, "owner_dm_mode", None) or "").strip().lower()
+    return mode if mode in OWNER_DM_ELEVATED_MODES else None

@@ -78,6 +78,12 @@ class OperatorOrigin:
     #: A ``channel_dm`` origin: where the gateway's own notice for this turn goes (the chat
     #: the message came from). Used only to send; never to decide anything.
     reply_to: str | None = None
+    #: A ``channel_dm`` origin on a platform that authenticates the sender id itself
+    #: (Telegram, Slack, Discord), not one whose sender a message can claim (an email
+    #: ``From``), whose adapter also proved a one-to-one DM from a person in the bot's
+    #: own workspace (``channels.types.DIRECT_1TO1_METADATA_KEY``). Only such a direct
+    #: message can be your own (``authority.owner_dm``).
+    verified_sender: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +158,9 @@ class ToolContext:
     scheduled_run: bool = False
     # Set only for a turn the operator started themself (see ``OperatorOrigin``).
     operator_origin: OperatorOrigin | None = None
+    # Your own direct message, with ``permissions.owner_dm_mode`` not "off": set only
+    # by the route (``gateway.routing``); read through ``authority.owner_dm``.
+    owner_dm: bool = False
     # The human whose channel message started this turn (see ``TurnRequester``).
     requester: TurnRequester | None = None
     tool_result_budget_policy: Any | None = None

@@ -184,10 +184,18 @@ def _operator_caller(ctx: Any) -> bool:
     turn a channel sender queued onto a console session runs in that
     session's WEB envelope with the sender's ceiling, and is not the owner
     (:func:`agentos.tools.authority.operator_caller`).
-    """
-    from agentos.tools.authority import operator_caller
 
-    return operator_caller(ctx)
+    Your own direct message is not counted here yet, nor a turn it queued on a
+    console session: it asks before each warned command
+    (``permissions.owner_dm_mode = "on"``), and a job it scheduled would run
+    them later with nobody asked. Its jobs keep the chat rules.
+    """
+    from agentos.tools.authority import OWNER_DM_REQUESTER, operator_caller, owner_dm
+
+    if not operator_caller(ctx) or owner_dm(ctx):
+        return False
+    ceiling = getattr(ctx, "authority_ceiling", None)
+    return ceiling is None or ceiling.caller_kind != OWNER_DM_REQUESTER
 
 
 async def _check_cron_target_session(ctx: Any, session_key: str) -> None:
@@ -217,6 +225,33 @@ async def _check_stored_cron_session(ctx: Any, job: Any, job_id: str) -> None:
 
     if await session_access_denial(bound, ctx=ctx) is not None:
         raise SafeToolError(f"Job not found: {job_id}")
+
+
+def _check_console_only_job(ctx: Any, job: Any, verb: str) -> None:
+    """Refuse running or removing a script, elevated or delegating job off the console.
+
+    Each is the gateway owner's console decision to create or edit; firing one now, or
+    deleting it, from a chat (your own direct message included) is the same decision.
+    """
+    if _operator_caller(ctx):
+        return
+    from agentos.permissions import cron_tool_policy_delegation, cron_tool_policy_elevated
+
+    payload = getattr(job, "payload", None)
+    payload = payload if isinstance(payload, dict) else {}
+    tool_policy = getattr(job, "tool_policy", None)
+    kind = payload_kind(payload, getattr(job, "session_target", "isolated"))
+    if payload_script(payload) or kind == SCRIPT_KIND:
+        what = "a scheduled script"
+    elif cron_tool_policy_elevated(tool_policy):
+        what = "an elevated cron job"
+    elif cron_tool_policy_delegation(tool_policy):
+        what = "a delegating cron job"
+    else:
+        return
+    raise SafeToolError(
+        f"{verb} {what} requires an interactive CLI or Web caller; do it from the AgentOS console"
+    )
 
 
 def _delegating_caller(ctx: Any) -> bool:
@@ -1893,6 +1928,7 @@ async def cron(
         if _cron_job_agent_id(target_job) != current_agent_id:
             raise SafeToolError("cron job belongs to a different profile")
         await _check_stored_cron_session(ctx, target_job, job_id)
+        _check_console_only_job(ctx, target_job, "removing")
         removed = await sched.remove_job(job_id)
         if not removed:
             raise SafeToolError(f"Job not found: {job_id}")
@@ -1906,6 +1942,7 @@ async def cron(
     if _cron_job_agent_id(target_job) != current_agent_id:
         raise SafeToolError("cron job belongs to a different profile")
     await _check_stored_cron_session(ctx, target_job, job_id)
+    _check_console_only_job(ctx, target_job, "running")
     result = await sched.run_job_now(job_id)
     status = getattr(result, "status", "")
     status_str = status.value if hasattr(status, "value") else str(status)

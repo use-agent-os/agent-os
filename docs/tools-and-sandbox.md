@@ -66,6 +66,12 @@ Approvals are most important for:
 Use the Web UI's Inbox or Settings › Approvals when you want durable review
 outside the chat scrollback.
 
+In a chat, a warned command asks with **Approve** / **Deny** buttons only in your
+own direct message (`permissions.owner_dm_mode = "on"`, the default); anyone
+else's chat, a group and a scheduled run have no one to ask, so the command fails
+as unattended. See
+[Your own direct message](approvals-and-permissions.md#your-own-direct-message).
+
 ## How a Tool Call Is Admitted
 
 Before a model's tool call reaches hooks, policy or an approval prompt, it is
@@ -144,7 +150,9 @@ the turn that started it:
   ceiling. The target agent's own tool policy can narrow it further but cannot
   widen it, and elevation is capped at the caller's — including a target
   session's `/elevated` mode. Your own Web or CLI session is unrestricted, so
-  work it starts behaves as before.
+  work it starts behaves as before. Work your own direct message starts records
+  you as the requester the same way, and carries that message's ceiling
+  (elevation `on` by default, and its confinement).
 - **The caller's confinement travels with it.** The ceiling also records
   whether the caller's commands ran under the sandbox, whether its workspace
   was locked down, and its `workspace_write_deny_globs`. For each, the stricter
@@ -183,8 +191,9 @@ the turn that started it:
   workspace lockdown or write-deny globs) or that was started by such a turn:
   the harness runs on the host, outside all of them. Your own Web or CLI
   session runs elevated (`bypass`) by default, so it can still use one.
-- **Cron jobs** created or edited from a chat channel, or by any other
-  turn that did not come from you, are stored with `tool_policy.elevated = "off"` plus a
+- **Cron jobs** created or edited from a chat channel (your own direct
+  message included, for now), or by any other turn that did not come from
+  you, are stored with `tool_policy.elevated = "off"` plus a
   `deny` list of every tool their creator could not use (and the creator's
   write-deny globs), so `permissions.cron_default_mode` never elevates them. Such a turn may pass a
   `tool_policy` that only denies tools, and may not rewrite the task of an

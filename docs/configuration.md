@@ -1004,7 +1004,7 @@ setup_approvers = ["123456789012345678"]
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `setup_approvers` | `[]` | Platform user ids (Telegram numeric id, Slack member id, Discord snowflake, email address). Empty turns channel approval off for the entry. A comma-separated string is accepted; blanks and duplicates are dropped, email addresses are lower-cased and Slack member ids upper-cased. An approver must also be an admitted sender of the channel. A group, channel or chat id is never sent a card. |
+| `setup_approvers` | `[]` | Platform user ids (Telegram numeric id, Slack member id, Discord snowflake, email address). Empty turns channel approval off for the entry. A comma-separated string is accepted; blanks and duplicates are dropped, email addresses are lower-cased and Slack member ids upper-cased. An approver must also be an admitted sender of the channel. A group, channel or chat id is never sent a card. On Telegram, Slack and Discord a listed sender's direct message is also treated as yours (see `owner_dm_mode` under [Permissions](#permissions)). |
 
 An agent's connection cannot set or change it (same rule as a channel's `agent_id`);
 your console, the desktop app and your own CLI can. `agentos doctor` reports an
@@ -1693,6 +1693,24 @@ more than 90 days after it was unlocked); see [`web-ui.md`](web-ui.md#remembered
 `[setup]` is owner-only: an agent, or a console that has not proved it is you,
 cannot change it. See [`agents.md`](agents.md#set-up-agents-from-chat).
 
+## Permissions
+
+```toml
+[permissions]
+default_mode = "bypass"        # "off" | "on" | "bypass" | "full": your console and CLI
+cron_default_mode = "bypass"   # "off" | "bypass" | "full": agent_turn cron jobs
+owner_dm_mode = "on"           # "off" | "on" | "bypass": your own direct message
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `default_mode` | `"bypass"` | Elevation of your interactive console and CLI turns (`agentos sandbox on` sets `"off"`). |
+| `cron_default_mode` | `"bypass"` | Elevation of an `agent_turn` cron job that sets none itself; see [`scheduling.md`](scheduling.md). |
+| `owner_dm_mode` | `"on"` | Your own direct message on Telegram, Slack or Discord (a sender in that channel entry's `setup_approvers`): `"on"` asks with Approve / Deny buttons in the chat for each warned command, `"bypass"` does not ask, `"off"` treats it like anyone else's chat (unattended, a warned command fails). Never above `default_mode`. See [Your own direct message](approvals-and-permissions.md#your-own-direct-message). |
+
+`[permissions]` is owner-only: an agent's config write is refused, and
+`owner_dm_mode` is refused to a console that has not proved it is you as well.
+
 ## Sandbox and Permissions
 
 Inspect or change posture:
@@ -2099,7 +2117,9 @@ and the `agents.create`/`agents.update`/`agents.delete` RPCs, which fail with
 `agent.operator_required`) or the routing bindings (`bindings`, and
 `agents.bindings.add`/`agents.bindings.remove`). Your web console (unbound on loopback), the
 desktop app and your own CLI keep them, and a file edit of them applies as
-before.
+before. `permissions.owner_dm_mode` (how much your own direct message may do) is
+refused to an unbound connection too, like `[setup]`: change it from a console
+that proved it is you, the CLI or the config file.
 
 **A restart does not apply them either.** The gateway keeps the values of
 the owner-only settings as you last approved them in

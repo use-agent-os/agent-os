@@ -43,7 +43,12 @@ from agentos.channels.contract import (
     ChannelPlatformManifest,
     ChannelSendResult,
 )
-from agentos.channels.types import ChannelHealth, IncomingMessage, OutgoingMessage
+from agentos.channels.types import (
+    DIRECT_1TO1_METADATA_KEY,
+    ChannelHealth,
+    IncomingMessage,
+    OutgoingMessage,
+)
 from agentos.engine.native_commands import slack_command_manifest
 from agentos.env import trust_env as _trust_env
 
@@ -1289,6 +1294,13 @@ class SlackChannel:
                 "thread_ts": orig_message.get("thread_ts"),
             }
         )
+        if self._is_own_workspace_im(
+            channel_id,
+            msg.metadata.get("channel_type"),
+            (payload.get("user") or {}).get("team_id"),
+            team_id,
+        ):
+            msg.metadata[DIRECT_1TO1_METADATA_KEY] = True
         self.enqueue(msg)
 
     def _ingest_event_callback(self, data: dict[str, Any]) -> None:
@@ -1318,7 +1330,32 @@ class SlackChannel:
         # event's own ``team`` can be missing, or (Slack Connect) the sender's.
         if team_id := data.get("team_id"):
             message.metadata["team_id"] = team_id
+        if self._is_own_workspace_im(
+            event.get("channel"),
+            message.metadata.get("channel_type"),
+            event.get("user_team") or event.get("team"),
+            event.get("team"),
+            event.get("source_team"),
+            data.get("team_id"),
+        ):
+            message.metadata[DIRECT_1TO1_METADATA_KEY] = True
         self.enqueue(message)
+
+    def _is_own_workspace_im(
+        self, channel_id: Any, channel_type: Any, user_team: Any, *other_teams: Any
+    ) -> bool:
+        """Slack's proof of a one-to-one DM from someone in this bot's own workspace.
+
+        A ``D`` conversation of type ``im`` (a multi-person DM is ``mpim``, a ``G`` or
+        ``C`` conversation), the sender's own workspace (*user_team*) is this bot's, and
+        so is every other workspace the payload names: with Slack Connect a user id from
+        another workspace can collide with an approver's.
+        """
+        if not self.team_id or channel_type != "im" or not str(channel_id or "").startswith("D"):
+            return False
+        if str(user_team or "") != self.team_id:
+            return False
+        return all(str(team) == self.team_id for team in other_teams if team)
 
     def _is_own_message(self, event: dict[str, Any]) -> bool:
         """Drop the bot's own messages so replies never loop back as input."""

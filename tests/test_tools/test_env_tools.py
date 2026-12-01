@@ -18,7 +18,13 @@ from agentos import env_store
 from agentos.gateway.approval_queue import get_approval_queue, reset_approval_queue
 from agentos.tools.builtin.env_tools import env_list, env_set
 from agentos.tools.registry import get_default_registry
-from agentos.tools.types import ToolError
+from agentos.tools.types import (
+    InteractionMode,
+    ToolContext,
+    ToolError,
+    UnsupportedSurfaceError,
+    current_tool_context,
+)
 
 SECRET = "sk-live-" + "w" * 40 + "tail"
 
@@ -109,6 +115,18 @@ class TestEnvSetApproval:
         result = json.loads(await env_set("BASE_RPC_URL", "https://rpc.example.invalid"))
         assert result["status"] == "approval_required"
         assert result["approval_id"]
+        assert not env_store.env_file_path().exists()
+
+    @pytest.mark.asyncio
+    async def test_an_unattended_run_is_refused_before_any_approval(self) -> None:
+        # Nobody is there to answer, and a prompt it raised could reach a chat.
+        token = current_tool_context.set(ToolContext(interaction_mode=InteractionMode.UNATTENDED))
+        try:
+            with pytest.raises(UnsupportedSurfaceError, match="unattended"):
+                await env_set("BASE_RPC_URL", "https://rpc.example.invalid")
+        finally:
+            current_tool_context.reset(token)
+        assert get_approval_queue().list_pending() == []
         assert not env_store.env_file_path().exists()
 
     @pytest.mark.asyncio

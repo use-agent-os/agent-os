@@ -309,9 +309,14 @@ async def finalize(
             and exit_plan_payload_terminates_turn(content)
         )
         or (
-            # Gated tool approval on unattended surface also terminates the turn
+            # Gated tool approval on unattended surface also terminates the turn, and so
+            # does one in a chat (your own direct message is interactive): the prompt goes
+            # out as buttons, and the press comes back as the next message.
             _extract_pending_approval(content) is not None
             and ctx is not None
-            and ctx.interaction_mode is InteractionMode.UNATTENDED
+            and (
+                ctx.interaction_mode is InteractionMode.UNATTENDED
+                or ctx.caller_kind is CallerKind.CHANNEL
+            )
         ),
     )
