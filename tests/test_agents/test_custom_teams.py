@@ -390,3 +390,14 @@ def test_chat_card_lists_each_role_on_its_own_lines() -> None:
     assert "    roles[6]:" in lines
     # Nothing is cut: every persona reads in full.
     assert "        persona=A careful editor who checks every claim." in lines
+
+
+async def test_a_role_without_instructions_gets_the_human_approval_rule(tmp_path: Path) -> None:
+    cfg = GatewayConfig()
+    team = {"op": "team.create", "roles": [{"id": "lead"}, {"id": "helper"}]}
+
+    await _apply(cfg, [team], tmp_path / "ws")
+
+    for agent_id in ("lead", "helper"):
+        text = (tmp_path / "ws" / agent_id / "AGENTS.md").read_text(encoding="utf-8")
+        assert "explicit human approval before any external send" in text

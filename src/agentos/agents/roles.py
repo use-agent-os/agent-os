@@ -478,6 +478,8 @@ def custom_role_template(member: TeamMember, members: list[TeamMember]) -> RoleT
             else "You are a specialist on a team. Do the task you are given, return the result "
             "and the evidence for it, and say what is uncertain.\n"
         )
+        + "\nGet explicit human approval before any external send, publication, purchase, "
+        "deletion, or change to a production system.\n"
     )
     if member.is_coordinator:
         roster = [

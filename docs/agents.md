@@ -243,6 +243,13 @@ in the config. The roles are checked the same way from the CLI and from chat:
   read; otherwise `agentos doctor` reports it as `agents.<id>.unknown_skill`);
 - a model id is checked for shape only; there is no catalog lookup.
 
+From chat, the same roles are one `team.create` change (see
+[What the agent can ask for](#what-the-agent-can-ask-for)). The approval card
+lists each role, coordinator first, with its persona and instructions folded
+and shown in full when opened; an avatar URL is shown as text, never loaded:
+
+![A pending custom team on the setup card: the CMO marked Coordinator with its persona open, then the researcher, content writer, designer, SEO and reviewer roles with their skills and avatars](assets/setup-approvals/web-card-custom-team-dark.png)
+
 ### Delegation mode
 
 `subagents.delegation_mode` tells an agent, in its system prompt, that it works
