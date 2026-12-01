@@ -298,15 +298,6 @@ def _press(prompt: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Bug B: _RuntimeApprovalPrompts (gateway/channel_dispatch.py) only sends the DM's "
-        "approval prompt from deliver(), after the runtime turn ends, but the engine's "
-        "ToolBatchExecutor waits for the approval inside the turn (engine/tool_batch.py "
-        "_approve_then_retry): no prompt until the wait times out, then the approval is gone."
-    ),
-)
 @pytest.mark.usefixtures("_exec_env")
 async def test_your_dm_gets_the_prompt_while_the_engine_waits_for_it(
     storage: SessionStorage, tmp_path: Path

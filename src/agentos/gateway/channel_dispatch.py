@@ -1777,10 +1777,12 @@ class _RuntimeApprovalPrompts:
     The in-process turn paths send a prompt the moment the tool result arrives
     (``_run_turn_batch_path`` / ``_run_turn_streaming_path``). A turn that runs on the
     task runtime reaches the chat only through its stream sink, so this sink (wrapping
-    the stream relay's, when there is one) collects each pending approval, and
-    :meth:`deliver` sends them once the turn has ended (a pending approval ends a chat
-    turn), after the reply text. Each approval goes out once; one already resolved by
-    then (answered in the console) is not sent.
+    the stream relay's, when there is one) does the same: the engine's tool batch waits
+    for the approval inside the turn (``ToolBatchExecutor``), so the prompt is sent as
+    soon as its tool result is seen, after the event has gone on to the relay. A prompt
+    that could not go out then is retried by :meth:`deliver` once the turn has ended.
+    Each approval goes out once; one already resolved (answered in the console) is not
+    sent.
 
     Only an interactive turn (your own direct message) gets prompts: any other channel
     turn runs unattended, so nobody in its chat may answer one. A tool result only
@@ -1842,28 +1844,39 @@ class _RuntimeApprovalPrompts:
         return stream_relay.emit if stream_relay is not None else None
 
     async def emit(self, event: Any) -> None:
+        approval_id = ""
         if isinstance(event, ToolResultEvent):
             pending = _pending_approval_payload(event.result, event.tool_name)
             if pending is not None:
-                self._pending.setdefault(str(pending["approval_id"]), pending)
+                approval_id = str(pending["approval_id"])
+                self._pending.setdefault(approval_id, pending)
         if self._inner is not None:
             await self._inner(event)
+        if approval_id and approval_id not in self._sent:
+            try:
+                await self._send(approval_id)
+            except Exception as exc:  # noqa: BLE001 - the turn goes on; deliver() retries
+                self._sent.discard(approval_id)
+                log.warning("channel_dispatch.runtime_approval_prompt_failed", error=str(exc))
 
     async def deliver(self) -> None:
         approval_ids = [key for key in self._pending if key not in self._sent]
         self._pending.clear()
         for approval_id in approval_ids:
-            self._sent.add(approval_id)
-            prompt = _own_pending_approval_prompt(approval_id, self._session_key)
-            if prompt is None:
-                continue
-            await _deliver_channel_approval_prompt(
-                self._channel,
-                self._inbound,
-                prompt,
-                self._session_key,
-                session_grant=self._session_grant,
-            )
+            await self._send(approval_id)
+
+    async def _send(self, approval_id: str) -> None:
+        self._sent.add(approval_id)
+        prompt = _own_pending_approval_prompt(approval_id, self._session_key)
+        if prompt is None:
+            return
+        await _deliver_channel_approval_prompt(
+            self._channel,
+            self._inbound,
+            prompt,
+            self._session_key,
+            session_grant=self._session_grant,
+        )
 
 
 def _route_is_interactive(route_envelope: Any, config: Any) -> bool:
@@ -2590,6 +2603,14 @@ async def _send_channel_approval_prompt(
             }
         ]
 
+    if audience.buttons:
+        from agentos.gateway.approval_custody import record_prompt_chat
+
+        record_prompt_chat(
+            str(approval_id or ""),
+            channel_name=_channel_config_name(channel),
+            chat_id=str(inbound.channel_id or ""),
+        )
     msg = OutgoingMessage(
         content=text,
         reply_to=inbound.channel_id,

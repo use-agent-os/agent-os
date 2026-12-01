@@ -1166,7 +1166,7 @@ class TelegramChannel:
 
         # 3. Resolve Approval Queue
         try:
-            resolve_press(queue, entry, act)
+            resumed = resolve_press(queue, entry, act)
         except ValueError:
             try:
                 await self._api(
@@ -1227,7 +1227,10 @@ class TelegramChannel:
                 except Exception as markup_exc:
                     log.warning("telegram.callback_markup_clear_failed", error=str(markup_exc))
 
-        # 5. Enqueue the virtual message
+        # 5. Enqueue the virtual message -- unless the turn waiting on this approval
+        # took the answer and goes on: a message would start another turn.
+        if resumed:
+            return
         metadata = {
             "is_group": is_group,
             "chat_type": chat_type,
