@@ -1842,7 +1842,7 @@ decide it with these RPCs. There is no CLI command for them yet.
 | `setup.proposals.code` | `id`, `channel` (an email entry with `setup_approvers`), `approver?` (required when the entry lists several; with one it defaults to that approver) | `{code, command, expiresAt, attempts, channel, approver, proposalId}`: a one-time code for `/approve-setup` on a channel without buttons; it is shown once, is bound to that approver, and a new call voids the old code |
 
 `approve`, `deny` and `code` need proof that the connection is you: a connection that presents the
-desktop app's secret or the gateway's unlock secret (`operator.secret`). A connection an agent holds
+desktop app's secret or the gateway's owner secret (`operator.secret`). A connection an agent holds
 is refused with `setup.operator_required`, and so is an unbound connection, since
 it proves nothing. Read-only calls are refused on an agent's connection the same
 way, and accepted from an unbound one.
@@ -1874,7 +1874,7 @@ unbound until the gateway accepts it as you:
   expired; an unbound agent process that could read your terminal or the address bar
   within the ~2-minute window could race it, and `agentos console --lock-all`
   revokes every session proof.
-- **The gateway's unlock secret.** Pasting `<state>/wallets/operator.secret` (mode 0600,
+- **The gateway's owner secret.** Pasting `<state>/wallets/operator.secret` (mode 0600,
   new at every gateway boot) into **Unlock approvals** puts it in the WebSocket
   `connect` as `auth.operatorSecret`. The secret is never in a URL; the console trades
   it for a remembered proof (`operator.session.remember`) and drops it.

@@ -502,7 +502,7 @@ above") instead of each holding a form. Two ways in:
 
 - Run `agentos console --unlock` in your own terminal and copy the link it prints
   into your browser (`--unlock` never opens a browser itself, and `--unlock --open` is
-  refused: a browser's command line is readable by other processes). The link carries a **single-use nonce**, not the gateway's unlock secret: the
+  refused: a browser's command line is readable by other processes). The link carries a **single-use nonce**, not the gateway's owner secret: the
   console redeems it over its own connection, the gateway treats that connection as
   you and hands the browser a session proof it remembers (see
   [Remembered browsers](#remembered-browsers)). The link works once and for two minutes; the
@@ -512,7 +512,7 @@ above") instead of each holding a form. Two ways in:
   redeem it for a connection it recognizes as an agent's, but not for an unbound
   process that could read it. `agentos console --lock-all` forgets every remembered
   browser. A link used twice, or expired, says so and asks for a new one.
-- Or paste the gateway's unlock secret (the file `wallets/operator.secret` in the
+- Or paste the gateway's owner secret (the file `wallets/operator.secret` in the
   state folder) into the bar. The console trades it at once for the same remembered
   proof and drops the secret, which changes at every gateway restart.
 

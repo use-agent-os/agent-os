@@ -480,7 +480,7 @@ session, still gets the approval card. See
 
 ![Desktop: the same card after Undo](assets/setup-approvals/desktop-card-undone-dark.png)
 
-These two are the desktop renderer in a Chromium browser against a scratch gateway (the Electron shell was not run, and the card reads "in the web console" because that browser presents the gateway's unlock secret rather than the app's spawn secret). The same cards show "Approve here: chat channels can't approve this", who
+These two are the desktop renderer in a Chromium browser against a scratch gateway (the Electron shell was not run, and the card reads "in the web console" because that browser presents the gateway's owner secret rather than the app's spawn secret). The same cards show "Approve here: chat channels can't approve this", who
 decided a request from a chat, and **Approve from email** (a one-time code, shown
 once). In External mode the Trading Desk also stops writing its own agent
 (`agents.create/update` and its prompt files): that registry is yours (the gateway owner's), so

@@ -554,7 +554,7 @@ install would not have helped.
 **Never install a hub skill over a bundled one.** Layer precedence means the
 managed copy wins, so the built-in stops running everywhere while its files sit
 untouched on disk — nothing in the session would show the swap. The installer
-refuses this and says so; only pass `force` after the user (the gateway owner) has confirmed
+refuses this and says so; only pass `force` after the gateway owner has confirmed
 they want the hub version instead of the shipped one. `skill_search_community`
 answers with an `installed_match` block when the query names a skill this
 machine already has, for the same reason.
@@ -564,7 +564,7 @@ checks run on a hub skill: the registry's own verdict, the built-in scan, and
 the owner's `[skills.install_policy]` command when one is configured. A
 refusal whose result carries `overridable: true` (registry `suspicious`, scan
 `dangerous`, policy `warn`) may be forced, but only after you have shown the
-user the reason and they have said to go ahead. A registry `malicious`
+gateway owner the reason and they have said to go ahead. A registry `malicious`
 verdict and a policy `block` cannot be forced; report them and stop. A policy
 that is enabled but broken refuses every install — that is the owner's
 setting working, so fix the `command`, do not turn the policy off.

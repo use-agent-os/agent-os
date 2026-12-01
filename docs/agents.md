@@ -250,7 +250,8 @@ proposal for your approval instead, as [below](#when-it-waits-approval).
 
 AgentOS has one owner: you. There are no separate kinds of user; the gateway only
 tells apart requests that came from you directly (your own chat, the console or
-desktop app you unlocked, your terminal) from input that did not: other agents and
+desktop app you unlocked, your terminal, or a direct message from a sender you listed
+in a channel's `setup_approvers`) from input that did not: other agents and
 subagents, scheduled jobs, other members of a group chat, and content the agent read
 (web pages, files, emails). Such input could be steered by someone else (prompt
 injection), so a setup change it asks for waits for your approval.
@@ -280,7 +281,7 @@ the gateway can show **all three** of these. The gateway decides when the propos
 filed; the agent cannot ask for it, and nothing it writes is read.
 
 1. **You started the turn yourself, on a proved surface**: the desktop app,
-   a console that proved it is you (an unlocked browser, or the gateway's unlock secret),
+   a console that proved it is you (an unlocked browser, or the gateway's owner secret, the file `operator.secret`),
    the CLI on your own account, or a direct message from a sender listed in
    `setup_approvers` of that channel (the same direct-message rules as
    [approving from chat](channels.md#approve-setup-proposals-from-chat)). This is
@@ -337,7 +338,7 @@ hide a change. The notice never repeats the agent's own summary.
 
 | Covered | Not covered |
 |---|---|
-| Text from other senders, other agents and derived turns (queued, wake, goal, cron, subagent, recovered after a restart, heartbeat, hook, flow) never counts as yours, and merging messages never promotes it | A process of your own OS user outside the agent's exec tree can read what you can: the gateway's unlock secret (`operator.secret`), and a remembered browser's proof ([`web-ui.md`](web-ui.md#remembered-browsers)) |
+| Text from other senders, other agents and derived turns (queued, wake, goal, cron, subagent, recovered after a restart, heartbeat, hook, flow) never counts as yours, and merging messages never promotes it | A process of your own OS user outside the agent's exec tree can read what you can: the gateway's owner secret, and a remembered browser's proof ([`web-ui.md`](web-ui.md#remembered-browsers)) |
 | An agent can undo only what it requested; your Undo replaces an agent's pending one | An exec-capable agent that escaped the descendant check is treated as that process, not as an agent |
 | `[setup]` cannot be changed by an agent or an unproved console | A `bypass` session already trusts the agent with its shell, but auto-apply adds config writes the sensitive-path floor would block there |
 | Every automatic apply is announced by the gateway and recorded (`decidedBy.surface = "auto"`) | Undo reverts config; workspace folders an undone team created stay on disk |
@@ -514,7 +515,7 @@ and in the Inbox) and in the desktop app (above that chat's composer, and in
 
 In the web console, deciding needs an unlock, **once per browser**: until you open the
 single-use link `agentos console --unlock` prints (copy it into your browser; it is never
-opened for you; or paste the gateway's unlock secret), the card says **Approvals are locked in
+opened for you; or paste the gateway's owner secret), the card says **Approvals are locked in
 this browser** and its buttons are disabled; the page's one unlock bar sits under the
 header. Settings › Agents is read-only the same way. After that unlock the browser is
 **remembered**: it stays unlocked across tabs and gateway restarts until 30 days after
