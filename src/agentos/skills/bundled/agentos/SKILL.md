@@ -767,10 +767,15 @@ filed and waits for the user's approval. The tool's reply says which (`status: "
 1. **Ask first for what is missing**, with `ask_user`: which chat (the id), which team, which
    agent. Never guess a chat id or an agent id.
 2. **One call for the whole plan.** A team plus its routes is one proposal, not two. Up to 10
-   typed changes; each is applied together or not at all.
-3. **Use only the typed ops**: `agent.create`, `team.create`, `binding.add`, `binding.remove`,
-   `agent.set`, `session_access.set`. There is no op for tools, models' endpoints, budgets or
-   secrets; do not look for one.
+   typed changes; each is applied together or not at all. A `team.create` with up to 12 custom
+   `roles` counts as one change.
+3. **Use only the typed ops**: `agent.create`, `team.create` (the preset, or custom `roles`
+   with `id`, `name`, `description`, `persona`, `instructions`, `skills`, `model`, `avatar`),
+   `binding.add`, `binding.remove`, `agent.set`, `session_access.set`, `agent.persona.set`
+   (an existing agent's `persona`, `instructions`, `name`, `avatar`; set `overwrite: true`
+   only when the user wants files already there replaced). There is no op for tools, models'
+   endpoints, budgets or secrets; do not look for one. Persona and instructions are at most
+   8 KB each and must hold no credential; take skill names from `agentos skills list`.
 4. **When the reply says `applied`**, the change is made. Say so in one or two sentences: the
    key changes (the reply lists them), whether a gateway restart is needed (`restart_required`),
    and that they can undo it (the Undo button on the card, or ask you). Do not repeat the whole
@@ -813,6 +818,37 @@ and check an existing agent's id with `agentos agents list`.
   ]
 }
 ```
+
+**"Set up a marketing company: a CMO with a researcher, content writer, designer, SEO and a
+reviewer."** One change creates the whole team; the CMO may hand work to every other role.
+Ask for anything missing (a model, the skills), then:
+
+```json
+{
+  "summary": "Create a marketing team led by a CMO with five specialists",
+  "changes": [
+    {
+      "op": "team.create",
+      "prefix": "mkt",
+      "roles": [
+        {"id": "cmo", "name": "CMO", "avatar": "📣",
+         "description": "Owns the plan and hands out the work",
+         "persona": "You are the CMO. Brand-first and decisive; you say no to vague briefs."},
+        {"id": "researcher", "name": "Market researcher", "skills": ["web-research"]},
+        {"id": "content", "name": "Content writer",
+         "instructions": "Write in plain English. Every claim cites a source."},
+        {"id": "designer", "name": "Designer", "avatar": "🎨"},
+        {"id": "seo", "name": "SEO", "skills": ["seo-audit"]},
+        {"id": "reviewer", "name": "Reviewer", "persona": "A careful editor who checks every claim."}
+      ]
+    }
+  ]
+}
+```
+
+To change an existing agent's persona ("make the ops agent sound friendlier"), file one
+`{"op": "agent.persona.set", "agent_id": "ops", "persona": "...", "overwrite": true}`: it
+rewrites `SOUL.md`; without `overwrite` an existing file is refused.
 
 **"Give the writer only the docs skills."** Take the skill names from `agentos skills list`;
 `skills: []` would mean none and `null` all.
@@ -940,6 +976,9 @@ agentos agents delete research -f
 # write; exits 2 and changes nothing if an id exists). Restart after. User's call:
 # from an agent's session `agents add|delete|bind|unbind` and `team create` exit 2.
 agentos agents team create --non-interactive [--prefix editorial] [--workspace-root DIR] [--json]
+# Your own roles: [[roles]] id/name/description/persona/instructions/skills/model/avatar,
+# 2-12 roles, coordinator = first role (or top-level coordinator / --coordinator).
+agentos agents team create --roles roles.toml --prefix acme --non-interactive
 agentos agents add research --role researcher    # seed one bundled role; never overwrites files
 agentos agents list --tree                        # team members under their coordinator
 # subagents.delegation_mode = "prefer"|"suggest"|"off" (per [[agents]] or agents_defaults) is

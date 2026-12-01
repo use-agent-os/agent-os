@@ -1769,7 +1769,7 @@ agentos agents bindings [--agent ops] [--json]     # in the order they are tried
 agentos agents list --bindings
 agentos agents list --tree [--json]                # team members under their coordinator
 agentos agents add research --role researcher      # seed a bundled role (never overwrites files)
-agentos agents team create [--prefix P] [--coordinator ID] [--workspace-root DIR] [--non-interactive] [--json]
+agentos agents team create [--prefix P] [--coordinator ID] [--roles roles.toml] [--workspace-root DIR] [--non-interactive] [--json]
 agentos agents unbind --agent ops --channel slack --team T012345   # exact match
 agentos agents unbind --index 2 [--agent ops --channel slack ...]  # one rule by #
 agentos agents unbind --agent ops --all
@@ -1793,6 +1793,14 @@ workspaces; the coordinator gets `allow_agents = [the three specialists]` and
 exits 2 and changes nothing; a failed write removes the workspaces it created.
 `--prefix P` makes the ids `P-coordinator`, `P-researcher`, ...; `--coordinator`
 names the coordinator; without `--non-interactive` (or `--json`) it asks first.
+`--roles FILE` creates your own roles instead of the preset: a TOML file of
+`[[roles]]` tables (`id`, `name`, `description`, `persona`, `instructions`,
+`skills`, `model`, `avatar`; 2 to 12 roles) and an optional top-level
+`coordinator` (a role id; `--coordinator` wins; default the first role). The
+coordinator may hand work to every other role. The file is checked as the
+`team.create` change from chat is (safe ids, 8 KB per persona or instructions,
+no credentials, installed skills only); anything wrong exits 2 and writes
+nothing. Read: [`agents.md#custom-roles`](agents.md#custom-roles)
 Agent entries record `created_via` (`operator`, or `template` for `--role` and
 the preset) and `created_by`. `agents add`, `delete`, `bind`, `unbind` and
 `team create` exit 2 when run from inside an agent's own session; `list` and

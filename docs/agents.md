@@ -190,6 +190,59 @@ reported as kept. `--name` and `--description` still win over the role's.
 `--role` does not set `allow_agents`: a single role agent has no team; add
 `[agents.subagents]` yourself (see below).
 
+### Custom roles
+
+Instead of the four bundled roles, a team can be your own: 2 to 12 roles, each
+with an id and, optionally, a name, a description, a persona, instructions,
+skills, a model and an avatar. Write them in a TOML file:
+
+```toml
+coordinator = "cmo"          # optional; the first role leads otherwise
+
+[[roles]]
+id = "cmo"
+name = "CMO"
+description = "Owns the marketing plan and hands out the work"
+persona = "You are the CMO. Brand-first, decisive, allergic to jargon."
+model = "openrouter/anthropic/claude-sonnet-5.5"
+avatar = "📣"
+
+[[roles]]
+id = "seo"
+name = "SEO"
+skills = ["seo-audit"]
+instructions = "Audit page titles and meta descriptions. Report findings with evidence."
+avatar = "https://example.com/seo.png"
+```
+
+```sh
+agentos agents team create --roles roles.toml --prefix acme --non-interactive
+```
+
+The ids become `acme-cmo`, `acme-seo`, ... (no prefix: the role ids). The
+coordinator gets `allow_agents` = every other role and `delegation_mode =
+"prefer"`; the others get `allow_agents = []`. Each workspace gets:
+
+| File | From |
+|---|---|
+| `SOUL.md` | `persona` (default: "You are <name>." and the description) |
+| `AGENTS.md` | `instructions` (default: a short lead or specialist contract); the coordinator's ends with a "Your team" list that AgentOS writes |
+| `IDENTITY.md` | `name`, and `avatar`: an emoji becomes `Emoji:`, an `https://` URL or a workspace image path (`png`, `jpg`, `gif`, `webp`, `svg`) becomes `Avatar:` |
+
+`skills` and `model` go into the agent's `[[agents]]` entry, as `agents add`
+would write them. A role cannot carry tools or `allow_agents`: persona text is
+content, not access. Change those afterwards with `agent.set` (from chat) or
+in the config. The roles are checked the same way from the CLI and from chat:
+
+- ids are lowercase letters, digits, `-` and `_`, at most 40 characters,
+  distinct, and never a path (`../x`, `a/b`), `main` or a device name;
+- `persona` and `instructions` are at most 8 KB each;
+- free text (`name`, `description`, `persona`, `instructions`, `avatar`) that
+  holds a credential is refused, naming the field and never the value;
+- a skill that no installed skill has is refused (when the skill list can be
+  read; otherwise `agentos doctor` reports it as `agents.<id>.unknown_skill`);
+- a model id is checked for shape only; there is no catalog lookup.
+
 ### Delegation mode
 
 `subagents.delegation_mode` tells an agent, in its system prompt, that it works
@@ -376,20 +429,31 @@ can be undone once.
 | Change (`op`) | Fields | What it does |
 |---|---|---|
 | `agent.create` | `agent_id`, `name?`, `role?`, `description?`, `model?` | adds an `[[agents]]` entry; `role` seeds the bundled role files |
-| `team.create` | `prefix?`, `coordinator?` | the four-agent team preset, as `agentos agents team create` |
+| `team.create` | `prefix?`, `coordinator?`, `roles?` | the four-agent team preset, as `agentos agents team create`; with `roles` (2 to 12, see [Custom roles](#custom-roles)) your own team, as `--roles`. Counts as one change whatever its size |
 | `binding.add` | `agent_id`, `match`, `comment?` | routes a chat to an agent |
 | `binding.remove` | `match`, `agent_id?` | stops a route |
 | `agent.set` | `agent_id`, `skills?`, `model?`, `delegation_mode?`, `allow_agents?` | changes an existing agent |
 | `session_access.set` | `visibility?`, `agent_to_agent?`, `allow_pairs?` | changes `[session_access]` |
+| `agent.persona.set` | `agent_id`, `persona?`, `instructions?`, `name?`, `avatar?`, `overwrite?` | writes the agent's `SOUL.md`, `AGENTS.md` and `IDENTITY.md`; a file already there is replaced only with `overwrite: true` |
 
 `match` takes `channel` (required), `account`, `peer_kind` (`direct` or `group`),
-`peer_id`, `guild_id` and `team_id`. A proposal holds at most 10 changes.
+`peer_id`, `guild_id` and `team_id`. A proposal holds at most 10 changes; a
+`team.create` with up to 12 roles is one of them, so a six-role team plus nine
+routes fits in one proposal.
+
+`agent.persona.set` changes no config, so it has no diff rows; the risk notes say
+which files it writes and that Undo leaves them as they are. Like a custom role,
+it carries no tools or `allow_agents`, and it does not by itself make a proposal
+console-only: those rules belong to `agent.set` and are unchanged. Without
+`overwrite`, a proposal that would replace an existing file is refused when it is
+filed. A failed apply puts back every file it replaced.
 
 Filing validates and never writes config by itself; applying does. The change is
 checked against a copy of the config:
 an unknown agent, a taken id, a route another rule already has, an unknown role
 or a field outside the list is refused at once. Free text (`summary`, `name`,
-`description`, `comment`) that holds a credential is refused too; the refusal
+`description`, `comment`, and a role's or `agent.persona.set`'s `persona`,
+`instructions` and `avatar`) that holds a credential is refused too; the refusal
 names the field, never the value. The exact diff and plain-language risk notes are
 computed from the config, not from the agent's words; for example
 `moves telegram group=-100 from main to ops` or `widens session access: visibility
