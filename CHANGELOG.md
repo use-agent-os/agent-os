@@ -146,7 +146,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   The agent waits for the approval inside its reply, but the prompt was only sent once
   the reply had ended, so no buttons appeared until the wait ran out and the command was
   refused; "Allow for this session" could never be pressed. The prompt now goes out as
-  soon as the command asks, once, and the same reply carries on after your press. A
+  soon as the command asks, once, and the same reply carries on after your press; if the
+  chat fails to take it, it is sent again a couple of seconds later. A
   press that answers a waiting command no longer also sends "Approve" / "Deny" as a new
   message (a second, redundant reply) on Telegram, Slack or Discord. A press counts only
   in the chat its prompt was sent to (your DM's prompt pressed from a group was

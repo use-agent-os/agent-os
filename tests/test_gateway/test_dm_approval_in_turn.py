@@ -37,6 +37,7 @@ from agentos.engine.tool_batch import ToolBatchExecutor
 from agentos.engine.tool_projection import _pending_approval_payload
 from agentos.engine.types import ToolResultEvent
 from agentos.gateway import approval_custody as custody
+from agentos.gateway import channel_dispatch as dispatch
 from agentos.gateway import chat_permissions
 from agentos.gateway.approval_queue import get_approval_queue, reset_approval_queue
 from agentos.gateway.channel_dispatch import run_channel_dispatch
@@ -414,6 +415,68 @@ async def test_when_the_wait_runs_out_a_late_press_still_reaches_the_chat(
         await _settled(gw, turns=2)
         assert gw.model.turns[1][0] == "Approve"
         assert get_approval_queue().get(_callback(prompt, "approve")[8:]).approved
+    finally:
+        await _stop(gw)
+
+
+class _FlakyTelegram(_Telegram):
+    """Telegram whose first *failures* approval prompt sends fail, like a 502 would."""
+
+    def __init__(self, failures: int) -> None:
+        super().__init__()
+        self.failures = failures
+        self.failed = 0
+
+    async def _api(self, method: str, payload: dict[str, Any] | None = None) -> Any:
+        text = str((payload or {}).get("text") or "")
+        if method == "sendMessage" and "requires human approval" in text and self.failures:
+            self.failures -= 1
+            self.failed += 1
+            raise RuntimeError("Bad Gateway")
+        return await super()._api(method, payload)
+
+
+async def test_a_prompt_whose_send_failed_is_sent_again_while_the_turn_waits(
+    storage: SessionStorage, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Buttons and the plain-text fallback both fail; the prompt goes out shortly after."""
+    monkeypatch.setattr(dispatch._RuntimeApprovalPrompts, "RETRY_DELAY_S", 0.05)
+    gw = await _gateway(storage, tmp_path, _FlakyTelegram(failures=2), prefix="tg")
+    channel = gw.channel
+    try:
+        channel.enqueue(channel.parse_incoming(_update(OWNER, "delete a.txt", 1)))
+        prompt = await _prompted_while_waiting(gw)
+        assert channel.failed == 2
+
+        await channel._handle_telegram_callback(_press(prompt, "approve"))
+
+        await _settled(gw, turns=1)
+        assert not (gw.workspace / "a.txt").exists()
+        assert gw.model.turns == [("delete a.txt", ["approval_required", "ran"])]
+        assert len(channel.buttons()) == 1  # exactly one prompt, also after the turn
+    finally:
+        await _stop(gw)
+
+
+async def test_a_prompt_that_still_could_not_be_sent_goes_out_by_the_end_of_the_turn(
+    storage: SessionStorage, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every try during the turn fails; the end of the turn sends it, once."""
+    monkeypatch.setattr(dispatch._RuntimeApprovalPrompts, "RETRY_DELAY_S", 30.0)
+    monkeypatch.setattr(shell, "_APPROVAL_RETRY_WAIT_SECONDS", 0.2)
+    # Two failed sends for the first event, two for the call's retry event.
+    gw = await _gateway(storage, tmp_path, _FlakyTelegram(failures=4), prefix="tg")
+    gw.model.approval_wait = 0.2
+    channel = gw.channel
+    try:
+        channel.enqueue(channel.parse_incoming(_update(OWNER, "delete a.txt", 1)))
+
+        await _settled(gw, turns=1)
+        assert gw.model.turns == [("delete a.txt", ["approval_required", "approval_pending"])]
+        await _until(lambda: bool(channel.buttons()), "the approval prompt")
+        assert channel.failed == 4
+        assert len(channel.buttons()) == 1
+        assert (gw.workspace / "a.txt").exists()
     finally:
         await _stop(gw)
 
