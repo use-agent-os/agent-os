@@ -476,7 +476,11 @@ gateway it started, so no unlock is involved; a request that is not yours, or a 
 session, still gets the approval card. See
 [`agents.md`](agents.md#set-up-agents-from-chat).
 
-![Desktop: an Applied card with Undo](assets/setup-approvals/desktop-card-applied-undo-dark.png) The same cards show "Approve here: chat channels can't approve this", who
+![Desktop: an Applied card with Undo](assets/setup-approvals/desktop-card-applied-undo-dark.png)
+
+![Desktop: the same card after Undo](assets/setup-approvals/desktop-card-undone-dark.png)
+
+These two are the desktop renderer in a Chromium browser against a scratch gateway (the Electron shell was not run, and the card reads "in the web console" because that browser presents the operator secret rather than the app's spawn secret). The same cards show "Approve here: chat channels can't approve this", who
 decided a request from a chat, and **Approve from email** (a one-time code, shown
 once). In External mode the Trading Desk also stops writing its own agent
 (`agents.create/update` and its prompt files): that registry is the operator's, so

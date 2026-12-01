@@ -329,6 +329,8 @@ describe('desktop applied card', () => {
       id: 'sp_auto0001',
     })
     expect(screen.getAllByTestId('kept-workspaces')[0]).toHaveTextContent('/w/rc')
+    // The undo reads on the card it undid, not as a second card in the dock.
+    expect(screen.getAllByRole('heading', { name: 'Undone' })).toHaveLength(1)
   })
 
   it('names the paths when the config changed since', async () => {

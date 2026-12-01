@@ -564,7 +564,12 @@ card above. See [`agents.md`](agents.md#set-up-agents-from-chat).
 
 ![The same card after Undo](assets/setup-approvals/web-card-undone-dark.png)
 
-![A browser that stays unlocked: Settings › Approvals lists the remembered browsers](assets/setup-approvals/web-remembered-browsers-dark.png)
+![The same request arriving as a turn another turn queued (`sessions_send`) on the operator's own session: the gateway files it as a pending proposal, and the agent says why it waits](assets/setup-approvals/web-card-queued-turn-pending-dark.png)
+
+![Settings › Approvals after a gateway restart: the browser is still unlocked and listed as remembered, with Forget](assets/setup-approvals/web-remembered-browsers-dark.png)
+
+Screenshots come from a scratch gateway (throwaway state, a scripted stand-in for the model
+that calls the real `tool_search` and `propose_setup` tools).
 
 **What the card also shows.** A request that only the console may decide
 (`requiresConsole`: it widens session access or changes the requesting agent
