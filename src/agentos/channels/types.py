@@ -34,6 +34,17 @@ class Attachment(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+#: Metadata key an adapter sets to ``True`` only when the platform itself proved the
+#: message is a one-to-one direct message from a human in the bot's own workspace:
+#: a Telegram private chat whose id is the sender's, a Slack ``im`` (a ``D``
+#: conversation) from this workspace, a Discord type-1 channel outside any guild,
+#: never a bot or webhook. ``is_group: False`` is not that proof (a Slack
+#: multi-person DM, an uncached Discord channel and an unknown Telegram chat type
+#: all read as not a group). Absent means unproven; only a proven message can be
+#: your own direct message (``agentos.tools.authority.owner_dm``).
+DIRECT_1TO1_METADATA_KEY = "is_direct_1to1"
+
+
 class IncomingMessage(BaseModel):
     """Normalized inbound message from any channel.
 
@@ -50,6 +61,8 @@ class IncomingMessage(BaseModel):
     - ``interaction_type``: explicit native interaction kind, such as
       ``slash_command``.
     - ``is_group``: bool consumed by ``ChannelManager`` for session keys.
+    - ``is_direct_1to1``: ``True`` only when the platform proved a one-to-one
+      direct message (:data:`DIRECT_1TO1_METADATA_KEY`).
     - ``dm_thread_scoped``: bool opt-in for adapters whose DM surface is
       itself threaded (email). When true, ``ChannelManager`` appends
       ``native_thread_id`` to the DM session key so each thread is its own

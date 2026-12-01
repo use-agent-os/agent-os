@@ -41,6 +41,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   name `acp.permission_mode = "approve-reads"` as the low-noise ACP mode for your own team.
   See [`docs/agents.md`](docs/agents.md#the-whole-team-at-once)
   ([#4125](https://github.com/use-agent-os/agent-os/issues/4125)).
+- **Your own direct message counts as you.** On Telegram, Slack and Discord, a direct
+  message from one sender listed in that channel entry's `setup_approvers` (admitted by the
+  channel, a one-to-one chat the platform itself proves — never a Slack multi-person DM, a
+  Slack Connect sender from another workspace, a Telegram edit, a Discord group DM, a bot or
+  a webhook —, not a merged batch of several senders, not work another turn started) now gets
+  your console's trust: a warned command (`rm`, `pip install`, a write outside the
+  workspace) asks with **Approve** / **Deny** buttons in that chat instead of failing as
+  unattended, `agents_list`, `subagents` and ACP harnesses work there (harness prompts
+  arrive as buttons in the chat), and the work it starts counts as started by you, under
+  the same ceilings. New `permissions.owner_dm_mode` = `"on"` (default, asks) |
+  `"bypass"` (does not ask; also lets your DM's setup requests apply at once) | `"off"`.
+  It never runs above `permissions.default_mode` (a session `/elevated` mode does not lift
+  it), cron jobs created from the chat keep the chat rules however many `sessions_send` hops
+  later, and the chat cannot run, edit or remove a script, elevated or delegating job.
+  **If you listed someone in `setup_approvers` only to approve setup
+  cards, their direct message now gets this trust too: list only yourself, or set
+  `owner_dm_mode = "off"` to keep the old behaviour.** Groups, other senders' DMs, email,
+  and queued or woken turns are unchanged; `requiresConsole` proposals still wait for the
+  console, and an agent or an unproved console cannot change `setup_approvers` or
+  `owner_dm_mode`. See
+  [`docs/approvals-and-permissions.md`](docs/approvals-and-permissions.md#your-own-direct-message)
+  ([#4121](https://github.com/use-agent-os/agent-os/issues/4121)).
 - **Custom agent teams from chat.** `team.create` in `propose_setup` takes `roles`: 2 to 12
   roles, each with an id and optional name, description, persona, instructions, skills, model
   and avatar. The coordinator (the first role, or `coordinator`) may hand work to every other
@@ -72,6 +94,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   ([#4112](https://github.com/use-agent-os/agent-os/issues/4112)).
 
 ### Fixed
+- **Approve / Deny buttons reach a chat turn that runs on the gateway's task runtime.** In a
+  running gateway every chat turn runs there, and a tool's pending approval in a chat turn
+  was only sent as buttons on the in-process turn path, so the prompt never reached the
+  chat. It now goes out once the turn ends, once per approval. On Telegram an approval
+  prompt no longer goes out with the chat id as its forum topic (`message_thread_id`).
 - **Scheduled-job delegation, elevation and scripts are yours alone, on every path.**
   `cron.add` / `cron.update` now refuse a connection bound to an agent (an agent's shell
   running `agentos cron add --delegation`, or one that proves no owner secret) with

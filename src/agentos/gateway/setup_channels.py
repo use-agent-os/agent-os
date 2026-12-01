@@ -317,6 +317,15 @@ class SetupChannelApprovals:
         entry = self._entry(channel)
         return entry is not None and self._is_approver(entry, sender_id)
 
+    def verifies_sender(self, channel: str) -> bool:
+        """Whether the channel entry *channel*'s platform authenticates the sender id.
+
+        Telegram, Slack and Discord name the sender themselves; an email ``From`` is
+        whatever the message says. Only the first can make a direct message your own.
+        """
+        entry = self._entry(channel)
+        return entry is not None and entry.type in SETUP_BUTTON_CHANNEL_TYPES
+
     def has_approvers(self, channel: str) -> bool:
         """Whether the channel entry *channel* lists any ``setup_approvers``."""
         return self._entry(channel) is not None

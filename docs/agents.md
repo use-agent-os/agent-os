@@ -396,8 +396,10 @@ filed; the agent cannot ask for it, and nothing it writes is read.
    sandbox, no tool allowlist or policy narrowing the session, `exec_command` not
    denied, no workspace lockdown or write-deny globs, and no restricting authority
    ceiling from a turn that started this one. When this cannot be established the
-   session counts as restricted. In a chat DM, exec needs approval unless you set
-   `/elevated bypass` in that chat first.
+   session counts as restricted. In your own direct message exec asks first under
+   `permissions.owner_dm_mode = "on"` (the default); set it to `"bypass"` for your
+   DM's requests to apply at once (see
+   [Your own direct message](approvals-and-permissions.md#your-own-direct-message)).
 
    This is a check on *who may ask*, not a claim that a shell could do the same.
    `bypass` skips approval prompts but keeps the sensitive-path floor (the config file,
@@ -417,8 +419,8 @@ filed; the agent cannot ask for it, and nothing it writes is read.
 | Where the request came from | Decision | Why |
 |---|---|---|
 | Console unlocked in this browser, desktop app, or CLI (full access) | applied | you, proved by the gateway |
-| Your direct message, a `setup_approvers` sender, with `/elevated bypass` | applied (not a console-only change) | you, in the chat you approve from |
-| The same DM without full exec | pending | a chat turn's exec asks first; unknown is restricted |
+| Your direct message, a `setup_approvers` sender, with `permissions.owner_dm_mode = "bypass"` | applied (not a console-only change) | you, in the chat you approve from |
+| The same DM with `owner_dm_mode` `"on"` (the default) or `"off"` | pending | exec there asks first, or is off; unknown is restricted |
 | Console-only change (own access, session access) from the console, desktop or CLI | pending; applied with `auto_apply = "all"` | one click, unless you opted in |
 | Console-only change from a chat DM | pending, always | those need the console |
 | Several messages merged into one turn (a chat debounce window, a `collect` queue) from more than one sender, or with different origins | pending | the merged text is nobody's own request |
@@ -671,6 +673,14 @@ A scheduled turn works alone by default. To run a team on a schedule, schedule
 its coordinator with `--delegation`: the turn may then start the agents in its
 `allow_agents` and wait for their results inside the run. See
 [`scheduling.md`](scheduling.md#delegate-to-subagents).
+
+You can drive a team from your phone too. Your own direct message with the bot
+(a sender listed in that channel entry's `setup_approvers`) gets the console's
+tools for this, `agents_list`, `subagents` and coding agents included, and the
+agents it starts count as started by you, under the same tool, elevation and
+sandbox limits as your message. A subagent's or coding agent's approval prompt
+comes back to that chat with **Approve** / **Deny** buttons. See
+[Your own direct message](approvals-and-permissions.md#your-own-direct-message).
 
 Each channel entry answers as one agent, its `agent_id` (default `main`).
 Bindings can send part of a channel's traffic to another agent; see

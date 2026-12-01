@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from agentos.channels.types import IncomingMessage
+from agentos.channels.types import DIRECT_1TO1_METADATA_KEY, IncomingMessage
 from agentos.gateway import channel_dispatch
 from agentos.gateway._debounce import _DefaultDebounceCoordinator
 from agentos.gateway.routing import build_channel_route_envelope, build_web_route_envelope
@@ -42,9 +42,9 @@ def _approvers(monkeypatch: pytest.MonkeyPatch, approvers: list[str]) -> None:
 
 
 def _msg(sender: str, text: str) -> IncomingMessage:
-    return IncomingMessage(
-        sender_id=sender, channel_id="42", content=text, metadata={"is_group": False}
-    )
+    # Telegram proves a one-to-one DM only in the sender's own private chat ("42").
+    metadata = {"is_group": False, DIRECT_1TO1_METADATA_KEY: sender == "42"}
+    return IncomingMessage(sender_id=sender, channel_id="42", content=text, metadata=metadata)
 
 
 async def _debounced(messages: list[IncomingMessage]) -> Any:
@@ -76,7 +76,9 @@ async def test_a_batch_from_one_approver_is_still_the_operators(monkeypatch) -> 
     combined = await _debounced([_msg("42", "one"), _msg("42", "two")])
 
     assert combined.sender_ids == frozenset({"42"})
-    assert _admit(combined) == OperatorOrigin("channel_dm", "setup_approvers", "tg", "42", "42")
+    assert _admit(combined) == OperatorOrigin(
+        "channel_dm", "setup_approvers", "tg", "42", "42", verified_sender=True
+    )
 
 
 async def test_a_batch_with_another_sender_is_nobodys_own_request(monkeypatch) -> None:
