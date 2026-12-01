@@ -319,6 +319,18 @@ describe('desktop applied card', () => {
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
   })
 
+  it('offers no Undo for a proposal that only wrote persona files', () => {
+    standing(true)
+    mount(
+      applied({
+        changes: [],
+        operations: [{ op: 'agent.persona.set', agent_id: 'ops', persona: 'Dry.' }],
+      }),
+    )
+    expect(screen.getByRole('heading', { name: 'Applied' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+  })
+
   it('offers the restart when the change needs one', async () => {
     standing(true)
     vi.useRealTimers()

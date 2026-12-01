@@ -307,12 +307,17 @@ export function autoApplied(proposal: SetupProposal): AutoApplied | null {
   return { origin: by.origin ?? null }
 }
 
-/** Whether Undo is offered: an applied, ordinary proposal nobody undid yet. */
+/**
+ * Whether Undo is offered: an applied, ordinary proposal nobody undid yet that changed some
+ * config. One that only wrote an agent's workspace files (`agent.persona.set`) has no Undo:
+ * the gateway refuses it, since undoing would change nothing.
+ */
 export function canUndo(proposal: SetupProposal): boolean {
   return (
     proposal.status === 'applied' &&
     (proposal.kind ?? 'proposal') === 'proposal' &&
-    !proposal.revertedBy
+    !proposal.revertedBy &&
+    proposal.changes.length > 0
   )
 }
 

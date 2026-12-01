@@ -255,9 +255,14 @@ def _auto_notice(row: dict[str, Any], *, for_agent: bool) -> str:
             if for_agent
             else f"AgentOS: {body}"
         )
+    undo = (
+        f"To undo it, press Undo in the console or ask to undo proposal {pid}."
+        if row.get("changes")
+        else "It only wrote workspace files, so it has no Undo."
+    )
     body = (
         f"setup proposal {pid} was applied at once at your request ({count} change(s)).{restart} "
-        f"To undo it, press Undo in the console or ask to undo proposal {pid}."
+        + undo
     )
     if for_agent:
         return f"AgentOS notice, not a request: {body} Tell the user the outcome."
@@ -811,6 +816,14 @@ class SetupProposalService:
                 f"proposal {original_id} is {original['status']}; only an applied one can be "
                 "undone",
                 details={"status": original["status"]},
+            )
+        if not original.get("changes"):
+            # Only workspace files (agent.persona.set): an undo would change nothing
+            # and still say it was reverted.
+            raise SetupProposalError(
+                "not_revertable",
+                f"proposal {original_id} changed no config, only an agent's workspace files; "
+                "Undo cannot put those back. Ask for the persona or instructions you want instead",
             )
         if original.get("reverted_by"):
             raise SetupProposalError(

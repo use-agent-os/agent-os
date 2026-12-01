@@ -450,7 +450,9 @@ can be undone once.
 routes fits in one proposal.
 
 `agent.persona.set` changes no config, so it has no diff rows; the risk notes say
-which files it writes and that Undo leaves them as they are. Like a custom role,
+which files it writes and that Undo leaves them as they are. A proposal that only
+sets personas leaves `config.toml` untouched when applied and has no Undo (the
+gateway refuses it with `not_revertable`); file another persona change instead. Like a custom role,
 it carries no tools or `allow_agents`. `AGENTS.md` and `SOUL.md` are the agent's
 system prompt, so it is decided like `agent.set`: only in the console when it
 targets the requesting agent itself, or when it overwrites (`overwrite: true`) the

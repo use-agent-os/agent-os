@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -12,6 +13,7 @@ from agentos.agents.registry import AgentRegistry
 from agentos.gateway import setup_proposals as sp
 from agentos.gateway.config import GatewayConfig
 from agentos.session.storage import SessionStorage
+from agentos.tools.builtin.setup import _applied_reply
 
 OPERATOR = sp.Decider(conn_id="console-1", surface="control")
 
@@ -242,3 +244,41 @@ async def test_persona_set_on_main_is_refused_with_a_clear_reason(env) -> None:
         with pytest.raises(sp.SetupProposalError, match="cannot change main") as caught:
             await _file(env, [{"op": "agent.persona.set", "agent_id": agent_id, "persona": "x"}])
         assert caught.value.code == "invalid_operation"
+
+
+async def test_a_persona_only_proposal_writes_no_config_and_has_no_undo(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    writes: list[set[str]] = []
+    monkeypatch.setattr(
+        "agentos.gateway.config_persist.persist_config",
+        lambda config, explicit_paths=None: writes.append(set(explicit_paths or ())),
+    )
+    view = await _file(env, [{"op": "agent.persona.set", "agent_id": "ops", "persona": "Dry."}])
+
+    applied = await _approve(env, view)
+
+    assert applied["status"] == "applied"
+    assert (env.root / "ops-ws" / "SOUL.md").read_text(encoding="utf-8") == "Dry.\n"
+    # Nothing in the config changed, so the file (and its backups) is left alone.
+    assert writes == []
+    with pytest.raises(sp.SetupProposalError, match="changed no config") as caught:
+        await env.service.revert(applied["id"], decider=OPERATOR)
+    assert caught.value.code == "not_revertable"
+    with pytest.raises(sp.SetupProposalError, match="changed no config"):
+        await env.service.propose_revert(
+            applied["id"], agent_id="main", session_key="agent:main:main", caller_kind="web"
+        )
+    # A proposal that also changes config still writes it once, and its Undo still works.
+    team = await _approve(env, await _file(env, [TEAM]))
+    assert len(writes) == 1
+    assert (await env.service.revert(team["id"], decider=OPERATOR))["status"] == "applied"
+
+
+def test_the_tool_reply_offers_no_undo_for_a_persona_only_proposal() -> None:
+    view = {"id": "sp_1", "status": "applied", "summary": "s", "changes": [], "result": {}}
+    reply = json.loads(_applied_reply(view, {}))
+
+    assert "undo" not in reply
+    assert "there is no Undo" in reply["instruction"]
+    assert "no Undo" in sp._auto_notice({**view, "status": "applied"}, for_agent=True)

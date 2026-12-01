@@ -850,7 +850,8 @@ Ask for anything missing (a model, the skills), then:
 To change an existing agent's persona ("make the ops agent sound friendlier"), file one
 `{"op": "agent.persona.set", "agent_id": "ops", "persona": "...", "overwrite": true}`: it
 rewrites `SOUL.md`; without `overwrite` an existing file is refused. Overwriting an existing
-agent's files, or changing your own, is decided only in the console. `main` cannot be changed
+agent's files, or changing your own, is decided only in the console. A persona-only proposal
+has no Undo: to go back, file the old text again. `main` cannot be changed
 this way.
 
 **"Give the writer only the docs skills."** Take the skill names from `agentos skills list`;

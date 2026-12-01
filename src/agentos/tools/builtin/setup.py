@@ -230,7 +230,9 @@ def _applied_reply(view: dict[str, Any], auto: dict[str, Any]) -> str:
         "changes": _change_lines(view.get("changes") or []),
         "restart_required": restart,
     }
-    if not is_undo:
+    # A proposal that changed no config (only an agent's persona files) has nothing to undo.
+    files_only = not is_undo and not view.get("changes")
+    if not is_undo and not files_only:
         reply["undo"] = {"how": "call propose_setup with undo set to this proposal_id"}
     if kept:
         reply["kept_workspaces"] = sorted(kept.values())
@@ -240,6 +242,12 @@ def _applied_reply(view: dict[str, Any], auto: dict[str, Any]) -> str:
         instruction = (
             "Applied: the earlier change was undone." + tail + " Tell the user in one or two "
             "sentences what was reverted."
+        )
+    elif files_only:
+        instruction = (
+            "Applied at once because the gateway owner asked for it themself." + tail + " Tell the "
+            "user in one or two sentences what was written. It only wrote workspace files, so "
+            "there is no Undo; another persona change can replace them."
         )
     else:
         instruction = (
