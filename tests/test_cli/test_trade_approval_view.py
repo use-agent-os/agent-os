@@ -10,9 +10,10 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import pytest
 from typer.testing import CliRunner
 
-from agentos.cli import trade_cmd
+from agentos.cli import gateway_rpc, trade_cmd
 from tests.test_cli.test_trade_cmd import TOKENS, WALLET, _FakeClient, _order, client
 
 __all__ = ["client"]
@@ -88,8 +89,9 @@ def test_two_recipients_sharing_their_ends_render_differently(client: _FakeClien
 
 def test_approve_without_a_yes_off_a_terminal_sends_nothing(client: _FakeClient) -> None:
     client.payloads["trading.orders.get"] = {"order": _send()}
-    result = runner.invoke(trade_cmd.app, ["approve", "ord-1"], input="")
-    assert result.exit_code != 0
+    result = runner.invoke(trade_cmd.app, ["approve", "ord-1"], input="y\n")
+    assert result.exit_code == 2
+    assert "--yes" in result.output
     assert client.calls_to("trading.orders.approve") == []
     # What would have been approved was on screen before the question.
     assert RECIPIENT in result.output and TOKENS["USDC"]["address"] in result.output
@@ -99,7 +101,11 @@ def test_approve_without_a_yes_off_a_terminal_sends_nothing(client: _FakeClient)
     assert client.calls_to("trading.orders.approve") == []
 
 
-def test_approve_shows_then_confirms_then_sends_the_digest(client: _FakeClient) -> None:
+def test_approve_shows_then_confirms_then_sends_the_digest(
+    client: _FakeClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The runner's input stands in for a terminal: off one, the question is not asked.
+    monkeypatch.setattr(gateway_rpc, "_stdin_isatty", lambda: True)
     client.payloads["trading.orders.get"] = {"order": _send()}
     declined = runner.invoke(trade_cmd.app, ["approve", "ord-1"], input="n\n")
     assert declined.exit_code != 0 and client.calls_to("trading.orders.approve") == []
@@ -113,7 +119,10 @@ def test_approve_shows_then_confirms_then_sends_the_digest(client: _FakeClient) 
 
 def test_approving_a_batch_leg_shows_every_leg_and_binds_the_batch(
     client: _FakeClient,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # The runner's input stands in for a terminal: off one, the question is not asked.
+    monkeypatch.setattr(gateway_rpc, "_stdin_isatty", lambda: True)
     legs = [
         {"orderId": "ord-1", "recipient": RECIPIENT, "amount": "1", "valueUsd": 1.0},
         {"orderId": "ord-2", "recipient": TWIN_RECIPIENT, "amount": "450", "valueUsd": 450.0},

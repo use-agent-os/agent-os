@@ -1246,7 +1246,7 @@ agentos trade swap  --chain base --in USDC --out ETH --amount 20 --client-id dca
 agentos trade swap  --chain base --in ETH --out USDC --amount 0.01 --expected-out-raw <quote.expectedOutRaw> --min-out-raw <quote.minOutRaw>   # pin the fill to the quote shown; worse than 2× slippage → trading.price_moved
 agentos trade orders [--status awaiting_approval] [--wallet <addr>] [--kind swap|send|revoke|bridge|lp_collect|lp_remove|lp_add] [--limit N]
 agentos trade order <id> --wait --wait-seconds 600 / reject <id> [--reason <text>]   # --wait-seconds without --wait returns at once; a parked multisend leg also lists every leg of its batch
-agentos trade approve <id> [--yes] [--json]   # owner-only: shows the order in full (token contracts + verified mark, full recipient and wallet, chain, value; a multisend leg lists EVERY leg and the total — one approval runs them all), then asks; --yes skips the question and is required with --json; sends the digest of what was shown, so an order that changed meanwhile is refused (trading.approval_changed)
+agentos trade approve <id> [--yes] [--json]   # owner-only: shows the order in full (token contracts + verified mark, full recipient and wallet, chain, value; a multisend leg lists EVERY leg and the total — one approval runs them all), then asks; --yes skips the question and is required with --json or when stdin is not a terminal (exit 2 otherwise); sends the digest of what was shown, so an order that changed meanwhile is refused (trading.approval_changed)
 agentos trade send --chain base --token USDC --to <addr> --amount 25 [--wallet <addr>] [--note <text>] [--client-id <id>] [--wait] [--wait-seconds 1..900] [--as-agent]
 agentos trade send --chain base --token ETH --to <a> --to <b> --usd 5        # multisend: one batch, $5 of ETH to each
 agentos trade send --chain base --token USDC --to <a>=10 --to <b>=20 --file recipients.txt   # ADDR=AMOUNT per --to; file lines 'ADDR' or 'ADDR,AMOUNT'
@@ -1795,7 +1795,7 @@ agentos config set session_access.visibility tree   # agents' session tools: all
 agentos cron list
 agentos cron add --every 1h --text "Summarize important updates" --name hourly-summary
 agentos cron status <job-id>
-agentos cron run <job-id> -y --json     # run now; may post into a live session
+agentos cron run <job-id> -y --json     # run now; may post into a live session; without -y it asks on a terminal, and exits 2 when stdin is not one
 agentos cron remove <job-id> -y --json
 agentos cron runs <job-id>
 agentos cron output <job-id>

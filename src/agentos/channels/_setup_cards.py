@@ -16,11 +16,12 @@ carries no agent text at all; Discord gets the agent text inside a code block,
 with backticks removed and ``allowed_mentions`` empty. All of them break the
 sequences a client turns into a mention, a hashtag or a link (:func:`defang`).
 
-Nothing on the card is cut. Each operation field is its own line, in full. When the
+Nothing you are asked to approve is cut. Each operation field is its own line, in full. When the
 whole card would not fit a platform's limit, or when the proposal can only be decided in
 the console (``requiresConsole``), the card carries no Approve or Deny button and says
 where to go instead: an Approve button next to text the operator cannot read in full is
-what the card exists to prevent.
+what the card exists to prevent. A closed card adds one bounded line naming the agents the
+proposal created (:func:`created_agents_line`).
 
 This module builds payloads. It sends nothing and holds no state.
 """
@@ -50,6 +51,10 @@ ZWSP = "\u200b"
 TELEGRAM_TEXT_LIMIT = 4096
 SLACK_SECTION_LIMIT = 3000
 DISCORD_CONTENT_LIMIT = 2000
+
+#: How many created agents a closed card names, and how much of each id it shows.
+CREATED_AGENTS_SHOWN = 12
+CREATED_AGENT_ID_CHARS = 64
 
 CONSOLE_ONLY_LINE = (
     "This proposal cannot be approved from chat: it changes an agent's own access or "
@@ -183,6 +188,31 @@ def _team_lane_lines(view: dict[str, Any], operation: dict[str, Any]) -> list[st
     return lines
 
 
+def created_agents_line(view: dict[str, Any]) -> str | None:
+    """``Created agents (6): cmo, …`` for an applied proposal; ``None`` when it made none.
+
+    Read from the stored diff (an ``agents.<id>`` row with no *before*), never from the
+    summary. A closed card is a receipt, so this one line is bounded: the first
+    :data:`CREATED_AGENTS_SHOWN` ids, each at most :data:`CREATED_AGENT_ID_CHARS` long,
+    then how many more there are.
+    """
+    if view.get("status") != "applied" or view.get("kind") == "revert":
+        return None
+    created: list[str] = []
+    for change in view.get("changes") or []:
+        if not isinstance(change, dict) or change.get("before") is not None:
+            continue
+        kind, _, agent = str(change.get("path") or "").partition(".")
+        if kind == "agents" and agent and "." not in agent:
+            created.append(agent)
+    if not created:
+        return None
+    shown = [sanitize(agent)[:CREATED_AGENT_ID_CHARS] for agent in created[:CREATED_AGENTS_SHOWN]]
+    more = len(created) - len(shown)
+    tail = f", and {more} more (see the AgentOS console)" if more else ""
+    return f"Created agents ({len(created)}): {', '.join(shown)}{tail}."
+
+
 def _expiry(expires_at_ms: Any) -> str:
     try:
         moment = datetime.fromtimestamp(int(expires_at_ms) / 1000, tz=UTC)
@@ -240,6 +270,9 @@ def build_card_text(
     if short:
         facts.append(f"Risk notes: {len(risks)}")
     pending = decision_line is None
+    created = None if pending else created_agents_line(view)
+    if created:
+        facts.append(created)
     if not pending:
         intro = "This proposal is closed. The buttons are gone."
     elif short:
@@ -508,6 +541,7 @@ __all__ = [
     "button_token",
     "carries_setup_token",
     "closed_plain_text",
+    "created_agents_line",
     "decision_line",
     "defang",
     "format_operation_lines",

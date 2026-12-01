@@ -122,3 +122,21 @@ def test_non_dict_payload_is_left_alone(run_payload) -> None:
     run_payload("ok")  # type: ignore[arg-type]
 
     assert _invoke("job-1", json_output=False) == 0
+
+
+def test_cron_run_without_yes_off_a_terminal_fails_fast_before_any_gateway_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A piped ``cron run`` used to wait on a question nobody could answer."""
+    from typer.testing import CliRunner
+
+    def _no_gateway(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("the gateway was called without a confirmation")
+
+    monkeypatch.setattr(cron_cmd, "run_gateway_sync", _no_gateway)
+
+    result = CliRunner().invoke(cron_cmd.cron_app, ["run", "job-1"], input="y\n")
+
+    assert result.exit_code == 2
+    assert "--yes" in result.output
+    assert "Run cron job" not in result.output

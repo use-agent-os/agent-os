@@ -27,6 +27,15 @@ def set_agent_registry(registry: object | None) -> None:
     _agent_registry = registry
 
 
+def agent_display_name(agent_id: str) -> str | None:
+    """The name ``agents.list`` shows for *agent_id*; ``None`` if unknown or before boot."""
+    getter = getattr(_agent_registry, "get_agent_name", None)
+    if not callable(getter):
+        return None
+    name = getter(agent_id)
+    return name if isinstance(name, str) and name else None
+
+
 def _get_agent_registry() -> object:
     if _agent_registry is None:
         raise ToolError("Agent registry not available")

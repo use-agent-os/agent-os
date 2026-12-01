@@ -79,6 +79,17 @@ class _SynthesisStreamCollector:
         return self._done_text
 
 
+#: Sent to the chat when the turn that was to answer with the subagents'
+#: results broke. Fixed wording: an error message can echo a subagent's words.
+WAKE_FAILED_NOTICE = (
+    "The subagents finished, but the answer with their results could not be written. "
+    "Ask again in this chat to get them."
+)
+#: Ends of that turn nobody chose: a stop (``cancelled``) is answered where it
+#: was asked, and a restart (``abandoned``) has its own recovery.
+_UNANSWERED_STATUSES = frozenset({AgentTaskStatus.FAILED.value, AgentTaskStatus.TIMEOUT.value})
+
+
 class BackgroundCompletionManager:
     """Bridge completed subagent groups back to every user-facing entry point.
 
@@ -453,6 +464,15 @@ class BackgroundCompletionManager:
 
         synthesis_status = _status_value(getattr(record, "status", None))
         if synthesis_status != AgentTaskStatus.SUCCEEDED.value:
+            if synthesis_status in _UNANSWERED_STATUSES:
+                # The chat got no completion notice (the answer was to come
+                # from this turn), so it is told the answer is not coming.
+                await self._deliver_channel_final(
+                    group_id=self.group_id(parent_session_key, parent_task_id),
+                    parent_session_key=parent_session_key,
+                    content=WAKE_FAILED_NOTICE,
+                    delivery_target=delivery_target,
+                )
             await self._emit_terminal_failure(
                 parent_session_key=parent_session_key,
                 parent_task_id=parent_task_id,

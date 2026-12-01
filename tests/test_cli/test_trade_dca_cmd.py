@@ -17,7 +17,7 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
-from agentos.cli import trade_cmd
+from agentos.cli import gateway_rpc, trade_cmd
 from agentos.cli.output import emit_error
 from agentos.tools.builtin.artifacts import INLINE_ARTIFACT_MARKER_RE, INLINE_ARTIFACT_MIME_PREFIX
 
@@ -527,8 +527,12 @@ def test_list_table_leads_with_the_name(client: _Client) -> None:
     assert "$60.00 / $300.00" in active
 
 
-def test_approve_shows_the_mandate_and_asks_first(client: _Client) -> None:
+def test_approve_shows_the_mandate_and_asks_first(
+    client: _Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """WAL-08: an automation approval is never a bare id sent blind."""
+    # The runner's input stands in for a terminal: off one, the question is not asked.
+    monkeypatch.setattr(gateway_rpc, "_stdin_isatty", lambda: True)
     client.responses["trading.dca.get"] = _fixture("mandate-awaiting")
     declined = runner.invoke(trade_cmd.app, ["dca", "approve", MID], input="")
     assert declined.exit_code != 0
