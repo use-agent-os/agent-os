@@ -953,11 +953,14 @@ agentos agents bindings --json
 # it, paste it or send it anywhere. The unlocked browser is remembered (30 days after its last use,
 # `[setup] console_remember_days`; listed in Settings > Approvals). Without an unlock the console
 # reads proposals but cannot decide them or edit agents, routes and session access.
-# `[setup] auto_apply = "operator"` (default) applies the operator's own setup requests at once;
-# "never" keeps approval for every change. Both are operator-only settings.
+# `[setup] auto_apply = "operator"` (default) applies the operator's own setup requests at once,
+# except changes to an agent's own access or session_access, which stay a pending card (one click);
+# "all" applies those too (never from a chat DM); "never" keeps approval for every change. The
+# gateway announces every automatic apply itself. Both settings are operator-only; a remembered
+# browser is unlocked again at most 90 days after the unlock (console_remember_days is 1-90).
 agentos console            # the console link, no secret
 agentos console --unlock   # the unlock link (operator only; printed, never opened: --open is refused with it)
-agentos console --lock-all # forget every remembered console browser (operator only)
+agentos console --lock-all # forget every remembered console browser (operator only; works with the gateway stopped)
 # Which sessions agents' session tools reach (operator CLI/web exempt), and
 # which agents may spawn/message each other. Defaults are fully open:
 agentos config set session_access.visibility tree   # all|agent|tree|self

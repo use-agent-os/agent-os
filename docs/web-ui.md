@@ -530,21 +530,36 @@ database, with when it was created and last used, and a name such as "Chrome on
 Linux"), and the browser keeps the proof in `localStorage`, so closing the tab,
 opening another one or restarting the gateway does not lock it again. It stays
 unlocked until **30 days after its last use** (each connect slides that forward;
-`[setup] console_remember_days` changes it, 1 to 365). The unlock bar then says **This
+`[setup] console_remember_days` changes it, 1 to 90), and never longer than **90 days
+after you unlocked it**: after that the browser asks to be unlocked again however often
+it is used. At most 32 browsers are remembered; a new one replaces the least recently
+used. The unlock bar then says **This
 browser is remembered** with **Forget**, and **Settings › Approvals** lists every
 remembered browser (this one marked, last used, remembered until) with a **Forget** for
-each. `agentos console --lock-all` forgets all of them. An agent's connection can
-neither present, list nor forget them.
+each. `agentos console --lock-all` forgets all of them, and works while the gateway is
+stopped too (it then deletes the stored proofs from the gateway's database). An agent's
+connection can neither present, list nor forget them.
 
 **The trade-off, plainly:** a remembered browser's storage can be read by any process
 running as the same OS user, and while its proof is valid that is the operator's standing
-on this gateway: it can approve proposals, edit agents and routes, and undo changes. Forget
-the browser on a shared or untrusted account, and do not remember one you would not
-hand your `operator.secret` to.
+on this gateway: it can approve proposals, edit agents and routes, and undo changes. That
+includes a detached process of your user that is not a descendant of an agent's exec: the
+gateway recognizes an agent by its token, its process tree and its exec window, so a
+process an agent left running after those end looks like you. Forget the browser on a
+shared or untrusted account, and do not remember one you would not hand your
+`operator.secret` to.
+
+The console's own origin also serves downloads (artifacts, attachments, the legacy
+`/api/v1/...` routes and download tickets). Audited: every one is sent as an
+`attachment` with `Content-Security-Policy: default-src 'none'; sandbox` and
+`X-Content-Type-Options: nosniff`, so a file an agent published cannot run as a page
+next to the console and read its storage; the legacy session-key routes had no CSP or
+`nosniff` before and now do. Nothing else on that origin serves agent-chosen content.
 
 Settings › Approvals also holds **Setup requests from chat**: **Apply my own setup
-requests at once** (`[setup] auto_apply`, `operator` or `never`) and how long a browser
-stays remembered.
+requests at once** (`[setup] auto_apply`: `operator`, `all` or `never`) and how long a
+browser stays remembered. With `operator`, a change to an agent's own access, or one that
+widens session access, still shows as a pending card with one click to approve.
 
 ![The same Inbox after opening the single-use link: the bar is gone and the cards can be decided](assets/setup-approvals/web-inbox-unlocked-by-link-dark.png)
 

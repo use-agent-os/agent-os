@@ -333,13 +333,14 @@ class SetupConfig(BaseModel):
     access, or widens session access), which stays a pending card. ``"all"`` also applies
     those from a console, desktop or CLI turn (never from a chat direct message).
     ``"never"`` keeps approval for every change. ``console_remember_days`` is how long a browser the
-    operator unlocked stays remembered without being used (sliding).
+    operator unlocked stays remembered without being used (sliding); a remembered browser is
+    unlocked again at the latest 90 days after it was unlocked.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     auto_apply: Literal["operator", "all", "never"] = "operator"
-    console_remember_days: int = Field(default=30, ge=1, le=365)
+    console_remember_days: int = Field(default=30, ge=1, le=90)
 
 
 class TaskRuntimeConfig(BaseModel):

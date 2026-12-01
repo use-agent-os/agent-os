@@ -12,7 +12,8 @@ refuses to mint one from an agent's session, for a remote gateway, or when the g
 reachable as the operator.
 
 ``--lock-all`` revokes every console session proof (``operator.session.revoke_all``) under the
-same operator-only conditions.
+same operator-only conditions. When no gateway answers on this machine it deletes the stored
+proof rows itself, so a remembered browser stays locked after the next start.
 """
 
 from __future__ import annotations
@@ -87,11 +88,55 @@ def _mint_nonce(gateway_url: str | None, config_path: str | Path | None) -> tupl
     return nonce, int(payload.get("expiresInMs") or 0) // 1000
 
 
+def _gateway_listening(gateway_url: str | None, config_path: str | Path | None) -> bool:
+    """Whether something accepts connections at the gateway's address (a plain TCP probe)."""
+    import socket
+
+    from agentos.cli.gateway_rpc import _target_gateway_url
+
+    parsed = urlparse(_target_gateway_url(gateway_url=gateway_url, config_path=config_path))
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port or (443 if parsed.scheme in {"wss", "https"} else 80)
+    try:
+        with socket.create_connection((host, port), timeout=1.0):
+            return True
+    except OSError:
+        return False
+
+
+def _lock_all_offline(config_path: str | Path | None) -> int:
+    """Delete every stored console proof from ``sessions.db`` (the gateway is not running)."""
+    import sqlite3
+
+    from agentos.onboarding.config_store import load_config
+    from agentos.paths import default_agentos_home
+
+    state_dir = load_config(config_path).state_dir
+    db = Path(state_dir) if state_dir else default_agentos_home() / "state"
+    db = db / "sessions.db"
+    if not db.exists():
+        return 0
+    with sqlite3.connect(db) as conn:
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'operator_proofs'"
+        ).fetchone()
+        if exists is None:
+            return 0
+        return conn.execute("DELETE FROM operator_proofs").rowcount
+
+
 def _lock_all(gateway_url: str | None, config_path: str | Path | None) -> None:
     """Revoke every console session proof and unspent nonce."""
     from agentos.cli.gateway_rpc import run_gateway_sync
 
     _require_local_operator(gateway_url, config_path)
+    if not _gateway_listening(gateway_url, config_path):
+        removed = _lock_all_offline(config_path)
+        typer.echo(
+            f"The gateway is not running: removed {removed} remembered console session(s) "
+            "from its database."
+        )
+        return
 
     async def _call(client: Any) -> Any:
         return await client.call("operator.session.revoke_all", {})

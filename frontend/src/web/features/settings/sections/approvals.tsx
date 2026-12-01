@@ -381,7 +381,7 @@ export function ApprovalsSection() {
           path="setup.auto_apply"
           label={t('webSetup.autoApplyLabel')}
           help={t('webSetup.autoApplyHelp')}
-          type={{ kind: 'enum', options: ['operator', 'never'] }}
+          type={{ kind: 'enum', options: ['operator', 'all', 'never'] }}
           disabled={configDisabled}
         />
         <ConfigField

@@ -11,7 +11,13 @@ import pytest
 from agentos.gateway.access import ConnectionSurface
 from agentos.gateway.agent_surface import AgentBinding, AgentSurface, get_agent_surface
 from agentos.gateway.auth import AccessContext
-from agentos.gateway.operator_proofs import DAY_MS, MAX_PROOFS, OperatorProofStore, clean_label
+from agentos.gateway.operator_proofs import (
+    DAY_MS,
+    MAX_LIFETIME_DAYS,
+    MAX_PROOFS,
+    OperatorProofStore,
+    clean_label,
+)
 from agentos.gateway.rpc import RpcContext, get_dispatcher
 from agentos.session.storage import SessionStorage
 
@@ -85,8 +91,8 @@ async def test_each_use_slides_the_expiry_forward(storage, clock) -> None:
     store = _store(storage, clock)
     proof = store.mint()
 
-    for _ in range(4):
-        clock.days(20)  # 80 days in all: far past the 30 of one lifetime
+    for _ in range(3):
+        clock.days(20)  # 60 days in all: far past the 30 of one lifetime
         assert store.is_valid(proof) is True
     await store.flush()
 
@@ -94,6 +100,50 @@ async def test_each_use_slides_the_expiry_forward(storage, clock) -> None:
     assert row["last_used_at"] == clock.now
     assert row["expires_at"] == clock.now + 30 * DAY_MS
     assert store.list()[0]["lastUsedAt"] == clock.now
+
+
+async def test_sliding_stops_at_the_absolute_maximum_from_creation(storage, clock) -> None:
+    store = _store(storage, clock)
+    created = clock.now
+    proof = store.mint()
+
+    for _ in range(4):
+        clock.days(20)  # used every 20 days, so the sliding window never lapses
+        assert store.is_valid(proof) is True
+    # 80 days in: the window slid to 90 days from creation, not to 110.
+    assert store.list()[0]["expiresAt"] == created + MAX_LIFETIME_DAYS * DAY_MS
+    clock.days(9)
+    assert store.is_valid(proof) is True  # day 89
+    clock.days(2)
+    assert store.is_valid(proof) is False  # day 91: unlock the browser again
+    await store.flush()
+    assert await storage.list_operator_proofs() == []
+
+
+async def test_a_restart_applies_the_absolute_maximum_to_stored_rows(storage, clock) -> None:
+    first = _store(storage, clock)
+    first.mint()
+    await first.flush()
+    (row,) = await storage.list_operator_proofs()
+    # A row written before the cap existed, with a window reaching past 90 days.
+    await storage.touch_operator_proof(row["id"], clock.now, clock.now + 200 * DAY_MS)
+    clock.days(91)
+
+    second = _store(storage, clock, days=365)
+
+    assert await second.load() == 0
+
+
+async def test_the_least_recently_used_proof_is_evicted_first(storage, clock) -> None:
+    store = _store(storage, clock)
+    proofs = [store.mint() for _ in range(MAX_PROOFS)]
+    clock.days(1)
+    assert store.is_valid(proofs[0]) is True  # the oldest, but just used
+
+    store.mint()  # the store is full: one goes
+
+    assert store.is_valid(proofs[0]) is True
+    assert store.is_valid(proofs[1]) is False
 
 
 async def test_the_lifetime_is_configurable(storage, clock) -> None:

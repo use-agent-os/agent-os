@@ -27,7 +27,7 @@ available without `uv tool list` or `pip show`.
 | `agentos config` | Get or set configuration keys (`get`/`set`); `reload [--config PATH]` applies the config file, including the operator-only settings (trading, hooks, tools, permissions, sandbox, auth, safety, workspace, ACP launch and permission settings, MCP servers, `gateway_control`, ...) that neither a file edit nor a restart applies by itself: with a gateway running it applies the file there, with none it records the file's values as approved for the next start. `reload` is refused from an agent's session. |
 | `agentos env` | Read or write `~/.agentos/.env` credentials (`list`/`get`/`set`/`import`/`unset`). |
 | `agentos gateway` | Run and manage the gateway server. |
-| `agentos console` | Print the web console's link; `--unlock` asks the running gateway for a single-use nonce (about two minutes) and carries only that in the link's fragment so the console can approve setup proposals; the browser it unlocks is remembered (30 days after its last use) so it needs no second unlock; `--unlock` never opens a browser (`--unlock --open` is refused: a browser's command line would expose the nonce): copy the printed link into your own browser. `--open` alone opens the plain link; `--lock-all` forgets every remembered browser. Local gateway and your own terminal only. |
+| `agentos console` | Print the web console's link; `--unlock` asks the running gateway for a single-use nonce (about two minutes) and carries only that in the link's fragment so the console can approve setup proposals; the browser it unlocks is remembered (30 days after its last use, never past 90 days after the unlock) so it needs no second unlock; `--unlock` never opens a browser (`--unlock --open` is refused: a browser's command line would expose the nonce): copy the printed link into your own browser. `--open` alone opens the plain link; `--lock-all` forgets every remembered browser (with the gateway stopped it deletes the stored proofs from the database instead). Local gateway and your own terminal only. |
 | `agentos chat` | Start interactive terminal chat. |
 | `agentos agent` | Run a single automation-friendly agent turn. |
 | `agentos sessions` | List, inspect, rename, pin, resume, abort, delete, or export sessions. |
@@ -1853,7 +1853,7 @@ unbound until the gateway makes it the operator's:
   connection the operator's and returns a **session proof**, a second random value it
   minted (only its digest is kept, in the gateway database with a label, created and
   last-used times: it survives a restart, expires 30 days after its last use
-  (`[setup] console_remember_days`, sliding), and is revocable with
+  (`[setup] console_remember_days`, sliding, and never later than 90 days after it was minted), and is revocable with
   `operator.session.revoke` / `forget` or `--lock-all`). The browser keeps the proof in
   `localStorage` and presents it as `auth.operatorProof` every time it connects, so it
   is unlocked once, not once per gateway start. A replayed, expired or
@@ -1881,7 +1881,8 @@ hello (`hello-ok.auth.operator`) says where the connection stands:
 `process` when `proved` is false and `presented` says whether a secret or proof was
 sent (so the console can tell "unlock it" from "that one is old"). It never holds a
 secret or a proof. A proof is as strong as the file secret and no stronger: a
-same-user process that can read the browser's `localStorage` can use it, until the
+same-user process that can read the browser's `localStorage` can use it (so can a detached
+process of your user that is not a descendant of an agent's exec), until the
 browser is forgotten (**Forget**, `--lock-all`) or has gone unused for the remembered
 period. That is the cost of unlocking once; forget the browser on an account you do
 not trust.

@@ -23,7 +23,7 @@ from agentos.gateway.config_persist import persist_config, set_runtime_overrides
 CHANGES = [
     pytest.param("auto_apply", "all", id="auto_apply"),
     pytest.param("auto_apply", "never", id="auto_apply-never"),
-    pytest.param("console_remember_days", 365, id="console_remember_days"),
+    pytest.param("console_remember_days", 90, id="console_remember_days"),
 ]
 
 

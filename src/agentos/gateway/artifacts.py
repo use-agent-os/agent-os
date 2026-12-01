@@ -182,7 +182,12 @@ def register_artifact_routes(
                 status_code=404,
             )
 
-        return FileResponse(path, media_type=ref.mime, filename=ref.name)
+        from agentos.gateway.download_grants import SANDBOX_HEADERS
+
+        # Served from the console's own origin: never as a page that could read its storage.
+        return FileResponse(
+            path, media_type=ref.mime, filename=ref.name, headers=dict(SANDBOX_HEADERS)
+        )
 
     app.router.routes.append(
         Route("/api/v1/artifacts/{artifact_id}", download_handler, methods=["GET", "HEAD"])

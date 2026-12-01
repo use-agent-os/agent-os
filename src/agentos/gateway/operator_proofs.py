@@ -9,6 +9,9 @@ unlocks a browser once, not once per gateway start. This module is where those p
   times, and the expiry. The proof itself is shown to the browser once and never stored here.
 * A proof lives ``[setup] console_remember_days`` (default 30) **after its last use**: each
   connect that presents it slides the expiry forward. An expired proof is not the operator's.
+  Sliding never extends it past :data:`MAX_LIFETIME_DAYS` (90) from when it was created: a
+  browser that is used every day still has to be unlocked again after that.
+* At most :data:`MAX_PROOFS` are kept; a new one evicts the least recently used.
 * Lookup is in memory (the WebSocket handshake is synchronous); writes reach the database
   through :meth:`OperatorProofStore.flush`, which the handlers await and a presented proof
   schedules at most once a minute for its last-used time.
@@ -17,8 +20,12 @@ unlocks a browser once, not once per gateway start. This module is where those p
   revoking are refused to every agent binding, ``unbound`` included.
 
 The trade-off: a remembered browser's storage can be read by any process running as the same
-OS user, and while the proof is valid that is the operator's standing on this gateway. Forget
-the browser (console) or run ``agentos console --lock-all`` to end it.
+OS user, and while the proof is valid that is the operator's standing on this gateway. That
+includes a detached process of that user that is not a descendant of an agent's exec (the
+agent surface recognizes an agent by its token, its process tree and its exec window, and
+cannot tell a process an agent left running from the user's own). Forget the browser
+(console) or run ``agentos console --lock-all`` to end it; ``--lock-all`` also works while
+the gateway is stopped, by deleting the stored rows.
 """
 
 from __future__ import annotations
@@ -39,6 +46,8 @@ log = structlog.get_logger(__name__)
 
 DAY_MS = 24 * 60 * 60 * 1000
 DEFAULT_LIFETIME_DAYS = 30
+#: A proof never outlives this many days from its creation, however often it is used.
+MAX_LIFETIME_DAYS = 90
 MAX_PROOFS = 32
 MAX_LABEL_CHARS = 64
 #: A presented proof writes its new last-used time at most this often.
@@ -111,16 +120,23 @@ class OperatorProofStore:
         now = self._now()
         await self._storage.delete_operator_proofs(expired_before=now)
         self._proofs.clear()
+        loaded: list[_Proof] = []
         for row in await self._storage.list_operator_proofs():
+            expires_at = self._cap(row["created_at"], row["expires_at"])
+            if expires_at <= now:
+                continue
             proof = _Proof(
                 id=row["id"],
                 digest=row["digest"],
                 label=row["label"],
                 created_at=row["created_at"],
                 last_used_at=row["last_used_at"],
-                expires_at=row["expires_at"],
+                expires_at=expires_at,
                 persisted_used_at=row["last_used_at"],
             )
+            loaded.append(proof)
+        # Least recently used first, so eviction order survives a restart.
+        for proof in sorted(loaded, key=lambda p: (p.last_used_at, p.id)):
             self._proofs[proof.digest] = proof
         return len(self._proofs)
 
@@ -143,6 +159,10 @@ class OperatorProofStore:
             days = DEFAULT_LIFETIME_DAYS
         return max(1, days) * DAY_MS
 
+    def _cap(self, created_at: int, expires_at: int) -> int:
+        """*expires_at*, held to the absolute maximum lifetime from *created_at*."""
+        return min(expires_at, created_at + MAX_LIFETIME_DAYS * DAY_MS)
+
     def mint(self, label: Any = None) -> str:
         """A new proof for a browser the operator just unlocked; shown to it once."""
         proof = secrets.token_urlsafe(32)
@@ -153,7 +173,7 @@ class OperatorProofStore:
             label=clean_label(label),
             created_at=now,
             last_used_at=now,
-            expires_at=now + self._lifetime_ms(),
+            expires_at=self._cap(now, now + self._lifetime_ms()),
         )
         self._proofs[record.digest] = record
         self._unsaved.add(record.id)
@@ -183,7 +203,8 @@ class OperatorProofStore:
             self._drop(proof)
             return False
         proof.last_used_at = now
-        proof.expires_at = now + self._lifetime_ms()
+        proof.expires_at = self._cap(proof.created_at, now + self._lifetime_ms())
+        self._proofs.move_to_end(proof.digest)  # least recently used goes first when full
         if now - proof.persisted_used_at >= TOUCH_PERSIST_MS:
             self._dirty.add(proof.id)
             self._schedule_flush()
@@ -292,6 +313,7 @@ def _row(proof: _Proof) -> dict[str, Any]:
 __all__ = [
     "DAY_MS",
     "DEFAULT_LIFETIME_DAYS",
+    "MAX_LIFETIME_DAYS",
     "MAX_PROOFS",
     "OperatorProofStore",
     "clean_label",

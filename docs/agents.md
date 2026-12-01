@@ -250,17 +250,20 @@ proposal for your approval instead, as [below](#when-it-waits-approval).
 
 ```mermaid
 flowchart TD
-    A["propose_setup(typed changes)"] --> B{"auto_apply = operator?"}
+    A["propose_setup(typed changes)"] --> B{"auto_apply"}
     B -- "never" --> P
-    B -- "operator" --> C{"Did the operator start this turn<br/>on a proved surface?"}
+    B -- "operator or all" --> C{"Did the operator start this turn<br/>on a proved surface?"}
     C -- "no: group chat, other agent, cron,<br/>queued / wake / goal turn, subagent,<br/>unbound connection, agent token" --> P
     C -- "yes: console, desktop or CLI that proved the operator,<br/>or a DM from a setup_approvers sender" --> D{"Unrestricted session?<br/>host exec without approval, no sandbox,<br/>no tool policy or ceiling"}
     D -- "no or unknown" --> P
-    D -- "yes" --> E{"Console-only change<br/>(session access, self access)<br/>from a chat DM?"}
-    E -- "yes" --> P
-    E -- "no" --> F["Applied at once<br/>(same validation, revision check,<br/>doctor gate, provenance, audit)"]
+    D -- "yes" --> E{"Console-only change<br/>(session access, self access)?"}
+    E -- "no" --> F
+    E -- "yes, auto_apply = operator" --> P
+    E -- "yes, auto_apply = all,<br/>from a chat DM" --> P
+    E -- "yes, auto_apply = all,<br/>console, desktop or CLI" --> F["Applied at once<br/>(same validation, revision check,<br/>doctor gate, provenance, audit)"]
     P["Pending proposal:<br/>approve in the console, desktop<br/>or a chat DM"]
-    F --> U["Undo: the inverse change"]
+    F --> N["The gateway posts its own notice:<br/>proposal id, what changed, how to undo"]
+    N --> U["Undo: the inverse change"]
 ```
 
 ### Applied at once
@@ -283,30 +286,54 @@ filed; the agent cannot ask for it, and nothing it writes is read.
 2. **The session runs with unrestricted authority.** Host exec without an approval
    prompt (elevation `bypass` or `full`, the default for the console and the CLI), no
    sandbox, no tool allowlist or policy narrowing the session, `exec_command` not
-   denied, and no restricting authority ceiling from a turn that started this one.
-   When this cannot be established the session counts as restricted. The reasoning is
-   the one you already accepted: a session that can run any command could make this
-   change with a shell, so asking it to use the typed tool grants nothing new. In a
-   chat DM, exec needs approval unless you set `/elevated bypass` in that chat first.
-3. **`[setup] auto_apply = "operator"`** (the default). `"never"` keeps approval for
-   every change; see [`configuration.md`](configuration.md#setup).
+   denied, no workspace confinement or write-deny globs, and no restricting authority
+   ceiling from a turn that started this one. When this cannot be established the
+   session counts as restricted. In a chat DM, exec needs approval unless you set
+   `/elevated bypass` in that chat first.
 
-A change that only the console may decide (it widens `session_access`, or the
-requesting agent changes its own access or routes) is applied at once from a proved
-console, desktop or CLI turn too, but **not** from a chat direct message: that one
-waits for the console, as before.
+   This is a check on *who may ask*, not a claim that a shell could do the same.
+   `bypass` skips approval prompts but keeps the sensitive-path floor (the config file,
+   credentials and the like stay off limits to a shell); only `full` drops it. A setup
+   change is written to the gateway's config by the gateway itself, so applying it at
+   once grants something a `bypass` shell cannot do. `bypass` qualifies anyway because
+   it is the console default; set `auto_apply = "never"` if you do not want that.
+3. **`[setup] auto_apply` is `"operator"` or `"all"`.** `"operator"` (the default)
+   applies your own requests **except** the ones only the console may decide: a change
+   to the requesting agent's own access or routes, or one that widens `session_access`.
+   Those stay a pending card, one click in the console or desktop app. `"all"` applies
+   those at once too, from a console, desktop or CLI turn, and still never from a chat
+   direct message. `"never"` keeps approval for every change; see
+   [`configuration.md`](configuration.md#setup).
 
 | Where the request came from | Decision | Why |
 |---|---|---|
 | Console unlocked in this browser, desktop app, or CLI (full access) | applied | the operator, proved by the gateway |
 | Your direct message, a `setup_approvers` sender, with `/elevated bypass` | applied (not a console-only change) | the operator, in the chat you approve from |
 | The same DM without full exec | pending | a chat turn's exec asks first; unknown is restricted |
-| Console-only change from a chat DM | pending | those need the console |
+| Console-only change (own access, session access) from the console, desktop or CLI | pending; applied with `auto_apply = "all"` | one click, unless you opted in |
+| Console-only change from a chat DM | pending, always | those need the console |
+| Several messages merged into one turn (a chat debounce window, a `collect` queue) from more than one sender, or with different origins | pending | the merged text is nobody's own request |
 | Group chat, or a DM from anyone else | pending | not the operator |
 | Console before it was unlocked (unbound), agent token, exec window | pending | proves nothing, or is an agent |
 | `sessions_send` from another session, wake, goal continuation, cron, subagent | pending | derived work is never the operator's own turn |
 | Restricted, sandboxed or tool-policy session | pending | it does not have the authority a shell would |
 | `[setup] auto_apply = "never"` | pending | switched off |
+
+**The gateway announces every automatic apply.** The moment a proposal is applied (or
+fails) at once, the gateway itself posts a fixed notice into the requesting session
+(the proposal id, the number of changes, whether a restart is needed and how to undo it)
+and, for a chat direct message, sends the same text to that chat. It does not depend on
+what the agent says next: an agent that stays silent or words it differently cannot
+hide a change. The notice never repeats the agent's own summary.
+
+**What this does and does not cover**
+
+| Covered | Not covered |
+|---|---|
+| Text from other senders, other agents and derived turns (queued, wake, goal, cron, subagent, recovered after a restart, heartbeat, hook, flow) never counts as yours, and merging messages never promotes it | A process of your own OS user outside the agent's exec tree can read what you can: the operator file, and a remembered browser's proof ([`web-ui.md`](web-ui.md#remembered-browsers)) |
+| An agent can undo only what it requested; your Undo replaces an agent's pending one | An exec-capable agent that escaped the descendant check is treated as that process, not as an agent |
+| `[setup]` cannot be changed by an agent or an unproved console | A `bypass` session already trusts the agent with its shell, but auto-apply adds config writes the sensitive-path floor would block there |
+| Every automatic apply is announced by the gateway and recorded (`decidedBy.surface = "auto"`) | Undo reverts config; workspace folders an undone team created stay on disk |
 
 What the agent receives is either `status: "applied"` (with the changes, whether a
 restart is needed, and the proposal id to undo) or `status: "pending"` (with where to
@@ -316,8 +343,7 @@ pending one done. The proposal is stored as applied with `decidedBy.surface =
 `created_via = "agent_proposal"`, and the structured log records
 `setup.proposal.created` with the decision and `setup.proposal.applied`. A change
 that does not apply on the way (the config moved, the doctor gate) is recorded as
-failed and nothing is written. No notice is posted to the chat: the tool result is
-the report.
+failed and nothing is written. The gateway's own notice (above) is posted either way.
 
 ### Undo
 
@@ -485,7 +511,7 @@ opened for you; or paste the operator secret), the card says **Approvals are loc
 this browser** and its buttons are disabled; the page's one unlock bar sits under the
 header. Settings › Agents is read-only the same way. After that unlock the browser is
 **remembered**: it stays unlocked across tabs and gateway restarts until 30 days after
-you last use it (`[setup] console_remember_days`), is listed in Settings › Approvals
+you last use it (`[setup] console_remember_days`, never more than 90 days after you unlocked it), is listed in Settings › Approvals
 (**This browser is remembered, Forget**), and `agentos console --lock-all` forgets every
 one. See [`web-ui.md`](web-ui.md#remembered-browsers) for what that costs. The
 desktop app holds the secret for a gateway it started and decides without it. A
