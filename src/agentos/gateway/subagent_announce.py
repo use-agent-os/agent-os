@@ -14,7 +14,15 @@ import structlog
 from agentos import run_kinds
 from agentos.gateway.routing import PARENT_COLLECTS_METADATA_KEY
 from agentos.gateway.session_lifecycle import session_status_for_task_status
-from agentos.gateway.subagent_wakes import Report, get_wake_outbox, wake_idempotency_key
+from agentos.gateway.subagent_wakes import (
+    AWAITING,
+    DELIVERED,
+    DROPPED,
+    PENDING,
+    Report,
+    get_wake_outbox,
+    wake_idempotency_key,
+)
 from agentos.gateway.task_runtime import SubagentCompletionEvent
 from agentos.session.keys import is_acp_key
 from agentos.session.models import AgentTaskStatus, SessionStatus
@@ -174,6 +182,18 @@ async def announce_subagent_completion(
         # replacement turn announces; this one stays silent and leaves the
         # child running.
         return
+    if session_manager is not None and await _reports_after_its_wake(
+        event, session_manager=session_manager
+    ):
+        # A coordinator that yielded to its own children: still running, and
+        # its wake turn reports to the parent instead of this one.
+        log.info(
+            "subagent_announce.report_after_wake",
+            child_session_key=event.child_session_key,
+            parent_session_key=event.parent_session_key,
+            task_id=event.task_id,
+        )
+        return
     schema_fields: dict[str, Any] = {}
     if session_manager is not None:
         # Before the child is marked finished: a correction turn keeps it running.
@@ -224,7 +244,10 @@ async def announce_subagent_completion(
         if (
             task_runtime is not None
             and not parent_collects
-            and (not parent_task_id or _group_closed(event.parent_session_key, parent_task_id))
+            and (
+                not parent_task_id
+                or await _group_closed_or_awaiting(event.parent_session_key, parent_task_id)
+            )
         ):
             parent_wake_payloads = await _build_parent_wake_payloads(
                 event,
@@ -1905,6 +1928,80 @@ async def deliver_pending_wake(
 
 def _group_closed(parent_session_key: str, parent_task_id: str) -> bool:
     return _tracker.is_closed(parent_session_key, parent_task_id)
+
+
+async def _group_closed_or_awaiting(parent_session_key: str, parent_task_id: str) -> bool:
+    """Whether the parent closed this group: in memory, or by its ``awaiting`` outbox row.
+
+    The in-memory mark does not survive a restart, nor the parent's own
+    session finishing (``SessionManager.finish`` evicts it). The row
+    ``sessions_yield`` wrote does: a team coordinator that is itself a
+    subagent, or any parent after a restart, is still woken by its last
+    child. Taking the wake from the row (``claim``) is atomic, so this and
+    the boot reconcile cannot both send it.
+    """
+    if _group_closed(parent_session_key, parent_task_id):
+        return True
+    row = await _wake_row(parent_session_key, parent_task_id)
+    return row is not None and row.get("state") == AWAITING
+
+
+async def _wake_row(parent_session_key: str, parent_task_id: str) -> dict[str, Any] | None:
+    outbox = get_wake_outbox()
+    if outbox is None:
+        return None
+    try:
+        return await outbox.row(parent_session_key=parent_session_key, parent_task_id=parent_task_id)
+    except Exception:  # noqa: BLE001 - read as no row: the in-memory state decides
+        log.warning(
+            "subagent_announce.wake_row_read_failed",
+            parent_session_key=parent_session_key,
+            parent_task_id=parent_task_id,
+            exc_info=True,
+        )
+        return None
+
+
+async def _reports_after_its_wake(event: SubagentCompletionEvent, *, session_manager: Any) -> bool:
+    """Whether this child's turn ended by yielding to children of its own.
+
+    A team coordinator spawned by another session hands its work to
+    specialists and yields: its turn ends, but its answer for its parent is
+    the turn its specialists wake. Until then it is not finished, and
+    reporting the yielding turn would tell the parent "done" with no answer
+    (and, the parent's group being complete, wake the parent with it). The
+    wake turn runs as this same subagent (``TaskRuntime.send``) and its end
+    reports once, with the summary.
+
+    Only a successful turn under no scheduled run (that one collects its
+    children inside the turn and never yields this way), whose closed group
+    has children and still owes a wake: one is recorded, or a child is still
+    running, or the finished children are not all ones it stopped itself.
+    """
+    if event.status != AgentTaskStatus.SUCCEEDED or event.parent_collects:
+        return False
+    child, task_id = event.child_session_key, event.task_id
+    row = await _wake_row(child, task_id)
+    state = row.get("state") if row is not None else None
+    if state == DROPPED:
+        return False
+    if state is None and not _group_closed(child, task_id):
+        return False
+    if state in (PENDING, DELIVERED):
+        return True
+    rows = await _list_spawn_group_sessions(
+        parent_session_key=child, parent_task_id=task_id, session_manager=session_manager
+    )
+    if not rows:
+        return False  # yielded with nothing to wait for
+    if any(_origin_from_session(row).get(PARENT_COLLECTS_METADATA_KEY) is True for row in rows):
+        return False
+    if any(_session_status(row) not in _TERMINAL_SESSION_STATUSES for row in rows):
+        return True
+    payloads = await _build_terminal_group_payloads(
+        parent_session_key=child, parent_task_id=task_id, session_manager=session_manager
+    )
+    return not _only_agent_stops(payloads)
 
 
 async def _list_spawn_group_sessions(

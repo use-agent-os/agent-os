@@ -119,16 +119,6 @@ class _Team:
             current_tool_context.reset(token)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Bug A: a nested coordinator is never woken. Its own turn ends after sessions_yield, "
-        "the announce to its parent calls SessionManager.finish on it, which evicts the "
-        "in-memory closed-group mark (session/runtime_state.py -> _tracker.evict); the "
-        "children's announce then fails the _group_closed gate (subagent_announce.py:224-228) "
-        "and the outbox row stays 'awaiting'."
-    ),
-)
 async def test_a_nested_coordinator_is_woken_when_its_specialists_finish(
     storage: SessionStorage, monkeypatch: pytest.MonkeyPatch
 ) -> None:

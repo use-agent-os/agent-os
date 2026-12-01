@@ -43,7 +43,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, cast
 
 import structlog
 
@@ -144,6 +144,16 @@ class SubagentWakeOutbox:
             payloads=[],
             now_ms=self._clock(),
             state=AWAITING,
+        )
+
+    async def row(
+        self, *, parent_session_key: str, parent_task_id: str | None
+    ) -> dict[str, Any] | None:
+        """The group's row, or ``None`` when it has none."""
+
+        return cast(
+            "dict[str, Any] | None",
+            await self._storage.get_subagent_wake(group_key(parent_session_key, parent_task_id)),
         )
 
     async def awaiting(self, limit: int = 200) -> list[dict[str, Any]]:
