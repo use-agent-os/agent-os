@@ -184,6 +184,16 @@ woken and main does not answer your chat afterwards, the same as stopping main
 with direct children. When you stop the waiting coordinator itself, main is
 told it was cancelled and woken once, as for any child you stop.
 
+The same holds when the coordinator's wake was already on its way: recorded
+because its last specialist had finished, but not sent yet (its own turn was
+still closing, or the hand-off was in flight). The wake is checked again right
+before it is sent and dropped if the coordinator was stopped meanwhile, so the
+coordinator runs nothing after the stop and its parent hears of it once.
+
+The answer lists what was ended: `children_aborted` includes a coordinator
+that was waiting, and `aborted` holds the last run of a waiting coordinator you
+stopped directly.
+
 A turn that is streaming or between steps when you stop it is asked to stop
 first. The model's stream is closed at once, no further request is sent, and
 the turn ends on its own with its reply so far marked `[interrupted]`. If it
@@ -268,6 +278,25 @@ aborted parent is not woken at all.
   reported to its parent like any child's, which wakes that parent in turn.
   This holds at every level up to the spawn depth limit, and when its wake
   turn yields to more children again (the next wake answers).
+- Such a coordinator reports to its parent exactly once, whatever happens
+  to it in between. The report is recorded on the reported run in the task
+  ledger (`details.parent_report`), so a second one is refused, across
+  restarts too. Its report is also its end: wakes it is still owed are
+  dropped, and no wake is sent to it afterwards.
+- While it waits it is not finished by any other turn on its session. A
+  `subagents steer` from its parent, or a message you type into its session,
+  runs as a turn of its own: the answer stays in the coordinator's session
+  (its parent is not told, and sees it only by reading that session), the
+  coordinator stays `running`, and when its children are in it is woken and
+  reports as usual, with that exchange in its context.
+- When its parent kills it while it waits (`subagents kill`), its children
+  are stopped (unless the agent sets `cascade_on_parent_kill = false`), its
+  wake is dropped, and its parent is told at once that it was `cancelled`, the
+  same as for any child it kills: the parent is woken once with that result.
+  Nothing is left for a later restart to deliver.
+- When its own turn fails or times out after it handed the work out, it is
+  reported with that failure and its children are stopped: nobody is left to
+  take their results.
 - A restart while such a coordinator's turn is running reports it to its
   parent exactly once, as `abandoned`: subagent turns are not resumed. If the
   restart cuts off the turn that yielded, its children's wake is dropped

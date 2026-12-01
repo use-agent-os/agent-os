@@ -1343,16 +1343,22 @@ class TaskRuntime:
     async def announce_child_end(self, event: SubagentCompletionEvent) -> None:
         """Report a child's end that no task of this runtime will report.
 
-        A team coordinator stopped while it waits for its own children has no
-        turn running to end (``run_abort``): its end goes to its parent through
-        the same terminal listener a turn's end does. Its last turn's ledger
+        A team coordinator stopped or killed while it waits for its own
+        children has no turn running to end
+        (``subagent_announce.end_waiting_session``): its end goes to its parent
+        through the same terminal listener a turn's end does. Its last turn's ledger
         row (*event*'s task, the one that yielded) records that end first, so
         what reads the row (its parent's group summary, the session's last
         run) tells the same as the report: that turn's work was never
         delivered.
         """
         existing = await self._storage.get_agent_task(event.task_id)
-        if existing is not None and event.status == AgentTaskStatus.CANCELLED:
+        if (
+            existing is not None
+            and event.status == AgentTaskStatus.CANCELLED
+            # A turn that was itself stopped already records how.
+            and getattr(existing, "status", None) != AgentTaskStatus.CANCELLED
+        ):
             current = getattr(existing, "details", None)
             details = dict(current) if isinstance(current, dict) else {}
             source = event.cancel_source or "unknown"

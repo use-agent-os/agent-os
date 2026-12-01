@@ -286,6 +286,13 @@ once with all their results, and its summary goes back to main, which answers
 you in the chat you asked from (the wake rules are in
 [`sessions.md`](sessions.md)).
 
+Main hears from the coordinator exactly once. If you stop main or the
+coordinator, or main kills the coordinator, while the team works, the team
+stops and the coordinator is reported as cancelled instead of being woken. If
+main steers the coordinator meanwhile (`subagents steer`), that is a separate
+exchange in the coordinator's session; the team's result still arrives once,
+when the specialists are in.
+
 When the team hands coding work to harnesses over ACP, the default
 `[acp] permission_mode = "ask"` sends you a prompt for every action a harness
 asks permission for, reads included. For your own team, `approve-reads` is the low-noise mode: reads,

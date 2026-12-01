@@ -92,7 +92,7 @@ async def test_manager_passes_expected_epoch_mock():
             epoch=7,
         )
     )
-    mock_storage.upsert_session = AsyncMock()
+    mock_storage.touch_session = AsyncMock()
     mock_storage.append_transcript_entry = AsyncMock()
 
     mgr = SessionManager(mock_storage)

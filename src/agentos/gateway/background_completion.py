@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -19,6 +20,13 @@ log = structlog.get_logger(__name__)
 EventEmitter = Callable[[str, str, dict[str, Any]], Awaitable[None]]
 #: Told whether a parent wake reached the task runtime (``None`` = accepted).
 EnqueueResult = Callable[[BaseException | None], Awaitable[None]]
+#: Entered right before a wake is enqueued; yields whether it is still owed.
+DispatchGuard = Callable[[], AbstractAsyncContextManager[bool]]
+
+
+@asynccontextmanager
+async def _always_owed() -> AsyncIterator[bool]:
+    yield True
 
 
 async def _report(callback: EnqueueResult | None, error: BaseException | None) -> None:
@@ -155,6 +163,7 @@ class BackgroundCompletionManager:
         provenance: dict[str, Any],
         on_enqueue_result: EnqueueResult | None = None,
         idempotency_key: str | None = None,
+        dispatch_guard: DispatchGuard | None = None,
     ) -> None:
         """Schedule a parent wake without waiting inline for same-session work.
 
@@ -165,6 +174,11 @@ class BackgroundCompletionManager:
         :meth:`emit_wake_dropped`). A group already being woken reports
         ``None``. *idempotency_key* is passed to ``TaskRuntime.send``: a wake
         turn already queued under it is not queued again.
+
+        *dispatch_guard* is entered right before the wake is enqueued, after
+        the wait for the parent's task: it yields whether the wake is still
+        owed. One that is not (the parent was stopped or reported meanwhile)
+        is not sent, and reports ``None``: nothing is left to retry.
         """
         group_id = self.group_id(parent_session_key, parent_task_id)
         delivery_target = await _capture_delivery_target(
@@ -194,6 +208,7 @@ class BackgroundCompletionManager:
                         delivery_target=delivery_target,
                         on_enqueue_result=on_enqueue_result,
                         idempotency_key=idempotency_key,
+                        dispatch_guard=dispatch_guard,
                     )
                 )
                 self._watch_tasks.add(task)
@@ -293,9 +308,11 @@ class BackgroundCompletionManager:
         delivery_target: _DeliveryTarget | None,
         on_enqueue_result: EnqueueResult | None = None,
         idempotency_key: str | None = None,
+        dispatch_guard: DispatchGuard | None = None,
     ) -> None:
         group_id = self.group_id(parent_session_key, parent_task_id)
         stream_collector = _SynthesisStreamCollector()
+        handle: Any = None
         try:
             await self._wait_for_parent_task_to_release(task_runtime, parent_task_id)
             send_kwargs: dict[str, Any] = {
@@ -307,7 +324,9 @@ class BackgroundCompletionManager:
             }
             if idempotency_key:
                 send_kwargs["idempotency_key"] = idempotency_key
-            handle = await task_runtime.send(parent_session_key, message, **send_kwargs)
+            async with (dispatch_guard or _always_owed)() as owed:
+                if owed:
+                    handle = await task_runtime.send(parent_session_key, message, **send_kwargs)
         except Exception as exc:  # noqa: BLE001 - failure becomes a group event.
             # Free the group before reporting: a retry the report schedules
             # must start a new wake, not be taken as already waking.
@@ -344,6 +363,9 @@ class BackgroundCompletionManager:
             return
 
         await _report(on_enqueue_result, None)
+        if not owed:
+            await self._evict_group(group_id)
+            return
         if getattr(handle, "deduplicated", False) is True:
             # This wake's turn was queued before (a retry after a lost
             # ``delivered`` write): whoever queued it watches it.

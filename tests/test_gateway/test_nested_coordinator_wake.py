@@ -17,7 +17,11 @@ model's part is scripted. What must hold:
 * stopping main while the team works stops all of it: no wake below, no
   answer in your chat, nobody left "running";
 * a restart while the coordinator's turn runs (its yielding turn or its wake
-  turn) reports it to main exactly once.
+  turn) reports it to main exactly once;
+* whatever happens to a coordinator while it waits -- you stop main or it,
+  main kills or steers it, the gateway restarts -- main hears from it exactly
+  once, no wake is left owed, nobody is left "running", and nothing reaches
+  your chat after a stop.
 
 The rig runs the production session lifecycle listener, so session statuses
 are asserted as the gateway writes them.
@@ -27,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
@@ -51,17 +56,26 @@ from agentos.gateway.subagent_announce import (
     _tracker,
     announce_restart_abandoned_children,
     announce_subagent_completion,
+    deliver_pending_wake,
     reconcile_awaiting_wakes,
 )
-from agentos.gateway.subagent_wakes import SubagentWakeOutbox, group_key, set_wake_outbox
+from agentos.gateway.subagent_wakes import (
+    SubagentWakeOutbox,
+    SubagentWakeWorker,
+    group_key,
+    set_wake_outbox,
+)
 from agentos.gateway.task_runtime import TERMINAL_STATUSES, TaskRuntime
 from agentos.session.manager import SessionManager
 from agentos.session.storage import SessionStorage
 from agentos.tools.authority import AUTHORITY_METADATA_KEY
+from agentos.tools.builtin import agents as agents_tool
 from agentos.tools.builtin import sessions as sessions_tool
 from agentos.tools.types import current_tool_context
 
 MAIN = "agent:main:webchat:team-flow"
+#: How a turn somebody else puts on a subagent starts (``subagents steer``).
+ASIDE = "ASIDE:"
 CRON = "cron:job-1:run:r1"
 CHAT = "4242"
 
@@ -109,6 +123,10 @@ class _Team:
     yields again; its next wake answers. A role in *hold_after_yield* stays in
     its yielding turn until ``after_yield`` is set; one in *hold_wake* stays in
     its answering wake turn until ``wake_gate`` is set.
+
+    A turn whose message starts with :data:`ASIDE` is somebody else's
+    (``subagents steer``, a message typed into the session): it is answered
+    on the spot and kept apart, in ``asides``.
     """
 
     def __init__(
@@ -135,6 +153,7 @@ class _Team:
         self.wake_gate = asyncio.Event()
         self.roles: dict[str, str] = {top: "main"}
         self.turns: list[tuple[str, str, str, dict[str, Any]]] = []
+        self.asides: list[tuple[str, str, str]] = []
         self.gate = asyncio.Event()
         self.inline_results: dict[str, str] = {}
 
@@ -159,6 +178,12 @@ class _Team:
         token = current_tool_context.set(ctx)
         try:
             role = self.roles[run.session_key]
+            if run.message.startswith(ASIDE):
+                self.asides.append((run.session_key, run.run_kind, run.message))
+                await self.manager.append_message(
+                    run.session_key, role="assistant", content=f"{role}: noted"
+                )
+                return
             self.turns.append(
                 (run.session_key, run.run_kind, run.message, dict(run.envelope.metadata))
             )
@@ -301,14 +326,46 @@ class _Rig:
         self.ledger.dead = True
         self.runtime._terminal_listener = None
         self.runtime._lifecycle_listener = None
+        # Its wake hand-offs die with it: none is sent while its turns unwind.
+        await self.completion.close(timeout=0)
         await self.runtime.shutdown(timeout=1)
-        await self.completion.close(timeout=1)
 
     async def stop_main(self) -> Any:
         """You press Stop on main's chat."""
+        return await self.stop(MAIN)
+
+    async def stop(self, session_key: str) -> Any:
+        """You press Stop on *session_key*."""
         return await abort_session_runs(
-            self.runtime, MAIN, session_manager=self.manager, source="user_abort"
+            self.runtime, session_key, session_manager=self.manager, source="user_abort"
         )
+
+    async def main_calls_subagents(self, action: str, session_key: str, **kwargs: Any) -> Any:
+        """Main, in a later turn of its own, calls the ``subagents`` tool."""
+        self.manager.attach_task_runtime(self.runtime)  # as the gateway does at boot
+        ctx = tool_context_from_envelope(
+            RouteEnvelope(
+                source_kind=SourceKind.SYSTEM, source_name="test", agent_id="main", session_key=MAIN
+            )
+        )
+        token = current_tool_context.set(ctx)
+        try:
+            return json.loads(
+                await agents_tool.subagents(action=action, session_key=session_key, **kwargs)
+            )
+        finally:
+            current_tool_context.reset(token)
+
+    async def owed_wakes(self) -> dict[str, str]:
+        return {k: v for k, v in (await self.wake_rows()).items() if v in ("awaiting", "pending")}
+
+    async def running_sessions(self) -> list[str]:
+        """The team's sessions (not your chat's) still marked as running."""
+        return [
+            key
+            for key in self.team.roles
+            if key != self.team.top and (await self.manager.get_session(key)).status == "running"
+        ]
 
     async def wake_rows(self) -> dict[str, str]:
         rows: dict[str, str] = {}
@@ -600,26 +657,92 @@ async def test_a_top_level_parent_is_woken_as_before(
     assert await rig.wake_rows() == {group_key(MAIN, main_task): "delivered"}
 
 
-async def test_a_coordinator_you_stop_while_it_waits_is_not_woken_again(
+async def test_a_waiting_coordinator_main_kills_is_reported_once_and_not_woken(
     rigs: Callable[[_Team, _Chat], _Rig], storage: SessionStorage
 ) -> None:
     team = _team(SessionManager(storage, inject_time_prefix=False))
     chat = _Chat()
     rig = rigs(team, chat)
-    await rig.ask("plan the launch with the team")
+    main_task = await rig.ask("plan the launch with the team")
     coordinator = await _yielded(rig, "coordinator")
     (yield_task,) = await rig.runtime.list(session_key=coordinator)
-    for role in ("writer", "designer", "analyst"):
-        await _until(lambda r=role: len(team.turns_of(r)) == 1, role)
+    await _specialists_working(rig)
 
-    rig.manager.attach_task_runtime(rig.runtime)
-    await rig.manager.kill_session(coordinator)  # its specialists are stopped with it
+    killed = await rig.main_calls_subagents("kill", coordinator)
+    assert killed["status"] == "killed"
+    team.gate.set()  # nothing is left to act on it
+    await _until(lambda: bool(chat.sent), "your chat")
     await _settled(rig)
 
+    # Its specialists are stopped with it, and it is not woken.
+    for role in ("writer", "designer", "analyst"):
+        (task,) = await rig.runtime.list(session_key=team.key(role))
+        assert task.status == "cancelled"
+        assert task.details["cancellation"]["source"] == "parent_session_kill"
     assert len(team.turns_of("coordinator")) == 1
-    rows = await rig.wake_rows()
-    assert rows[group_key(coordinator, yield_task.task_id)] == "dropped"
-    assert chat.sent == []
+    assert (await rig.manager.get_session(coordinator)).status == "killed"
+    # Main is told once, now, the way it is told of any child it kills: the
+    # coordinator's last run records the kill, and main is woken with it.
+    stopped = await storage.get_agent_task(yield_task.task_id)
+    assert stopped is not None and stopped.status == "cancelled"
+    assert stopped.details["cancellation"]["source"] == "agent_tool_kill"
+    (reported,) = await rig.completions_on(MAIN)
+    assert (reported["child_session_key"], reported["status"]) == (coordinator, "cancelled")
+    assert reported["cancel_source"] == "agent_tool_kill"
+    assert len(team.turns_of("main")) == 2
+    assert "Subagents: 0/1 succeeded" in team.messages_of("main")[1]
+    assert len(chat.sent) == 1
+    assert await rig.wake_rows() == {
+        group_key(coordinator, yield_task.task_id): "dropped",
+        group_key(MAIN, main_task): "delivered",
+    }
+    # Not at the next boot, days later, with "1/1 succeeded".
+    _forget_spawn_groups()
+    assert (
+        await reconcile_awaiting_wakes(session_manager=rig.manager, task_runtime=rig.runtime) == 0
+    )
+    await _settled(rig)
+    assert len(team.turns_of("main")) == 2
+    assert len(chat.sent) == 1
+
+
+async def test_killing_a_waiting_director_reports_every_level_once(
+    rigs: Callable[[_Team, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    plan = {
+        "main": ["director"],
+        "director": ["coordinator"],
+        "coordinator": ["writer", "editor"],
+    }
+    team = _Team(SessionManager(storage, inject_time_prefix=False), plan)
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.ask("run the whole department")
+    director = await _yielded(rig, "director")
+    coordinator = await _yielded(rig, "coordinator")
+    await _specialists_working(rig, "writer", "editor")
+
+    await rig.main_calls_subagents("kill", director)
+    team.gate.set()
+    await _until(lambda: bool(chat.sent), "your chat")
+    await _settled(rig)
+
+    for role in ("director", "coordinator"):
+        assert len(team.turns_of(role)) == 1, role
+    # The coordinator's end is on the director's record, the director's on main's.
+    (to_director,) = await rig.completions_on(director)
+    assert (to_director["child_session_key"], to_director["status"]) == (coordinator, "cancelled")
+    assert to_director["cancel_source"] == "parent_session_kill"
+    (to_main,) = await rig.completions_on(MAIN)
+    assert (to_main["child_session_key"], to_main["status"]) == (director, "cancelled")
+    assert to_main["cancel_source"] == "agent_tool_kill"
+    assert await rig.running_sessions() == []
+    assert await rig.owed_wakes() == {}
+    assert len(chat.sent) == 1
+    _forget_spawn_groups()
+    assert (
+        await reconcile_awaiting_wakes(session_manager=rig.manager, task_runtime=rig.runtime) == 0
+    )
 
 
 async def test_a_coordinator_whose_turn_fails_after_yielding_is_reported_once(
@@ -670,6 +793,16 @@ async def _reboot(rig: _Rig, rigs: Callable[[_Team, _Chat], _Rig], storage: Sess
         storage=storage, listener=rebooted._announce, max_age_ms=10 * 60 * 1000
     )
     await reconcile_awaiting_wakes(session_manager=rebooted.manager, task_runtime=rebooted.runtime)
+
+    # The wake worker takes over what the dead process had recorded but not
+    # sent (its claim's lease has run out by the time a gateway is back up).
+    async def _deliver(row: dict[str, Any], report: Any) -> None:
+        await deliver_pending_wake(
+            row, report, task_runtime=rebooted.runtime, session_manager=rebooted.manager
+        )
+
+    later = SubagentWakeOutbox(storage, clock=lambda: int(time.time() * 1000) + 60_000)
+    await SubagentWakeWorker(later, _deliver).run_once()
     return rebooted
 
 
@@ -889,3 +1022,323 @@ async def test_a_restart_during_the_coordinators_wake_turn_reports_it_abandoned_
     assert "Subagents: 0/1 succeeded" in team.messages_of("main")[1]
     assert len(chat.sent) == 1
     assert (await rebooted.manager.get_session(coordinator)).status == "failed"
+
+
+async def _wake_row_is(rig: _Rig, key: str, state: str) -> None:
+    deadline = asyncio.get_running_loop().time() + 5.0
+    while (await rig.wake_rows()).get(key) != state:
+        if asyncio.get_running_loop().time() > deadline:
+            raise AssertionError(f"timed out waiting for {key} to be {state}")
+        await asyncio.sleep(0.01)
+
+
+async def _yielding_with_its_wake_pending(rig: _Rig) -> tuple[str, str]:
+    """The coordinator is still in the turn that yielded; its specialists are all in.
+
+    Its wake is recorded and held until that turn releases. Returns its
+    session key and that turn's id. Needs ``hold_after_yield``.
+    """
+    team = rig.team
+    await _until(lambda: len(team.keys("coordinator")) == 1, "the coordinator")
+    coordinator = team.key("coordinator")
+    await _specialists_working(rig)
+    (yield_task,) = await rig.runtime.list(session_key=coordinator)
+    team.gate.set()
+    await _wake_row_is(rig, group_key(coordinator, yield_task.task_id), "pending")
+    assert (await rig.runtime.status(yield_task.task_id)).status == "running"
+    return coordinator, yield_task.task_id
+
+
+def _release(team: _Team) -> None:
+    """Let every held turn go on: whatever still runs gets to act."""
+    team.gate.set()
+    team.after_yield.set()
+    team.wake_gate.set()
+
+
+async def _nothing_left_over(rig: _Rig) -> None:
+    """Nobody is left running, no wake is owed, and the next boot sends nothing."""
+    assert await rig.running_sessions() == []
+    assert [t.task_id for t in await rig.runtime.list() if t.status not in TERMINAL_STATUSES] == []
+    assert await rig.owed_wakes() == {}
+    chat, reported = len(rig.chat.sent), await rig.completions_on(MAIN)
+    turns = len(rig.team.turns)
+    _forget_spawn_groups()
+    assert (
+        await reconcile_awaiting_wakes(session_manager=rig.manager, task_runtime=rig.runtime) == 0
+    )
+    await _settled(rig)
+    assert len(rig.team.turns) == turns
+    assert len(rig.chat.sent) == chat
+    assert await rig.completions_on(MAIN) == reported
+
+
+@pytest.mark.parametrize("stopped", ["main", "coordinator"])
+async def test_a_stop_while_the_coordinators_wake_is_held_sends_no_wake(
+    rigs: Callable[[_Team, _Chat], _Rig], storage: SessionStorage, stopped: str
+) -> None:
+    team = _team(
+        SessionManager(storage, inject_time_prefix=False),
+        hold_after_yield=frozenset({"coordinator"}),
+    )
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.ask("plan the launch with the team")
+    coordinator, yield_task_id = await _yielding_with_its_wake_pending(rig)
+
+    await rig.stop(MAIN if stopped == "main" else coordinator)
+    _release(team)
+    if stopped == "coordinator":
+        await _until(lambda: bool(chat.sent), "your chat")
+    await _settled(rig)
+
+    # The held wake is not sent after the stop: no second turn, one report.
+    assert len(team.turns_of("coordinator")) == 1
+    assert (await rig.manager.get_session(coordinator)).status == "killed"
+    (reported,) = await rig.completions_on(MAIN)
+    assert (reported["child_session_key"], reported["status"]) == (coordinator, "cancelled")
+    row = await storage.get_subagent_wake(group_key(coordinator, yield_task_id))
+    assert row is not None and row["state"] == "dropped"
+    if stopped == "main":
+        assert reported["cancel_source"] == "parent_abort"
+        assert len(team.turns_of("main")) == 1
+        assert chat.sent == []
+    else:
+        # Main hears that you stopped its coordinator, once, and says so.
+        assert reported["cancel_source"] == "user_abort"
+        assert len(team.turns_of("main")) == 2
+        assert "Subagents: 0/1 succeeded" in team.messages_of("main")[1]
+        assert len(chat.sent) == 1
+    await _nothing_left_over(rig)
+
+
+@pytest.mark.parametrize("held", ["before the last look", "in the enqueue"])
+async def test_a_stop_while_the_coordinators_wake_is_on_its_way_sends_no_wake(
+    rigs: Callable[[_Team, _Chat], _Rig],
+    storage: SessionStorage,
+    monkeypatch: pytest.MonkeyPatch,
+    held: str,
+) -> None:
+    team = _team(SessionManager(storage, inject_time_prefix=False))
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.ask("plan the launch with the team")
+    coordinator = await _yielded(rig, "coordinator")
+    (yield_task,) = await rig.runtime.list(session_key=coordinator)
+    await _specialists_working(rig)
+
+    # The last specialist's announce has recorded the wake; its delivery is
+    # on the way when you press Stop.
+    reached, go_on = asyncio.Event(), asyncio.Event()
+    if held == "before the last look":
+        real_wait = rig.completion._wait_for_parent_task_to_release
+
+        async def _slow_wait(task_runtime: Any, parent_task_id: str) -> None:
+            await real_wait(task_runtime, parent_task_id)
+            if parent_task_id == yield_task.task_id:
+                reached.set()
+                await go_on.wait()
+
+        monkeypatch.setattr(rig.completion, "_wait_for_parent_task_to_release", _slow_wait)
+    else:
+        real_send = rig.runtime.send
+
+        async def _slow_send(session_key: str, *args: Any, **kwargs: Any) -> Any:
+            if session_key == coordinator:
+                reached.set()
+                await go_on.wait()
+            return await real_send(session_key, *args, **kwargs)
+
+        monkeypatch.setattr(rig.runtime, "send", _slow_send)
+    team.gate.set()
+    await asyncio.wait_for(reached.wait(), timeout=5)
+
+    stop = asyncio.create_task(rig.stop_main())
+    await asyncio.sleep(0.05)
+    go_on.set()
+    outcome = await asyncio.wait_for(stop, timeout=10)
+    await _settled(rig)
+
+    # Whichever came first, the coordinator did not get to answer after the
+    # stop, and main heard of it once.
+    assert len(team.turns_of("coordinator")) == 1
+    assert coordinator in outcome.children_aborted
+    (reported,) = await rig.completions_on(MAIN)
+    assert (reported["child_session_key"], reported["status"]) == (coordinator, "cancelled")
+    assert reported["cancel_source"] == "parent_abort"
+    assert (await rig.manager.get_session(coordinator)).status == "killed"
+    assert len(team.turns_of("main")) == 1
+    assert chat.sent == []
+    await _nothing_left_over(rig)
+
+
+@pytest.mark.parametrize("how", ["subagents steer", "a message typed into its session"])
+async def test_another_turn_on_a_waiting_coordinator_does_not_finish_it(
+    rigs: Callable[[_Team, _Chat], _Rig], storage: SessionStorage, how: str
+) -> None:
+    team = _team(SessionManager(storage, inject_time_prefix=False))
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.ask("plan the launch with the team")
+    coordinator = await _yielded(rig, "coordinator")
+    await _specialists_working(rig)
+
+    if how == "subagents steer":
+        queued = await rig.main_calls_subagents(
+            "steer", coordinator, message=f"{ASIDE} keep it short"
+        )
+        aside_id = queued["task_id"]
+    else:
+        aside_id = (await rig.runtime.send(coordinator, f"{ASIDE} how is it going?")).task_id
+    aside = await rig.runtime.wait(aside_id, timeout=5)
+    assert aside.status == "succeeded"
+    assert aside.run_kind != run_kinds.SUBAGENT
+
+    # That turn is over, the coordinator is not: it still waits for its team,
+    # and main has heard nothing (the steer's answer stays in its session).
+    assert [key for key, _kind, _msg in team.asides] == [coordinator]
+    assert (await rig.manager.get_session(coordinator)).status == "running"
+    assert await rig.completions_on(MAIN) == []
+    assert chat.sent == []
+
+    team.gate.set()
+    await _until(lambda: bool(chat.sent), "your chat")
+    await _settled(rig)
+
+    # The team's result arrives once, as if nobody had spoken to it.
+    assert [kind for kind, _meta in team.turns_of("coordinator")] == [run_kinds.SUBAGENT] * 2
+    assert "Subagents: 3/3 succeeded" in team.messages_of("coordinator")[1]
+    (reported,) = await rig.completions_on(MAIN)
+    assert reported["status"] == "succeeded"
+    assert reported["result"]["text"].startswith("COORDINATOR-SUMMARY (Subagents: 3/3")
+    assert len(team.turns_of("main")) == 2
+    assert len(chat.sent) == 1
+    assert (await rig.manager.get_session(coordinator)).status == "done"
+    await _nothing_left_over(rig)
+
+
+@pytest.mark.parametrize("stopped", ["main", "coordinator"])
+async def test_the_stop_answer_lists_a_coordinator_ended_while_it_waited(
+    rigs: Callable[[_Team, _Chat], _Rig], storage: SessionStorage, stopped: str
+) -> None:
+    team = _team(SessionManager(storage, inject_time_prefix=False))
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.ask("plan the launch with the team")
+    coordinator = await _yielded(rig, "coordinator")
+    (yield_task,) = await rig.runtime.list(session_key=coordinator)
+    await _specialists_working(rig)
+    specialists = {team.key(role) for role in ("writer", "designer", "analyst")}
+
+    outcome = await rig.stop(MAIN if stopped == "main" else coordinator)
+
+    assert outcome.still_running == []
+    if stopped == "main":
+        # Main had no run of its own left; what was stopped is below it.
+        assert outcome.aborted == []
+        assert set(outcome.children_aborted) == specialists | {coordinator}
+    else:
+        # The coordinator had no run either: its last one is what was ended.
+        assert outcome.aborted == [yield_task.task_id]
+        assert set(outcome.children_aborted) == specialists
+
+
+async def test_a_coordinator_whose_turn_fails_after_yielding_stops_its_team(
+    rigs: Callable[[_Team, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    team = _team(
+        SessionManager(storage, inject_time_prefix=False),
+        fail_after_yield=frozenset({"coordinator"}),
+    )
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.ask("plan the launch with the team")
+    await _specialists_working(rig)
+    coordinator = await _yielded(rig, "coordinator")
+    await _until(lambda: bool(chat.sent), "your chat")
+    await _settled(rig)
+
+    # Nobody is left to take the team's answer: it does not go on working.
+    for role in ("writer", "designer", "analyst"):
+        (task,) = await rig.runtime.list(session_key=team.key(role))
+        assert task.status == "cancelled", role
+    (reported,) = await rig.completions_on(MAIN)
+    assert (reported["child_session_key"], reported["status"]) == (coordinator, "failed")
+    assert len(chat.sent) == 1
+    await _nothing_left_over(rig)
+
+
+_STATES = ("children running", "wake pending", "wake turn running")
+_EVENTS = ("stop main", "stop coordinator", "kill coordinator", "steer coordinator", "restart")
+#: What main is told of the coordinator, once: ``(status, cancel_source)``.
+_REPORTED: dict[str, tuple[str, str | None]] = {
+    "stop main": ("cancelled", "parent_abort"),
+    "stop coordinator": ("cancelled", "user_abort"),
+    "kill coordinator": ("cancelled", "agent_tool_kill"),
+    "steer coordinator": ("succeeded", None),
+    "restart": ("abandoned", None),
+}
+
+
+@pytest.mark.parametrize("state", _STATES)
+@pytest.mark.parametrize("event", _EVENTS)
+async def test_main_hears_from_the_coordinator_exactly_once_whatever_happens_to_it(
+    rigs: Callable[[_Team, _Chat], _Rig], storage: SessionStorage, event: str, state: str
+) -> None:
+    hold = {
+        "wake pending": {"hold_after_yield": frozenset({"coordinator"})},
+        "wake turn running": {"hold_wake": frozenset({"coordinator"})},
+    }.get(state, {})
+    team = _team(SessionManager(storage, inject_time_prefix=False), **hold)
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.ask("plan the launch with the team")
+    if state == "children running":
+        coordinator = await _yielded(rig, "coordinator")
+        await _specialists_working(rig)
+    elif state == "wake pending":
+        coordinator, _yield_task_id = await _yielding_with_its_wake_pending(rig)
+    else:
+        coordinator = await _yielded(rig, "coordinator")
+        team.gate.set()
+        await _until(lambda: len(team.turns_of("coordinator")) == 2, "the coordinator's wake")
+    turns_before = len(team.turns_of("coordinator"))
+
+    if event == "stop main":
+        await rig.stop_main()
+    elif event == "stop coordinator":
+        await rig.stop(coordinator)
+    elif event == "kill coordinator":
+        await rig.main_calls_subagents("kill", coordinator)
+    elif event == "steer coordinator":
+        await rig.main_calls_subagents("steer", coordinator, message=f"{ASIDE} keep it short")
+    else:
+        rig = await _reboot(rig, rigs, storage)
+    _release(team)
+    if event != "stop main":
+        await _until(lambda: bool(chat.sent), "your chat")
+    await _settled(rig)
+
+    status, cancel_source = _REPORTED[event]
+    if event == "restart" and state == "children running":
+        # No turn of its own was lost: it is woken with its abandoned team.
+        status = "succeeded"
+        assert "Subagents: 0/3 succeeded" in team.messages_of("coordinator")[1]
+    (reported,) = await rig.completions_on(MAIN)
+    assert (reported["child_session_key"], reported["status"]) == (coordinator, status)
+    assert reported.get("cancel_source") == cancel_source
+    if event == "steer coordinator":
+        # The steer changed nothing about how the team's result arrives.
+        assert reported["result"]["text"].startswith("COORDINATOR-SUMMARY (Subagents: 3/3")
+        assert [key for key, _kind, _msg in team.asides] == [coordinator]
+    elif status != "succeeded":
+        # Stopped, killed or cut off: it ran nothing after that.
+        assert len(team.turns_of("coordinator")) == turns_before
+    if event == "stop main":
+        # The whole tree was stopped from the top: nothing reaches your chat.
+        assert len(team.turns_of("main")) == 1
+        assert chat.sent == []
+    else:
+        assert len(team.turns_of("main")) == 2
+        assert len(chat.sent) == 1
+    await _nothing_left_over(rig)

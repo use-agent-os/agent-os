@@ -1028,6 +1028,16 @@ def _task_state_for_session_change(event: TaskLifecycleEvent) -> dict[str, Any]:
     return task
 
 
+async def _spawned_run_open(session_key: str, *, session_manager: Any) -> bool:
+    from agentos.gateway.subagent_announce import spawned_run_open
+
+    try:
+        return await spawned_run_open(session_key, session_manager=session_manager)
+    except Exception:  # noqa: BLE001 - unreadable: the turn's end counts, as before
+        log.debug("gateway.spawned_run_check_failed", session_key=session_key, exc_info=True)
+        return False
+
+
 def _make_task_session_lifecycle_listener(
     *,
     session_manager: Any,
@@ -1065,10 +1075,18 @@ def _make_task_session_lifecycle_listener(
             # move it, so no sessions.changed ever said it finished. The
             # replacement's lifecycle reports the session instead.
             return
-        changed = await apply_task_lifecycle_to_session(
-            event,
-            session_manager=session_manager,
-        )
+        if event.phase == "terminal" and await _spawned_run_open(
+            event.session_key, session_manager=session_manager
+        ):
+            # A subagent still to report (it waits for its children's wake):
+            # this turn is somebody else's (``subagents steer``, a message
+            # typed into its session), and its end is not the session's.
+            changed = False
+        else:
+            changed = await apply_task_lifecycle_to_session(
+                event,
+                session_manager=session_manager,
+            )
         if not changed and event.phase == "running":
             return
         reason = "task_running" if event.phase == "running" else "task_terminal"
@@ -3402,7 +3420,9 @@ async def start_gateway_server(
         set_wake_outbox(_wake_outbox)
 
         async def _deliver_pending_wake(row: dict[str, Any], report: Any) -> None:
-            await deliver_pending_wake(row, report, task_runtime=task_runtime)
+            await deliver_pending_wake(
+                row, report, task_runtime=task_runtime, session_manager=svc.session_manager
+            )
 
         subagent_wake_worker = SubagentWakeWorker(_wake_outbox, _deliver_pending_wake)
 

@@ -44,9 +44,11 @@ _CHILD_PAGE_SIZE = 100
 class AbortOutcome:
     """What an abort stopped."""
 
-    #: Run (task) ids of the aborted session itself.
+    #: Run (task) ids of the aborted session itself: the runs stopped, or the
+    #: last run of a session ended while it waited for its children.
     aborted: list[str] = field(default_factory=list)
-    #: Child session keys whose runs were stopped.
+    #: Child session keys whose runs were stopped, or that were ended while
+    #: they waited for children of their own.
     children_aborted: list[str] = field(default_factory=list)
     #: Session keys (the aborted one or a child) still running when the wait
     #: bound ran out.
@@ -156,12 +158,14 @@ async def _walk_descendants(
     session_manager: Any,
     session_key: str,
 ) -> tuple[list[str], list[str]]:
-    """``session_key``'s descendants with a live run, and those waiting between turns.
+    """``session_key``'s descendants with a live run, and those waiting for children.
 
     A waiting one is a team coordinator that yielded to children of its own
-    (:func:`agentos.gateway.subagent_announce.waits_for_its_children`): no
-    run of its own, but its children are live. The walk goes on through it,
-    so they are stopped, and it is returned so the abort can end it too.
+    (:func:`agentos.gateway.subagent_announce.waits_for_its_children`):
+    usually no run of its own, but its children are live. The walk goes on
+    through it, so they are stopped, and it is returned so the abort can end
+    it too. One can be both: its yielding turn still closing, or a turn
+    someone else put on it (``subagents steer``).
     """
     acp = _acp_manager()
     found: list[str] = []
@@ -184,12 +188,13 @@ async def _walk_descendants(
                     continue
                 seen.add(child)
                 live = bool(task_runtime.active_task_ids(child)) or _acp_turn_active(acp, child)
-                if not live:
-                    if await _waits_for_its_children(session_manager, child):
-                        waiting.append(child)
-                        next_frontier.append(child)
+                waits = await _waits_for_its_children(session_manager, child)
+                if waits:
+                    waiting.append(child)
+                if live:
+                    found.append(child)
+                if not (live or waits):
                     continue
-                found.append(child)
                 next_frontier.append(child)
                 if len(found) >= _MAX_DESCENDANTS:
                     return found, waiting
@@ -199,7 +204,7 @@ async def _walk_descendants(
     return found, waiting
 
 
-async def _end_waiting_coordinators(
+async def _end_waiting_sessions(
     task_runtime: Any,
     session_manager: Any,
     waiting: list[str],
@@ -207,35 +212,49 @@ async def _end_waiting_coordinators(
     root: str,
     source: str,
     reason: str,
-) -> None:
-    """End the stopped coordinators that had no run of their own, deepest first.
+) -> list[tuple[str, list[str]]]:
+    """End the stopped sessions that waited for their children, deepest first.
 
-    Each is reported to its parent as cancelled: by the abort's *source*
-    when it is the session you stopped (its parent hears of it, as of any
-    child you stop), else as ``parent_abort`` (its parent was stopped too,
-    and is not woken). One whose wake turn started meanwhile has that turn
-    cancelled instead; the turn's end reports it.
+    Each is reported to its parent as cancelled
+    (:func:`agentos.gateway.subagent_announce.end_waiting_session`): by the
+    abort's *source* when it is the session you stopped (its parent hears of
+    it, as of any child you stop), else as ``parent_abort`` (its parent was
+    stopped too, and is not woken). A turn still live on one is stopped as
+    well: its wake, enqueued meanwhile, whose end then reports it, or
+    somebody else's turn (``subagents steer``), which reports nothing.
+    Returns each session ended here with its runs concerned: the run
+    reported for it, or the live runs stopped (the caller may wait for
+    those). One that a stopped turn of its own had reported already is not
+    among them.
     """
-    from agentos.gateway.subagent_announce import stop_waiting_coordinator
+    from agentos.gateway.subagent_announce import end_waiting_session
 
+    ended: list[tuple[str, list[str]]] = []
     for key in reversed(waiting):
         own_source = source if key == root else PARENT_ABORT_SOURCE
         try:
-            if task_runtime.active_task_ids(key):
-                await task_runtime.cancel(
-                    session_key=key,
-                    source=own_source,
-                    reason=reason if key == root else PARENT_ABORT_SOURCE,
-                )
-                continue
-            await stop_waiting_coordinator(
+            run_id = await end_waiting_session(
                 key,
                 source=own_source,
                 session_manager=session_manager,
                 task_runtime=task_runtime,
             )
+            # After the end, which waits for a wake being enqueued just now.
+            live = list(task_runtime.active_task_ids(key))
+            if live:
+                await task_runtime.cancel(
+                    session_key=key,
+                    source=own_source,
+                    reason=reason if key == root else PARENT_ABORT_SOURCE,
+                )
         except Exception:
-            log.warning("sessions.abort.waiting_coordinator_failed", child=key, exc_info=True)
+            log.warning("sessions.abort.waiting_session_failed", child=key, exc_info=True)
+            continue
+        if run_id:
+            ended.append((key, [run_id]))
+        elif live:
+            ended.append((key, live))
+    return ended
 
 
 async def _cancel_child_runs(
@@ -261,6 +280,39 @@ async def _cancel_child_runs(
                 await acp.cancel(child, reason=PARENT_ABORT_SOURCE)
             except Exception:
                 log.warning("sessions.abort.acp_cancel_failed", child=child, exc_info=True)
+
+
+async def stop_descendants(task_runtime: Any, session_manager: Any, session_key: str) -> list[str]:
+    """Stop everything under ``session_key``, which has itself just ended.
+
+    For a subagent reported while its team still worked for it (its turn
+    failed after it handed the work out): nobody is left to take the team's
+    answer. Live runs are cancelled as under an abort, deepest first, and
+    sessions waiting for children of their own are ended. Returns the
+    session keys stopped. Does not wait.
+    """
+    session_key = canonicalize_session_key(session_key)
+    children, waiting = await _walk_descendants(task_runtime, session_manager, session_key)
+    acp = _acp_manager()
+    child_runs = {child: list(task_runtime.active_task_ids(child)) for child in children}
+    stopped: list[str] = []
+    for child in reversed(children):
+        try:
+            await _cancel_child_runs(task_runtime, [child], child_runs, acp)
+        except Exception:
+            log.warning("run_abort.stop_child_failed", child=child, exc_info=True)
+            continue
+        stopped.append(child)
+    _cancel_pending_approvals(children)
+    ended = await _end_waiting_sessions(
+        task_runtime,
+        session_manager,
+        waiting,
+        root=session_key,
+        source=PARENT_ABORT_SOURCE,
+        reason=PARENT_ABORT_SOURCE,
+    )
+    return stopped + [key for key, _runs in ended if key not in stopped]
 
 
 async def stop_child_sessions(
@@ -330,8 +382,8 @@ async def abort_session_runs(
         runs = list(task_runtime.active_task_ids(session_key))
     own_runs = [run_id for run_id in runs if task_runtime.is_task_active(run_id)]
     children, waiting = await _walk_descendants(task_runtime, session_manager, session_key)
-    if not own_runs and await _waits_for_its_children(session_manager, session_key):
-        # You stopped a coordinator between its turns: it ends with its children.
+    if await _waits_for_its_children(session_manager, session_key):
+        # You stopped a coordinator that waits for its children: it ends with them.
         waiting.insert(0, session_key)
     child_runs: dict[str, list[str]] = {
         child: list(task_runtime.active_task_ids(child)) for child in children
@@ -393,7 +445,18 @@ async def abort_session_runs(
         else:
             outcome.still_running.append(child)
     # After their children's ends: nothing is left to wake them.
-    await _end_waiting_coordinators(
+    for key, run_ids in await _end_waiting_sessions(
         task_runtime, session_manager, waiting, root=session_key, source=source, reason=reason
-    )
+    ):
+        settled = True
+        for run_id in run_ids:
+            # A wake turn that slipped in and was stopped just now.
+            settled = await _settle(run_id) and settled
+        if not settled:
+            if key not in outcome.still_running:
+                outcome.still_running.append(key)
+        elif key == session_key:
+            outcome.aborted.extend(r for r in run_ids if r not in outcome.aborted)
+        elif key not in outcome.children_aborted:
+            outcome.children_aborted.append(key)
     return outcome

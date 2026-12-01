@@ -52,6 +52,11 @@ class StaleEpochError(Exception):
     """Raised when a write is rejected because the session epoch has advanced."""
 
 
+#: ``agent_tasks.details`` key of a child run's report to its parent
+#: (:meth:`SessionStorage.record_child_report`).
+CHILD_REPORT_KEY = "parent_report"
+
+
 # Bumped whenever the schema is widened or narrowed via migration.
 # Version 2 added the epoch column. Version 3 added transcript reasoning replay.
 # Version 4 added transcript turn usage metadata.
@@ -1047,6 +1052,57 @@ class SessionStorage:
         await self.conn.commit()
         return bool(cur.rowcount)
 
+    @_serialized_write
+    async def touch_session(
+        self, session_key: str, *, updated_at: int, added_tokens: int | None = None
+    ) -> bool:
+        """Record a new transcript row on the session; ``False`` when it is gone.
+
+        A targeted UPDATE rather than :meth:`upsert_session`: an append that
+        read the row before another writer finished the session must not put
+        its old ``status`` back (a child's report lands on its parent's
+        transcript while the parent itself is being ended).
+        """
+        session_key = canonicalize_session_key(session_key)
+        if added_tokens:
+            cur = await self.conn.execute(
+                "UPDATE sessions SET updated_at = ?, total_tokens = total_tokens + ?, "
+                "total_tokens_fresh = 0 WHERE session_key = ?",
+                (updated_at, added_tokens, session_key),
+            )
+        else:
+            cur = await self.conn.execute(
+                "UPDATE sessions SET updated_at = ? WHERE session_key = ?",
+                (updated_at, session_key),
+            )
+        await self.conn.commit()
+        return bool(cur.rowcount)
+
+    @_serialized_write
+    async def finish_session(
+        self,
+        session_key: str,
+        *,
+        status: str,
+        ended_at: int,
+        runtime_ms: int | None,
+    ) -> bool:
+        """Write a session's end, and only that; ``False`` when it is gone.
+
+        A targeted UPDATE for the same reason as :meth:`touch_session`: the
+        rest of the row may have changed since the caller read it (a
+        coding-harness turn records its ``last_turn`` while it is killed).
+        ``runtime_ms`` is left as it is when ``None``.
+        """
+        session_key = canonicalize_session_key(session_key)
+        cur = await self.conn.execute(
+            "UPDATE sessions SET status = ?, ended_at = ?, updated_at = ?, "
+            "runtime_ms = COALESCE(?, runtime_ms) WHERE session_key = ?",
+            (str(status), ended_at, ended_at, runtime_ms, session_key),
+        )
+        await self.conn.commit()
+        return bool(cur.rowcount)
+
     async def get_session(self, session_key: str) -> SessionNode | None:
         session_key = canonicalize_session_key(session_key)
         async with self.conn.execute(
@@ -1462,6 +1518,74 @@ class SessionStorage:
             # on another column and could reorder rows sharing a `created_at`.
             rows = list(reversed(rows))
         return [AgentTaskRecord(**_deserialize_row(dict(row))) for row in rows]
+
+    async def _child_reports(self, session_key: str) -> list[tuple[str, dict[str, Any]]]:
+        """``(task_id, details)`` of *session_key*'s runs reported to its parent."""
+        async with self.conn.execute(
+            "SELECT task_id, details FROM agent_tasks WHERE session_key = ? AND details LIKE ?",
+            (session_key, f'%"{CHILD_REPORT_KEY}"%'),
+        ) as cur:
+            rows = await cur.fetchall()
+        found: list[tuple[str, dict[str, Any]]] = []
+        for task_id, raw in rows:
+            try:
+                details = json.loads(raw) if isinstance(raw, str) else raw
+            except (json.JSONDecodeError, TypeError):
+                continue
+            if isinstance(details, dict) and isinstance(details.get(CHILD_REPORT_KEY), dict):
+                found.append((str(task_id), details))
+        return found
+
+    async def get_child_report(self, session_key: str) -> dict[str, Any] | None:
+        """The report of *session_key* to its parent, when one was recorded.
+
+        What :meth:`record_child_report` wrote, plus the reported ``task_id``.
+        """
+        reports = await self._child_reports(canonicalize_session_key(session_key))
+        if not reports:
+            return None
+        task_id, details = reports[0]
+        return {**details[CHILD_REPORT_KEY], "task_id": task_id}
+
+    @_serialized_write
+    async def record_child_report(
+        self,
+        *,
+        session_key: str,
+        task_id: str,
+        report: dict[str, Any],
+        once_per_session: bool,
+    ) -> bool:
+        """Record that the run *task_id* is being reported to its parent, once.
+
+        ``False`` when it was reported before: this very run, or with
+        *once_per_session* any run of the session (a subagent's session is
+        one spawned run, however many turns it took). The mark lives in the
+        run's ledger row (``details``), so it holds across restarts. A run
+        without a ledger row has nothing to be marked on and is never refused.
+        """
+        session_key = canonicalize_session_key(session_key)
+        reported = await self._child_reports(session_key)
+        if any(once_per_session or reported_id == task_id for reported_id, _ in reported):
+            return False
+        async with self.conn.execute(
+            "SELECT details FROM agent_tasks WHERE task_id = ?", (task_id,)
+        ) as cur:
+            row = await cur.fetchone()
+        if row is None:
+            return True
+        try:
+            details = json.loads(row[0]) if isinstance(row[0], str) else row[0]
+        except (json.JSONDecodeError, TypeError):
+            details = None
+        details = dict(details) if isinstance(details, dict) else {}
+        details[CHILD_REPORT_KEY] = report
+        await self.conn.execute(
+            "UPDATE agent_tasks SET details = ? WHERE task_id = ?",
+            (_serialize(details), task_id),
+        )
+        await self.conn.commit()
+        return True
 
     @_serialized_write
     async def upsert_memory_durable_receipt(

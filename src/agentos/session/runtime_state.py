@@ -20,6 +20,43 @@ import structlog
 log = structlog.get_logger(__name__)
 
 
+async def session_waits_for_children(session_key: str, *, session_manager: object) -> bool:
+    """Whether *session_key* is a subagent waiting for its children's wake.
+
+    ``agentos.gateway.subagent_announce.waits_for_its_children``; ``False``
+    when the gateway is not there to ask.
+    """
+    try:
+        from agentos.gateway.subagent_announce import waits_for_its_children
+
+        return await waits_for_its_children(session_key, session_manager=session_manager)
+    except Exception:
+        log.debug("session.runtime_state.waiting_check_failed", session_key=session_key)
+        return False
+
+
+async def end_waiting_session(
+    session_key: str, *, source: str, session_manager: object, task_runtime: object
+) -> None:
+    """Report the end of a subagent killed while it waited for its children.
+
+    ``agentos.gateway.subagent_announce.end_waiting_session``. Never raises:
+    the kill it belongs to has already happened.
+    """
+    try:
+        from agentos.gateway.subagent_announce import end_waiting_session as _end
+
+        await _end(
+            session_key, source=source, session_manager=session_manager, task_runtime=task_runtime
+        )
+    except Exception:
+        log.warning(
+            "session.runtime_state.end_waiting_session_failed",
+            session_key=session_key,
+            exc_info=True,
+        )
+
+
 def evict_session_runtime_state(session_key: str, *, deleted: bool = True) -> None:
     """Drop in-memory per-session bookkeeping: every ``BoundedRegistry`` that
     knows how to identify a session, plus subagent, routing, and spawn-lock
