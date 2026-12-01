@@ -21,6 +21,7 @@ from agentos.tools.registry import tool
 from agentos.tools.ssrf import assert_not_gateway_endpoint, assert_not_metadata_endpoint
 from agentos.tools.ssrf_client import ssrf_guarded_client, validate_agent_http_address
 from agentos.tools.types import ToolError, UnsupportedURLSchemeError, current_tool_context
+from agentos.tools.builtin.filesystem import gate_confined_write
 from agentos.tools.write_tracking import record_workspace_file_write
 
 
@@ -178,6 +179,7 @@ def _resolve_fetch_output_path(digest: str, output_path: str | None) -> Path:
 def _save_http_response_body(raw_body: bytes, output_path: str | None) -> tuple[Path, str]:
     digest = hashlib.sha256(raw_body).hexdigest()
     path = _resolve_fetch_output_path(digest, output_path)
+    gate_confined_write("http_request", path, output_path or str(path))
     if output_path is not None and path.exists():
         raise ToolError("output_path already exists")
     if output_path is None and path.exists():

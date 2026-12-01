@@ -702,3 +702,78 @@ async def test_git_is_refused_when_the_sandbox_is_off(
     finally:
         current_tool_context.reset(token)
     assert host_runs == []
+
+
+async def test_other_file_writers_keep_the_confinement(
+    sandbox_off, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentos.gateway.config import ImageGenerationConfig
+    from agentos.skills.loader import SkillLoader
+    from agentos.tools.builtin import media, skill_tools, web
+
+    monkeypatch.chdir(tmp_path)
+    no_sandbox = _sandboxed_child(tmp_path, sandboxed=True)
+    homeless_lockdown = _sandboxed_child(None, workspace_lockdown=True)
+    globbed = _sandboxed_child(tmp_path, write_deny_globs=("*.env",))
+
+    def _as(ctx: ToolContext, fn: Any, *args: Any) -> Any:
+        token = current_tool_context.set(ctx)
+        try:
+            return fn(*args)
+        finally:
+            current_tool_context.reset(token)
+
+    # http_request's response body under .fetch/
+    for ctx, refusal in (
+        (no_sandbox, "sandbox is off"),
+        (homeless_lockdown, "workspace lockdown"),
+        (globbed, "write deny policy"),
+    ):
+        with pytest.raises(ToolError, match=refusal):
+            _as(ctx, web._save_http_response_body, b"TOKEN=dummy", "app.env")
+    assert not (tmp_path / ".fetch").exists()
+
+    # image_generate: refused before the provider is even called.
+    async def _never(**_kwargs: Any) -> Any:
+        raise AssertionError("generated an image")
+
+    monkeypatch.setattr(media, "generate_with_fallbacks", _never)
+    config = ImageGenerationConfig(enabled=True, primary="openrouter/dummy-image-model")
+    config.providers.openrouter.api_key = "sk-or-dummy"
+    media.configure_image_generation(config)
+    try:
+        for ctx in (no_sandbox, homeless_lockdown):
+            token = current_tool_context.set(ctx)
+            try:
+                with pytest.raises(ToolError, match="sandbox is off|workspace lockdown"):
+                    await media.image_generate(prompt="a dummy", filename="out.png")
+            finally:
+                current_tool_context.reset(token)
+    finally:
+        media.configure_image_generation(None)
+
+    # skill_create writes the skill directory.
+    previous_loader = skill_tools._loader
+    skill_tools.create_skill_tools(
+        SkillLoader(
+            bundled_dir=tmp_path / "bundled",
+            workspace_dir=tmp_path / "skills",
+            managed_dir=tmp_path / "managed",
+            personal_agents_dir=tmp_path / "personal",
+            project_agents_dir=tmp_path / "project",
+            snapshot_path=tmp_path / "skills.snapshot.json",
+        )
+    )
+    try:
+        create = get_default_registry().get("skill_create")
+        assert create is not None
+        for ctx in (no_sandbox, homeless_lockdown):
+            token = current_tool_context.set(ctx)
+            try:
+                with pytest.raises(ToolError, match="sandbox is off|workspace lockdown"):
+                    await create.handler(name="dummy-skill", description="d", content="c")
+            finally:
+                current_tool_context.reset(token)
+    finally:
+        skill_tools._loader = previous_loader
+    assert not (tmp_path / "skills" / "dummy-skill").exists()

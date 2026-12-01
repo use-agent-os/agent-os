@@ -435,6 +435,28 @@ def _gate_workspace_lockdown_write(tool_name: str, resolved: Path, original_path
     )
 
 
+def gate_confined_write(tool_name: str, resolved: Path, original_path: str) -> None:
+    """Refuse a write this context's confinement forbids (raises ``ToolError``).
+
+    The sandbox requirement work a sandboxed turn started carries, workspace
+    lockdown (with no workspace there is nowhere to write) and the write-deny
+    globs. Every tool that writes a file goes through here.
+    """
+    from agentos.tools.authority import sandbox_requirement_unmet
+    from agentos.tools.write_policy import gate_workspace_write_deny
+
+    unmet = sandbox_requirement_unmet(current_tool_context.get())
+    if unmet is not None:
+        raise ToolError(f"{tool_name} blocked: {unmet}")
+    _gate_workspace_lockdown_write(tool_name, resolved, original_path)
+    gate_workspace_write_deny(
+        tool_name,
+        resolved,
+        original_path=original_path,
+        workspace=_workspace_root(),
+    )
+
+
 async def _gate_out_of_workspace_write(
     tool_name: str,
     resolved: Path,
@@ -461,20 +483,7 @@ async def _gate_out_of_workspace_write(
                 f"{tool_name} {original_path}", sensitive, tool_name=tool_name
             )
 
-    from agentos.tools.authority import sandbox_requirement_unmet
-
-    unmet = sandbox_requirement_unmet(current_tool_context.get())
-    if unmet is not None:
-        raise ToolError(f"{tool_name} blocked: {unmet}")
-    _gate_workspace_lockdown_write(tool_name, resolved, original_path)
-    from agentos.tools.write_policy import gate_workspace_write_deny
-
-    gate_workspace_write_deny(
-        tool_name,
-        resolved,
-        original_path=original_path,
-        workspace=_workspace_root(),
-    )
+    gate_confined_write(tool_name, resolved, original_path)
 
     if not _is_outside_workspace(resolved):
         return None

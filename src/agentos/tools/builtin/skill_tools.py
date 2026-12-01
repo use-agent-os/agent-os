@@ -30,6 +30,7 @@ from agentos.skills.install_kinds import (
     normalize_install_kind,
 )
 from agentos.skills.types import SkillInstallSpec, SkillLayer
+from agentos.tools.builtin.filesystem import gate_confined_write
 from agentos.tools.registry import tool
 from agentos.tools.types import ToolError
 
@@ -1274,8 +1275,9 @@ def create_skill_tools(loader: SkillLoader) -> None:
             raise ToolError("No workspace skill directory configured")
 
         skill_dir = workspace_dir / name
-        skill_dir.mkdir(parents=True, exist_ok=True)
         skill_file = skill_dir / "SKILL.md"
+        gate_confined_write("skill_create", skill_file, str(skill_file))
+        skill_dir.mkdir(parents=True, exist_ok=True)
 
         skill_md = _render_skill_md(name, description, content, triggers)
         skill_file.write_text(skill_md, encoding="utf-8")
@@ -1355,6 +1357,7 @@ def create_skill_tools(loader: SkillLoader) -> None:
         if not skill_file.exists():
             raise ToolError(f"Skill file missing: {skill_file}")
 
+        gate_confined_write("skill_edit", skill_file, str(skill_file))
         existing_raw = skill_file.read_text(encoding="utf-8")
         skill_md = _update_skill_md(
             existing_raw,
@@ -1407,6 +1410,7 @@ def create_skill_tools(loader: SkillLoader) -> None:
         if not skill_dir.exists():
             raise ToolError(f"Skill directory missing: {skill_dir}")
 
+        gate_confined_write("skill_delete", skill_dir / "SKILL.md", str(skill_dir))
         shutil.rmtree(skill_dir)
         _loader.invalidate_cache()
 
