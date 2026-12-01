@@ -13,7 +13,7 @@ import structlog
 from agentos import run_kinds
 from agentos.agents.limits import MAX_SPAWN_DEPTH
 from agentos.gateway.approval_custody import note_child_requester
-from agentos.gateway.routing import build_subagent_route_envelope
+from agentos.gateway.routing import PARENT_COLLECTS_METADATA_KEY, build_subagent_route_envelope
 from agentos.result_budget import register_persisted_result_budget
 from agentos.session.keys import (
     build_subagent_session_key,
@@ -679,9 +679,12 @@ def waits_for_children_inline(ctx: ToolContext | None) -> bool:
     A scheduled run is one-shot: once its turn ends the run is recorded and
     delivered, so nothing can be pushed back to it later. Its
     ``sessions_yield`` therefore waits for the children and returns their
-    results inside the turn instead of ending it.
+    results inside the turn instead of ending it. The same holds for every
+    subagent under the run, at any depth (``ToolContext.scheduled_run``): a
+    child's own children answer inside the child's turn, so the run never
+    takes a child's interim answer and nothing under it is woken later.
     """
-    return ctx is not None and ctx.caller_kind is CallerKind.CRON
+    return ctx is not None and (ctx.caller_kind is CallerKind.CRON or ctx.scheduled_run)
 
 
 def completion_hint(ctx: ToolContext | None, *, pushed: str) -> dict[str, str]:
@@ -956,6 +959,7 @@ async def sessions_spawn(
 
         task_runtime = _get_task_runtime()
         spawn_depth = current_depth + 1
+        parent_collects = waits_for_children_inline(ctx)
         session_key = build_subagent_session_key(resolved_agent_id, uuid.uuid4().hex[:8])
         grounded_task = (
             _SUBAGENT_SYSTEM_PROMPT + "\n\n" + _normalize_subagent_task_for_execution(task)
@@ -976,6 +980,9 @@ async def sessions_spawn(
                 "task": task,
                 "execution_task": grounded_task,
                 **({output_schema_mod.ORIGIN_KEY: schema} if schema is not None else {}),
+                # Recorded on the row too, so no path that reads the group back
+                # (a closed group, the boot reconcile) can wake its parent.
+                **({PARENT_COLLECTS_METADATA_KEY: True} if parent_collects else {}),
             },
         }
         # ── max_children gate + create are serialized per parent session
@@ -1013,7 +1020,7 @@ async def sessions_spawn(
             # The child is resolved for its own agent later; this keeps it
             # inside what the parent itself could do.
             authority=authority_from_context(ctx),
-            parent_collects=waits_for_children_inline(ctx),
+            parent_collects=parent_collects,
         )
         handle = await task_runtime.enqueue(
             envelope,

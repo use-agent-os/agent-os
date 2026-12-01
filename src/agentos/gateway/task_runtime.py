@@ -236,6 +236,8 @@ class SubagentCompletionEvent:
             payload["error_message"] = self.error_message
         if self.cancel_source:
             payload["cancel_source"] = self.cancel_source
+        if self.parent_collects:
+            payload[PARENT_COLLECTS_METADATA_KEY] = True
         if self.status != AgentTaskStatus.SUCCEEDED:
             payload["terminal_message"] = build_terminal_reply(payload)
         return payload

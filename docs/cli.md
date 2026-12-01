@@ -2054,10 +2054,16 @@ never run an agent turn with the job's tool policy.
 
 `--delegation` / `--no-delegation` (agent-turn jobs only, off by default) lets
 the job's turn start subagents with `sessions_spawn` and wait for them inside
-the run. A subagent never gets more tools than the job itself, another agent
-must be named in the job agent's `subagents.allow_agents`, and subagents still
-running at the job's `--timeout` are stopped. `cron list --json` shows it as
-`delegation`. See [`scheduling.md`](scheduling.md#delegate-to-subagents).
+the run. A subagent never gets more tools or elevation than the job itself,
+another agent must be named in the job agent's `subagents.allow_agents`, and
+subagents still running at the job's `--timeout` are stopped. `cron list --json`
+shows it as `delegation`. See [`scheduling.md`](scheduling.md#delegate-to-subagents).
+
+`--delegation`, `--elevated` / `--elevated-mode` and `--script` are the
+gateway owner's: from an agent's shell (or any connection that proves no owner
+secret) `cron add` and `cron update` fail with `cron.operator_required`, and so
+does any `cron update` of a job that already has one of them, except pausing it
+(`--disabled`). Plain jobs are unaffected.
 
 **What you are accepting.** Every time the job fires, with nobody watching, an
 LLM decides which shell commands run on this host as you, and they run — no

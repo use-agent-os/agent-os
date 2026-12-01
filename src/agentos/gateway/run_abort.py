@@ -169,6 +169,74 @@ async def find_live_descendants(
     return found
 
 
+async def _cancel_child_runs(
+    task_runtime: Any,
+    children: list[str],
+    child_runs: dict[str, list[str]],
+    acp: Any,
+) -> None:
+    """Cancel each child's runs and harness turn, in the order given."""
+    for child in children:
+        if acp is not None and _acp_turn_active(acp, child):
+            note_stop = getattr(acp, "note_stop", None)
+            if callable(note_stop):
+                note_stop(child, "user")
+        await task_runtime.cancel(
+            session_key=child, source=PARENT_ABORT_SOURCE, reason=PARENT_ABORT_SOURCE
+        )
+        # A runtime-driven harness turn stops with its task (the dispatch
+        # cancels the harness on the way out); only a harness turn with no
+        # task behind it needs the manager's own cancel.
+        if not child_runs.get(child) and acp is not None and _acp_turn_active(acp, child):
+            try:
+                await acp.cancel(child, reason=PARENT_ABORT_SOURCE)
+            except Exception:
+                log.warning("sessions.abort.acp_cancel_failed", child=child, exc_info=True)
+
+
+async def stop_child_sessions(
+    task_runtime: Any,
+    session_manager: Any,
+    roots: list[str],
+) -> list[str]:
+    """Stop *roots* and everything live under them, the way an abort stops children.
+
+    For work a run started that has to end with it (a scheduled run's
+    subagents): each root's live descendants first, deepest first, then the
+    root; harness turns with no runtime task behind them are cancelled
+    through the ACP manager, and the approval prompts they were waiting on
+    are withdrawn. One child whose cancel fails is logged and skipped; the
+    rest are still stopped. Returns the session keys stopped. Does not wait.
+    """
+    acp = _acp_manager()
+    targets: list[str] = []
+    for root in roots:
+        root = canonicalize_session_key(root)
+        for child in reversed(await find_live_descendants(task_runtime, session_manager, root)):
+            if child not in targets:
+                targets.append(child)
+        live = bool(task_runtime.active_task_ids(root)) or (
+            acp is not None and _acp_turn_active(acp, root)
+        )
+        if live and root not in targets:
+            targets.append(root)
+    if not targets:
+        return []
+    child_runs = {child: list(task_runtime.active_task_ids(child)) for child in targets}
+    stopped: list[str] = []
+    for child in targets:
+        try:
+            await _cancel_child_runs(task_runtime, [child], child_runs, acp)
+        except Exception:
+            log.warning("run_abort.stop_child_failed", child=child, exc_info=True)
+            continue
+        stopped.append(child)
+    # Every target's prompts, a child that failed to stop included: nobody
+    # is left to answer them once the run is over.
+    _cancel_pending_approvals(targets)
+    return stopped
+
+
 async def abort_session_runs(
     task_runtime: Any,
     session_key: str,
@@ -208,22 +276,7 @@ async def abort_session_runs(
     acp = _acp_manager()
     # Deepest first: a child stopped before its own children could otherwise
     # spawn or wake one of them on the way down.
-    for child in reversed(children):
-        if acp is not None and _acp_turn_active(acp, child):
-            note_stop = getattr(acp, "note_stop", None)
-            if callable(note_stop):
-                note_stop(child, "user")
-        await task_runtime.cancel(
-            session_key=child, source=PARENT_ABORT_SOURCE, reason=PARENT_ABORT_SOURCE
-        )
-        # A runtime-driven harness turn stops with its task (the dispatch
-        # cancels the harness on the way out); only a harness turn with no
-        # task behind it needs the manager's own cancel.
-        if not child_runs.get(child) and acp is not None and _acp_turn_active(acp, child):
-            try:
-                await acp.cancel(child, reason=PARENT_ABORT_SOURCE)
-            except Exception:
-                log.warning("sessions.abort.acp_cancel_failed", child=child, exc_info=True)
+    await _cancel_child_runs(task_runtime, list(reversed(children)), child_runs, acp)
     # After the cancels: a waiter woken by the denial must not get to act on it
     # before its cancellation lands.
     outcome.approvals_cancelled = _cancel_pending_approvals([session_key, *children])

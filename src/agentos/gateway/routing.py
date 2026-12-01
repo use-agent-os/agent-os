@@ -540,6 +540,12 @@ def tool_context_from_envelope(
             else None
         ),
         requester=(envelope.runtime_state.requester if caller_kind is CallerKind.CHANNEL else None),
+        # A child of a scheduled run carries the marker on its route, and
+        # passes it on to its own children, however deep.
+        scheduled_run=(
+            caller_kind is CallerKind.CRON
+            or envelope.metadata.get(PARENT_COLLECTS_METADATA_KEY) is True
+        ),
     )
     ctx = apply_authority_ceiling(ctx)
     if caller_kind is CallerKind.CRON:

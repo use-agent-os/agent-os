@@ -254,34 +254,74 @@ What the job gains is `sessions_spawn` and `sessions_yield`, nothing else:
   answer. The waiting turn holds no slot while it waits. A subagent the turn
   did not wait for is still collected: the run waits for it under the job's
   `--timeout` and appends its answer to the run's output.
-- **Nothing outlives the run.** Subagents still running when the job's timeout
-  is reached are stopped and the run fails; a cancelled run stops them too.
-  Once the run's output is settled, anything still running under its
-  subagents (a child that delegated further) is stopped as well. Only the
-  run's own subagents are touched: a job bound to a session other turns use
-  leaves their subagents alone. Set `--timeout` to cover the whole delegated
-  job, not only the coordinator's own turn (the default is 600 seconds).
-- **The run's session is never woken.** A subagent's completion is recorded
-  on the run's session but starts no turn there, including after a gateway
-  restart: a run a restart cut short is not resumed, and its subagents are
-  closed out as abandoned.
-- **A subagent never gets more than the job.** Each child is clipped to the
-  cron turn's own tool surface. A job without elevation gives its children no
-  shell or file writes; an elevated job lets them use those tools, but a child
-  is not elevated itself, so a command that needs approval is refused in the
-  child as in any unattended run.
+- **So does every subagent under it.** A subagent of the run that starts
+  subagents of its own is in the same position, at any depth: its
+  `sessions_yield` waits and returns their results inside its turn. The run
+  therefore gets each subagent's final answer, not an interim "I asked
+  someone, I will report back".
+- **A subagent that did not succeed fails the run.** If any subagent the
+  run's turn started failed, timed out or was cancelled, the run is recorded
+  as failed and the error names each one and its status; what the run
+  produced is still delivered after it. A subagent the run (or a subagent
+  under it) stopped on purpose counts as failed too. Subagent answers copied
+  into the output carry an untrusted-data notice and are cut to a share of at
+  most 4,000 characters each (the full answer stays in the subagent's session).
+  A subagent whose session is never marked finished, with nothing running
+  it, is given up on after 10 seconds and counted as failed, rather than
+  holding the run to its timeout.
+- **The run ends what it started.** Subagents still running when the job's
+  timeout is reached are stopped and the run fails; a cancelled run stops
+  them too. Once the run's output is settled, anything still running under
+  its subagents is stopped as well. They are stopped the way aborting a run
+  stops its children: deepest first, with the approval prompts they were
+  waiting on withdrawn. The run asks for the stop and does not wait for each
+  subagent to unwind before it is recorded. Only the run's own subagents are
+  touched: a job bound to a session other turns use leaves their subagents
+  alone. Set `--timeout` to cover the whole delegated job, not only the
+  coordinator's own turn (the default is 600 seconds).
+- **Nothing under the run is ever woken.** A subagent's completion is
+  recorded on its parent's session but starts no turn there, whether that
+  parent is the run's session or a subagent under it, including after a
+  gateway restart: a run a restart cut short is not resumed, and its
+  subagents are closed out as abandoned.
+- **A subagent never gets more tools or elevation than the job.** Each child
+  is clipped to the cron turn's own tool surface and elevation. A job without
+  elevation gives its children no shell or file writes; an elevated job lets
+  them use those tools, but a child is not elevated itself, so a command that
+  needs approval is refused in the child as in any unattended run. The
+  ceiling covers tools and elevation only: a child of another agent runs in
+  that agent's own sandbox and workspace settings.
 - **Other agents must be listed.** A cron turn may start a subagent of its own
   agent. Reaching another agent needs that agent in the job agent's
   `subagents.allow_agents`, and `[session_access]` still applies; see
   [`agents.md`](agents.md#delegation-mode) and
   [`sessions.md`](sessions.md#session-access).
 - **Still withheld:** `sessions_send`, `subagents`, `acp`, `cron`, `message`
-  and private memory, exactly as for any cron turn.
+  and private memory, exactly as for any cron turn. No coding harness either:
+  `sessions_spawn(runtime="acp")` is refused in the run and in every subagent
+  under it.
 
-Only an interactive CLI or Web caller may switch delegation on, and only for
-`agent_turn` jobs. A job the in-agent `cron` tool creates or edits from a chat
-never delegates, a chat cannot edit or clone a delegating job, and an
-`alsoAllow` list cannot stand in for the flag. In the in-agent tool and the
+Only you, the gateway owner, may switch delegation on, and only for
+`agent_turn` jobs. Elevation (`--elevated`, `--elevated-mode`) and scripts
+(`--script`, or a `script` job) follow the same rule:
+
+- the in-agent `cron` tool takes them only from the owner's own CLI or Web
+  session. A turn someone else queued on that session (a channel sender's
+  `sessions_send`) is not the owner, even though it runs there. A job the
+  tool creates or edits for anyone else never delegates, and a chat cannot
+  edit or clone a delegating job;
+- `cron.add` / `cron.update` refuse a connection bound to an agent with
+  `cron.operator_required`: an agent's shell running
+  `agentos cron add --delegation`, and a connection that proves no owner
+  secret (a web console that has not been unlocked). The same connection may
+  still create and edit plain jobs, and pause a job that has one of these
+  grants, but not change or resume it.
+
+Running a job is not a grant: an agent may still start an existing
+delegating, elevated or script job early with `cron.run` (`agentos cron run`),
+because you authorised the job when you gave it the grant.
+
+An `alsoAllow` list cannot stand in for the flag. In the in-agent tool and the
 RPC API the same switch is `tool_policy.delegation` / `delegation`.
 
 ### Tools beyond the cron baseline

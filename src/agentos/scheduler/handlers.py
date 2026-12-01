@@ -410,7 +410,7 @@ def make_agent_run_handler(
                             transcript_watermark,
                         )
                         if delegating:
-                            late_text, late_error = await _collect_late_children(
+                            late_text, late_error, timed_out = await _collect_late_children(
                                 job,
                                 task_runtime,
                                 sm,
@@ -418,10 +418,19 @@ def make_agent_run_handler(
                                 task_id=handle.task_id,
                                 remaining=job.timeout_seconds - (time.monotonic() - run_started),
                             )
-                            if late_error is not None:
+                            if late_error is not None and timed_out:
+                                # Timed out waiting: the output is not settled.
                                 success = False
                                 error_message = late_error
                                 result_text = late_error
+                            elif late_error is not None:
+                                # Settled, but not every subagent succeeded: the
+                                # run fails, and still reports what it produced.
+                                success = False
+                                error_message = late_error
+                                result_text = "\n\n".join(
+                                    part for part in (late_error, result_text, late_text) if part
+                                )
                             elif late_text:
                                 result_text = (
                                     f"{result_text}\n\n{late_text}" if result_text else late_text
@@ -701,56 +710,76 @@ async def _collect_late_children(
     session_key: str,
     task_id: str,
     remaining: float,
-) -> tuple[str, str | None]:
-    """Wait for subagents the run's turn left running; ``(their output, error)``.
+) -> tuple[str, str | None, bool]:
+    """Settle the subagents the run's turn started; ``(their output, error, timed out)``.
 
     A scheduled run is one-shot, so nothing can be pushed back to it once it is
     recorded. Its turn normally collects its subagents itself
     (``sessions_yield``); for the ones it did not wait for, the run waits here
     under the job's own deadline and their answers become part of the run's
-    output. Subagents still running at the deadline are stopped and the run
-    fails, so no work outlives the run that started it.
+    output, marked untrusted and clamped per child. Subagents still running at
+    the deadline are stopped and the run fails. A subagent that failed, timed
+    out or was cancelled fails the run too, named in the error: the run's
+    output alone would read as a success.
     """
-    from agentos.gateway.subagent_announce import await_spawn_group, spawn_group_pending
+    from agentos.gateway.subagent_announce import (
+        await_spawn_group,
+        format_run_results,
+        non_success_children,
+        spawn_group_payloads,
+        spawn_group_pending,
+    )
 
     try:
         late = await spawn_group_pending(session_key, task_id, session_manager=sm)
-        if not late:
-            return "", None
-        log.info("agent_run_handler.awaiting_subagents", job_id=job.id, pending=len(late))
-        result = await await_spawn_group(
-            session_key,
-            task_id,
-            session_manager=sm,
-            task_runtime=task_runtime,
-            timeout=max(0.0, remaining),
-        )
+        if late:
+            log.info("agent_run_handler.awaiting_subagents", job_id=job.id, pending=len(late))
+            result = await await_spawn_group(
+                session_key,
+                task_id,
+                session_manager=sm,
+                task_runtime=task_runtime,
+                timeout=max(0.0, remaining),
+            )
+            if result.pending:
+                await _cancel_spawned_children(task_runtime, sm, session_key, task_id)
+                timeout_value = (
+                    f"{job.timeout_seconds:g}"
+                    if isinstance(job.timeout_seconds, (int, float))
+                    else str(job.timeout_seconds)
+                )
+                return (
+                    "",
+                    f"Cron job '{job.name}' timed out after {timeout_value}s waiting for "
+                    f"{len(result.pending)} subagent(s)",
+                    True,
+                )
+            payloads = result.payloads
+        else:
+            payloads = await spawn_group_payloads(session_key, task_id, session_manager=sm)
     except asyncio.CancelledError:
         await _cancel_spawned_children(task_runtime, sm, session_key, task_id)
         raise
     except Exception:
         log.warning("agent_run_handler.late_children_failed", job_id=job.id, exc_info=True)
-        return "", None
-    if result.pending:
-        await _cancel_spawned_children(task_runtime, sm, session_key, task_id)
-        timeout_value = (
-            f"{job.timeout_seconds:g}"
-            if isinstance(job.timeout_seconds, (int, float))
-            else str(job.timeout_seconds)
-        )
-        return "", (
-            f"Cron job '{job.name}' timed out after {timeout_value}s waiting for "
-            f"{len(result.pending)} subagent(s)"
-        )
-    sections: list[str] = []
-    for payload in result.payloads:
-        if payload.get("child_session_key") not in late:
-            continue  # the turn already saw this one's result
-        child_result = payload.get("result")
-        text = child_result.get("text") if isinstance(child_result, dict) else ""
-        label = f"[subagent {payload.get('agent_id') or 'agent'}: {payload.get('status') or ''}]"
-        sections.append(f"{label}\n{text or '[no assistant output]'}")
-    return "\n\n".join(sections), None
+        return "", None, False
+    # The turn already saw the result of every child it waited for itself.
+    text = format_run_results(
+        [payload for payload in payloads if payload.get("child_session_key") in late]
+    )
+    failed = non_success_children(payloads)
+    if not failed:
+        return text, None, False
+    named = ", ".join(
+        f"{payload.get('agent_id') or 'agent'} {payload.get('child_session_key') or ''} "
+        f"({payload.get('status') or 'unknown'})"
+        for payload in failed
+    )
+    error = (
+        f"Cron job '{job.name}': {len(failed)} of {len(payloads)} subagent(s) did not "
+        f"succeed: {named}"
+    )
+    return text, error, False
 
 
 async def _cancel_spawned_children(
@@ -760,41 +789,27 @@ async def _cancel_spawned_children(
 
     Only that turn's own children and their descendants: a job bound to a
     shared session (``--session-target session``) must not stop subagents
-    another turn of that session started. Returns how many were stopped.
+    another turn of that session started. They are stopped the way aborting a
+    run stops its children (``run_abort.stop_child_sessions``): deepest first,
+    harness turns included, their pending approval prompts withdrawn. Returns
+    how many were stopped.
     """
-    from agentos.gateway.run_abort import PARENT_ABORT_SOURCE, find_live_descendants
+    from agentos.gateway.run_abort import stop_child_sessions
     from agentos.gateway.subagent_announce import spawn_group_sessions
 
-    cancel = getattr(task_runtime, "cancel", None)
-    active_task_ids = getattr(task_runtime, "active_task_ids", None)
-    if not callable(cancel) or not callable(active_task_ids):
+    if not callable(getattr(task_runtime, "cancel", None)) or not callable(
+        getattr(task_runtime, "active_task_ids", None)
+    ):
         return 0
-    targets: list[str] = []
     try:
-        for child in await spawn_group_sessions(session_key, task_id, session_manager=sm):
-            # Deepest first, so a child stopped before its own children cannot
-            # start or wake one of them on the way down.
-            targets.extend(reversed(await find_live_descendants(task_runtime, sm, child)))
-            if active_task_ids(child):
-                targets.append(child)
+        children = await spawn_group_sessions(session_key, task_id, session_manager=sm)
+        stopped = await stop_child_sessions(task_runtime, sm, children)
     except Exception:
-        log.warning(
-            "agent_run_handler.child_lookup_failed", session_key=session_key, exc_info=True
-        )
-    stopped = 0
-    for target in targets:
-        try:
-            await cancel(
-                session_key=target, source=PARENT_ABORT_SOURCE, reason=PARENT_ABORT_SOURCE
-            )
-            stopped += 1
-        except Exception:
-            log.warning(
-                "agent_run_handler.child_cancel_failed", child_session_key=target, exc_info=True
-            )
+        log.warning("agent_run_handler.child_cancel_failed", session_key=session_key, exc_info=True)
+        return 0
     if stopped:
-        log.info("agent_run_handler.subagents_stopped", session_key=session_key, count=stopped)
-    return stopped
+        log.info("agent_run_handler.subagents_stopped", session_key=session_key, count=len(stopped))
+    return len(stopped)
 
 
 async def _cancel_runtime_task(task_runtime: Any, task_id: str) -> None:
@@ -846,7 +861,7 @@ def make_system_event_handler(
                     "kind": "cron",
                     "source_tool": f"cron:{job.id}",
                 },
-        )
+            )
 
         await delivery_chain.notify_start(job, text)
         heartbeat_loop = heartbeat_loop_ref() if heartbeat_loop_ref else None
@@ -898,6 +913,7 @@ def make_system_event_handler(
             heartbeat_kwargs["delivery_override"] = delivery_override
         run_once_now = getattr(heartbeat_loop, "run_once_now", None)
         if callable(run_once_now):
+
             async def _run_once():
                 run_once_kwargs: dict[str, Any] = {
                     "reason": reason,
@@ -912,6 +928,7 @@ def make_system_event_handler(
                 return await run_once_now(**run_once_kwargs)
 
         else:
+
             async def _run_once():
                 return await heartbeat_service.run_once(**heartbeat_kwargs)
 

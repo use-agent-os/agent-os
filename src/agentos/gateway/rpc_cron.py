@@ -7,8 +7,9 @@ import shlex
 from dataclasses import asdict
 from typing import Any, TypeGuard
 
+from agentos.gateway.agent_surface import agent_binding
 from agentos.gateway.idempotency import run_idempotent
-from agentos.gateway.rpc import RpcContext, RpcUnavailableError, get_dispatcher
+from agentos.gateway.rpc import RpcContext, RpcHandlerError, RpcUnavailableError, get_dispatcher
 from agentos.permissions import (
     configured_cron_default_elevated,
     cron_tool_policy_delegation,
@@ -212,9 +213,7 @@ def _delivery_to_wire(delivery: Any) -> dict[str, Any]:
             "threadId": delivery.get("thread_id", ""),
             "webhookUrl": delivery.get("webhook_url", "") or "",
             "bestEffort": bool(delivery.get("best_effort", False)),
-            "failureDestination": _failure_destination_to_wire(
-                delivery.get("failure_destination")
-            ),
+            "failureDestination": _failure_destination_to_wire(delivery.get("failure_destination")),
         }
     return {
         "mode": (
@@ -467,9 +466,7 @@ def _build_failure_destination(raw: Any) -> FailureDestination | None:
     if mode_norm == "webhook":
         url = raw.get("webhookUrl") or raw.get("to") or ""
         if not url:
-            raise ValueError(
-                "failureDestination mode='webhook' requires webhookUrl"
-            )
+            raise ValueError("failureDestination mode='webhook' requires webhookUrl")
         validate_webhook_url(str(url))
         return FailureDestination(
             mode=DeliveryMode.WEBHOOK,
@@ -552,9 +549,7 @@ def _build_webhook_delivery(delivery_raw: dict[str, Any]) -> DeliveryConfig:
     token = delivery_raw.get("webhookToken") or delivery_raw.get("token") or ""
     best_effort = _delivery_best_effort(delivery_raw)
     validate_webhook_url(str(url))
-    failure_destination = _build_failure_destination(
-        delivery_raw.get("failureDestination")
-    )
+    failure_destination = _build_failure_destination(delivery_raw.get("failureDestination"))
     return DeliveryConfig(
         mode=DeliveryMode.WEBHOOK,
         webhook_url=str(url),
@@ -772,6 +767,61 @@ def _build_payload(
     return kind, make_agent_turn_payload(text, agent_id, script, workdir, script_args)
 
 
+def _job_grants(tool_policy: Any, payload: Any) -> list[str]:
+    """The operator-only grants a job with *tool_policy* and *payload* carries.
+
+    Only what the job states: a job with no ``elevated`` key runs at the
+    configured cron default, which is the operator's config, not the job's.
+    """
+    grants: list[str] = []
+    if cron_tool_policy_delegation(tool_policy):
+        grants.append("delegation")
+    if cron_tool_policy_elevated(tool_policy):
+        grants.append("elevated")
+    if payload_script(payload if isinstance(payload, dict) else None):
+        grants.append("script")
+    return grants
+
+
+def _update_grants(params: dict[str, Any]) -> list[str]:
+    """The operator-only grants a ``cron.update`` sets or changes."""
+    grants: list[str] = []
+    raw_policy = params.get("toolPolicy", params.get("tool_policy"))
+    policy = raw_policy if isinstance(raw_policy, dict) else {}
+    if params.get("delegation") is True or policy.get("delegation") is True:
+        grants.append("delegation")
+    elevated = [params["elevated"]] if "elevated" in params else []
+    if "elevated" in policy:
+        elevated.append(policy["elevated"])
+    if any(cron_tool_policy_elevated({"elevated": value}) for value in elevated):
+        grants.append("elevated")
+    script = params.get("script")
+    if (isinstance(script, str) and script.strip()) or params.get("payloadKind") == SCRIPT_KIND:
+        grants.append("script")
+    return grants
+
+
+def _refuse_agent_grant(ctx: RpcContext, grants: list[str], action: str) -> None:
+    """Refuse an agent's connection, recognized or unbound, a job grant.
+
+    Elevation, delegation and scripts let an unattended job act with more
+    than the agent that asked for it, so they are the operator's decision,
+    like ``rpc_setup.require_operator``: an agent's shell running
+    ``agentos cron add --delegation`` is refused here.
+    """
+    binding = agent_binding(ctx)
+    if binding is None or not grants:
+        return
+    named = ", ".join(sorted(set(grants)))
+    raise RpcHandlerError(
+        "cron.operator_required",
+        f"{action} a cron job with {named} is the user's decision; an agent cannot make it, "
+        "and a connection that proves no owner secret cannot make it either. Ask the "
+        "user to do it in the app or with `agentos cron` from their own terminal.",
+        details={**binding.to_dict(), "grants": sorted(set(grants))},
+    )
+
+
 def _handler_key_for_payload_kind(kind: str) -> str:
     if kind == SYSTEM_EVENT_KIND:
         return "system_event"
@@ -820,6 +870,7 @@ async def _cron_add(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
         _concurrency_from_params(params)
     session_target = _resolve_session_target(params)
     payload_kind_name, payload = _build_payload(params, session_target, require_text=True)
+    _refuse_agent_grant(ctx, _job_grants(_tool_policy_from_params(params), payload), "Creating")
     text = payload_text(payload, session_target)
     target_session_key = _resolve_target_session_key(params, session_target)
     origin_session_key = _resolve_origin_session_key(params, session_target)
@@ -985,7 +1036,19 @@ _d.method("cron.create")(_handle_cron_add)
 async def _handle_cron_update(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     if not isinstance(params, dict) or "id" not in params:
         raise ValueError("params.id is required")
+    # Before anything is written (pause/resume below is): an agent may not
+    # grant a job elevation, delegation or a script, nor rewrite a job that
+    # already has one. Pausing one is still its to do.
+    agent_caller = agent_binding(ctx) is not None
+    if agent_caller:
+        _refuse_agent_grant(ctx, _update_grants(params), "Changing")
     scheduler = _require_scheduler(ctx)
+    if agent_caller and not (set(params) == {"id", "enabled"} and params["enabled"] is False):
+        existing = await scheduler.get_job(params["id"])
+        if existing is not None:
+            _refuse_agent_grant(
+                ctx, _job_grants(existing.tool_policy, existing.payload), "Changing"
+            )
 
     patch = {}
     if "name" in params:
@@ -1067,7 +1130,8 @@ async def _handle_cron_update(params: dict | None, ctx: RpcContext) -> dict[str,
         # display), so it must not be inherited as prompt text when a job is
         # converted away from script.
         current_text = (
-            "" if current_kind == SCRIPT_KIND
+            ""
+            if current_kind == SCRIPT_KIND
             else payload_text(current_job.payload, current_job.session_target)
         )
         merged_params = {

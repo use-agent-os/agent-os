@@ -14,12 +14,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   a cron turn `sessions_yield` waits for the subagents and returns their results in the same
   turn; the run's session is never woken, including after a restart. The run owns its
   subagents: it collects the ones its turn left running under the job's `--timeout` and
-  stops whatever is still running when it ends. A subagent never gets more tools than the
-  job, another agent still has to be named in `subagents.allow_agents`, and only an
-  interactive CLI or Web caller may create, edit or clone a delegating job. Without the
-  flag a cron turn still cannot reach `sessions_spawn`, whatever its tool policy says. See
+  stops whatever is still running when it ends. A subagent never gets more tools or
+  elevation than the job, and another agent still has to be named in
+  `subagents.allow_agents`. Without the flag a cron turn still cannot reach
+  `sessions_spawn`, whatever its tool policy says. See
   [`docs/scheduling.md`](docs/scheduling.md#delegate-to-subagents)
   ([#4112](https://github.com/use-agent-os/agent-os/issues/4112)).
+
+### Fixed
+- **Scheduled-job delegation, elevation and scripts are yours alone, on every path.**
+  `cron.add` / `cron.update` now refuse a connection bound to an agent (an agent's shell
+  running `agentos cron add --delegation`, or one that proves no owner secret) with
+  `cron.operator_required` whenever a job would carry delegation, elevation or a script, or
+  already carries one and is being changed; plain jobs are unaffected and such a job can
+  still be paused. The in-agent `cron` tool now asks whether the turn speaks for the owner,
+  not only which session it runs in, so a turn a channel sender queued on a console session
+  is not the owner, either for those grants or for aiming a job at a channel. Under a
+  delegating run, every subagent collects its own subagents inline and nothing under the
+  run is ever woken, after a restart included (an output-schema correction turn too);
+  `sessions_spawn(runtime="acp")` is refused there; the run stops its subagents the way an
+  abort does (harness turns and pending approvals included; one that fails to stop does
+  not keep the others running); a subagent that failed or was
+  cancelled fails the run, named; subagent text in the output is marked untrusted and cut
+  per child; and a subagent whose session is never marked finished no longer holds the run
+  to its timeout ([#4114](https://github.com/use-agent-os/agent-os/issues/4114)).
 
 ### Changed
 - **Desktop keyboard shortcuts now match the Claude desktop app.** Where the two apps share
