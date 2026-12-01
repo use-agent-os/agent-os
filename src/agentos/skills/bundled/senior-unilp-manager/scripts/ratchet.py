@@ -615,10 +615,10 @@ def operator_refusal(ident: str, mandate: dict) -> str | None:
     except ValueError:
         approved = {}
     if not isinstance(approved, dict) or ident not in approved:
-        return ("not armed through an operator approval in AgentOS — re-arm it with "
+        return ("not armed through the gateway owner's approval in AgentOS — re-arm it with "
                 "`arm ... --confirm <MANDATE_HASH>` and approve that command")
     if approved[ident] != mandate_binding_digest(mandate):
-        return ("its bounds differ from what the operator approved when arming it — "
+        return ("its bounds differ from what the gateway owner approved when arming it — "
                 "disarm it and arm it again")
     return None
 

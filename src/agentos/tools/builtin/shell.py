@@ -1987,7 +1987,7 @@ async def _check_exec_approval(
                 "approval_id": approval_id,
                 "command": command,
                 "warning": warning,
-                "message": "Approval was denied by the operator.",
+                "message": "Approval was denied by the gateway owner.",
             }
         status = "approval_required"
         message = (
