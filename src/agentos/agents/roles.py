@@ -42,6 +42,9 @@ TEAM_PRESET = "team"
 MAX_TEAM_ROLES = 12
 #: The largest seed file a custom role or ``agent.persona.set`` may write, in UTF-8 bytes.
 MAX_SEED_FILE_BYTES = 8 * 1024
+#: The longest team prefix, and the longest agent id ``<prefix>-<role>`` it may make.
+MAX_PREFIX_CHARS = 40
+MAX_TEAM_AGENT_ID_CHARS = 64
 
 _ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
@@ -361,20 +364,35 @@ def validate_team_id(agent_id: str) -> str:
     return normalized
 
 
+def _prefix(prefix: str | None) -> str | None:
+    if not prefix:
+        return None
+    if len(prefix.strip()) > MAX_PREFIX_CHARS:
+        raise ValueError(f"Team prefix must be at most {MAX_PREFIX_CHARS} characters")
+    return validate_team_id(prefix)
+
+
+def _member_id(stem: str | None, key: str) -> str:
+    """``<stem>-<key>`` (or *key*), a valid agent id no longer than the cap."""
+    agent_id = f"{stem}-{key}" if stem else key.strip()
+    if len(agent_id) > MAX_TEAM_AGENT_ID_CHARS:
+        raise ValueError(
+            f"Agent id {agent_id[:20]}... is {len(agent_id)} characters; a team member's id may "
+            f"have at most {MAX_TEAM_AGENT_ID_CHARS}: use a shorter prefix or role id"
+        )
+    return validate_team_id(agent_id)
+
+
 def team_ids(prefix: str | None = None, coordinator: str | None = None) -> dict[str, str]:
     """Role -> agent id for the team preset.
 
     Specialists are named after their role, with ``<prefix>-`` in front when a
     prefix is given; the coordinator likewise unless *coordinator* names it.
     """
-    stem = validate_team_id(prefix) if prefix else None
-
-    def _id(role: str) -> str:
-        return validate_team_id(f"{stem}-{role}" if stem else role)
-
-    ids = {role: _id(role) for role in ROLE_NAMES}
+    stem = _prefix(prefix)
+    ids = {role: _member_id(stem, role) for role in ROLE_NAMES}
     if coordinator:
-        ids[COORDINATOR_ROLE] = validate_team_id(coordinator)
+        ids[COORDINATOR_ROLE] = _member_id(None, coordinator)
     if len(set(ids.values())) != len(ids):
         raise ValueError(f"Team agent ids must be distinct, got: {', '.join(ids.values())}")
     return ids
@@ -434,9 +452,9 @@ def custom_team_ids(
     lead = coordinator or keys[0]
     if lead not in keys:
         raise ValueError(f"coordinator {coordinator!r} is not one of the roles: {', '.join(keys)}")
-    stem = validate_team_id(prefix) if prefix else None
+    stem = _prefix(prefix)
     order = [lead, *(key for key in keys if key != lead)]
-    return {key: validate_team_id(f"{stem}-{key}" if stem else key) for key in order}
+    return {key: _member_id(stem, key) for key in order}
 
 
 def plan_custom_team(

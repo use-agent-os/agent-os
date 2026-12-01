@@ -160,6 +160,31 @@ def test_invalid_roles_are_refused(changes: dict[str, Any], message: str) -> Non
         parse_operations([{"op": "team.create", **changes}])
 
 
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"prefix": "p" * 10_000}, "prefix must be at most 40"),
+        ({"prefix": "p" * 41, "roles": [{"id": "a"}, {"id": "b"}]}, "prefix must be at most 40"),
+        # 40 + "-" + 40 = 81 > 64: each part fits, the id they make does not.
+        (
+            {"prefix": "p" * 40, "roles": [{"id": "a"}, {"id": "b" * 40}]},
+            "at most 64",
+        ),
+        ({"prefix": "p" * 40, "coordinator": "c" * 65}, "at most 64"),
+    ],
+)
+def test_a_long_prefix_or_team_member_id_is_refused_when_filed(
+    changes: dict[str, Any], message: str
+) -> None:
+    with pytest.raises(SetupOperationError, match=message):
+        parse_operations([{"op": "team.create", **changes}])
+    # The longest id that fits is fine.
+    (op,) = parse_operations(
+        [{"op": "team.create", "prefix": "p" * 40, "roles": [{"id": "a"}, {"id": "b" * 23}]}]
+    )
+    assert op["prefix"] == "p" * 40
+
+
 def test_without_roles_team_create_parses_exactly_as_before() -> None:
     assert parse_operations([{"op": "team.create", "prefix": "editorial"}]) == [
         {"op": "team.create", "prefix": "editorial"}
