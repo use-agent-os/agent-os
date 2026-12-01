@@ -15,7 +15,9 @@ adapter, and pressing Approve must run the command.
 from __future__ import annotations
 
 import asyncio
+import html
 import json
+import re
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -131,7 +133,8 @@ def _press(sender: int, prompt: dict[str, Any], action: str = "approve") -> dict
         "message": {
             "message_id": 555,
             "chat": {"id": sender, "type": "private"},
-            "text": prompt["text"],
+            # Telegram hands a message back as plain text.
+            "text": html.unescape(re.sub(r"<[^>]+>", "", prompt["text"])),
         },
     }
 
@@ -176,7 +179,8 @@ class _ScriptedModel:
         if payload.get("status") == "approval_required":
             self.approval_id = payload["approval_id"]
             return  # a pending approval ends a chat turn
-        await self.manager.append_message(run.session_key, role="assistant", content="Done.")
+        reply = "Done." if payload.get("status") == "ran" else "I could not run that."
+        await self.manager.append_message(run.session_key, role="assistant", content=reply)
 
 
 async def _until(predicate: Callable[[], bool], what: str, timeout: float = 10.0) -> None:
