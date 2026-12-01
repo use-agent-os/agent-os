@@ -205,6 +205,44 @@ export function decidedByChannel(proposal: SetupProposal): DecidedBy | null {
   }
 }
 
+/**
+ * The gateway applied it at once because the operator asked for it themself
+ * (`decidedBy.surface === 'auto'`), and says from where.
+ */
+export interface AutoApplied {
+  /** `console`, `desktop`, `cli` or `channel_dm`. */
+  origin: string | null
+}
+
+export function autoApplied(proposal: SetupProposal): AutoApplied | null {
+  const by = proposal.decidedBy
+  if (!by || by.surface !== 'auto') return null
+  return { origin: by.origin ?? null }
+}
+
+/** Whether Undo is offered: an applied, ordinary proposal nobody undid yet. */
+export function canUndo(proposal: SetupProposal): boolean {
+  return (
+    proposal.status === 'applied' &&
+    (proposal.kind ?? 'proposal') === 'proposal' &&
+    !proposal.revertedBy
+  )
+}
+
+/** The agents an undo removed, whose workspace folders stay on disk (id -> path). */
+export function keptWorkspaces(proposal: SetupProposal): Array<{ agentId: string; path: string }> {
+  return Object.entries(proposal.result?.keptWorkspaces ?? {}).map(([agentId, path]) => ({
+    agentId,
+    path,
+  }))
+}
+
+/** The paths an undo was refused over (`setup.revert_conflict` details), or []. */
+export function revertConflicts(error: unknown): string[] {
+  const list = (error as { details?: { conflicts?: unknown } } | null)?.details?.conflicts
+  return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : []
+}
+
 /** Risk notes that must read as a warning: every one the gateway computes does. */
 export function riskNotes(proposal: SetupProposal): string[] {
   return proposal.risks.filter((r) => typeof r === 'string' && r.trim() !== '')

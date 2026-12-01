@@ -25,6 +25,55 @@
   .sp-card[data-state='failed'] {
     border-color: color-mix(in oklab, var(--danger), transparent 65%);
   }
+  .sp-card[data-state='undone'] {
+    border-color: var(--border);
+  }
+  .sp-icon-ok {
+    color: var(--ok);
+    background: color-mix(in oklab, var(--ok), transparent 86%);
+  }
+  .sp-card[data-state='undone'] .sp-icon-ok {
+    color: var(--text-muted);
+    background: color-mix(in oklab, var(--text-muted), transparent 88%);
+  }
+  .sp-conflicts {
+    margin: 0.375rem 0 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 0.125rem;
+    font-size: 0.8125rem;
+  }
+  .sp-remembered {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+  .sp-remembered-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+  .sp-remembered-list > li {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    background: var(--surface-1);
+  }
+  .sp-remembered-list > li[data-current] {
+    border-color: color-mix(in oklab, var(--ok), transparent 55%);
+  }
+  .sp-this {
+    color: var(--ok);
+    font-weight: 500;
+  }
   .sp-card-flat {
     padding: 0;
     border: 0;

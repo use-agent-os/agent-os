@@ -266,3 +266,92 @@ describe('SetupProposalDock', () => {
     expect(view.container).toBeEmptyDOMElement()
   })
 })
+
+describe('desktop applied card', () => {
+  const applied = (overrides: Partial<SetupProposal> = {}) =>
+    makeProposal({
+      id: 'sp_auto0001',
+      status: 'applied',
+      kind: 'proposal',
+      decidedAt: NOW,
+      decidedBy: { kind: 'operator', connId: 'auto:desktop', surface: 'auto', origin: 'desktop' },
+      result: { warnings: [], restartRequired: false },
+      ...overrides,
+    })
+
+  it('says it applied at once from this app, lists the changes and offers Undo, not Approve', () => {
+    standing(true)
+    mount(applied())
+    expect(screen.getByRole('heading', { name: 'Applied' })).toBeInTheDocument()
+    expect(screen.getByText(/You asked main in this app; it applied this at once/)).toBeVisible()
+    expect(screen.getByRole('region', { name: 'What changed' })).toHaveTextContent(
+      'research-coordinator',
+    )
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
+  })
+
+  it('offers the restart when the change needs one', async () => {
+    standing(true)
+    vi.useRealTimers()
+    const rpc = fakeRpc({ 'gateway.restart': { ok: true } })
+    mount(applied({ result: { restartRequired: true } }), rpc)
+    await userEvent.click(screen.getByRole('button', { name: 'Restart now' }))
+    expect(rpc.calls.map((c) => c.method)).toContain('gateway.restart')
+  })
+
+  it('undoes through the gateway and then reads as undone with the kept workspaces', async () => {
+    standing(true)
+    vi.useRealTimers()
+    const proposal = applied()
+    const undo = {
+      ...applied({ id: 'sp_undo0001', kind: 'revert', revertOf: proposal.id }),
+      result: { restartRequired: false, keptWorkspaces: { 'research-coordinator': '/w/rc' } },
+    }
+    const rpc = fakeRpc({
+      'setup.proposals.revert': { proposal: undo },
+      'setup.proposals.get': { proposal: { ...proposal, revertedBy: undo.id } },
+    })
+    useSetupProposals.getState().upsert(proposal)
+    render(
+      <RpcContext.Provider value={rpc}>
+        <SetupProposalDock sessionKey={proposal.requester.sessionKey ?? ''} />
+      </RpcContext.Provider>,
+    )
+    useSetupProposals.getState().setSupported(true)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Undo' }))
+
+    await waitFor(() =>
+      expect(screen.getAllByText(/The previous settings are back/).length).toBeGreaterThan(0),
+    )
+    expect(rpc.calls.find((c) => c.method === 'setup.proposals.revert')?.params).toEqual({
+      id: 'sp_auto0001',
+    })
+    expect(screen.getAllByTestId('kept-workspaces')[0]).toHaveTextContent('/w/rc')
+  })
+
+  it('names the paths when the config changed since', async () => {
+    standing(true)
+    vi.useRealTimers()
+    const rpc = fakeRpc({
+      'setup.proposals.revert': () => {
+        throw Object.assign(new Error('conflict'), {
+          code: 'setup.revert_conflict',
+          details: { conflicts: ['agents.research-coordinator.model was changed since'] },
+        })
+      },
+      'setup.proposals.get': { proposal: applied() },
+    })
+    mount(applied(), rpc)
+    await userEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('agents.research-coordinator.model was changed since')
+  })
+
+  it('cannot undo from an app that is not the operator', () => {
+    standing(false)
+    mount(applied())
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeDisabled()
+  })
+})

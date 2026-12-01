@@ -39,6 +39,7 @@ export const proposal = {
   'proposal.op.binding.remove': 'Remove a chat route',
   'proposal.op.agent.set': 'Change an agent',
   'proposal.op.session_access.set': 'Change session access',
+  'proposal.op.revert': 'Undo an applied setup change',
   'proposal.op.unknown': 'Unknown operation',
 
   'proposal.approve': 'Approve',
@@ -66,6 +67,27 @@ export const proposal = {
   'proposal.locked.title': 'This app is not the operator of this gateway',
   'proposal.locked.body':
     'You can read the request, but deciding needs the operator. Use the app with a gateway it started, or unlock the web console with the single-use link `agentos console --unlock` prints.',
+
+  'proposal.applied.title': 'Applied',
+  'proposal.applied.from': 'You asked {agent} in {where}; it applied this at once.',
+  'proposal.applied.whereDesktop': 'this app',
+  'proposal.applied.whereConsole': 'the web console',
+  'proposal.applied.whereCli': 'the terminal',
+  'proposal.applied.whereChannel': 'a chat with the bot',
+  'proposal.applied.changes': 'What changed',
+  'proposal.undo': 'Undo',
+  'proposal.undo.busy': 'Undoing…',
+  'proposal.undo.hint': 'Puts the previous settings back, as long as nothing else changed them.',
+  'proposal.undo.locked': 'This app is not the operator of this gateway, so it cannot undo this.',
+  'proposal.undo.conflict':
+    'The configuration changed since, and undoing would overwrite that. Change it back by hand or ask the agent for the setup you want now.',
+  'proposal.undo.notRevertable':
+    'Only an applied change that was not already undone can be undone.',
+  'proposal.undo.failed': 'Could not undo: {message}',
+  'proposal.undone.title': 'Undone',
+  'proposal.undone.of': 'Undid {id}.',
+  'proposal.undone.body': 'Undone. The previous settings are back.',
+  'proposal.undone.kept': 'Workspace folders stay on disk: {paths}',
 
   'proposal.result.applied': 'Applied. The changes were written.',
   'proposal.result.restart': 'Restart required',

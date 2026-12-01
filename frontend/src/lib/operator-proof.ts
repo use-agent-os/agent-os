@@ -10,18 +10,27 @@
  *   into "Unlock approvals"; or
  * - a link from `agentos console --unlock`, which carries a **single-use nonce**
  *   (`#unlock=<nonce>`, never the secret). The console redeems it over its own
- *   WebSocket (`operator-fragment.ts`) and the gateway answers with a per-tab
- *   **session proof** that the tab presents when it reconnects.
+ *   WebSocket (`operator-fragment.ts`) and the gateway answers with a
+ *   **session proof** this browser presents every time it connects.
+ *
+ * The first unlock is the only one: the proof is remembered. Pasting the secret
+ * is exchanged for a proof too (`operator-remember.ts`), and the secret is then
+ * dropped, since it rotates at every gateway boot and the proof does not.
  *
  * Both ride in the WebSocket handshake only (`auth.operatorSecret` /
  * `auth.operatorProof`), and only to the console's own gateway: a loopback or
  * `wss` URL on the console's own origin (`operatorAuthFor`). Never a
  * user-configured remote or cleartext address.
  *
- * Where they live: `sessionStorage` of this tab, nowhere else. Never
- * `localStorage`, never an HTTP request, never a log line, never a query
- * string. The secret rotates and the proof ends at every gateway boot; a stale
- * one is simply refused and the console says so. The desktop app proves itself
+ * Where they live: the secret in this tab's `sessionStorage`; the proof in
+ * `localStorage`, so a closed tab or a restarted gateway does not lock the
+ * browser again. Never an HTTP request, a log line or a query string. The
+ * gateway keeps only a digest of the proof, for 30 days after its last use
+ * (`[setup] console_remember_days`); it is revoked from the console ("Forget")
+ * and by `agentos console --lock-all`, and a refused one is dropped and the
+ * console asks again. The trade-off is plain: **any process running as the same
+ * OS user can read this browser's storage**, so while the proof is valid it is
+ * the operator's standing on this gateway. The desktop app proves itself
  * differently (its own in-memory spawn secret) and does not use this module.
  */
 import { readStoredToken } from '@/lib/credentials'
@@ -30,27 +39,29 @@ import type { WsRpcClient } from '@/lib/ws-rpc'
 const SECRET_KEY = 'agentos.operatorSecret'
 const PROOF_KEY = 'agentos.operatorProof'
 
-function read(key: string): string | null {
+function read(area: 'session' | 'local', key: string): string | null {
   try {
-    return sessionStorage.getItem(key) || null
+    return (area === 'session' ? sessionStorage : localStorage).getItem(key) || null
   } catch {
     return null
   }
 }
 
-function write(key: string, value: string | null): void {
+function write(area: 'session' | 'local', key: string, value: string | null): void {
   try {
-    if (value) sessionStorage.setItem(key, value)
-    else sessionStorage.removeItem(key)
+    const store = area === 'session' ? sessionStorage : localStorage
+    if (value) store.setItem(key, value)
+    else store.removeItem(key)
   } catch {
-    /* storage refused: it then lives until the next reload only if re-entered */
+    /* storage refused: the browser is then not remembered and asks again next time */
   }
 }
 
-export const readOperatorSecret = (): string | null => read(SECRET_KEY)
-export const storeOperatorSecret = (secret: string | null): void => write(SECRET_KEY, secret)
-export const readOperatorProof = (): string | null => read(PROOF_KEY)
-export const storeOperatorProof = (proof: string | null): void => write(PROOF_KEY, proof)
+export const readOperatorSecret = (): string | null => read('session', SECRET_KEY)
+export const storeOperatorSecret = (secret: string | null): void =>
+  write('session', SECRET_KEY, secret)
+export const readOperatorProof = (): string | null => read('local', PROOF_KEY)
+export const storeOperatorProof = (proof: string | null): void => write('local', PROOF_KEY, proof)
 
 const LOOPBACK = /^(localhost|127(\.\d{1,3}){3}|\[::1\]|::1)$/i
 

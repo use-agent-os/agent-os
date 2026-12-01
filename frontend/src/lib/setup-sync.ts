@@ -41,6 +41,9 @@ function normalise(raw: SetupProposal): SetupProposal {
       callerKind: raw.requester?.callerKind ?? null,
     },
     requiresConsole: raw.requiresConsole === true,
+    kind: raw.kind === 'revert' ? 'revert' : 'proposal',
+    revertOf: raw.revertOf ?? null,
+    revertedBy: raw.revertedBy ?? null,
     decidedAt: raw.decidedAt ?? null,
     decidedBy: raw.decidedBy ?? null,
     result: raw.result ?? null,
@@ -140,6 +143,25 @@ export async function denyProposal(
       ...(trimmed ? { reason: trimmed } : {}),
     })
     store(res.proposal)
+  } catch (error) {
+    await refresh(rpc, proposal.id)
+    throw error
+  }
+}
+
+/**
+ * Undo an applied proposal: the gateway applies the inverse change, or refuses
+ * (the config changed since) with the paths in the error's details. Both
+ * proposals are read again so the card shows the outcome.
+ */
+export async function undoProposal(rpc: SetupRpc, proposal: SetupProposal): Promise<SetupProposal> {
+  try {
+    const res = await rpc.call<{ proposal: SetupProposal }>('setup.proposals.revert', {
+      id: proposal.id,
+    })
+    store(res.proposal)
+    await refresh(rpc, proposal.id)
+    return res.proposal
   } catch (error) {
     await refresh(rpc, proposal.id)
     throw error

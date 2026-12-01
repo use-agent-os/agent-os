@@ -98,6 +98,8 @@ function opLabel(op: string): string {
       return t('webSetup.opAgentSet')
     case 'session_access.set':
       return t('webSetup.opSessionAccessSet')
+    case 'revert':
+      return t('webSetup.opRevert')
     default:
       return t('webSetup.opUnknown')
   }
@@ -155,7 +157,7 @@ function refusalText(error: unknown): string {
 /** A new entry with many fields starts folded (its header says what it is); a change or removal is open. */
 const FOLD_ABOVE = 6
 
-function DiffView({ entry, pinOpen }: { entry: DiffEntry; pinOpen: boolean }) {
+export function DiffView({ entry, pinOpen }: { entry: DiffEntry; pinOpen: boolean }) {
   const kind =
     entry.kind === 'added'
       ? t('webSetup.diffNew')
@@ -462,18 +464,11 @@ function CodeCard({ proposal }: { proposal: SetupProposal }) {
   )
 }
 
-function Result({
-  proposal,
-  state,
-}: {
-  proposal: SetupProposal
-  state: ReturnType<typeof proposalView>
-}) {
+/** The gateway has to restart before an applied change takes effect: say so, and offer it. */
+export function RestartBanner({ sessionKey }: { sessionKey: string | null }) {
   const rpc = useRpc()
   const [restart, setRestart] = useState<'idle' | 'busy' | 'done'>('idle')
-  const [ask, setAsk] = useState<'idle' | 'busy' | 'done'>('idle')
   const [error, setError] = useState<string | null>(null)
-  const sessionKey = proposal.requester.sessionKey
 
   const doRestart = async () => {
     setRestart('busy')
@@ -486,6 +481,48 @@ function Result({
       setError(t('webSetup.restartFailed', { message: e instanceof Error ? e.message : String(e) }))
     }
   }
+
+  return (
+    <>
+      <div className="sp-restart" role="status">
+        <RotateCw aria-hidden className="size-4 shrink-0 text-warn" />
+        <div className="min-w-0 flex-1">
+          <p className="font-medium">{t('webSetup.resultRestartTitle')}</p>
+          <p className="text-small text-text-muted">{t('webSetup.resultRestartBody')}</p>
+        </div>
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={restart !== 'idle'}
+          onClick={() => void doRestart()}
+        >
+          {restart === 'busy'
+            ? t('webSetup.restarting')
+            : restart === 'done'
+              ? t('webSetup.restartRequested')
+              : t('webSetup.restartNow')}
+        </Button>
+      </div>
+      {error ? (
+        <p role="alert" className="sp-error">
+          {error}
+        </p>
+      ) : null}
+    </>
+  )
+}
+
+function Result({
+  proposal,
+  state,
+}: {
+  proposal: SetupProposal
+  state: ReturnType<typeof proposalView>
+}) {
+  const rpc = useRpc()
+  const [ask, setAsk] = useState<'idle' | 'busy' | 'done'>('idle')
+  const [error, setError] = useState<string | null>(null)
+  const sessionKey = proposal.requester.sessionKey
 
   const reask = async () => {
     if (!sessionKey) return
@@ -531,27 +568,7 @@ function Result({
           </span>
         </p>
       ) : null}
-      {state.restartRequired ? (
-        <div className="sp-restart" role="status">
-          <RotateCw aria-hidden className="size-4 shrink-0 text-warn" />
-          <div className="min-w-0 flex-1">
-            <p className="font-medium">{t('webSetup.resultRestartTitle')}</p>
-            <p className="text-small text-text-muted">{t('webSetup.resultRestartBody')}</p>
-          </div>
-          <Button
-            size="sm"
-            variant="primary"
-            disabled={restart !== 'idle'}
-            onClick={() => void doRestart()}
-          >
-            {restart === 'busy'
-              ? t('webSetup.restarting')
-              : restart === 'done'
-                ? t('webSetup.restartRequested')
-                : t('webSetup.restartNow')}
-          </Button>
-        </div>
-      ) : null}
+      {state.restartRequired ? <RestartBanner sessionKey={sessionKey} /> : null}
       {state.state === 'denied' ? (
         <p className="sp-result-line">
           <Ban aria-hidden className="size-4 text-text-muted" />
