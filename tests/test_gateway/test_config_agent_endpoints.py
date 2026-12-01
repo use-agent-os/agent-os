@@ -545,3 +545,132 @@ def test_an_agent_may_rename_an_entry_that_keeps_its_agent(config: GatewayConfig
     other = {**TELEGRAM, "name": "tg-3", "token": "other"}
     commit_config(_ctx(config, via), _with_channels(config, other))
     assert [(e.name, e.agent_id) for e in config.channels.channels] == [("tg-3", "main")]
+
+
+def _write_channels(config: GatewayConfig, via: str | None, method: str, entries: list) -> Any:
+    """Replace the channel list through *method*, as a caller holding redacted values would."""
+    import asyncio
+
+    if method == "config.set":
+        params: dict[str, Any] = {"path": "channels.channels", "value": entries}
+    elif method == "config.patch":
+        params = {"patch": {"channels": {"channels": entries}}}
+    else:
+        payload = config.model_dump(mode="json")
+        payload["channels"] = {"channels": entries}
+        params = {"config": payload}
+    ctx = RpcContext(conn_id="c", access=_ctx(config, via).access, config=config)
+    res = asyncio.run(get_dispatcher().dispatch("s", method, params, ctx))
+    return res, ctx
+
+
+WRITERS = ("config.set", "config.patch", "config.apply")
+HELPER_TG = {**TELEGRAM, "agent_id": "helper"}
+HELPER_MAIL = {**EMAIL, "agent_id": "helper"}
+REDACTED_TG = {"name": "tg", "type": "telegram", "token": "[redacted]", "agent_id": "helper"}
+
+# Each way of taking the ``helper``-bound account to ``main`` (the default).
+ESCAPES = {
+    # Two entries of one name: only one of them used to be checked.
+    "duplicate-name-last": (
+        [HELPER_TG],
+        [REDACTED_TG, {**TELEGRAM, "token": "dummy"}],
+    ),
+    "duplicate-name-first": (
+        [HELPER_TG],
+        [{**TELEGRAM, "token": "dummy"}, REDACTED_TG],
+    ),
+    # The original kept: the copy's ``[redacted]`` token is restored from the
+    # entry at its position, which is the original's.
+    "copy-beside-original": (
+        [HELPER_TG],
+        [{"name": "tg-2", "type": "telegram", "token": "[redacted]"}, REDACTED_TG],
+    ),
+    "copy-beside-disabled-original": (
+        [HELPER_TG],
+        [
+            {"name": "tg-2", "type": "telegram", "token": "[redacted]"},
+            {**REDACTED_TG, "enabled": False},
+        ],
+    ),
+    # No password to match by: the addresses name the mailbox.
+    "email-renamed": ([HELPER_MAIL], [{**EMAIL, "name": "mail-2"}]),
+    "email-copied": ([HELPER_MAIL], [HELPER_MAIL, {**EMAIL, "name": "mail-2"}]),
+    "email-copied-other-case": (
+        [HELPER_MAIL],
+        [HELPER_MAIL, {**EMAIL, "name": "mail-2", "from_address": "ME@example.com "}],
+    ),
+}
+
+
+@pytest.mark.parametrize("method", WRITERS)
+@pytest.mark.parametrize("via", ["token", "unbound"])
+@pytest.mark.parametrize("case", sorted(ESCAPES))
+def test_an_agent_cannot_move_an_account_off_its_agent(
+    config: GatewayConfig, via: str, method: str, case: str
+) -> None:
+    before, after = ESCAPES[case]
+    config.channels = _with_channels(config, *before).channels
+    persist_config(config)
+    res, ctx = _write_channels(config, via, method, after)
+    assert not res.ok
+    assert "user's to change" in res.error.message
+    assert [(e.name, e.agent_id) for e in ctx.config.channels.channels] == [
+        (e["name"], "helper") for e in before
+    ]
+
+
+@pytest.mark.parametrize("method", WRITERS)
+@pytest.mark.parametrize("case", sorted(ESCAPES))
+def test_the_gateway_owner_may_move_an_account(
+    config: GatewayConfig, method: str, case: str
+) -> None:
+    before, after = ESCAPES[case]
+    if case.startswith("duplicate"):
+        return  # Not a move: two entries of one name, which this check does not judge.
+    config.channels = _with_channels(config, *before).channels
+    persist_config(config)
+    res, _ = _write_channels(config, None, method, after)
+    assert res.ok, res.error
+
+
+@pytest.mark.parametrize("via", ["token", "unbound"])
+def test_an_agent_may_add_another_account_or_keep_the_copy_on_its_agent(
+    config: GatewayConfig, via: str
+) -> None:
+    config.channels = _with_channels(config, HELPER_TG, HELPER_MAIL).channels
+    persist_config(config)
+    other_mail = {
+        **EMAIL,
+        "name": "mail-2",
+        "imap_username": "other",
+        "from_address": "other@example.com",
+    }
+    entries = [
+        REDACTED_TG,
+        {**EMAIL, "agent_id": "helper"},
+        {**TELEGRAM, "name": "tg-2", "agent_id": "helper"},
+        {**TELEGRAM, "name": "tg-3", "token": "other"},
+    ]
+    if via == "unbound":
+        # A recognized agent may not name a new mailbox's servers at all.
+        entries.append(other_mail)
+    res, ctx = _write_channels(config, via, "config.set", entries)
+    assert res.ok, res.error
+    assert {e.name: e.agent_id for e in ctx.config.channels.channels} == {
+        "tg": "helper",
+        "mail": "helper",
+        "tg-2": "helper",
+        "tg-3": "main",
+        **({"mail-2": "main"} if via == "unbound" else {}),
+    }
+
+
+def test_admission_checks_every_entry_of_a_repeated_name(config: GatewayConfig) -> None:
+    from agentos.gateway.config_commit import refuse_agent_channel_admission
+
+    sl = {**SLACK, "allowed_user_ids": ["U1"]}
+    source = _with_channels(config, sl, sl)
+    widened = _with_channels(config, {**sl, "allowed_user_ids": ["U1", "U666"]}, sl)
+    with pytest.raises(ValueError, match="admitting a channel sender"):
+        refuse_agent_channel_admission(_ctx(config, "token"), source, widened)
