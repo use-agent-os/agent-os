@@ -52,6 +52,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   ([#4115](https://github.com/use-agent-os/agent-os/issues/4115)).
 
 ### Added
+- **Desktop: pick the agent and the project of a new chat.** The Chat home has two chips
+  under the composer, as the Web UI's new-session page does: **Agent** (who answers,
+  with **Manage agents…** into Settings) and **Project** (where the chat is filed).
+  Picking a project also switches to that project's agent unless you chose one yourself.
+  The chat is filed before its first message is sent, so the first reply already reads
+  the project's brief.
 - **Desktop: manage agents in Settings.** Settings has a new **Agents** section, the Web
   UI's Agents screen in the app's own style: every agent with its ID, model, tools and
   skills under a summary strip, **New agent** and **Edit** in one sheet (ID, display name,

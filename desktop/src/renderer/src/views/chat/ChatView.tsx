@@ -48,6 +48,7 @@ import { useQuickAskSend } from '~/lib/use-quick-ask'
 import { ease, spring } from '~/lib/motion'
 import { NEW_SESSION_DRAFT, useComposerDrafts } from '~/stores/composer-drafts'
 import { useGateway } from '~/stores/gateway'
+import { invalidateProjects } from '~/stores/projects'
 import { gatedCall } from '~/stores/trading'
 import { useTradingUi } from '~/stores/trading-ui'
 import { useLive } from '~/stores/live'
@@ -58,6 +59,8 @@ import { useWorkspacePanel } from '~/stores/workspace-panel'
 import { configuredProvider } from '@/views/setup/logic'
 import { useConfigSnapshot } from '~/views/settings/use-snapshot'
 import { AcpSessionBar } from './AcpSessionBar'
+import { DEFAULT_AGENT, freshSessionKey } from './home-targets'
+import { NewChatTargets } from './NewChatTargets'
 import { ProjectChip } from './ProjectChip'
 import { useAcpSession } from './useAcpSession'
 import { useDeskInstruments, type DeskProps } from '~/views/trading/desk/useDeskInstruments'
@@ -69,12 +72,11 @@ import { WorkspacePanelToggle } from '~/views/workspace/WorkspacePanel'
 const NEW_CHAT_COMBO = 'mod+shift+o'
 /** A burst of the agent's writes refreshes Files once per this long. */
 const WORKSPACE_WRITE_MS = 500
-const DEFAULT_AGENT_KEY = webchatSessionKey('main')
+const DEFAULT_AGENT_KEY = webchatSessionKey(DEFAULT_AGENT)
 
 /** chat.js:1155 `_genKey` — a fresh webchat key in the given agent. */
 function genSessionKey(currentKey: string): string {
-  const suffix = Math.random().toString(36).slice(2, 10)
-  return webchatSessionKey(agentIdFromSessionKey(currentKey) || 'main', suffix)
+  return freshSessionKey(agentIdFromSessionKey(currentKey) || DEFAULT_AGENT)
 }
 
 /**
@@ -191,11 +193,33 @@ function ConnectedChat({
   // derived from the previous param: adjusted during render, not in an effect.
   const [freshKey, setFreshKey] = useState(() => genSessionKey(DEFAULT_AGENT_KEY))
   const [prevParamKey, setPrevParamKey] = useState(paramKey)
+  // What the home's chips chose for the chat about to start (NewChatTargets).
+  // The agent is the fresh key's own, so it carries over to the next new chat;
+  // the project is one chat's, and every return to the home starts unfiled.
+  const [agentPicked, setAgentPicked] = useState(false)
+  const [homeProject, setHomeProject] = useState<{ id: string; name: string } | null>(null)
   if (prevParamKey !== paramKey) {
     setPrevParamKey(paramKey)
-    if (!paramKey) setFreshKey((prev) => genSessionKey(prev))
+    if (!paramKey) {
+      // An agent that only came with the last chat's project goes with it.
+      setFreshKey((prev) => genSessionKey(agentPicked ? prev : DEFAULT_AGENT_KEY))
+      setHomeProject(null)
+    }
   }
   const sessionKey = paramKey || freshKey
+  const pickHomeAgent = useCallback((agent: string) => {
+    setAgentPicked(true)
+    setFreshKey(freshSessionKey(agent))
+  }, [])
+  // A project brings its own agent, unless the user already chose one.
+  const pickHomeProject = useCallback(
+    (project: { id: string; name: string } | null, owner: string) => {
+      setHomeProject(project)
+      if (agentPicked) return
+      setFreshKey((prev) => (agentIdFromSessionKey(prev) === owner ? prev : freshSessionKey(owner)))
+    },
+    [agentPicked],
+  )
   // The keyless home docks its composer on the first send, before the route
   // catches up; a keyed route is docked from the start.
   const [startedKey, setStartedKey] = useState('')
@@ -606,6 +630,29 @@ function ConnectedChat({
     onRouteHoldChange: route.reload,
   })
 
+  // The home's first send into a chosen project. The gateway creates a chat
+  // on its first message; filing it first (`sessions.patch` creates the row
+  // of a fresh webchat key) means that very turn already reads the project's
+  // brief. True when the row now exists: the send must not ask for a new one.
+  // A refusal does not hold the message back; it is sent unfiled, and says so.
+  const projectsClient = useQueryClient()
+  const fileHomeChat = useCallback(async (): Promise<boolean> => {
+    if (docked || desk || !homeProject) return false
+    try {
+      await rpc.call('sessions.patch', { key: sessionKey, projectId: homeProject.id })
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err)
+      toast.warning(`${t('chat.home.fileFailed')} ${homeProject.name}: ${reason}`, {
+        id: 'chat-home-file',
+      })
+      return false
+    }
+    // The new chat shows under its folder in the sidebar.
+    useUi.getState().setFolderOpen(homeProject.id, true)
+    invalidateProjects(projectsClient)
+    return true
+  }, [docked, desk, homeProject, rpc, sessionKey, projectsClient])
+
   const onComposerSend = useCallback(
     async (rawText: string) => {
       if (acpClosedReason) return
@@ -654,7 +701,8 @@ function ConnectedChat({
       }
 
       setComposerValue('')
-      const intent = pendingIntentRef.current
+      const filed = await fileHomeChat()
+      const intent = filed ? null : pendingIntentRef.current
       pendingIntentRef.current = null
       send(outText, normalized.attachments, intent)
       attachments.clear()
@@ -676,6 +724,7 @@ function ConnectedChat({
       docked,
       navigate,
       sessionKey,
+      fileHomeChat,
     ],
   )
 
@@ -739,6 +788,7 @@ function ConnectedChat({
         },
       })
       if (!normalized) return
+      await fileHomeChat()
       send(normalized.text, normalized.attachments, null)
       if (!docked) {
         // The draft left in the home's composer goes with the session.
@@ -754,6 +804,7 @@ function ConnectedChat({
       busy,
       docked,
       executeSlash,
+      fileHomeChat,
       isCompactInFlightForCurrentSession,
       navigate,
       pending,
@@ -1100,6 +1151,14 @@ function ConnectedChat({
               disabledReason={acpClosedReason}
               draftKey={paramKey || NEW_SESSION_DRAFT}
             />
+            {!docked && !desk ? (
+              <NewChatTargets
+                agentId={agentId}
+                project={homeProject?.id ?? ''}
+                onAgent={pickHomeAgent}
+                onProject={pickHomeProject}
+              />
+            ) : null}
           </motion.div>
         </motion.div>
       </div>

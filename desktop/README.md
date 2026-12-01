@@ -79,7 +79,8 @@ desktop/
         └── src/
             ├── app/          #   App, AppShell, GatewayProviders (rpc + approvals), router
             ├── views/chat/   #   ChatView + chat.css — the desktop skin for the
-            │                 #   console's transcript DOM
+            │                 #   console's transcript DOM; NewChatTargets is the
+            │                 #   home's agent and project chips (home-targets.ts)
             ├── views/jobs/   #   Scheduled jobs panel (a layer over the window, not a
             │                 #   route): job list + blueprints, detail pane, create/edit
             │                 #   sheet with the natural schedule builder

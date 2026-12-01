@@ -45,6 +45,13 @@ export const shell = {
   'chat.gatewayDown': 'The gateway is not running. Start it from the sidebar.',
   'chat.noProvider': 'No provider yet. Pick who answers your messages to start chatting.',
   'chat.chooseProvider': 'Choose a provider',
+  'chat.home.targets': 'New chat options',
+  'chat.home.agent': 'Agent',
+  'chat.home.agent.title': 'The agent that answers this chat',
+  'chat.home.agent.manage': 'Manage agents…',
+  'chat.home.project.none': 'No project',
+  'chat.home.project.title': 'The project this chat is filed in',
+  'chat.home.fileFailed': 'Sent, but the chat could not be filed in',
 
   'gateway.state.stopped': 'Gateway off',
   'gateway.state.starting': 'Starting gateway',
