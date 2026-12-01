@@ -9,7 +9,7 @@ from typing import Any, Protocol
 
 import structlog
 
-from agentos.channels.types import IncomingMessage
+from agentos.channels.types import DIRECT_1TO1_METADATA_KEY, IncomingMessage
 
 log = structlog.get_logger(__name__)
 
@@ -96,7 +96,12 @@ class _DefaultDebounceCoordinator:
             first = buffer[0]
             content = "\n".join(m.content for m in buffer)
             attachments = [a for m in buffer for a in (m.attachments or [])]
-            msg = IncomingMessage(sender_id=first.sender_id, channel_id=first.channel_id, content=content, attachments=attachments, metadata=dict(first.metadata or {}))
+            metadata = dict(first.metadata or {})
+            # The one-to-one proof holds for the batch only if every merged message carries it.
+            metadata.pop(DIRECT_1TO1_METADATA_KEY, None)
+            if all((m.metadata or {}).get(DIRECT_1TO1_METADATA_KEY) is True for m in buffer):
+                metadata[DIRECT_1TO1_METADATA_KEY] = True
+            msg = IncomingMessage(sender_id=first.sender_id, channel_id=first.channel_id, content=content, attachments=attachments, metadata=metadata)
             # A batch may hold several senders under the first one's metadata; carry the whole
             # set so nothing downstream attributes the merged text to one of them.
             sender_ids = frozenset(str(m.sender_id or "") for m in buffer)

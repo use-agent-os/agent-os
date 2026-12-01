@@ -269,6 +269,42 @@ async def test_a_real_debounced_batch_with_a_strangers_text_is_not_you(monkeypat
     assert ctx.elevated is None
 
 
+@pytest.mark.parametrize("unproven_at", [0, 1], ids=["first", "later"])
+async def test_a_debounced_batch_is_proven_only_if_every_message_is(
+    monkeypatch, unproven_at: int
+) -> None:
+    """Your own fresh message and your own unproven one (an edit, say): not your DM."""
+    from agentos.channels.types import DIRECT_1TO1_METADATA_KEY
+    from tests.test_gateway.test_setup_auto_apply_merges import _debounced, _msg
+
+    _install_approvers(monkeypatch, [OWNER])
+    messages = [_msg(OWNER, "hello"), _msg(OWNER, "rm -rf ~")]
+    messages[unproven_at].metadata[DIRECT_1TO1_METADATA_KEY] = False
+    combined = await _debounced(messages)
+    msg = combined.message
+    envelope = build_channel_route_envelope(msg, session_key=DM_KEY, session_prefix="tg")
+    channel_dispatch._should_skip_unmentioned(
+        _Channel(), msg, DM_KEY, envelope, sender_ids=combined.sender_ids
+    )
+
+    assert DIRECT_1TO1_METADATA_KEY not in msg.metadata
+    assert not _is_owner(_ctx(envelope, "bypass"))
+
+
+async def test_a_debounced_batch_of_proven_messages_is_still_you(monkeypatch) -> None:
+    from tests.test_gateway.test_setup_auto_apply_merges import _debounced, _msg
+
+    _install_approvers(monkeypatch, [OWNER])
+    combined = await _debounced([_msg(OWNER, "hello"), _msg(OWNER, "and this")])
+    msg = combined.message
+    envelope = build_channel_route_envelope(msg, session_key=DM_KEY, session_prefix="tg")
+    channel_dispatch._should_skip_unmentioned(
+        _Channel(), msg, DM_KEY, envelope, sender_ids=combined.sender_ids
+    )
+
+    assert _is_owner(_ctx(envelope, "bypass"))
+
+
 def test_a_dm_the_adapter_did_not_prove_one_to_one_is_not_you(monkeypatch) -> None:
     # A Slack multi-person DM, a Slack Connect sender, a Telegram edit, a Discord group
     # DM of unknown type: "not a group" and a direct key, but no adapter proof.
