@@ -757,14 +757,20 @@ Platform-native interactive tool approvals (such as Slack block actions, Telegra
 For security, interactive approvals are:
 - **Where the prompt goes (exec approvals)**: the prompt for a gated tool run is sent to the chat the
   turn came from, and a prompt for a subagent is relayed to its parent's chat, a group included. It
-  is **not** limited to direct messages. Whoever the channel admits and who is in that same chat can
-  press it. Setup proposals are stricter (below). Limiting exec prompts to DMs is tracked in
-  [#4100](https://github.com/use-agent-os/agent-os/issues/4100).
+  is **not** limited to direct messages.
+- **Who may press it (exec approvals)**: in a direct message, the admitted sender, as before. In a
+  group, channel or thread only the person whose message started the turn (a relayed subagent
+  prompt: the person whose message started its parent's turn) or a sender listed in that channel
+  entry's `setup_approvers` may press Approve or Deny. Anyone else gets a short refusal ("Only
+  Alice can approve this.") and the approval stays pending. The prompt names who can approve, in
+  plain text. When the requester is unknown (a cron or subagent turn with no human sender) only
+  `setup_approvers` may decide; with none configured the prompt carries no buttons and says to
+  approve in the console.
 - **Setup proposals are DM-only**: the card for an agent's setup proposal goes only to the direct
   message of each `setup_approvers` entry, and a press from anywhere else is refused. See
   [`channels.md`](channels.md#approve-setup-proposals-from-chat).
 - **Access Gated**: Each button click/interaction verifies that the clicker's sender ID is admitted by the channel (paired, or listed in `allowed_user_ids` on Discord/Slack). Clicking by an unadmitted user is dropped and rejected.
-- **Session Bound** (exec approvals): Approval tokens are strictly bound to their originating chat session key. A click received from a different chat context or user session will mismatch and be ignored.
+- **Session Bound** (exec approvals): Approval tokens are strictly bound to their originating chat session key. A click received from a different chat context or user session will mismatch and be ignored. The requester is remembered in memory, so after a gateway restart a pending group prompt can only be decided by a `setup_approvers` sender or in the console.
 
 Raw config (`agentos config`):
 
