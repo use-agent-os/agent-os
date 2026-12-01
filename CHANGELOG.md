@@ -163,8 +163,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   coordinator now counts as running until its specialists are in; it is woken once, its wake
   turn runs as the subagent it is (same parent, same limits) and reports its summary to
   main, which wakes and answers you, once. This holds at every level up to the spawn depth
-  limit and across a restart between the specialists finishing and the wake. Scheduled runs
-  and top-level sessions are unchanged
+  limit and across a restart between the specialists finishing and the wake. Stopping main
+  while the coordinator waits stops the whole team: the specialists are cancelled, the
+  coordinator ends as killed, and main does not answer your chat afterwards. A restart while
+  the coordinator's turn runs reports it to main once, as abandoned. Scheduled runs and
+  top-level sessions are unchanged
   ([#4133](https://github.com/use-agent-os/agent-os/issues/4133)).
 - **Approve / Deny buttons reach a chat turn that runs on the gateway's task runtime.** In a
   running gateway every chat turn runs there, and a tool's pending approval in a chat turn

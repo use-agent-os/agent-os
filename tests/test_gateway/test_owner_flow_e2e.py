@@ -36,6 +36,7 @@ from agentos.engine.tool_projection import _pending_approval_payload
 from agentos.engine.types import ToolResultEvent
 from agentos.gateway import subagent_announce
 from agentos.gateway.approval_queue import reset_approval_queue
+from agentos.gateway.boot import _make_task_session_lifecycle_listener
 from agentos.gateway.channel_dispatch import run_channel_dispatch
 from agentos.gateway.config import GatewayConfig
 from agentos.gateway.routing import RouteEnvelope, SourceKind, tool_context_from_envelope
@@ -131,10 +132,17 @@ async def test_a_nested_coordinator_is_woken_when_its_specialists_finish(
     async def _announce(event: Any) -> None:
         await announce_subagent_completion(event, session_manager=manager, task_runtime=runtime)
 
+    async def _no_events(*_args: Any) -> None:
+        return None
+
     runtime = TaskRuntime(
         storage=storage,
         turn_handler=team,
         terminal_listener=_announce,
+        # The gateway's own: session statuses are what it writes.
+        lifecycle_listener=_make_task_session_lifecycle_listener(
+            session_manager=manager, event_emitter=_no_events
+        ),
         max_concurrency=4,
         running_heartbeat_interval_s=None,
     )

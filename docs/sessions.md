@@ -176,6 +176,14 @@ Abort stops the running turn if one exists, together with any coding-agent or
 subagent runs it spawned, and returns once they have ended. It does not delete
 the session.
 
+This reaches through a team coordinator that is waiting for its own
+specialists (it yielded, so no turn of its own is running): its specialists are
+stopped, the coordinator ends as `killed` and is reported to its parent as
+`cancelled`, and its wake is dropped. When you stop main, nothing below it is
+woken and main does not answer your chat afterwards, the same as stopping main
+with direct children. When you stop the waiting coordinator itself, main is
+told it was cancelled and woken once, as for any child you stop.
+
 A turn that is streaming or between steps when you stop it is asked to stop
 first. The model's stream is closed at once, no further request is sent, and
 the turn ends on its own with its reply so far marked `[interrupted]`. If it
@@ -258,8 +266,14 @@ aborted parent is not woken at all.
   until its children are in. It is woken once, and that wake turn runs as the
   same subagent, under the same parent and ceiling; when it ends, its answer is
   reported to its parent like any child's, which wakes that parent in turn.
-  This holds at every level up to the spawn depth limit. A wake turn that a
-  restart cuts off is reported as `abandoned`, like any child run.
+  This holds at every level up to the spawn depth limit, and when its wake
+  turn yields to more children again (the next wake answers).
+- A restart while such a coordinator's turn is running reports it to its
+  parent exactly once, as `abandoned`: subagent turns are not resumed. If the
+  restart cuts off the turn that yielded, its children's wake is dropped
+  (reason `parent_finished`) and it is not woken afterwards. If it cuts off
+  the wake turn, that turn is the one reported. Either way its parent is woken
+  once with that result.
 - A parent whose interrupted turn is being resumed by restart recovery is not
   also woken for its abandoned children; their results are still added to its
   transcript. The wake is only held back: if no resumed turn completes (every
