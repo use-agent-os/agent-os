@@ -24,6 +24,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from agentos.channels.discord import DiscordChannel, DiscordChannelConfig
+from agentos.gateway.approval_custody import Requester, record_prompt_requester
 from agentos.gateway.approval_queue import get_approval_queue, reset_approval_queue
 from agentos.session.keys import build_group_key
 
@@ -45,6 +46,8 @@ async def test_discord_approval_resolves_for_a_non_default_named_entry() -> None
         "exec",
         {"argv": ["rm", "-rf"], "action_kind": "exec", "sessionKey": session_key},
     )
+    # A group chat: the presser is the one who asked (#4100).
+    record_prompt_requester(approval_id, Requester("usr123"))
 
     channel = DiscordChannel(
         DiscordChannelConfig(

@@ -928,8 +928,8 @@ class DiscordChannel:
             channel_name=self.config.name,
             sender_id=user_id,
             chat_id=channel_id,
-            # A positive DM signal only: no guild and, when Discord says, a 1:1 DM channel.
-            is_dm=not is_group and (data.get("channel") or {}).get("type", 1) == 1,
+            # A positive DM signal only: no guild and Discord says a 1:1 DM channel (type 1).
+            is_dm=not is_group and (data.get("channel") or {}).get("type") == 1,
         )
         if not custody.allowed:
             log_custody_refusal(custody, channel=self.config.name, approval_id=approval_id)

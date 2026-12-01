@@ -414,6 +414,7 @@ async def test_discord_component_interaction_handling() -> None:
         "id": "int123",
         "token": "token123",
         "channel_id": "chan123",
+        "channel": {"id": "chan123", "type": 1},  # a DM: no guild, 1:1 channel
         "user": {"id": "usr123"},
         "message": {
             "content": "Approval requested",

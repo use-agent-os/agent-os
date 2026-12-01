@@ -279,6 +279,7 @@ def _discord_component(approval_id: str, user_id: str) -> dict[str, Any]:
         "id": f"int-{user_id}",
         "token": "token123",
         "channel_id": "dm-555",
+        "channel": {"id": "dm-555", "type": 1},  # a DM: no guild, 1:1 channel
         "user": {"id": user_id},
         "message": {"content": "Approval requested"},
         "data": {"custom_id": f"approve:{approval_id}"},
