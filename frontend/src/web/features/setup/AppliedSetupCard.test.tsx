@@ -153,6 +153,20 @@ describe('Undo', () => {
     expect(screen.getByTestId('kept-workspaces')).toHaveTextContent('research-coordinator')
   })
 
+  it('shows the undo’s restart, not the original change’s, once it is undone', () => {
+    standing(true)
+    useSetupProposals.getState().upsert(
+      applied({
+        id: 'sp_undo0001',
+        kind: 'revert',
+        revertOf: 'sp_auto0001',
+        result: { restartRequired: false },
+      }),
+    )
+    mount(applied({ revertedBy: 'sp_undo0001', result: { restartRequired: true } }))
+    expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull()
+  })
+
   it('names the paths when the config changed since, and stays undoable', async () => {
     standing(true)
     const rpc = new FakeRpc().handle('setup.proposals.revert', () => {

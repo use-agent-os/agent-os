@@ -649,3 +649,34 @@ def test_the_runtime_knows_whether_its_running_turn_is_the_operators() -> None:
     envelope.runtime_state.operator_origin = CONSOLE
     assert runtime.running_turn_is_operators("agent:main:main") is True
     assert runtime.running_turn_is_operators("agent:main:other") is False
+
+
+# ── A queued turn must not inherit the sender's tool context ─────────────────
+
+
+async def test_a_turn_queued_from_a_tool_call_does_not_inherit_the_senders_tool_context() -> None:
+    """``sessions_send`` creates the queued turn's task inside the sender's tool call.
+
+    Tool dispatch prefers the context variable over the turn's own context, so a task that
+    inherited the operator's would run (and file proposals) as the operator.
+    """
+    import asyncio
+
+    from tests.test_gateway.test_task_runtime_terminal_cleanup import _make_runtime
+
+    seen: list[Any] = []
+
+    async def handler(run: Any) -> None:
+        seen.append(current_tool_context.get())
+
+    runtime = _make_runtime(handler)
+    operators = _ctx(CONSOLE)
+    token = current_tool_context.set(operators)  # the sender is inside its own tool call
+    try:
+        envelope = build_web_route_envelope(session_key="agent:main:webchat:other", conn_id="c1")
+        await runtime.enqueue(envelope, "queued from a tool")
+        await asyncio.sleep(0.2)
+    finally:
+        current_tool_context.reset(token)
+
+    assert seen == [None]

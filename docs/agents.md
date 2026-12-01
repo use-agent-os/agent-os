@@ -332,8 +332,10 @@ It is **refused, with the paths named**, when the config changed since in a way 
 undo would overwrite (an agent or route you edited, removed or re-added by hand): change
 it back yourself, or ask for the setup you want now. An undo that would leave an error
 in the routing config is refused too. Undoing a team removes the agents it created and
-their routes; **their workspace folders stay on disk**, and the result says where. An
-undo is not itself undoable, and each proposal can be undone once.
+their routes; **their workspace folders stay on disk**, and the result says where (a
+team with the same ids cannot be created again until those folders are removed or their
+unfinished `BOOTSTRAP` files finished). An undo is not itself undoable, and each proposal
+can be undone once.
 
 ### What the agent can ask for
 

@@ -107,6 +107,10 @@ export function AppliedSetupCard({ proposal }: { proposal: SetupProposal }) {
     }
   }
 
+  // Once undone, the restart that matters is the undo's, not the original change's.
+  const restartNeeded =
+    (undone && !isUndo ? revert?.result?.restartRequired : proposal.result?.restartRequired) ===
+    true
   const state = undone ? 'undone' : 'applied'
   return (
     <article className="sp-card sp-applied" data-state={state} aria-labelledby={titleId}>
@@ -149,7 +153,7 @@ export function AppliedSetupCard({ proposal }: { proposal: SetupProposal }) {
         )}
       </section>
 
-      {proposal.result?.restartRequired === true ? <RestartBanner sessionKey={sessionKey} /> : null}
+      {restartNeeded ? <RestartBanner sessionKey={sessionKey} /> : null}
 
       {undone ? (
         <div className="sp-result" data-state="undone">

@@ -51,7 +51,7 @@ from agentos.tools.authority import (
     authority_to_metadata,
     narrow_authority,
 )
-from agentos.tools.types import ToolAuthority
+from agentos.tools.types import ToolAuthority, current_tool_context
 from agentos.util.bounded_registry import BoundedRegistry
 
 log = structlog.get_logger(__name__)
@@ -1694,6 +1694,11 @@ class TaskRuntime:
 
     async def _execute(self, task: _RuntimeTask) -> None:
         bind_turn_stop_signal(task.stop_signal)
+        # A turn queued from inside a tool call (sessions_send, a subagent spawn, a wake) is
+        # created in that call's context, which would hand it the *sender's* tool context:
+        # tool dispatch prefers the one bound here over the turn's own. Start clean, so the
+        # turn runs with its own authority and origin and never the sender's.
+        current_tool_context.set(None)
         session_key = task.envelope.session_key
         write_lock = self._pin_lock(self._session_locks, session_key)
         execution_lock = self._pin_lock(self._session_execution_locks, session_key)

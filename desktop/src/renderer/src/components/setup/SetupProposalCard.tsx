@@ -566,6 +566,10 @@ function AppliedCard({ proposal }: { proposal: SetupProposal }) {
   const entries = diffEntries(proposal.changes)
   const origin = autoApplied(proposal)?.origin ?? null
   const kept = keptWorkspaces(isUndo ? proposal : (revert ?? proposal))
+  // Once undone, the restart that matters is the undo's, not the original change's.
+  const restartNeeded =
+    (undone && !isUndo ? revert?.result?.restartRequired : proposal.result?.restartRequired) ===
+    true
 
   useEffect(() => {
     if (proposal.revertedBy) void ensureProposal(rpc, proposal.revertedBy)
@@ -628,9 +632,7 @@ function AppliedCard({ proposal }: { proposal: SetupProposal }) {
         )}
       </section>
 
-      {proposal.result?.restartRequired === true ? (
-        <RestartRow sessionKey={proposal.requester.sessionKey} />
-      ) : null}
+      {restartNeeded ? <RestartRow sessionKey={proposal.requester.sessionKey} /> : null}
 
       {undone ? (
         <div className="sp__result" data-state="undone">
