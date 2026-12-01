@@ -264,6 +264,32 @@ async def test_spawn_without_registry_does_not_raise_agent_not_found() -> None:
     assert len(rt.enqueued) == 1
 
 
+@pytest.mark.asyncio
+async def test_spawn_to_a_deleted_agent_still_in_allow_agents_says_so() -> None:
+    """#4083: a name left in ``allow_agents`` after its agent went gets a clear error."""
+    mgr = _PaginatingSessionManager(
+        agents={
+            "caller": {"id": "caller", "enabled": True, "subagents": {"allow_agents": ["Ghost"]}}
+        },
+        children_for_parent={},
+    )
+    rt = _StubTaskRuntime()
+    sessions_tool.set_session_manager(mgr)
+    sessions_tool.set_task_runtime(rt)
+
+    token = current_tool_context.set(_ctx())
+    try:
+        with pytest.raises(Exception) as caught:
+            await sessions_tool.sessions_spawn(agent_id="ghost", task="hi")
+    finally:
+        current_tool_context.reset(token)
+    message = str(caught.value)
+    assert message.startswith("Agent not found: ghost")
+    assert "still lists it in subagents.allow_agents" in message
+    assert "deleted or renamed" in message
+    assert rt.enqueued == []
+
+
 # Bug 4 inverse — registry attached and target missing → raises
 @pytest.mark.asyncio
 async def test_spawn_with_registry_raises_for_missing_agent() -> None:

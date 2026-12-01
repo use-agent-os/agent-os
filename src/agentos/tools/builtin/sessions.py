@@ -232,6 +232,27 @@ def _caller_agent_id(ctx: ToolContext) -> str:
     return normalize_agent_id(ctx.agent_id or parse_agent_id(ctx.session_key or ""))
 
 
+async def _agent_not_found(mgr: Any, ctx: ToolContext | None, agent_id: str) -> str:
+    """The error for a spawn to *agent_id*, which no agent entry defines.
+
+    A name the caller's own ``subagents.allow_agents`` still lists says so:
+    the agent was deleted or renamed after the list was written (a hand edit,
+    or a delete the running gateway has not reloaded).
+    """
+    message = f"Agent not found: {agent_id}"
+    caller = _caller_agent_id(ctx) if ctx is not None else ""
+    if not caller:
+        return message
+    allowed = (await _resolve_subagent_policy(mgr, caller)).get("allow_agents") or []
+    if normalize_agent_id(agent_id) in {normalize_agent_id(str(name)) for name in allowed}:
+        message += (
+            f". '{caller}' still lists it in subagents.allow_agents, but no agent has that "
+            "id any more (it was deleted or renamed); ask the user to remove it from that "
+            "list or to recreate the agent"
+        )
+    return message
+
+
 async def _session_agent_id(mgr: Any, session_key: str) -> str:
     """The agent a session belongs to: its row's ``agent_id``, else its key."""
     try:
@@ -915,7 +936,7 @@ async def sessions_spawn(
             # actually attached. Embeddings without an AgentRegistry keep the
             # legacy "skip the existence check" behavior (PR 1 contract).
             if target_entry is None and getattr(mgr, "has_agent_registry", False):
-                raise ToolError(f"Agent not found: {resolved_agent_id}")
+                raise ToolError(await _agent_not_found(mgr, ctx, resolved_agent_id))
         except NotImplementedError:
             pass  # Agent config lookup not implemented — allow spawn attempt
 
