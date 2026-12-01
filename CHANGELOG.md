@@ -52,6 +52,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   ([#4115](https://github.com/use-agent-os/agent-os/issues/4115)).
 
 ### Added
+- **Desktop: manage agents in Settings.** Settings has a new **Agents** section, the Web
+  UI's Agents screen in the app's own style: every agent with its ID, model, tools and
+  skills under a summary strip, **New agent** and **Edit** in one sheet (ID, display name,
+  description, tools, enabled; workspace and agent directory under **Advanced**),
+  **Delete** behind a confirm, **Customize** to start a new agent from the built-in `main`,
+  and **Chat** to open a new session with an agent. A new agent is created with everything
+  filled in at once; an edit sends only the fields that changed. Connected to a gateway the
+  app did not start, the page is read-only and says how to change that.
 - **`/permissions` and "Allow for this session" in your own chat.** In your own direct
   message on Telegram, Slack and Discord, `/permissions` (and `/elevated`) now works like
   in the terminal: `bypass`, `on`, `off` (back to `permissions.owner_dm_mode`) and
