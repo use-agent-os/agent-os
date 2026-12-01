@@ -654,3 +654,26 @@ async def test_a_sandbox_denial_is_never_re_run_on_the_host(
         result = await _call(child, tool_name, **arguments)
         assert "cannot be re-run outside the sandbox" in str(result.content), tool_name
     assert host_runs == []
+
+
+def test_an_approval_cannot_lift_elevation_above_the_ceiling(sandbox_off) -> None:
+    # A turn queued on your console by a channel turn that had elevation "on".
+    queued = apply_authority_ceiling(
+        ToolContext(
+            caller_kind=CallerKind.WEB,
+            interaction_mode=InteractionMode.INTERACTIVE,
+            agent_id="main",
+            session_key="agent:main:main",
+            authority_ceiling=ToolAuthority(caller_kind="channel", elevated="on"),
+        )
+    )
+    token = current_tool_context.set(queued)
+    try:
+        shell._apply_approval_elevated_mode(SimpleNamespace(params={"elevatedMode": "full"}))
+        assert queued.elevated == "on"
+        assert shell._context_elevated_mode() == "on"
+        # Set by anything else mid-turn, it is still capped where it is read.
+        queued.elevated = "full"
+        assert shell._context_elevated_mode() == "on"
+    finally:
+        current_tool_context.reset(token)

@@ -221,7 +221,8 @@ def _context_elevated_mode() -> str | None:
         # Started by a sandboxed turn: no elevation routes around the sandbox.
         return None
     if ctx.elevated in ("on", "bypass", "full"):
-        return ctx.elevated
+        # Capped again: an approval can set ctx.elevated mid-turn.
+        return cap_elevated(ctx.elevated, ctx.authority_ceiling)
     if ctx.session_key:
         with contextlib.suppress(Exception):
             # The session's own /elevated mode does not lift work another,
@@ -1817,7 +1818,8 @@ def _apply_approval_elevated_mode(entry: object) -> None:
         return
     ctx = current_tool_context.get()
     if ctx is not None and ctx.caller_kind in {CallerKind.CLI, CallerKind.WEB}:
-        ctx.elevated = mode
+        # Work queued on the console by a lower-authority turn stays under its ceiling.
+        ctx.elevated = cap_elevated(mode, ctx.authority_ceiling)
 
 
 async def _check_exec_approval(
