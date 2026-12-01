@@ -290,6 +290,46 @@ async def test_spawn_to_a_deleted_agent_still_in_allow_agents_says_so() -> None:
     assert rt.enqueued == []
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("own", [None, ["ghost"], []])
+async def test_spawn_to_a_deleted_agent_names_the_list_that_still_has_it(
+    own: list[str] | None,
+) -> None:
+    """The stale name may sit in the fleet default, not in the caller's own list."""
+    from agentos.gateway.config import GatewayConfig
+
+    config = GatewayConfig.model_validate(
+        {"agents_defaults": {"subagents": {"allow_agents": ["ghost"]}}}
+    )
+    subagents = {} if own is None else {"allow_agents": own}
+    mgr = _PaginatingSessionManager(
+        agents={"caller": {"id": "caller", "enabled": True, "subagents": subagents}},
+        children_for_parent={},
+    )
+    sessions_tool.set_session_manager(mgr)
+    sessions_tool.set_task_runtime(_StubTaskRuntime())
+    sessions_tool.set_gateway_config(config)
+
+    token = current_tool_context.set(_ctx())
+    try:
+        with pytest.raises(Exception) as caught:
+            await sessions_tool.sessions_spawn(agent_id="ghost", task="hi")
+    finally:
+        current_tool_context.reset(token)
+        sessions_tool.set_gateway_config(None)
+    message = str(caught.value)
+    assert message.startswith("Agent not found: ghost")
+    if own is None:
+        assert "[agents_defaults.subagents] allow_agents, which 'caller' inherits" in message
+        assert "'caller' still lists it" not in message
+    elif own:
+        assert "'caller' still lists it in subagents.allow_agents" in message
+        assert "agents_defaults" not in message
+    else:
+        # Its own empty list wins over the default: nothing lists the name.
+        assert message == "Agent not found: ghost"
+
+
 # Bug 4 inverse — registry attached and target missing → raises
 @pytest.mark.asyncio
 async def test_spawn_with_registry_raises_for_missing_agent() -> None:
