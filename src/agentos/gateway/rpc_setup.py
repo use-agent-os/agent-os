@@ -61,7 +61,7 @@ def require_operator(ctx: RpcContext, action: str) -> Any:
         raise RpcHandlerError(
             "setup.operator_required",
             f"{action} is the user's decision; an agent cannot make it, and a connection "
-            "that proves no operator secret cannot make it either. Ask the user to decide it "
+            "that proves no owner secret cannot make it either. Ask the user to decide it "
             "in the app or with `agentos`.",
             details=binding.to_dict(),
         )

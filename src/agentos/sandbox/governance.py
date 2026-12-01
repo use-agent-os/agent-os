@@ -475,7 +475,7 @@ def _pause_denial(request: SandboxRequest, policy: SandboxPolicy, session_id: st
         action_fingerprint=fingerprint,
         message=(
             "Autonomous execution is paused after repeated denials. "
-            "Hand control to the human operator before trying again."
+            "Hand control back to the gateway owner before trying again."
         ),
         retryable=False,
     )

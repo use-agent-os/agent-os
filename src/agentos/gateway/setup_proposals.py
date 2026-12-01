@@ -282,13 +282,13 @@ def _notice(row: dict[str, Any]) -> str:
                 else ""
             )
             return (
-                f"AgentOS notice, not a request: the operator undid setup proposal {original}. "
-                f"Its changes were reverted.{restart} Tell the user the outcome."
+                f"AgentOS notice, not a request: the gateway owner undid setup proposal "
+                f"{original}. Its changes were reverted.{restart} Tell the user the outcome."
             )
         if status == "denied":
             return (
-                f"AgentOS notice, not a request: the operator declined to undo setup proposal "
-                f"{original}. Nothing changed. Tell the user."
+                f"AgentOS notice, not a request: the gateway owner declined to undo setup "
+                f"proposal {original}. Nothing changed. Tell the user."
             )
         if status == "expired":
             return (
@@ -307,12 +307,12 @@ def _notice(row: dict[str, Any]) -> str:
         )
         count = len(result.get("applied") or [])
         return (
-            f"AgentOS notice, not a request: the operator approved setup proposal {pid} "
+            f"AgentOS notice, not a request: the gateway owner approved setup proposal {pid} "
             f"and {count} change(s) were applied.{restart} Tell the user the outcome."
         )
     if status == "denied":
         return (
-            f"AgentOS notice, not a request: the operator denied setup proposal {pid}. "
+            f"AgentOS notice, not a request: the gateway owner denied setup proposal {pid}. "
             "Nothing changed. Tell the user; file a new proposal only if they ask again."
         )
     if status == "expired":
@@ -377,7 +377,7 @@ class SetupProposalService:
         text = " ".join(str(summary or "").split())
         if not text:
             raise SetupProposalError(
-                "invalid_summary", "summary is required: one sentence the operator reads"
+                "invalid_summary", "summary is required: one sentence the gateway owner reads"
             )
         if len(text) > MAX_SUMMARY_CHARS:
             raise SetupProposalError(
@@ -398,7 +398,7 @@ class SetupProposalService:
             raise SetupProposalError(
                 "too_many_pending",
                 f"{agent_id} already has {pending} pending proposals (the limit is "
-                f"{MAX_PENDING_PER_AGENT}); wait for the operator to decide one",
+                f"{MAX_PENDING_PER_AGENT}); wait for the gateway owner to decide one",
                 details={"pending": pending},
             )
 
@@ -446,7 +446,7 @@ class SetupProposalService:
             raise SetupProposalError(
                 "too_many_pending",
                 f"{agent_id} already has {MAX_PENDING_PER_AGENT} pending proposals (the limit is "
-                f"{MAX_PENDING_PER_AGENT}); wait for the operator to decide one",
+                f"{MAX_PENDING_PER_AGENT}); wait for the gateway owner to decide one",
             )
         log.info(
             "setup.proposal.created",
@@ -741,7 +741,7 @@ class SetupProposalService:
             raise SetupProposalError(
                 "not_revertable",
                 f"proposal {original['id']} was requested by another agent; "
-                "only the operator can undo it",
+                "only the gateway owner can undo it",
             )
         requester = Requester(agent_id=agent_id, session_key=session_key, caller_kind=caller_kind)
         row, preview = await self._build_revert(str(original_id).strip(), requester)
@@ -779,7 +779,7 @@ class SetupProposalService:
         if live is not None and live["status"] == "pending":
             # An undo an agent filed and nobody decided: the operator's own Undo replaces it.
             await self.deny(
-                live["id"], reason="superseded by the operator's own undo", decider=decider
+                live["id"], reason="superseded by the gateway owner's own undo", decider=decider
             )
         row, _preview = await self._build_revert(original_id, requester)
         await self._store(row, requester.agent_id, enforce_room=False)
@@ -912,7 +912,7 @@ class SetupProposalService:
             raise SetupProposalError(
                 "too_many_pending",
                 f"{agent_id} already has {MAX_PENDING_PER_AGENT} pending proposals (the limit is "
-                f"{MAX_PENDING_PER_AGENT}); wait for the operator to decide one",
+                f"{MAX_PENDING_PER_AGENT}); wait for the gateway owner to decide one",
             )
 
     # ── Internals ────────────────────────────────────────────────────────────

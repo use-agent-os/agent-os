@@ -281,7 +281,7 @@ per message and is kept out of the cached prefix instead.
 
 ## Skill Install Policy
 
-`[skills.install_policy]` runs an operator-owned command against every hub
+`[skills.install_policy]` runs a command you own against every hub
 skill before it is installed or updated:
 
 | Key | Default | Meaning |
@@ -1104,7 +1104,7 @@ server's tools are unregistered until it is back. `mcp.status` reports the
 pending retry. Manage entries from the terminal with `agentos mcp` — see
 [`mcp.md`](mcp.md).
 
-`mcp` is an operator-only setting: a stdio server is a command the gateway
+`mcp` is an owner-only setting: a stdio server is a command the gateway
 itself runs, so an agent's connection cannot register or enable one through a
 config RPC, a file edit of `[mcp]` is held until `agentos config reload`, and
 `mcp.connect` / `mcp.disconnect` / `mcp.oauth.*` fail for an agent's connection
@@ -1357,7 +1357,7 @@ delegation_mode = "prefer"      # prefer | suggest | off; unset = no delegation 
 naming the enabled agents in `allow_agents`; it is prompt text only and never
 changes tool policy or what `sessions_spawn` allows. `created_via` and
 `created_by` are informational. All three are optional and omitted from the file
-when unset. `agents` and `agents_defaults` are operator-only: an agent's own
+when unset. `agents` and `agents_defaults` are owner-only: an agent's own
 connection cannot write them (`agents_defaults` as a whole root, so no field
 under it either). `created_by` is required when `created_via = "template"`.
 The delegation block never lists the built-in `main`. See [Agents](agents.md#agent-team-preset).
@@ -1399,7 +1399,7 @@ gateway starts; a change takes effect after a restart.
 ### Session access and per-agent skills
 
 `[session_access]` limits which sessions an agent's session tools reach and
-which agents may spawn or message each other. The operator's CLI and web
+which agents may spawn or message each other. Your own CLI and web
 console are exempt; the defaults change nothing. Details:
 [Sessions](sessions.md#session-access).
 
@@ -1675,8 +1675,8 @@ console_remember_days = 30     # 1-90
 
 `auto_apply` decides what happens to a `propose_setup` request from chat (an agent
 asking to create agents, a team, a chat route, session access). With `"operator"` (the
-default), the operator's own request is **applied at once** and can be undone: the turn
-was started by the operator themself on a proved surface (the desktop app, an unlocked
+default), your own request is **applied at once** and can be undone: the turn
+was started by you on a proved surface (the desktop app, an unlocked
 web console, the CLI, or a direct message from a channel's `setup_approvers`) and the
 session runs with unrestricted authority (exec without approval, no sandbox, no tool
 policy, workspace lockdown, write-deny globs or restricting ceiling; see
@@ -1690,7 +1690,7 @@ the sensitive-path floor a shell cannot cross; see
 the requesting session (and in the chat, for a direct message). `console_remember_days`
 is how long a browser you unlocked stays remembered after its last use (sliding, never
 more than 90 days after it was unlocked); see [`web-ui.md`](web-ui.md#remembered-browsers).
-`[setup]` is operator-only: an agent, or a console that has not proved the operator,
+`[setup]` is owner-only: an agent, or a console that has not proved it is you,
 cannot change it. See [`agents.md`](agents.md#set-up-agents-from-chat).
 
 ## Sandbox and Permissions
@@ -1881,8 +1881,8 @@ The gateway can restart itself in place on request (`/restart` in a chat, the
 chat_restart = false   # /restart from paired channels and the agent's gateway tool
 ```
 
-- Operators on a Control surface — the web console, the desktop app, the CLI —
-  can always restart the gateway. They already hold `updates.apply` and
+- You, on a Control surface — the web console, the desktop app, the CLI —
+  can always restart the gateway. You already hold `updates.apply` and
   `config.patch`, which are strictly more powerful.
 - A paired channel sender (`/restart` on Telegram, Discord, Slack, …), a
   connection bound to an agent, and the agent's own `gateway` tool are refused
@@ -1891,7 +1891,7 @@ chat_restart = false   # /restart from paired channels and the agent's gateway t
 
 `chat_restart` defaults to `false`. Changing it requires one restart of the
 gateway (`agentos gateway restart`, or `/restart` from the web console), after
-which chat restarts are accepted. `gateway_control` is an operator-only
+which chat restarts are accepted. `gateway_control` is an owner-only
 setting: no agent connection (bound or unbound) may write it through a config
 RPC, and a file edit of it is held like the trading limits (see
 [Editing the file while the gateway runs](#editing-the-file-while-the-gateway-runs)), so an agent
@@ -2066,7 +2066,7 @@ audited live list) are recorded as pending instead: `agentos doctor` reports
 `gateway.config.restart_pending` and the console gets a `config.changed`
 event listing `hot` and `restartRequired` paths. Restart to apply those.
 
-**Operator-only settings are held.** A change to `trading`, `hooks`,
+**Owner-only settings are held.** A change to `trading`, `hooks`,
 `tools` (including `tools.invoke`), `permissions`, `sandbox`, `auth`,
 `safety`, `workspace_dir`, `workspace_strict`, `acp.permission_mode`,
 `acp.non_interactive_permissions`, `acp.agents`, `acp.allowed_agents`,
@@ -2102,7 +2102,7 @@ desktop app and your own CLI keep them, and a file edit of them applies as
 before.
 
 **A restart does not apply them either.** The gateway keeps the values of
-the operator-only settings as you last approved them in
+the owner-only settings as you last approved them in
 `~/.agentos/config-approval.toml` (`0600`, a sensitive path the agent cannot
 touch). At boot, a setting the file holds differently from that approval
 runs on the approved value, the gateway logs `config.boot_held_operator_only`

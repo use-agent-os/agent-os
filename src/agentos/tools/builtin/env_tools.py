@@ -154,7 +154,7 @@ async def env_list(missing_only: bool = False) -> str:
 @tool(
     name="env_set",
     description=(
-        "Set an environment variable in ~/.agentos/.env. Requires operator approval. "
+        "Set an environment variable in ~/.agentos/.env. Requires the gateway owner's approval. "
         "Use when a skill or provider reports a missing variable and the user has "
         "supplied the value."
     ),

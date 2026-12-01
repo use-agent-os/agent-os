@@ -63,7 +63,7 @@ even when it presents the right token. A request with no token is a plain
 `401` and never counts. A loopback address is never locked out (each failure
 is answered after a delay growing from 250 ms to 5 s), but browser requests
 (those carrying `Origin`) are also counted in a second budget per address,
-shared by every `Origin` value and never exempt, so a page in the operator's
+shared by every `Origin` value and never exempt, so a page in your own
 browser cannot guess the token from loopback, and rotating `Origin` gains
 nothing. Behind a proxy on the same host every client looks like loopback:
 list the proxy in `auth.trusted_proxy` (its `X-Forwarded-For` then names the
@@ -242,7 +242,7 @@ off is refused for a caller the gateway recognizes as an agent's: its token,
 a process the gateway spawned, or an open agent shell). `chat.send` and
 `sessions.send` start an agent turn with the same options as over the
 WebSocket, including an elevated execution mode the request asks for, so the
-token must be treated as full operator access either way. Configuration
+token must be treated as full owner access (everything you can do) either way. Configuration
 writes, secrets and environment variables, trading and wallets, restarts,
 deletes and approval decisions stay on the WebSocket. Any other method answers `403` with `error.code = "FORBIDDEN"` and
 `details.code = "METHOD_NOT_ALLOWED_OVER_HTTP"`. The full list is
@@ -566,8 +566,8 @@ epoch milliseconds. A Control connection the gateway recognises as an agent's
 its own session:
 `sessions.children` of its own session, and `checkpoints.*` of its own session
 or of a session it spawned. Anything else answers `FORBIDDEN` with
-`details: {code: "session.read_forbidden", reason: "agent_scope"}`; the
-operator's CLI and console read any session.
+`details: {code: "session.read_forbidden", reason: "agent_scope"}`; your
+own CLI and console read any session.
 
 | Method | Purpose |
 | --- | --- |

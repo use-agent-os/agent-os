@@ -22,7 +22,7 @@ export const config = defineNamespace('config', {
   helpDiagnosticsEnabled:
     'Default standard diagnostics mode at gateway startup. Raw turn-call capture stays off unless AGENTOS_TURN_CALL_LOG=1 or the running gateway is switched with agentos diagnostics on --raw.',
   helpLogFileEnabled:
-    'Writes gateway debug.log records for operator troubleshooting. This is separate from raw turn-call capture, which requires AGENTOS_TURN_CALL_LOG=1 or agentos diagnostics on --raw.',
+    'Writes gateway debug.log records for troubleshooting. This is separate from raw turn-call capture, which requires AGENTOS_TURN_CALL_LOG=1 or agentos diagnostics on --raw.',
   helpLogLevel: 'Minimum gateway file log level. AGENTOS_LOG_LEVEL can override this at runtime.',
   helpLogFileMaxBytes:
     'Maximum debug.log size before rotation. Set to 0 to disable rotation in the stdlib handler.',

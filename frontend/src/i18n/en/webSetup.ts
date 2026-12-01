@@ -106,14 +106,14 @@ export const webSetup = defineNamespace('webSetup', {
     'The setup request {id} is out of date because the configuration changed. Please propose it again.',
   reproposeFailed: "Couldn't send: {message}",
 
-  // Operator proof
+  // Proof that this browser is you, the gateway owner
   lockedTitle: 'Approvals are locked in this browser',
   lockedBody:
-    'You can read the request, but only the operator can decide it. Unlock approvals with the operator secret.',
+    'You can read the request, but only you, the gateway owner, can decide it. Unlock approvals with the gateway’s owner secret.',
   unlock: 'Unlock approvals',
   unlockTitle: 'Unlock approvals',
   unlockBody:
-    'Run agentos console --unlock in your terminal and open the single-use link it prints, or paste the gateway’s operator secret. You unlock once: this browser is remembered, and the secret is sent only over the WebSocket.',
+    'Run agentos console --unlock in your terminal and open the single-use link it prints, or paste the gateway’s owner secret. You unlock once: this browser is remembered, and the secret is sent only over the WebSocket.',
   unlockWhere:
     'The secret is the file wallets/operator.secret in the AgentOS state folder. A link works once and for two minutes.',
   unlockLink: 'Unlock approvals to decide this',
@@ -122,8 +122,8 @@ export const webSetup = defineNamespace('webSetup', {
   unlockLinkInvalidBody: 'Run agentos console --unlock again for a new one.',
   unlockLinkUnusableTitle: 'That unlock link can’t be used here',
   unlockLinkUnusableBody:
-    'This console is connected to a remote gateway, and an unlock link only works for the gateway that serves the page. Open the link on the gateway’s own machine, or paste the operator secret.',
-  unlockField: 'Operator secret',
+    'This console is connected to a remote gateway, and an unlock link only works for the gateway that serves the page. Open the link on the gateway’s own machine, or paste the owner secret.',
+  unlockField: 'Owner secret',
   unlockSubmit: 'Unlock',
   unlockWorking: 'Unlocking…',
   unlockRejectedTitle: 'That secret was not accepted',
@@ -131,7 +131,7 @@ export const webSetup = defineNamespace('webSetup', {
     'The secret changes every time the gateway restarts. Copy the current one, or run agentos console --unlock again.',
   unlockBusyTitle: 'An agent command is running',
   unlockBusyBody:
-    'While an agent runs a command the gateway will not trust this browser as the operator. Try again when it finishes.',
+    'While an agent runs a command the gateway will not trust this browser as you, the gateway owner. Try again when it finishes.',
   unlockRetry: 'Try again',
   unlockedTitle: 'Approvals are unlocked',
   lock: 'Lock again',
@@ -153,18 +153,18 @@ export const webSetup = defineNamespace('webSetup', {
   rememberedLoadFailed: "Couldn't load the remembered browsers: {message}",
   editLocked: 'Unlock to edit',
   editLockedAgents:
-    'Unlock approvals to edit agents: this browser has not proved it is the operator.',
+    'Unlock approvals to edit agents: this browser has not proved it is you, the gateway owner.',
 
   // Settings: [setup]
   autoApplyTitle: 'Setup requests from chat',
   autoApplyLabel: 'Apply my own setup requests at once',
   autoApplyHelp:
-    'operator: when you ask an agent to set something up in your own chat and it runs with full access, the change applies at once and you can undo it. A change to an agent’s own access, or one that widens session access, still waits for one click. all: those apply at once too, from this console, the desktop app or the terminal (never from a chat). never: every change waits for your approval.',
+    'operator (your own requests): when you ask an agent to set something up in your own chat and it runs with full access, the change applies at once and you can undo it. A change to an agent’s own access, or one that widens session access, still waits for one click. all: those apply at once too, from this console, the desktop app or the terminal (never from a chat). never: every change waits for your approval.',
   rememberDaysLabel: 'Remember an unlocked browser for (days)',
   rememberDaysHelp:
     'How long a browser you unlocked stays unlocked after its last use (1 to 90). Using it again starts the clock over, but a browser is locked again 90 days after you unlocked it, however often it is used.',
 
-  // Applied at once (the operator's own request)
+  // Applied at once (the gateway owner's own request)
   appliedTitle: 'Applied',
   appliedCardLabel: 'Setup applied at once: {status}',
   appliedFrom: 'You asked {agent} in {where}; it applied this at once.',
@@ -220,7 +220,7 @@ export const webSetup = defineNamespace('webSetup', {
   editBannerTitle: 'Prefilled from setup request {id}',
   editBannerBody: 'Saving applies it as your own change and denies the request.',
   editBannerMissing: 'This form has no input for: {fields}. They are not carried over.',
-  editDenyReason: 'Edited and applied by the operator',
+  editDenyReason: 'Edited and applied by the gateway owner',
   editDenyFailed:
     'The agent was saved, but request {id} could not be closed: {message}. Deny it from its card.',
 } as const)

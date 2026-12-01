@@ -669,7 +669,7 @@ class ApprovalQueuePermissionBridge:
         )
         raise PermissionPromptUnavailableError(
             f"{agent_display_name(request.agent_id)} asked for permission "
-            f"({request.tool_kind or 'tool'}: {request.title}) but no operator can answer "
+            f"({request.tool_kind or 'tool'}: {request.title}) but the gateway owner cannot answer "
             f"({reason}). Set [acp].permission_mode or non_interactive_permissions = 'deny' "
             "for unattended runs.",
             session_key=request.session_key,

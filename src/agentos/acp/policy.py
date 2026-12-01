@@ -191,7 +191,7 @@ def effective_permission_mode(
     if _STRICTNESS[value] < _STRICTNESS[base] and not allow_loosen:
         raise AcpPermissionModeNotAllowedError(
             f"permission_mode {value!r} is looser than the configured {base!r}; only the "
-            "operator can loosen it ([acp].permission_mode).",
+            "gateway owner can loosen it ([acp].permission_mode).",
             requested=value,
             configured=base,
         )

@@ -816,7 +816,7 @@ def _refuse_agent_grant(ctx: RpcContext, grants: list[str], action: str) -> None
     raise RpcHandlerError(
         "cron.operator_required",
         f"{action} a cron job with {named} is the user's decision; an agent cannot make it, "
-        "and a connection that proves no operator secret cannot make it either. Ask the "
+        "and a connection that proves no owner secret cannot make it either. Ask the "
         "user to do it in the app or with `agentos cron` from their own terminal.",
         details={**binding.to_dict(), "grants": sorted(set(grants))},
     )

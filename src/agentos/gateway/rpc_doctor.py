@@ -810,7 +810,7 @@ def _config_reload_findings(ctx: RpcContext) -> list[HealthFinding]:
                 id="gateway.config.reload_held",
                 severity="warn",
                 surface="gateway",
-                title="Config file changes to operator-only settings are waiting for you",
+                title="Config file changes to owner-only settings are waiting for you",
                 detail=(
                     "The config file changes "
                     + ", ".join(status.held)
@@ -822,9 +822,7 @@ def _config_reload_findings(ctx: RpcContext) -> list[HealthFinding]:
                 ),
                 evidence={"paths": list(status.held), "at": status.at},
                 fix_steps=[
-                    FixStep(
-                        label="Apply the file as the operator", command="agentos config reload"
-                    ),
+                    FixStep(label="Apply the file yourself", command="agentos config reload"),
                     FixStep(label="Or restart the gateway", command="agentos gateway restart"),
                 ],
             )

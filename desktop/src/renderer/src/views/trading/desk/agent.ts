@@ -768,7 +768,7 @@ skill only repeats it. Do not open it or run \`--help\` to find a flag.
   \`agentos trade hide|unhide\` and \`agentos wallet
   export|create|import|remove|setup|lock|unlock\` fail for you with
   \`trading.operator_required\`; \`agentos config set trading.*\` is refused
-  for you too (only the operator can change it). Tell the user, do not retry.
+  for you too (only the gateway owner can change it). Tell the user, do not retry.
 - Errors arrive on stderr as \`{"error": {"code", "message"}}\`; exit 1 is
   the gateway or provider, 2 is bad input, 3 is a conflict.
 - Outcomes. An order ends in one of: \`confirmed\` (report and stop);

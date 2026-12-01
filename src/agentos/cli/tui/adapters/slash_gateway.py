@@ -896,5 +896,5 @@ async def _handle_elevated_command(
     else:
         console.print(
             f"[red]permissions: full[/red] - exec on host, approvals skipped, "
-            f"sensitive paths bypassed. Trusted operators only. {revoked_suffix}"
+            f"sensitive paths bypassed. Only for sessions you fully trust. {revoked_suffix}"
         )

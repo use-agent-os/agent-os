@@ -22,9 +22,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   ([#4112](https://github.com/use-agent-os/agent-os/issues/4112)).
 
 ### Fixed
-- **Scheduled-job delegation, elevation and scripts are the operator's on every path.**
+- **Scheduled-job delegation, elevation and scripts are yours alone, on every path.**
   `cron.add` / `cron.update` now refuse a connection bound to an agent (an agent's shell
-  running `agentos cron add --delegation`, or one that proves no operator secret) with
+  running `agentos cron add --delegation`, or one that proves no owner secret) with
   `cron.operator_required` whenever a job would carry delegation, elevation or a script, or
   already carries one and is being changed; plain jobs are unaffected and such a job can
   still be paused. The in-agent `cron` tool now asks whether the turn speaks for the owner,
@@ -43,6 +43,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   (was ⇧⌘E), and new keys ⌘/ (shortcut list), ⇧⌘K (search sessions), ⌘[ / ⌘] (back /
   forward) and ⇧⌘[ / ⇧⌘] (previous / next session in the sidebar). Skills moves from ⇧⌘K to
   ⇧⌘S; Scheduled jobs (⇧⌘J) and the trading desk (⇧⌘T) keep their keys.
+- **"You" and "the gateway owner" instead of "operator".** The console, desktop app, chat notices, CLI messages, docs and the text agents read now name the one person who owns the gateway; code names, RPC methods, config keys and `operator.secret` are unchanged ([#4116](https://github.com/use-agent-os/agent-os/issues/4116)).
 
 ## [2026.12.1] - 2026-12-01
 

@@ -300,7 +300,7 @@ What the job gains is `sessions_spawn` and `sessions_yield`, nothing else:
   `sessions_spawn(runtime="acp")` is refused in the run and in every subagent
   under it.
 
-Only the operator may switch delegation on, and only for `agent_turn` jobs.
+Only you, the gateway owner, may switch delegation on, and only for `agent_turn` jobs.
 Elevation (`--elevated`, `--elevated-mode`) and scripts (`--script`, or a
 `script` job) follow the same rule:
 
@@ -311,7 +311,7 @@ Elevation (`--elevated`, `--elevated-mode`) and scripts (`--script`, or a
   edit or clone a delegating job;
 - `cron.add` / `cron.update` refuse a connection bound to an agent with
   `cron.operator_required`: an agent's shell running
-  `agentos cron add --delegation`, and a connection that proves no operator
+  `agentos cron add --delegation`, and a connection that proves no owner
   secret (a web console that has not been unlocked). The same connection may
   still create and edit plain jobs, and pause a job that has one of these
   grants, but not change or resume it.

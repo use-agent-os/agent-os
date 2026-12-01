@@ -97,7 +97,7 @@ describe('desktop SetupProposalCard', () => {
   it('cannot decide when the connection is not the operator, and says so', () => {
     standing(false)
     mount(makeProposal())
-    expect(screen.getByText('This app is not the operator of this gateway')).toBeInTheDocument()
+    expect(screen.getByText('This app cannot act as the gateway owner')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Deny' })).toBeDisabled()
   })

@@ -62,7 +62,7 @@ ETH for 230 USDC at $4,560"`, `"stop-loss paused: nothing to sell"`,
 `triggers.bracket_status(legs)`; it is pure and tested.
 
 ```
-create ──(operator)────────────► armed ──(a leg fires)──► triggered ──► done      (leg filled / alerted; sibling stopped)
+create ──(owner)───────────────► armed ──(a leg fires)──► triggered ──► done      (leg filled / alerted; sibling stopped)
    └────(agent)──► awaiting_approval ┤                        │
                         │            │                        ├─► armed     (fire failed / order rejected or expired: sibling released)
                         ├─► rejected │                        └─► paused    (nothing to sell: both legs paused)
@@ -76,7 +76,7 @@ create ──(operator)────────────► armed ──(a le
   `group_name`, `wallet`, `token`, `quote`, `slippage_pct`, `valid_until`,
   `initiator`, `session_key`; `leg` is `"tp"` / `"sl"`. An agent-bound
   connection gets both legs `awaiting_approval` (one proposal, one card, one
-  **Approve & arm**); the operator gets both `armed`. `initiator` is never
+  **Approve & arm**); you, the gateway owner, get both `armed`. `initiator` is never
   trusted from params.
 - **Approve / reject** act on both legs (`approve` arms both at the price
   then; the pending TTL is the trigger's 24 h). **Pause** pauses every
@@ -222,7 +222,7 @@ stop; the trigger's price/percent/trail/validFor/quote/wallet refusals,
 same wording), `trading.operator_required` (RPC), `trading.integrity` (a leg
 failed its seal: both legs are stopped), plus `trading.disabled`,
 `wallet.locked`, `trading.unsupported_chain`, `trading.token_not_found`.
-Approving or creating a bracket as the operator seals both legs and needs an
+Approving or creating a bracket yourself seals both legs and needs an
 unlocked vault.
 
 Events: every leg change emits the trigger's events **and**
@@ -302,11 +302,11 @@ Agent-callable (create only proposes; reads are harmless):
 
 | method | params | returns |
 |---|---|---|
-| `trading.bracket.create` | `chainId`/`chain`, `token`, `takeProfit` (string or number), `stopLoss?` (string or number), `trailPct?`, `kind?` (`sell` default, `alert`), `quote?`, `amountPct?`, `amount?`, `amountUsd?`, `tpPct?`, `wallet?`, `slippagePct?`, `name?`, `validForSeconds?`, `sessionKey?` (operator only) | `bracket` payload |
+| `trading.bracket.create` | `chainId`/`chain`, `token`, `takeProfit` (string or number), `stopLoss?` (string or number), `trailPct?`, `kind?` (`sell` default, `alert`), `quote?`, `amountPct?`, `amount?`, `amountUsd?`, `tpPct?`, `wallet?`, `slippagePct?`, `name?`, `validForSeconds?`, `sessionKey?` (owner only) | `bracket` payload |
 | `trading.bracket.get` | `bracketId` | `bracket` payload |
 | `trading.bracket.list` | `all?`, `wallet?` | `brackets` payload |
 
-Operator-only (`@_operator_only`):
+Owner-only (`@_operator_only`):
 
 | method | params | returns |
 |---|---|---|
@@ -517,7 +517,7 @@ lines), and `docs/triggers.md` (scope line: OCO pairs now live in
 ## Tests
 
 - **Engine** (`tests/test_trading/test_brackets.py`, offline, the `World`
-  of `test_triggers.py`): create as operator arms both / as agent parks
+  of `test_triggers.py`): create as owner arms both / as agent parks
   both in one card; default and given names; percent lines resolve; tp not
   above sl refused; `tpPct` rules; alert bracket; `trigger.list` hides
   legs; leg writes refused; status precedence (`bracket_status`); tp claim

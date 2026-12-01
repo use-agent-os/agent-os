@@ -79,7 +79,7 @@ def context(
 
     This is the overhead every provider call carries before a single word of
     conversation: tool schemas above all. It is charged on every call in every
-    turn, so it is usually the largest thing an operator can actually change.
+    turn, so it is usually the largest thing you can actually change.
     """
 
     defer_loading = _defer_loading_configured()

@@ -34,7 +34,7 @@ describe('Agents without operator proof', () => {
     expect(await screen.findByRole('button', { name: 'New agent' })).toBeDisabled()
     expect(screen.getAllByText(/Unlock approvals to edit agents/).length).toBeGreaterThan(0)
     // The page's one unlock bar (the shell mounts it), not a form of the section's own.
-    expect(await screen.findAllByLabelText('Operator secret')).toHaveLength(1)
+    expect(await screen.findAllByLabelText('Owner secret')).toHaveLength(1)
   })
 
   it('writes as before on a console that proved the operator, and on a gateway that does not report it', async () => {
@@ -76,7 +76,7 @@ describe('Edit from a setup request', () => {
     expect(rpc.callsTo('agents.create')[0]).toMatchObject({ id: 'scout', name: 'Scout' })
     await waitFor(() =>
       expect(rpc.callsTo('setup.proposals.deny')).toEqual([
-        { id: 'sp_demo0001', reason: 'Edited and applied by the operator' },
+        { id: 'sp_demo0001', reason: 'Edited and applied by the gateway owner' },
       ]),
     )
   })

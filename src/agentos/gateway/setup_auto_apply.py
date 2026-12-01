@@ -42,10 +42,10 @@ PENDING_REASONS: dict[str, str] = {
     "disabled": 'automatic apply is switched off ([setup] auto_apply = "never")',
     "no_context": "the gateway could not tell who started this turn",
     "not_operator": (
-        "this request did not come straight from the operator on a proved surface "
+        "this request did not come straight from the gateway owner on a proved surface "
         "(a group chat, another agent, a scheduled or queued turn, or an unproved connection)"
     ),
-    "caller_mismatch": "the turn does not match the operator surface it claims",
+    "caller_mismatch": "the turn does not match the gateway owner's surface it claims",
     "console_required": (
         "this change touches an agent's own access or routing, or widens session access, "
         "so it waits for one click in the console or desktop app"
@@ -65,7 +65,7 @@ class AutoApplyDecision:
     detail: str | None = None
 
     def pending_text(self) -> str:
-        return PENDING_REASONS.get(self.reason, "it needs the operator's approval")
+        return PENDING_REASONS.get(self.reason, "it needs the gateway owner's approval")
 
 
 def sandbox_enabled() -> bool:

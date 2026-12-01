@@ -79,7 +79,7 @@ _ERROR_ROW_MAX_CHARS = 4000
 #: Code of a turn stopped by an operator, the user or the parent agent.
 CANCELLED_CODE = "ACP_TURN_CANCELLED"
 _CANCELLED_MESSAGE = (
-    "Harness turn was cancelled by an operator or the parent agent; do not retry it"
+    "Harness turn was cancelled by the gateway owner or the parent agent; do not retry it"
 )
 
 

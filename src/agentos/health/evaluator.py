@@ -1984,7 +1984,7 @@ def evaluate_channels(payload: dict[str, Any]) -> list[HealthFinding]:
                     severity="error",
                     readiness_impact="degrades",
                     surface="channels",
-                    title=f"Channel {name} needs operator action",
+                    title=f"Channel {name} needs your action",
                     detail=(
                         f"The channel stopped on a failure a restart cannot fix ({reason}). "
                         "The gateway health sweep does not restart it automatically; fix the "
