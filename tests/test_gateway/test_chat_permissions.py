@@ -678,6 +678,28 @@ async def test_a_second_press_grants_nothing(monkeypatch, first) -> None:
     assert get_approval_queue().get(approval_id).approved == (first != "deny")
 
 
+async def test_a_console_reset_forgets_the_chat_grant(storage, tmp_path) -> None:
+    """``sessions.reset`` from the console or the CLI, not only ``/reset`` in the chat."""
+    from agentos.gateway.rpc.registry import RpcContext
+
+    gw = await _gateway(storage, tmp_path)
+    try:
+        await _say(gw, _dm("/permissions bypass"))
+        assert chat_permissions.session_mode(DM_KEY) == "bypass"
+        assert await _say(gw, _dm("delete target.txt")) == "Done."
+        approval_id = _prompt_in_dm()
+        # The default access is a control connection: the console or the CLI.
+        ctx = RpcContext(conn_id="console", session_manager=gw.manager, task_runtime=gw.runtime)
+
+        res = await get_dispatcher().dispatch("r1", "sessions.reset", {"key": DM_KEY}, ctx)
+
+        assert res.ok, res.error
+        assert chat_permissions.session_mode(DM_KEY) is None
+        assert approval_id not in custody._OWNER_DM_PROMPTS
+    finally:
+        await _stop(gw)
+
+
 GROUP_KEY = "agent:main:tg:group:-100500"
 
 
