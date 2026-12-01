@@ -134,7 +134,7 @@ describe('the locked state', () => {
     expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Deny' })).toBeDisabled()
     // The card points at the page's one bar; it carries no secret field of its own.
-    expect(screen.queryByLabelText('Operator secret')).toBeNull()
+    expect(screen.queryByLabelText('Owner secret')).toBeNull()
     expect(screen.getByRole('button', { name: 'Unlock approvals above' })).toBeInTheDocument()
   })
 
@@ -153,7 +153,7 @@ describe('the locked state', () => {
         </MemoryRouter>
       </WebTestProviders>,
     )
-    expect(screen.getAllByLabelText('Operator secret')).toHaveLength(1)
+    expect(screen.getAllByLabelText('Owner secret')).toHaveLength(1)
     expect(screen.getAllByRole('button', { name: 'Unlock approvals above' })).toHaveLength(3)
     expect(screen.getAllByRole('button', { name: 'Approve' })[0]).toBeDisabled()
   })
@@ -169,14 +169,14 @@ describe('the locked state', () => {
         <UnlockBar />
       </WebTestProviders>,
     )
-    await user.type(screen.getByLabelText('Operator secret'), 's3cret')
+    await user.type(screen.getByLabelText('Owner secret'), 's3cret')
     await user.click(screen.getByRole('button', { name: 'Unlock' }))
     expect(rpc.reauthCalls).toEqual([{ operatorSecret: 's3cret' }])
     expect(sessionStorage.getItem('agentos.operatorSecret')).toBe('s3cret')
     expect(JSON.stringify({ ...localStorage })).not.toContain('s3cret')
     // A remote gateway the user configured never gets it.
     rpc.currentUrl = 'ws://10.0.0.5:18791/ws'
-    await user.type(screen.getByLabelText('Operator secret'), 'again')
+    await user.type(screen.getByLabelText('Owner secret'), 'again')
     await user.click(screen.getByRole('button', { name: 'Unlock' }))
     expect(rpc.reauthCalls.at(-1)).toBeNull()
   })

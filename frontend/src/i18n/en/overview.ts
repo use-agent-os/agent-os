@@ -18,7 +18,7 @@ export const overview = defineNamespace('overview', {
   sessionRunning: 'Running',
   sessionDone: 'Completed',
   sessionFailed: 'Failed',
-  sessionKilled: 'Aborted by operator',
+  sessionKilled: 'Aborted',
   sessionTimeout: 'Timed out',
   sessionUnknown: 'Unknown',
 

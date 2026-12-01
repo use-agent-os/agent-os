@@ -67,7 +67,7 @@ describe('sessionStatusLabel', () => {
     ['running', 'Running'],
     ['done', 'Completed'],
     ['failed', 'Failed'],
-    ['killed', 'Aborted by operator'],
+    ['killed', 'Aborted'],
     ['timeout', 'Timed out'],
   ])('maps %s -> %s tooltip', (status, label) => {
     expect(sessionStatusLabel(status)).toBe(label)

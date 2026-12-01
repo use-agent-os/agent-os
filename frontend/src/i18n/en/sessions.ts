@@ -5,7 +5,7 @@ export const sessions = defineNamespace('sessions', {
   statusRunning: 'Running',
   statusDone: 'Completed',
   statusFailed: 'Failed',
-  statusKilled: 'Aborted by operator',
+  statusKilled: 'Aborted',
   statusTimeout: 'Timed out',
   statusUnknown: 'Unknown',
 
