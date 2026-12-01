@@ -14,6 +14,7 @@ import structlog
 
 from agentos import run_kinds
 from agentos.engine.stream_wrappers import wrap_stream
+from agentos.permissions import cron_tool_policy_delegation
 from agentos.scheduler.delivery import (
     DeliveryChain,
     build_reply_rendezvous_envelope,
@@ -364,6 +365,10 @@ def make_agent_run_handler(
                     session_key=session_key,
                     agent_id=agent_id,
                 )
+                # A delegating job owns the subagents its turn starts: they
+                # are part of the run, and end with it.
+                delegating = cron_tool_policy_delegation(job.tool_policy)
+                run_started = time.monotonic()
                 handle = await task_runtime.enqueue(
                     route_envelope,
                     task,
@@ -376,9 +381,17 @@ def make_agent_run_handler(
                     # The scheduler's outer timeout cancels this waiter, not
                     # the independently enqueued turn that it owns.
                     await _cancel_runtime_task(task_runtime, handle.task_id)
+                    if delegating:
+                        await _cancel_spawned_children(
+                            task_runtime, sm, session_key, handle.task_id
+                        )
                     raise
                 except TimeoutError:
                     await _cancel_runtime_task(task_runtime, handle.task_id)
+                    if delegating:
+                        await _cancel_spawned_children(
+                            task_runtime, sm, session_key, handle.task_id
+                        )
                     success = False
                     timeout_value = (
                         f"{job.timeout_seconds:g}"
@@ -396,6 +409,23 @@ def make_agent_run_handler(
                             session_key,
                             transcript_watermark,
                         )
+                        if delegating:
+                            late_text, late_error = await _collect_late_children(
+                                job,
+                                task_runtime,
+                                sm,
+                                session_key=session_key,
+                                task_id=handle.task_id,
+                                remaining=job.timeout_seconds - (time.monotonic() - run_started),
+                            )
+                            if late_error is not None:
+                                success = False
+                                error_message = late_error
+                                result_text = late_error
+                            elif late_text:
+                                result_text = (
+                                    f"{result_text}\n\n{late_text}" if result_text else late_text
+                                )
                     else:
                         error_message = (
                             getattr(record, "error_message", None)
@@ -405,6 +435,13 @@ def make_agent_run_handler(
                         if is_context_payload_too_large(record):
                             error_message = build_terminal_reply(record)
                         result_text = error_message or ""
+                    if delegating:
+                        # The run's output is settled: whatever is still running
+                        # under its subagents (a child that delegated further,
+                        # a failed turn's children) ends with it.
+                        await _cancel_spawned_children(
+                            task_runtime, sm, session_key, handle.task_id
+                        )
                     summary = clamp_run_output(result_text) if result_text else error_message
             else:
                 assert turn_runner is not None
@@ -654,6 +691,110 @@ async def _latest_assistant_text_after(sm: Any, session_key: str, start_index: i
 
 async def _latest_assistant_text(sm: Any, session_key: str) -> str:
     return await _latest_assistant_text_after(sm, session_key, 0)
+
+
+async def _collect_late_children(
+    job: CronJob,
+    task_runtime: Any,
+    sm: Any,
+    *,
+    session_key: str,
+    task_id: str,
+    remaining: float,
+) -> tuple[str, str | None]:
+    """Wait for subagents the run's turn left running; ``(their output, error)``.
+
+    A scheduled run is one-shot, so nothing can be pushed back to it once it is
+    recorded. Its turn normally collects its subagents itself
+    (``sessions_yield``); for the ones it did not wait for, the run waits here
+    under the job's own deadline and their answers become part of the run's
+    output. Subagents still running at the deadline are stopped and the run
+    fails, so no work outlives the run that started it.
+    """
+    from agentos.gateway.subagent_announce import await_spawn_group, spawn_group_pending
+
+    try:
+        late = await spawn_group_pending(session_key, task_id, session_manager=sm)
+        if not late:
+            return "", None
+        log.info("agent_run_handler.awaiting_subagents", job_id=job.id, pending=len(late))
+        result = await await_spawn_group(
+            session_key,
+            task_id,
+            session_manager=sm,
+            task_runtime=task_runtime,
+            timeout=max(0.0, remaining),
+        )
+    except asyncio.CancelledError:
+        await _cancel_spawned_children(task_runtime, sm, session_key, task_id)
+        raise
+    except Exception:
+        log.warning("agent_run_handler.late_children_failed", job_id=job.id, exc_info=True)
+        return "", None
+    if result.pending:
+        await _cancel_spawned_children(task_runtime, sm, session_key, task_id)
+        timeout_value = (
+            f"{job.timeout_seconds:g}"
+            if isinstance(job.timeout_seconds, (int, float))
+            else str(job.timeout_seconds)
+        )
+        return "", (
+            f"Cron job '{job.name}' timed out after {timeout_value}s waiting for "
+            f"{len(result.pending)} subagent(s)"
+        )
+    sections: list[str] = []
+    for payload in result.payloads:
+        if payload.get("child_session_key") not in late:
+            continue  # the turn already saw this one's result
+        child_result = payload.get("result")
+        text = child_result.get("text") if isinstance(child_result, dict) else ""
+        label = f"[subagent {payload.get('agent_id') or 'agent'}: {payload.get('status') or ''}]"
+        sections.append(f"{label}\n{text or '[no assistant output]'}")
+    return "\n\n".join(sections), None
+
+
+async def _cancel_spawned_children(
+    task_runtime: Any, sm: Any, session_key: str, task_id: str
+) -> int:
+    """Stop what is still running under the subagents one cron turn started.
+
+    Only that turn's own children and their descendants: a job bound to a
+    shared session (``--session-target session``) must not stop subagents
+    another turn of that session started. Returns how many were stopped.
+    """
+    from agentos.gateway.run_abort import PARENT_ABORT_SOURCE, find_live_descendants
+    from agentos.gateway.subagent_announce import spawn_group_sessions
+
+    cancel = getattr(task_runtime, "cancel", None)
+    active_task_ids = getattr(task_runtime, "active_task_ids", None)
+    if not callable(cancel) or not callable(active_task_ids):
+        return 0
+    targets: list[str] = []
+    try:
+        for child in await spawn_group_sessions(session_key, task_id, session_manager=sm):
+            # Deepest first, so a child stopped before its own children cannot
+            # start or wake one of them on the way down.
+            targets.extend(reversed(await find_live_descendants(task_runtime, sm, child)))
+            if active_task_ids(child):
+                targets.append(child)
+    except Exception:
+        log.warning(
+            "agent_run_handler.child_lookup_failed", session_key=session_key, exc_info=True
+        )
+    stopped = 0
+    for target in targets:
+        try:
+            await cancel(
+                session_key=target, source=PARENT_ABORT_SOURCE, reason=PARENT_ABORT_SOURCE
+            )
+            stopped += 1
+        except Exception:
+            log.warning(
+                "agent_run_handler.child_cancel_failed", child_session_key=target, exc_info=True
+            )
+    if stopped:
+        log.info("agent_run_handler.subagents_stopped", session_key=session_key, count=stopped)
+    return stopped
 
 
 async def _cancel_runtime_task(task_runtime: Any, task_id: str) -> None:

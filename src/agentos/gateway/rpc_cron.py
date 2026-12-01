@@ -11,7 +11,9 @@ from agentos.gateway.idempotency import run_idempotent
 from agentos.gateway.rpc import RpcContext, RpcUnavailableError, get_dispatcher
 from agentos.permissions import (
     configured_cron_default_elevated,
+    cron_tool_policy_delegation,
     cron_tool_policy_elevated,
+    normalize_cron_delegation,
     normalize_cron_elevated,
 )
 from agentos.scheduler.delivery_targets import validate_channel_target
@@ -159,6 +161,8 @@ def _job_to_wire(j: Any, config: Any = None) -> dict[str, Any]:
         # independently of allow/deny, so it gets its own top-level wire field.
         "elevated": cron_tool_policy_elevated(d.get("tool_policy")),
         "effectiveElevated": effective_elevated,
+        # Whether the job's turn may start subagents and wait for them.
+        "delegation": cron_tool_policy_delegation(d.get("tool_policy")),
     }
 
 
@@ -269,6 +273,12 @@ def _normalize_tool_policy(raw: Any, *, strict: bool = False) -> dict[str, Any]:
         mode = normalize_cron_elevated(raw.get("elevated"))
         if mode is not None:
             result["elevated"] = mode
+    if "delegation" in raw:
+        delegation = raw.get("delegation")
+        # Strict on the way in; a stored row is only ever read as on or off.
+        enabled = normalize_cron_delegation(delegation) if strict else delegation is True
+        if enabled:
+            result["delegation"] = True
     return result
 
 
@@ -278,7 +288,8 @@ def _tool_policy_from_params(params: dict[str, Any]) -> dict[str, Any]:
     ``elevated`` is offered top-level as well as inside ``toolPolicy`` because
     it is toggled on its own; a ``--elevated`` flag that had to send a whole
     ``toolPolicy`` object would wipe any allow/deny list already on the job.
-    The top-level value wins when both are present.
+    The top-level value wins when both are present. ``delegation`` is offered
+    the same two ways, for the same reason.
     """
 
     policy: dict[str, Any] = {}
@@ -292,6 +303,11 @@ def _tool_policy_from_params(params: dict[str, Any]) -> dict[str, Any]:
             policy.pop("elevated", None)
         else:
             policy["elevated"] = mode
+    if "delegation" in params:
+        if normalize_cron_delegation(params.get("delegation")):
+            policy["delegation"] = True
+        else:
+            policy.pop("delegation", None)
     return policy
 
 
@@ -307,6 +323,8 @@ def _tool_policy_to_wire(policy: Any) -> dict[str, Any]:
     # four-key shape every existing client and test already expects.
     if normalized.get("elevated"):
         wire["elevated"] = normalized["elevated"]
+    if normalized.get("delegation"):
+        wire["delegation"] = True
     return wire
 
 
@@ -1179,15 +1197,22 @@ async def _handle_cron_update(params: dict | None, ctx: RpcContext) -> dict[str,
 
     if "toolPolicy" in params or "tool_policy" in params:
         patch["tool_policy"] = _tool_policy_from_params(params)
-    elif "elevated" in params:
-        # Toggling elevation alone must not drop the allow/deny lists already on
-        # the job — merge into the stored policy instead of replacing it.
+    elif "elevated" in params or "delegation" in params:
+        # Toggling elevation or delegation alone must not drop the allow/deny
+        # lists already on the job — merge into the stored policy instead of
+        # replacing it.
         merged = dict(current_job.tool_policy or {})
-        mode = normalize_cron_elevated(params["elevated"])
-        if mode is None:
-            merged.pop("elevated", None)
-        else:
-            merged["elevated"] = mode
+        if "elevated" in params:
+            mode = normalize_cron_elevated(params["elevated"])
+            if mode is None:
+                merged.pop("elevated", None)
+            else:
+                merged["elevated"] = mode
+        if "delegation" in params:
+            if normalize_cron_delegation(params["delegation"]):
+                merged["delegation"] = True
+            else:
+                merged.pop("delegation", None)
         patch["tool_policy"] = merged
 
     if patch:

@@ -275,6 +275,9 @@ def _creator_authority_policy(tool_policy: Any, ctx: Any) -> dict[str, Any]:
 
     policy = dict(tool_policy) if isinstance(tool_policy, dict) else {}
     policy["elevated"] = "off"
+    # Delegation is the operator's grant too: a job a chat created or edited
+    # does not start subagents, whatever the job it was derived from carried.
+    policy.pop("delegation", None)
     deny = _policy_deny(policy)
     authority = authority_from_context(ctx)
     if authority is not None:
@@ -406,7 +409,11 @@ def _cron_job_view(job: Any) -> dict[str, Any]:
     "clone it but change the prompt" request can be answered by reading the
     source rather than guessing at defaults.
     """
-    from agentos.permissions import configured_cron_default_elevated, cron_tool_policy_elevated
+    from agentos.permissions import (
+        configured_cron_default_elevated,
+        cron_tool_policy_delegation,
+        cron_tool_policy_elevated,
+    )
 
     payload = job.payload if isinstance(getattr(job, "payload", None), dict) else {}
     session_target = getattr(job, "session_target", "")
@@ -448,6 +455,7 @@ def _cron_job_view(job: Any) -> dict[str, Any]:
             )
         )
         or "",
+        "delegation": cron_tool_policy_delegation(getattr(job, "tool_policy", None)),
     }
 
 
@@ -925,7 +933,9 @@ def _session_storage_or_none() -> Any:
                 "deny. profile must be one of: coding, full, memory_only, messaging, "
                 "minimal — omit it to inherit the caller's tools rather than guessing a "
                 "name. May also carry elevated: 'bypass' to let the job run shell-based "
-                "skills unattended, which only an interactive CLI or Web caller may set."
+                "skills unattended, and delegation: true to let the job start subagents "
+                "(sessions_spawn) and wait for them inside its run; only an interactive CLI "
+                "or Web caller may set either."
             ),
         },
         "tz": {
@@ -1057,7 +1067,7 @@ async def cron(
 
     # Scheduled jobs belong to a profile, not to the session that created them.
     # The creator session remains delivery/display metadata only.
-    from agentos.permissions import cron_tool_policy_elevated
+    from agentos.permissions import cron_tool_policy_delegation, cron_tool_policy_elevated
     from agentos.tools.types import CallerKind, current_tool_context
 
     ctx = current_tool_context.get()
@@ -1091,6 +1101,11 @@ async def cron(
     if cron_tool_policy_elevated(tool_policy):
         if not _operator_caller(ctx):
             raise SafeToolError("tool_policy.elevated requires an interactive CLI or Web caller")
+    # Delegation lets an unattended job start work on other sessions, and on
+    # other agents the operator listed for it: the same operator decision.
+    if isinstance(tool_policy, dict) and tool_policy.get("delegation"):
+        if not _operator_caller(ctx):
+            raise SafeToolError("tool_policy.delegation requires an interactive CLI or Web caller")
     if (
         action in ("add", "update")
         and _delegating_caller(ctx)
@@ -1245,6 +1260,10 @@ async def cron(
             if cron_tool_policy_elevated(tool_policy) and not _operator_caller(ctx):
                 raise SafeToolError(
                     "tool_policy.elevated requires an interactive CLI or Web caller"
+                )
+            if cron_tool_policy_delegation(tool_policy) and not _operator_caller(ctx):
+                raise SafeToolError(
+                    "tool_policy.delegation requires an interactive CLI or Web caller"
                 )
             if (job_kind == SCRIPT_KIND or script) and not _operator_caller(ctx):
                 raise SafeToolError("scheduling a script requires an interactive CLI or Web caller")
@@ -1619,6 +1638,13 @@ async def cron(
             if not _operator_caller(ctx):
                 raise SafeToolError(
                     "updating an elevated cron job requires an interactive CLI or Web caller"
+                )
+        # Same for a job that may start subagents: its prompt decides what
+        # they are told to do.
+        if cron_tool_policy_delegation(getattr(target_job, "tool_policy", None)):
+            if not _operator_caller(ctx):
+                raise SafeToolError(
+                    "updating a delegating cron job requires an interactive CLI or Web caller"
                 )
         # Rewriting what a job says is a routing grant when the job announces
         # somewhere the caller cannot post: the edit is refused rather than

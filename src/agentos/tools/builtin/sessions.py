@@ -673,6 +673,75 @@ async def _check_send_authority(ctx: ToolContext | None, session_key: str) -> No
         raise SafeToolError(str(exc)) from exc
 
 
+def waits_for_children_inline(ctx: ToolContext | None) -> bool:
+    """Whether the calling turn must collect its subagents' results itself.
+
+    A scheduled run is one-shot: once its turn ends the run is recorded and
+    delivered, so nothing can be pushed back to it later. Its
+    ``sessions_yield`` therefore waits for the children and returns their
+    results inside the turn instead of ending it.
+    """
+    return ctx is not None and ctx.caller_kind is CallerKind.CRON
+
+
+def completion_hint(ctx: ToolContext | None, *, pushed: str) -> dict[str, str]:
+    """How a spawn result tells the caller it will get the child's answer."""
+    if waits_for_children_inline(ctx):
+        return {
+            "completion_delivery": "returned_by_sessions_yield",
+            "yield_instruction": (
+                "This is a scheduled run and cannot be woken later. After spawning, call "
+                "sessions_yield with no session_key: it waits for the subagents and returns "
+                "their results in this turn. Do not finish the run before that."
+            ),
+        }
+    return {"completion_delivery": "pushed_to_parent_session", "yield_instruction": pushed}
+
+
+async def _yield_inline(ctx: ToolContext, timeout_seconds: int) -> str:
+    """``sessions_yield`` for a turn that cannot be woken: wait here, return results."""
+    if not ctx.session_key or not ctx.task_id:
+        return json.dumps(
+            {"status": "completed", "waited": False, "message": "No subagents to wait for."}
+        )
+    mgr = _get_session_manager()
+    runtime = _get_task_runtime()
+    from agentos.gateway.subagent_announce import await_spawn_group
+
+    result = await await_spawn_group(
+        ctx.session_key,
+        ctx.task_id,
+        session_manager=mgr,
+        task_runtime=runtime,
+        timeout=float(timeout_seconds),
+        waiter_task_id=ctx.task_id,
+    )
+    if result.pending:
+        return json.dumps(
+            {
+                "status": "waiting",
+                "waited": True,
+                "timed_out": True,
+                "timeout_seconds": timeout_seconds,
+                "pending": result.pending,
+                "message": (
+                    f"{len(result.pending)} subagent(s) are still running. Call sessions_yield "
+                    "again to keep waiting. Subagents still running when this run ends are "
+                    "waited for until the job's timeout, then stopped."
+                ),
+            }
+        )
+    if not result.payloads:
+        return json.dumps(
+            {
+                "status": "completed",
+                "waited": False,
+                "message": "No subagents were started in this run.",
+            }
+        )
+    return result.message()
+
+
 # ---------------------------------------------------------------------------
 # sessions_spawn
 # ---------------------------------------------------------------------------
@@ -944,6 +1013,7 @@ async def sessions_spawn(
             # The child is resolved for its own agent later; this keeps it
             # inside what the parent itself could do.
             authority=authority_from_context(ctx),
+            parent_collects=waits_for_children_inline(ctx),
         )
         handle = await task_runtime.enqueue(
             envelope,
@@ -958,10 +1028,12 @@ async def sessions_spawn(
                 "task_id": handle.task_id,
                 "status": "queued",
                 "spawn_depth": spawn_depth,
-                "completion_delivery": "pushed_to_parent_session",
-                "yield_instruction": (
-                    "Call sessions_yield with no session_key after spawning subagents; "
-                    "do not wait on each child session."
+                **completion_hint(
+                    ctx,
+                    pushed=(
+                        "Call sessions_yield with no session_key after spawning subagents; "
+                        "do not wait on each child session."
+                    ),
                 ),
             }
         )
@@ -1310,7 +1382,9 @@ register_persisted_result_budget("sessions_history", _sessions_history_persist_b
     description=(
         "Yield the current turn so pending subagent completions can be pushed back later. "
         "Omit session_key after sessions_spawn. Supplying session_key is a legacy status wait "
-        "that returns structured status on timeout instead of failing the tool."
+        "that returns structured status on timeout instead of failing the tool. In a scheduled "
+        "(cron) run, omitting session_key instead waits for the subagents this run started and "
+        "returns their results in the same turn."
     ),
     params={
         "session_key": {
@@ -1340,6 +1414,8 @@ async def sessions_yield(
         raise ToolError("Timeout must be between 0 and 3600 seconds")
     if not session_key:
         ctx = current_tool_context.get()
+        if ctx is not None and waits_for_children_inline(ctx):
+            return await _yield_inline(ctx, timeout_seconds)
         if ctx is not None and ctx.session_key and ctx.task_id:
             try:
                 mgr = _get_session_manager()

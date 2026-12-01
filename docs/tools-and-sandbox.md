@@ -158,7 +158,11 @@ the turn that started it:
   `permissions.cron_default_mode` never elevates them. Such a turn may pass a
   `tool_policy` that only denies tools, and may not rewrite the task of an
   `agent_turn` job that relies on the default elevation. Cron turns never get
-  `sessions_spawn` or `sessions_send`, whatever the tool profile.
+  `sessions_send`, and get `sessions_spawn` only when the operator switched
+  delegation on for that job (`--delegation`); a tool profile or `alsoAllow`
+  list cannot. A delegating job's subagents carry its tool surface as their
+  ceiling, and the run waits for them: see
+  [`scheduling.md`](scheduling.md#delegate-to-subagents).
 
 Group and channel chats, cron turns and subagents may not read private memory
 (`memory_search`, `memory_get`, `session_search`). They also may not write it

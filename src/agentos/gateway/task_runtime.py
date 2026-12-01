@@ -34,7 +34,12 @@ from agentos import run_kinds
 from agentos.engine.outcome import completed_outcome, outcome_from_error
 from agentos.engine.steering import SteeringMessage, bind_steering
 from agentos.engine.turn_progress import TurnStopSignal, bind_turn_stop_signal
-from agentos.gateway.routing import RouteEnvelope, SourceKind, without_operator_origin
+from agentos.gateway.routing import (
+    PARENT_COLLECTS_METADATA_KEY,
+    RouteEnvelope,
+    SourceKind,
+    without_operator_origin,
+)
 from agentos.gateway.session_lifecycle import TaskLifecycleEvent, TaskLifecycleListener
 from agentos.gateway.terminal_events import TerminalPublications, runtime_terminal_frame
 from agentos.gateway.turn_recovery_route import route_snapshot
@@ -208,6 +213,9 @@ class SubagentCompletionEvent:
     error_message: str | None = None
     #: Who cancelled a ``cancelled`` task (``TaskRuntime.cancel`` source).
     cancel_source: str | None = None
+    #: The parent takes this child's result inside its own turn (a scheduled
+    #: run): record the completion, never wake the parent's session for it.
+    parent_collects: bool = False
 
     def to_payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -2640,6 +2648,7 @@ class TaskRuntime:
             error_class=error_class,
             error_message=error_message,
             cancel_source=task.cancel_source if status == AgentTaskStatus.CANCELLED else None,
+            parent_collects=task.envelope.metadata.get(PARENT_COLLECTS_METADATA_KEY) is True,
         )
         try:
             await self._terminal_listener(event)

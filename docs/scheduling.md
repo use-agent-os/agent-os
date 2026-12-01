@@ -224,6 +224,86 @@ calls with no approval prompt. Pass `--no-elevated` to drop a job back to a
 read-only tool surface, and prefer that whenever a pre-run script reads the
 open internet.
 
+## Delegate to Subagents
+
+A scheduled `agent_turn` job runs one turn with a narrow tool surface, and by
+default that turn cannot start other agents. Add `--delegation` when the job is
+a coordinator: a brief that an independent reviewer checks before it is
+delivered, or a lead that hands parts of the work to the agents of a
+[team](agents.md#agent-team-preset).
+
+```sh
+agentos cron add \
+  --cron "0 7 * * *" --tz "America/Los_Angeles" \
+  --agent coordinator --job-kind agent_turn \
+  --delegation --timeout 2700 \
+  --text "Write today's brief, then have the reviewer check every fact before you finish." \
+  --name daily-brief
+
+agentos cron update <job-id> --no-delegation
+agentos cron list --json          # each job carries "delegation": true | false
+```
+
+What the job gains is `sessions_spawn` and `sessions_yield`, nothing else:
+
+- **The run waits for its subagents.** A scheduled run is one-shot: once its
+  turn ends the run is recorded and delivered, so a result cannot be pushed
+  back to it later the way it is to a chat. In a cron turn `sessions_yield`
+  (no `session_key`) therefore waits for the subagents that turn started and
+  returns their results in the same turn; the agent then writes its final
+  answer. The waiting turn holds no slot while it waits. A subagent the turn
+  did not wait for is still collected: the run waits for it under the job's
+  `--timeout` and appends its answer to the run's output.
+- **Nothing outlives the run.** Subagents still running when the job's timeout
+  is reached are stopped and the run fails; a cancelled run stops them too.
+  Once the run's output is settled, anything still running under its
+  subagents (a child that delegated further) is stopped as well. Only the
+  run's own subagents are touched: a job bound to a session other turns use
+  leaves their subagents alone. Set `--timeout` to cover the whole delegated
+  job, not only the coordinator's own turn (the default is 600 seconds).
+- **The run's session is never woken.** A subagent's completion is recorded
+  on the run's session but starts no turn there, including after a gateway
+  restart: a run a restart cut short is not resumed, and its subagents are
+  closed out as abandoned.
+- **A subagent never gets more than the job.** Each child is clipped to the
+  cron turn's own tool surface. A job without elevation gives its children no
+  shell or file writes; an elevated job lets them use those tools, but a child
+  is not elevated itself, so a command that needs approval is refused in the
+  child as in any unattended run.
+- **Other agents must be listed.** A cron turn may start a subagent of its own
+  agent. Reaching another agent needs that agent in the job agent's
+  `subagents.allow_agents`, and `[session_access]` still applies; see
+  [`agents.md`](agents.md#delegation-mode) and
+  [`sessions.md`](sessions.md#session-access).
+- **Still withheld:** `sessions_send`, `subagents`, `acp`, `cron`, `message`
+  and private memory, exactly as for any cron turn.
+
+Only an interactive CLI or Web caller may switch delegation on, and only for
+`agent_turn` jobs. A job the in-agent `cron` tool creates or edits from a chat
+never delegates, a chat cannot edit or clone a delegating job, and an
+`alsoAllow` list cannot stand in for the flag. In the in-agent tool and the
+RPC API the same switch is `tool_policy.delegation` / `delegation`.
+
+### Tools beyond the cron baseline
+
+The cron surface is a fixed allowlist (read and search tools, `web_search`,
+`web_fetch`, `x_search`, the skill tools, plus `exec_command`, `write_file`
+and `edit_file` when the job is elevated). A job that needs something else,
+such as an MCP server's tools or `browser`, gets it from the operator's tool
+policy for the agent the job runs as:
+
+```toml
+[[agents]]
+id = "marketing"
+[agents.tools]
+also_allow = ["mcp_create_draft", "mcp_list_drafts", "browser"]
+```
+
+`also_allow` takes tool names or globs (`mcp_*`). It cannot add the tools a
+cron turn is denied outright (`cron`, `message`, `sessions_send`, and
+`sessions_spawn` without `--delegation`), and private memory stays unreadable
+whatever it lists.
+
 ## Choose the Session Target
 
 The default target is an isolated session. For most scheduled work, that is the

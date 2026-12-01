@@ -36,7 +36,9 @@ whereas other job kinds (like reminders and script runs) are never elevated. You
 override this default for any individual job by passing `--no-elevated` (to opt out of elevation)
 or `--elevated-mode {bypass,full}` (to pick a specific mode) during job creation or update.
 See [`cli.md`](cli.md#letting-a-cron-job-run-shell-based-skills) for details and security
-implications.
+implications. Starting subagents from a cron job is a separate, per-job opt-in (`--delegation`,
+off by default) that never raises what the job or its subagents may do; see
+[`scheduling.md`](scheduling.md#delegate-to-subagents).
 
 ## Workspace Containment
 

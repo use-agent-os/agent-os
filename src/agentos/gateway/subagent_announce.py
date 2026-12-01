@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from collections.abc import Awaitable, Callable
@@ -11,6 +12,7 @@ from typing import Any
 import structlog
 
 from agentos import run_kinds
+from agentos.gateway.routing import PARENT_COLLECTS_METADATA_KEY
 from agentos.gateway.session_lifecycle import session_status_for_task_status
 from agentos.gateway.subagent_wakes import Report, get_wake_outbox, wake_idempotency_key
 from agentos.gateway.task_runtime import SubagentCompletionEvent
@@ -208,8 +210,13 @@ async def announce_subagent_completion(
                     child_row, status=payload.get("status"), cancel_source=event.cancel_source
                 )
             )
-        if task_runtime is not None and (
-            not parent_task_id or _group_closed(event.parent_session_key, parent_task_id)
+        # A parent that collects its children inline (a scheduled run) is never
+        # woken: its run is over once its turn ends, and a wake would start a
+        # turn on its session with none of the cron turn's limits.
+        if (
+            task_runtime is not None
+            and not event.parent_collects
+            and (not parent_task_id or _group_closed(event.parent_session_key, parent_task_id))
         ):
             parent_wake_payloads = await _build_parent_wake_payloads(
                 event,
@@ -317,10 +324,13 @@ async def announce_restart_abandoned_children(
             continue
         parent_task_id = metadata.get("parent_task_id")
         parent_task_id = parent_task_id if isinstance(parent_task_id, str) else None
+        # The child of a scheduled run: that run ended with the restart and is
+        # not resumed, so there is nobody to wake. The child is still recorded.
+        parent_collects = metadata.get(PARENT_COLLECTS_METADATA_KEY) is True
         held = False
-        if _parent_recovering(turn_recovery, parent_session_key):
+        if not parent_collects and _parent_recovering(turn_recovery, parent_session_key):
             held = await _drop_wake_for_recovering_parent(parent_session_key, parent_task_id)
-        if not held and parent_task_id:
+        if not held and parent_task_id and not parent_collects:
             _tracker.mark_closed(parent_session_key, parent_task_id)
         event = SubagentCompletionEvent(
             parent_session_key=parent_session_key,
@@ -330,6 +340,7 @@ async def announce_restart_abandoned_children(
             terminal_reason="process_restart",
             agent_id=getattr(row, "agent_id", None),
             parent_task_id=parent_task_id,
+            parent_collects=parent_collects,
         )
         try:
             await listener(event)
@@ -724,6 +735,121 @@ async def close_subagent_spawn_group(
         completion_manager=_background_completion_manager,
     )
     return True
+
+
+#: How often an inline wait looks again at a child whose run has ended but
+#: whose completion is still being recorded (the announce runs right after).
+_INLINE_SETTLE_POLL_S = 0.05
+
+
+@dataclass(frozen=True)
+class SpawnGroupResult:
+    """What an inline wait for one spawn group found."""
+
+    parent_task_id: str
+    #: One completion payload per child, in spawn order; empty while any child
+    #: is still running (``pending``) or when the turn spawned none.
+    payloads: list[dict[str, Any]]
+    #: Session keys of the children still running when the wait gave up.
+    pending: list[str]
+
+    def message(self) -> str:
+        """The children's results, bounded and marked untrusted like a parent wake."""
+        return _format_parent_wake_message(self.parent_task_id, self.payloads)
+
+
+async def spawn_group_sessions(
+    parent_session_key: str,
+    parent_task_id: str,
+    *,
+    session_manager: Any,
+    pending_only: bool = False,
+) -> list[str]:
+    """Session keys of the children one turn spawned, in spawn order.
+
+    Children of the same session's other turns are not included: a group is
+    one turn's children. *pending_only* keeps those that have not finished.
+    """
+    if not parent_session_key or not parent_task_id:
+        return []
+    rows = await _list_spawn_group_sessions(
+        parent_session_key=parent_session_key,
+        parent_task_id=parent_task_id,
+        session_manager=session_manager,
+    )
+    return [
+        _session_key(row)
+        for row in rows
+        if not pending_only or _session_status(row) not in _TERMINAL_SESSION_STATUSES
+    ]
+
+
+async def spawn_group_pending(
+    parent_session_key: str,
+    parent_task_id: str,
+    *,
+    session_manager: Any,
+) -> list[str]:
+    """Session keys of the children one turn spawned that have not finished."""
+    return await spawn_group_sessions(
+        parent_session_key, parent_task_id, session_manager=session_manager, pending_only=True
+    )
+
+
+async def await_spawn_group(
+    parent_session_key: str,
+    parent_task_id: str,
+    *,
+    session_manager: Any,
+    task_runtime: Any,
+    timeout: float,
+    waiter_task_id: str | None = None,
+) -> SpawnGroupResult:
+    """Wait, inside the calling turn, for every child one turn spawned.
+
+    For a parent that cannot be woken later: a scheduled run is one-shot, so
+    its subagents' results have to come back while its turn is still running
+    (``sessions_yield`` in a cron turn), or be collected by the scheduler
+    before the run is recorded. The group is not closed, so no parent wake is
+    recorded or sent for it.
+
+    *waiter_task_id* is the calling turn when it waits itself: it gives its
+    slot back while it waits (``TaskRuntime.wait_inline``), so the children it
+    waits for can take one. A child counts as finished once its session is
+    marked terminal, which the announce does just after the run ends, and
+    after any output-schema correction turn.
+    """
+    if not parent_session_key or not parent_task_id:
+        return SpawnGroupResult(parent_task_id or "", [], [])
+    deadline = time.monotonic() + max(0.0, timeout)
+    active_task_ids = getattr(task_runtime, "active_task_ids", None)
+    wait_inline = getattr(task_runtime, "wait_inline", None)
+    while True:
+        pending = await spawn_group_pending(
+            parent_session_key, parent_task_id, session_manager=session_manager
+        )
+        if not pending:
+            payloads = await _build_terminal_group_payloads(
+                parent_session_key=parent_session_key,
+                parent_task_id=parent_task_id,
+                session_manager=session_manager,
+            )
+            return SpawnGroupResult(parent_task_id, payloads or [], [])
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return SpawnGroupResult(parent_task_id, [], pending)
+        live = list(active_task_ids(pending[0])) if callable(active_task_ids) else []
+        try:
+            if not live:
+                # The run ended and its completion is being recorded, or the
+                # child has not been queued yet: look again shortly.
+                await asyncio.sleep(min(_INLINE_SETTLE_POLL_S, remaining))
+            elif waiter_task_id and callable(wait_inline):
+                await wait_inline(live[0], waiter_task_id=waiter_task_id, timeout=remaining)
+            else:
+                await task_runtime.wait(live[0], timeout=remaining)
+        except TimeoutError:
+            continue  # the deadline check above reports what is still running
 
 
 async def _read_parent_task_id(
