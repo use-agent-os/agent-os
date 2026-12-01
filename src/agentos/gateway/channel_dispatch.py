@@ -19,7 +19,7 @@ import json
 import re
 import uuid
 import weakref
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
@@ -619,6 +619,9 @@ async def run_channel_dispatch(
                 task_runtime,
                 config,
             )
+            approval_prompts = _RuntimeApprovalPrompts.maybe_start(
+                channel, msg, session_key, task_runtime, stream_relay
+            )
             # Ghost-turn fix: enqueue BEFORE appending to transcript.
             # If enqueue raises TaskQueueFullError the user message is never
             # written, so no orphaned "ghost" turn is left in the transcript.
@@ -639,7 +642,9 @@ async def run_channel_dispatch(
                         mode="followup",
                         run_kind=run_kinds.CHANNEL_TURN,
                         semantic_message=raw_content,
-                        stream_event_sink=stream_relay.emit if stream_relay is not None else None,
+                        stream_event_sink=_RuntimeApprovalPrompts.sink(
+                            approval_prompts, stream_relay
+                        ),
                     )
                     _persisted, persisted_content = await _append_channel_user_message(
                         session_manager=session_manager,
@@ -699,6 +704,7 @@ async def run_channel_dispatch(
                     _inbound: Any = msg,
                     _transcript_watermark: int = transcript_watermark,
                     _stream_relay: Any = stream_relay,
+                    _approval_prompts: Any = approval_prompts,
                     _typing_task: Any = typing_task,
                     _event_bridge: Any = event_bridge,
                     _status_reactor: Any = status_reactor,
@@ -715,6 +721,7 @@ async def run_channel_dispatch(
                             transcript_watermark=_transcript_watermark,
                             config=config,
                             stream_relay=_stream_relay,
+                            approval_prompts=_approval_prompts,
                         )
                     finally:
                         if _typing_task is not None:
@@ -1008,6 +1015,7 @@ async def _dispatch_combined_message_after_debounce(channel: Any, combined: Any,
 
     transcript_watermark = await _transcript_watermark(session_manager, session_key)
     stream_relay = _RuntimeChannelStreamRelay.maybe_start(channel, msg, task_runtime, config)
+    approval_prompts = _RuntimeApprovalPrompts.maybe_start(channel, msg, session_key, task_runtime, stream_relay)  # noqa: E501
     # Ghost-turn fix: enqueue BEFORE appending to transcript (same as
     # run_channel_dispatch). On TaskQueueFullError, transcript is not written.
     # Reservation is released in the finally block below regardless of outcome.
@@ -1018,7 +1026,7 @@ async def _dispatch_combined_message_after_debounce(channel: Any, combined: Any,
                 apply_policy = getattr(task_runtime, "apply_overflow_policy", None)
                 if callable(apply_policy):
                     await apply_policy(session_key, policy=channel_overflow_policy)
-            handle = await start_turn_via_runtime(task_runtime, route_envelope, msg.content, attachments=ingested.attachments, mode="followup", run_kind=run_kinds.CHANNEL_TURN, semantic_message=raw_content, stream_event_sink=stream_relay.emit if stream_relay is not None else None)  # noqa: E501
+            handle = await start_turn_via_runtime(task_runtime, route_envelope, msg.content, attachments=ingested.attachments, mode="followup", run_kind=run_kinds.CHANNEL_TURN, semantic_message=raw_content, stream_event_sink=_RuntimeApprovalPrompts.sink(approval_prompts, stream_relay))  # noqa: E501
             _persisted, persisted_content = await _append_channel_user_message(
                 session_manager=session_manager,
                 session_key=session_key,
@@ -1057,7 +1065,7 @@ async def _dispatch_combined_message_after_debounce(channel: Any, combined: Any,
     _schedule_channel_session_title(session_manager, session_key, raw_content, config=config, event_bridge=event_bridge)  # noqa: E501
     typing_task = _start_typing_keepalive(channel, msg, stop_signal=stream_relay.first_chunk_sent if stream_relay is not None else None)  # noqa: E501
     try:
-        await _deliver_runtime_channel_reply(channel=channel, task_runtime=task_runtime, session_manager=session_manager, session_key=session_key, task_id=handle.task_id, route_envelope=route_envelope, inbound=msg, transcript_watermark=transcript_watermark, config=config, stream_relay=stream_relay)  # noqa: E501
+        await _deliver_runtime_channel_reply(channel=channel, task_runtime=task_runtime, session_manager=session_manager, session_key=session_key, task_id=handle.task_id, route_envelope=route_envelope, inbound=msg, transcript_watermark=transcript_watermark, config=config, stream_relay=stream_relay, approval_prompts=approval_prompts)  # noqa: E501
     finally:
         if typing_task is not None:
             typing_task.cancel()
@@ -1750,6 +1758,88 @@ def _resolve_stream_relay_coalesce(config: Any) -> tuple[float, int]:
     return window_ms / 1000.0, char_threshold
 
 
+class _RuntimeApprovalPrompts:
+    """Send the approvals a runtime channel turn is waiting on as Approve / Deny prompts.
+
+    The in-process turn paths send a prompt the moment the tool result arrives
+    (``_run_turn_batch_path`` / ``_run_turn_streaming_path``). A turn that runs on the
+    task runtime reaches the chat only through its stream sink, so this sink (wrapping
+    the stream relay's, when there is one) collects each pending approval, and
+    :meth:`deliver` sends them once the turn has ended (a pending approval ends a chat
+    turn), after the reply text. Each approval goes out once; one already resolved by
+    then (answered in the console) is not sent.
+    """
+
+    def __init__(
+        self,
+        channel: Any,
+        inbound: IncomingMessage,
+        session_key: str,
+        inner: Callable[[Any], Awaitable[None]] | None = None,
+    ) -> None:
+        self._channel = channel
+        self._inbound = inbound
+        self._session_key = session_key
+        self._inner = inner
+        self._pending: dict[str, dict[str, Any]] = {}
+        self._sent: set[str] = set()
+
+    @classmethod
+    def maybe_start(
+        cls,
+        channel: Any,
+        inbound: IncomingMessage,
+        session_key: str,
+        task_runtime: Any,
+        stream_relay: _RuntimeChannelStreamRelay | None,
+    ) -> _RuntimeApprovalPrompts | None:
+        enqueue = getattr(task_runtime, "enqueue", None)
+        if not callable(enqueue) or not accepts_keyword_arg(enqueue, "stream_event_sink"):
+            return None
+        return cls(
+            channel, inbound, session_key, stream_relay.emit if stream_relay is not None else None
+        )
+
+    @staticmethod
+    def sink(
+        prompts: _RuntimeApprovalPrompts | None,
+        stream_relay: _RuntimeChannelStreamRelay | None,
+    ) -> Callable[[Any], Awaitable[None]] | None:
+        """The stream sink to hand the runtime: the prompts' (which feeds the relay)."""
+        if prompts is not None:
+            return prompts.emit
+        return stream_relay.emit if stream_relay is not None else None
+
+    async def emit(self, event: Any) -> None:
+        if isinstance(event, ToolResultEvent):
+            pending = _pending_approval_payload(event.result, event.tool_name)
+            if pending is not None:
+                self._pending.setdefault(str(pending["approval_id"]), pending)
+        if self._inner is not None:
+            await self._inner(event)
+
+    async def deliver(self) -> None:
+        pending = [item for key, item in self._pending.items() if key not in self._sent]
+        self._pending.clear()
+        for item in pending:
+            approval_id = str(item["approval_id"])
+            self._sent.add(approval_id)
+            if _approval_already_resolved(approval_id):
+                continue
+            await _deliver_channel_approval_prompt(
+                self._channel, self._inbound, item, self._session_key
+            )
+
+
+def _approval_already_resolved(approval_id: str) -> bool:
+    try:
+        from agentos.gateway.approval_queue import get_approval_queue
+
+        return bool(get_approval_queue().get(approval_id).resolved)
+    except Exception:  # noqa: BLE001 - unknown here means: still send the prompt
+        return False
+
+
 class _RuntimeChannelStreamRelay:
     """Bridge one runtime task's stream events into a channel streaming adapter.
 
@@ -2224,7 +2314,9 @@ async def _deliver_channel_approval_prompt(
             OutgoingMessage(
                 content=_channel_approval_prompt_text(pending, audience.note),
                 reply_to=inbound.channel_id,
-                metadata={"channel": inbound.channel_id},
+                metadata=_approval_prompt_route(
+                    _channel_kind(channel), inbound, {"channel": inbound.channel_id}
+                ),
             )
         )
     except Exception as exc:  # noqa: BLE001 - nothing left to fall back to
@@ -2324,8 +2416,30 @@ async def _send_channel_approval_prompt(
             }
         ]
 
-    msg = OutgoingMessage(content=text, reply_to=inbound.channel_id, metadata=metadata)
+    msg = OutgoingMessage(
+        content=text,
+        reply_to=inbound.channel_id,
+        metadata=_approval_prompt_route(kind, inbound, metadata),
+    )
     await channel.send(msg)
+
+
+def _approval_prompt_route(
+    kind: str, inbound: IncomingMessage, metadata: dict[str, Any]
+) -> dict[str, Any]:
+    """Address an approval prompt to the inbound chat (and its topic, if any).
+
+    Telegram reads ``channel`` together with ``reply_to`` as chat plus forum topic, so
+    the prompt went out with the chat id as its ``message_thread_id``; it is addressed
+    by ``chat_id`` instead, with the inbound message's own topic.
+    """
+    if kind != "telegram":
+        return metadata
+    routed = {key: value for key, value in metadata.items() if key != "channel"}
+    routed["chat_id"] = inbound.channel_id
+    if (thread_id := (inbound.metadata or {}).get("thread_id")) is not None:
+        routed["thread_id"] = thread_id
+    return routed
 
 
 def _text_delta_from_event(event: Any) -> str:
@@ -2715,6 +2829,46 @@ def _build_runtime_reply_message(
 
 
 async def _deliver_runtime_channel_reply(
+    *,
+    channel: Any,
+    task_runtime: Any,
+    session_manager: Any,
+    session_key: str,
+    task_id: str,
+    route_envelope: Any,
+    inbound: IncomingMessage,
+    transcript_watermark: int,
+    config: Any = None,
+    stream_relay: _RuntimeChannelStreamRelay | None = None,
+    approval_prompts: _RuntimeApprovalPrompts | None = None,
+) -> None:
+    """Await a task_runtime result, send the channel reply, then any approval prompts.
+
+    The prompts (:class:`_RuntimeApprovalPrompts`) go out even when sending the reply
+    failed: the approval is waiting either way.
+    """
+    try:
+        await _send_runtime_channel_reply(
+            channel=channel,
+            task_runtime=task_runtime,
+            session_manager=session_manager,
+            session_key=session_key,
+            task_id=task_id,
+            route_envelope=route_envelope,
+            inbound=inbound,
+            transcript_watermark=transcript_watermark,
+            config=config,
+            stream_relay=stream_relay,
+        )
+    except Exception:
+        if approval_prompts is not None:
+            await approval_prompts.deliver()
+        raise
+    if approval_prompts is not None:
+        await approval_prompts.deliver()
+
+
+async def _send_runtime_channel_reply(
     *,
     channel: Any,
     task_runtime: Any,

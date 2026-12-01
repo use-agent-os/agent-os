@@ -66,6 +66,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   ([#4112](https://github.com/use-agent-os/agent-os/issues/4112)).
 
 ### Fixed
+- **Approve / Deny buttons reach a chat turn that runs on the gateway's task runtime.** In a
+  running gateway every chat turn runs there, and a tool's pending approval in a chat turn
+  was only sent as buttons on the in-process turn path, so the prompt never reached the
+  chat. It now goes out once the turn ends, once per approval. On Telegram an approval
+  prompt no longer goes out with the chat id as its forum topic (`message_thread_id`).
 - **Scheduled-job delegation, elevation and scripts are yours alone, on every path.**
   `cron.add` / `cron.update` now refuse a connection bound to an agent (an agent's shell
   running `agentos cron add --delegation`, or one that proves no owner secret) with
