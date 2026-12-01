@@ -1795,7 +1795,7 @@ agentos config set session_access.visibility tree   # agents' session tools: all
 agentos cron list
 agentos cron add --every 1h --text "Summarize important updates" --name hourly-summary
 agentos cron status <job-id>
-agentos cron run <job-id> -y --json     # run now; may post into a live session
+agentos cron run <job-id> -y --json     # run now; may post into a live session; without -y it asks on a terminal, and exits 2 when stdin is not one
 agentos cron remove <job-id> -y --json
 agentos cron runs <job-id>
 agentos cron output <job-id>

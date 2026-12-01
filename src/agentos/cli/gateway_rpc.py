@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -231,8 +232,20 @@ def run_gateway_sync(
     )
 
 
+def _stdin_isatty() -> bool:
+    """Whether someone can answer a prompt (a function so tests can replace it)."""
+    try:
+        return sys.stdin.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
 def confirm_or_exit(prompt: str, *, yes: bool, json_output: bool = False) -> None:
-    """Require confirmation unless ``--yes`` was passed."""
+    """Require confirmation unless ``--yes`` was passed.
+
+    Without ``--yes`` the question is only asked on a terminal. With ``--json``
+    or with stdin not a terminal it exits 2 at once and names ``--yes``.
+    """
 
     if yes:
         return
@@ -240,6 +253,14 @@ def confirm_or_exit(prompt: str, *, yes: bool, json_output: bool = False) -> Non
         emit_error(
             "confirmation required; rerun with --yes to execute",
             json_output=True,
+            code="CONFIRMATION_REQUIRED",
+        )
+        raise typer.Exit(2)
+    if not _stdin_isatty():
+        # Nobody can answer: a prompt here waits forever on an open pipe.
+        emit_error(
+            "confirmation required, but stdin is not a terminal; "
+            "rerun with --yes to execute without the prompt",
             code="CONFIRMATION_REQUIRED",
         )
         raise typer.Exit(2)
