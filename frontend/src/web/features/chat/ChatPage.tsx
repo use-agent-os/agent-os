@@ -60,10 +60,9 @@ function errorMessage(error: unknown): string {
 /** `/chat`: the last active session, or the default webchat session. */
 export function ChatIndex() {
   // `?prompt=` (the Skills page's Use) rides along to prefill the composer.
-  // The fragment rides along too: an unlock link (`#unlock=<nonce>`) must reach the connection.
-  const { search, hash } = useLocation()
+  const { search } = useLocation()
   const target = readLastSession() || defaultSessionKey('main')
-  return <Navigate replace to={`${sessionKeyToPath(target)}${search}${hash}`} />
+  return <Navigate replace to={`${sessionKeyToPath(target)}${search}`} />
 }
 
 /** The turn whose ending decides what the queue does (local notes skip). */

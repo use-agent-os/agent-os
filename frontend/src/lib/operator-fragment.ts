@@ -16,19 +16,25 @@ import type { WsRpcClient } from '@/lib/ws-rpc'
 
 const FRAGMENT = 'unlock'
 
-/** Take `#unlock=<nonce>` from the address bar and remove it from the URL. */
-export function takeUnlockNonce(): string | null {
-  const raw = (location.hash ?? '').replace(/^#/, '')
+/**
+ * Take `#unlock=<nonce>` and remove it from the URL. *landedHash* is the fragment the page
+ * was opened with, when a redirect has already dropped it from the address.
+ */
+export function takeUnlockNonce(landedHash?: string | null): string | null {
+  const raw = (landedHash ?? location.hash ?? '').replace(/^#/, '')
   if (!raw.includes(`${FRAGMENT}=`)) return null
   const params = new URLSearchParams(raw)
   const nonce = params.get(FRAGMENT)?.trim() || null
-  params.delete(FRAGMENT)
-  const rest = params.toString()
-  history.replaceState(
-    history.state,
-    '',
-    `${location.pathname}${location.search}${rest ? `#${rest}` : ''}`,
-  )
+  const current = new URLSearchParams((location.hash ?? '').replace(/^#/, ''))
+  if (current.has(FRAGMENT)) {
+    current.delete(FRAGMENT)
+    const rest = current.toString()
+    history.replaceState(
+      history.state,
+      '',
+      `${location.pathname}${location.search}${rest ? `#${rest}` : ''}`,
+    )
+  }
   return nonce
 }
 
@@ -71,8 +77,9 @@ export function connectUnlocked(
   rpc: Pick<WsRpcClient, 'connect' | 'on' | 'call' | 'currentUrl'>,
   url: string,
   token: string | null | undefined,
+  landedHash?: string | null,
 ): void {
-  const nonce = takeUnlockNonce()
+  const nonce = takeUnlockNonce(landedHash)
   if (nonce) {
     const off = rpc.on('_hello', (hello) => {
       // Only the hello of the connection this call opened: a stale socket's
