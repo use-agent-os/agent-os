@@ -353,3 +353,93 @@ async def test_a_discord_press_is_proven_only_in_a_type_1_dm(channel_type, prove
 
     queued = [channel._queue.get_nowait() for _ in range(channel._queue.qsize())]
     assert [_proven(m) for m in queued] == ([True] if proven else [False] * len(queued))
+
+
+def _dc_press(approval_id: str, channel_payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "type": 3,
+        "id": f"int-{approval_id}",
+        "token": "tok",
+        "channel_id": "dm-1",
+        "user": {"id": DC_USER},
+        "message": {"content": "Approval requested"},
+        "data": {"custom_id": f"approve:{approval_id}"},
+    }
+    if channel_payload is not None:
+        data["channel"] = channel_payload
+    return data
+
+
+@pytest.mark.parametrize(
+    ("prompted_in", "proven"),
+    [
+        (("dm-1", DC_USER), True),
+        (None, False),
+        (("dm-2", DC_USER), False),
+        (("dm-1", "222000000000000009"), False),
+    ],
+    ids=["prompt-sent-to-this-1to1", "no-prompt-on-record", "other-chat", "other-sender"],
+)
+async def test_a_discord_press_without_the_channel_type_uses_the_prompts_proof(
+    prompted_in: tuple[str, str] | None, proven: bool
+) -> None:
+    """Discord may omit ``channel`` on a press: the prompt's own record decides."""
+    from agentos.gateway.channel_dispatch import _deliver_channel_approval_prompt
+
+    channel = _discord()
+    channel.policy = replace(channel.policy, allowlist=frozenset(), allowlist_enabled=False)
+    key = build_direct_key(
+        agent_id="main", channel="dc", peer_id=DC_USER, dm_scope=DmScope.PER_CHANNEL_PEER
+    )
+    approval_id = get_approval_queue().request(
+        "exec", {"argv": ["rm"], "action_kind": "exec", "sessionKey": key}
+    )
+    if prompted_in is not None:
+        chat, sender = prompted_in
+        inbound = IncomingMessage(
+            sender_id=sender,
+            channel_id=chat,
+            content="delete it",
+            metadata={DIRECT_1TO1_METADATA_KEY: True},
+        )
+        await _deliver_channel_approval_prompt(
+            channel, inbound, {"approval_id": approval_id, "command": "rm"}, key
+        )
+
+    await channel._handle_discord_component_interaction(_dc_press(approval_id))
+
+    queued = [channel._queue.get_nowait() for _ in range(channel._queue.qsize())]
+    assert [_proven(m) for m in queued] == ([True] if proven else [False] * len(queued))
+
+
+async def test_an_unproven_prompt_is_not_recorded_as_a_1to1() -> None:
+    from agentos.gateway.approval_custody import prompted_in_direct_1to1
+    from agentos.gateway.channel_dispatch import _deliver_channel_approval_prompt
+
+    channel = _discord()
+    inbound = IncomingMessage(sender_id=DC_USER, channel_id="dm-1", content="delete it")
+
+    await _deliver_channel_approval_prompt(channel, inbound, {"approval_id": "a1"}, "")
+
+    assert not prompted_in_direct_1to1("a1", channel_name="dc", chat_id="dm-1", sender_id=DC_USER)
+
+
+async def test_a_press_naming_a_group_dm_is_not_proven_by_the_record() -> None:
+    from agentos.gateway.approval_custody import record_direct_1to1_prompt
+
+    channel = _discord()
+    channel.policy = replace(channel.policy, allowlist=frozenset(), allowlist_enabled=False)
+    key = build_direct_key(
+        agent_id="main", channel="dc", peer_id=DC_USER, dm_scope=DmScope.PER_CHANNEL_PEER
+    )
+    approval_id = get_approval_queue().request(
+        "exec", {"argv": ["rm"], "action_kind": "exec", "sessionKey": key}
+    )
+    record_direct_1to1_prompt(approval_id, channel_name="dc", chat_id="dm-1", sender_id=DC_USER)
+
+    await channel._handle_discord_component_interaction(
+        _dc_press(approval_id, {"id": "dm-1", "type": 3})
+    )
+
+    queued = [channel._queue.get_nowait() for _ in range(channel._queue.qsize())]
+    assert not any(_proven(m) for m in queued)

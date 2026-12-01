@@ -2329,6 +2329,15 @@ async def _deliver_channel_approval_prompt(
     raised while building the platform's interactive payload would unwind the
     whole turn and leave the user with silence.
     """
+    if _is_proven_direct_1to1(inbound):
+        from agentos.gateway.approval_custody import record_direct_1to1_prompt
+
+        record_direct_1to1_prompt(
+            str(pending.get("approval_id") or ""),
+            channel_name=_channel_config_name(channel),
+            chat_id=str(inbound.channel_id or ""),
+            sender_id=str(inbound.sender_id or ""),
+        )
     try:
         audience = _approval_audience(channel, inbound, pending, session_key)
     except Exception as exc:  # noqa: BLE001 - never lose the prompt over the audience note

@@ -976,13 +976,14 @@ class DiscordChannel:
             log_custody_refusal,
         )
 
+        direct_1to1 = self._press_is_direct_1to1(data, approval_id, user_id, channel_id)
         custody = channel_custody(
             entry,
             channel_name=self.config.name,
             sender_id=user_id,
             chat_id=channel_id,
-            # A positive DM signal only: no guild and Discord says a 1:1 DM channel (type 1).
-            is_dm=not is_group and (data.get("channel") or {}).get("type") == 1,
+            # A positive DM signal only: a proven one-to-one DM (type 1).
+            is_dm=direct_1to1,
         )
         if not custody.allowed:
             log_custody_refusal(custody, channel=self.config.name, approval_id=approval_id)
@@ -1057,17 +1058,38 @@ class DiscordChannel:
                 "is_group": is_group,
             },
         )
-        channel = data.get("channel")
-        if (
-            guild_id is None
-            and not isinstance(member, dict)
-            and isinstance(channel, dict)
-            and channel.get("type") in _DISCORD_DM_CHANNEL_TYPES
-            and isinstance(user, dict)
-            and user.get("bot") is not True
-        ):
+        if direct_1to1:
             msg.metadata[DIRECT_1TO1_METADATA_KEY] = True
         self.enqueue(msg)
+
+    def _press_is_direct_1to1(
+        self, data: dict[str, Any], approval_id: str, user_id: str, channel_id: str
+    ) -> bool:
+        """Whether a button press came from the presser's own one-to-one DM.
+
+        Discord says so with the payload's ``channel.type`` (1). A payload without the
+        channel's type falls back to the proof recorded when the prompt was sent
+        (``approval_custody.prompted_in_direct_1to1``): the prompt went to this sender's
+        proven 1:1 DM, this chat. Any other type, a guild, a member or a bot is not.
+        """
+        member = data.get("member")
+        user = data.get("user")
+        if (
+            data.get("guild_id") is not None
+            or isinstance(member, dict)
+            or not isinstance(user, dict)
+            or user.get("bot") is True
+        ):
+            return False
+        channel = data.get("channel")
+        channel_type = channel.get("type") if isinstance(channel, dict) else None
+        if channel_type is not None:
+            return channel_type in _DISCORD_DM_CHANNEL_TYPES
+        from agentos.gateway.approval_custody import prompted_in_direct_1to1
+
+        return prompted_in_direct_1to1(
+            approval_id, channel_name=self.config.name, chat_id=channel_id, sender_id=user_id
+        )
 
     async def _handle_interaction(self, data: dict[str, Any]) -> None:
         """Parse a slash command interaction into IncomingMessage."""

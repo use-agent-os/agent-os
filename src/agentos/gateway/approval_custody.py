@@ -63,6 +63,8 @@ Requester = TurnRequester
 _MAX_RECORDS = 4096
 _PROMPT_REQUESTERS: OrderedDict[str, Requester | None] = OrderedDict()
 _CHILD_REQUESTERS: OrderedDict[str, Requester | None] = OrderedDict()
+#: approval id -> (channel entry, chat, sender) of a prompt sent in a proven 1:1 DM.
+_DIRECT_1TO1_PROMPTS: OrderedDict[str, tuple[str, str, str]] = OrderedDict()
 _UNSAFE_NAME = re.compile(r"[^\w .,'()-]", re.UNICODE)
 
 
@@ -113,6 +115,25 @@ def record_prompt_requester(approval_id: str, requester: Requester | None) -> No
 
 def prompt_requester(approval_id: str) -> Requester | None:
     return _PROMPT_REQUESTERS.get(str(approval_id))
+
+
+def record_direct_1to1_prompt(
+    approval_id: str, *, channel_name: str, chat_id: str, sender_id: str
+) -> None:
+    """Record that ``approval_id``'s prompt went to a chat the adapter proved one-to-one.
+
+    A press does not always carry that proof again (a Discord button press may omit the
+    channel's type): :func:`prompted_in_direct_1to1` lets the adapter use this record.
+    """
+    if approval_id and channel_name and chat_id and sender_id:
+        _remember(_DIRECT_1TO1_PROMPTS, str(approval_id), (channel_name, chat_id, sender_id))
+
+
+def prompted_in_direct_1to1(
+    approval_id: str, *, channel_name: str, chat_id: str, sender_id: str
+) -> bool:
+    """Whether ``approval_id``'s prompt was sent to this sender's proven 1:1 DM here."""
+    return _DIRECT_1TO1_PROMPTS.get(str(approval_id)) == (channel_name, chat_id, sender_id)
 
 
 def is_setup_approver(channel_name: str, sender_id: str) -> bool:
@@ -261,6 +282,8 @@ __all__ = [
     "has_setup_approvers",
     "note_child_requester",
     "prompt_requester",
+    "prompted_in_direct_1to1",
+    "record_direct_1to1_prompt",
     "record_prompt_requester",
     "requester_custody",
     "log_custody_refusal",
