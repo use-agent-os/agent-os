@@ -262,9 +262,10 @@ What the job gains is `sessions_spawn` and `sessions_yield`, nothing else:
 - **A subagent that did not succeed fails the run.** If any subagent the
   run's turn started failed, timed out or was cancelled, the run is recorded
   as failed and the error names each one and its status; what the run
-  produced is still delivered after it. Subagent answers copied into the
-  output carry an untrusted-data notice and are cut to a share of at most
-  4,000 characters each (the full answer stays in the subagent's session).
+  produced is still delivered after it. A subagent the run (or a subagent
+  under it) stopped on purpose counts as failed too. Subagent answers copied
+  into the output carry an untrusted-data notice and are cut to a share of at
+  most 4,000 characters each (the full answer stays in the subagent's session).
   A subagent whose session is never marked finished, with nothing running
   it, is given up on after 10 seconds and counted as failed, rather than
   holding the run to its timeout.
@@ -300,9 +301,9 @@ What the job gains is `sessions_spawn` and `sessions_yield`, nothing else:
   `sessions_spawn(runtime="acp")` is refused in the run and in every subagent
   under it.
 
-Only you, the gateway owner, may switch delegation on, and only for `agent_turn` jobs.
-Elevation (`--elevated`, `--elevated-mode`) and scripts (`--script`, or a
-`script` job) follow the same rule:
+Only you, the gateway owner, may switch delegation on, and only for
+`agent_turn` jobs. Elevation (`--elevated`, `--elevated-mode`) and scripts
+(`--script`, or a `script` job) follow the same rule:
 
 - the in-agent `cron` tool takes them only from the owner's own CLI or Web
   session. A turn someone else queued on that session (a channel sender's
@@ -315,6 +316,10 @@ Elevation (`--elevated`, `--elevated-mode`) and scripts (`--script`, or a
   secret (a web console that has not been unlocked). The same connection may
   still create and edit plain jobs, and pause a job that has one of these
   grants, but not change or resume it.
+
+Running a job is not a grant: an agent may still start an existing
+delegating, elevated or script job early with `cron.run` (`agentos cron run`),
+because you authorised the job when you gave it the grant.
 
 An `alsoAllow` list cannot stand in for the flag. In the in-agent tool and the
 RPC API the same switch is `tool_policy.delegation` / `delegation`.
