@@ -66,6 +66,10 @@ owner_dm_mode = "on"   # "on" (default) | "bypass" | "off"
 | `bypass` | runs without asking; the sensitive-path floor still applies |
 | `off` | fails with "requires human approval, but this run is unattended", as in anyone else's chat |
 
+Only your own direct message gets Approve / Deny buttons. In anyone else's chat a
+tool that needs approval (`exec_command`, `write_file`, `apply_patch` outside the
+workspace, `env_set`) fails instead of asking, and no buttons are sent.
+
 Your direct message never runs above your console: the elevation is capped at
 `permissions.default_mode`, so with `agentos sandbox on` (`default_mode = "off"`)
 it runs sandboxed like the console does (so it cannot start a coding agent, and
@@ -92,11 +96,13 @@ gateway admits the message, never from what the message says:
     workspace (a Slack Connect user from another workspace is not you);
   - Discord: a channel outside any guild that Discord says is type 1 (a group DM
     is type 3; when the type is not known yet the gateway asks Discord once, and if
-    that fails the message is not yours), not from a bot or a webhook;
+    that fails the message is not yours and that chat is not asked again for a
+    minute), not from a bot or a webhook;
 
   a group, a channel, a thread or anything the adapter cannot prove is not;
 - one sender: a debounce window that merged messages from two people is not
-  anyone's own request;
+  anyone's own request, and a merged batch counts only if every message in it
+  is proven one-to-one;
 - that sender is listed in `setup_approvers` of **that** channel entry (a listing
   on another bot does not count) and the channel admitted them (paired, or in
   `allowed_user_ids`);
