@@ -389,6 +389,34 @@ async def test_a_turn_queued_on_the_console_by_a_channel_is_not_the_owner(
     assert scheduler.added == []
 
 
+_TO_A_ROOM = {"mode": "channel", "channel_name": "telegram", "channel_id": "-100123"}
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"action": "add", "schedule": _EVERY, "task": "x", "job_kind": "agent_turn"},
+        {"action": "update", "job_id": "job"},
+    ],
+    ids=["add", "update"],
+)
+async def test_it_cannot_aim_a_job_at_a_channel_either(kwargs: dict[str, Any]) -> None:
+    scheduler = _ToolScheduler(_job())
+    before = scheduler.jobs[0].delivery
+
+    with pytest.raises(ToolError, match="delivery.mode='channel' requires"):
+        await _tool(
+            scheduler,
+            _queued_on_console(),
+            session_target="isolated",
+            delivery=_TO_A_ROOM,
+            **kwargs,
+        )
+
+    assert scheduler.added == []
+    assert scheduler.jobs[0].delivery == before
+
+
 async def test_it_cannot_edit_a_delegating_job_and_what_it_writes_is_clipped() -> None:
     scheduler = _ToolScheduler(_job({"delegation": True, "elevated": "off"}))
 

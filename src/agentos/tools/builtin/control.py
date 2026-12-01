@@ -1351,9 +1351,9 @@ async def cron(
             # Redirecting a job away from the conversation it was requested in
             # is an operator decision for the same reason tool_policy is: a chat
             # participant must not be able to aim scheduled output at a room
-            # they were never in.
-            caller_kind = getattr(ctx, "caller_kind", None) if ctx is not None else None
-            if caller_kind not in (CallerKind.CLI, CallerKind.WEB):
+            # they were never in, nor can a turn they queued on the owner's
+            # own session.
+            if not _operator_caller(ctx):
                 raise SafeToolError(
                     "delivery.mode='channel' requires an interactive CLI or Web caller; "
                     "from a chat the job delivers back to the calling conversation"
@@ -1666,8 +1666,7 @@ async def cron(
         new_delivery: DeliveryConfig | None = None
         if delivery_override is not None:
             if delivery_override["mode"] == "channel":
-                caller_kind = getattr(ctx, "caller_kind", None) if ctx is not None else None
-                if caller_kind not in (CallerKind.CLI, CallerKind.WEB):
+                if not _operator_caller(ctx):
                     raise SafeToolError(
                         "delivery.mode='channel' requires an interactive CLI or Web caller; "
                         "from a chat a job delivers back to the calling conversation"
