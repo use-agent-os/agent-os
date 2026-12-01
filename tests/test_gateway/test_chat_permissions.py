@@ -205,6 +205,11 @@ async def _say(gw: Any, update: dict[str, Any]) -> str:
     return str(gw.channel.sent()[before].get("text"))
 
 
+def _replies(channel: Any, text: str) -> int:
+    """How many messages the chat got with exactly this text."""
+    return sum(1 for p in channel.sent() if str(p.get("text")) == text)
+
+
 def _dm(text: str, sender: int = OWNER) -> dict[str, Any]:
     return _update(sender, text, next(_message_ids))
 
@@ -506,6 +511,9 @@ async def test_allow_for_this_session_stops_the_asking_until_reset(storage, tmp_
         await _until(lambda: len(gw.model.results) == 3, "the third turn")
         assert gw.model.results[2]["status"] == "ran"
         assert len(channel.buttons()) == 1
+        # Both turns' "Done." replies land after their results: wait for them, or
+        # ``_say("/reset")`` below can read a late "Done." instead of the reset's reply.
+        await _until(lambda: _replies(channel, "Done.") == 2, "both turns' replies")
 
         # /reset starts over: the next warned command asks again.
         assert "reset" in (await _say(gw, _dm("/reset"))).lower()
