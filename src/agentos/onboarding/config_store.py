@@ -181,7 +181,7 @@ def persist_config(
             "Not applied until you approve them: "
             + ", ".join(held)
             + ". Run `agentos config reload` from your own terminal (a restart alone "
-            "does not apply operator-only settings)."
+            "does not apply owner-only settings)."
         )
     return PersistResult(
         path=target,

@@ -230,9 +230,9 @@ def decision_line(view: dict[str, Any]) -> str | None:
     if by.get("channel"):
         who = f"{sanitize(by.get('channel'))} user {sanitize(by.get('senderId') or '?')}"
     elif by:
-        who = "the operator in the console"
+        who = "the gateway owner in the console"
     else:
-        who = "the operator"
+        who = "the gateway owner"
     if status == "applied":
         return f"Approved by {who}. The changes were applied."
     if status == "denied":

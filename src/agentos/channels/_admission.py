@@ -189,7 +189,7 @@ class SenderAdmission:
         if not code:
             return None
         return (
-            f"Pairing code: {code}\n\nIt expires in 1 hour. Ask the operator of this "
+            f"Pairing code: {code}\n\nIt expires in 1 hour. Ask the owner of this "
             "AgentOS bot to approve it with: "
             f"agentos channels pairing approve {self.channel_name} {code}"
         )

@@ -200,8 +200,8 @@ def test_a_long_proposal_stays_within_every_platform_limit(size: int) -> None:
 @pytest.mark.parametrize(
     ("status", "result", "expected"),
     [
-        ("applied", {}, "Approved by the operator in the console. The changes were applied."),
-        ("denied", {}, "Denied by the operator in the console. Nothing changed."),
+        ("applied", {}, "Approved by the gateway owner in the console. The changes were applied."),
+        ("denied", {}, "Denied by the gateway owner in the console. Nothing changed."),
         ("expired", {}, "Expired without a decision. Nothing changed."),
         (
             "failed",

@@ -55,7 +55,7 @@ async def _handle_plan_mode_set(params: dict | None, ctx: RpcContext) -> dict[st
     if mode == "off" and binding is not None:
         raise RpcHandlerError(
             "plan.operator_required",
-            "Plan mode can only be turned off by the operator, not by an agent.",
+            "Plan mode can only be turned off by the gateway owner, not by an agent.",
             details=binding.to_dict(),
         )
     store = get_plan_mode_store()

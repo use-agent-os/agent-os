@@ -54,8 +54,8 @@ async def _handle_unlock_mint(params: dict | None, ctx: RpcContext) -> dict[str,
     if binding is not None:
         raise RpcHandlerError(
             "operator.operator_required",
-            "Unlocking the console is the user's: only a connection that proved the operator "
-            "can ask for an unlock link.",
+            "Unlocking the console is the gateway owner's step: only a connection that proved "
+            "it is the gateway owner can ask for an unlock link.",
             details=binding.to_dict(),
         )
     nonce, ttl_s = get_agent_surface().mint_unlock_nonce()
@@ -98,7 +98,7 @@ async def _handle_session_revoke(params: dict | None, ctx: RpcContext) -> dict[s
     """Revoke a session proof (a tab locking itself). Params: ``proof``."""
     if agent_binding(ctx) is not None:
         raise RpcHandlerError(
-            "operator.operator_required", "Only the operator can lock a console session."
+            "operator.operator_required", "Only the gateway owner can lock a console session."
         )
     proof = _params(params).get("proof")
     surface = get_agent_surface()
@@ -112,7 +112,7 @@ async def _handle_session_revoke_all(params: dict | None, ctx: RpcContext) -> di
     """Revoke every console session proof and unspent nonce (``agentos console --lock-all``)."""
     if agent_binding(ctx) is not None:
         raise RpcHandlerError(
-            "operator.operator_required", "Only the operator can lock every console session."
+            "operator.operator_required", "Only the gateway owner can lock every console session."
         )
     surface = get_agent_surface()
     revoked = surface.revoke_all_session_proofs()
@@ -125,7 +125,7 @@ async def _handle_session_list(params: dict | None, ctx: RpcContext) -> dict[str
     """The remembered browsers. Params: ``proof`` (optional) marks the caller's own one."""
     if agent_binding(ctx) is not None:
         raise RpcHandlerError(
-            "operator.operator_required", "Only the operator can list remembered consoles."
+            "operator.operator_required", "Only the gateway owner can list remembered consoles."
         )
     store = get_agent_surface().proofs
     current = params.get("proof") if isinstance(params, dict) else None
@@ -137,7 +137,7 @@ async def _handle_session_forget(params: dict | None, ctx: RpcContext) -> dict[s
     """Forget one remembered browser by the ``id`` the list shows."""
     if agent_binding(ctx) is not None:
         raise RpcHandlerError(
-            "operator.operator_required", "Only the operator can forget a remembered console."
+            "operator.operator_required", "Only the gateway owner can forget a remembered console."
         )
     surface = get_agent_surface()
     forgotten = surface.proofs.revoke_id(_params(params).get("id"))
@@ -154,7 +154,8 @@ async def _handle_session_remember(params: dict | None, ctx: RpcContext) -> dict
     """
     if agent_binding(ctx) is not None or ctx.access.surface != ConnectionSurface.CONTROL:
         raise RpcHandlerError(
-            "operator.operator_required", "Only a proved operator can remember a console."
+            "operator.operator_required",
+            "Only the gateway owner, on a proved connection, can remember a console.",
         )
     surface = get_agent_surface()
     proof = surface.proofs.mint(_params(params).get("label"))
