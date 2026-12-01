@@ -14,6 +14,7 @@ import structlog
 from agentos import run_kinds
 from agentos.gateway.routing import PARENT_COLLECTS_METADATA_KEY
 from agentos.gateway.session_lifecycle import session_status_for_task_status
+from agentos.gateway.session_services import get_session_storage
 from agentos.gateway.subagent_wakes import (
     AWAITING,
     DELIVERED,
@@ -591,8 +592,8 @@ async def reconcile_awaiting_wakes(
                 continue  # children still running, or none recorded
             under_scheduled_run = any(p.get(PARENT_COLLECTS_METADATA_KEY) is True for p in payloads)
             # Under a scheduled run the wake below records that reason instead.
-            if not under_scheduled_run and await _finished_subagent(
-                parent_session_key, session_manager=session_manager
+            if not under_scheduled_run and await _reported_without_its_wake(
+                parent_session_key, parent_task_id, session_manager=session_manager
             ):
                 await outbox.drop(
                     parent_session_key=parent_session_key,
@@ -1957,15 +1958,68 @@ async def _group_closed_or_awaiting(
     ``sessions_yield`` wrote does: a team coordinator that is itself a
     subagent, or any parent after a restart, is still woken by its last
     child. Taking the wake from the row (``claim``) is atomic, so this and
-    the boot reconcile cannot both send it. A subagent parent that has
-    finished meanwhile is not woken from the row (:func:`_finished_subagent`).
+    the boot reconcile cannot both send it.
+
+    Either way, a subagent parent that is reported without its wake is never
+    woken (:func:`_reported_without_its_wake`); its group's wake is dropped.
     """
-    if _group_closed(parent_session_key, parent_task_id):
-        return True
-    row = await _wake_row(parent_session_key, parent_task_id)
-    if row is None or row.get("state") != AWAITING:
+    if not _group_closed(parent_session_key, parent_task_id):
+        row = await _wake_row(parent_session_key, parent_task_id)
+        if row is None or row.get("state") != AWAITING:
+            return False
+    if await _reported_without_its_wake(
+        parent_session_key, parent_task_id, session_manager=session_manager
+    ):
+        outbox = get_wake_outbox()
+        if outbox is not None:
+            await outbox.drop(
+                parent_session_key=parent_session_key,
+                parent_task_id=parent_task_id,
+                reason=PARENT_FINISHED_REASON,
+            )
         return False
-    return not await _finished_subagent(parent_session_key, session_manager=session_manager)
+    return True
+
+
+async def _reported_without_its_wake(
+    parent_session_key: str, parent_task_id: str, *, session_manager: Any
+) -> bool:
+    """Whether this subagent parent's end goes up without the group's wake.
+
+    It has finished (and was reported), or the turn that opened the group
+    did not succeed: that turn's end is the report (``failed``, ``cancelled``,
+    or ``abandoned`` by a restart -- a subagent's turn is not resumed), and a
+    wake would report it a second time. Possibly before that report: a
+    restart's sweep may reach the children first.
+    """
+    row = await _read_child_row(parent_session_key, session_manager=session_manager)
+    if row is None or not _row_value(row, "spawned_by"):
+        return False
+    if _session_status(row) in _TERMINAL_SESSION_STATUSES:
+        return True  # :func:`_finished_subagent`
+    storage = get_session_storage(session_manager)
+    get_task = getattr(storage, "get_agent_task", None)
+    if not callable(get_task):
+        return False
+    try:
+        task = await get_task(parent_task_id)
+    except Exception:  # noqa: BLE001 - unreadable: the session status decides
+        return False
+    if task is None or str(_row_value(task, "run_kind") or "") != run_kinds.SUBAGENT:
+        return False
+    status = str(_row_value(task, "status") or "")
+    return status in _UNSUCCESSFUL_TASK_STATUSES
+
+
+#: Terminal task statuses other than success.
+_UNSUCCESSFUL_TASK_STATUSES = frozenset(
+    {
+        AgentTaskStatus.FAILED,
+        AgentTaskStatus.CANCELLED,
+        AgentTaskStatus.TIMEOUT,
+        AgentTaskStatus.ABANDONED,
+    }
+)
 
 
 async def _finished_subagent(session_key: str, *, session_manager: Any) -> bool:
