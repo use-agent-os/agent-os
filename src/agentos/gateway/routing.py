@@ -16,6 +16,8 @@ from agentos.permissions import (
     OWNER_DM_ELEVATED_MODES,
     cron_tool_policy_delegation,
     cron_tool_policy_elevated,
+    cron_tool_policy_owner_dm,
+    owner_dm_cron_elevation,
 )
 from agentos.session.keys import normalize_agent_id, parse_agent_id
 from agentos.tools.authority import (
@@ -432,6 +434,8 @@ def tool_context_from_envelope(
     interactive with that elevation (capped at *default_elevated*, the console's), so a
     warned command asks with buttons in the chat.
     ``None`` (off, or a caller that does not pass it) leaves every channel turn as it was.
+    It also caps a cron job your direct message created (``owner_dm_cron_elevation``):
+    ``None`` there runs that job unelevated, so it fails closed.
     """
     caller_kind = _caller_kind(envelope.source_kind)
     allowed_tools: set[str] | None = None
@@ -456,6 +460,18 @@ def tool_context_from_envelope(
         else:
             cron_elevated = None
             cron_source = None
+        if cron_elevated is not None and cron_tool_policy_owner_dm(tool_policy):
+            # Created from your own direct message: never above what it may do
+            # unattended now, whatever the policy stored when the job was made.
+            capped = owner_dm_cron_elevation(owner_dm_mode, default_elevated)
+            if capped != cron_elevated:
+                log.info(
+                    "cron_owner_dm_elevation_capped",
+                    job_id=envelope.metadata.get("job_id"),
+                    requested=cron_elevated,
+                    capped=capped,
+                )
+                cron_elevated = capped
 
         if cron_elevated in CRON_ELEVATED_MODES:
             cron_baseline_allow = CRON_ELEVATED_ALLOW

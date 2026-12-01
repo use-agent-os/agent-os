@@ -167,6 +167,7 @@ def _build_cron_tool_context(
     workspace_resolver: WorkspaceResolver | None = None,
     default_elevated: str | DefaultElevatedResolver | None = None,
     cron_default_elevated: str | DefaultElevatedResolver | None = None,
+    owner_dm_mode: str | DefaultElevatedResolver | None = None,
 ) -> ToolContext:
     from agentos.scheduler.routing import build_cron_route_envelope, tool_context_from_envelope
 
@@ -195,6 +196,7 @@ def _build_cron_tool_context(
         workspace_strict=workspace_strict,
         default_elevated=_resolve_default_elevated(default_elevated),
         cron_default_elevated=_resolve_default_elevated(cron_default_elevated),
+        owner_dm_mode=_resolve_default_elevated(owner_dm_mode),
     )
 
 
@@ -260,8 +262,12 @@ def make_agent_run_handler(
     workspace_resolver: WorkspaceResolver | None = None,
     default_elevated: str | DefaultElevatedResolver | None = None,
     cron_default_elevated: str | DefaultElevatedResolver | None = None,
+    owner_dm_mode: str | DefaultElevatedResolver | None = None,
 ) -> Callable:
     """Factory: creates an agent_run_handler with explicit DI.
+
+    *owner_dm_mode* (``permissions.owner_dm_mode``) caps a job your own direct
+    message created; left unset, such a job runs unelevated.
 
     Replaces the old pattern that used monkey-patched _scheduler._turn_runner.
     """
@@ -461,6 +467,7 @@ def make_agent_run_handler(
                     workspace_resolver=workspace_resolver,
                     default_elevated=default_elevated,
                     cron_default_elevated=cron_default_elevated,
+                    owner_dm_mode=owner_dm_mode,
                 )
                 async for event in wrap_stream(
                     turn_runner.run(

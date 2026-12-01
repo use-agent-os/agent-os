@@ -102,6 +102,40 @@ def cron_tool_policy_delegation(tool_policy: Any) -> bool:
     return isinstance(tool_policy, Mapping) and tool_policy.get("delegation") is True
 
 
+#: The cron ``tool_policy`` key that records who created the job, and the one value it
+#: takes: ``"owner_dm"`` for a job your own direct message created
+#: (``agentos.tools.authority.OWNER_DM_REQUESTER``). It only ever narrows: a job that
+#: carries it never runs above :func:`owner_dm_cron_elevation`, whatever else its
+#: policy says.
+CRON_REQUESTER_KEY = "requester"
+CRON_OWNER_DM_REQUESTER = "owner_dm"
+
+
+def cron_tool_policy_owner_dm(tool_policy: Any) -> bool:
+    """Whether a persisted cron tool policy marks a job your own direct message created."""
+
+    return (
+        isinstance(tool_policy, Mapping)
+        and tool_policy.get(CRON_REQUESTER_KEY) == CRON_OWNER_DM_REQUESTER
+    )
+
+
+def owner_dm_cron_elevation(owner_dm_mode: str | None, default_elevated: str | None) -> str | None:
+    """The most a cron job created from your own direct message may be elevated.
+
+    A job runs unattended: nobody is there to press Approve. So it may skip the prompt
+    only where your direct message itself does: ``"bypass"`` when
+    ``permissions.owner_dm_mode`` is ``"bypass"`` and the console's own default is
+    ``"bypass"`` or above. Under ``"on"`` your direct message asks before each warned
+    command, so its jobs are not elevated at all (``None``): they get no shell, and a
+    warned command is refused rather than run. ``"full"`` is never offered.
+    """
+
+    if owner_dm_mode != "bypass" or default_elevated not in CRON_ELEVATED_MODES:
+        return None
+    return "bypass"
+
+
 def configured_default_elevated(config: Any) -> str | None:
     permissions = getattr(config, "permissions", None)
     mode = normalize_permission_mode(
