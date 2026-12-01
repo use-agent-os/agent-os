@@ -768,7 +768,8 @@ filed and waits for the user's approval. The tool's reply says which (`status: "
    agent. Never guess a chat id or an agent id.
 2. **One call for the whole plan.** A team plus its routes is one proposal, not two. Up to 10
    typed changes; each is applied together or not at all. A `team.create` with up to 12 custom
-   `roles` counts as one change.
+   `roles` counts as one change. Its coordinator runs all its specialists at once (up to the
+   gateway's cap; the card says when the cap bounds it), so you need no `agent.set` for that.
 3. **Use only the typed ops**: `agent.create`, `team.create` (the preset, or custom `roles`
    with `id`, `name`, `description`, `persona`, `instructions`, `skills`, `model`, `avatar`),
    `binding.add`, `binding.remove`, `agent.set`, `session_access.set`, `agent.persona.set`
@@ -993,6 +994,11 @@ agentos agents team create --non-interactive [--prefix editorial] [--workspace-r
 # Your own roles: [[roles]] id/name/description/persona/instructions/skills/model/avatar,
 # 2-12 roles, coordinator = first role (or top-level coordinator / --coordinator).
 agentos agents team create --roles roles.toml --prefix acme --non-interactive
+# A new team's coordinator gets subagents.max_concurrent_children = its number of
+# specialists (preset: 3), at most the gateway's child-run cap (task_runtime
+# max_nested_concurrency + max_concurrency - subagents.subagent_reserved_slots, 6 by
+# default); the output says when the cap bounds it. Existing agents are not changed.
+# For your own team's ACP harnesses, acp.permission_mode approve-reads is the low-noise mode.
 agentos agents add research --role researcher    # seed one bundled role; never overwrites files
 agentos agents list --tree                        # team members under their coordinator
 # subagents.delegation_mode = "prefer"|"suggest"|"off" (per [[agents]] or agents_defaults) is

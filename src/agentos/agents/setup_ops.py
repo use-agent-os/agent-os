@@ -678,9 +678,10 @@ async def _apply_team_create(
         for member in members:
             template = agent_roles.member_template(member, members)
             seeded.append(agent_roles.apply_role(member.workspace, template))
+    parallelism = agent_roles.team_parallelism(len(members) - 1, registry.config)
     entries = [
         entry.model_copy(update={"created_via": "agent_proposal", "created_by": requester.agent_id})
-        for entry in agent_roles.team_entries(members)
+        for entry in agent_roles.team_entries(members, parallelism=parallelism)
     ]
     await registry.create_agents(entries)
     return {"op": "team.create", "agentIds": [member.agent_id for member in members]}
@@ -1042,8 +1043,12 @@ def assess_risks(
             notes.extend(_agent_set_risks(before, after, operation, requester))
         elif kind == "session_access.set":
             notes.extend(_session_access_risks(before, after))
-        elif kind == "team.create" and operation.get("roles"):
-            notes.extend(_custom_team_risks(operation))
+        elif kind == "team.create":
+            if operation.get("roles"):
+                notes.extend(_custom_team_risks(operation))
+            throttle = _team_throttle_note(before, operation)
+            if throttle:
+                notes.append(throttle)
         elif kind == "agent.persona.set":
             entry = next((e for e in after.agents if e.id == operation["agent_id"]), None)
             files = persona_operation_files(operation, entry_name=entry.name if entry else None)
@@ -1072,6 +1077,12 @@ def _custom_team_risks(operation: dict[str, Any]) -> list[str]:
     if priced:
         notes.append(f"sets the model of {', '.join(priced)} (cost)")
     return notes
+
+
+def _team_throttle_note(config: GatewayConfig, operation: dict[str, Any]) -> str | None:
+    """Say so when the gateway's cap on subagent runs keeps the team from running at once."""
+    ids = team_agent_ids(operation)
+    return agent_roles.team_parallelism(len(ids) - 1, config).note(ids[0])
 
 
 def _ordered_roles(operation: dict[str, Any]) -> list[dict[str, Any]]:
