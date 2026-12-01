@@ -268,6 +268,8 @@ class _Rig:
             session_manager=self.manager, channel_manager_ref=lambda: chat
         )
         self.ledger = _Ledger(storage)
+        #: Announces under way: a turn's ledger row is terminal before its end is reported.
+        self.announcing = 0
         self.runtime = TaskRuntime(
             storage=self.ledger,
             turn_handler=team,
@@ -281,9 +283,13 @@ class _Rig:
         )
 
     async def _announce(self, event: Any) -> None:
-        await announce_subagent_completion(
-            event, session_manager=self.manager, task_runtime=self.runtime
-        )
+        self.announcing += 1
+        try:
+            await announce_subagent_completion(
+                event, session_manager=self.manager, task_runtime=self.runtime
+            )
+        finally:
+            self.announcing -= 1
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         set_wake_outbox(self.outbox)
@@ -419,13 +425,14 @@ def _forget_spawn_groups() -> None:
 
 
 async def _settled(rig: _Rig) -> None:
-    """Every turn has ended and every wake hand-off is done."""
+    """Every turn has ended and been reported, and every wake hand-off is done."""
     for _ in range(3):
         await rig.completion.drain(timeout=5)
         for task in await rig.runtime.list():
             if task.status not in TERMINAL_STATUSES:
                 await rig.runtime.wait(task.task_id, timeout=5)
         await asyncio.sleep(0.05)
+        await _until(lambda: rig.announcing == 0, "the announces")
 
 
 async def _yielded(rig: _Rig, role: str) -> str:
@@ -564,9 +571,11 @@ async def test_a_restart_between_the_specialists_and_the_wake_loses_and_repeats_
     # The process dies inside the last specialist's announce: every
     # specialist is finished, the coordinator's wake was never recorded.
     real_prepare = subagent_announce._prepare_parent_wake
+    died: list[str] = []
 
     async def _dies(parent_session_key: str, *args: Any, **kwargs: Any) -> Any:
         if parent_session_key == coordinator:
+            died.append(parent_session_key)
             raise RuntimeError("process killed")
         return await real_prepare(parent_session_key, *args, **kwargs)
 
@@ -574,6 +583,8 @@ async def test_a_restart_between_the_specialists_and_the_wake_loses_and_repeats_
     team.gate.set()
     for role in ("writer", "designer", "analyst"):
         await _until(lambda r=role: len(team.turns_of(r)) == 1, role)
+    # Every specialist's announce got that far before the process was gone.
+    await _until(lambda: len(died) == 3, "the specialists' announces")
     await _settled(rig)
     assert len(team.turns_of("coordinator")) == 1
     assert set((await rig.wake_rows()).values()) == {"awaiting"}
