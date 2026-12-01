@@ -378,6 +378,9 @@ PARENT_RECOVERING_REASON = "parent_recovering"
 #: that turn carried on with the children, and nothing reopens the row.
 PARENT_RESUMED_REASON = "parent_resumed"
 
+#: Outbox drop reason for a group under a scheduled run: never woken.
+SCHEDULED_RUN_REASON = "scheduled_run"
+
 
 async def _drop_wake_for_recovering_parent(
     parent_session_key: str, parent_task_id: str | None
@@ -1369,6 +1372,8 @@ async def _build_terminal_group_payloads(
                 acp=_origin_from_session(row).get("kind") == "acp",
             )
         )
+        if _origin_from_session(row).get(PARENT_COLLECTS_METADATA_KEY) is True:
+            payload[PARENT_COLLECTS_METADATA_KEY] = True
         payload = _enrich_payload_from_task_row(payload, task_row)
         stats = _stats_for_row(row)
         if stats:
@@ -1552,6 +1557,24 @@ async def _prepare_parent_wake(
     """
 
     if not payloads:
+        return None
+    if any(payload.get(PARENT_COLLECTS_METADATA_KEY) is True for payload in payloads):
+        # Under a scheduled run, at any depth: the parent took these results
+        # inside its own turn, or its run is over. Whatever path got here (an
+        # announce, a closed group, the boot reconcile, a held wake), a wake
+        # would start a turn after the run, outside its limits.
+        log.info(
+            "subagent_announce.wake_refused_under_scheduled_run",
+            parent_session_key=parent_session_key,
+            parent_task_id=parent_task_id,
+        )
+        outbox = get_wake_outbox()
+        if outbox is not None and parent_task_id:
+            await outbox.drop(
+                parent_session_key=parent_session_key,
+                parent_task_id=parent_task_id,
+                reason=SCHEDULED_RUN_REASON,
+            )
         return None
     if _only_agent_stops(payloads):
         # The parent stopped these children itself and already answered in

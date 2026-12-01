@@ -137,6 +137,10 @@ class ToolContext:
     authority_ceiling: ToolAuthority | None = None
     # A config/job policy layer narrowed this context's tool surface.
     tool_policy_restricted: bool = False
+    # The turn belongs to a scheduled run: the cron turn itself or a subagent
+    # anywhere under it. Its children are collected inside its turn and never
+    # wake it (``sessions.waits_for_children_inline``).
+    scheduled_run: bool = False
     # Set only for a turn the operator started themself (see ``OperatorOrigin``).
     operator_origin: OperatorOrigin | None = None
     # The human whose channel message started this turn (see ``TurnRequester``).
