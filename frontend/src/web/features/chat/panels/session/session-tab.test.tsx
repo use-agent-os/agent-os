@@ -157,8 +157,11 @@ describe('Session tab: subagents', () => {
     })
     expect(within(changes).getByText('+943')).toBeInTheDocument()
     expect(within(changes).getByText('−12')).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Environment' })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Subagents, 3 subagents' })).toBeInTheDocument()
+    // The panel sits under the chat's h1, so its groups start the outline at h2.
+    expect(screen.getByRole('heading', { level: 2, name: 'Environment' })).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'Subagents, 3 subagents' }),
+    ).toBeInTheDocument()
     await waitFor(() => expect(rows()).toHaveLength(3))
     const [first, second, third] = rows()
     expect(first).toHaveAccessibleName(
@@ -439,6 +442,7 @@ describe('Session tab: changes', () => {
     const user = await openChanges(rpc)
     const back = await screen.findByRole('button', { name: 'Session' })
     await waitFor(() => expect(back).toHaveFocus())
+    expect(screen.getByRole('heading', { level: 2, name: 'Changes' })).toBeInTheDocument()
     expect(screen.getByText('3 files · +943 −12')).toBeInTheDocument()
     const files = within(screen.getByRole('list', { name: 'Changed files' })).getAllByRole('button')
     expect(files.map((f) => f.getAttribute('aria-label'))).toEqual([
@@ -1068,6 +1072,52 @@ describe('Session tab: bidi controls in a diff', () => {
     await waitFor(() => expect(diff.textContent).toContain('invoicefdp.exe'))
     expect(diff.textContent).not.toContain('\u202E')
     expect(diff.querySelector('.hljs-addition')).not.toBeNull()
+  })
+})
+
+describe('Session tab: a long list and a long diff', () => {
+  it('lays them out in pieces the browser can skip, with every line still there', async () => {
+    const lines = Array.from({ length: 450 }, (_, i) => `+line ${i}\tend`)
+    // Blank lines on both sides of the first cut (the diff's lines 199 and 200), and a CRLF.
+    lines[197] = lines[198] = ''
+    lines[300] = '+crlf\r'
+    const text = `diff --git a/big.py b/big.py\n@@ -0,0 +1,450 @@\n${lines.join('\n')}\n`
+    const files = Array.from({ length: 1000 }, (_, i) => ({
+      path: `src/f${i}.py`,
+      status: 'added',
+      added: 1,
+      removed: 0,
+      binary: false,
+      root: '/w',
+    }))
+    renderTab(
+      sessionRpc({
+        summary: { ...SUMMARY, files, files_changed: 1000 },
+        diff: (p) => ({ available: true, path: p.path, binary: false, text, truncated: false }),
+      }),
+    )
+    await userEvent.click(await screen.findByRole('button', { name: /^Changes / }))
+    const list = await screen.findByRole('list', { name: 'Changed files' })
+    const items = within(list).getAllByRole('listitem')
+    expect(items).toHaveLength(1000)
+    expect(items.every((item) => item.classList.contains('ws-changes-item'))).toBe(true)
+
+    const diff = await screen.findByRole('region', { name: 'Diff of src/f0.py' })
+    await waitFor(() => expect(diff.querySelectorAll('code.ws-diff-block')).toHaveLength(3))
+    const blocks = [...diff.querySelectorAll<HTMLElement>('code.ws-diff-block')]
+    // 452 lines: 200, 200, 52. The text of the whole is the diff, blank lines included.
+    expect(blocks.map((b) => b.style.getPropertyValue('--diff-lines'))).toEqual([
+      '200',
+      '200',
+      '52',
+    ])
+    expect(blocks[0]!.textContent!.endsWith('+line 196\tend\n\n')).toBe(true)
+    expect(blocks[1]!.textContent!.startsWith('\n+line 199\tend\n')).toBe(true)
+    const pre = diff.querySelector('pre')!
+    expect(pre.textContent).toBe(text.replace('\r\n', '\n'))
+    // The widest line (the `diff --git` header) holds the diff's width while blocks are skipped.
+    expect(pre.dataset.widest).toBe('diff --git a/big.py b/big.py')
+    expect([...blocks[2]!.querySelectorAll('.hljs-addition')].at(-1)).toHaveTextContent('+line 449')
   })
 })
 
