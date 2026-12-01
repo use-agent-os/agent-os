@@ -435,7 +435,7 @@ async def _handle_agents_update(params: dict | None, ctx: RpcContext) -> dict:
 
 
 @_d.method("agents.delete")
-async def _handle_agents_delete(params: dict | None, ctx: RpcContext) -> None:
+async def _handle_agents_delete(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     if not isinstance(params, dict) or "id" not in params:
         raise ValueError("params.id is required")
 
@@ -452,14 +452,15 @@ async def _handle_agents_delete(params: dict | None, ctx: RpcContext) -> None:
 
     agent_registry = _get_agent_registry(ctx)
     try:
-        await agent_registry.delete_agent(agent_id)
+        pruned = await agent_registry.delete_agent(agent_id)
     except KeyError as exc:
         raise RpcHandlerError(
             "agent.not_found",
             f"Agent '{agent_id}' does not exist",
             details={"agentId": agent_id},
         ) from exc
-    return None
+    # The agents whose ``allow_agents`` named it, as ``agents delete --json`` reports.
+    return {"removedFromAllowAgents": pruned}
 
 
 @_d.method("agents.files.list")

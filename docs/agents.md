@@ -812,7 +812,8 @@ agentos agents delete research --force
 Deleting an agent entry leaves workspace files and state untouched. Clean those
 up separately only when you are sure they are no longer needed. The deleted id
 is also removed from every other agent's `subagents.allow_agents` (the console
-and `agents.delete` do the same); a list that held only it stays `[]`, so that
+and `agents.delete` do the same, and `agents.delete` returns those agents' ids
+as `removedFromAllowAgents`); a list that held only it stays `[]`, so that
 agent still delegates to no one. Bindings and `session_access.allow_pairs` that
 name it are left for you: `agentos doctor` reports them.
 

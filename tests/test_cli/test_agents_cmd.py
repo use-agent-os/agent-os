@@ -617,7 +617,9 @@ def test_agents_delete_drops_the_agent_from_other_allow_agents(tmp_path, monkeyp
     target = _setenv(monkeypatch, tmp_path)
     assert _team_create(tmp_path, "--prefix", "t").exit_code == 0
     cfg = load_config(target)
-    cfg.agents[1].subagents.allow_agents = ["t-writer"]  # researcher: only the writer
+    researcher = next(a for a in cfg.agents if a.id == "t-researcher")
+    assert researcher.subagents is not None
+    researcher.subagents.allow_agents = ["t-writer"]  # only the writer
     persist_config(cfg, path=target)
 
     result = runner.invoke(app, ["agents", "delete", "t-writer", "-f", "--json"])

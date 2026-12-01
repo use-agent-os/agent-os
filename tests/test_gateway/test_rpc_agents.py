@@ -221,8 +221,50 @@ async def test_agents_rpc_delete_removes_config_entry() -> None:
     )
 
     assert result.error is None, result.error
-    assert result.payload is None
+    assert result.payload == {"removedFromAllowAgents": []}
     assert cfg.agents == []
+
+
+@pytest.mark.asyncio
+async def test_agents_rpc_delete_prunes_allow_agents_and_reports_it(tmp_path) -> None:
+    from agentos.onboarding.config_store import load_config
+
+    cfg = GatewayConfig(
+        agents=[
+            {"id": "ops"},
+            {"id": "lead", "subagents": {"allow_agents": ["ops", "writer"]}},
+            {"id": "solo", "subagents": {"allow_agents": ["ops"]}},
+        ]
+    )
+    cfg.config_path = str(tmp_path / "cfg.toml")
+    registry = AgentRegistry(cfg)
+
+    result = await get_dispatcher().dispatch(
+        "r1", "agents.delete", {"id": "ops"}, _ctx(cfg, registry)
+    )
+
+    assert result.error is None, result.error
+    assert result.payload == {"removedFromAllowAgents": ["lead", "solo"]}
+    saved = {a.id: a.subagents.allow_agents for a in load_config(cfg.config_path).agents}
+    assert saved == {"lead": ["writer"], "solo": []}
+
+
+@pytest.mark.asyncio
+async def test_a_delete_that_fails_to_persist_leaves_every_agent_as_it_was(monkeypatch) -> None:
+    cfg = GatewayConfig(
+        agents=[{"id": "ops"}, {"id": "lead", "subagents": {"allow_agents": ["ops"]}}]
+    )
+    before = [entry.model_dump() for entry in cfg.agents]
+    registry = AgentRegistry(cfg, persist_changes=False)
+
+    async def disk_full(*args: Any, **kwargs: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(registry, "_persist", disk_full)
+    with pytest.raises(OSError, match="disk full"):
+        await registry.delete_agent("ops")
+
+    assert [entry.model_dump() for entry in cfg.agents] == before
 
 
 @pytest.mark.asyncio
