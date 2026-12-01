@@ -34,7 +34,7 @@ function fill(key: MessageKey, vars: Record<string, string | number>): string {
 /**
  * The Settings entry for skills is a summary and a door, not the library
  * itself: the library is a panel over the window (Skills in the sidebar,
- * ⌘⇧K), where lists, catalogs and install flows have the room they need.
+ * ⌘⇧S), where lists, catalogs and install flows have the room they need.
  */
 export function SkillsPane() {
   useArrivalFocus('skills')

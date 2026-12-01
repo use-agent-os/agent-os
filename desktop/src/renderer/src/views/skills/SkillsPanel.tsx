@@ -95,7 +95,7 @@ const STATUS_FILTERS: readonly StatusFilter[] = ['all', 'ready', 'needs-setup', 
  * left the way Mail lists mailboxes, the rows of the chosen source in the
  * middle, the selected skill on the right. Escape or the close button to
  * leave. It reads the `skillsOpen` flag from the UI store; the sidebar and
- * ⌘⇧K toggle it.
+ * ⌘⇧S toggle it.
  */
 export function SkillsPanel() {
   const open = useUi((s) => s.skillsOpen)

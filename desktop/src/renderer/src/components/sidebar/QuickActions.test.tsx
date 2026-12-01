@@ -45,7 +45,7 @@ describe('QuickActions', () => {
       // No keycaps on the rows: the shortcut is in the tooltip.
       expect(row.querySelector('kbd')).toBeNull()
     }
-    expect(files.getAttribute('title')).toMatch(/^Files \(.+E\)$/)
+    expect(files.getAttribute('title')).toMatch(/^Files \(.+F\)$/)
     expect(browser.getAttribute('title')).toMatch(/^Browser \(.+B\)$/)
 
     fireEvent.click(browser)

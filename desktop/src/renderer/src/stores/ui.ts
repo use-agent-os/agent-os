@@ -74,6 +74,11 @@ interface UiStore {
    * session, so the composer's own focus-on-mount never runs again.
    */
   composerFocusRequest: number
+  /**
+   * ⇧⌘K asked for the sidebar's search field. One-shot: the field takes focus
+   * once it is mounted (the sidebar may have been closed) and clears it.
+   */
+  searchFocusPending: boolean
   /** Project folders currently disclosed in the sidebar. */
   openFolders: ReadonlySet<string>
   /**
@@ -95,7 +100,7 @@ interface UiStore {
   openSkillsNeedingSetup(): void
   closeSkills(): void
   toggleSkills(): void
-  /** The workspace panel on Files (sidebar, ⇧⌘E): thin callers into stores/workspace-panel.ts. */
+  /** The workspace panel on Files (sidebar, ⇧⌘F): thin callers into stores/workspace-panel.ts. */
   openFiles(): void
   closeFiles(): void
   toggleFiles(opener?: HTMLElement | null): void
@@ -105,6 +110,9 @@ interface UiStore {
   setSettingsSection(section: SettingsSection): void
   setPendingPrompt(text: string | null): void
   requestComposerFocus(): void
+  /** Show the sidebar and put the caret in its search field (⇧⌘K). */
+  requestSearchFocus(): void
+  clearSearchFocus(): void
   toggleFolder(id: string): void
   setFolderOpen(id: string, open: boolean): void
   /** Replace the open set wholesale: the Projects header's collapse / expand all. */
@@ -126,6 +134,7 @@ export const useUi = create<UiStore>((set) => ({
   settingsSection: DEFAULT_SECTION,
   pendingPrompt: null,
   composerFocusRequest: 0,
+  searchFocusPending: false,
   openFolders: loadOpenFolders(),
   expandedFolders: new Set(),
   creatingProject: false,
@@ -209,6 +218,8 @@ export const useUi = create<UiStore>((set) => ({
   setSettingsSection: (settingsSection) => set({ settingsSection }),
   setPendingPrompt: (pendingPrompt) => set({ pendingPrompt }),
   requestComposerFocus: () => set((s) => ({ composerFocusRequest: s.composerFocusRequest + 1 })),
+  requestSearchFocus: () => set({ sidebarOpen: true, searchFocusPending: true }),
+  clearSearchFocus: () => set({ searchFocusPending: false }),
   toggleFolder: (id) =>
     set((s) => {
       const next = new Set(s.openFolders)

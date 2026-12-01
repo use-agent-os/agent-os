@@ -36,7 +36,7 @@ describe('Toolbar', () => {
     renderToolbar()
     expect(sidebarToggles()).toHaveLength(1)
     const toggle = screen.getByRole('button', { name: 'Hide sidebar' })
-    expect(toggle).toHaveAttribute('title', 'Hide sidebar (⌘⇧S)')
+    expect(toggle).toHaveAttribute('title', 'Hide sidebar (⌘B)')
     // The right cluster is the one holding Settings; the toggle is not in it.
     const rightCluster = screen.getByRole('button', { name: 'Settings' }).parentElement!
     expect(rightCluster).not.toContainElement(toggle)
@@ -47,7 +47,7 @@ describe('Toolbar', () => {
     renderToolbar()
     expect(sidebarToggles()).toHaveLength(1)
     const toggle = screen.getByRole('button', { name: 'Show sidebar' })
-    expect(toggle).toHaveAttribute('title', 'Show sidebar (⌘⇧S)')
+    expect(toggle).toHaveAttribute('title', 'Show sidebar (⌘B)')
     const rightCluster = screen.getByRole('button', { name: 'Settings' }).parentElement!
     expect(rightCluster).not.toContainElement(toggle)
   })

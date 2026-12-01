@@ -24,7 +24,11 @@ import { JobsPanel } from '~/views/jobs/JobsPanel'
 import { SettingsPanel } from '~/views/settings/SettingsPanel'
 import { SkillsPanel } from '~/views/skills/SkillsPanel'
 import { useDeskToggle } from '~/views/trading/desk/useDeskToggle'
-import { useWorkspaceShortcuts, WorkspacePanelHost } from '~/views/workspace/WorkspacePanel'
+import {
+  FILES_COMBO,
+  useWorkspaceShortcuts,
+  WorkspacePanelHost,
+} from '~/views/workspace/WorkspacePanel'
 
 /** Window chrome: translucent full-height sidebar, then toolbar + routed content. */
 export function AppShell() {
@@ -72,9 +76,12 @@ function useOpenSettingsFromMenu() {
   useEffect(() => desktopApi().settings.onOpenRequested(() => openSettings()), [openSettings])
 }
 
-/** ⌘, settings · ⌘N new session · ⌘⇧S sidebar · ⌘⇧K skills · ⌘⇧J jobs · ⌘⇧E files ·
- *  ⌘⇧B browser · ⌘\ workspace panel. Registered with the console's registry so
- *  they show in its cheat sheet and respect open overlays. */
+/** Mirrors the Claude desktop app wherever the two share an action:
+ *  ⌘, settings · ⌘N new session · ⌘B sidebar · ⇧⌘K search · ⌘/ shortcuts ·
+ *  ⇧⌘F files · ⇧⌘B browser · ⌘\ workspace panel · ⌘[ ⌘] back / forward ·
+ *  ⇧⌘[ ⇧⌘] previous / next session. AgentOS's own sheets keep their keys:
+ *  ⇧⌘S skills · ⇧⌘J jobs · ⇧⌘T trading desk. Registered with the console's
+ *  registry so they show in its cheat sheet and respect open overlays. */
 export function useShellShortcuts() {
   const navigate = useNavigate()
   const toggleSettings = useUi((s) => s.toggleSettings)
@@ -82,14 +89,16 @@ export function useShellShortcuts() {
   const toggleSkills = useUi((s) => s.toggleSkills)
   const toggleJobs = useUi((s) => s.toggleJobs)
   const toggleFiles = useUi((s) => s.toggleFiles)
+  const openSettings = useUi((s) => s.openSettings)
+  const requestSearchFocus = useUi((s) => s.requestSearchFocus)
   const desk = useDeskToggle()
   const category = t('settings.shortcuts.app')
 
-  // Sheets toggle even while one is up: ⌘⇧K over Settings swaps to Skills,
+  // Sheets toggle even while one is up: ⇧⌘S over Settings swaps to Skills,
   // and pressed again it closes, the way ⌘, already behaves.
   useKeyboardShortcut(
     {
-      combo: 'mod+shift+k',
+      combo: 'mod+shift+s',
       description: t('settings.shortcuts.skills'),
       category,
       allowInInputs: true,
@@ -115,7 +124,7 @@ export function useShellShortcuts() {
   )
   useKeyboardShortcut(
     {
-      combo: 'mod+shift+e',
+      combo: FILES_COMBO,
       description: t('settings.shortcuts.files'),
       category,
       allowInInputs: true,
@@ -181,7 +190,7 @@ export function useShellShortcuts() {
   )
   useKeyboardShortcut(
     {
-      combo: 'mod+shift+s',
+      combo: 'mod+b',
       description: t('settings.shortcuts.toggleSidebar'),
       category,
       allowInInputs: true,
@@ -191,6 +200,92 @@ export function useShellShortcuts() {
       toggleSidebar()
     },
   )
+  useKeyboardShortcut(
+    {
+      combo: 'mod+shift+k',
+      description: t('settings.shortcuts.search'),
+      category,
+      allowInInputs: true,
+    },
+    (e) => {
+      e.preventDefault()
+      requestSearchFocus()
+    },
+  )
+  useKeyboardShortcut(
+    {
+      combo: 'mod+/',
+      description: t('settings.shortcuts.shortcutsList'),
+      category,
+      allowInInputs: true,
+      allowWithOverlays: true,
+    },
+    (e) => {
+      e.preventDefault()
+      openSettings('shortcuts')
+    },
+  )
+  // ⌘[ / ⌘] walk the router's history. Matched on the physical key: with
+  // Shift held, e.key reads '{' / '}', so the code is the stable name.
+  useKeyboardShortcut(
+    { combo: 'mod+bracketleft', description: t('settings.shortcuts.back'), category },
+    (e) => {
+      e.preventDefault()
+      void navigate(-1)
+    },
+  )
+  useKeyboardShortcut(
+    { combo: 'mod+bracketright', description: t('settings.shortcuts.forward'), category },
+    (e) => {
+      e.preventDefault()
+      void navigate(1)
+    },
+  )
+  useKeyboardShortcut(
+    {
+      combo: 'mod+shift+bracketleft',
+      description: t('settings.shortcuts.previousSession'),
+      category,
+      allowInInputs: true,
+    },
+    (e) => {
+      e.preventDefault()
+      const to = adjacentSessionHref(-1)
+      if (to) void navigate(to)
+    },
+  )
+  useKeyboardShortcut(
+    {
+      combo: 'mod+shift+bracketright',
+      description: t('settings.shortcuts.nextSession'),
+      category,
+      allowInInputs: true,
+    },
+    (e) => {
+      e.preventDefault()
+      const to = adjacentSessionHref(1)
+      if (to) void navigate(to)
+    },
+  )
+}
+
+/**
+ * The route of the session row above (-1) or below (1) the open one, in the
+ * order the sidebar shows them; from no open session, the first or last row.
+ * Reads the rendered rows so folded folders and the search filter count the
+ * way the user sees them. Null when the sidebar lists nothing to move to.
+ */
+export function adjacentSessionHref(step: 1 | -1): string | null {
+  const rows = Array.from(
+    document.querySelectorAll<HTMLAnchorElement>('.mac-sidebar a.mac-session[href]'),
+  )
+  if (rows.length === 0) return null
+  const current = rows.findIndex((row) => row.getAttribute('aria-current') === 'page')
+  const index = current === -1 ? (step === 1 ? 0 : rows.length - 1) : current + step
+  const target = rows[index]
+  if (!target || index === current) return null
+  // Hash router: the href is '#/sessions/…'.
+  return target.getAttribute('href')?.replace(/^#/, '') ?? null
 }
 
 /**

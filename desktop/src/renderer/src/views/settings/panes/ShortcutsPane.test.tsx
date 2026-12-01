@@ -8,7 +8,7 @@ describe('Settings › Shortcuts', () => {
     const combo = (label: string) =>
       screen.getByText(label).closest('.stg-keys__row')!.querySelector('.stg-keys__combo')!
     expect(combo('Show or hide the workspace panel')).toHaveAttribute('aria-label', '⌘ \\')
-    expect(combo('Open files')).toHaveAttribute('aria-label', '⌘ ⇧ E')
+    expect(combo('Open files')).toHaveAttribute('aria-label', '⌘ ⇧ F')
     expect(combo('Open the browser view')).toHaveAttribute('aria-label', '⌘ ⇧ B')
     const app = screen.getByText('Show or hide the workspace panel').closest('.stg-keys')!
     expect(app).toContainElement(screen.getByText('Open the browser view'))
