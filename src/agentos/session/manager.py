@@ -46,7 +46,7 @@ from agentos.session.runtime_state import (
     end_session_team,
     end_waiting_session,
     evict_session_runtime_state,
-    session_waits_for_children,
+    session_awaits_its_end,
 )
 from agentos.session.storage import SessionStorage
 from agentos.session.tokenizer import estimate_tokens
@@ -477,7 +477,7 @@ class SessionManager:
             # A coding-harness session has no children of its own to wait for.
             and not is_acp_key(session_key)
             and self._task_runtime is not None
-            and await session_waits_for_children(session_key, session_manager=self)
+            and await session_awaits_its_end(session_key, session_manager=self)
         )
 
         if node is not None and await self._cascade_on_kill(node):

@@ -20,7 +20,7 @@ import structlog
 log = structlog.get_logger(__name__)
 
 
-async def session_waits_for_children(session_key: str, *, session_manager: object) -> bool:
+async def session_awaits_its_end(session_key: str, *, session_manager: object) -> bool:
     """Whether *session_key* is a subagent that no turn of its own will end.
 
     Usually one waiting for its children's wake:

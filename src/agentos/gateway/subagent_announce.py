@@ -533,8 +533,8 @@ async def report_sessions_left_running(
     left the session ``running`` for good: no turn of it is left to report
     it, the restart announce only sees runs the restart itself cut off, and
     the wake reconcile takes its parent's group for still running. Each such
-    session (:func:`awaits_its_end`, last run ended before *started_ms*, the
-    start of this process) is reported once, through the normal completion
+    session (:func:`awaits_its_end`, last run ended before *started_ms*, when
+    this boot's recovery began) is reported once, through the normal completion
     path (*listener*): with its last run's own outcome, or, when that run
     yielded to children and the wake was dropped since, as cancelled
     (:func:`end_waiting_session`). One that still waits for a wake to come
@@ -2611,27 +2611,12 @@ async def _end_reported_session(
         log.warning("subagent_announce.end_reported_session_failed", child=child, exc_info=True)
 
 
-async def waits_for_its_children(session_key: str, *, session_manager: Any) -> bool:
-    """Whether *session_key* is a subagent waiting for its children's wake.
-
-    A team coordinator that yielded: it has not ended (:func:`_ended`) and a
-    group of its still owes it a wake. Usually no turn of its runs then, but
-    one may: the turn that yielded, still closing, or a turn someone else
-    put on it (``subagents steer``, a message typed into its session).
-    """
-    row = await _read_child_row(session_key, session_manager=session_manager)
-    if row is None or not _row_value(row, "spawned_by"):
-        return False
-    if await _ended(row, session_manager=session_manager):
-        return False
-    return bool(await _owed_wake_groups(session_key))
-
-
 async def awaits_its_end(session_key: str, *, session_manager: Any) -> bool:
     """Whether *session_key* is a subagent that no turn of its own will end.
 
-    It waits for its children (:func:`waits_for_its_children`), or it is
-    left over: not reported (no mark, and no completion of it on its
+    It waits for its children's wake (a team coordinator that yielded: a
+    group of its still owes it one; a turn may still run on it then, the one
+    that yielded, still closing, or somebody else's), or it is left over: not reported (no mark, and no completion of it on its
     parent's transcript from before reports were marked), the run it was
     spawned for over, and no wake owed (the outbox gave up on its wake, or a
     crash cut its report off).

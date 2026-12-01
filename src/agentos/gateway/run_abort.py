@@ -143,7 +143,7 @@ async def find_live_descendants(
     return live
 
 
-async def _waits_for_its_children(session_manager: Any, session_key: str) -> bool:
+async def _awaits_its_end(session_manager: Any, session_key: str) -> bool:
     from agentos.gateway.subagent_announce import awaits_its_end
 
     try:
@@ -189,7 +189,7 @@ async def _walk_descendants(
                     continue
                 seen.add(child)
                 live = bool(task_runtime.active_task_ids(child)) or _acp_turn_active(acp, child)
-                waits = await _waits_for_its_children(session_manager, child)
+                waits = await _awaits_its_end(session_manager, child)
                 if waits:
                     waiting.append(child)
                 if live:
@@ -426,7 +426,7 @@ async def abort_session_runs(
         runs = list(task_runtime.active_task_ids(session_key))
     own_runs = [run_id for run_id in runs if task_runtime.is_task_active(run_id)]
     children, waiting = await _walk_descendants(task_runtime, session_manager, session_key)
-    if await _waits_for_its_children(session_manager, session_key):
+    if await _awaits_its_end(session_manager, session_key):
         # You stopped a coordinator that waits for its children: it ends with them.
         waiting.insert(0, session_key)
     child_runs: dict[str, list[str]] = {
