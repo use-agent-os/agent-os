@@ -96,7 +96,8 @@ session: `/new`, `/reset` (`/clear`), a reset of that session from the console
 or the CLI, deleting the session or a restart clears it, and it is never written
 to your config. A reset also takes **Allow for this session** off the prompts
 from before it: a press on one of those grants nothing, and neither does a
-second press on a prompt already answered. In any other chat (someone else's
+second press on a prompt already answered; either way it says "This prompt is no
+longer active." In any other chat (someone else's
 direct message, a group, a channel, a thread) `/permissions` and `/elevated`
 answer "/permissions works only in your own direct message with this bot" and
 change nothing.

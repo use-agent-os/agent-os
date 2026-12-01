@@ -75,6 +75,8 @@ _CHILD_REQUESTERS: OrderedDict[str, Requester | None] = OrderedDict()
 _DIRECT_1TO1_PROMPTS: OrderedDict[str, tuple[str, str, str]] = OrderedDict()
 #: approval id -> (channel entry, chat, sender, session) of a prompt in your own DM.
 _OWNER_DM_PROMPTS: OrderedDict[str, tuple[str, str, str, str]] = OrderedDict()
+#: The same, for a prompt whose record was used by a press or dropped by a reset.
+_RETIRED_OWNER_DM_PROMPTS: OrderedDict[str, tuple[str, str, str, str]] = OrderedDict()
 _UNSAFE_NAME = re.compile(r"[^\w .,'()-]", re.UNICODE)
 
 
@@ -199,7 +201,15 @@ def forget_owner_dm_prompts(session_key: str) -> None:
     """
     for approval_id, recorded in list(_OWNER_DM_PROMPTS.items()):
         if recorded[3] == session_key:
-            _OWNER_DM_PROMPTS.pop(approval_id, None)
+            _retire_owner_dm_prompt(approval_id)
+
+
+def _retire_owner_dm_prompt(approval_id: str) -> tuple[str, str, str, str] | None:
+    """Take ``approval_id``'s record, keeping it only to explain a later press."""
+    recorded = _OWNER_DM_PROMPTS.pop(approval_id, None)
+    if recorded is not None:
+        _remember(_RETIRED_OWNER_DM_PROMPTS, approval_id, recorded)
+    return recorded
 
 
 def session_grant_custody(
@@ -212,6 +222,10 @@ def session_grant_custody(
     still a ``setup_approvers`` sender of the entry, the approval is the prompt's own
     session's, and the console would offer **Always allow** on it. A group prompt, a
     stranger's, a relayed child prompt or a forged callback never qualifies.
+
+    A press by that same sender, in that same chat, on a prompt already answered or
+    from before ``/reset`` is refused as ``inactive``: the prompt, not the presser, is
+    the reason.
     """
     params = getattr(entry, "params", None)
     params = params if isinstance(params, Mapping) else {}
@@ -224,6 +238,13 @@ def session_grant_custody(
         or not offers_session_grant(entry)
         or not is_setup_approver(channel_name, sender_id)
     ):
+        if recorded is None and _RETIRED_OWNER_DM_PROMPTS.get(approval_id) == (
+            channel_name,
+            chat_id,
+            sender_id,
+            own,
+        ):
+            return CustodyDecision(False, "inactive", own)
         return CustodyDecision(False, "not-owner-dm", own)
     return CustodyDecision(True, "owner-dm", own)
 
@@ -242,7 +263,7 @@ def resolve_press(queue: Any, entry: Any, action: str) -> None:
     or finds the prompt already answered, and raises ``ValueError`` without granting.
     """
     approval_id = str(getattr(entry, "approval_id", "") or "")
-    recorded = _OWNER_DM_PROMPTS.pop(approval_id, None)
+    recorded = _retire_owner_dm_prompt(approval_id)
     if action != ALLOW_SESSION_ACTION:
         queue.resolve(approval_id, action == "approve")
         return
@@ -390,6 +411,8 @@ def custody_refusal_text(decision: CustodyDecision) -> str:
     if decision.reason == "not-requester":
         who = decision.requester_name or "the person who asked or a setup approver"
         return f"Only {who} can approve this."
+    if decision.reason == "inactive":
+        return "This prompt is no longer active."
     if decision.reason == "not-owner-dm":
         return "Only the gateway owner can allow this for the session, in their own chat."
     return "Unauthorized: Approval does not belong to this chat."

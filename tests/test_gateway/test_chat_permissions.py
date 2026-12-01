@@ -73,6 +73,7 @@ from tests.test_gateway.test_owner_dm_runtime import (  # noqa: F401 - fixtures
 
 DM_KEY = f"agent:main:tg:direct:{OWNER}"
 ALLOW = "Allow for this session"
+INACTIVE = "This prompt is no longer active."
 
 
 @pytest.fixture
@@ -655,7 +656,7 @@ async def test_a_prompt_from_before_reset_allows_nothing_for_the_new_session(
         await channel._handle_telegram_callback(
             _press_data(OWNER, prompt, _callback(prompt, "allow_session"))
         )
-        assert _refusals(channel)
+        assert _refusals(channel) == [INACTIVE]
         assert not get_approval_queue().get(approval_id).resolved
         assert dict(chat_permissions._overrides.items()) == {}
     finally:
@@ -673,7 +674,7 @@ async def test_a_second_press_grants_nothing(monkeypatch, first) -> None:
     # The button is still on screen (the edit failed), or the callback is replayed.
     await channel._handle_telegram_callback(_tg_press(OWNER, OWNER, f"allow_session:{approval_id}"))
 
-    assert _refusals(channel)
+    assert _refusals(channel) == [INACTIVE]
     assert chat_permissions.session_mode(DM_KEY) is None
     assert get_approval_queue().get(approval_id).approved == (first != "deny")
 
