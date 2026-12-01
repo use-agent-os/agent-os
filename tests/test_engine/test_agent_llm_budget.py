@@ -81,9 +81,11 @@ class _ActiveLongToolArgumentProvider:
         *,
         fragment_delay: float = 0.02,
         content: str = "alpha\\nbeta\\ngamma\\n",
+        filler_fragments: int = 0,
     ) -> None:
         self.fragment_delay = fragment_delay
         self.content = content
+        self.filler_fragments = filler_fragments
         self.calls: list[list[Message]] = []
 
     def chat(
@@ -105,6 +107,7 @@ class _ActiveLongToolArgumentProvider:
         fragments = [
             '{"path":"deck.py","content":"',
             self.content,
+            *(["x"] * self.filler_fragments),
             '"}',
         ]
         for fragment in fragments:
@@ -767,14 +770,15 @@ async def test_iteration_timeout_does_not_interrupt_active_tool_argument_stream(
             content="written",
         )
 
-    # Each gap stays under the timeout while the whole stream outlasts it. The
-    # margin covers Windows' ~15.6 ms timer tick, where a 20 ms sleep can take 31 ms.
-    provider = _ActiveLongToolArgumentProvider(fragment_delay=0.02)
+    # Each gap stays far under the timeout while the whole stream outlasts it
+    # (12 x 50 ms = 600 ms against 300 ms). A loaded Windows runner can stretch a
+    # 20 ms sleep well past 45 ms, so the gap gets 6x headroom, not 2x.
+    provider = _ActiveLongToolArgumentProvider(fragment_delay=0.05, filler_fragments=9)
     agent = Agent(
         provider=provider,
         config=AgentConfig(
-            iteration_timeout=0.045,
-            timeout=1.0,
+            iteration_timeout=0.3,
+            timeout=10.0,
             max_provider_retries=0,
         ),
         tool_definitions=[
@@ -787,7 +791,7 @@ async def test_iteration_timeout_does_not_interrupt_active_tool_argument_stream(
         tool_handler=write_file_tool,
     )
 
-    events = await asyncio.wait_for(_collect_events(agent.run_turn("hello")), timeout=1.0)
+    events = await asyncio.wait_for(_collect_events(agent.run_turn("hello")), timeout=10.0)
 
     assert len(provider.calls) == 2
     assert any(isinstance(event, DoneEvent) for event in events)

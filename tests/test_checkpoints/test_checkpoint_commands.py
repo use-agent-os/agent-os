@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from agentos.checkpoints.commands import describe_age, run_rollback
-from agentos.checkpoints.store import CheckpointStore
+from agentos.checkpoints.commands import describe_age, resolve_checkpoint, run_rollback
+from agentos.checkpoints.store import CheckpointError, CheckpointStore, list_checkpoints
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
 
@@ -82,6 +83,22 @@ def test_a_checkpoint_can_be_addressed_by_its_short_id(workspace: Path) -> None:
     short = CheckpointStore(workspace).list(session="s1")[1].short
     run_rollback(f"{short} --yes", session_key="s1")
     assert (workspace / "a.txt").read_text() == "v1"
+
+
+def test_an_all_digit_short_id_is_not_mistaken_for_a_list_number(workspace: Path) -> None:
+    """A hex short id like ``12345678`` (about 1 in 40) still resolves as an id."""
+    _two_checkpoints(workspace)
+    rows = list_checkpoints(session="s1")
+    digits = "12345678"
+    store, older = rows[1]
+    rows[1] = (store, replace(older, commit=digits + older.commit[8:]))
+
+    assert resolve_checkpoint(digits, rows)[1] == rows[1][1]
+    assert resolve_checkpoint("2", rows)[1] == rows[1][1]
+    with pytest.raises(CheckpointError, match="no checkpoint #9; there are 2"):
+        resolve_checkpoint("9", rows)
+    with pytest.raises(CheckpointError, match="no checkpoint #87654321"):
+        resolve_checkpoint("87654321", rows)
 
 
 def test_describe_age_buckets() -> None:

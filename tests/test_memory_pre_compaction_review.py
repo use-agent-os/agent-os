@@ -71,6 +71,13 @@ INELIGIBLE_KEYS = [
 # -- the model -----------------------------------------------------------------
 
 
+# The review budget covers a whole internal turn (prompt build, storage, the
+# provider call), not just the model. On a loaded Windows runner that setup can
+# outlast a few hundred milliseconds, so a sub-second budget timed the review
+# out before it reached the provider. Only the ``hang`` cases wait it out.
+REVIEW_BUDGET = 3.0
+
+
 class _Provider:
     """Answers user turns, the review and the summarizer, and logs the order.
 
@@ -597,7 +604,7 @@ async def test_proactive_compaction_is_identical_whatever_the_review_did(
         tmp_path / "on",
         storages,
         review_mode=review_mode,
-        nudge=MemoryNudgeConfig(timeout_seconds=0.3),
+        nudge=MemoryNudgeConfig(timeout_seconds=REVIEW_BUDGET),
     )
 
     assert len(provider.review_requests) == 1
@@ -606,7 +613,7 @@ async def test_proactive_compaction_is_identical_whatever_the_review_did(
     assert event["outcome"] == outcome
     if review_mode == "hang":
         assert "review_cancelled" in provider.timeline
-        assert event["timeout_seconds"] == 0.3
+        assert event["timeout_seconds"] == REVIEW_BUDGET
     # Never in the transcript the next turn replays.
     sent = "\n".join(reviewed["next_turn_request"])
     assert PRE_COMPACTION_MARK not in sent
@@ -1093,7 +1100,7 @@ async def test_manual_compaction_response_is_identical_whatever_the_review_did(
         tmp_path / "on",
         storages,
         review_mode=review_mode,
-        nudge=MemoryNudgeConfig(timeout_seconds=0.3),
+        nudge=MemoryNudgeConfig(timeout_seconds=REVIEW_BUDGET),
     )
 
     assert len(provider.review_requests) == 1
@@ -1459,7 +1466,11 @@ async def test_a_failed_or_stopped_periodic_review_writes_nothing_either(
     manager = await _manager(tmp_path, storages)
     provider = _Provider(review_mode=review_mode)
     runner = _runner(
-        provider, manager, tmp_path, nudge=MemoryNudgeConfig(timeout_seconds=0.2), proactive=False
+        provider,
+        manager,
+        tmp_path,
+        nudge=MemoryNudgeConfig(timeout_seconds=REVIEW_BUDGET),
+        proactive=False,
     )
     await _seed(manager, KEY)
     await _turn(runner, manager, KEY, "deploy status?", tmp_path)

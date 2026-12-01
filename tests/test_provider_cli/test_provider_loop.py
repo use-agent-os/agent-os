@@ -340,7 +340,10 @@ async def test_parked_run_is_reaped_when_the_engine_never_returns(
     # The reaper is armed for the configured wait; fire it instead of waiting.
     timer = run._idle_timer
     assert timer is not None
-    assert 1200 < timer.when() - asyncio.get_running_loop().time() <= 1234
+    # Windows' monotonic clock ticks every ~15.6 ms, so no time may have passed
+    # since the timer was armed and the float difference can land a hair above
+    # 1234 (1234.0000000000002). Allow that rounding, not a longer wait.
+    assert 1200 < timer.when() - asyncio.get_running_loop().time() <= 1234 + 1e-6
     run._on_idle_timeout()
     await asyncio.gather(*runs_module._background_tasks)
 

@@ -57,17 +57,18 @@ def resolve_checkpoint(
 ) -> tuple[CheckpointStore, Checkpoint]:
     """Find a checkpoint by 1-based list number or by commit/id prefix."""
     token = token.strip()
-    if token.isdigit():
-        index = int(token)
-        if 1 <= index <= len(rows):
-            return rows[index - 1]
-        raise CheckpointError(f"no checkpoint #{index}; there are {len(rows)}")
+    if token.isdigit() and 1 <= int(token) <= len(rows):
+        return rows[int(token) - 1]
+    # A short id is hex, so it can be all digits (about 1 in 40): an
+    # out-of-range number still gets its chance as a commit/id prefix.
     if len(token) >= 4:
         hits = [r for r in rows if r[1].commit.startswith(token) or r[1].id.startswith(token)]
         if len(hits) == 1:
             return hits[0]
         if len(hits) > 1:
             raise CheckpointError(f"{token!r} matches {len(hits)} checkpoints; use more characters")
+    if token.isdigit():
+        raise CheckpointError(f"no checkpoint #{int(token)}; there are {len(rows)}")
     raise CheckpointError(f"no checkpoint {token!r}")
 
 

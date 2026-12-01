@@ -187,14 +187,18 @@ async def test_sessions_send_different_targets_run_concurrent() -> None:
         tool_handler=_handler,
     )
 
-    t0 = time.monotonic()
     await _collect(agent)
-    elapsed = time.monotonic() - t0
 
-    assert elapsed < 0.35, (
-        f"Expected sends to different sessions to overlap, got {elapsed:.3f} s."
-    )
+    # Overlap, not wall-clock: a loaded runner can stretch the whole turn past
+    # any fixed budget, but serial sends could never overlap.
     assert len(intervals) == len(tool_calls)
+    (_, _, first_start, first_end), (_, _, second_start, second_end) = sorted(
+        intervals, key=lambda interval: interval[2]
+    )
+    assert second_start < first_end, (
+        "Expected sends to different sessions to overlap, got "
+        f"[{first_start:.3f}, {first_end:.3f}] then [{second_start:.3f}, {second_end:.3f}]."
+    )
 
 
 @pytest.mark.asyncio
@@ -316,8 +320,12 @@ async def test_safe_tool_concurrency_limit_caps_in_flight_tasks() -> None:
     await _collect(agent)
     elapsed = time.monotonic() - t0
 
+    # The in-flight high-water mark proves both halves: tools did overlap (> 1)
+    # and never past the cap (<= 2). An upper wall-clock bound only measured how
+    # loaded the runner was.
     assert max_in_flight == 2
-    assert 2 * _TOOL_SLEEP_S <= elapsed < 4 * _TOOL_SLEEP_S
+    assert in_flight == 0
+    assert elapsed >= (len(tool_names) / 2) * _TOOL_SLEEP_S * 0.9
 
 
 # ---------------------------------------------------------------------------
@@ -469,8 +477,12 @@ async def test_cancellation_propagates() -> None:
 
     task = asyncio.create_task(_run())
 
-    # Let tools start
-    await asyncio.sleep(0.05)
+    # Let every tool start before cancelling, however slow the runner is.
+    async def _all_started() -> None:
+        while len(started) < len(_SAFE_TRIO):
+            await asyncio.sleep(0.005)
+
+    await asyncio.wait_for(_all_started(), timeout=10.0)
     task.cancel()
 
     t0 = time.monotonic()
