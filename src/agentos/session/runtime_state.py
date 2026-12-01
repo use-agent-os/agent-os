@@ -21,15 +21,16 @@ log = structlog.get_logger(__name__)
 
 
 async def session_waits_for_children(session_key: str, *, session_manager: object) -> bool:
-    """Whether *session_key* is a subagent waiting for its children's wake.
+    """Whether *session_key* is a subagent that no turn of its own will end.
 
-    ``agentos.gateway.subagent_announce.waits_for_its_children``; ``False``
-    when the gateway is not there to ask.
+    Usually one waiting for its children's wake:
+    ``agentos.gateway.subagent_announce.awaits_its_end``; ``False`` when the
+    gateway is not there to ask.
     """
     try:
-        from agentos.gateway.subagent_announce import waits_for_its_children
+        from agentos.gateway.subagent_announce import awaits_its_end
 
-        return await waits_for_its_children(session_key, session_manager=session_manager)
+        return await awaits_its_end(session_key, session_manager=session_manager)
     except Exception:
         log.debug("session.runtime_state.waiting_check_failed", session_key=session_key)
         return False
@@ -52,6 +53,29 @@ async def end_waiting_session(
     except Exception:
         log.warning(
             "session.runtime_state.end_waiting_session_failed",
+            session_key=session_key,
+            exc_info=True,
+        )
+
+
+async def end_session_team(
+    session_key: str, *, source: str, session_manager: object, task_runtime: object
+) -> None:
+    """Stop what still works for a session that is being deleted.
+
+    ``agentos.gateway.run_abort.end_session_team``: its descendants are
+    stopped, and a subagent that waited for its children is reported to its
+    parent once. Never raises: the delete it belongs to goes on.
+    """
+    if not hasattr(task_runtime, "terminal_publications"):
+        return  # a runtime that cannot stop a run tree (a test double)
+    try:
+        from agentos.gateway.run_abort import end_session_team as _end
+
+        await _end(task_runtime, session_manager, session_key, source=source, reason=source)
+    except Exception:
+        log.warning(
+            "session.runtime_state.end_session_team_failed",
             session_key=session_key,
             exc_info=True,
         )

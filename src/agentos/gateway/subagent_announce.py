@@ -291,8 +291,18 @@ async def announce_subagent_completion(
     try:
         if session_manager is not None:
             get_session = getattr(session_manager, "get_session", None)
+            parent_gone = False
             if callable(get_session):
                 parent = await get_session(event.parent_session_key)
+                parent_gone = parent is None
+            if parent_gone:
+                # Deleted while this child was ending: nothing to record it on.
+                log.info(
+                    "subagent_announce.parent_gone",
+                    child_session_key=event.child_session_key,
+                    parent_session_key=event.parent_session_key,
+                )
+                return
             append_message = getattr(session_manager, "append_message", None)
             if callable(append_message):
                 await append_message(
@@ -2177,7 +2187,9 @@ async def _reports_after_its_wake(event: SubagentCompletionEvent, *, session_man
 #    every sender right before it enqueues). Whatever ends it with no turn of
 #    its own running (a stop from above or of itself, ``subagents kill``)
 #    does so through :func:`end_waiting_session`, which records the reason on
-#    its ledger row and reports it, under rule 1.
+#    its ledger row and reports it, under rule 1. So does deleting it or
+#    resetting its chat, the outbox giving up on its wake, and the boot sweep
+#    for one a crash left behind (:func:`awaits_its_end` names them all).
 
 
 async def _parent_report(session_key: str, *, session_manager: Any) -> dict[str, Any] | None:
@@ -2312,6 +2324,38 @@ async def waits_for_its_children(session_key: str, *, session_manager: Any) -> b
     return bool(await _owed_wake_groups(session_key))
 
 
+async def awaits_its_end(session_key: str, *, session_manager: Any) -> bool:
+    """Whether *session_key* is a subagent that no turn of its own will end.
+
+    It waits for its children (:func:`waits_for_its_children`), or it is
+    left over: not reported, the run it was spawned for over, and no wake
+    owed (the outbox gave up on its wake, or a crash cut its report off).
+    Either way only :func:`end_waiting_session` ends it. A coding-harness
+    session is never left over: it reports each of its turns and stays open
+    between them.
+    """
+    row = await _read_child_row(session_key, session_manager=session_manager)
+    if row is None or not _row_value(row, "spawned_by"):
+        return False
+    if await _ended(row, session_manager=session_manager):
+        return False
+    if await _owed_wake_groups(session_key):
+        return True
+    if is_acp_key(session_key) or _origin_from_session(row).get("kind") == "acp":
+        return False
+    run = await _last_spawned_run(session_key, session_manager=session_manager)
+    return run is not None and str(_row_value(run, "status") or "") not in _LIVE_TASK_STATUSES
+
+
+async def forget_owed_wakes(session_key: str) -> list[str]:
+    """Drop the wakes *session_key* is still owed: it is deleted, or starts over.
+
+    Whatever its children still report is not answered in a conversation
+    that is gone. Returns the groups' task ids.
+    """
+    return await _drop_owed_wakes(session_key, reason=PARENT_ABORTED_REASON)
+
+
 async def _last_spawned_run(session_key: str, *, session_manager: Any) -> Any | None:
     """The ledger row of the newest turn *session_key* ran as the child it is.
 
@@ -2419,9 +2463,11 @@ async def end_waiting_session(
 ) -> str | None:
     """End a subagent that waits for its children, with no turn of its own to end.
 
-    For whatever stops it between turns: ``run_abort`` (you stopped it, or a
-    run above it) and ``SessionManager.kill_session`` (``subagents kill``,
-    or a kill above it). It is reported to its parent as ``cancelled`` by
+    For whatever ends it between turns (:func:`awaits_its_end`): ``run_abort``
+    (you stopped it or a run above it, deleted it or reset its chat),
+    ``SessionManager.kill_session`` (``subagents kill``, or a kill above
+    it), the outbox giving up on its wake (:func:`end_parent_of_dropped_wake`)
+    and the boot sweep. It is reported to its parent as ``cancelled`` by
     *source*, the way a stopped turn would be; that report records the stop
     on its last run's ledger row, drops the wakes it is owed and finishes its
     session (:func:`announce_subagent_completion`). A parent stopped as well

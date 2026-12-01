@@ -144,10 +144,10 @@ async def find_live_descendants(
 
 
 async def _waits_for_its_children(session_manager: Any, session_key: str) -> bool:
-    from agentos.gateway.subagent_announce import waits_for_its_children
+    from agentos.gateway.subagent_announce import awaits_its_end
 
     try:
-        return await waits_for_its_children(session_key, session_manager=session_manager)
+        return await awaits_its_end(session_key, session_manager=session_manager)
     except Exception:
         log.debug("sessions.abort.waiting_check_failed", child=session_key, exc_info=True)
         return False
@@ -161,11 +161,12 @@ async def _walk_descendants(
     """``session_key``'s descendants with a live run, and those waiting for children.
 
     A waiting one is a team coordinator that yielded to children of its own
-    (:func:`agentos.gateway.subagent_announce.waits_for_its_children`):
-    usually no run of its own, but its children are live. The walk goes on
-    through it, so they are stopped, and it is returned so the abort can end
-    it too. One can be both: its yielding turn still closing, or a turn
-    someone else put on it (``subagents steer``).
+    (:func:`agentos.gateway.subagent_announce.awaits_its_end`): usually no
+    run of its own, but its children are live. The walk goes on through it,
+    so they are stopped, and it is returned so the abort can end it too. One
+    can be both: its yielding turn still closing, or a turn someone else put
+    on it (``subagents steer``). A subagent left unreported with no run and
+    no wake to come (the outbox gave up on its wake) is returned with them.
     """
     acp = _acp_manager()
     found: list[str] = []
@@ -358,6 +359,37 @@ async def stop_child_sessions(
     return stopped
 
 
+async def end_session_team(
+    task_runtime: Any,
+    session_manager: Any,
+    session_key: str,
+    *,
+    source: str,
+    reason: str,
+) -> AbortOutcome:
+    """Stop what still works for ``session_key``, which is deleted or starts over.
+
+    The caller has stopped the session's own runs and decides about its own
+    prompts. Its descendants are stopped the way an abort stops them, and
+    nothing of theirs arrives later: the wakes the session is still owed are
+    dropped. A subagent that waited for its children is reported to its
+    parent once, as cancelled by *source*, before its row goes.
+    """
+    from agentos.gateway.subagent_announce import forget_owed_wakes
+
+    outcome = await abort_session_runs(
+        task_runtime,
+        session_key,
+        session_manager=session_manager,
+        source=source,
+        reason=reason,
+        runs=[],
+        own_approvals=False,
+    )
+    await forget_owed_wakes(canonicalize_session_key(session_key))
+    return outcome
+
+
 async def abort_session_runs(
     task_runtime: Any,
     session_key: str,
@@ -367,12 +399,14 @@ async def abort_session_runs(
     reason: str = "user_abort",
     wait_timeout_s: float | None = None,
     runs: list[str] | None = None,
+    own_approvals: bool = True,
 ) -> AbortOutcome:
     """Abort ``session_key``'s runs and its descendants' runs; see the module doc.
 
     ``runs`` are the session's run ids as the caller captured them when the
     abort was asked for; only those are stopped (a turn queued after the abort
-    is not), defaulting to whatever is active now.
+    is not), defaulting to whatever is active now. ``own_approvals=False``
+    leaves the session's own pending prompts to the caller.
     """
     session_key = canonicalize_session_key(session_key)
     publications = task_runtime.terminal_publications
@@ -403,7 +437,9 @@ async def abort_session_runs(
     await _cancel_child_runs(task_runtime, list(reversed(children)), child_runs, acp)
     # After the cancels: a waiter woken by the denial must not get to act on it
     # before its cancellation lands.
-    outcome.approvals_cancelled = _cancel_pending_approvals([session_key, *children])
+    outcome.approvals_cancelled = _cancel_pending_approvals(
+        [session_key, *children] if own_approvals else children
+    )
 
     timeout = ABORT_WAIT_TIMEOUT_S if wait_timeout_s is None else max(0.0, wait_timeout_s)
     deadline = time.monotonic() + timeout

@@ -43,6 +43,7 @@ from agentos.session.models import (
 )
 from agentos.session.naming import normalize_session_name
 from agentos.session.runtime_state import (
+    end_session_team,
     end_waiting_session,
     evict_session_runtime_state,
     session_waits_for_children,
@@ -1009,6 +1010,16 @@ class SessionManager:
         """
         session_key = canonicalize_session_key(session_key)
         await self._cancel_task_runtime(session_key, reason="session_delete")
+        if self._task_runtime is not None:
+            # Whatever worked for it has nobody left to answer to, and a
+            # subagent that waited for its children still owes its parent
+            # its end: both before the row is gone.
+            await end_session_team(
+                session_key,
+                source="session_delete",
+                session_manager=self,
+                task_runtime=self._task_runtime,
+            )
         self._evict_session_runtime_state(session_key)
         await self._storage.delete_session(session_key)
 
