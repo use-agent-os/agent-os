@@ -1665,6 +1665,26 @@ agentos acp doctor
 
 Changes apply after a gateway restart. Read: [`acp-agents.md`](acp-agents.md)
 
+## Setup
+
+```toml
+[setup]
+auto_apply = "operator"        # or "never"
+console_remember_days = 30     # 1-365
+```
+
+`auto_apply` decides what happens to a `propose_setup` request from chat (an agent
+asking to create agents, a team, a chat route, session access). With `"operator"` (the
+default), the operator's own request is **applied at once** and can be undone: the turn
+was started by the operator themself on a proved surface (the desktop app, an unlocked
+web console, the CLI, or a direct message from a channel's `setup_approvers`) and the
+session runs with unrestricted authority (exec without approval, no sandbox, no tool
+policy or restricting ceiling; see `[permissions]` below). Every other request waits for
+approval. `"never"` keeps approval for every change. `console_remember_days` is how long
+a browser you unlocked stays remembered after its last use (sliding); see
+[`web-ui.md`](web-ui.md#remembered-browsers). `[setup]` is operator-only: an agent
+cannot change it. See [`agents.md`](agents.md#set-up-agents-from-chat).
+
 ## Sandbox and Permissions
 
 Inspect or change posture:

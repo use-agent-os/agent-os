@@ -27,7 +27,7 @@ available without `uv tool list` or `pip show`.
 | `agentos config` | Get or set configuration keys (`get`/`set`); `reload [--config PATH]` applies the config file, including the operator-only settings (trading, hooks, tools, permissions, sandbox, auth, safety, workspace, ACP launch and permission settings, MCP servers, `gateway_control`, ...) that neither a file edit nor a restart applies by itself: with a gateway running it applies the file there, with none it records the file's values as approved for the next start. `reload` is refused from an agent's session. |
 | `agentos env` | Read or write `~/.agentos/.env` credentials (`list`/`get`/`set`/`import`/`unset`). |
 | `agentos gateway` | Run and manage the gateway server. |
-| `agentos console` | Print the web console's link; `--unlock` asks the running gateway for a single-use nonce (about two minutes) and carries only that in the link's fragment so the console can approve setup proposals; `--unlock` never opens a browser (`--unlock --open` is refused: a browser's command line would expose the nonce): copy the printed link into your own browser. `--open` alone opens the plain link; `--lock-all` revokes every console session proof. Local gateway and your own terminal only. |
+| `agentos console` | Print the web console's link; `--unlock` asks the running gateway for a single-use nonce (about two minutes) and carries only that in the link's fragment so the console can approve setup proposals; the browser it unlocks is remembered (30 days after its last use) so it needs no second unlock; `--unlock` never opens a browser (`--unlock --open` is refused: a browser's command line would expose the nonce): copy the printed link into your own browser. `--open` alone opens the plain link; `--lock-all` forgets every remembered browser. Local gateway and your own terminal only. |
 | `agentos chat` | Start interactive terminal chat. |
 | `agentos agent` | Run a single automation-friendly agent turn. |
 | `agentos sessions` | List, inspect, rename, pin, resume, abort, delete, or export sessions. |
@@ -1823,8 +1823,12 @@ operator decides it with these RPCs. There is no CLI command for them yet.
 | `setup.proposals.deny` | `id`, `reason?` | `{proposal}` |
 | `operator.unlock.mint` | none | `{nonce, expiresInMs}`: a single-use console unlock nonce (120 s); operator only. What `agentos console --unlock` calls |
 | `operator.unlock.redeem` | `nonce` | `{proof, operator}`: spends the nonce, makes the calling connection the operator's, returns the tab's session proof; refused on a connection recognized as an agent's (`operator.operator_required`; an unbound one is not recognized, so the nonce's secrecy is the protection) or for a spent or expired nonce (`operator.unlock_invalid`) |
-| `operator.session.revoke` | `proof` | `{revoked}`: ends a session proof (the console's **Lock again**) |
+| `operator.session.revoke` | `proof` | `{revoked}`: ends a session proof (the console's **Forget** on its own browser) |
 | `operator.session.revoke_all` | none | `{revoked}`: ends every session proof and unspent nonce; operator only (refused for any agent binding, unbound included). What `agentos console --lock-all` calls |
+| `operator.session.list` | `proof?` (marks the caller's own browser `current`) | `{sessions: [{id, label, createdAt, lastUsedAt, expiresAt, current}], lifetimeDays}`: the remembered browsers, never a proof; operator only (refused for every agent binding, unbound included) |
+| `operator.session.forget` | `id` | `{forgotten}`: ends one remembered browser by the id the list shows; operator only |
+| `operator.session.remember` | `label?` | `{proof, rememberedDays}`: mints a remembered proof for a console unlocked with the pasted secret; operator only |
+| `setup.proposals.revert` | `id` of an applied proposal | `{proposal, restartRequired}`: undoes it now by applying the inverse change, recorded as a proposal with `kind: "revert"` and `revertOf`; the original gets `revertedBy`. Refused with `setup.revert_conflict` (and `details.conflicts`, the paths) when the config changed since, `setup.not_revertable` (not applied, or itself an undo), `setup.already_reverted`. Operator only |
 | `setup.approvers.list` | none | `{codeChannels: [{channel, approvers}]}`: the channel entries that approve with a one-time code and who each may be given one (the console's code card; operator only) |
 | `setup.proposals.code` | `id`, `channel` (an email entry with `setup_approvers`), `approver?` (required when the entry lists several; with one it defaults to that approver) | `{code, command, expiresAt, attempts, channel, approver, proposalId}`: a one-time code for `/approve-setup` on a channel without buttons; it is shown once, is bound to that approver, and a new call voids the old code |
 
@@ -1847,9 +1851,12 @@ unbound until the gateway makes it the operator's:
   connection the gateway does not recognize as an agent's. The console redeems it
   with `operator.unlock.redeem` on its own WebSocket; the gateway makes that
   connection the operator's and returns a **session proof**, a second random value it
-  minted (digest kept in memory, gone when the gateway restarts, revocable with
-  `operator.session.revoke`). The tab keeps the proof in `sessionStorage` and
-  presents it as `auth.operatorProof` when it reconnects. A replayed, expired or
+  minted (only its digest is kept, in the gateway database with a label, created and
+  last-used times: it survives a restart, expires 30 days after its last use
+  (`[setup] console_remember_days`, sliding), and is revocable with
+  `operator.session.revoke` / `forget` or `--lock-all`). The browser keeps the proof in
+  `localStorage` and presents it as `auth.operatorProof` every time it connects, so it
+  is unlocked once, not once per gateway start. A replayed, expired or
   made-up nonce is refused (`operator.unlock_invalid`), as is an agent's connection
   (`operator.operator_required`, and the nonce stays valid for the operator).
   `--unlock` only prints the link (it never opens a browser, and `--unlock --open` is
@@ -1860,7 +1867,8 @@ unbound until the gateway makes it the operator's:
   revokes every session proof.
 - **The operator secret.** Pasting `<state>/wallets/operator.secret` (mode 0600,
   new at every gateway boot) into **Unlock approvals** puts it in the WebSocket
-  `connect` as `auth.operatorSecret`. The secret is never in a URL.
+  `connect` as `auth.operatorSecret`. The secret is never in a URL; the console trades
+  it for a remembered proof (`operator.session.remember`) and drops it.
 
 The console sends either only to the gateway it is served from: a loopback or
 `wss` URL with the page's own host and port, never a user-configured remote or
@@ -1873,8 +1881,10 @@ hello (`hello-ok.auth.operator`) says where the connection stands:
 `process` when `proved` is false and `presented` says whether a secret or proof was
 sent (so the console can tell "unlock it" from "that one is old"). It never holds a
 secret or a proof. A proof is as strong as the file secret and no stronger: a
-same-user process that can read the browser's session storage can use it, until
-the gateway restarts or the tab locks itself.
+same-user process that can read the browser's `localStorage` can use it, until the
+browser is forgotten (**Forget**, `--lock-all`) or has gone unused for the remembered
+period. That is the cost of unlocking once; forget the browser on an account you do
+not trust.
 
 `config.set`, `config.patch`, `config.apply` and the `agents.create|update|delete`
 and `agents.bindings.add|remove` RPCs refuse a write to `agents`, `agents_defaults`,

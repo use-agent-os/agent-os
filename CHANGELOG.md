@@ -6,7 +6,45 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+- **The operator's own setup requests now apply at once.** When you ask an agent in your
+  own chat to set up agents, a team, a chat route or session access, `propose_setup`
+  applies the change immediately (same validation, revision check, doctor gate, provenance
+  and audit as an approval) and the agent tells you what changed, whether a restart is
+  needed and how to undo it. Before, every request waited for an approval card and, in
+  the web console, an unlock link. The gateway decides this when the request is filed, not
+  the agent: the turn must have been started by the operator themself on a proved surface
+  (the desktop app, an unlocked console, the CLI, or a direct message from a
+  `setup_approvers` sender) and the session must run with unrestricted authority (exec
+  without approval, no sandbox, no narrowing tool policy or ceiling). Group chats, other
+  agents, queued, wake, goal, cron and subagent turns, unbound connections and restricted
+  sessions keep the approval card. A change only the console may decide is applied from a
+  console, desktop or CLI turn but still waits when asked from a chat DM. **Behaviour
+  change:** requests that used to wait for you now apply when they qualify; set
+  `[setup] auto_apply = "never"` to keep approval for every change. See
+  [`docs/agents.md`](docs/agents.md#set-up-agents-from-chat).
+- The web console is unlocked **once per browser**, not once per gateway start. The
+  proof `agentos console --unlock` (or the pasted operator secret) buys is kept as a
+  digest in the gateway database, survives restarts and lasts 30 days after its last use
+  (`[setup] console_remember_days`). A remembered browser's storage can be read by any
+  process running as the same OS user; see [`docs/web-ui.md`](docs/web-ui.md#remembered-browsers).
+
 ### Added
+- **Undo for applied setup changes.** `setup.proposals.revert` (operator only) applies the
+  inverse of an applied proposal and records it as a proposal of its own, linked to the
+  original; the agent can ask for the same with `propose_setup(undo=<proposal id>)` and
+  it follows the same auto-apply rules. It is refused, naming the paths
+  (`setup.revert_conflict`), when the config changed since in a way it would overwrite.
+  Undoing a team removes the agents it created and keeps their workspace folders.
+  Migration V021 adds `kind`, `revert_of` and `reverted_by` to `setup_proposals`.
+- **Applied card with Undo** in the web console and the desktop app: what changed, a
+  restart action when one is needed, **Undo**, and the state after it.
+- **Remembered browsers.** Settings › Approvals lists them (this one marked, last used,
+  remembered until) with **Forget**; `operator.session.list|forget|remember`;
+  `agentos console --lock-all` forgets all. Migration V022 adds `operator_proofs`. An
+  agent's connection can neither present, list nor forget a proof.
+- `[setup]` config section (`auto_apply = "operator" | "never"`, `console_remember_days`),
+  operator-only.
 - Setup approval cards in the web console and the desktop app. A setup proposal an
   agent filed shows as a card in the chat that asked, in the Inbox (web) and in
   Needs you (desktop): the agent's summary as untrusted plain text, risk notes,
