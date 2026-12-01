@@ -36,6 +36,9 @@ _ERROR_CODES: dict[str, str] = {
     "too_many_pending": "setup.too_many_pending",
     "invalid_status": "setup.invalid_status",
     "console_required": "setup.console_required",
+    "revert_conflict": "setup.revert_conflict",
+    "not_revertable": "setup.not_revertable",
+    "already_reverted": "setup.already_reverted",
 }
 
 
@@ -138,3 +141,16 @@ async def _handle_setup_proposals_deny(params: dict | None, ctx: RpcContext) -> 
         raise ValueError("params.reason must be a string")
     proposal = await _run(lambda s: s.deny(proposal_id, reason=reason, decider=decider))
     return {"proposal": proposal}
+
+
+@_d.method("setup.proposals.revert")
+async def _handle_setup_proposals_revert(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
+    """Undo an applied proposal now (the inverse change). Params: ``id`` of the applied one.
+
+    Refused with ``setup.revert_conflict`` (and the paths) when the config changed since in
+    a way the undo would overwrite. The undo is recorded as a proposal of its own.
+    """
+    decider = require_operator(ctx, "Undoing a setup proposal")
+    proposal_id = proposal_id_param(params)
+    proposal = await _run(lambda s: s.revert(proposal_id, decider=decider))
+    return {"proposal": proposal, "restartRequired": bool(proposal["result"]["restartRequired"])}

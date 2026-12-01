@@ -68,8 +68,8 @@ def test_the_tool_is_registered_deferred_and_hidden_from_subagents() -> None:
 
     assert spec is not None
     assert spec.spec.defer_loading is True
-    assert set(spec.spec.parameters) == {"summary", "changes"}
-    assert spec.spec.required == ["summary", "changes"]
+    assert set(spec.spec.parameters) == {"summary", "changes", "undo"}
+    assert spec.spec.required == []
     items = spec.spec.parameters["changes"]["items"]
     assert items["properties"]["op"]["enum"] == list(OPERATION_NAMES)
     assert items["additionalProperties"] is False

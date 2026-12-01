@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Any
 
@@ -28,6 +28,7 @@ from agentos.tools.types import (
     SUBAGENT_TOOL_DENY,
     CallerKind,
     InteractionMode,
+    OperatorOrigin,
     ToolAuthority,
     ToolContext,
 )
@@ -65,10 +66,16 @@ class RouteRuntimeState:
 
     channel_admission: ChannelAdmission | None = None
     channel_admission_validator: Callable[[ChannelAdmission], bool] | None = None
+    #: Set where the gateway admits a turn the operator started themself
+    #: (``rpc_sessions`` for a proved connection, ``channel_dispatch`` for an approver's
+    #: direct message). Never persisted and never carried to a derived turn: see
+    #: :func:`without_operator_origin`.
+    operator_origin: OperatorOrigin | None = None
 
     def clear_channel_admission(self) -> None:
         self.channel_admission = None
         self.channel_admission_validator = None
+        self.operator_origin = None
 
 
 @dataclass(frozen=True)
@@ -115,6 +122,25 @@ class RouteEnvelope:
             workspace_strict=workspace_strict,
             default_elevated=default_elevated,
         )
+
+
+def without_operator_origin(envelope: RouteEnvelope) -> RouteEnvelope:
+    """*envelope* for a turn the runtime derives: same route, no operator origin.
+
+    A wake, a goal continuation, a ``sessions_send`` and any other turn queued on a
+    session reuse that session's cached envelope; none of them is the operator's own
+    turn, whoever started the session.
+    """
+    state = envelope.runtime_state
+    if state.operator_origin is None:
+        return envelope
+    return replace(
+        envelope,
+        runtime_state=RouteRuntimeState(
+            channel_admission=state.channel_admission,
+            channel_admission_validator=state.channel_admission_validator,
+        ),
+    )
 
 
 def _agent_id(agent_id: str | None, session_key: str) -> str:
@@ -474,6 +500,11 @@ def tool_context_from_envelope(
         # with more than that context had. Applied here and again after the
         # config policy layers in resolve_runtime_tool_surface.
         authority_ceiling=authority_from_metadata(envelope.metadata),
+        operator_origin=(
+            envelope.runtime_state.operator_origin
+            if caller_kind in {CallerKind.WEB, CallerKind.CLI, CallerKind.CHANNEL}
+            else None
+        ),
     )
     ctx = apply_authority_ceiling(ctx)
     if caller_kind is CallerKind.CRON:

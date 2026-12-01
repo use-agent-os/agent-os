@@ -38,6 +38,8 @@ OPERATOR_ONLY_CONFIG_ROOTS: tuple[str, ...] = (
     # Tool allow/deny, the HTTP tools.invoke surface, SSRF exceptions.
     "tools",
     "permissions",
+    # Whether an agent's setup change applies at once or waits for approval.
+    "setup",
     "sandbox",
     "auth",
     "safety",

@@ -324,6 +324,22 @@ class PermissionsConfig(BaseModel):
     cron_default_mode: Literal["off", "bypass", "full"] = "bypass"
 
 
+class SetupConfig(BaseModel):
+    """How the operator's own setup requests from chat are decided (``[setup]``).
+
+    ``auto_apply = "operator"`` applies a ``propose_setup`` change at once when the
+    operator started the turn themself on a proved surface and the session runs with
+    unrestricted authority; every other request waits for approval. ``"never"`` keeps
+    approval for every change. ``console_remember_days`` is how long a browser the
+    operator unlocked stays remembered without being used (sliding).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    auto_apply: Literal["operator", "never"] = "operator"
+    console_remember_days: int = Field(default=30, ge=1, le=365)
+
+
 class TaskRuntimeConfig(BaseModel):
     """Server-side task-runtime queue settings."""
 
@@ -3242,6 +3258,7 @@ class GatewayConfig(BaseSettings):
     rate_limit: RateLimitConfig = Field(default_factory=RateLimitConfig)
     tools: ToolsConfig = Field(default_factory=ToolsConfig)
     permissions: PermissionsConfig = Field(default_factory=PermissionsConfig)
+    setup: SetupConfig = Field(default_factory=SetupConfig)
     task_runtime: TaskRuntimeConfig = Field(default_factory=TaskRuntimeConfig)
     skills: SkillsConfig = Field(default_factory=SkillsConfig)
     llm: LlmProviderConfig = Field(default_factory=LlmProviderConfig)

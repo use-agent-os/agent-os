@@ -485,6 +485,26 @@ class AgentSurface:
             return None
         return AgentBinding(via="unbound")
 
+    def _operator_via(
+        self,
+        auth_params: dict[str, Any] | None,
+        *,
+        remote_operator: bool,
+        file_secret: bool,
+    ) -> str | None:
+        """Which proof :meth:`bind` accepted, for a connection it found to be the operator's."""
+        params = auth_params if isinstance(auth_params, dict) else {}
+        secret = params.get("operatorSecret")
+        if self._is_spawn_secret(secret):
+            return "desktop"
+        if remote_operator:
+            return "remote"
+        if file_secret and self.is_operator(secret):
+            return "file"
+        if file_secret and self.is_session_proof(params.get("operatorProof")):
+            return "proof"
+        return None
+
     def attach(
         self,
         access: AccessContext,
@@ -507,7 +527,14 @@ class AgentSurface:
             file_secret=file_secret,
         )
         if binding is None:
-            return access
+            return replace(
+                access,
+                operator_via=self._operator_via(
+                    auth_params,
+                    remote_operator=_token_proved_remotely(access, peer_ip),
+                    file_secret=file_secret,
+                ),
+            )
         log.debug(
             "agent_surface.bound",
             via=binding.via,

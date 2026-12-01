@@ -1252,6 +1252,40 @@ def _warn_missing_mention_hook(channel: Any) -> None:
     )
 
 
+def _is_direct_message(msg: IncomingMessage, session_key: str) -> bool:
+    """A positive direct-message signal: the adapter said so and the session key is direct.
+
+    A Slack multi-person DM, or a message with no ``is_group`` at all, is not one.
+    """
+    from agentos.session.keys import derive_chat_type
+
+    return (msg.metadata or {}).get("is_group") is False and derive_chat_type(
+        session_key
+    ) == "direct"
+
+
+def _mark_operator_dm(
+    channel: Any, msg: IncomingMessage, session_key: str, route_envelope: Any
+) -> None:
+    """Record on an admitted turn that a listed ``setup_approvers`` sender sent it in a DM."""
+    from agentos.gateway.setup_channels import get_setup_channel_approvals
+    from agentos.tools.types import OperatorOrigin
+
+    approvals = get_setup_channel_approvals()
+    name = _channel_config_name(channel)
+    sender = str(msg.sender_id or "")
+    if (
+        approvals is None
+        or not name
+        or not _is_direct_message(msg, session_key)
+        or not approvals.is_approver(name, sender)
+    ):
+        return
+    route_envelope.runtime_state.operator_origin = OperatorOrigin(
+        surface="channel_dm", via="setup_approvers", channel=name, sender_id=sender
+    )
+
+
 def _should_skip_unmentioned(
     channel: Any,
     msg: IncomingMessage,
@@ -1259,6 +1293,23 @@ def _should_skip_unmentioned(
     route_envelope: Any | None = None,
 ) -> bool:
     """Return True when channel policy says to skip this inbound message.
+
+    An admitted direct message from a ``setup_approvers`` sender also marks the route as
+    the operator's own (:func:`_mark_operator_dm`).
+    """
+    skip = _channel_policy_skips(channel, msg, session_key, route_envelope)
+    if not skip and route_envelope is not None:
+        _mark_operator_dm(channel, msg, session_key, route_envelope)
+    return skip
+
+
+def _channel_policy_skips(
+    channel: Any,
+    msg: IncomingMessage,
+    session_key: str,
+    route_envelope: Any | None = None,
+) -> bool:
+    """The channel's access and mention policy; see :func:`_should_skip_unmentioned`.
 
     Adapters that declare ``ChannelAccessPolicy`` can choose closed groups,
     open groups, or mention-only groups. Mention-only groups still fail closed
@@ -1983,7 +2034,6 @@ async def _answer_setup_code_command(
     with no ``is_group`` at all, is not.
     """
     from agentos.gateway.setup_channels import get_setup_channel_approvals, mentions_command
-    from agentos.session.keys import derive_chat_type
 
     text = msg.content or ""
     approvals = get_setup_channel_approvals()
@@ -1994,9 +2044,7 @@ async def _answer_setup_code_command(
         # message itself carries on; the code in it is dead.
         approvals.void_leaked_codes(_channel_config_name(channel), text)
         return False
-    is_dm = (msg.metadata or {}).get("is_group") is False and derive_chat_type(
-        session_key
-    ) == "direct"
+    is_dm = _is_direct_message(msg, session_key)
     name = _channel_config_name(channel)
     sender = str(msg.sender_id or "")
     admitted = False

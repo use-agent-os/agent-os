@@ -236,11 +236,15 @@ class TestAttach:
         ctx = RpcContext(conn_id="c", access=access)
         assert agent_binding(ctx) == access.agent
 
-    def test_operator_access_is_left_alone(self, surface: AgentSurface) -> None:
+    def test_operator_access_gets_no_binding_and_says_how_it_proved(
+        self, surface: AgentSurface
+    ) -> None:
         surface.set_operator_secret("s3cret")
         access = _access()
-        assert surface.attach(access, {"operatorSecret": "s3cret"}) is access
-        assert agent_binding(RpcContext(conn_id="c", access=access)) is None
+        proved = surface.attach(access, {"operatorSecret": "s3cret"})
+        assert proved.agent is None
+        assert proved.operator_via == "desktop"
+        assert agent_binding(RpcContext(conn_id="c", access=proved)) is None
         assert agent_binding(object()) is None
 
 
@@ -251,7 +255,7 @@ class TestRemoteToken:
     @pytest.mark.parametrize("peer", ["192.168.1.20", "172.30.0.5", "203.0.113.7", "2001:db8::1"])
     def test_remote_token_is_the_operator(self, surface: AgentSurface, peer: str) -> None:
         access = _access()
-        assert surface.attach(access, {}, peer_ip=peer) is access
+        assert surface.attach(access, {}, peer_ip=peer).agent is None
 
     @pytest.mark.parametrize(
         "peer",
@@ -283,7 +287,7 @@ class TestRemoteToken:
         # The app reconnecting while an agent shell runs is still the user.
         with surface.exec_window("agent:x"):
             access = _access()
-            assert surface.attach(access, {}, peer_ip="192.168.1.20") is access
+            assert surface.attach(access, {}, peer_ip="192.168.1.20").agent is None
             local = surface.attach(_access(), {}, peer_ip="127.0.0.1")
             assert local.agent is not None and local.agent.via == "window"
 

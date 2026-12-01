@@ -500,6 +500,117 @@ _APPLIERS: dict[str, Any] = {
 }
 
 
+# ── Undo: the inverse of an applied diff ─────────────────────────────────────
+
+
+def _agent_dumps(config: GatewayConfig) -> dict[str, dict[str, Any]]:
+    return {entry.id: entry.model_dump(mode="json") for entry in config.agents}
+
+
+def _rules_by_match(config: GatewayConfig) -> dict[str, AgentBinding]:
+    return {_match_key(b.match.model_dump(exclude_none=True)): b for b in config.bindings}
+
+
+def revert_conflicts(config: GatewayConfig, changes: list[dict[str, Any]]) -> list[str]:
+    """What stops *changes* (an applied diff) being undone: every row the config left.
+
+    A row can be undone only while the config still holds exactly its *after* value;
+    when something else changed it since, undoing would overwrite that change. Each
+    entry names the path and says what happened to it. Empty means it can be undone.
+    """
+    agents = _agent_dumps(config)
+    rules = _rules_by_match(config)
+    access = config.session_access.model_dump(mode="json")
+    found: list[str] = []
+    for row in changes:
+        kind, _, rest = str(row["path"]).partition(".")
+        after = row.get("after")
+        if kind == "agents":
+            agent_id, _, field_name = rest.partition(".")
+            current = agents.get(agent_id)
+            if not field_name:
+                if current != after:
+                    found.append(f"agents.{agent_id} was changed or removed since")
+            elif current is None or current.get(field_name) != after:
+                found.append(f"agents.{agent_id}.{field_name} was changed since")
+        elif kind == "bindings":
+            wire = after if after is not None else row.get("before")
+            key = _match_key(dict((wire or {}).get("match") or {}))
+            rule = rules.get(key)
+            if after is None:
+                if rule is not None:
+                    found.append(f"bindings.{rest} was added again since")
+            elif rule is None or _rule_wire(rule) != after:
+                found.append(f"bindings.{rest} was changed or removed since")
+        elif kind == "session_access":
+            if access.get(rest) != after:
+                found.append(f"session_access.{rest} was changed since")
+        else:
+            found.append(f"{row['path']} is not something an undo can restore")
+    return found
+
+
+def created_agent_ids(changes: list[dict[str, Any]]) -> list[str]:
+    """Agents the diff added (``agents.<id>`` rows with no *before*), in order."""
+    return [
+        str(row["path"]).split(".", 1)[1]
+        for row in changes
+        if str(row["path"]).startswith("agents.")
+        and "." not in str(row["path"]).split(".", 1)[1]
+        and row.get("before") is None
+    ]
+
+
+async def apply_revert(registry: AgentRegistry, changes: list[dict[str, Any]]) -> list[str]:
+    """Undo *changes* (an applied diff) on *registry*; returns the agent ids it removed.
+
+    The caller checks :func:`revert_conflicts` first and runs this in a batch. Routes go
+    first (the ones the change added, then the ones it removed), then agent fields and
+    session access, then the agents it created. A removed agent's workspace stays on disk.
+    """
+    removed: list[str] = []
+    for row in changes:
+        if not str(row["path"]).startswith("bindings."):
+            continue
+        before, after = row.get("before"), row.get("after")
+        if after is not None:
+            await registry.remove_bindings(match=dict(after["match"]))
+        if before is not None:
+            await registry.add_binding(
+                agent_id=before["agent_id"],
+                match=dict(before["match"]),
+                comment=before.get("comment"),
+                force=True,
+            )
+    access: dict[str, Any] = {}
+    for row in changes:
+        kind, _, rest = str(row["path"]).partition(".")
+        if kind == "session_access":
+            access[rest] = row.get("before")
+        elif kind == "agents" and "." in rest:
+            agent_id, _, field_name = rest.partition(".")
+            await registry.update_agent(agent_id, **{field_name: row.get("before")})
+    if access:
+        await registry.set_session_access(access)
+    for agent_id in reversed(created_agent_ids(changes)):
+        await registry.delete_agent(agent_id)
+        removed.append(agent_id)
+    return removed
+
+
+def revert_requires_console(
+    before: GatewayConfig, after: GatewayConfig, *, requester: Requester
+) -> bool:
+    """Whether undoing is itself a change only the console may decide from a chat."""
+    me = requester.agent_id
+    if requires_console(before, after, [], requester=requester):
+        return True
+    if _session_access_risks(before, after):
+        return True
+    old, new = _agent_dumps(before), _agent_dumps(after)
+    return old.get(me) != new.get(me) and me in old
+
+
 # ── Diff and risk notes ──────────────────────────────────────────────────────
 
 

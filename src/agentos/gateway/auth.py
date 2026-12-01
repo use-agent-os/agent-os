@@ -40,6 +40,11 @@ class AccessContext:
     # ``gateway.agent_surface``). Read by handlers whose answer depends on
     # who is asking — the trading guardrails — never by admission itself.
     agent: AgentBinding | None = None
+    # How a connection with no agent binding proved the operator: ``desktop`` (the
+    # spawn secret), ``file`` (the operator file), ``proof`` (a console session
+    # proof, or an unlock just redeemed) or ``remote`` (the gateway token from
+    # another machine). Set by ``AgentSurface.attach``; ``None`` when not proved.
+    operator_via: str | None = None
 
 
 def denied_access(surface: ConnectionSurface = ConnectionSurface.CONTROL) -> AccessContext:

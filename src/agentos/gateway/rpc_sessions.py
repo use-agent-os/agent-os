@@ -72,6 +72,7 @@ from agentos.session.keys import canonicalize_session_key, normalize_agent_id, p
 from agentos.session.naming import normalize_session_name
 from agentos.session.runtime_state import evict_session_runtime_state
 from agentos.session.terminal_reply import build_terminal_reply, sanitize_agent_error
+from agentos.tools.types import OperatorOrigin
 
 _d = get_dispatcher()
 log = structlog.get_logger(__name__)
@@ -193,6 +194,34 @@ def _trusted_elevated_hint(ctx: RpcContext, source_hint: dict[str, Any]) -> str 
             return None
         return value
     return None
+
+
+def _operator_origin(ctx: RpcContext, source_hint: dict[str, Any]) -> OperatorOrigin | None:
+    """The proved operator behind this ``sessions.send``, or ``None``.
+
+    Only an admitted Control connection with no agent binding that the gateway saw
+    prove the operator (``AccessContext.operator_via``) is the operator's own. Any
+    agent binding, ``unbound`` included, and any connection that proved nothing is not,
+    whatever ``_source`` claims.
+    """
+    from agentos.gateway.agent_surface import agent_binding
+
+    access = ctx.access
+    via = getattr(access, "operator_via", None)
+    if (
+        not access.admitted
+        or access.surface is not ConnectionSurface.CONTROL
+        or agent_binding(ctx) is not None
+        or not via
+    ):
+        return None
+    if via == "desktop":
+        surface = "desktop"
+    elif source_hint.get("caller_kind") == "cli" or source_hint.get("channel_kind") == "cli":
+        surface = "cli"
+    else:
+        surface = "console"
+    return OperatorOrigin(surface=surface, via=str(via))
 
 
 def _normalize_session_send_source_hint(params: dict[str, Any]) -> dict[str, Any]:
@@ -1272,6 +1301,7 @@ async def _sessions_send_impl(params: dict | None, ctx: RpcContext) -> dict:
     elevated_hint = _trusted_elevated_hint(ctx, source_hint)
     if elevated_hint is not None:
         route_envelope.metadata["elevated"] = elevated_hint
+    route_envelope.runtime_state.operator_origin = _operator_origin(ctx, source_hint)
 
     capture_controls = _normalize_memory_capture_controls(params)
     input_provenance = capture_controls["input_provenance"]

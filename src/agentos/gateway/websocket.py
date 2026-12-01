@@ -1324,7 +1324,7 @@ def _grant_operator(conn: WsConnection) -> None:
 
     Only ``operator.unlock.redeem`` calls this, after it has spent a nonce.
     """
-    conn.access = replace(conn.access, agent=None)
+    conn.access = replace(conn.access, agent=None, operator_via="proof")
 
 
 # ---------------------------------------------------------------------------

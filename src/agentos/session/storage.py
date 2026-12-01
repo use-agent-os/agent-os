@@ -410,7 +410,7 @@ ON subagent_wakes(state, next_attempt_at)
 
 # Setup proposals an agent filed for the operator to approve (agents/setup_ops.py,
 # gateway/setup_proposals.py). Same DDL as migrations/V019__setup_proposals.py plus
-# V020's ``requires_console`` column.
+# V020's ``requires_console`` column and V021's ``kind`` / ``revert_of`` / ``reverted_by``.
 # JSON columns hold the operations, the diff, the risk notes, the requester, the
 # decider and the result; ``content_hash`` is what an approval must present.
 _CREATE_SETUP_PROPOSALS = """
@@ -425,6 +425,9 @@ CREATE TABLE IF NOT EXISTS setup_proposals (
     requester TEXT NOT NULL DEFAULT '{}',
     requester_agent_id TEXT NOT NULL DEFAULT '',
     requires_console INTEGER NOT NULL DEFAULT 0,
+    kind TEXT NOT NULL DEFAULT 'proposal',
+    revert_of TEXT,
+    reverted_by TEXT,
     base_revision TEXT NOT NULL,
     content_hash TEXT NOT NULL,
     created_at INTEGER NOT NULL,
@@ -452,6 +455,9 @@ _SETUP_PROPOSAL_COLUMNS = (
     "requester",
     "requester_agent_id",
     "requires_console",
+    "kind",
+    "revert_of",
+    "reverted_by",
     "base_revision",
     "content_hash",
     "created_at",
@@ -461,6 +467,26 @@ _SETUP_PROPOSAL_COLUMNS = (
     "result",
     "updated_at",
 )
+_CREATE_IDX_SETUP_PROPOSALS_REVERT = """
+CREATE INDEX IF NOT EXISTS idx_setup_proposals_revert_of
+ON setup_proposals(revert_of)
+"""
+
+# Browsers the operator unlocked and the gateway remembers (gateway/operator_proofs.py).
+# Same DDL as migrations/V022__operator_proofs.py. Only the SHA-256 of a proof is stored.
+_CREATE_OPERATOR_PROOFS = """
+CREATE TABLE IF NOT EXISTS operator_proofs (
+    id TEXT PRIMARY KEY,
+    digest TEXT NOT NULL UNIQUE,
+    label TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+)
+"""
+
+_OPERATOR_PROOF_COLUMNS = ("id", "digest", "label", "created_at", "last_used_at", "expires_at")
+
 _SETUP_PROPOSAL_JSON_COLUMNS = frozenset(
     {"operations", "changes", "risks", "affected", "requester", "decided_by", "result"}
 )
@@ -703,6 +729,7 @@ class SessionStorage:
         await self._conn.execute(_CREATE_IDX_SUBAGENT_WAKES_DUE)
         await self._conn.execute(_CREATE_SETUP_PROPOSALS)
         await self._conn.execute(_CREATE_IDX_SETUP_PROPOSALS_STATUS)
+        await self._conn.execute(_CREATE_OPERATOR_PROOFS)
         await self._conn.execute(_CREATE_MEMORY_DURABLE_RECEIPTS)
         await self._conn.execute(_CREATE_IDX_MEMORY_DURABLE_RECEIPTS_SESSION)
         # FTS5 full-text search index + auto-sync triggers
@@ -724,6 +751,7 @@ class SessionStorage:
         await self._migrate_session_project_id_column()
         await self._migrate_session_pinned_at_column()
         await self._migrate_setup_proposals_requires_console_column()
+        await self._migrate_setup_proposals_revert_columns()
         await self._conn.execute(_CREATE_IDX_SESSIONS_PROJECT)
         async with self._conn.execute("PRAGMA table_info(sessions)") as cur:
             session_columns = {row[1] for row in await cur.fetchall()}
@@ -921,6 +949,23 @@ class SessionStorage:
                 "ALTER TABLE setup_proposals ADD COLUMN requires_console INTEGER NOT NULL DEFAULT 0"
             )
             await self._conn.commit()
+
+    async def _migrate_setup_proposals_revert_columns(self) -> None:
+        """Idempotently add ``kind``, ``revert_of`` and ``reverted_by`` (V021)."""
+        assert self._conn is not None
+        async with self._conn.execute("PRAGMA table_info(setup_proposals)") as cur:
+            columns = [row[1] for row in await cur.fetchall()]
+        if not columns:
+            return
+        for name, ddl in (
+            ("kind", "kind TEXT NOT NULL DEFAULT 'proposal'"),
+            ("revert_of", "revert_of TEXT"),
+            ("reverted_by", "reverted_by TEXT"),
+        ):
+            if name not in columns:
+                await self._conn.execute(f"ALTER TABLE setup_proposals ADD COLUMN {ddl}")
+        await self._conn.execute(_CREATE_IDX_SETUP_PROPOSALS_REVERT)
+        await self._conn.commit()
 
     async def _migrate_session_pinned_at_column(self) -> None:
         """Idempotently add the pin timestamp column to sessions."""
@@ -1980,6 +2025,76 @@ class SessionStorage:
         )
         await self.conn.commit()
         return bool(cur.rowcount)
+
+    async def find_setup_revert(self, original_id: str) -> dict[str, Any] | None:
+        """The live revert of *original_id*: pending, approved or applied; ``None`` if none."""
+
+        async with self.conn.execute(
+            f"SELECT {', '.join(_SETUP_PROPOSAL_COLUMNS)} FROM setup_proposals "
+            "WHERE revert_of = ? AND status IN ('pending', 'approved', 'applied') "
+            "ORDER BY created_at DESC LIMIT 1",
+            (original_id,),
+        ) as cur:
+            row = await cur.fetchone()
+        return _setup_proposal_row(row) if row is not None else None
+
+    @_serialized_write
+    async def mark_setup_reverted(self, original_id: str, revert_id: str, now_ms: int) -> bool:
+        """Record that *revert_id* undid *original_id*; ``False`` if it was already undone."""
+
+        cur = await self.conn.execute(
+            "UPDATE setup_proposals SET reverted_by = ?, updated_at = ? "
+            "WHERE id = ? AND status = 'applied' AND reverted_by IS NULL",
+            (revert_id, now_ms, original_id),
+        )
+        await self.conn.commit()
+        return bool(cur.rowcount)
+
+    # ── Operator proofs (remembered consoles) ────────────────────────────────
+
+    @_serialized_write
+    async def insert_operator_proof(self, record: dict[str, Any]) -> None:
+        await self.conn.execute(
+            f"INSERT INTO operator_proofs ({', '.join(_OPERATOR_PROOF_COLUMNS)}) "
+            f"VALUES ({', '.join('?' for _ in _OPERATOR_PROOF_COLUMNS)})",
+            [record[name] for name in _OPERATOR_PROOF_COLUMNS],
+        )
+        await self.conn.commit()
+
+    async def list_operator_proofs(self) -> list[dict[str, Any]]:
+        async with self.conn.execute(
+            f"SELECT {', '.join(_OPERATOR_PROOF_COLUMNS)} FROM operator_proofs "
+            "ORDER BY created_at, id"
+        ) as cur:
+            rows = await cur.fetchall()
+        return [dict(zip(_OPERATOR_PROOF_COLUMNS, tuple(row), strict=True)) for row in rows]
+
+    @_serialized_write
+    async def touch_operator_proof(self, proof_id: str, last_used_at: int, expires_at: int) -> None:
+        await self.conn.execute(
+            "UPDATE operator_proofs SET last_used_at = ?, expires_at = ? WHERE id = ?",
+            (last_used_at, expires_at, proof_id),
+        )
+        await self.conn.commit()
+
+    @_serialized_write
+    async def delete_operator_proof(self, proof_id: str) -> bool:
+        cur = await self.conn.execute("DELETE FROM operator_proofs WHERE id = ?", (proof_id,))
+        await self.conn.commit()
+        return bool(cur.rowcount)
+
+    @_serialized_write
+    async def delete_operator_proofs(self, *, expired_before: int | None = None) -> int:
+        """Delete every proof, or only those that expired before *expired_before*."""
+
+        if expired_before is None:
+            cur = await self.conn.execute("DELETE FROM operator_proofs")
+        else:
+            cur = await self.conn.execute(
+                "DELETE FROM operator_proofs WHERE expires_at <= ?", (expired_before,)
+            )
+        await self.conn.commit()
+        return int(cur.rowcount or 0)
 
     # ── Transcript CRUD ──────────────────────────────────────────────────────
 

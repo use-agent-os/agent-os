@@ -34,7 +34,7 @@ from agentos import run_kinds
 from agentos.engine.outcome import completed_outcome, outcome_from_error
 from agentos.engine.steering import SteeringMessage, bind_steering
 from agentos.engine.turn_progress import TurnStopSignal, bind_turn_stop_signal
-from agentos.gateway.routing import RouteEnvelope, SourceKind
+from agentos.gateway.routing import RouteEnvelope, SourceKind, without_operator_origin
 from agentos.gateway.session_lifecycle import TaskLifecycleEvent, TaskLifecycleListener
 from agentos.gateway.terminal_events import TerminalPublications, runtime_terminal_frame
 from agentos.gateway.turn_recovery_route import route_snapshot
@@ -938,6 +938,9 @@ class TaskRuntime:
         authority: ToolAuthority | None = None,
     ) -> TaskHandle:
         cached = self._last_envelope_by_session.get(session_key)
+        if cached is not None:
+            # A turn the runtime sends is derived work, never the operator's own.
+            cached = without_operator_origin(cached)
         if authority is not None:
             # Built from the target's route (reply target, channel admission)
             # but not its authority: the cached envelope's elevation is the
