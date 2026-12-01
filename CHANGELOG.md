@@ -30,6 +30,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   ([#4115](https://github.com/use-agent-os/agent-os/issues/4115)).
 
 ### Added
+- **A new team's coordinator runs the whole team at once.** `agentos agents team create`
+  (preset or `--roles`) and `team.create` from chat set the coordinator's
+  `subagents.max_concurrent_children` to its number of specialists (3 for the preset, 5 for a
+  CMO with five specialists) instead of the default 2, bounded by the gateway's child-run cap
+  (`task_runtime.max_nested_concurrency + max_concurrency - subagents.subagent_reserved_slots`,
+  6 by default). When the cap bounds a team, the setup card and the CLI say so and name the
+  keys; when the default lane already allows the whole team, nothing is written. Agents that
+  existed before are not changed, and Undo removes the setting with the team. The docs now
+  name `acp.permission_mode = "approve-reads"` as the low-noise ACP mode for your own team.
+  See [`docs/agents.md`](docs/agents.md#the-whole-team-at-once)
+  ([#4125](https://github.com/use-agent-os/agent-os/issues/4125)).
 - **Custom agent teams from chat.** `team.create` in `propose_setup` takes `roles`: 2 to 12
   roles, each with an id and optional name, description, persona, instructions, skills, model
   and avatar. The coordinator (the first role, or `coordinator`) may hand work to every other

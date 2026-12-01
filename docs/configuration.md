@@ -1367,7 +1367,11 @@ The delegation block never lists the built-in `main`. See [Agents](agents.md#age
 At most `[subagents] max_concurrent_children` (default `2`; `0` = no
 per-parent limit) children of one parent session run at once; further spawns
 wait in spawn order. An agent's own `subagents.max_concurrent_children`
-overrides it.
+overrides it. `agentos agents team create` and `team.create` from chat set it
+on the new coordinator to its number of specialists, at most
+`max_nested_concurrency + max_concurrency - subagent_reserved_slots` (the most
+child runs the pools below hold at once; 6 by default). See
+[Agents](agents.md#the-whole-team-at-once).
 
 Child runs (subagents, ACP harness runs) have a pool of their own on top of
 the shared one: `[task_runtime] max_nested_concurrency` (default: the value of

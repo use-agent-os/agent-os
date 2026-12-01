@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from importlib.resources import files
 from pathlib import Path
 
-from agentos.gateway.config import AgentEntryConfig, AgentSubagentDefaults
+from agentos.gateway.config import AgentEntryConfig, AgentSubagentDefaults, GatewayConfig
 from agentos.identity.bootstrap import (
     CORE_BOOTSTRAP_TEMPLATE_FILENAMES,
     ONE_SHOT_BOOTSTRAP_FILENAME,
@@ -666,9 +666,78 @@ def member_template(member: TeamMember, members: list[TeamMember]) -> RoleTempla
     return load_role(member.role)
 
 
-def team_entries(members: list[TeamMember]) -> list[AgentEntryConfig]:
-    """Config entries for *members*: the coordinator delegates, specialists do not."""
+def child_run_slots(config: GatewayConfig) -> int:
+    """The most child runs (subagents, ACP harness runs) the gateway runs at once.
+
+    The nested pool (``task_runtime.max_nested_concurrency``, default
+    ``max_concurrency``) plus the shared slots children may take (``max_concurrency``
+    less ``subagent_reserved_slots``, which the runtime clamps to ``max_concurrency - 1``).
+    """
+    shared = config.task_runtime.max_concurrency
+    nested = config.task_runtime.max_nested_concurrency or shared
+    reserved = min(config.subagents.subagent_reserved_slots, shared - 1)
+    return nested + shared - reserved
+
+
+@dataclass(frozen=True)
+class TeamParallelism:
+    """How many specialists a new team's coordinator runs at once, and why."""
+
+    specialists: int
+    slots: int
+    """:func:`child_run_slots` of the gateway the team is created on."""
+    limit: int
+    """``min(specialists, slots)``: what the coordinator can actually run at once."""
+    setting: int | None
+    """The coordinator's ``subagents.max_concurrent_children``; ``None`` when the
+    gateway-wide ``[subagents] max_concurrent_children`` already allows *limit*."""
+
+    @property
+    def throttled(self) -> bool:
+        return self.limit < self.specialists
+
+    def note(self, coordinator: str) -> str | None:
+        """What the gateway cap costs this team, or ``None`` when it costs nothing."""
+        if not self.throttled:
+            return None
+        return (
+            f"{coordinator} runs {self.limit} of its {self.specialists} specialists at once: "
+            f"the gateway runs at most {self.slots} subagent runs at a time "
+            "(task_runtime.max_concurrency, task_runtime.max_nested_concurrency, "
+            "subagents.subagent_reserved_slots)"
+        )
+
+
+def team_parallelism(specialists: int, config: GatewayConfig) -> TeamParallelism:
+    """Let a coordinator run its *specialists* all at once, as far as the gateway allows.
+
+    Never lowers what the per-parent lane an agent gets by default already
+    allows (``agents_defaults.subagents.max_concurrent_children``, else
+    ``[subagents] max_concurrent_children``, ``0`` = no limit), so an owner who
+    raised it keeps their value.
+    """
+    slots = child_run_slots(config)
+    limit = max(1, min(specialists, slots))
+    defaults = config.agents_defaults.subagents
+    default = (
+        defaults.max_concurrent_children
+        if defaults is not None and defaults.max_concurrent_children is not None
+        else config.subagents.max_concurrent_children
+    )
+    setting = None if default == 0 or default >= limit else limit
+    return TeamParallelism(specialists=specialists, slots=slots, limit=limit, setting=setting)
+
+
+def team_entries(
+    members: list[TeamMember], *, parallelism: TeamParallelism | None = None
+) -> list[AgentEntryConfig]:
+    """Config entries for *members*: the coordinator delegates, specialists do not.
+
+    With *parallelism*, the coordinator's ``subagents.max_concurrent_children``
+    is set to :attr:`TeamParallelism.setting`.
+    """
     specialists = [m.agent_id for m in members if not m.is_coordinator]
+    max_children = parallelism.setting if parallelism is not None else None
     entries: list[AgentEntryConfig] = []
     for member in members:
         is_coordinator = member.is_coordinator
@@ -690,6 +759,7 @@ def team_entries(members: list[TeamMember]) -> list[AgentEntryConfig]:
                 subagents=AgentSubagentDefaults(
                     allow_agents=list(specialists) if is_coordinator else [],
                     delegation_mode="prefer" if is_coordinator else None,
+                    max_concurrent_children=max_children if is_coordinator else None,
                 ),
                 created_via="template",
                 created_by=TEAM_PRESET,
