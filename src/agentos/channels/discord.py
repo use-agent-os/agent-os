@@ -917,10 +917,19 @@ class DiscordChannel:
 
         # Custody: only the chat this approval's session is delivered to may
         # answer it (see gateway.approval_custody).
-        from agentos.gateway.approval_custody import channel_custody, log_custody_refusal
+        from agentos.gateway.approval_custody import (
+            channel_custody,
+            custody_refusal_text,
+            log_custody_refusal,
+        )
 
         custody = channel_custody(
-            entry, channel_name=self.config.name, sender_id=user_id, chat_id=channel_id
+            entry,
+            channel_name=self.config.name,
+            sender_id=user_id,
+            chat_id=channel_id,
+            # A positive DM signal only: no guild and, when Discord says, a 1:1 DM channel.
+            is_dm=not is_group and (data.get("channel") or {}).get("type", 1) == 1,
         )
         if not custody.allowed:
             log_custody_refusal(custody, channel=self.config.name, approval_id=approval_id)
@@ -931,7 +940,7 @@ class DiscordChannel:
                     json={
                         "type": 4,  # CHANNEL_MESSAGE_WITH_SOURCE
                         "data": {
-                            "content": "Unauthorized: Approval does not belong to this chat.",
+                            "content": custody_refusal_text(custody),
                             "flags": 64,  # EPHEMERAL
                         },
                     },

@@ -1102,10 +1102,18 @@ class TelegramChannel:
 
         # Custody: only the chat this approval's session is delivered to may
         # answer it (see gateway.approval_custody).
-        from agentos.gateway.approval_custody import channel_custody, log_custody_refusal
+        from agentos.gateway.approval_custody import (
+            channel_custody,
+            custody_refusal_text,
+            log_custody_refusal,
+        )
 
         custody = channel_custody(
-            entry, channel_name=self.config.name, sender_id=sender_id, chat_id=chat_id
+            entry,
+            channel_name=self.config.name,
+            sender_id=sender_id,
+            chat_id=chat_id,
+            is_dm=chat_type == "private" and chat_id == sender_id,
         )
         if not custody.allowed:
             log_custody_refusal(custody, channel=self.config.name, approval_id=approval_id)
@@ -1114,7 +1122,7 @@ class TelegramChannel:
                     "answerCallbackQuery",
                     {
                         "callback_query_id": cb_id,
-                        "text": "Unauthorized: Approval does not belong to this chat.",
+                        "text": custody_refusal_text(custody),
                         "show_alert": True,
                     },
                 )

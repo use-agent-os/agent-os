@@ -117,7 +117,7 @@ class ChannelApprovalRelay:
         from agentos.gateway.channel_dispatch import _deliver_channel_approval_prompt
 
         inbound = IncomingMessage(sender_id="", channel_id=target.chat_id, content="")
-        await _deliver_channel_approval_prompt(channel, inbound, pending)
+        await _deliver_channel_approval_prompt(channel, inbound, pending, target.session_key)
         log.info(
             "approval.relayed_to_parent_chat",
             approval_id=pending.get("approval_id"),

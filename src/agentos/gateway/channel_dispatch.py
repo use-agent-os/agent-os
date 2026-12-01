@@ -20,6 +20,7 @@ import re
 import uuid
 import weakref
 from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
 import structlog
@@ -1583,6 +1584,7 @@ async def _run_turn_with_streaming(
         default_elevated=configured_default_elevated(config),
     )
     use_streaming = resolve_channel_stream_policy(channel).relay_stream
+    _note_turn_requester(msg, session_key)
 
     if use_streaming:
         await _run_turn_streaming_path(
@@ -2089,14 +2091,95 @@ async def _answer_setup_code_command(
     return True
 
 
-def _channel_approval_prompt_text(pending: dict[str, Any]) -> str:
+@dataclass(frozen=True, slots=True)
+class _ApprovalAudience:
+    """Who may press Approve / Deny on a prompt: ``note`` says so in the chat, plain text."""
+
+    buttons: bool = True
+    note: str = ""
+
+
+def _approval_audience(
+    channel: Any, inbound: IncomingMessage, pending: dict[str, Any], session_key: str
+) -> _ApprovalAudience:
+    """Record who may decide this prompt and what the chat is told about it.
+
+    A direct message is unchanged. In a group, channel or thread only the person whose
+    message started the turn (a relayed child prompt: its parent's turn) or a
+    ``setup_approvers`` sender may press; with neither, the buttons are left off.
+    """
+    from agentos.gateway import approval_custody as custody
+
+    name = _channel_config_name(channel)
+    sender = str(inbound.sender_id or "")
+    if sender:
+        multi = getattr(inbound, "sender_ids", None)
+        requester = (
+            None
+            if multi is not None and multi != frozenset({sender})
+            else custody.Requester(
+                sender_id=sender,
+                name=str((inbound.metadata or {}).get("sender_display_name") or ""),
+                is_dm=_is_direct_message(inbound, session_key),
+            )
+        )
+    else:
+        requester = custody.turn_requester(session_key)
+        if requester is None and _chat_is_direct(channel, inbound.channel_id):
+            # A relayed prompt whose parent turn is not on record (a restart since): a chat
+            # the platform's own id shape marks as one-to-one is still a direct message.
+            return _ApprovalAudience()
+    if requester is not None and requester.is_dm:
+        return _ApprovalAudience()
+    approval_id = str(pending.get("approval_id") or "")
+    custody.record_prompt_requester(approval_id, requester)
+    has_approvers = custody.has_setup_approvers(name)
+    if requester is None or not requester.sender_id:
+        if has_approvers:
+            return _ApprovalAudience(note="Only a configured setup approver can approve this.")
+        return _ApprovalAudience(
+            buttons=False,
+            note="No one in this chat can approve this. Approve it in the console.",
+        )
+    return _ApprovalAudience(note=f"Only {custody.display_name(requester)} can approve this.")
+
+
+def _chat_is_direct(channel: Any, chat_id: str) -> bool:
+    chat = str(chat_id or "")
+    kind = _channel_kind(channel)
+    if kind == "telegram":
+        return chat.isdigit()  # groups and channels have negative ids
+    if kind == "slack":
+        return chat.startswith("D")
+    return False
+
+
+def _note_turn_requester(msg: IncomingMessage, session_key: str) -> None:
+    """Remember who started this turn, so a child's relayed prompt can name them."""
+    from agentos.gateway import approval_custody as custody
+
+    sender = str(msg.sender_id or "")
+    custody.note_turn_requester(
+        session_key,
+        custody.Requester(
+            sender_id=sender,
+            name=str((msg.metadata or {}).get("sender_display_name") or ""),
+            is_dm=_is_direct_message(msg, session_key),
+        )
+        if sender
+        else None,
+    )
+
+
+def _channel_approval_prompt_text(pending: dict[str, Any], note: str = "") -> str:
     command = pending.get("command") or ""
     tool_name = pending.get("tool_name") or "tool"
-    return f"⚠️ Tool '{tool_name}' requires human approval:\n\n`{command}`"
+    text = f"⚠️ Tool '{tool_name}' requires human approval:\n\n`{command}`"
+    return f"{text}\n\n{note}" if note else text
 
 
 async def _deliver_channel_approval_prompt(
-    channel: Any, inbound: IncomingMessage, pending: dict[str, Any]
+    channel: Any, inbound: IncomingMessage, pending: dict[str, Any], session_key: str = ""
 ) -> None:
     """Send the approval prompt, degrading to plain text if rendering fails.
 
@@ -2105,7 +2188,12 @@ async def _deliver_channel_approval_prompt(
     whole turn and leave the user with silence.
     """
     try:
-        await _send_channel_approval_prompt(channel, inbound, pending)
+        audience = _approval_audience(channel, inbound, pending, session_key)
+    except Exception as exc:  # noqa: BLE001 - never lose the prompt over the audience note
+        log.warning("channel_dispatch.approval_audience_failed", error=str(exc))
+        audience = _ApprovalAudience(buttons=False, note="Approve it in the console.")
+    try:
+        await _send_channel_approval_prompt(channel, inbound, pending, audience)
         return
     except Exception as exc:  # noqa: BLE001 - a dead prompt must not kill the turn
         log.warning(
@@ -2117,7 +2205,7 @@ async def _deliver_channel_approval_prompt(
     try:
         await channel.send(
             OutgoingMessage(
-                content=_channel_approval_prompt_text(pending),
+                content=_channel_approval_prompt_text(pending, audience.note),
                 reply_to=inbound.channel_id,
                 metadata={"channel": inbound.channel_id},
             )
@@ -2132,13 +2220,17 @@ async def _deliver_channel_approval_prompt(
 
 
 async def _send_channel_approval_prompt(
-    channel: Any, inbound: IncomingMessage, pending: dict[str, Any]
+    channel: Any,
+    inbound: IncomingMessage,
+    pending: dict[str, Any],
+    audience: _ApprovalAudience | None = None,
 ) -> None:
+    audience = audience or _ApprovalAudience()
     approval_id = pending.get("approval_id")
     command = pending.get("command") or ""
     tool_name = pending.get("tool_name") or "tool"
 
-    text = _channel_approval_prompt_text(pending)
+    text = _channel_approval_prompt_text(pending, audience.note)
 
     metadata: dict[str, Any] = {"channel": inbound.channel_id}
     if hasattr(channel, "_reply_thread_ts"):
@@ -2148,7 +2240,9 @@ async def _send_channel_approval_prompt(
 
     kind = _channel_kind(channel)
 
-    if kind == "telegram":
+    if not audience.buttons:
+        pass
+    elif kind == "telegram":
         metadata["reply_markup"] = {
             "inline_keyboard": [
                 [
@@ -2166,6 +2260,11 @@ async def _send_channel_approval_prompt(
                     "text": f"⚠️ Tool *{tool_name}* requires human approval:\n```{command}```",
                 },
             },
+            *(
+                [{"type": "context", "elements": [{"type": "plain_text", "text": audience.note}]}]
+                if audience.note
+                else []
+            ),
             {
                 "type": "actions",
                 "block_id": "approval_actions",
@@ -2818,7 +2917,9 @@ async def _run_turn_batch_path(
                     )
                 pending_approval = _pending_approval_payload(event.result)
                 if pending_approval is not None:
-                    await _deliver_channel_approval_prompt(channel, msg, pending_approval)
+                    await _deliver_channel_approval_prompt(
+                        channel, msg, pending_approval, session_key
+                    )
                 else:
                     ask_text = _ask_user_reply_text(event)
                     if ask_text:
@@ -2993,7 +3094,9 @@ async def _run_turn_streaming_path(
                     )
                 pending_approval = _pending_approval_payload(event.result)
                 if pending_approval is not None:
-                    await _deliver_channel_approval_prompt(channel, msg, pending_approval)
+                    await _deliver_channel_approval_prompt(
+                        channel, msg, pending_approval, session_key
+                    )
                 else:
                     ask_text = _ask_user_reply_text(event)
                     if ask_text:

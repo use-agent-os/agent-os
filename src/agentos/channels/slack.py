@@ -1197,10 +1197,18 @@ class SlackChannel:
 
         # Custody: only the chat this approval's session is delivered to may
         # answer it (see gateway.approval_custody).
-        from agentos.gateway.approval_custody import channel_custody, log_custody_refusal
+        from agentos.gateway.approval_custody import (
+            channel_custody,
+            custody_refusal_text,
+            log_custody_refusal,
+        )
 
         custody = channel_custody(
-            entry, channel_name=self.name, sender_id=user_id, chat_id=channel_id
+            entry,
+            channel_name=self.name,
+            sender_id=user_id,
+            chat_id=channel_id,
+            is_dm=not is_group,
         )
         if not custody.allowed:
             log_custody_refusal(custody, channel=self.name, approval_id=approval_id)
@@ -1211,7 +1219,7 @@ class SlackChannel:
                         await client.post(
                             response_url,
                             json={
-                                "text": "Unauthorized: Approval does not belong to this chat.",
+                                "text": custody_refusal_text(custody),
                                 "response_type": "ephemeral",
                             },
                         )

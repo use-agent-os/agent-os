@@ -316,6 +316,10 @@ class SetupChannelApprovals:
         entry = self._entry(channel)
         return entry is not None and self._is_approver(entry, sender_id)
 
+    def has_approvers(self, channel: str) -> bool:
+        """Whether the channel entry *channel* lists any ``setup_approvers``."""
+        return self._entry(channel) is not None
+
     def _service(self) -> SetupProposalService | None:
         return self.service_getter()
 

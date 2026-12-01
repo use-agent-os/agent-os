@@ -14,6 +14,7 @@ from agentos.channels.slack import SlackChannel
 from agentos.channels.telegram import TelegramChannel, TelegramChannelConfig
 from agentos.channels.types import IncomingMessage, OutgoingMessage
 from agentos.engine.types import DoneEvent, TextDeltaEvent, ToolResultEvent
+from agentos.gateway.approval_custody import Requester, record_prompt_requester
 from agentos.gateway.approval_queue import get_approval_queue, reset_approval_queue
 from agentos.gateway.channel_dispatch import (
     _run_turn_batch_path,
@@ -185,6 +186,8 @@ async def test_slack_interactive_payload_handling() -> None:
             "sessionKey": "agent:main:slack:channel:C12345",
         },
     )
+
+    record_prompt_requester(approval_id, Requester("U12345"))
 
     # Only U99999 is admitted, so U12345's click is refused first.
     channel = SlackChannel(
