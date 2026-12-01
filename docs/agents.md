@@ -129,6 +129,7 @@ created_by = "team"
 [agents.subagents]
 allow_agents = ["researcher", "writer", "reviewer"]
 delegation_mode = "prefer"
+max_concurrent_children = 3   # the whole team at once; see below
 
 [[agents]]
 id = "researcher"          # writer and reviewer likewise
@@ -220,8 +221,10 @@ agentos agents team create --roles roles.toml --prefix acme --non-interactive
 ```
 
 The ids become `acme-cmo`, `acme-seo`, ... (no prefix: the role ids). The
-coordinator gets `allow_agents` = every other role and `delegation_mode =
-"prefer"`; the others get `allow_agents = []`. Each workspace gets:
+coordinator gets `allow_agents` = every other role, `delegation_mode =
+"prefer"` and `max_concurrent_children` = the number of other roles (see
+[The whole team at once](#the-whole-team-at-once)); the others get
+`allow_agents = []`. Each workspace gets:
 
 | File | From |
 |---|---|
@@ -253,6 +256,41 @@ lists each role, coordinator first, with its persona and instructions folded
 and shown in full when opened; an avatar URL is shown as text, never loaded:
 
 ![A pending custom team on the setup card: the CMO marked Coordinator with its persona open, then the researcher, content writer, designer, SEO and reviewer roles with their skills and avatars](assets/setup-approvals/web-card-custom-team-dark.png)
+
+### The whole team at once
+
+By default a parent runs two children at a time (`[subagents]
+max_concurrent_children = 2`). A new team's coordinator gets
+`subagents.max_concurrent_children` set to its number of specialists, so the
+preset's coordinator runs its researcher, writer and reviewer together (`3`)
+and a CMO with five specialists runs all five (`5`). This holds for
+`agentos agents team create`, with or without `--roles`, and for `team.create`
+from chat; the approval card shows the value in the coordinator's entry, and
+the CLI prints it. Undo removes it with the team.
+
+The gateway's own cap still applies: at most `max_nested_concurrency +
+max_concurrency - subagent_reserved_slots` child runs at once across all
+parents (6 with the default `[task_runtime]` and `[subagents]`; see
+[Subagent lanes](configuration.md#subagent-lanes)). A team larger than that gets
+that number instead, and the card and the CLI say so, naming the keys to
+raise. While the coordinator's own turn runs (rather than waiting on its
+children), it holds a slot too, so one fewer child may run until it waits or
+ends. Nothing is written when the default lane (`agents_defaults.subagents`
+or `[subagents] max_concurrent_children`, `0` = no limit) already allows the
+whole team, and agents that existed before keep their settings: set
+`subagents.max_concurrent_children` on them yourself.
+
+When the team hands coding work to harnesses over ACP, the default
+`[acp] permission_mode = "ask"` sends you a prompt for every action a harness
+asks permission for, reads included. For your own team, `approve-reads` is the low-noise mode: reads,
+searches, fetches and thinking go through, edits and commands still ask.
+
+```sh
+agentos config set acp.permission_mode approve-reads
+```
+
+It applies to every harness on the gateway. See
+[ACP permission modes](acp-agents.md#permission-modes).
 
 ### Delegation mode
 

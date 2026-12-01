@@ -621,6 +621,25 @@ def _installed_skill_names(cfg: Any) -> list[str] | None:
         return None
 
 
+def _team_parallelism_lines(
+    coordinator_id: str, parallelism: agent_roles.TeamParallelism
+) -> list[str]:
+    """How many specialists the coordinator runs at once, and what holds it back."""
+    source = (
+        "subagents.max_concurrent_children"
+        if parallelism.setting is not None
+        else f"the default lane, {parallelism.default_key}"
+    )
+    lines = [
+        f"{coordinator_id} runs up to {parallelism.limit} specialist"
+        f"{'' if parallelism.limit == 1 else 's'} at once ({source})."
+    ]
+    note = parallelism.note(coordinator_id)
+    if note:
+        lines.append(f"Note: {note}. Raise them to run the whole team at once.")
+    return lines
+
+
 @team_app.command("create")
 def team_create(
     prefix: str | None = typer.Option(
@@ -679,17 +698,24 @@ def team_create(
     except (ValueError, KeyError) as exc:
         _fail(exc)
 
+    coordinator_id = next(m.agent_id for m in members if m.is_coordinator)
+    parallelism = agent_roles.team_parallelism(len(members) - 1, cfg)
+    at_once = _team_parallelism_lines(coordinator_id, parallelism)
     if not (non_interactive or json_output):
         typer.echo("This will create:")
         for member in members:
             typer.echo(f"  {member.agent_id:<24} {member.role:<11} {member.workspace}")
+        for line in at_once:
+            typer.echo(line)
         typer.confirm("Create these agents?", abort=True)
 
     try:
         for member in members:
             template = agent_roles.member_template(member, members)
             applications.append(agent_roles.apply_role(member.workspace, template))
-        created = asyncio.run(registry.create_agents(agent_roles.team_entries(members)))
+        created = asyncio.run(
+            registry.create_agents(agent_roles.team_entries(members, parallelism=parallelism))
+        )
         persist = _persist_agents_config(cfg, target, quiet=json_output)
     except BaseException as exc:
         for application in reversed(applications):
@@ -698,7 +724,6 @@ def team_create(
             _fail(exc)
         raise
 
-    coordinator_id = next(m.agent_id for m in members if m.is_coordinator)
     hint_message = "Research our top three competitors and draft a one-page summary."
     hints = {
         "talk": f'agentos agent --agent {coordinator_id} --message "{hint_message}"',
@@ -714,6 +739,8 @@ def team_create(
                     for member, application in zip(members, applications, strict=True)
                     if application.kept
                 },
+                "specialistsAtOnce": parallelism.limit,
+                "concurrencyNote": parallelism.note(coordinator_id),
                 "config": str(persist.path),
                 "hints": hints,
                 "restartRequired": True,
@@ -727,6 +754,8 @@ def team_create(
     for member, application in zip(members, applications, strict=True):
         if application.kept:
             typer.echo(f"Kept existing in {member.agent_id}: {', '.join(application.kept)}")
+    for line in at_once:
+        typer.echo(line)
     typer.echo(f"Config: {persist.path}")
     if persist.backup_path:
         typer.echo(f"Backup: {persist.backup_path}")

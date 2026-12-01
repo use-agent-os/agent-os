@@ -253,6 +253,15 @@ permission_mode` decides who answers:
 | `approve-all` | Everything is allowed. Only this mode may answer "always allow". |
 | `deny-all` | Everything is rejected; the harness continues without the tool. |
 
+For your own team (a coordinator and specialists that hand coding work to
+harnesses, see [Agents](agents.md#the-whole-team-at-once)), `approve-reads` is
+the low-noise mode: the harnesses read, search and fetch without asking, and you
+still approve each edit and command. It is gateway-wide:
+
+```sh
+agentos config set acp.permission_mode approve-reads
+```
+
 Answering an `ask` prompt with **Always allow** skips later prompts of the
 same kind in that harness session. For commands the grant covers one
 program and subcommand: Always allow on `git log --oneline` covers

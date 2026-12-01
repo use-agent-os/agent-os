@@ -1789,8 +1789,14 @@ writes that role's `AGENTS.md`, `SOUL.md` and `IDENTITY.md` into the workspace
 unless the files exist (those are reported as kept); an unknown role exits 2 and
 lists the valid ones. `agents team create` adds a coordinator, researcher,
 writer and reviewer in one config write, all ids checked first, with their
-workspaces; the coordinator gets `allow_agents = [the three specialists]` and
-`delegation_mode = "prefer"`, the specialists `allow_agents = []`. A taken id
+workspaces; the coordinator gets `allow_agents = [the three specialists]`,
+`delegation_mode = "prefer"` and `max_concurrent_children = 3` (with `--roles`,
+the number of other roles), the specialists `allow_agents = []`. That limit is
+bounded by the gateway's child-run cap (`task_runtime.max_nested_concurrency +
+max_concurrency - subagents.subagent_reserved_slots`, 6 by default); the command
+prints the value, says when the cap bounds it, and writes none when the default
+lane already allows the whole team. `--json` returns it as `specialistsAtOnce`,
+with `concurrencyNote` set when the cap bounds it. A taken id
 exits 2 and changes nothing; a failed write removes the workspaces it created.
 `--prefix P` makes the ids `P-coordinator`, `P-researcher`, ... (a prefix of at
 most 40 characters, each id at most 64); `--coordinator` names the coordinator; without `--non-interactive` (or `--json`) it asks first.
