@@ -4,7 +4,10 @@ A role is a small directory of workspace files shipped as package data under
 ``role_templates/<role>/``: an ``AGENTS.md`` operating contract (the one file
 spawned sessions are sure to load), the ``SOUL.md`` / ``IDENTITY.md`` the
 workspace bootstrap reads, and ``role.toml`` metadata. Seeding a role never
-overwrites a file that already exists.
+overwrites a file that already exists, unless the caller asks for it.
+
+A team can also be built from custom roles (:class:`CustomRole`): the same
+three files, written from the persona, instructions, name and avatar given.
 """
 
 from __future__ import annotations
@@ -13,7 +16,7 @@ import os
 import re
 import stat
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib.resources import files
 from pathlib import Path
 
@@ -34,6 +37,11 @@ ROLE_NAMES: tuple[str, ...] = (COORDINATOR_ROLE, *SPECIALIST_ROLES)
 ROLE_FILE_NAMES: tuple[str, ...] = ("AGENTS.md", "SOUL.md", "IDENTITY.md")
 
 TEAM_PRESET = "team"
+
+#: The most roles one custom team may have, coordinator included.
+MAX_TEAM_ROLES = 12
+#: The largest seed file a custom role or ``agent.persona.set`` may write, in UTF-8 bytes.
+MAX_SEED_FILE_BYTES = 8 * 1024
 
 _ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
@@ -80,15 +88,42 @@ class RoleApplication:
     """Every path (relative to the workspace) this call created, role files included."""
     created_root: Path | None = None
     """The topmost directory this call created, when the workspace did not exist."""
+    replaced: dict[str, str] = field(default_factory=dict)
+    """Files this call overwrote (only when asked to), with what they held before."""
+
+
+@dataclass(frozen=True)
+class CustomRole:
+    """One role of a custom team, as ``team.create`` with ``roles`` (or ``--roles``) gives it.
+
+    Every field is already validated: *key* is a safe id, the texts are within
+    :data:`MAX_SEED_FILE_BYTES` and hold no credential.
+    """
+
+    key: str
+    name: str
+    description: str | None = None
+    persona: str | None = None
+    instructions: str | None = None
+    skills: tuple[str, ...] | None = None
+    model: str | None = None
+    avatar: str | None = None
 
 
 @dataclass(frozen=True)
 class TeamMember:
-    """One planned member of the team preset."""
+    """One planned member of a team: the preset's, or a custom role's."""
 
     role: str
     agent_id: str
     workspace: Path
+    custom: CustomRole | None = None
+    lead: bool = False
+    """For a custom role: whether it is the team's coordinator."""
+
+    @property
+    def is_coordinator(self) -> bool:
+        return self.lead if self.custom is not None else self.role == COORDINATOR_ROLE
 
 
 def role_names() -> tuple[str, ...]:
@@ -141,6 +176,40 @@ def _write_new_file(path: Path, text: str) -> bool:
     return True
 
 
+def _read_regular_file(path: Path) -> str | None:
+    """The text of the regular file at *path*; ``None`` when nothing is there.
+
+    Refuses a symlink, a hard link and anything that is not a regular file:
+    overwriting one of those could write outside the workspace.
+    """
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(info.st_mode):
+        raise UnsafeWorkspaceError(f"{path} is a symlink; not writing through it")
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
+        raise UnsafeWorkspaceError(f"{path} is not a plain file; not overwriting it")
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+    with os.fdopen(fd, "rb") as handle:
+        return handle.read().decode("utf-8", errors="replace")
+
+
+def _replace_file(path: Path, text: str) -> None:
+    """Overwrite the regular file at *path* in place, never following a symlink."""
+    flags = os.O_WRONLY | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
+            raise UnsafeWorkspaceError(f"{path} is not a plain file; not overwriting it")
+        data = memoryview(text.encode("utf-8"))
+        while data:
+            data = data[os.write(fd, data) :]
+    finally:
+        os.close(fd)
+
+
 def check_workspace(workspace: str | Path) -> Path:
     """The workspace path, refusing a symlinked leaf or an unfinished bootstrap."""
     target = Path(workspace).expanduser()
@@ -179,12 +248,16 @@ def _snapshot(workspace: Path) -> set[str]:
     return names
 
 
-def apply_role(workspace: str | Path, role: str | RoleTemplate) -> RoleApplication:
-    """Seed *role* into *workspace*, never overwriting an existing file.
+def apply_role(
+    workspace: str | Path, role: str | RoleTemplate, *, overwrite: bool = False
+) -> RoleApplication:
+    """Seed *role* into *workspace*; an existing file is kept unless *overwrite*.
 
     Role files are written first, so the stock templates the workspace
     bootstrap adds afterwards only fill in what the role does not carry.
-    A workspace holding an unfinished ``BOOTSTRAP.md`` is refused.
+    A workspace holding an unfinished ``BOOTSTRAP.md`` is refused. With
+    *overwrite*, a file already there is replaced and its old text kept in
+    :attr:`RoleApplication.replaced`, so :func:`rollback_role` can put it back.
     """
     template = load_role(role) if isinstance(role, str) else role
     target = check_workspace(workspace)
@@ -196,13 +269,25 @@ def apply_role(workspace: str | Path, role: str | RoleTemplate) -> RoleApplicati
     before = _snapshot(resolved)
     written: list[str] = []
     kept: list[str] = []
+    replaced: dict[str, str] = {}
     try:
         for filename, text in template.files.items():
             if Path(filename).name != filename:
                 raise UnsafeWorkspaceError(f"Role file {filename!r} escapes the workspace")
-            (written if _write_new_file(resolved / filename, text) else kept).append(filename)
+            path = resolved / filename
+            if _write_new_file(path, text):
+                written.append(filename)
+                continue
+            previous = _read_regular_file(path) if overwrite else None
+            if previous is None:
+                kept.append(filename)
+                continue
+            replaced[filename] = previous
+            _replace_file(path, text)
+            written.append(filename)
         ensure_agent_workspace(resolved, skip_bootstrap=True)
     except BaseException:
+        _restore_replaced(resolved, replaced)
         _remove_created(resolved, _snapshot(resolved) - before, created_root)
         raise
     return RoleApplication(
@@ -211,7 +296,16 @@ def apply_role(workspace: str | Path, role: str | RoleTemplate) -> RoleApplicati
         kept=tuple(kept),
         created=tuple(sorted(_snapshot(resolved) - before)),
         created_root=created_root.resolve() if created_root is not None else None,
+        replaced=replaced,
     )
+
+
+def _restore_replaced(workspace: Path, replaced: dict[str, str]) -> None:
+    for filename, text in replaced.items():
+        try:
+            _replace_file(workspace / filename, text)
+        except OSError:
+            pass
 
 
 def _remove_created(workspace: Path, created: set[str], created_root: Path | None) -> None:
@@ -238,7 +332,8 @@ def _remove_created(workspace: Path, created: set[str], created_root: Path | Non
 
 
 def rollback_role(application: RoleApplication) -> None:
-    """Undo :func:`apply_role`: remove what it created, and nothing else."""
+    """Undo :func:`apply_role`: restore what it overwrote, remove what it created."""
+    _restore_replaced(application.workspace, application.replaced)
     _remove_created(application.workspace, set(application.created), application.created_root)
 
 
@@ -281,33 +376,191 @@ def plan_team(
     workspace_root: str | Path,
 ) -> list[TeamMember]:
     """Workspace per team member under *workspace_root*, checked to stay inside it."""
+    return _plan(ids, workspace_root=workspace_root)
+
+
+def _plan(
+    ids: dict[str, str],
+    *,
+    workspace_root: str | Path,
+    custom: dict[str, CustomRole] | None = None,
+    lead: str | None = None,
+) -> list[TeamMember]:
     root = Path(workspace_root).expanduser()
     root_resolved = root.resolve()
     members: list[TeamMember] = []
-    for role in ROLE_NAMES:
-        workspace = root / ids[role]
+    for role, agent_id in ids.items():
+        workspace = root / agent_id
         try:
             workspace.resolve().relative_to(root_resolved)
         except ValueError as exc:
             raise UnsafeWorkspaceError(
-                f"Workspace for {ids[role]!r} resolves outside {root}"
+                f"Workspace for {agent_id!r} resolves outside {root}"
             ) from exc
-        members.append(TeamMember(role=role, agent_id=ids[role], workspace=workspace))
+        members.append(
+            TeamMember(
+                role=role,
+                agent_id=agent_id,
+                workspace=workspace,
+                custom=(custom or {}).get(role),
+                lead=role == lead,
+            )
+        )
     return members
+
+
+def custom_team_ids(
+    keys: list[str], prefix: str | None = None, coordinator: str | None = None
+) -> dict[str, str]:
+    """Role key -> agent id for a custom team, coordinator first.
+
+    Each id is ``<prefix>-<key>`` (or the key alone). *coordinator* names one of
+    the keys; without it the first role leads the team.
+    """
+    if not 2 <= len(keys) <= MAX_TEAM_ROLES:
+        raise ValueError(f"a custom team needs 2 to {MAX_TEAM_ROLES} roles, got {len(keys)}")
+    if len(set(keys)) != len(keys):
+        raise ValueError(f"role ids must be distinct, got: {', '.join(keys)}")
+    lead = coordinator or keys[0]
+    if lead not in keys:
+        raise ValueError(f"coordinator {coordinator!r} is not one of the roles: {', '.join(keys)}")
+    stem = validate_team_id(prefix) if prefix else None
+    order = [lead, *(key for key in keys if key != lead)]
+    return {key: validate_team_id(f"{stem}-{key}" if stem else key) for key in order}
+
+
+def plan_custom_team(
+    roles: list[CustomRole],
+    *,
+    prefix: str | None = None,
+    coordinator: str | None = None,
+    workspace_root: str | Path,
+) -> list[TeamMember]:
+    """The members of a custom team, coordinator first, each with its own workspace."""
+    keys = [role.key for role in roles]
+    ids = custom_team_ids(keys, prefix, coordinator)
+    return _plan(
+        ids,
+        workspace_root=workspace_root,
+        custom={role.key: role for role in roles},
+        lead=next(iter(ids)),
+    )
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.split())
+
+
+def is_emoji_avatar(avatar: str) -> bool:
+    """Whether *avatar* is an emoji (short, no ASCII) rather than a URL or a path."""
+    return len(avatar) <= 8 and not any(char.isascii() for char in avatar)
+
+
+def custom_role_template(member: TeamMember, members: list[TeamMember]) -> RoleTemplate:
+    """The three seed files for a custom role, from what the role gives.
+
+    The coordinator's ``AGENTS.md`` ends with the team it leads, so it knows
+    whom to hand work to; that roster is written by AgentOS, not by the role.
+    """
+    role = member.custom
+    if role is None:
+        raise ValueError(f"{member.agent_id} is not a custom role")
+    name = _one_line(role.name)
+    description = _one_line(role.description or "")
+    instructions = role.instructions or (
+        f"# AGENTS.md — {name}\n\n"
+        + (f"{description}\n\n" if description else "")
+        + (
+            "You lead this team and are the human's single point of contact. Split each request "
+            "into bounded tasks, hand them to the best-suited teammate, check what comes back, "
+            "and report one coherent result.\n"
+            if member.is_coordinator
+            else "You are a specialist on a team. Do the task you are given, return the result "
+            "and the evidence for it, and say what is uncertain.\n"
+        )
+    )
+    if member.is_coordinator:
+        roster = [
+            f"- {m.agent_id}: {_one_line(m.custom.name)}"
+            + (f" — {_one_line(m.custom.description)}" if m.custom.description else "")
+            for m in members
+            if m is not member and m.custom is not None
+        ]
+        instructions = instructions.rstrip("\n") + "\n\n## Your team\n\n" + "\n".join(roster) + "\n"
+    return RoleTemplate(
+        name=role.key,
+        title=name,
+        emoji=role.avatar if role.avatar and is_emoji_avatar(role.avatar) else "",
+        description=description,
+        files=persona_files(
+            name=name,
+            persona=role.persona
+            or f"# SOUL.md\n\nYou are {name}." + (f" {description}" if description else "") + "\n",
+            instructions=instructions,
+            avatar=role.avatar,
+            theme=role.key,
+        ),
+    )
+
+
+def identity_text(*, name: str | None, avatar: str | None, theme: str | None = None) -> str:
+    """An ``IDENTITY.md`` with the given name, avatar (emoji, URL or path) and theme."""
+    lines = ["# IDENTITY.md", ""]
+    if name:
+        lines.append(f"Name: {_one_line(name)}")
+    if avatar:
+        lines.append(f"Emoji: {avatar}" if is_emoji_avatar(avatar) else f"Avatar: {avatar}")
+    if theme:
+        lines.append(f"Theme: {theme}")
+    return "\n".join(lines) + "\n"
+
+
+def persona_files(
+    *,
+    name: str | None = None,
+    persona: str | None = None,
+    instructions: str | None = None,
+    avatar: str | None = None,
+    theme: str | None = None,
+) -> dict[str, str]:
+    """Seed file name -> text for what is given: SOUL.md, AGENTS.md, IDENTITY.md."""
+    files: dict[str, str] = {}
+    if instructions is not None:
+        files["AGENTS.md"] = instructions if instructions.endswith("\n") else instructions + "\n"
+    if persona is not None:
+        files["SOUL.md"] = persona if persona.endswith("\n") else persona + "\n"
+    if name or avatar:
+        files["IDENTITY.md"] = identity_text(name=name, avatar=avatar, theme=theme)
+    return files
+
+
+def member_template(member: TeamMember, members: list[TeamMember]) -> RoleTemplate:
+    """What to seed into *member*'s workspace: its bundled role or its custom one."""
+    if member.custom is not None:
+        return custom_role_template(member, members)
+    return load_role(member.role)
 
 
 def team_entries(members: list[TeamMember]) -> list[AgentEntryConfig]:
     """Config entries for *members*: the coordinator delegates, specialists do not."""
-    specialists = [m.agent_id for m in members if m.role != COORDINATOR_ROLE]
+    specialists = [m.agent_id for m in members if not m.is_coordinator]
     entries: list[AgentEntryConfig] = []
     for member in members:
-        template = load_role(member.role)
-        is_coordinator = member.role == COORDINATOR_ROLE
+        is_coordinator = member.is_coordinator
+        role = member.custom
+        description: str | None
+        if role is None:
+            template = load_role(member.role)
+            name, description = template.title, template.description
+        else:
+            name, description = _one_line(role.name), role.description
         entries.append(
             AgentEntryConfig(
                 id=member.agent_id,
-                name=template.title,
-                description=template.description,
+                name=name,
+                description=description,
+                model=role.model if role is not None else None,
+                skills=list(role.skills) if role is not None and role.skills is not None else None,
                 workspace=str(member.workspace),
                 subagents=AgentSubagentDefaults(
                     allow_agents=list(specialists) if is_coordinator else [],

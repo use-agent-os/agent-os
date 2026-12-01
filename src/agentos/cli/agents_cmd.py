@@ -561,8 +561,64 @@ def agents_unbind(
     _print_routing_restart_notice()
 
 
-team_app = typer.Typer(help="Set up a coordinator with researcher, writer and reviewer agents.")
+team_app = typer.Typer(
+    help="Set up a coordinator with researcher, writer and reviewer agents, or your own roles."
+)
 agents_app.add_typer(team_app, name="team")
+
+
+def _custom_team_members(
+    roles_file: Path,
+    cfg: Any,
+    prefix: str | None,
+    coordinator: str | None,
+    root: Path,
+) -> list[agent_roles.TeamMember]:
+    """The members a ``--roles`` file describes, checked as ``team.create`` from chat is."""
+    import tomllib
+
+    from agentos.agents.setup_ops import (
+        SetupOperationError,
+        custom_roles,
+        parse_team_roles,
+        unknown_skills,
+    )
+
+    try:
+        data = tomllib.loads(roles_file.expanduser().read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise ValueError(f"Cannot read {roles_file}: {exc}") from exc
+    extra = sorted(set(data) - {"roles", "coordinator"})
+    if extra:
+        raise ValueError(f"{roles_file}: unsupported key(s) {', '.join(extra)}; use [[roles]]")
+    try:
+        roles = parse_team_roles(data.get("roles"))
+    except SetupOperationError as exc:
+        raise ValueError(f"{roles_file}: {exc}") from exc
+    lead = coordinator or data.get("coordinator")
+    if lead is not None and not isinstance(lead, str):
+        raise ValueError(f"{roles_file}: coordinator must be a role id")
+    operation = {"op": "team.create", "roles": roles}
+    installed = _installed_skill_names(cfg)
+    missing = unknown_skills([operation], installed) if installed is not None else []
+    if missing:
+        raise ValueError(
+            f"Unknown skill(s) {', '.join(missing)}: no installed skill has that name "
+            "(see `agentos skills list`)"
+        )
+    return agent_roles.plan_custom_team(
+        custom_roles(operation), prefix=prefix, coordinator=lead, workspace_root=root
+    )
+
+
+def _installed_skill_names(cfg: Any) -> list[str] | None:
+    """Every skill the gateway would load, or ``None`` when they cannot be listed."""
+    try:
+        from agentos.cli.doctor_cmd import _local_skill_loader
+
+        return [skill.name for skill in _local_skill_loader(cfg).load_all()]
+    except Exception:  # noqa: BLE001 - no list: the doctor reports unknown names later
+        return None
 
 
 @team_app.command("create")
@@ -571,7 +627,15 @@ def team_create(
         None, "--prefix", help="Prefix the ids: --prefix editorial -> editorial-coordinator, ..."
     ),
     coordinator: str | None = typer.Option(
-        None, "--coordinator", help="Id of the coordinator (default: coordinator)."
+        None,
+        "--coordinator",
+        help="Id of the coordinator (default: coordinator; with --roles, the first role).",
+    ),
+    roles_file: Path | None = typer.Option(
+        None,
+        "--roles",
+        help="TOML file of custom roles ([[roles]] with id, name, description, persona, "
+        "instructions, skills, model, avatar; at most 12).",
     ),
     workspace_root: Path | None = typer.Option(
         None,
@@ -586,8 +650,10 @@ def team_create(
 ) -> None:
     """Create a coordinator, researcher, writer and reviewer in one config write.
 
-    Every id is checked before anything is written; if any step fails nothing
-    is left behind, neither config nor workspaces.
+    With --roles, create your own roles instead: the coordinator (the first
+    role, or --coordinator) may hand work to every other one. Every id is
+    checked before anything is written; if any step fails nothing is left
+    behind, neither config nor workspaces.
     """
     from agentos.agents.scope import resolve_agent_workspace_dir
 
@@ -596,15 +662,18 @@ def team_create(
     target, cfg, registry = _load_registry(config_path)
     applications: list[agent_roles.RoleApplication] = []
     try:
-        ids = agent_roles.team_ids(prefix, coordinator)
-        taken = [i for i in ids.values() if any(a.id == i for a in cfg.agents)]
+        root = workspace_root or resolve_agent_workspace_dir("team", cfg).parent
+        if roles_file is not None:
+            members = _custom_team_members(roles_file, cfg, prefix, coordinator, root)
+        else:
+            ids = agent_roles.team_ids(prefix, coordinator)
+            members = agent_roles.plan_team(ids, workspace_root=root)
+        taken = [m.agent_id for m in members if any(a.id == m.agent_id for a in cfg.agents)]
         if taken:
             raise ValueError(
                 f"Agent id(s) already exist: {', '.join(taken)}. Nothing was changed; "
                 "choose another --prefix or --coordinator."
             )
-        root = workspace_root or resolve_agent_workspace_dir("team", cfg).parent
-        members = agent_roles.plan_team(ids, workspace_root=root)
         for member in members:
             agent_roles.check_workspace(member.workspace)
     except (ValueError, KeyError) as exc:
@@ -618,7 +687,8 @@ def team_create(
 
     try:
         for member in members:
-            applications.append(agent_roles.apply_role(member.workspace, member.role))
+            template = agent_roles.member_template(member, members)
+            applications.append(agent_roles.apply_role(member.workspace, template))
         created = asyncio.run(registry.create_agents(agent_roles.team_entries(members)))
         persist = _persist_agents_config(cfg, target, quiet=json_output)
     except BaseException as exc:
@@ -628,7 +698,7 @@ def team_create(
             _fail(exc)
         raise
 
-    coordinator_id = ids[agent_roles.COORDINATOR_ROLE]
+    coordinator_id = next(m.agent_id for m in members if m.is_coordinator)
     hint_message = "Research our top three competitors and draft a one-page summary."
     hints = {
         "talk": f'agentos agent --agent {coordinator_id} --message "{hint_message}"',

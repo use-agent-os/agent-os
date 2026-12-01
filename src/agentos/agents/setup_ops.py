@@ -12,6 +12,8 @@ Nothing here touches the gateway; the proposal service in
 from __future__ import annotations
 
 import json
+import os
+import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,10 +28,12 @@ from agentos.agents.setup_schema import (
     DELEGATION_MODES,
     MATCH_FIELDS,
     MAX_OPERATIONS,
+    MAX_TEAM_ROLES,
     OPERATION_FIELDS,
     OPERATION_NAMES,
     SESSION_FIELDS,
     SESSION_VISIBILITIES,
+    TEAM_ROLE_FIELDS,
 )
 from agentos.gateway.config import (
     AgentBinding,
@@ -183,14 +187,250 @@ def _normalize_create(item: dict[str, Any]) -> dict[str, Any]:
 def _normalize_team(item: dict[str, Any]) -> dict[str, Any]:
     prefix = _text(item, "prefix")
     coordinator = _text(item, "coordinator")
+    roles = parse_team_roles(item["roles"]) if item.get("roles") is not None else None
     # Validates the ids now, so a bad prefix is refused at proposal time.
-    agent_roles.team_ids(prefix, coordinator)
+    if roles is None:
+        agent_roles.team_ids(prefix, coordinator)
+    else:
+        agent_roles.custom_team_ids([role["id"] for role in roles], prefix, coordinator)
     out: dict[str, Any] = {"op": "team.create"}
     if prefix is not None:
         out["prefix"] = prefix
     if coordinator is not None:
         out["coordinator"] = coordinator
+    if roles is not None:
+        out["roles"] = roles
     return out
+
+
+# ── Custom roles and persona files ───────────────────────────────────────────
+
+_ROLE_ID_MAX = 40
+_NAME_MAX = 80
+_DESCRIPTION_MAX = 300
+_SKILL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$")
+_AVATAR_PATH = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._/-]{0,199}\.(png|jpe?g|gif|webp|svg)$", re.I)
+_AVATAR_URL = re.compile(r"^https://[^\s\"'<>`]{1,500}$")
+
+
+def _line(value: Any, label: str, limit: int) -> str | None:
+    """One line of free text (a name, a description): no newline, capped, no credential."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise SetupOperationError(f"{label} must be a string")
+    text = " ".join(value.split())
+    if not text:
+        return None
+    if len(text) > limit:
+        raise SetupOperationError(f"{label} must be at most {limit} characters")
+    refuse_secret_text(text, label)
+    return text
+
+
+def _seed_text(value: Any, label: str) -> str | None:
+    """Persona or instructions: the text of one seed file, at most 8 KB, no credential."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise SetupOperationError(f"{label} must be a string")
+    text = value.strip()
+    if not text:
+        return None
+    size = len(text.encode("utf-8"))
+    if size > agent_roles.MAX_SEED_FILE_BYTES:
+        raise SetupOperationError(
+            f"{label} is {size} bytes; the limit is {agent_roles.MAX_SEED_FILE_BYTES} "
+            "(8 KB) per file"
+        )
+    refuse_secret_text(text, label)
+    return text
+
+
+def _avatar(value: Any, label: str) -> str | None:
+    """An emoji, an ``https://`` image URL, or an image path inside the agent's workspace."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise SetupOperationError(f"{label} must be a string")
+    text = value.strip()
+    if not text:
+        return None
+    path_ok = _AVATAR_PATH.match(text) is not None and ".." not in text.split("/")
+    if not (agent_roles.is_emoji_avatar(text) or _AVATAR_URL.match(text) or path_ok):
+        raise SetupOperationError(
+            f"{label} must be an emoji, an https:// image URL, or an image path inside the "
+            "agent's workspace (png, jpg, gif, webp or svg)"
+        )
+    refuse_secret_text(text, label)
+    return text
+
+
+def _skill_names(value: Any, label: str) -> list[str] | None:
+    if value is None:
+        return None
+    if not isinstance(value, list) or not all(isinstance(entry, str) for entry in value):
+        raise SetupOperationError(f"{label} must be a list of skill names or null")
+    names: list[str] = []
+    for entry in value:
+        name = entry.strip()
+        if not name:
+            continue
+        if not _SKILL_NAME.match(name):
+            raise SetupOperationError(f"{label}: {name!r} is not a skill name")
+        if name not in names:
+            names.append(name)
+    return names
+
+
+def _model_name(value: Any, label: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise SetupOperationError(f"{label} must be a string")
+    text = value.strip()
+    if not text:
+        return None
+    if not _MODEL_NAME.match(text):
+        raise SetupOperationError(f"{label}: {text!r} is not a model id")
+    return text
+
+
+def _role_id(value: Any, label: str) -> str:
+    """A role id: a safe, lowercase directory name, never a path."""
+    if not isinstance(value, str) or not value.strip():
+        raise SetupOperationError(f"{label} is required")
+    raw = value.strip()
+    if len(raw) > _ROLE_ID_MAX:
+        raise SetupOperationError(f"{label} must be at most {_ROLE_ID_MAX} characters")
+    try:
+        return agent_roles.validate_team_id(raw)
+    except ValueError as exc:
+        raise SetupOperationError(f"{label}: {exc}") from exc
+
+
+def parse_team_roles(raw: Any) -> list[dict[str, Any]]:
+    """Validate a custom team's ``roles`` list and return it in normalized form.
+
+    The same check runs for ``team.create`` from chat and for
+    ``agentos agents team create --roles``. Each role keeps only the fields
+    given (plus a ``name`` made from its id). Raises :class:`SetupOperationError`.
+    """
+    if not isinstance(raw, list) or not raw:
+        raise SetupOperationError("roles must be a non-empty list of role objects")
+    if len(raw) > MAX_TEAM_ROLES:
+        raise SetupOperationError(f"at most {MAX_TEAM_ROLES} roles in one team, got {len(raw)}")
+    if len(raw) < 2:
+        raise SetupOperationError(
+            "a custom team needs at least 2 roles: a coordinator and one more"
+        )
+    roles: list[dict[str, Any]] = []
+    for index, item in enumerate(raw, start=1):
+        label = f"roles[{index}]"
+        if not isinstance(item, dict):
+            raise SetupOperationError(f"{label} must be an object with an id")
+        unknown = sorted(set(item) - TEAM_ROLE_FIELDS)
+        if unknown:
+            raise SetupOperationError(
+                f"{label}: unsupported field(s) {', '.join(unknown)}; "
+                f"allowed: {', '.join(sorted(TEAM_ROLE_FIELDS))}"
+            )
+        key = _role_id(item.get("id"), f"{label}.id")
+        role: dict[str, Any] = {
+            "id": key,
+            "name": _line(item.get("name"), f"{label}.name", _NAME_MAX)
+            or key.replace("-", " ").replace("_", " ").title(),
+        }
+        description = _line(item.get("description"), f"{label}.description", _DESCRIPTION_MAX)
+        if description is not None:
+            role["description"] = description
+        for field_name in ("persona", "instructions"):
+            text = _seed_text(item.get(field_name), f"{label}.{field_name}")
+            if text is not None:
+                role[field_name] = text
+        skills = _skill_names(item.get("skills"), f"{label}.skills")
+        if skills is not None:
+            role["skills"] = skills
+        model = _model_name(item.get("model"), f"{label}.model")
+        if model is not None:
+            role["model"] = model
+        avatar = _avatar(item.get("avatar"), f"{label}.avatar")
+        if avatar is not None:
+            role["avatar"] = avatar
+        roles.append(role)
+    keys = [role["id"] for role in roles]
+    duplicates = sorted({key for key in keys if keys.count(key) > 1})
+    if duplicates:
+        raise SetupOperationError(f"role ids must be distinct; repeated: {', '.join(duplicates)}")
+    return roles
+
+
+def custom_roles(operation: dict[str, Any]) -> list[agent_roles.CustomRole]:
+    """The :class:`~agentos.agents.roles.CustomRole` list of a normalized ``team.create``."""
+    return [
+        agent_roles.CustomRole(
+            key=str(role["id"]),
+            name=str(role["name"]),
+            description=role.get("description"),
+            persona=role.get("persona"),
+            instructions=role.get("instructions"),
+            skills=tuple(role["skills"]) if role.get("skills") is not None else None,
+            model=role.get("model"),
+            avatar=role.get("avatar"),
+        )
+        for role in operation.get("roles") or []
+    ]
+
+
+def unknown_skills(operations: Iterable[dict[str, Any]], installed: Iterable[str]) -> list[str]:
+    """Skills a custom team's roles name that *installed* does not have, in order."""
+    known = set(installed)
+    missing: list[str] = []
+    for operation in operations:
+        if operation["op"] != "team.create":
+            continue
+        for role in operation.get("roles") or []:
+            for name in role.get("skills") or []:
+                if name not in known and name not in missing:
+                    missing.append(name)
+    return missing
+
+
+def _normalize_persona_set(item: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {"op": "agent.persona.set", "agent_id": _agent_id(item)}
+    name = _line(item.get("name"), "name", _NAME_MAX)
+    if name is not None:
+        out["name"] = name
+    for field_name in ("persona", "instructions"):
+        text = _seed_text(item.get(field_name), field_name)
+        if text is not None:
+            out[field_name] = text
+    avatar = _avatar(item.get("avatar"), "avatar")
+    if avatar is not None:
+        out["avatar"] = avatar
+    if len(out) == 2:
+        raise SetupOperationError("give at least one of persona, instructions, name, avatar")
+    if "overwrite" in item:
+        if not isinstance(item["overwrite"], bool):
+            raise SetupOperationError("overwrite must be true or false")
+        out["overwrite"] = item["overwrite"]
+    return out
+
+
+def persona_operation_files(operation: dict[str, Any], *, entry_name: str | None) -> list[str]:
+    """The seed files an ``agent.persona.set`` writes, in write order."""
+    return list(_persona_files(operation, entry_name=entry_name))
+
+
+def _persona_files(operation: dict[str, Any], *, entry_name: str | None) -> dict[str, str]:
+    identity = "name" in operation or "avatar" in operation
+    return agent_roles.persona_files(
+        name=(operation.get("name") or entry_name) if identity else None,
+        persona=operation.get("persona"),
+        instructions=operation.get("instructions"),
+        avatar=operation.get("avatar"),
+    )
 
 
 def _normalize_binding_add(item: dict[str, Any]) -> dict[str, Any]:
@@ -263,6 +503,7 @@ _NORMALIZERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "binding.remove": _normalize_binding_remove,
     "agent.set": _normalize_agent_set,
     "session_access.set": _normalize_session_access,
+    "agent.persona.set": _normalize_persona_set,
 }
 
 
@@ -277,6 +518,13 @@ def _describe_match(match: dict[str, Any]) -> str:
 
 def team_agent_ids(operation: dict[str, Any]) -> list[str]:
     """The agent ids a ``team.create`` operation would create, coordinator first."""
+    if operation.get("roles"):
+        keys = [str(role["id"]) for role in operation["roles"]]
+        return list(
+            agent_roles.custom_team_ids(
+                keys, operation.get("prefix"), operation.get("coordinator")
+            ).values()
+        )
     ids = agent_roles.team_ids(operation.get("prefix"), operation.get("coordinator"))
     return [
         ids[agent_roles.COORDINATOR_ROLE],
@@ -291,7 +539,12 @@ def operation_summary(operation: dict[str, Any]) -> str:
         role = f" ({operation['role']} role)" if operation.get("role") else ""
         return f"create agent {operation['agent_id']}{role}"
     if kind == "team.create":
-        return "create team " + ", ".join(team_agent_ids(operation))
+        custom = " from custom roles" if operation.get("roles") else ""
+        return f"create team{custom} " + ", ".join(team_agent_ids(operation))
+    if kind == "agent.persona.set":
+        fields = [k for k in ("persona", "instructions", "name", "avatar") if k in operation]
+        mode = " (overwrite)" if operation.get("overwrite") else ""
+        return f"set {operation['agent_id']}'s {', '.join(fields)}{mode}"
     if kind == "binding.add":
         return f"route {_describe_match(operation['match'])} to {operation['agent_id']}"
     if kind == "binding.remove":
@@ -400,9 +653,17 @@ async def _apply_team_create(
     workspace_root: Path | None,
     seeded: list[agent_roles.RoleApplication],
 ) -> dict[str, Any]:
-    ids = agent_roles.team_ids(operation.get("prefix"), operation.get("coordinator"))
     root = workspace_root or resolve_agent_workspace_dir("team", registry.config).parent
-    members = agent_roles.plan_team(ids, workspace_root=root)
+    if operation.get("roles"):
+        members = agent_roles.plan_custom_team(
+            custom_roles(operation),
+            prefix=operation.get("prefix"),
+            coordinator=operation.get("coordinator"),
+            workspace_root=root,
+        )
+    else:
+        ids = agent_roles.team_ids(operation.get("prefix"), operation.get("coordinator"))
+        members = agent_roles.plan_team(ids, workspace_root=root)
     taken = [member.agent_id for member in members if registry.agent_entry(member.agent_id)]
     if taken:
         raise ValueError(f"Agent id(s) already exist: {', '.join(taken)}")
@@ -410,7 +671,8 @@ async def _apply_team_create(
         agent_roles.check_workspace(member.workspace)
     if not dry_run:
         for member in members:
-            seeded.append(agent_roles.apply_role(member.workspace, member.role))
+            template = agent_roles.member_template(member, members)
+            seeded.append(agent_roles.apply_role(member.workspace, template))
     entries = [
         entry.model_copy(update={"created_via": "agent_proposal", "created_by": requester.agent_id})
         for entry in agent_roles.team_entries(members)
@@ -477,6 +739,47 @@ async def _apply_agent_set(
     return {"op": "agent.set", "agentId": agent_id, "fields": sorted(fields)}
 
 
+async def _apply_persona_set(
+    registry: AgentRegistry,
+    operation: dict[str, Any],
+    _requester: Requester,
+    dry_run: bool,
+    _root: Path | None,
+    seeded: list[agent_roles.RoleApplication],
+) -> dict[str, Any]:
+    """Write the agent's seed files; a file already there is replaced only with ``overwrite``.
+
+    Persona text is content, not access: this changes no config, so tools and
+    ``allow_agents`` stay under ``agent.set`` and its console rule.
+    """
+    agent_id = str(operation["agent_id"])
+    entry = registry.agent_entry(agent_id)
+    if entry is None:
+        raise KeyError(f'Agent "{agent_id}" not found')
+    files = _persona_files(operation, entry_name=entry.name)
+    workspace = agent_roles.check_workspace(registry.get_agent_workspace(agent_id))
+    overwrite = bool(operation.get("overwrite"))
+    if not overwrite:
+        present = [name for name in files if os.path.lexists(workspace / name)]
+        if present:
+            raise ValueError(
+                f"{', '.join(present)} already exist in {agent_id}'s workspace; "
+                "set overwrite to true to replace them"
+            )
+    if not dry_run:
+        template = agent_roles.RoleTemplate(
+            name=agent_id, title=entry.name or agent_id, emoji="", description="", files=files
+        )
+        application = agent_roles.apply_role(workspace, template, overwrite=overwrite)
+        seeded.append(application)
+        if application.kept:
+            raise ValueError(
+                f"{', '.join(application.kept)} appeared in {agent_id}'s workspace meanwhile; "
+                "set overwrite to true to replace them"
+            )
+    return {"op": "agent.persona.set", "agentId": agent_id, "files": list(files)}
+
+
 async def _apply_session_access(
     registry: AgentRegistry,
     operation: dict[str, Any],
@@ -497,6 +800,7 @@ _APPLIERS: dict[str, Any] = {
     "binding.remove": _apply_binding_remove,
     "agent.set": _apply_agent_set,
     "session_access.set": _apply_session_access,
+    "agent.persona.set": _apply_persona_set,
 }
 
 
@@ -724,7 +1028,39 @@ def assess_risks(
             notes.extend(_agent_set_risks(before, after, operation, requester))
         elif kind == "session_access.set":
             notes.extend(_session_access_risks(before, after))
+        elif kind == "team.create" and operation.get("roles"):
+            notes.extend(_custom_team_risks(operation))
+        elif kind == "agent.persona.set":
+            entry = next((e for e in after.agents if e.id == operation["agent_id"]), None)
+            files = persona_operation_files(operation, entry_name=entry.name if entry else None)
+            verb = "rewrites" if operation.get("overwrite") else "writes"
+            notes.append(
+                f"{verb} {', '.join(files)} in {operation['agent_id']}'s workspace "
+                "(Undo leaves these files as they are)"
+            )
     return list(dict.fromkeys(notes))
+
+
+def _custom_team_risks(operation: dict[str, Any]) -> list[str]:
+    """A custom team's coordinator may hand work to every other role; models cost money."""
+    ids = team_agent_ids(operation)
+    notes = [f"lets {ids[0]} hand work to {', '.join(ids[1:])}"]
+    by_key = dict(zip([str(role["id"]) for role in _ordered_roles(operation)], ids, strict=True))
+    priced = [
+        f"{by_key[str(role['id'])]} ({role['model']})"
+        for role in _ordered_roles(operation)
+        if role.get("model")
+    ]
+    if priced:
+        notes.append(f"sets the model of {', '.join(priced)} (cost)")
+    return notes
+
+
+def _ordered_roles(operation: dict[str, Any]) -> list[dict[str, Any]]:
+    """The roles coordinator first, in the order :func:`team_agent_ids` names them."""
+    roles = list(operation.get("roles") or [])
+    lead = operation.get("coordinator") or roles[0]["id"]
+    return [r for r in roles if r["id"] == lead] + [r for r in roles if r["id"] != lead]
 
 
 def requires_console(
@@ -872,6 +1208,9 @@ __all__ = [
     "SetupOperationError",
     "affected_agents_and_channels",
     "apply_operations",
+    "custom_roles",
+    "parse_team_roles",
+    "unknown_skills",
     "assess_risks",
     "config_changes",
     "operation_summary",

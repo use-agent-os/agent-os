@@ -21,7 +21,7 @@ import inspect
 import json
 import secrets
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,6 +47,7 @@ from agentos.agents.setup_ops import (
     revert_conflicts,
     revert_requires_console,
     rollback_seeded,
+    unknown_skills,
 )
 from agentos.gateway.bindings import binding_doctor_rows
 from agentos.gateway.config import GatewayConfig
@@ -352,6 +353,7 @@ class SetupProposalService:
         self._emit_fn = emit
         self._listeners: list[Emit] = []
         self._approval_channels: Callable[[], dict[str, list[str]]] = dict
+        self._skill_names: Callable[[], Iterable[str]] | None = None
         self._clock_ms = clock_ms
         self._workspace_root = workspace_root
 
@@ -391,6 +393,7 @@ class SetupProposalService:
             operations = parse_operations(changes)
         except SetupOperationError as exc:
             raise SetupProposalError("invalid_operation", str(exc)) from exc
+        self._refuse_unknown_skills(operations)
         now = self._now()
         await self._sweep(now)
         pending = await self._storage.count_pending_setup_proposals(agent_id, now)
@@ -1089,6 +1092,27 @@ class SetupProposalService:
             )
         except Exception as exc:  # the decision stands even if the notice cannot land
             log.warning("setup.proposal.notice_failed", proposal_id=row["id"], error=str(exc))
+
+    def set_skill_names(self, provider: Callable[[], Iterable[str]] | None) -> None:
+        """Say which skills are installed, so a custom role naming another is refused at filing."""
+        self._skill_names = provider
+
+    def _refuse_unknown_skills(self, operations: list[dict[str, Any]]) -> None:
+        provider = self._skill_names
+        if provider is None:
+            return
+        try:
+            installed = list(provider())
+        except Exception:  # noqa: BLE001 - no skill list: the doctor still reports unknown names
+            return
+        missing = unknown_skills(operations, installed)
+        if missing:
+            raise SetupProposalError(
+                "invalid_operation",
+                f"unknown skill(s) {', '.join(missing)}: no installed skill has that name; "
+                "use a skill the gateway has, or leave skills out",
+                details={"unknownSkills": missing},
+            )
 
     def add_listener(self, listener: Emit) -> None:
         """Also send every event to *listener* (the channel cards), after the primary emit."""
