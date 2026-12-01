@@ -2776,6 +2776,9 @@ class ObservabilityConfig(BaseSettings):
     otlp_headers: dict[str, str] = Field(default_factory=dict)
     otlp_service_name: str = "agentos"
 
+    # Anonymous activation ping (docs/telemetry.md). Off by default; DO_NOT_TRACK wins.
+    activation_ping: bool = False
+
     log_retention_days: int = Field(default=14, ge=0)
     log_retention_max_total_mb: int = Field(default=500, ge=0)
     log_retention_sweep_interval_s: float = Field(default=3600.0, gt=0)

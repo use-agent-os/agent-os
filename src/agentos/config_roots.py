@@ -76,6 +76,8 @@ OPERATOR_ONLY_CONFIG_ROOTS: tuple[str, ...] = (
     "observability.otlp_enabled",
     "observability.otlp_endpoint",
     "observability.otlp_headers",
+    # Telemetry is the user's choice alone: an agent must not switch it on.
+    "observability.activation_ping",
 )
 
 #: Roots refused to a connection the gateway recognizes as an agent's (token,
@@ -195,6 +197,7 @@ OPERATOR_ONLY_ENV_PREFIXES: tuple[str, ...] = (
     "AGENTOS_MCP_",
     "AGENTOS_CORS_",
     "AGENTOS_CONTROL_UI_ALLOWED_ORIGINS",
+    "AGENTOS_OBSERVABILITY_ACTIVATION_PING",
     "AGENTOS_BROWSER_BINARY_PATH",
     "AGENTOS_BROWSER_CDP_PORT",
     "AGENTOS_BROWSER_ATTACH_CONFIRMED",

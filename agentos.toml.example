@@ -890,6 +890,7 @@ cron_default_mode = "bypass"            # off | bypass | full
 # otlp_endpoint = "http://localhost:4318" # OTLP/HTTP traces endpoint URL
 # otlp_headers = {}                     # Optional headers for OTLP exporter
 # otlp_service_name = "agentos"         # Service name reported in OTLP resource spans
+# activation_ping = false               # Anonymous opt-in ping (event, os, version only); see docs/telemetry.md
 # log_retention_days = 14               # Prune log/trace files older than N days (0 = disabled)
 # log_retention_max_total_mb = 500      # Prune oldest logs when total dir size exceeds MB (0 = disabled)
 # log_retention_sweep_interval_s = 3600.0 # Cadence for background retention sweeps

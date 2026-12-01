@@ -74,6 +74,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   agent's connection can neither present, list nor forget a proof.
 - `[setup]` config section (`auto_apply = "operator" | "all" | "never"`, `console_remember_days`),
   operator-only.
+- An anonymous, opt-in activation ping, **off by default** (`[observability]
+  activation_ping`, `AGENTOS_OBSERVABILITY_ACTIVATION_PING=1`). When on, it sends
+  `first_job_delivered` once per install and `active_week` at most once per week,
+  with only `event`, `os` and `v`. `DO_NOT_TRACK=1` always wins; it is operator-only
+  so an agent cannot turn it on. Exactly what is and is not sent:
+  [`docs/telemetry.md`](docs/telemetry.md).
 - Setup approval cards in the web console and the desktop app. A setup proposal an
   agent filed shows as a card in the chat that asked, in the Inbox (web) and in
   Needs you (desktop): the agent's summary as untrusted plain text, risk notes,
