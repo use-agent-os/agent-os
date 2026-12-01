@@ -2012,7 +2012,8 @@ def _ask_user_reply_text(event: Any) -> str | None:
     return None
 
 
-def _pending_approval_payload(content: Any) -> dict[str, Any] | None:
+def _pending_approval_payload(content: Any, tool_name: str = "") -> dict[str, Any] | None:
+    """The pending-approval result a tool returned, named for the prompt (``tool_name``)."""
     payload = None
     if isinstance(content, dict):
         payload = content
@@ -2028,6 +2029,8 @@ def _pending_approval_payload(content: Any) -> dict[str, Any] | None:
     approval_id = payload.get("approval_id")
     if not isinstance(approval_id, str) or not approval_id:
         return None
+    if tool_name and not payload.get("tool_name"):
+        payload = {**payload, "tool_name": tool_name}
     return payload
 
 
@@ -2915,7 +2918,7 @@ async def _run_turn_batch_path(
                         "session.event.tool_result",
                         _tool_result_payload(event),
                     )
-                pending_approval = _pending_approval_payload(event.result)
+                pending_approval = _pending_approval_payload(event.result, event.tool_name)
                 if pending_approval is not None:
                     await _deliver_channel_approval_prompt(
                         channel, msg, pending_approval, session_key
@@ -3092,7 +3095,7 @@ async def _run_turn_streaming_path(
                         "session.event.tool_result",
                         _tool_result_payload(event),
                     )
-                pending_approval = _pending_approval_payload(event.result)
+                pending_approval = _pending_approval_payload(event.result, event.tool_name)
                 if pending_approval is not None:
                     await _deliver_channel_approval_prompt(
                         channel, msg, pending_approval, session_key

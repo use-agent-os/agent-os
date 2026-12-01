@@ -532,6 +532,15 @@ async def test_the_prompt_in_your_dm_has_buttons(monkeypatch) -> None:
     assert [b["callback_data"] for b in buttons] == ["approve:a1", "deny:a1"]
 
 
+def test_the_prompt_names_the_tool_that_asked() -> None:
+    result = json.dumps({"status": "approval_required", "approval_id": "a1", "command": "rm x"})
+
+    pending = channel_dispatch._pending_approval_payload(result, "exec_command")
+
+    assert pending is not None
+    assert "Tool 'exec_command' requires" in channel_dispatch._channel_approval_prompt_text(pending)
+
+
 # ── ACP harnesses ────────────────────────────────────────────────────────────
 
 
