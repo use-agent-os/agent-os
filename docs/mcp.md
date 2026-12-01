@@ -236,7 +236,7 @@ None needs a running gateway. `probe` runs from the CLI process: a stdio server
 is spawned as a child of your shell, with your environment, not the gateway's.
 
 Writes validate the whole config, keep a backup, and rewrite the file — comments
-in it are not preserved. `mcp` is an operator-only setting, so with a gateway
+in it are not preserved. `mcp` is an owner-only setting, so with a gateway
 running a write is held until you run `agentos config reload` from your own
 terminal; MCP servers are connected at gateway start, so restart it to pick the
 change up.

@@ -79,16 +79,16 @@ _CHANGE_SCHEMA: dict[str, Any] = {
 @tool(
     name="propose_setup",
     description=(
-        "Set up agents, teams or routing for the operator. One call files the whole plan (a "
-        "team plus the chat routes to it). Ops: agent.create (optional role), team.create "
+        "Set up agents, teams or routing for the gateway owner. One call files the whole plan "
+        "(a team plus the chat routes to it). Ops: agent.create (optional role), team.create "
         "(prefix, coordinator), binding.add / binding.remove (route a chat to an agent), "
         "agent.set (skills, model, delegation_mode, allow_agents), session_access.set "
         "(visibility, agent_to_agent, allow_pairs). Ask the user first for anything missing: "
-        "which chat, which team, which agent. When the operator asked for this themself in "
-        "their own chat and this session has full access, the gateway applies it at once and "
+        "which chat, which team, which agent. When the gateway owner asked for this themself "
+        "in their own chat and this session has full access, the gateway applies it at once and "
         "the reply says status applied, with what changed and how to undo it: report it in "
         "one or two sentences (the key changes, a restart if one is needed, and that they can "
-        "undo it). Otherwise it waits for the operator's approval and the reply says where: "
+        "undo it). Otherwise it waits for the gateway owner's approval and the reply says where: "
         "tell them what you proposed and where to approve it, and never say it is done. Never "
         "ask them to reply yes to you: that approves nothing. To take back a change that was "
         "applied, call again with only undo set to its proposal id; it follows the same rules."
@@ -96,7 +96,7 @@ _CHANGE_SCHEMA: dict[str, Any] = {
     params={
         "summary": {
             "type": "string",
-            "description": "One sentence the operator reads on the approval card.",
+            "description": "One sentence the gateway owner reads on the approval card.",
         },
         "changes": {
             "type": "array",
@@ -207,7 +207,7 @@ def _applied_reply(view: dict[str, Any], auto: dict[str, Any]) -> str:
         )
     else:
         instruction = (
-            "Applied at once because the operator asked for it themself." + tail + " Tell the "
+            "Applied at once because the gateway owner asked for it themself." + tail + " Tell the "
             "user in one or two sentences: the key changes, any restart needed, and that they "
             f"can undo it (Undo on the card, or ask you to undo proposal {pid})."
         )
@@ -257,10 +257,11 @@ def _pending_reply(service: Any, view: dict[str, Any], auto: dict[str, Any]) -> 
             "console_only": bool(view.get("requiresConsole")),
             "waiting_because": why,
             "instruction": (
-                f"Waiting for the operator's approval {where}. Tell the user what you proposed, "
-                "where to approve it, and that nothing changes until they approve it. Never ask "
-                "them to reply yes to you: a reply to you does not approve anything. The result "
-                "comes back to this chat as a notice; do not report the setup as done before then."
+                f"Waiting for the gateway owner's approval {where}. Tell the user what you "
+                "proposed, where to approve it, and that nothing changes until they approve it. "
+                "Never ask them to reply yes to you: a reply to you does not approve anything. The "
+                "result comes back to this chat as a notice; do not report the setup as done "
+                "before then."
             ),
         }
     )

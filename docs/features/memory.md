@@ -199,7 +199,7 @@ uses the model the session is chatting with. The model is chosen in this
 order, highest first:
 
 1. `AGENTOS_MEMORY_RECALL_PROVIDER` / `AGENTOS_MEMORY_RECALL_MODEL`, then
-   `[auxiliary.tasks.memory_recall]`: the operator's override.
+   `[auxiliary.tasks.memory_recall]`: your override.
 2. `[memory.recall] provider` / `model`, when set.
 3. The session's chat model for this turn. That is the model pinned on the
    session (`sessions.patch` / the session's model setting), else the agent's

@@ -58,7 +58,7 @@
       'retry_allowed': False,
       'status': 'error',
       'tool': 'needs_approval',
-      'user_message': "Tool 'needs_approval' requires human approval, but the cron surface has no interactive approval path. Re-run with --interactive or from an interactive operator surface.",
+      'user_message': "Tool 'needs_approval' requires human approval, but the cron surface has no interactive approval path. Re-run with --interactive or from an interactive surface where the gateway owner can approve it.",
     }),
     'execution_status': dict({
       'exit_code': None,

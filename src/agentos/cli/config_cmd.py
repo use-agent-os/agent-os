@@ -130,10 +130,10 @@ def config_reload(
         None, "--config", help="Config file to approve while no gateway runs."
     ),
 ) -> None:
-    """Apply the config file, operator-only settings included.
+    """Apply the config file, owner-only settings included.
 
     The gateway applies most edits of its config file by itself, but never a
-    change to an operator-only setting (trading limits, hooks, tool policy,
+    change to an owner-only setting (trading limits, hooks, tool policy,
     permissions, sandbox, auth, safety, workspace confinement, ACP and MCP
     launch settings, gateway_control, ...): an agent's shell could have
     written it. A restart does not apply one either; the gateway keeps running
@@ -198,7 +198,7 @@ def _approve_offline(config_path: Path | None, *, json_output: bool) -> bool:
         return False
     if in_agent_session():
         console.print(
-            "[red]Refused:[/red] approving operator-only settings is the user's action; "
+            "[red]Refused:[/red] approving owner-only settings is the gateway owner's action; "
             "this command runs in an agent's session."
         )
         raise typer.Exit(1)
@@ -218,7 +218,7 @@ def _approve_offline(config_path: Path | None, *, json_output: bool) -> bool:
             soft_wrap=True,
         )
     else:
-        console.print("The operator-only settings in the config file were already approved.")
+        console.print("The owner-only settings in the config file were already approved.")
     return True
 
 

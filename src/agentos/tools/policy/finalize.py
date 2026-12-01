@@ -198,7 +198,7 @@ async def finalize(
             user_message = (
                 f"Tool '{call.tool_name}' requires human approval, but the {surface} "
                 "surface has no interactive approval path. Re-run with --interactive "
-                "or from an interactive operator surface."
+                "or from an interactive surface where the gateway owner can approve it."
             )
             envelope = build_tool_failure_envelope(
                 ValueError("approval required"),

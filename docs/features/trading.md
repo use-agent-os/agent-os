@@ -31,8 +31,8 @@ desktop app and the CLI. Its reads behave like any other client's reads
   `m/44'/60'/0'/0/0`, so any wallet app that restores the phrase lands on the
   same address). The vault keeps the keys and never the phrases: the
   batch's keys and phrases wait in gateway memory for 15 minutes (forgotten
-  on `wallet.lock`) and `wallet.exportBatch` hands them over once the
-  operator confirms with the vault password, or with Touch ID in the
+  on `wallet.lock`) and `wallet.exportBatch` hands them over once
+  you confirm with the vault password, or with Touch ID in the
   desktop, which downloads them as `no,address,private_key,seed_phrase` CSV.
   `wallet.importBatch` imports up to 100 raw private keys (one per row in
   the app) and answers each row by its index — `imported`, `exists`,
@@ -165,7 +165,7 @@ one the engine pins itself: the AgentOS Router
 (`0x4cf93bac8920b1efc92b0d2c84dcbe56802e530c`, the same immutable contract on
 Base and Robinhood Chain, which the gateway quotes through in contract mode)
 or 0x's AllowanceHolder (`0x0000000000001ff3684f28c67538d4d072c22734`, when
-it quotes 0x directly), or one the operator added with
+it quotes 0x directly), or one you added with
 `trading.aggregator_trusted_spenders` — and refuses the quote outright
 otherwise. The approval is always for exactly
 the order's amount, never unlimited.
@@ -266,7 +266,7 @@ the approval spender and send the swap or the bridge call to, on top of the
 ones the engine pins itself (the AgentOS Router, 0x's AllowanceHolder and the
 AgentOS bridge contract). It is for when the
 gateway moves to a contract this build does not know yet: rather than waiting
-for a release, the operator verifies the new address and adds it:
+for a release, you verify the new address and add it:
 
 ```bash
 agentos config set trading.aggregator_trusted_spenders '["0x…"]'
@@ -276,7 +276,7 @@ It only adds; the built-in pins always stay trusted, and the approval's
 spender must still be the contract the swap is sent to. Each entry must be a
 0x address (a mixed-case one must pass its EIP-55 checksum; the zero address
 is refused), and is stored lower-cased. It takes effect on the next quote,
-without a restart. Like every `trading.*` key it is operator-only: an agent
+without a restart. Like every `trading.*` key it is owner-only: an agent
 cannot add a spender. Trust only a contract you have checked — a spender the
 wallet approves can move up to the approved amount of that token.
 Get a key from the Uniswap developer dashboard; the desktop's **Settings →
@@ -308,7 +308,7 @@ Trading** pane has a *Test key* button (`trading.probe`).
   is not read while it holds. Nothing signs: agent swaps fail
   `wallet.locked`, due DCA buys and armed triggers wait (no failed runs,
   no auto-pause; alerts still ring), and approving an order is refused with
-  the order left parked. `wallet.status` says `lockedByOperator`.
+  the order left parked. `wallet.status` says `lockedByOperator` (you locked it).
 - Export (keystore or raw private key) and wallet removal always ask for
   the vault password, whatever the mode. Private keys never appear in logs,
   RPC responses (other than `wallet.export` and `wallet.exportBatch`), or
@@ -372,21 +372,21 @@ first:
    bound to that session and agent. A script job therefore trades under
    the agent's rules. A connection that presents *any* agent token — one
    this gateway does not know (minted before a restart, or made up)
-   included — is an agent's, and an operator secret next to it is ignored.
+   included — is an agent's, and an owner secret next to it is ignored.
 2. **The peer process (Linux).** The gateway looks up which process holds
    the client end of a local connection. One the gateway spawned, directly
    or not — an agent's shell, a background process, `execute_code`, an ACP
    harness, an MCP server — is an agent's whatever it presents.
-3. **The desktop's operator secret.** The desktop app spawns the gateway and
+3. **The desktop's owner secret.** The desktop app spawns the gateway and
    hands it a random secret (`AGENTOS_OPERATOR_SECRET_FILE`, a `0600` file
    the gateway deletes after reading; `AGENTOS_OPERATOR_SECRET` as a
    fallback, scrubbed from the environment). It never sits on disk or in
-   the environment afterwards, so the app stays the operator even while an
+   the environment afterwards, so the app stays you (the gateway owner) even while an
    agent shell runs.
 4. **From another machine, the gateway token.** Neither secret reaches a
    gateway on another host (a container behind a reverse proxy), so a
    Control WebSocket that authenticated with the gateway's bearer token
-   from another machine is the operator's too: the desktop app in External
+   from another machine is yours too: the desktop app in External
    mode, the web console and a remote CLI can create, import and unlock
    wallets and approve orders. The peer is the socket's own address — an
    `X-Forwarded-For` header never counts — and it must be neither loopback
@@ -400,12 +400,12 @@ first:
 5. **An exec window.** While any agent shell is running (background
    processes and `execute_code` runs included), a new connection is the
    agent's unless one of the signals above says otherwise — *including one
-   that presents the operator file below*. A person who opens the CLI in
+   that presents the owner file below*. A person who opens the CLI in
    that window gets the agent's rules, which fail safe: their order waits
    for approval instead of executing, and an approval they try to give is
    refused with a reason. Approve in the desktop app, or retry once the
    agent's shell has finished.
-6. **The operator file.** The gateway writes its own secret to
+6. **The owner file.** The gateway writes its own secret to
    `<state dir>/wallets/operator.secret` (`0600`, rotated at every boot;
    the state dir is `~/.agentos` unless `AGENTOS_STATE_DIR` moves it). The
    CLI reads it only outside an agent's session: never when
@@ -421,12 +421,12 @@ first:
 
 This is a guardrail, not a sandbox: on a host without the OS sandbox, a
 process an agent detached and that was re-parented away from the gateway can
-still read the operator file once no agent shell is running. Turn the
+still read the owner file once no agent shell is running. Turn the
 sandbox on (`agentos sandbox`) where that matters.
 
 An agent-bound connection is `initiator: agent` whatever it declares, and
 its orders are filed under the session the binding names. These RPCs are
-**operator-only** and answer an agent with `trading.operator_required`:
+**owner-only** and answer an agent with `trading.operator_required`:
 `wallet.setup`, `unlock`, `lock`, `setUnlockMode`, `changePassword`,
 `create`, `createBatch`, `import`, `importBatch`, `export`, `exportBatch`,
 `rename`, `remove`, `setPrimary`;
@@ -544,19 +544,19 @@ Every client goes through the same gateway methods:
 | Method | What it does |
 | --- | --- |
 | `trading.status`, `trading.limits`, `trading.probe`, `trading.network` | readiness (no `vaultPath` for an agent; per chain `rpcUsage`, what the engine sent that chain's RPC since start), the guardrails and today's spend, whether the AgentOS DEX is reachable, head block / gas / RPC latency per chain |
-| `trading.tokens.search`, `trading.tokens.resolve`, `trading.tokens.hide` | search a chain's tokens; resolve one address to its metadata (symbol, decimals, verification, price); hide or show a token (operator-only) |
-| `trading.quote`, `trading.swap`, `trading.send`, `trading.unwrap` | price a swap; place one (per wallet, several, or all); send a token to one or many recipients as one batch; unwrap WETH delivered by a swap (operator-only). `swap` and `send` take `clientOrderId` (idempotency: the same id returns the same order) and a `note` that is sanitised (control/bidi characters, 240 chars) |
+| `trading.tokens.search`, `trading.tokens.resolve`, `trading.tokens.hide` | search a chain's tokens; resolve one address to its metadata (symbol, decimals, verification, price); hide or show a token (owner-only) |
+| `trading.quote`, `trading.swap`, `trading.send`, `trading.unwrap` | price a swap; place one (per wallet, several, or all); send a token to one or many recipients as one batch; unwrap WETH delivered by a swap (owner-only). `swap` and `send` take `clientOrderId` (idempotency: the same id returns the same order) and a `note` that is sanitised (control/bidi characters, 240 chars) |
 | `trading.allowances.list`, `trading.allowances.revoke` | live ERC-20 allowances with exposure; `approve(spender, 0)`. Every listed amount is read live; the wallet's Approval logs, which find the pairs, are re-read at most once a minute per wallet and chain (`full` rescans at once, and an approval the engine sent shows at once). `trading.changed` (`reason: "allowances"`) goes out when a pair was added or a catch-up ended |
 | `trading.orders.list`, `trading.orders.get`, `trading.orders.wait`, `trading.orders.batch` | orders (filter by status, wallet, `kind`); one order; block until it settles; every leg of a multisend by `batchId`. An order awaiting approval carries `approval`: what one approve releases (`orderIds`, `legCount`; for a batch leg also `totalRaw`/`total`/`totalUsd` and `unpriced`). A single order's `approval.digest` is on the order itself; a batch's only on `trading.orders.batch` (`approval`, with every leg's `recipient` and amount) |
-| `trading.orders.approve`, `trading.orders.reject` | the user's decision on a parked order (operator-only). `approve` takes `approvalDigest`, the `approval.digest` the order (or its batch) showed: **required for a multisend** (without it: `trading.approval_binding_required`; one approve runs every awaiting leg) and checked when given for a single order; a digest that no longer matches — a leg changed, added or dropped since it was shown — is refused with `trading.approval_changed`. The digest covers chain, wallet, tokens, raw amounts, recipients, provider, slippage, the approved floor, the plan and the expiry of every leg; the engine holds each leg to it again where the transaction is built and signed, and a send or revoke to its exact `to`/`value`/`data`, so a parked order changed after the approval is failed, not signed |
+| `trading.orders.approve`, `trading.orders.reject` | the user's decision on a parked order (owner-only). `approve` takes `approvalDigest`, the `approval.digest` the order (or its batch) showed: **required for a multisend** (without it: `trading.approval_binding_required`; one approve runs every awaiting leg) and checked when given for a single order; a digest that no longer matches — a leg changed, added or dropped since it was shown — is refused with `trading.approval_changed`. The digest covers chain, wallet, tokens, raw amounts, recipients, provider, slippage, the approved floor, the plan and the expiry of every leg; the engine holds each leg to it again where the transaction is built and signed, and a send or revoke to its exact `to`/`value`/`data`, so a parked order changed after the approval is failed, not signed |
 | `trading.decode` | explain a transaction hash or raw calldata |
 | `trading.lp.pool`, `trading.lp.ranges`, `trading.lp.position`, `trading.lp.positions` | Uniswap V4 read-outs (read-only, allowed for an agent): a token's deepest pool, its liquidity distribution, one position NFT, every position of the vault's (or given) wallets; each echoes `request: {kind, params}` so a card can re-read itself. Payloads: [`../lp-cards.md`](../lp-cards.md) |
 | `trading.lp.book` | every LP position of the vault's wallets across Uniswap V2/V3/V4, Aero and Aerodrome, from the engine's cache (read-only, allowed for an agent). Params: `wallet`, `chainId`, `refresh`. Answers at once and refreshes behind the answer when the cache is stale; `trading.changed` (`reason: "lp"`) says when. Contract: [`../lp-book.md`](../lp-book.md) |
 | `trading.lp.collect`, `trading.lp.remove`, `trading.lp.add` | Uniswap V4 writes (allowed for an agent: they only create an order, which always parks for approval). Params mirror the CLI in camelCase — `chainId`, `tokenId`, `pct`, `slippagePct`, `token`, `usd`, `amountBase`, `amountQuote`, `range`, `toPosition`, `wallet`, `note`, `clientOrderId`; the answer is `{"order": …}` with `plan`. Contract: [`../lp-write.md`](../lp-write.md) |
 | `trading.bridge.quote`, `trading.bridge.create`, `trading.bridge.status`, `trading.bridge.routes` | bridge ETH or USDC↔USDG between Base and Robinhood Chain through the AgentOS DEX (allowed for an agent: `create` only creates an order, which always parks for approval). `chainId`/`chain` is the origin, `toChainId`/`toChain` the destination, `token`, exactly one of `amount` / `amountUsd` / `amountPct`, `wallet`, `note`, `clientOrderId`, `wait`; `status` takes `orderId` or the bridge's `requestId`. The order stays `submitted` until the fill lands, then `confirmed`. Contract: [`../bridge.md`](../bridge.md) |
 | `trading.dca.create`, `trading.dca.get`, `trading.dca.list` | DCA mandates (agent-callable; an agent's `create` parks as `awaiting_approval`): propose a recurring buy, read one, list live ones (`all` for finished). Every answer is a full card payload with `request` echoed. Contract: [`../dca.md`](../dca.md) |
-| `trading.dca.approve`, `trading.dca.reject`, `trading.dca.pause`, `trading.dca.resume`, `trading.dca.stop`, `trading.dca.run`, `trading.dca.update` | the user's decisions on a mandate (operator-only): start it, pause/resume, stop for good, buy now, change cap / size / cadence / max price |
-| `trading.history`, `trading.portfolio`, `trading.chart`, `trading.sync`, `trading.lot.setCost` | the ledger; holdings with PnL; price history for a token (GeckoTerminal on Base, the engine's own snapshots on Robinhood Chain); re-read the chain (`full`, a rebuild, is operator-only); correct a lot's cost basis (operator-only) |
+| `trading.dca.approve`, `trading.dca.reject`, `trading.dca.pause`, `trading.dca.resume`, `trading.dca.stop`, `trading.dca.run`, `trading.dca.update` | the user's decisions on a mandate (owner-only): start it, pause/resume, stop for good, buy now, change cap / size / cadence / max price |
+| `trading.history`, `trading.portfolio`, `trading.chart`, `trading.sync`, `trading.lot.setCost` | the ledger; holdings with PnL; price history for a token (GeckoTerminal on Base, the engine's own snapshots on Robinhood Chain); re-read the chain (`full`, a rebuild, is owner-only); correct a lot's cost basis (owner-only) |
 
 ## Ledger and PnL
 

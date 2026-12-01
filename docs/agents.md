@@ -222,12 +222,12 @@ delegation_mode = "suggest"   # prefer | suggest | off
 
 ### Who may change this
 
-Agent definitions, `subagents` and `[agents_defaults]` are the operator's: an
+Agent definitions, `subagents` and `[agents_defaults]` are yours: an
 agent cannot create agents, edit `subagents` / `allow_agents` /
 `delegation_mode`, or run the preset. It can ask for those changes with the
-`propose_setup` tool; nothing is written until the operator approves the request
+`propose_setup` tool; nothing is written until you approve the request
 (see [Set up agents from chat](#set-up-agents-from-chat)). `agents.create` and `agents.update`
-accept a `subagents` object (operator and console only; an agent caller gets
+accept a `subagents` object (your own connection and console only; an agent caller gets
 `agent.operator_required`), and `agentos agents add`, `delete`, `bind`,
 `unbind` and `team create` refuse to run inside an agent's own session (they
 write the config file directly; `list` and `bindings` only read). `agents_defaults`
@@ -248,13 +248,21 @@ There is no card to approve and no unlock link. A request that is not yours (ano
 agent, a group chat, a scheduled or queued turn, a restricted session) waits as a
 proposal for your approval instead, as [below](#when-it-waits-approval).
 
+AgentOS has one owner: you. There are no separate kinds of user; the gateway only
+tells apart requests that came from you directly (your own chat, the console or
+desktop app you unlocked, your terminal, or a direct message from a sender you listed
+in a channel's `setup_approvers`) from input that did not: other agents and
+subagents, scheduled jobs, other members of a group chat, and content the agent read
+(web pages, files, emails). Such input could be steered by someone else (prompt
+injection), so a setup change it asks for waits for your approval.
+
 ```mermaid
 flowchart TD
     A["propose_setup(typed changes)"] --> B{"auto_apply"}
     B -- "never" --> P
-    B -- "operator or all" --> C{"Did the operator start this turn<br/>on a proved surface?"}
+    B -- "operator or all" --> C{"Did you start this turn yourself<br/>on a proved surface?"}
     C -- "no: group chat, other agent, cron,<br/>queued / wake / goal turn, subagent,<br/>unbound connection, agent token" --> P
-    C -- "yes: console, desktop or CLI that proved the operator,<br/>or a DM from a setup_approvers sender" --> D{"Unrestricted session?<br/>host exec without approval, no sandbox,<br/>no tool policy or ceiling"}
+    C -- "yes: console, desktop or CLI that proved it is you,<br/>or a DM from a setup_approvers sender" --> D{"Unrestricted session?<br/>host exec without approval, no sandbox,<br/>no tool policy or ceiling"}
     D -- "no or unknown" --> P
     D -- "yes" --> E{"Console-only change<br/>(session access, self access)?"}
     E -- "no" --> F
@@ -272,15 +280,15 @@ A proposal is applied at once, through the same path as an approval, only when
 the gateway can show **all three** of these. The gateway decides when the proposal is
 filed; the agent cannot ask for it, and nothing it writes is read.
 
-1. **The operator started the turn themself, on a proved surface**: the desktop app,
-   a console that proved the operator (an unlocked browser, or the operator secret),
-   the CLI on the operator's own account, or a direct message from a sender listed in
+1. **You started the turn yourself, on a proved surface**: the desktop app,
+   a console that proved it is you (an unlocked browser, or the gateway's owner secret, the file `operator.secret`),
+   the CLI on your own account, or a direct message from a sender listed in
    `setup_approvers` of that channel (the same direct-message rules as
    [approving from chat](channels.md#approve-setup-proposals-from-chat)). This is
    judged by who started the turn, recorded when it was admitted, never by the
    envelope a turn runs in: a turn another turn queued (`sessions_send`), a wake
    after a subagent or background command, a goal continuation, a cron job and a
-   subagent never count, even on the operator's session. Neither does an
+   subagent never count, even on your own session. Neither does an
    unbound connection (the console before it was unlocked), an agent token, or a
    process an agent's shell started.
 2. **The session runs with unrestricted authority.** Host exec without an approval
@@ -307,15 +315,15 @@ filed; the agent cannot ask for it, and nothing it writes is read.
 
 | Where the request came from | Decision | Why |
 |---|---|---|
-| Console unlocked in this browser, desktop app, or CLI (full access) | applied | the operator, proved by the gateway |
-| Your direct message, a `setup_approvers` sender, with `/elevated bypass` | applied (not a console-only change) | the operator, in the chat you approve from |
+| Console unlocked in this browser, desktop app, or CLI (full access) | applied | you, proved by the gateway |
+| Your direct message, a `setup_approvers` sender, with `/elevated bypass` | applied (not a console-only change) | you, in the chat you approve from |
 | The same DM without full exec | pending | a chat turn's exec asks first; unknown is restricted |
 | Console-only change (own access, session access) from the console, desktop or CLI | pending; applied with `auto_apply = "all"` | one click, unless you opted in |
 | Console-only change from a chat DM | pending, always | those need the console |
 | Several messages merged into one turn (a chat debounce window, a `collect` queue) from more than one sender, or with different origins | pending | the merged text is nobody's own request |
-| Group chat, or a DM from anyone else | pending | not the operator |
+| Group chat, or a DM from anyone else | pending | not you |
 | Console before it was unlocked (unbound), agent token, exec window | pending | proves nothing, or is an agent |
-| `sessions_send` from another session, wake, goal continuation, cron, subagent | pending | derived work is never the operator's own turn |
+| `sessions_send` from another session, wake, goal continuation, cron, subagent | pending | derived work is never your own turn |
 | Restricted, sandboxed or tool-policy session | pending | it does not have the authority a shell would |
 | `[setup] auto_apply = "never"` | pending | switched off |
 
@@ -330,7 +338,7 @@ hide a change. The notice never repeats the agent's own summary.
 
 | Covered | Not covered |
 |---|---|
-| Text from other senders, other agents and derived turns (queued, wake, goal, cron, subagent, recovered after a restart, heartbeat, hook, flow) never counts as yours, and merging messages never promotes it | A process of your own OS user outside the agent's exec tree can read what you can: the operator file, and a remembered browser's proof ([`web-ui.md`](web-ui.md#remembered-browsers)) |
+| Text from other senders, other agents and derived turns (queued, wake, goal, cron, subagent, recovered after a restart, heartbeat, hook, flow) never counts as yours, and merging messages never promotes it | A process of your own OS user outside the agent's exec tree can read what you can: the gateway's owner secret, and a remembered browser's proof ([`web-ui.md`](web-ui.md#remembered-browsers)) |
 | An agent can undo only what it requested; your Undo replaces an agent's pending one | An exec-capable agent that escaped the descendant check is treated as that process, not as an agent |
 | `[setup]` cannot be changed by an agent or an unproved console | A `bypass` session already trusts the agent with its shell, but auto-apply adds config writes the sensitive-path floor would block there |
 | Every automatic apply is announced by the gateway and recorded (`decidedBy.surface = "auto"`) | Undo reverts config; workspace folders an undone team created stay on disk |
@@ -390,16 +398,16 @@ Moving a chat is a `binding.remove` and a `binding.add` of the same `match` in o
 proposal; the note then says it moves the chat. Clearing an agent's `allow_agents`
 (`null`) is flagged as a widening, and a change to `allow_pairs` is judged by the
 pairs it allows: an empty list allows every pair, so naming one narrows it. The
-proposal is then applied at once if it is the operator's own request (above), and
+proposal is then applied at once if it is your own request (above), and
 otherwise waits as `pending` for 30 minutes; an agent has at most five pending at a
 time. A waiting proposal is decided in the console or desktop app, from a chat
 channel (below), or through the `setup.proposals.*` RPCs (see
 [`cli.md`](cli.md#setup-proposals-setupproposals)).
 
-The operator sees the summary, the diff, the risks, the agents and channels
+You see the summary, the diff, the risks, the agents and channels
 affected, and the requesting agent and session. The content hash that an approval
 must present covers the summary, the operations, the diff, the risks, the base
-config revision and the requester. It binds what the operator read and catches a
+config revision and the requester. It binds what you read and catches a
 stored row changed after that, so a stale or tampered approval is refused. It is
 not authentication: it proves nothing about who presses approve. Approving applies
 the change through the same registry that `agentos agents` uses, records
@@ -416,7 +424,7 @@ at its next start; the requester is told to check the config.
 The outcome is posted into the requesting chat as a notice. The notice is fixed
 wording with the proposal id, its status and the number of changes. It never
 repeats the summary or any text the agent wrote, and it asks for nothing and cannot
-decide anything: a decision is an operator RPC (see
+decide anything: a decision is an owner-only RPC (see
 [`cli.md`](cli.md#setup-proposals-setupproposals)), refused on every connection an
 agent holds, including the exec window of a turn that a wake, a cron job or a
 queued message started. `propose_setup` is not available to subagents.
@@ -426,7 +434,7 @@ once) are not part of this.
 
 ### When it waits: approval
 
-A request that is not the operator's own, or that runs in a restricted session, waits
+A request that is not your own, or that runs in a restricted session, waits
 for approval. A request such as "set up a research team and route my Telegram work group to it",
 "give the writer only the docs skills" or "let the coordinator delegate to the
 reviewer" becomes one `propose_setup` call. The bundled `agentos` skill has worked
@@ -454,7 +462,7 @@ sequenceDiagram
 
 Where you can approve:
 
-- **The console or desktop app** (the operator's own surfaces).
+- **The console or desktop app** (your own surfaces).
 - **A direct message with the bot** on Telegram, Slack or Discord, if the channel
   entry lists you in `setup_approvers` (see
   [Approve setup proposals from chat](channels.md#approve-setup-proposals-from-chat)).
@@ -478,7 +486,7 @@ from a channel is recorded on the proposal as `decidedBy` with `surface`
 
 ### The approval card
 
-The operator decides on a card in the web console (inline in the chat that asked,
+You decide on a card in the web console (inline in the chat that asked,
 and in the Inbox) and in the desktop app (above that chat's composer, and in
 **Needs you**). The flow, end to end:
 
@@ -507,7 +515,7 @@ and in the Inbox) and in the desktop app (above that chat's composer, and in
 
 In the web console, deciding needs an unlock, **once per browser**: until you open the
 single-use link `agentos console --unlock` prints (copy it into your browser; it is never
-opened for you; or paste the operator secret), the card says **Approvals are locked in
+opened for you; or paste the gateway's owner secret), the card says **Approvals are locked in
 this browser** and its buttons are disabled; the page's one unlock bar sits under the
 header. Settings › Agents is read-only the same way. After that unlock the browser is
 **remembered**: it stays unlocked across tabs and gateway restarts until 30 days after
@@ -636,7 +644,7 @@ Things to know:
   (`agents.channel.unbound_default`). Against a running gateway,
   `agents.binding.restart_pending` says the config's bindings are not the
   ones it routes with yet.
-- **Operator only.** An agent's own connection cannot add or remove
+- **Owner only.** An agent's own connection cannot add or remove
   bindings; the RPCs `agents.bindings.add` / `agents.bindings.remove` fail
   with `agent.operator_required` for it. Nor can it change a channel entry's
   `agent_id` through a config write (`config.set` / `config.patch`), which

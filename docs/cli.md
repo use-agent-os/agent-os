@@ -24,7 +24,7 @@ available without `uv tool list` or `pip show`.
 | `agentos onboard` | Run or inspect first-run setup. |
 | `agentos auth` | Provider logins that are not API keys (`login`/`status`/`logout`; xAI today). |
 | `agentos configure` | Reconfigure provider, router, channels, search, x-search, image generation, or memory embedding. |
-| `agentos config` | Get or set configuration keys (`get`/`set`); `reload [--config PATH]` applies the config file, including the operator-only settings (trading, hooks, tools, permissions, sandbox, auth, safety, workspace, ACP launch and permission settings, MCP servers, `gateway_control`, ...) that neither a file edit nor a restart applies by itself: with a gateway running it applies the file there, with none it records the file's values as approved for the next start. `reload` is refused from an agent's session. |
+| `agentos config` | Get or set configuration keys (`get`/`set`); `reload [--config PATH]` applies the config file, including the owner-only settings (trading, hooks, tools, permissions, sandbox, auth, safety, workspace, ACP launch and permission settings, MCP servers, `gateway_control`, ...) that neither a file edit nor a restart applies by itself: with a gateway running it applies the file there, with none it records the file's values as approved for the next start. `reload` is refused from an agent's session. |
 | `agentos env` | Read or write `~/.agentos/.env` credentials (`list`/`get`/`set`/`import`/`unset`). |
 | `agentos gateway` | Run and manage the gateway server. |
 | `agentos console` | Print the web console's link; `--unlock` asks the running gateway for a single-use nonce (about two minutes) and carries only that in the link's fragment so the console can approve setup proposals; the browser it unlocks is remembered (30 days after its last use, never past 90 days after the unlock) so it needs no second unlock; `--unlock` never opens a browser (`--unlock --open` is refused: a browser's command line would expose the nonce): copy the printed link into your own browser. `--open` alone opens the plain link; `--lock-all` forgets every remembered browser (with the gateway stopped it deletes the stored proofs from the database instead). Local gateway and your own terminal only. |
@@ -752,7 +752,7 @@ Telegram channel and any Discord or Slack channel with pairing enabled. See
 
 ### Platform-Native Interactive Approvals
 
-Platform-native interactive tool approvals (such as Slack block actions, Telegram inline keyboard callbacks, and Discord message components) allow operators to approve or deny gated tool executions directly using interactive buttons in their messaging app.
+Platform-native interactive tool approvals (such as Slack block actions, Telegram inline keyboard callbacks, and Discord message components) let you approve or deny gated tool executions directly using interactive buttons in your messaging app.
 
 For security, interactive approvals are:
 - **Where the prompt goes (exec approvals)**: the prompt for a gated tool run is sent to the chat the
@@ -1228,7 +1228,7 @@ agentos trade swap  --chain base --in USDC --out ETH --amount 20 --client-id dca
 agentos trade swap  --chain base --in ETH --out USDC --amount 0.01 --expected-out-raw <quote.expectedOutRaw> --min-out-raw <quote.minOutRaw>   # pin the fill to the quote shown; worse than 2× slippage → trading.price_moved
 agentos trade orders [--status awaiting_approval] [--wallet <addr>] [--kind swap|send|revoke|bridge|lp_collect|lp_remove|lp_add] [--limit N]
 agentos trade order <id> --wait --wait-seconds 600 / reject <id> [--reason <text>]   # --wait-seconds without --wait returns at once; a parked multisend leg also lists every leg of its batch
-agentos trade approve <id> [--yes] [--json]   # operator-only: shows the order in full (token contracts + verified mark, full recipient and wallet, chain, value; a multisend leg lists EVERY leg and the total — one approval runs them all), then asks; --yes skips the question and is required with --json; sends the digest of what was shown, so an order that changed meanwhile is refused (trading.approval_changed)
+agentos trade approve <id> [--yes] [--json]   # owner-only: shows the order in full (token contracts + verified mark, full recipient and wallet, chain, value; a multisend leg lists EVERY leg and the total — one approval runs them all), then asks; --yes skips the question and is required with --json; sends the digest of what was shown, so an order that changed meanwhile is refused (trading.approval_changed)
 agentos trade send --chain base --token USDC --to <addr> --amount 25 [--wallet <addr>] [--note <text>] [--client-id <id>] [--wait] [--wait-seconds 1..900] [--as-agent]
 agentos trade send --chain base --token ETH --to <a> --to <b> --usd 5        # multisend: one batch, $5 of ETH to each
 agentos trade send --chain base --token USDC --to <a>=10 --to <b>=20 --file recipients.txt   # ADDR=AMOUNT per --to; file lines 'ADDR' or 'ADDR,AMOUNT'
@@ -1250,26 +1250,26 @@ agentos trade markets <token> [--chain base|robinhood] [--side all|quote|base] [
 agentos trade dca create <token> --usd X --every 30m|2h|1d|1w|<seconds> (--cap X | --runs N | both) [--max-price X] [--quote <token>] [--chain base|robinhood] [--wallet <addr|label>] [--slippage 1] [--name <text>] [--start now|next] [--json] [--no-card]   # DCA mandate: the engine buys on schedule under a hard cap; from an agent it waits for approval
 agentos trade dca list [--all] [--wallet <addr|label>] [--json] [--no-card]   # live mandates (awaiting approval, active, paused); --all adds completed/stopped/rejected/expired
 agentos trade dca show <id> [--json] [--no-card]            # one mandate: schedule, progress, avg buy vs price now, recent runs
-agentos trade dca approve <id> [--yes] / reject <id> [--reason <text>] [--json] [--no-card]   # operator-only; approve shows the mandate (token contracts, wallet, slippage) and asks first; --yes skips it and is required with --json
-agentos trade dca pause <id> / resume <id> / stop <id> [--reason <text>] [--json] [--no-card]   # operator-only; stop is final
-agentos trade dca run <id> [--wait] [--wait-seconds 1..900] [--json] [--no-card]   # buy now (operator-only); the next scheduled buy does not move
-agentos trade dca update <id> [--usd X] [--cap X] [--runs N] [--every 12h] [--max-price X] [--name <text>] [--json] [--no-card]   # operator-only; --runs 0 / --max-price 0 remove the limit
+agentos trade dca approve <id> [--yes] / reject <id> [--reason <text>] [--json] [--no-card]   # owner-only; approve shows the mandate (token contracts, wallet, slippage) and asks first; --yes skips it and is required with --json
+agentos trade dca pause <id> / resume <id> / stop <id> [--reason <text>] [--json] [--no-card]   # owner-only; stop is final
+agentos trade dca run <id> [--wait] [--wait-seconds 1..900] [--json] [--no-card]   # buy now (owner-only); the next scheduled buy does not move
+agentos trade dca update <id> [--usd X] [--cap X] [--runs N] [--every 12h] [--max-price X] [--name <text>] [--json] [--no-card]   # owner-only; --runs 0 / --max-price 0 remove the limit
 agentos trade trigger create <token> (--below <price|pct%> | --above <price|pct%> | --trail <pct>) (--sell (--pct 50 | --amount 0.05 | --usd 100) | --buy --usd 50 | --alert) [--quote <token>] [--chain base|robinhood] [--wallet <addr|label>] [--slippage 1] [--name <text>] [--for 30m|2h|1d|1w|<seconds>] [--json] [--no-card]   # price trigger: the engine watches the price and fires once; from an agent it waits for approval; --quote defaults to the chain's USDC (the native coin when the token is USDC)
 agentos trade trigger list [--all] [--wallet <addr|label>] [--json] [--no-card]   # live triggers (awaiting approval, armed, triggered, paused); --all adds done/stopped/rejected/expired
 agentos trade trigger show <id> [--json] [--no-card]            # one trigger: condition, price now and distance, size, checks, recent fires, result
-agentos trade trigger approve <id> [--yes] / reject <id> [--reason <text>] [--json] [--no-card]   # operator-only; approve shows the trigger and asks first (--yes: required with --json)
-agentos trade trigger pause <id> / resume <id> / stop <id> [--reason <text>] [--json] [--no-card]   # operator-only; stop is final
-agentos trade trigger fire <id> [--wait] [--wait-seconds 1..900] [--json] [--no-card]   # fire now whatever the price (operator-only)
+agentos trade trigger approve <id> [--yes] / reject <id> [--reason <text>] [--json] [--no-card]   # owner-only; approve shows the trigger and asks first (--yes: required with --json)
+agentos trade trigger pause <id> / resume <id> / stop <id> [--reason <text>] [--json] [--no-card]   # owner-only; stop is final
+agentos trade trigger fire <id> [--wait] [--wait-seconds 1..900] [--json] [--no-card]   # fire now whatever the price (owner-only)
 agentos trade protect <token> --tp <price|pct%> (--sl <price|pct%> | --trail <pct>) [--pct 100 | --amount 0.05 | --usd 100] [--tp-pct 50] [--alert] [--quote <token>] [--chain base|robinhood] [--wallet <addr|label>] [--slippage 1] [--name <text>] [--for 30m|2h|1d|1w|<seconds>] [--json] [--no-card]   # bracket: a take-profit and a stop-loss on one position, whichever fires first stops the other; default the whole position (--pct 100); from an agent it waits for one approval
 agentos trade bracket list [--all] [--wallet <addr|label>] [--json] [--no-card]   # live brackets (awaiting approval, armed, triggered, paused); --all adds done/stopped/rejected/expired
 agentos trade bracket show <id> [--json] [--no-card]            # one bracket: both lines with the price now between them, upside/downside, reward:risk, size, each leg's checks, fires, result
-agentos trade bracket approve <id> [--yes] / reject <id> [--reason <text>] [--json] [--no-card]   # operator-only; acts on both legs; approve shows the bracket and asks first (--yes: required with --json)
-agentos trade bracket pause <id> / resume <id> / stop <id> [--reason <text>] [--json] [--no-card]   # operator-only; both legs; stop is final
-agentos trade bracket fire <id> [--leg tp|sl] [--wait] [--wait-seconds 1..900] [--json] [--no-card]   # fire one leg now (default the nearer one), the other goes on hold (operator-only)
+agentos trade bracket approve <id> [--yes] / reject <id> [--reason <text>] [--json] [--no-card]   # owner-only; acts on both legs; approve shows the bracket and asks first (--yes: required with --json)
+agentos trade bracket pause <id> / resume <id> / stop <id> [--reason <text>] [--json] [--no-card]   # owner-only; both legs; stop is final
+agentos trade bracket fire <id> [--leg tp|sl] [--wait] [--wait-seconds 1..900] [--json] [--no-card]   # fire one leg now (default the nearer one), the other goes on hold (owner-only)
 agentos trade history [--wallet <addr>] [--chain base|robinhood] [--kind swap|deposit|withdraw|gas|approval|lp_collect|lp_remove|lp_add] [--limit N] [--hidden]
 agentos trade portfolio [--wallet <addr>] [--hidden]   # holdings, cost basis, realized + unrealized PnL (dust under $0.10 is listed, not counted); --hidden lists junk tokens too
 agentos trade hide --chain base <addr> / unhide --chain base <addr>   # your call on a token's visibility; the engine never reverses it
-agentos trade sync [--wallet <addr>] [--full]   # re-read the chain into the ledger; --full rebuilds it (operator-only) — run it once after an upgrade when `trade status` shows ledgerRepair
+agentos trade sync [--wallet <addr>] [--full]   # re-read the chain into the ledger; --full rebuilds it (owner-only) — run it once after an upgrade when `trade status` shows ledgerRepair
 agentos trade limits [<addr>]               # guardrails + today's agent spend (default: the primary wallet)
 ```
 
@@ -1333,18 +1333,18 @@ Guardrails apply to **agent-initiated** swaps, and the **gateway** decides
 who is an agent: a shell spawned by an agent turn carries an agent token
 (`AGENTOS_AGENT_TOKEN`), a `cron --script` job carries one too, any
 connection opened while an agent shell is running counts as the agent's,
-and a connection that presents nothing is the agent's as well. The operator
-proves themself with a secret: the desktop app hands the gateway one at
+and a connection that presents nothing is the agent's as well. You, the gateway
+owner, prove it is you with a secret: the desktop app hands the gateway one at
 spawn, and the gateway writes its own to
 `~/.agentos/wallets/operator.secret` (mode 0600, rotated at every boot). The
 CLI reads that file on its own when `AGENTOS_AGENT_TOKEN` is not set and the
 gateway is local. Against a gateway on another machine the gateway token is
 the proof: a control WebSocket that authenticates with it from a
 non-loopback address (the desktop app in External mode, the web console, a
-remote CLI) is the operator's, unless it also presents an agent token. The
+remote CLI) is yours, unless it also presents an agent token. The
 address is the socket's own peer, never an `X-Forwarded-For` claim, so a
-process on the gateway's own host (which dials loopback) never becomes the
-operator by the token alone. An agent-bound connection is an agent whatever it declares
+process on the gateway's own host (which dials loopback) never counts as
+you by the token alone. An agent-bound connection is an agent whatever it declares
 (`--as-agent` only forces the agent rules for a person). For the agent: an
 order above `trading.approval_threshold_usd` (default 100; not applied to
 the buys and fires of an approved DCA mandate, trigger or bracket, whose
@@ -1814,15 +1814,15 @@ upper-case. `unbind --index N` removes rule `#N` only (the `--agent` and match
 flags given with it must be that rule's); `unbind --all` takes `--agent` and
 no match flag. In `--bind`, everything after `group=` / `direct=` is the peer
 id, `:` included. Routing changes need a gateway restart.
-RPC: `agents.bindings.list|add|remove` (operator only; `add` takes `force`,
+RPC: `agents.bindings.list|add|remove` (owner only; `add` takes `force`,
 `remove` takes `index`). Read:
 [`agents.md#routing`](agents.md#routing)
 
 ### Setup proposals (`setup.proposals.*`)
 
 An agent asks for agent, team and routing changes by filing a proposal with the
-`propose_setup` tool; see [`agents.md`](agents.md#set-up-agents-from-chat). The
-operator decides it with these RPCs. There is no CLI command for them yet.
+`propose_setup` tool; see [`agents.md`](agents.md#set-up-agents-from-chat). You
+decide it with these RPCs. There is no CLI command for them yet.
 
 | RPC | Params | Result |
 |---|---|---|
@@ -1830,36 +1830,36 @@ operator decides it with these RPCs. There is no CLI command for them yet.
 | `setup.proposals.get` | `id` | `{proposal}`: `operations`, `changes` (`path`, `before`, `after`), `risks`, `requiresConsole`, `affected`, `requester`, `contentHash`, `expiresAt`, `decidedBy`, `result` |
 | `setup.proposals.approve` | `id`, `contentHash` (the value `get` returned) | `{proposal, restartRequired}`; `proposal.result` has `applied`, `restartReasons`, `warnings` |
 | `setup.proposals.deny` | `id`, `reason?` | `{proposal}` |
-| `operator.unlock.mint` | none | `{nonce, expiresInMs}`: a single-use console unlock nonce (120 s); operator only. What `agentos console --unlock` calls |
-| `operator.unlock.redeem` | `nonce` | `{proof, operator}`: spends the nonce, makes the calling connection the operator's, returns the tab's session proof; refused on a connection recognized as an agent's (`operator.operator_required`; an unbound one is not recognized, so the nonce's secrecy is the protection) or for a spent or expired nonce (`operator.unlock_invalid`) |
+| `operator.unlock.mint` | none | `{nonce, expiresInMs}`: a single-use console unlock nonce (120 s); owner only. What `agentos console --unlock` calls |
+| `operator.unlock.redeem` | `nonce` | `{proof, operator}`: spends the nonce, treats the calling connection as you (the gateway owner), returns the tab's session proof; refused on a connection recognized as an agent's (`operator.operator_required`; an unbound one is not recognized, so the nonce's secrecy is the protection) or for a spent or expired nonce (`operator.unlock_invalid`) |
 | `operator.session.revoke` | `proof` | `{revoked}`: ends a session proof (the console's **Forget** on its own browser) |
-| `operator.session.revoke_all` | none | `{revoked}`: ends every session proof and unspent nonce; operator only (refused for any agent binding, unbound included). What `agentos console --lock-all` calls |
-| `operator.session.list` | `proof?` (marks the caller's own browser `current`) | `{sessions: [{id, label, createdAt, lastUsedAt, expiresAt, current}], lifetimeDays}`: the remembered browsers, never a proof; operator only (refused for every agent binding, unbound included) |
-| `operator.session.forget` | `id` | `{forgotten}`: ends one remembered browser by the id the list shows; operator only |
-| `operator.session.remember` | `label?` | `{proof, rememberedDays}`: mints a remembered proof for a console unlocked with the pasted secret; operator only |
-| `setup.proposals.revert` | `id` of an applied proposal | `{proposal, restartRequired}`: undoes it now by applying the inverse change, recorded as a proposal with `kind: "revert"` and `revertOf`; the original gets `revertedBy`. Refused with `setup.revert_conflict` (and `details.conflicts`, the paths) when the config changed since, `setup.not_revertable` (not applied, or itself an undo), `setup.already_reverted`. Operator only |
-| `setup.approvers.list` | none | `{codeChannels: [{channel, approvers}]}`: the channel entries that approve with a one-time code and who each may be given one (the console's code card; operator only) |
+| `operator.session.revoke_all` | none | `{revoked}`: ends every session proof and unspent nonce; owner only (refused for any agent binding, unbound included). What `agentos console --lock-all` calls |
+| `operator.session.list` | `proof?` (marks the caller's own browser `current`) | `{sessions: [{id, label, createdAt, lastUsedAt, expiresAt, current}], lifetimeDays}`: the remembered browsers, never a proof; owner only (refused for every agent binding, unbound included) |
+| `operator.session.forget` | `id` | `{forgotten}`: ends one remembered browser by the id the list shows; owner only |
+| `operator.session.remember` | `label?` | `{proof, rememberedDays}`: mints a remembered proof for a console unlocked with the pasted secret; owner only |
+| `setup.proposals.revert` | `id` of an applied proposal | `{proposal, restartRequired}`: undoes it now by applying the inverse change, recorded as a proposal with `kind: "revert"` and `revertOf`; the original gets `revertedBy`. Refused with `setup.revert_conflict` (and `details.conflicts`, the paths) when the config changed since, `setup.not_revertable` (not applied, or itself an undo), `setup.already_reverted`. Owner only |
+| `setup.approvers.list` | none | `{codeChannels: [{channel, approvers}]}`: the channel entries that approve with a one-time code and who each may be given one (the console's code card; owner only) |
 | `setup.proposals.code` | `id`, `channel` (an email entry with `setup_approvers`), `approver?` (required when the entry lists several; with one it defaults to that approver) | `{code, command, expiresAt, attempts, channel, approver, proposalId}`: a one-time code for `/approve-setup` on a channel without buttons; it is shown once, is bound to that approver, and a new call voids the old code |
 
-`approve`, `deny` and `code` need a proved operator: a connection that presents the
-desktop app's secret or the gateway's operator file. A connection an agent holds
+`approve`, `deny` and `code` need proof that the connection is you: a connection that presents the
+desktop app's secret or the gateway's owner secret (`operator.secret`). A connection an agent holds
 is refused with `setup.operator_required`, and so is an unbound connection, since
 it proves nothing. Read-only calls are refused on an agent's connection the same
 way, and accepted from an unbound one.
 
 **The web console proves itself, in one of two ways.** The loopback console is
-unbound until the gateway makes it the operator's:
+unbound until the gateway accepts it as you:
 
 - **A single-use unlock link.** `agentos console --unlock` (your own terminal on the
   gateway's machine; it exits 1 inside an agent's session, whether an
   `AGENTOS_*` session variable is set or a gateway process is among its
-  ancestors, and for a remote gateway) connects with the operator file like every
-  operator command and calls `operator.unlock.mint`. The gateway returns a random
+  ancestors, and for a remote gateway) connects with the `operator.secret` file like every
+  owner-only command and calls `operator.unlock.mint`. The gateway returns a random
   nonce, keeps only its digest, and the link carries just `#unlock=<nonce>`: never
   the file secret. The nonce lives 120 seconds, works once, and only on a
   connection the gateway does not recognize as an agent's. The console redeems it
-  with `operator.unlock.redeem` on its own WebSocket; the gateway makes that
-  connection the operator's and returns a **session proof**, a second random value it
+  with `operator.unlock.redeem` on its own WebSocket; the gateway treats that
+  connection as you and returns a **session proof**, a second random value it
   minted (only its digest is kept, in the gateway database with a label, created and
   last-used times: it survives a restart, expires 30 days after its last use
   (`[setup] console_remember_days`, sliding, and never later than 90 days after it was minted), and is revocable with
@@ -1867,14 +1867,14 @@ unbound until the gateway makes it the operator's:
   `localStorage` and presents it as `auth.operatorProof` every time it connects, so it
   is unlocked once, not once per gateway start. A replayed, expired or
   made-up nonce is refused (`operator.unlock_invalid`), as is an agent's connection
-  (`operator.operator_required`, and the nonce stays valid for the operator).
+  (`operator.operator_required`, and the nonce stays valid for you).
   `--unlock` only prints the link (it never opens a browser, and `--unlock --open` is
   refused), so the nonce travels only through the terminal output you copy and the
   browser's address bar. The history entry is dead once the nonce is spent or
   expired; an unbound agent process that could read your terminal or the address bar
   within the ~2-minute window could race it, and `agentos console --lock-all`
   revokes every session proof.
-- **The operator secret.** Pasting `<state>/wallets/operator.secret` (mode 0600,
+- **The gateway's owner secret.** Pasting `<state>/wallets/operator.secret` (mode 0600,
   new at every gateway boot) into **Unlock approvals** puts it in the WebSocket
   `connect` as `auth.operatorSecret`. The secret is never in a URL; the console trades
   it for a remembered proof (`operator.session.remember`) and drops it.
@@ -1882,7 +1882,7 @@ unbound until the gateway makes it the operator's:
 The console sends either only to the gateway it is served from: a loopback or
 `wss` URL with the page's own host and port, never a user-configured remote or
 cleartext address. No HTTP endpoint serves the secret or a proof, and an HTTP
-request that presents one is not the operator. The same rules as for the CLI apply:
+request that presents one is not treated as you. The same rules as for the CLI apply:
 a connection opened while an agent shell is running is the agent's
 (`via: "window"`) whatever it presents, and an agent token outranks both. The
 hello (`hello-ok.auth.operator`) says where the connection stands:
@@ -1900,10 +1900,10 @@ not trust.
 and `agents.bindings.add|remove` RPCs refuse a write to `agents`, `agents_defaults`,
 `bindings`, `session_access` and a channel's `agent_id` and `setup_approvers` from any
 connection that carries an agent binding, **an unbound one included**: those
-settings change through a setup proposal or the operator's own connection.
+settings change through a setup proposal or your own connection.
 `agents.files.set` (an agent's `AGENTS.md`, `SOUL.md`, ... prompt files) is refused to
 any agent binding for another agent's files, an unbound console included; an agent
-may still write its own. A console that proved the operator,
+may still write its own. A console that proved it is you,
 the desktop app and the CLI are not refused. Behaviour change: an unproved
 loopback console could write these before; it now reads them and shows
 "Unlock approvals to edit agents". Other settings (providers, channels' other
@@ -1942,8 +1942,8 @@ and in a direct message, then calls the same approve path. `decidedBy` then read
 "channel_code", channel, senderId}`.
 
 Events: `setup.proposal.created` and `setup.proposal.decided`, each `{proposal}`
-with the same shape as `get`. They go only to operator connections: Control
-connections with no agent binding. A Control connection that proves no operator
+with the same shape as `get`. They go only to your own (owner) connections: Control
+connections with no agent binding. A Control connection that proves no owner
 secret (`unbound`) does not receive them, because it cannot decide a proposal
 either; a console that has not unlocked approvals lists proposals by polling
 `setup.proposals.list` instead. The console and the desktop app show each proposal
@@ -1977,7 +1977,7 @@ run, and a non-zero exit or `--timeout` delivers the error and fails the job.
 Secrets are masked in the output, and the gateway token is withheld from the
 child process. A script job runs under the agent's rules: the scheduler hands
 it an agent token, so an `agentos trade` command inside it is an agent order
-(threshold, daily cap, approval) and the operator-only commands fail in it.
+(threshold, daily cap, approval) and the owner-only commands fail in it.
 The bundled `cron-watchers` skill ships scripts for RSS, JSON
 endpoints, and GitHub repos that already follow this contract.
 
@@ -2364,7 +2364,7 @@ agentos mcp remove fs
 | `doctor <name> [--probe]` | Validate the definition (command on PATH, `cwd` exists, URL shape, misplaced fields), then optionally probe and flag filter patterns that match no tool. Exit 1 on any error. |
 
 Every write validates the whole config, backs the file up, and rewrites it
-(comments are not preserved). `mcp` is operator-only: with a gateway running
+(comments are not preserved). `mcp` is owner-only: with a gateway running
 the change is held until `agentos config reload`, then applies on restart.
 Errors with `--json` go to stderr as `{"error":{"code":…}}` — `INVALID_ARGUMENT`
 (exit 2), `NOT_FOUND` / `ALREADY_EXISTS` (exit 1). Guide: [`mcp.md`](mcp.md).

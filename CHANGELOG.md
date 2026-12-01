@@ -27,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   (was ⇧⌘E), and new keys ⌘/ (shortcut list), ⇧⌘K (search sessions), ⌘[ / ⌘] (back /
   forward) and ⇧⌘[ / ⇧⌘] (previous / next session in the sidebar). Skills moves from ⇧⌘K to
   ⇧⌘S; Scheduled jobs (⇧⌘J) and the trading desk (⇧⌘T) keep their keys.
+- **"You" and "the gateway owner" instead of "operator".** The console, desktop app, chat notices, CLI messages, docs and the text agents read now name the one person who owns the gateway; code names, RPC methods, config keys and `operator.secret` are unchanged ([#4116](https://github.com/use-agent-os/agent-os/issues/4116)).
 
 ## [2026.12.1] - 2026-12-01
 

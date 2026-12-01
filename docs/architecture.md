@@ -188,7 +188,7 @@ flowchart TB
 - When the children of a spawn group have ended, the parent session is woken
   once with their results. The wake turn runs under the authority ceiling of
   the turn that spawned the child, never more: a child a channel turn
-  spawned does not wake its parent with the operator's reach.
+  spawned does not wake its parent with your reach.
 - A scheduled run is the exception: it is one-shot, so it is never woken.
   Its `sessions_yield` waits for the children and returns their results in
   the same turn (a job needs `--delegation` to spawn at all); see
@@ -214,12 +214,12 @@ The methods:
 
 ## Session Access Decision
 
-![Session access decision as six checks in order: operator caller, policy at its defaults, the caller's own session, visibility (self, spawned by the caller, tree, agent, all), the pair policy, and allow_agents for spawn and send](assets/architecture/architecture-session-access-dark.png)
+![Session access decision as six checks in order: a caller that is you (the gateway owner), policy at its defaults, the caller's own session, visibility (self, spawned by the caller, tree, agent, all), the pair policy, and allow_agents for spawn and send](assets/architecture/architecture-session-access-dark.png)
 
 ```mermaid
 flowchart TB
   S(["A session tool reaches for a target session"])
-  C1{"1 Operator caller? CLI or web console, judged by the original requester, not the envelope a queued turn runs in"}
+  C1{"1 Is the caller you, the owner? Your CLI or web console, judged by the original requester, not the envelope a queued turn runs in"}
   C2{"2 Policy at its defaults? visibility = all, agent_to_agent = true, allow_pairs = []"}
   C3{"3 The caller's own session?"}
   V1{"4 visibility = self?"}
@@ -239,7 +239,7 @@ flowchart TB
   SP(["sessions_spawn of another agent (no target session yet)"])
   S --> C1
   SP -->|agent caller| P1
-  SP -->|"operator: skips the pair policy"| A2
+  SP -->|"you, the owner: skips the pair policy"| A2
   C1 -->|yes| OK
   C1 -->|no| C2
   C2 -->|yes| OK
@@ -276,10 +276,10 @@ One check covers `sessions_send`, `sessions_list`, `sessions_history`,
 `sessions_yield`, `session_pin`, `session_search`, the `acp` tool and
 session-bound `cron` jobs. In order:
 
-1. **Operator caller.** A turn from the operator's CLI or web console is not
+1. **Your own caller.** A turn from your CLI or web console is not
    limited by `[session_access]`. The caller is judged by the original
    requester, not by the envelope a queued turn runs in: a turn a channel or
-   another agent queued on a console session is not the operator's.
+   another agent queued on a console session is not yours.
 2. **Default policy.** With `visibility = "all"`, `agent_to_agent = true` and
    no `allow_pairs`, nothing is restricted.
 3. **Own session.** The session the tool is called from is always reachable.
@@ -295,7 +295,7 @@ session-bound `cron` jobs. In order:
 6. **`allow_agents`.** A cross-agent `sessions_spawn` or `sessions_send` must
    also pass the caller agent's `subagents.allow_agents`, whatever let it
    through above. A spawn has no target session yet, so it starts at the pair
-   policy; an operator's spawn skips the pair policy but still obeys
+   policy; a spawn you start yourself skips the pair policy but still obeys
    `allow_agents` when it is set. When it is not set, the call is allowed
    unless a tool policy narrowed the caller.
 

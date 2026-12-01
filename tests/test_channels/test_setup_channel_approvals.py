@@ -399,7 +399,7 @@ async def test_a_decision_made_in_the_console_updates_the_channel_cards(rig: Rig
     await rig.approvals.drain()
 
     texts = [c["json"]["text"] for c in rig.http.of("telegram", "editMessageText")]
-    assert texts and "Approved by the operator in the console." in texts[0]
+    assert texts and "Approved by the gateway owner in the console." in texts[0]
     assert len(rig.http.of("slack", "chat.update")) == 1
     assert len(rig.http.of("discord", "message_edit")) == 1
     # And the old buttons now refuse.
@@ -414,7 +414,7 @@ async def test_a_denial_in_the_console_closes_the_cards(rig: Rig) -> None:
     await rig.approvals.drain()
 
     assert (
-        "Denied by the operator in the console. Nothing changed."
+        "Denied by the gateway owner in the console. Nothing changed."
         in (rig.http.of("telegram", "editMessageText")[0]["json"]["text"])
     )
 

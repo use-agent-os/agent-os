@@ -3,7 +3,7 @@
 Phase 1 (`docs/lp-cards.md`) reads Uniswap V4 liquidity. Phase 2 lets the
 desk act on it — collect fees, remove liquidity, add liquidity — through the
 **same order pipeline as swaps and sends**: an order row, guardrails,
-`awaiting_approval`, the operator approves (desk ApprovalCard or
+`awaiting_approval`, you approve (desk ApprovalCard or
 `agentos trade approve`), the engine signs with the vault, broadcasts, waits
 for the receipt and settles into the ledger. Nothing in this phase signs with
 a private key from the environment; the skill's `lp_write.py` stays as it is
@@ -147,7 +147,7 @@ order JSON (`_order_dict`) carries `plan` (= `LpPlan`, plus `wallet`,
 `positionManager`, `status`, `burn`, `value`, `actions`, `rangeSpec`,
 `rangeDefaulted`, `warnings`), `provider: "uniswap_v4"`. `trading.lp.add`
 accepts `token` | `target` | `poolId`, and `token` may be omitted with
-`toPosition`. Approval/rejection/wait stay on the existing operator-only
+`toPosition`. Approval/rejection/wait stay on the existing owner-only
 `trading.orders.approve|reject` and `trading.orders.wait`.
 
 Read RPCs from phase 1 additionally echo `"request": {"kind", "params"}` in
@@ -199,7 +199,7 @@ agentos trade lp add     <token|poolId> --chain base|robinhood (--usd X | --amou
 - **Position card actions** (phase-1 card, `kind=position` and rows of
   `positions` whose owner is `inApp`): `Collect fees` and `Remove…` (a small
   choice: 50 % / 100 %). Clicking calls the write RPC directly from the
-  desktop (operator connection) with the card's `tokenId`/`chainId`; the
+  desktop (your own connection) with the card's `tokenId`/`chainId`; the
   order parks and the ApprovalCard appears in the Book; the button shows
   "awaiting approval" until `trading.order.finished` for that order, then
   the card refreshes itself. On the web the buttons are hidden (the web UI is
@@ -222,11 +222,11 @@ agentos trade lp add     <token|poolId> --chain base|robinhood (--usd X | --amou
   `modifyLiquidities` calldata (actions + params) and applies it to the fake
   pool (liquidity, fees, NFT transfer/burn); tests for plan building per op,
   one-sided sizing, mcap/pct/full/ticks ranges, slippage bounds, simulation
-  failure refusal, guardrail parking for agent and operator, daily cap on
+  failure refusal, guardrail parking for agent and owner, daily cap on
   `add`, approve → approvals sequence (exact amounts, Permit2 expiry) →
   modifyLiquidities → settle entries/lots/daily_spend, re-validation
   failures (`price_moved`, `quote_expired`), not-owner / closed position,
-  RPC surface (agent may create, approve is operator-only), CLI flags,
+  RPC surface (agent may create, approve is owner-only), CLI flags,
   `--wait`, the post-confirm card marker.
 - Frontend/desktop: ApprovalCard per kind (facts, stamps), ledger labels,
   position-card buttons (hidden on web, states on desktop), refresh

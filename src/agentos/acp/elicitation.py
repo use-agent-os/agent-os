@@ -509,7 +509,9 @@ class ApprovalQueueElicitationBridge:
                 namespace=ACP_ELICITATION_NAMESPACE, params=params, ttl=remaining
             )
         except ApprovalQueueOwnedByGatewayError:
-            raise UnsupportedElicitationError("no operator surface in this process") from None
+            raise UnsupportedElicitationError(
+                "no surface in this process where the gateway owner can answer"
+            ) from None
         log.info(
             "acp.elicitation.requested",
             approval_id=approval_id,

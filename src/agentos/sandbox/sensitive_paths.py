@@ -1213,7 +1213,7 @@ def build_block_envelope(
         "message": (
             f"Refusing to operate on sensitive host path: {sensitive_marker}. "
             "This is a hard-block regardless of user approval. If this is "
-            "truly intended, the operator must set /elevated full and retry."
+            "truly intended, the gateway owner must set /elevated full and retry."
         ),
         "retryable": False,
     }

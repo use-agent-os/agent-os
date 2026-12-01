@@ -21,7 +21,7 @@ For a focused permissions guide, see
 | Browser | `browser` — drive a real Chromium (navigate, snapshot, click, type, fill, wait, eval, dialog, screenshot) via the `agent-browser` engine. Hidden until the binary is installed. **Runs outside the sandbox** (Chromium can't run inside bubblewrap/seatbelt). See [features/browser.md](features/browser.md). |
 | Memory | `memory_search`, `memory_save`, `memory_get`, `memory_delete`, `memory`. |
 | Sessions | `sessions_send`, `sessions_spawn`, `sessions_list`, `sessions_history`, `session_status`, `session_rename`, `session_pin`, `goal` (deferred; read or complete the session's `/goal`). `sessions_spawn` with `runtime="acp"` delegates to an external coding harness (Claude Code, Codex, ...); see [acp-agents.md](acp-agents.md). `sessions_spawn` also takes an `output_schema` for validated JSON results; see [sessions.md](sessions.md#structured-subagent-results). |
-| ACP harnesses | `acp` — operator tool (not exposed by default) for harness sessions: `agents`, `sessions`, `status`, `cancel`, `close`, `set_mode`, `set_model`, `doctor`. Harnesses run as the gateway user, **outside the AgentOS sandbox**, with their own tools; their permission prompts follow `[acp] permission_mode`. |
+| ACP harnesses | `acp` — owner-only tool (not exposed by default) for harness sessions: `agents`, `sessions`, `status`, `cancel`, `close`, `set_mode`, `set_model`, `doctor`. Harnesses run as the gateway user, **outside the AgentOS sandbox**, with their own tools; their permission prompts follow `[acp] permission_mode`. |
 | Artifacts | `publish_artifact`. The mime decides the rendering: some draw inline in chat rather than as a download chip — see [artifacts-and-media.md](artifacts-and-media.md#inline-charts). |
 | Media | image generation, PDF, TTS, and media helpers. |
 | Skills | `skill_list`, `skill_view`, `skill_create`, `skill_edit`, `install_skill_deps`. |
@@ -153,12 +153,12 @@ the turn that started it:
   policy withholds `exec_command` or `write_file` can neither start nor drive
   one.
 - **Cron jobs** created or edited from a chat channel, or by any other
-  non-operator turn, are stored with `tool_policy.elevated = "off"` plus a
+  turn that did not come from you, are stored with `tool_policy.elevated = "off"` plus a
   `deny` list of every tool their creator could not use, so
   `permissions.cron_default_mode` never elevates them. Such a turn may pass a
   `tool_policy` that only denies tools, and may not rewrite the task of an
   `agent_turn` job that relies on the default elevation. Cron turns never get
-  `sessions_send`, and get `sessions_spawn` only when the operator switched
+  `sessions_send`, and get `sessions_spawn` only when you switched
   delegation on for that job (`--delegation`); a tool profile or `alsoAllow`
   list cannot. A delegating job's subagents carry its tool surface as their
   ceiling, and the run waits for them: see
@@ -438,7 +438,7 @@ class SpendGate:
     trailing note on a text result, a `tool_hook_adjusted_arguments` list on
     a JSON object result. The note never repeats the new values, and the
     model's record of the call keeps its own arguments.
-  - Operators see the call that actually runs: an approval prompt for a
+  - You see the call that actually runs: an approval prompt for a
     rewritten call (and the pending-approval result on its tool card) shows
     the rewritten command, because that is what is being approved. The tool
     card's argument list stays the model's.

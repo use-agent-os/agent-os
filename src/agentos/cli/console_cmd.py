@@ -65,7 +65,7 @@ def _require_local_operator(gateway_url: str | None, config_path: str | Path | N
         raise typer.Exit(1)
     if not gateway_base_is_local(url):
         emit_error(
-            "The operator proof lives on the gateway host: run this on the machine "
+            "The owner secret lives on the gateway host: run this on the machine "
             "that runs the gateway, or use the desktop app."
         )
         raise typer.Exit(1)
@@ -202,7 +202,7 @@ def console_command(
         typer.secho(
             f"Single-use link, valid {ttl_s} seconds: copy it into your own browser, do not "
             "share it. It is dead once used or expired, so its history entry is harmless. "
-            "Or paste the operator secret in the "
+            "Or paste the owner secret in the "
             "console's Unlock approvals instead.",
             fg=typer.colors.YELLOW,
             err=True,

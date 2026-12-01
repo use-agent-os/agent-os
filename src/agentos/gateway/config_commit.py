@@ -782,9 +782,9 @@ def refuse_agent_operator_only_change(ctx: Any, changed_paths: Iterable[str]) ->
         )
         if gated:
             raise ValueError(
-                "these settings change through a setup proposal or the operator's own "
-                "connection; this connection has not proved the operator and cannot set "
-                + ", ".join(gated)
+                "these settings change through a setup proposal or the gateway owner's own "
+                "connection; this connection has not proved it is the gateway owner and "
+                "cannot set " + ", ".join(gated)
             )
         return
     paths = {str(p) for p in changed_paths}
@@ -1032,7 +1032,7 @@ def _approve_reloaded_file(payload: dict[str, Any], path: Path) -> None:
     try:
         approve_payload(payload, path)
     except OSError as exc:
-        raise ConfigReloadError(f"cannot record the operator approval: {exc}") from exc
+        raise ConfigReloadError(f"cannot record your approval: {exc}") from exc
 
 
 def _short_error(exc: BaseException) -> str:

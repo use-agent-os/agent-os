@@ -214,7 +214,7 @@ bubblewrap/seatbelt — so these controls are enforced in AgentOS instead:
 - **Secret-typing guard.** `type` and `fill` refuse text that looks like a
   credential or matches a value in the environment store.
 - **Not on the cron surface.** A scheduled turn is not offered the tool unless
-  the operator's tool policy adds it for that agent (`tools.also_allow`); see
+  your tool policy adds it for that agent (`tools.also_allow`); see
   [`scheduling.md`](../scheduling.md#tools-beyond-the-cron-baseline).
 - **Domain allowlist (optional).** `allowed_domains = []` (the default) allows
   the open web. When you set a list, navigation off it is refused, and the list

@@ -35,7 +35,7 @@ def dist(
 
     With no flags, prints the payload to stdout. With ``--output <path>``,
     writes the payload to the given file and prints the resolved path to
-    stdout so the operator can capture it from shell pipelines.
+    stdout so you can capture it from shell pipelines.
     """
 
     payload = to_json()

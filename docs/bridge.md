@@ -13,7 +13,7 @@ chains), which pulls the amount from the wallet, keeps the AgentOS fee
 The service holds no key and never broadcasts: funds move only when the
 vault signs that call. A bridge runs through the
 **same order pipeline as swaps and sends**: an order row, guardrails,
-`awaiting_approval`, the operator approves (desk ApprovalCard or
+`awaiting_approval`, you approve (desk ApprovalCard or
 `agentos trade approve`), the engine signs with the vault, broadcasts, waits
 for the receipt, follows the fill on the other chain and settles both legs
 into the ledger.
@@ -63,8 +63,8 @@ Anything else — another token, another chain, the same chain twice — is
   rather than switching to the other one. Once signed, the order's `minOut`
   is the commitment of the quote that was executed.
 - **What is signed is pinned and decoded, not read from the response.** The
-  call must go `to` a bridge contract in `TRUSTED_BRIDGES` (plus any the
-  operator added with `trading.aggregator_trusted_spenders`), on the origin
+  call must go `to` a bridge contract in `TRUSTED_BRIDGES` (plus any you
+  added with `trading.aggregator_trusted_spenders`), on the origin
   chain, with exactly the order's value when native and none otherwise. Its
   calldata must be `bridge(BridgeParams)` and is decoded field by field: the
   bridge named is the quote's, the token and gross amount are the order's,

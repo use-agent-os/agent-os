@@ -452,7 +452,7 @@ def _classify_script(
             return SigningInvocation(
                 **base,
                 needs_approval=True,
-                action=f"{label}: re-arms a halted ratchet mandate (operator step).",
+                action=f"{label}: re-arms a halted ratchet mandate (an owner-only step).",
             )
         if sub == "tick" and parsed.get("broadcast"):
             if set(parsed) - _UNATTENDED_TICK_FLAGS or len(parsed.get("_") or []) != 1:
@@ -464,7 +464,7 @@ def _classify_script(
             return SigningInvocation(
                 **base,
                 needs_approval=False,
-                action=f"{label}: fires operator-approved mandates only.",
+                action=f"{label}: fires only mandates you approved.",
                 unattended_fire=True,
                 cwd=str(packaged.parent),
             )

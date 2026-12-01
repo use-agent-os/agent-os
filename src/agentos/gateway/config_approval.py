@@ -407,7 +407,7 @@ def enforce_approval(config: Any, *, adopt_missing: bool = True) -> list[str]:
         approval = load_approval()
     except ConfigApprovalError as exc:
         raise GatewayConfigError(
-            f"the operator config approval ({approval_path()}) is unreadable: {exc}. "
+            f"your config approval ({approval_path()}) is unreadable: {exc}. "
             "Restore it, or remove it to approve the config file as it is now."
         ) from exc
     if approval is None:
@@ -424,7 +424,7 @@ def enforce_approval(config: Any, *, adopt_missing: bool = True) -> list[str]:
             approved = GatewayConfig(**_migrated(_with_sections(payload, approval.sections)))
     except (ValidationError, ValueError, TypeError) as exc:
         raise GatewayConfigError(
-            f"the approved operator-only settings no longer validate: {exc}. "
+            f"the approved owner-only settings no longer validate: {exc}. "
             "Run `agentos config reload` while the gateway is stopped to approve "
             "the config file as it is now."
         ) from exc

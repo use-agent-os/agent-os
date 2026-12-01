@@ -379,7 +379,7 @@ def _skill_setup_note(skill: Any) -> str:
     if surface == "channel":
         lines.append(
             "This is a chat channel, so a secret cannot be entered here — it would "
-            "be stored in the conversation. Ask the operator to set it from the "
+            "be stored in the conversation. Ask the gateway owner to set it from the "
             "AgentOS Environment screen or with `agentos env set <NAME>`."
         )
     elif surface == "unattended":
@@ -544,7 +544,7 @@ def _allowlist_refusal(skill_name: str, verb: str = "available") -> str | None:
     return (
         f"Skill '{skill_name}' is not available to agent '{agent_id}': the "
         "skills list in this agent's config entry does not name it. Continue "
-        "with the skills and tools this session has, or ask the operator to "
+        "with the skills and tools this session has, or ask the gateway owner to "
         "add it to the list."
     )
 

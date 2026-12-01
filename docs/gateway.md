@@ -341,7 +341,7 @@ Windows, where the process image cannot be replaced.
 
 The same in-place restart is reachable from chat:
 
-- `/restart` in the web console or the desktop app (operators only, no
+- `/restart` in the web console or the desktop app (yours only, no
   setting needed). The socket drops and reconnects; a toast reports when the
   gateway is back.
 - `/restart` from a paired Telegram, Discord or Slack sender, and the agent's

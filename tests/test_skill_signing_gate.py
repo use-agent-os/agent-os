@@ -367,7 +367,9 @@ def test_a_gated_tick_refuses_unapproved_or_edited_mandates(
     assert ratchet.operator_refusal(MANDATE, mandate) is None  # standalone use
 
     monkeypatch.setenv("UNILP_OPERATOR_MANDATES", "{}")
-    assert "not armed through an operator approval" in ratchet.operator_refusal(MANDATE, mandate)
+    assert "not armed through the gateway owner's approval" in ratchet.operator_refusal(
+        MANDATE, mandate
+    )
 
     monkeypatch.setenv("UNILP_OPERATOR_MANDATES", json.dumps({MANDATE: digest}))
     assert ratchet.operator_refusal(MANDATE, mandate) is None
