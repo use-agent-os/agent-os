@@ -36,11 +36,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   one, and the whole team counts as one of a proposal's 10 changes, so a six-role team plus
   its routes fits in one proposal. A new `agent.persona.set` change writes an existing agent's
   `SOUL.md`, `AGENTS.md` and `IDENTITY.md` (avatar included), replacing files already there
-  only with `overwrite: true`. `agentos agents team create --roles roles.toml` does the same
-  from the CLI. Role ids must be safe ids, persona and instructions are capped at 8 KB each,
-  free text holding a credential is refused, and a skill no installed skill has is refused when
-  the proposal is filed. Persona text is content, not access: tools and `allow_agents` stay
-  under `agent.set` and its console-only rules. Without `roles`, `team.create` writes the same
+  only with `overwrite: true`; changing the requesting agent's own files, or overwriting an
+  existing agent's, is approved in the console only, like `agent.set` on itself. A proposal
+  that only sets personas writes no config and has no Undo. `agentos agents team create --roles
+  roles.toml` does the same from the CLI. Role ids must be safe ids, persona and instructions
+  (the coordinator's roster included) are capped at 8 KB each, free text holding a credential
+  is refused, and a skill no installed skill has is refused when the proposal is filed. Tools
+  and `allow_agents` stay under `agent.set`. Without `roles`, `team.create` writes the same
   preset as before. The setup cards in the console, the desktop app and chat list the roles.
   See [`docs/agents.md`](docs/agents.md#custom-roles)
   ([#4124](https://github.com/use-agent-os/agent-os/issues/4124)).
