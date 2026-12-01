@@ -186,23 +186,32 @@ def _read_regular_file(path: Path) -> str | None:
         info = path.lstat()
     except FileNotFoundError:
         return None
-    if stat.S_ISLNK(info.st_mode):
-        raise UnsafeWorkspaceError(f"{path} is a symlink; not writing through it")
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
-        raise UnsafeWorkspaceError(f"{path} is not a plain file; not overwriting it")
+    _check_plain_file(path, info)
     fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
     with os.fdopen(fd, "rb") as handle:
         return handle.read().decode("utf-8", errors="replace")
 
 
+def _check_plain_file(path: Path, info: os.stat_result) -> None:
+    if stat.S_ISLNK(info.st_mode):
+        raise UnsafeWorkspaceError(f"{path} is a symlink; not writing through it")
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
+        raise UnsafeWorkspaceError(f"{path} is not a plain file; not overwriting it")
+
+
 def _replace_file(path: Path, text: str) -> None:
-    """Overwrite the regular file at *path* in place, never following a symlink."""
-    flags = os.O_WRONLY | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    """Overwrite the regular file at *path* in place, never following a symlink.
+
+    The file is truncated only once it is known to be a plain file with one
+    link: ``lstat`` first (Windows has no ``O_NOFOLLOW``), then ``fstat`` on
+    the open descriptor, as :meth:`AgentRegistry.set_agent_file` does.
+    """
+    _check_plain_file(path, path.lstat())
+    flags = os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     fd = os.open(path, flags)
     try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
-            raise UnsafeWorkspaceError(f"{path} is not a plain file; not overwriting it")
+        _check_plain_file(path, os.fstat(fd))
+        os.ftruncate(fd, 0)
         data = memoryview(text.encode("utf-8"))
         while data:
             data = data[os.write(fd, data) :]
@@ -301,10 +310,11 @@ def apply_role(
 
 
 def _restore_replaced(workspace: Path, replaced: dict[str, str]) -> None:
+    """Put back what :func:`apply_role` overwrote; one file failing does not stop the rest."""
     for filename, text in replaced.items():
         try:
             _replace_file(workspace / filename, text)
-        except OSError:
+        except (OSError, UnsafeWorkspaceError):
             pass
 
 

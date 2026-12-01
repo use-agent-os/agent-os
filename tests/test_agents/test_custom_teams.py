@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -349,6 +350,62 @@ async def test_persona_set_refuses_to_overwrite_through_a_symlink(tmp_path: Path
     with pytest.raises(SetupOperationError, match="symlink"):
         await _apply(cfg, [_persona(persona="x", overwrite=True)], tmp_path)
     assert outside.read_text(encoding="utf-8") == "keep"
+
+
+def test_replace_file_leaves_a_hard_link_untruncated(tmp_path: Path) -> None:
+    outside = tmp_path / "outside.md"
+    outside.write_text("keep", encoding="utf-8")
+    linked = tmp_path / "SOUL.md"
+    try:
+        os.link(outside, linked)
+    except OSError:
+        pytest.skip("no hard links on this file system")
+
+    with pytest.raises(agent_roles.UnsafeWorkspaceError, match="not a plain file"):
+        agent_roles._replace_file(linked, "x")
+
+    assert outside.read_text(encoding="utf-8") == "keep"
+
+
+def test_replace_file_refuses_a_symlink_before_opening_it(tmp_path: Path) -> None:
+    outside = tmp_path / "outside.md"
+    outside.write_text("keep", encoding="utf-8")
+    link = tmp_path / "SOUL.md"
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        pytest.skip("no symlinks here")
+
+    with pytest.raises(agent_roles.UnsafeWorkspaceError, match="symlink"):
+        agent_roles._replace_file(link, "x")
+
+    assert outside.read_text(encoding="utf-8") == "keep"
+
+
+def test_rollback_restores_every_file_it_safely_can(tmp_path: Path) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    for name in ("AGENTS.md", "SOUL.md"):
+        (workspace / name).write_text("new", encoding="utf-8")
+    # AGENTS.md became a symlink since; restoring it would write outside.
+    outside = tmp_path / "outside.md"
+    outside.write_text("keep", encoding="utf-8")
+    (workspace / "AGENTS.md").unlink()
+    try:
+        (workspace / "AGENTS.md").symlink_to(outside)
+    except OSError:
+        pytest.skip("no symlinks here")
+    application = agent_roles.RoleApplication(
+        workspace=workspace,
+        written=("AGENTS.md", "SOUL.md"),
+        kept=(),
+        replaced={"AGENTS.md": "old agents", "SOUL.md": "old soul"},
+    )
+
+    agent_roles.rollback_role(application)
+
+    assert outside.read_text(encoding="utf-8") == "keep"
+    assert (workspace / "SOUL.md").read_text(encoding="utf-8") == "old soul"
 
 
 @pytest.mark.parametrize(
