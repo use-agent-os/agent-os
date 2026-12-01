@@ -92,8 +92,11 @@ mode for that chat session, the way `/permissions` does in the terminal:
 `permissions.default_mode`, so with the sandbox on the chat still runs sandboxed
 and the reply says the mode was capped. Each change also forgets the approvals
 this session remembered. The mode lives in the gateway's memory for that one
-session: `/new`, `/reset` (`/clear`), deleting the session or a restart clears
-it, and it is never written to your config. In any other chat (someone else's
+session: `/new`, `/reset` (`/clear`), a reset of that session from the console
+or the CLI, deleting the session or a restart clears it, and it is never written
+to your config. A reset also takes **Allow for this session** off the prompts
+from before it: a press on one of those grants nothing, and neither does a
+second press on a prompt already answered. In any other chat (someone else's
 direct message, a group, a channel, a thread) `/permissions` and `/elevated`
 answer "/permissions works only in your own direct message with this bot" and
 change nothing.
@@ -380,7 +383,8 @@ approval dialog. Beyond that:
   session to the chat it last delivered to. A paired sender cannot resolve a
   prompt that belongs to the web console, the desktop or another chat.
   **Allow for this session** stands only for you, in your own direct message,
-  on a prompt that chat's own session raised.
+  on a prompt that chat's own session raised, once, and not after the session
+  was reset.
 
 ## Sandbox Posture
 

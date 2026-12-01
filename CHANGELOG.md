@@ -41,7 +41,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   command and sets that session to `bypass` (capped the same way), so the rest of the
   session does not ask. Only you can press it, in that chat, on that prompt; a copied or
   edited press on any other prompt is refused. Both live in the gateway's memory for that
-  one session and are cleared by `/new`, `/reset`, deleting the session or a restart.
+  one session and are cleared by `/new`, `/reset` (in the chat, the console or the CLI),
+  deleting the session or a restart. On Slack and Discord `/permissions` also works as the
+  app's native slash command in your own DM.
   Groups keep Approve / Deny as before. See
   [`docs/approvals-and-permissions.md`](docs/approvals-and-permissions.md#your-own-direct-message)
   ([#4122](https://github.com/use-agent-os/agent-os/issues/4122)).
