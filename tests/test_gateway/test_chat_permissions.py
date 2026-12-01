@@ -878,3 +878,23 @@ def test_a_mode_change_forgets_only_this_sessions_remembered_approvals() -> None
 
     assert not cache.check("rm /tmp/a", session_key=DM_KEY)
     assert cache.check("rm /tmp/a", session_key="agent:main:main")
+
+
+def test_a_bypass_session_applies_setup_changes_like_the_bypass_mode(monkeypatch) -> None:
+    """What ``owner_dm_mode = "bypass"`` already gives your DM; console-only stays console."""
+    from agentos.gateway.setup_auto_apply import decide_auto_apply
+
+    _install_approvers(monkeypatch, [str(OWNER)])
+
+    def decide(requires_console: bool = False) -> Any:
+        ctx = tool_context_from_envelope(
+            _owner_route(), owner_dm_mode="on", default_elevated="bypass"
+        )
+        return decide_auto_apply(
+            ctx, mode="operator", requires_console=requires_console, sandbox_on=False
+        )
+
+    assert not decide().apply
+    chat_permissions.set_session_mode(DM_KEY, "bypass")
+    assert decide().apply
+    assert not decide(requires_console=True).apply

@@ -102,7 +102,10 @@ A prompt in your own direct message also has a third button, **Allow for this
 session**, when your console default allows `bypass`. Pressing it approves the
 command and sets that chat session to `bypass`, as `/permissions bypass` would:
 the rest of the session does not ask, until `/permissions on`, `/new` or
-`/reset`. Only you can press it, in that chat, on that prompt: a press from
+`/reset`. A session at `bypass`, set either way, also gets [setup changes
+applied at once](agents.md#applied-at-once), as with `owner_dm_mode = "bypass"`;
+changes only the console may decide still wait. Only you can press it, in that
+chat, on that prompt: a press from
 anyone else, from another chat, or on a prompt that never showed the button (a
 group's, a stranger's, a subagent's relayed prompt, a signing command) is
 refused, even with the button's data copied. Groups keep **Approve** /
