@@ -104,7 +104,9 @@ async def _prompt(
 ) -> tuple[list[OutgoingMessage], Any]:
     channel = _channel(kind)
     sent = _sent(channel)
-    chat = sender if dm else GROUP_CHAT[kind]
+    # The DM's own chat: the one :func:`_press` presses from.
+    dm_chat = {"telegram": sender, "slack": "D9"}.get(kind, "dm1")
+    chat = dm_chat if dm else GROUP_CHAT[kind]
     key = f"agent:main:{kind}:direct:{sender}" if dm else GROUP_KEY[kind]
     inbound = IncomingMessage(
         sender_id=sender,

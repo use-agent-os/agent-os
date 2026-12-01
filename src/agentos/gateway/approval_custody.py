@@ -51,6 +51,7 @@ log = structlog.get_logger(__name__)
 
 _PEER_KINDS = frozenset({"direct", "dm", "group", "channel"})
 _SHARED_KINDS = frozenset({"group", "channel"})
+_DIRECT_KINDS = _PEER_KINDS - _SHARED_KINDS
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +72,8 @@ Requester = TurnRequester
 _MAX_RECORDS = 4096
 _PROMPT_REQUESTERS: OrderedDict[str, Requester | None] = OrderedDict()
 _CHILD_REQUESTERS: OrderedDict[str, Requester | None] = OrderedDict()
+#: approval id -> the (channel entry, chat) pairs its Approve / Deny buttons were sent to.
+_PROMPT_CHATS: OrderedDict[str, frozenset[tuple[str, str]]] = OrderedDict()
 #: approval id -> (channel entry, chat, sender) of a prompt sent in a proven 1:1 DM.
 _DIRECT_1TO1_PROMPTS: OrderedDict[str, tuple[str, str, str]] = OrderedDict()
 #: approval id -> (channel entry, chat, sender, session) of a prompt in your own DM.
@@ -127,6 +130,17 @@ def record_prompt_requester(approval_id: str, requester: Requester | None) -> No
 
 def prompt_requester(approval_id: str) -> Requester | None:
     return _PROMPT_REQUESTERS.get(str(approval_id))
+
+
+def record_prompt_chat(approval_id: str, *, channel_name: str, chat_id: str) -> None:
+    """Record that ``approval_id``'s buttons were sent to ``chat_id`` on ``channel_name``.
+
+    Once a prompt is on record, a press counts only in a chat it was sent to
+    (:func:`channel_custody`).
+    """
+    if approval_id and channel_name and chat_id:
+        chats = _PROMPT_CHATS.get(str(approval_id), frozenset())
+        _remember(_PROMPT_CHATS, str(approval_id), chats | {(channel_name, chat_id)})
 
 
 def record_direct_1to1_prompt(
@@ -225,7 +239,8 @@ def session_grant_custody(
 
     A press by that same sender, in that same chat, on a prompt already answered or
     from before ``/reset`` is refused as ``inactive``: the prompt, not the presser, is
-    the reason.
+    the reason. So is a press with no prompt on record by the gateway owner on their own
+    direct message's approval (a prompt from before a restart).
     """
     params = getattr(entry, "params", None)
     params = params if isinstance(params, Mapping) else {}
@@ -238,19 +253,34 @@ def session_grant_custody(
         or not offers_session_grant(entry)
         or not is_setup_approver(channel_name, sender_id)
     ):
-        if recorded is None and _RETIRED_OWNER_DM_PROMPTS.get(approval_id) == (
-            channel_name,
-            chat_id,
-            sender_id,
-            own,
+        if recorded is None and (
+            _RETIRED_OWNER_DM_PROMPTS.get(approval_id) == (channel_name, chat_id, sender_id, own)
+            or _is_own_direct_session(own, channel_name, sender_id)
         ):
             return CustodyDecision(False, "inactive", own)
         return CustodyDecision(False, "not-owner-dm", own)
     return CustodyDecision(True, "owner-dm", own)
 
 
-def resolve_press(queue: Any, entry: Any, action: str) -> None:
+def _is_own_direct_session(session_key: str, channel_name: str, sender_id: str) -> bool:
+    """Whether ``session_key`` is ``sender_id``'s direct message here, and they are the owner."""
+    named = parse_channel_session_key(session_key)
+    return (
+        named is not None
+        and named.kind in _DIRECT_KINDS
+        and named.channel == channel_name
+        and named.peer == sender_id
+        and is_setup_approver(channel_name, sender_id)
+    )
+
+
+def resolve_press(queue: Any, entry: Any, action: str) -> bool:
     """Answer ``entry`` for a press custody has already admitted.
+
+    Returns whether a turn was waiting on the approval (``ApprovalQueue.is_awaited``):
+    that turn takes the answer and goes on, so the press must not start another turn.
+    Only when nothing waits (the turn gave up waiting and ended) does the adapter pass
+    the answer on as a message of its own.
 
     "Allow for this session" approves it, then sets the approval's own session (your
     direct message's, :func:`session_grant_custody`) to ``bypass`` in
@@ -264,9 +294,11 @@ def resolve_press(queue: Any, entry: Any, action: str) -> None:
     """
     approval_id = str(getattr(entry, "approval_id", "") or "")
     recorded = _retire_owner_dm_prompt(approval_id)
+    is_awaited = getattr(queue, "is_awaited", None)
+    awaited = bool(is_awaited(approval_id)) if callable(is_awaited) else False
     if action != ALLOW_SESSION_ACTION:
         queue.resolve(approval_id, action == "approve")
-        return
+        return awaited
     params = getattr(entry, "params", None)
     params = params if isinstance(params, Mapping) else {}
     session_key = str(params.get("sessionKey") or "")
@@ -280,6 +312,7 @@ def resolve_press(queue: Any, entry: Any, action: str) -> None:
     from agentos.gateway.chat_permissions import set_session_mode
 
     set_session_mode(session_key, "bypass")
+    return awaited
 
 
 def press_outcome_text(action: str) -> str:
@@ -363,14 +396,31 @@ def channel_custody(
     ``audience_session_keys``). ``is_dm`` is the adapter's positive direct-message
     signal for the pressed chat; when given, anything but ``True`` also needs the
     sender to be the requester or a setup approver (:func:`requester_custody`).
+
+    A press counts only in the chat its prompt was sent to (:func:`record_prompt_chat`).
+    A direct message's approval is matched on the sender, so with no prompt on record
+    a press from a chat the adapter says is not a direct message is refused too.
     """
     decision = _chat_custody(entry, channel_name, sender_id, chat_id, index)
-    if not decision.allowed or is_dm is None:
+    if not decision.allowed:
         return decision
     approval_id = str(getattr(entry, "approval_id", "") or "")
+    sent_to = _PROMPT_CHATS.get(approval_id)
+    if sent_to is not None:
+        if (channel_name, chat_id) not in sent_to:
+            return CustodyDecision(False, "other-chat", decision.session_key)
+    elif is_dm is False and _names_direct_session(decision.session_key):
+        return CustodyDecision(False, "other-chat", decision.session_key)
+    if is_dm is None:
+        return decision
     return requester_custody(
         approval_id, channel_name=channel_name, sender_id=sender_id, is_dm=is_dm
     )
+
+
+def _names_direct_session(session_key: str) -> bool:
+    named = parse_channel_session_key(session_key)
+    return named is not None and named.kind in _DIRECT_KINDS
 
 
 def _chat_custody(
@@ -447,6 +497,7 @@ __all__ = [
     "prompted_in_direct_1to1",
     "record_direct_1to1_prompt",
     "record_owner_dm_prompt",
+    "record_prompt_chat",
     "record_prompt_requester",
     "requester_custody",
     "resolve_press",
