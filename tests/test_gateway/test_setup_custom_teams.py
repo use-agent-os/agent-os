@@ -193,9 +193,9 @@ async def _file_as(env: Any, agent_id: str, changes: list[dict[str, Any]]) -> di
         # The requesting agent's own persona, with or without overwrite.
         ("ops", {"persona": "Me, louder."}, True),
         ("ops", {"persona": "Me, louder.", "overwrite": True}, True),
-        # Another existing agent: filling in a missing file is chat-approvable,
-        # overwriting one is not.
-        ("main", {"persona": "New voice."}, False),
+        # Another existing agent, with or without overwrite: its workspace is
+        # empty here, but a first AGENTS.md or SOUL.md is still its system prompt.
+        ("main", {"persona": "New voice."}, True),
         ("main", {"persona": "New voice.", "overwrite": True}, True),
     ],
 )

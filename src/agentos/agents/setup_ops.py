@@ -1093,10 +1093,10 @@ def requires_console(
     True when an operation widens ``session_access``, or when the requesting agent changes
     its own access or routing: it is the target of ``agent.set`` or of a ``binding.*``
     operation, or it is named in an ``allow_agents`` list being set. Also when an
-    ``agent.persona.set`` targets the requesting agent, or overwrites the files of an
-    agent that existed before this proposal: ``AGENTS.md`` and ``SOUL.md`` are that
-    agent's system prompt. Computed from the operations and the configs, never from the
-    agent's words.
+    ``agent.persona.set`` targets the requesting agent or any agent that existed before
+    this proposal, with or without ``overwrite``: ``AGENTS.md`` and ``SOUL.md`` are that
+    agent's system prompt, even when written for the first time. Computed from the
+    operations and the configs, never from the agent's words.
     """
     me = requester.agent_id
     # A remove without an agent_id, or an add that replaces a rule, can take the
@@ -1125,8 +1125,7 @@ def requires_console(
         if kind == "agent.set" and me in (operation.get("allow_agents") or []):
             return True
         if kind == "agent.persona.set" and (
-            operation.get("agent_id") == me
-            or (operation.get("overwrite") and operation.get("agent_id") in existing)
+            operation.get("agent_id") == me or operation.get("agent_id") in existing
         ):
             return True
     return False

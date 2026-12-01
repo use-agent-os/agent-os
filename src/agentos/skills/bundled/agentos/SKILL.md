@@ -790,7 +790,7 @@ filed and waits for the user's approval. The tool's reply says which (`status: "
    and neither does anything you write. Channels without buttons (email) approve with
    `/approve-setup <id> <code>` in a direct message, with a code the console shows once.
    When the reply says `console_only`, the proposal changes your own access, routing or
-   persona, overwrites an existing agent's persona files, or widens session access: tell the
+   persona, changes the persona files of an agent that already existed, or widens session access: tell the
    user to approve it in the console; no chat can.
 5. **Never call a pending proposal done.** Its outcome comes back to this chat as an "AgentOS
    notice". Until it does, say the proposal is waiting (it expires after 30 minutes) and say why
@@ -819,6 +819,8 @@ and check an existing agent's id with `agentos agents list`.
   ]
 }
 ```
+
+A `prefix` is at most 40 characters and each resulting id at most 64.
 
 **"Set up a marketing company: a CMO with a researcher, content writer, designer, SEO and a
 reviewer."** One change creates the whole team; the CMO may hand work to every other role.
@@ -851,7 +853,9 @@ To change an existing agent's persona ("make the ops agent sound friendlier"), f
 `{"op": "agent.persona.set", "agent_id": "ops", "persona": "...", "overwrite": true}`: it
 rewrites `SOUL.md`; without `overwrite` an existing file is refused. `name` and `avatar` change only
 those lines of `IDENTITY.md` (the name the agent goes by, not its label in the agent list).
-Overwriting an existing agent's files, or changing your own, is decided only in the console. A
+Changing the files of an agent that already existed (yours included), with or without
+`overwrite`, is decided only in the console; only agents created in the same proposal can be
+approved from a chat. A
 persona-only proposal has no Undo: to go back, file the old text again. `main` cannot be
 changed this way.
 
@@ -978,7 +982,8 @@ agentos agents add research --name Research --model gpt-5.4-mini --description "
 agentos agents add writer --skills summarize,docx   # only these skills ("" = none; default all)
 agentos agents delete research -f
 # A team (coordinator + researcher + writer + reviewer, role contracts, one config
-# write; exits 2 and changes nothing if an id exists). Restart after. User's call:
+# write; exits 2 and changes nothing if an id exists; --prefix at most 40 characters,
+# each id at most 64). Restart after. User's call:
 # from an agent's session `agents add|delete|bind|unbind` and `team create` exit 2.
 agentos agents team create --non-interactive [--prefix editorial] [--workspace-root DIR] [--json]
 # Your own roles: [[roles]] id/name/description/persona/instructions/skills/model/avatar,
