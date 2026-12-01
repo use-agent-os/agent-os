@@ -7,6 +7,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Security
+- **A cron job cloned from a chat or by an agent keeps the source job's denies and
+  write-deny globs.** `cron add clone_from=... tool_policy=...` from anything but your
+  own console used to replace the source job's policy, so the clone could drop a
+  `deny` entry or write-deny glob the source carried; they are now combined, as
+  `cron update` already did. `http_request(output_path=...)`, `tts`, `music_generate`,
+  `song_generate`, `voice_convert` and `dubbing_download` refuse a write their
+  confinement forbids before the request or provider call, so a certain refusal spends
+  no API call. An agent's own gateway connection reading `checkpoints.summary` /
+  `checkpoints.diff` of a session it spawned now follows `[session_access]`: under
+  `visibility = "self"` it is refused
+  ([#4120](https://github.com/use-agent-os/agent-os/issues/4120),
+  [#4081](https://github.com/use-agent-os/agent-os/issues/4081)).
 - **An agent's connection can no longer un-pin a cron job's elevation.** A job pinned
   to `elevated: "off"` runs without elevation whatever `cron_default_mode` says.
   Before, an agent's shell (or any connection that proves no owner secret) could

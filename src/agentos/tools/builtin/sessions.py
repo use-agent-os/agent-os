@@ -250,6 +250,7 @@ async def _session_visibility_denial(
     session_key: str,
     *,
     child_answer: bool = False,
+    access: Any = None,
 ) -> str | None:
     """Why ``[session_access]`` hides *session_key* from this caller, or None.
 
@@ -263,11 +264,13 @@ async def _session_visibility_denial(
     the section existed. The caller's own session is always visible; the
     sessions it spawned are visible under every mode but ``self``, where only
     a page of a child's final answer (``child_answer``) is -- the rest of a
-    completion this session was already handed.
+    completion this session was already handed. *access* is the
+    ``[session_access]`` section to apply, the gateway's by default.
     """
     if ctx is None or operator_caller(ctx):
         return None
-    access = _session_access()
+    if access is None:
+        access = _session_access()
     if _access_is_default(access):
         return None
     own = canonicalize_session_key(ctx.session_key)
@@ -306,23 +309,31 @@ async def session_access_denial(
     ctx: ToolContext | None = None,
     mgr: Any = None,
     child_answer: bool = False,
+    access: Any = None,
 ) -> str | None:
-    """:func:`_session_visibility_denial` for tools outside this module.
+    """:func:`_session_visibility_denial` for callers outside this module.
 
     *ctx* defaults to the current tool context and *mgr* to the session
     manager (anything with ``get_session`` will do, e.g. session storage).
-    Returns ``None`` without a lookup when the policy does not apply.
+    *access* is the ``[session_access]`` section to apply, the gateway's by
+    default. Returns ``None`` without a lookup when the policy does not apply.
     """
     if ctx is None:
         ctx = current_tool_context.get()
-    if not _session_access_applies(ctx):
+    if ctx is None or operator_caller(ctx):
+        return None
+    if access is None:
+        access = _session_access()
+    if _access_is_default(access):
         return None
     if mgr is None:
         try:
             mgr = _get_session_manager()
         except ToolError:
             mgr = None
-    return await _session_visibility_denial(mgr, ctx, session_key, child_answer=child_answer)
+    return await _session_visibility_denial(
+        mgr, ctx, session_key, child_answer=child_answer, access=access
+    )
 
 
 async def _check_cross_agent(

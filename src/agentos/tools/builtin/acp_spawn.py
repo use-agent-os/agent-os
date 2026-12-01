@@ -91,10 +91,17 @@ def check_spawn_allowed(acp_config: Any, agent_id: str, *, requester_ctx: Any) -
         checker(acp_config, agent_id, requester_ctx=requester_ctx)
     refusal = acp_drive_refusal(requester_ctx)
     if refusal is not None:
+        from agentos.acp.policy import requester_lacks_host_tools
+
         raise AcpAgentNotAllowedError(
             f"ACP harness sessions run on the host with their own file and shell tools: {refusal}",
             agent_id=normalize_agent_id(agent_id),
-            reason="sandboxed_requester",
+            # The labels agentos.acp.policy uses for the same two refusals.
+            reason=(
+                "restricted_requester"
+                if requester_lacks_host_tools(requester_ctx)
+                else "sandboxed_requester"
+            ),
         )
 
 
