@@ -523,12 +523,22 @@ def _patch_approval_plan(
     """Return a hard block or a patch-level approval plan when one is needed."""
 
     from agentos.sandbox.sensitive_paths import build_block_envelope, sensitive_path_marker
+    from agentos.tools.authority import sandbox_requirement_unmet
     from agentos.tools.builtin import filesystem
     from agentos.tools.builtin.shell import _context_elevated_mode
     from agentos.tools.write_policy import (
         match_workspace_write_deny,
         workspace_write_deny_block,
     )
+
+    unmet = sandbox_requirement_unmet(current_tool_context.get())
+    if unmet is not None:
+        return {
+            "status": "blocked",
+            "reason": "sandbox_required",
+            "tool": "apply_patch",
+            "message": f"apply_patch blocked: {unmet}",
+        }, None
 
     elevated_mode = _context_elevated_mode()
     elevated_full = elevated_mode == "full"
@@ -557,6 +567,18 @@ def _patch_approval_plan(
                     ),
                     None,
                 )
+
+        try:
+            filesystem._gate_workspace_lockdown_write("apply_patch", resolved, op.path)
+        except ToolError as exc:
+            return {
+                "status": "blocked",
+                "reason": "workspace_lockdown",
+                "tool": "apply_patch",
+                "path": op.path,
+                "resolved_path": str(resolved),
+                "message": str(exc),
+            }, None
 
         deny_match = match_workspace_write_deny(
             resolved,

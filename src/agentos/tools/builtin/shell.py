@@ -45,7 +45,7 @@ from agentos.sandbox.integration import (
 from agentos.sandbox.policy import build_policy, select_level
 from agentos.sandbox.types import DenialReason, DenialResult, SandboxPolicy, SandboxRequest
 from agentos.skill_stdio import INLINE_ARTIFACT_NONCE_ENV
-from agentos.tools.authority import cap_elevated
+from agentos.tools.authority import cap_elevated, sandbox_required, sandbox_requirement_unmet
 from agentos.tools.batch_slot import wait_for_batch_turn, wait_outside_tool_slot
 from agentos.tools.builtin.artifacts import new_inline_artifact_nonce, publish_inline_artifacts
 from agentos.tools.builtin.shell_policy import check_safe_bin
@@ -217,8 +217,12 @@ def _context_elevated_mode() -> str | None:
     ctx = current_tool_context.get()
     if ctx is None:
         return None
+    if sandbox_required(ctx):
+        # Started by a sandboxed turn: no elevation routes around the sandbox.
+        return None
     if ctx.elevated in ("on", "bypass", "full"):
-        return ctx.elevated
+        # Capped again: an approval can set ctx.elevated mid-turn.
+        return cap_elevated(ctx.elevated, ctx.authority_ceiling)
     if ctx.session_key:
         with contextlib.suppress(Exception):
             # The session's own /elevated mode does not lift work another,
@@ -242,7 +246,10 @@ def _elevated_mode() -> str | None:
     """
     if _elevate_current_call.get():
         _elevate_current_call.set(False)
-        return "on"
+        # An approval lets the call run, but work a sandboxed turn started
+        # still runs it under the sandbox.
+        if not sandbox_required(current_tool_context.get()):
+            return "on"
     return _context_elevated_mode()
 
 
@@ -456,14 +463,34 @@ def _shell_write_targets(command: str) -> list[str]:
     ]
 
 
+def _sandbox_requirement_block(tool_name: str, command: str) -> str | None:
+    """Refuse a process a sandboxed turn's work would run off the sandbox."""
+    reason = sandbox_requirement_unmet(current_tool_context.get())
+    if reason is None:
+        return None
+    return json.dumps(
+        {
+            "status": "blocked",
+            "reason": "sandbox_required",
+            "tool": tool_name,
+            "command": command,
+            "message": f"{tool_name} blocked: {reason}",
+        },
+        ensure_ascii=False,
+    )
+
+
 def _workspace_lockdown_shell_block(
     tool_name: str,
     command: str,
     workdir: str | None,
 ) -> dict[str, object] | None:
-    roots = _workspace_lockdown_roots()
-    if not roots:
+    ctx = current_tool_context.get()
+    if ctx is None or not ctx.workspace_lockdown:
         return None
+    # Locked down with no workspace (a turn that inherited lockdown, say)
+    # leaves nowhere to write: every target is outside.
+    roots = _workspace_lockdown_roots()
     for target in _shell_write_targets(command):
         resolved = _resolve_shell_write_target(target, workdir)
         if _path_inside_any_root(resolved, roots):
@@ -947,6 +974,12 @@ async def exec_command(
             "exec_command", command, cwd, DenialReason.POLICY_DENIED, audit_only=True
         )
         return sensitive_block
+    sandbox_block = _sandbox_requirement_block("exec_command", command)
+    if sandbox_block is not None:
+        await _record_shell_denial(
+            "exec_command", command, cwd, DenialReason.POLICY_DENIED, audit_only=True
+        )
+        return sandbox_block
     lockdown_block = _workspace_lockdown_shell_block("exec_command", command, cwd)
     if lockdown_block is not None:
         await _record_shell_denial(
@@ -1281,6 +1314,12 @@ async def background_process(
             "background_process", command, cwd, DenialReason.POLICY_DENIED, audit_only=True
         )
         return sensitive_block
+    sandbox_block = _sandbox_requirement_block("background_process", command)
+    if sandbox_block is not None:
+        await _record_shell_denial(
+            "background_process", command, cwd, DenialReason.POLICY_DENIED, audit_only=True
+        )
+        return sandbox_block
     lockdown_block = _workspace_lockdown_shell_block("background_process", command, cwd)
     if lockdown_block is not None:
         await _record_shell_denial(
@@ -1779,7 +1818,8 @@ def _apply_approval_elevated_mode(entry: object) -> None:
         return
     ctx = current_tool_context.get()
     if ctx is not None and ctx.caller_kind in {CallerKind.CLI, CallerKind.WEB}:
-        ctx.elevated = mode
+        # Work queued on the console by a lower-authority turn stays under its ceiling.
+        ctx.elevated = cap_elevated(mode, ctx.authority_ceiling)
 
 
 async def _check_exec_approval(

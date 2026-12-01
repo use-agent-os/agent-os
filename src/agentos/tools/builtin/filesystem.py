@@ -334,8 +334,7 @@ def _workspace_strict_read_block(
             "workspace": str(roots[0]),
             "allowed_roots": [str(root) for root in roots],
             "message": (
-                f"{tool_name} blocked: {candidate} is outside active read roots "
-                f"({root_labels})."
+                f"{tool_name} blocked: {candidate} is outside active read roots ({root_labels})."
             ),
             "retryable": False,
         }
@@ -422,13 +421,39 @@ def _inside_any_root(candidate: Path, roots: list[Path]) -> bool:
 
 
 def _gate_workspace_lockdown_write(tool_name: str, resolved: Path, original_path: str) -> None:
-    roots = _workspace_lockdown_roots()
-    if not roots or _inside_any_root(resolved, roots):
+    ctx = current_tool_context.get()
+    if ctx is None or not ctx.workspace_lockdown:
         return
-    allowed = ", ".join(str(root) for root in roots)
+    # Locked down with no workspace leaves nowhere to write.
+    roots = _workspace_lockdown_roots()
+    if _inside_any_root(resolved, roots):
+        return
+    allowed = ", ".join(str(root) for root in roots) or "none"
     raise ToolError(
         f"{tool_name} blocked by workspace lockdown: {original_path} resolves to "
         f"{resolved}, outside allowed roots: {allowed}."
+    )
+
+
+def gate_confined_write(tool_name: str, resolved: Path, original_path: str) -> None:
+    """Refuse a write this context's confinement forbids (raises ``ToolError``).
+
+    The sandbox requirement work a sandboxed turn started carries, workspace
+    lockdown (with no workspace there is nowhere to write) and the write-deny
+    globs. Every tool that writes a file goes through here.
+    """
+    from agentos.tools.authority import sandbox_requirement_unmet
+    from agentos.tools.write_policy import gate_workspace_write_deny
+
+    unmet = sandbox_requirement_unmet(current_tool_context.get())
+    if unmet is not None:
+        raise ToolError(f"{tool_name} blocked: {unmet}")
+    _gate_workspace_lockdown_write(tool_name, resolved, original_path)
+    gate_workspace_write_deny(
+        tool_name,
+        resolved,
+        original_path=original_path,
+        workspace=_workspace_root(),
     )
 
 
@@ -458,15 +483,7 @@ async def _gate_out_of_workspace_write(
                 f"{tool_name} {original_path}", sensitive, tool_name=tool_name
             )
 
-    _gate_workspace_lockdown_write(tool_name, resolved, original_path)
-    from agentos.tools.write_policy import gate_workspace_write_deny
-
-    gate_workspace_write_deny(
-        tool_name,
-        resolved,
-        original_path=original_path,
-        workspace=_workspace_root(),
-    )
+    gate_confined_write(tool_name, resolved, original_path)
 
     if not _is_outside_workspace(resolved):
         return None
@@ -887,8 +904,7 @@ def _format_spreadsheet(
             parts.append(f"{idx}\t" + "\t".join(rows.get(idx, [])))
         if end < total_rows:
             parts.append(
-                f"(Showing rows {offset}-{end} of {total_rows}. "
-                f"Use offset={end + 1} to continue.)"
+                f"(Showing rows {offset}-{end} of {total_rows}. Use offset={end + 1} to continue.)"
             )
     return "\n".join(parts)
 

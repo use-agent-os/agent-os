@@ -905,6 +905,20 @@ async def execute_code(
     if not code.strip():
         raise ToolError("Code must not be empty")
 
+    from agentos.tools.authority import sandbox_requirement_unmet
+
+    unmet = sandbox_requirement_unmet(current_tool_context.get())
+    if unmet is not None:
+        return json.dumps(
+            {
+                "status": "blocked",
+                "reason": "sandbox_required",
+                "tool": "execute_code",
+                "message": f"execute_code blocked: {unmet}",
+            },
+            ensure_ascii=False,
+        )
+
     from agentos.tools.builtin.shell import _context_elevated_mode
 
     sensitive_access = _check_code_sensitive_access(code)

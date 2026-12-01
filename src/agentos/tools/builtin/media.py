@@ -317,9 +317,7 @@ async def _fetch_image_url(url: str) -> tuple[bytes, str]:
             resp: httpx.Response | None = None
             for _redirect_count in range(_MAX_REDIRECTS + 1):
                 _check_image_url(current_url)
-                resp = await client.send(
-                    client.build_request("GET", current_url), stream=True
-                )
+                resp = await client.send(client.build_request("GET", current_url), stream=True)
                 if resp.status_code not in {301, 302, 303, 307, 308}:
                     break
                 location = resp.headers.get("location")
@@ -488,6 +486,9 @@ async def _image_generate_impl(
 
     output_format = getattr(config, "output_format", "png")
     target = _resolve_generated_image_path(filename, output_format)
+    from agentos.tools.builtin.filesystem import gate_confined_write
+
+    gate_confined_write("image_generate", target, filename or str(target))
     try:
         result = await generate_with_fallbacks(
             request=ImageGenerationRequest(
@@ -829,8 +830,7 @@ def _config_value(config: Any | None, key: str, default: Any = "") -> Any:
 
 def _has_explicit_scope_override(scope: str) -> bool:
     return bool(
-        os.environ.get(f"AGENTOS_{scope}_PROVIDER")
-        or os.environ.get(f"AGENTOS_{scope}_MODEL")
+        os.environ.get(f"AGENTOS_{scope}_PROVIDER") or os.environ.get(f"AGENTOS_{scope}_MODEL")
     )
 
 
@@ -1025,8 +1025,7 @@ async def _resolve_supported_audio_file_for_tool(
     )
     if ext not in allowed_formats:
         raise ToolError(
-            f"Unsupported audio format: {ext}. "
-            f"Supported: {', '.join(sorted(allowed_formats))}"
+            f"Unsupported audio format: {ext}. Supported: {', '.join(sorted(allowed_formats))}"
         )
     loop = asyncio.get_running_loop()
     audio_bytes: bytes = await loop.run_in_executor(None, resolved.read_bytes)
@@ -1140,6 +1139,9 @@ def _write_generated_audio_payload(
         mime_type=result.mime_type,
         prefix=prefix,
     )
+    from agentos.tools.builtin.filesystem import gate_confined_write
+
+    gate_confined_write(artifact_source, target, output_path or str(target))
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(result.audio_bytes)
     payload: dict[str, Any] = {
@@ -1198,9 +1200,7 @@ def _tts_voice_settings(
     settings: dict[str, Any] = {}
     resolved_stability = _bounded_float(
         "Stability",
-        stability
-        if stability is not None
-        else getattr(tts_config, "stability", None),
+        stability if stability is not None else getattr(tts_config, "stability", None),
     )
     resolved_similarity = _bounded_float(
         "Similarity boost",
@@ -1249,9 +1249,7 @@ def _shared_voice_summary(voice: dict[str, Any]) -> dict[str, Any]:
 
 def _provider_quota_exceeded(error: RuntimeError) -> bool:
     text = str(error).lower()
-    return "quota_exceeded" in text or (
-        "credits remaining" in text and "required" in text
-    )
+    return "quota_exceeded" in text or ("credits remaining" in text and "required" in text)
 
 
 def _short_song_preview_lyrics(lyrics: str) -> str:
@@ -1375,12 +1373,9 @@ async def voice_convert(
         )
     provider_config = _audio_provider_config(config)
     model_id = str(
-        getattr(provider_config, "voice_conversion_model", "")
-        or "eleven_multilingual_sts_v2"
+        getattr(provider_config, "voice_conversion_model", "") or "eleven_multilingual_sts_v2"
     )
-    output_format = str(
-        getattr(provider_config, "music_output_format", "") or "mp3_44100_128"
-    )
+    output_format = str(getattr(provider_config, "music_output_format", "") or "mp3_44100_128")
     resolved, audio_bytes, mime_type = await _resolve_supported_audio_file_for_tool(
         tool_name="voice_convert",
         path=source_audio,
@@ -1649,8 +1644,7 @@ async def music_generate(
                 prompt=final_prompt,
                 model_id=str(getattr(provider_config, "music_model", "") or "music_v1"),
                 output_format=str(
-                    getattr(provider_config, "music_output_format", "")
-                    or "mp3_44100_128"
+                    getattr(provider_config, "music_output_format", "") or "mp3_44100_128"
                 ),
                 duration_seconds=duration_seconds,
                 force_instrumental=True,
@@ -1708,9 +1702,7 @@ async def song_generate(
     provider = _elevenlabs_provider(config)
     lyrics_text = lyrics.strip()
     model_id = str(getattr(provider_config, "music_model", "") or "music_v1")
-    output_format = str(
-        getattr(provider_config, "music_output_format", "") or "mp3_44100_128"
-    )
+    output_format = str(getattr(provider_config, "music_output_format", "") or "mp3_44100_128")
     try:
         result = await provider.generate_music(
             MusicGenerationRequest(
@@ -1922,9 +1914,7 @@ async def voice_search(
         },
         "voice": {
             "type": "string",
-            "description": (
-                "ElevenLabs voice identifier. Uses audio.tts.voice when omitted."
-            ),
+            "description": ("ElevenLabs voice identifier. Uses audio.tts.voice when omitted."),
         },
         "output_path": {
             "type": "string",
@@ -1951,9 +1941,7 @@ async def voice_search(
         },
         "similarity_boost": {
             "type": "number",
-            "description": (
-                "Optional ElevenLabs similarity boost voice setting (0.0 to 1.0)."
-            ),
+            "description": ("Optional ElevenLabs similarity boost voice setting (0.0 to 1.0)."),
             "minimum": 0.0,
             "maximum": 1.0,
         },

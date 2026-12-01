@@ -145,6 +145,16 @@ The main agent delegates with `sessions_spawn`:
 | `resume_session_id` | Carry a closed child's harness conversation (its `acp_session_id`) into a new child. A finished or stopped child is continued with `sessions_send` to its key instead; a session key passed here is refused with that advice. |
 | `worktree`, `worktree_name`, `worktree_base_ref` | Run in a managed git worktree under `<state>/acp/worktrees/` instead of the checkout itself. |
 
+A harness runs on the host with its own shell and file tools, so a turn
+that AgentOS confines cannot start one or drive one (`sessions_send`,
+`subagents steer`): a turn whose commands run under the sandbox (sandbox on
+and no elevation), one with workspace lockdown or
+`workspace_write_deny_globs`, one started by a turn that had any of these,
+and one whose tool policy withholds `exec_command` or `write_file`. The spawn
+fails with `reason: sandboxed_requester` (or `restricted_requester`). Your own
+Web or CLI session runs elevated (`bypass`) by default and is not affected.
+See [Delegated Work and Caller Authority](tools-and-sandbox.md#delegated-work-and-caller-authority).
+
 The child session key looks like `agent:main:acp:1a2b3c4d`. After spawning,
 the agent calls `sessions_yield`; the harness's final answer comes back to
 the parent as a completion message with a stats line such as

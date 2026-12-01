@@ -16,6 +16,7 @@ from agentos.env import trust_env as _trust_env
 from agentos.redact import credential_text_marker, secret_header_marker, secret_literal_marker
 from agentos.sandbox.integration import sandboxed
 from agentos.search.types import SearchProviderError, SearchResult
+from agentos.tools.builtin.filesystem import gate_confined_write
 from agentos.tools.path_policy import reject_foreign_host_path
 from agentos.tools.registry import tool
 from agentos.tools.ssrf import assert_not_gateway_endpoint, assert_not_metadata_endpoint
@@ -178,6 +179,7 @@ def _resolve_fetch_output_path(digest: str, output_path: str | None) -> Path:
 def _save_http_response_body(raw_body: bytes, output_path: str | None) -> tuple[Path, str]:
     digest = hashlib.sha256(raw_body).hexdigest()
     path = _resolve_fetch_output_path(digest, output_path)
+    gate_confined_write("http_request", path, output_path or str(path))
     if output_path is not None and path.exists():
         raise ToolError("output_path already exists")
     if output_path is None and path.exists():

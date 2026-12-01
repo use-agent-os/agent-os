@@ -184,8 +184,9 @@ directory can schedule itself. For that reason a script job can only be created
 by an interactive CLI or Web caller: the in-agent `cron` tool refuses
 `job_kind='script'` from a channel, which keeps a chat message from scheduling
 unattended execution. For the same reason an `agent_turn` job the tool creates
-from a channel is stored with `tool_policy.elevated = "off"`, so
-`cron_default_mode` never hands it a shell its creator did not have (see
+from a channel is stored with `tool_policy.elevated = "off"` and its creator's
+write-deny globs, so `cron_default_mode` never hands it a shell, or a path to
+write, its creator did not have (see
 [`tools-and-sandbox.md`](tools-and-sandbox.md#delegated-work-and-caller-authority)).
 
 Script jobs never take `--elevated` — elevation only means something for a job
@@ -284,13 +285,16 @@ What the job gains is `sessions_spawn` and `sessions_yield`, nothing else:
   parent is the run's session or a subagent under it, including after a
   gateway restart: a run a restart cut short is not resumed, and its
   subagents are closed out as abandoned.
-- **A subagent never gets more tools or elevation than the job.** Each child
-  is clipped to the cron turn's own tool surface and elevation. A job without
-  elevation gives its children no shell or file writes; an elevated job lets
-  them use those tools, but a child is not elevated itself, so a command that
-  needs approval is refused in the child as in any unattended run. The
-  ceiling covers tools and elevation only: a child of another agent runs in
-  that agent's own sandbox and workspace settings.
+- **A subagent never gets more than the job.** Each child is clipped to the
+  cron turn's own tool surface and elevation. A job without elevation gives
+  its children no shell or file writes; an elevated job lets them use those
+  tools, but a child is not elevated itself, so a command that needs approval
+  is refused in the child as in any unattended run. The child also keeps the
+  run's sandbox, workspace lockdown and write-deny globs (the job's
+  `workspace_write_deny_globs` included), on top of its own agent's: a child
+  of another agent never runs unsandboxed or writes a path the job may not,
+  even if that agent has no such settings. See
+  [`tools-and-sandbox.md`](tools-and-sandbox.md#delegated-work-and-caller-authority).
 - **Other agents must be listed.** A cron turn may start a subagent of its own
   agent. Reaching another agent needs that agent in the job agent's
   `subagents.allow_agents`, and `[session_access]` still applies; see

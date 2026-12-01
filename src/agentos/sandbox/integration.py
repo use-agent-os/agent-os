@@ -626,8 +626,25 @@ async def escalate_backend_denial(
     restrictions. Returns :data:`ALLOW` on approval or a
     :class:`DenialResult` with ``retryable=False`` on denial.
     """
+    from agentos.tools.authority import sandbox_required
+    from agentos.tools.types import current_tool_context
+
     fp = action_fingerprint(request)
     notes_str = "; ".join(result.backend_notes)
+    if sandbox_required(current_tool_context.get()):
+        # Approval would re-run it on the host, outside the sandbox the turn
+        # that started this work ran under.
+        return DenialResult(
+            reason=DenialReason.SEATBELT_DENIED,
+            suggested_next_step=SuggestedNextStep.ASK_USER,
+            level=policy.level,
+            action_fingerprint=fp,
+            message=(
+                f"Sandbox denied the command ({notes_str}). This run was started by a "
+                "sandboxed turn, so it cannot be re-run outside the sandbox."
+            ),
+            retryable=False,
+        )
     rt = runtime or get_runtime()
     if rt is None:
         return DenialResult(

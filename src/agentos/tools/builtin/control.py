@@ -264,6 +264,18 @@ def _policy_deny(tool_policy: dict[str, Any]) -> set[str]:
     return {str(item) for item in ([raw] if isinstance(raw, str) else raw)}
 
 
+_GLOB_POLICY_KEYS = ("workspaceWriteDenyGlobs", "workspace_write_deny_globs")
+
+
+def _policy_globs(tool_policy: dict[str, Any]) -> list[str]:
+    """The write-deny globs under either spelling of the key, in order."""
+    globs: list[str] = []
+    for key in _GLOB_POLICY_KEYS:
+        raw = tool_policy.get(key) or []
+        globs.extend(str(item) for item in ([raw] if isinstance(raw, str) else raw))
+    return list(dict.fromkeys(globs))
+
+
 def _creator_authority_policy(tool_policy: Any, ctx: Any) -> dict[str, Any]:
     """The policy an agent_turn job created or edited by a non-operator carries.
 
@@ -294,6 +306,15 @@ def _creator_authority_policy(tool_policy: Any, ctx: Any) -> dict[str, Any]:
         policy["deny"] = sorted(deny)
     else:
         policy.pop("deny", None)
+    # Nor may it write where the creator could not. One key, so an empty list
+    # under the other spelling cannot shadow the stored globs.
+    globs = _policy_globs(policy)
+    if authority is not None:
+        globs = list(dict.fromkeys([*globs, *authority.write_deny_globs]))
+    for key in _GLOB_POLICY_KEYS:
+        policy.pop(key, None)
+    if globs:
+        policy["workspace_write_deny_globs"] = globs
     return policy
 
 
@@ -1786,6 +1807,11 @@ async def cron(
                 )
             merged = {**current_policy, **(tool_policy or {})}
             merged["deny"] = sorted(_policy_deny(current_policy) | _policy_deny(tool_policy or {}))
+            # Write-deny globs only accumulate, like deny.
+            merged["workspace_write_deny_globs"] = list(
+                dict.fromkeys(_policy_globs(current_policy) + _policy_globs(tool_policy or {}))
+            )
+            merged.pop("workspaceWriteDenyGlobs", None)
             patch["tool_policy"] = _creator_authority_policy(merged, ctx)
         if payload_touched:
             payload_agent = payload_agent_id(current_payload, current_agent_id)
