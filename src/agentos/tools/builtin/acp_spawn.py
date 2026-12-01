@@ -330,6 +330,15 @@ async def spawn_acp_session(
     acp_cfg = acp_config_of(gateway_config)
 
     ctx = current_tool_context.get()
+    if sessions_tool.waits_for_children_inline(ctx):
+        # A harness is an agent CLI with its own shell and its own tools: the
+        # job's tool surface and elevation do not reach inside it. The ``acp``
+        # tool is denied to a scheduled run and its subagents for that reason,
+        # and this is the same harness by another door.
+        raise ToolError(
+            "runtime='acp' is unavailable in a scheduled run and its subagents; "
+            "use runtime='subagent'"
+        )
     parent_session_key = ctx.session_key if ctx is not None else None
     parent_task_id = ctx.task_id if ctx is not None else None
     current_depth = (ctx.subagent_depth if ctx is not None else 0) or 0
@@ -476,7 +485,6 @@ async def spawn_acp_session(
         parent_task_id=parent_task_id,
         spawn_depth=spawn_depth,
         origin="sessions_spawn_acp",
-        parent_collects=sessions_tool.waits_for_children_inline(ctx),
     )
     message_id = getattr(entry, "message_id", None)
     enqueue_kwargs: dict[str, Any] = {"mode": "followup", "run_kind": run_kinds.ACP}
@@ -502,12 +510,10 @@ async def spawn_acp_session(
         "task_id": handle.task_id,
         "status": "queued",
         "spawn_depth": spawn_depth,
-        **sessions_tool.completion_hint(
-            ctx,
-            pushed=(
-                "Call sessions_yield with no session_key after spawning; the harness result "
-                "is pushed back to this session when the turn finishes."
-            ),
+        "completion_delivery": "pushed_to_parent_session",
+        "yield_instruction": (
+            "Call sessions_yield with no session_key after spawning; the harness result "
+            "is pushed back to this session when the turn finishes."
         ),
     }
     if worktree_info is not None:
