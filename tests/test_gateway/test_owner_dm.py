@@ -220,7 +220,7 @@ def test_the_default_mode_is_on() -> None:
         pytest.param({"sender_ids": frozenset({OWNER, STRANGER})}, id="a-merged-two-sender-batch"),
     ],
 )
-def test_other_chat_turns_are_not_the_operator(monkeypatch, route_kwargs) -> None:
+def test_other_chat_turns_are_not_you(monkeypatch, route_kwargs) -> None:
     _install_approvers(monkeypatch, [OWNER])
 
     ctx = _ctx(_admitted_route(**route_kwargs), "on")
