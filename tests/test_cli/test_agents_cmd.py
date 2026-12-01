@@ -702,3 +702,78 @@ def test_an_agent_session_cannot_add_agents_with_a_skills_list(tmp_path, monkeyp
     result = runner.invoke(app, ["agents", "add", "sneaky", "--skills", "a"])
     assert result.exit_code == 2
     assert not target.exists() or load_config(target).agents == []
+
+
+# -- custom roles: --roles roles.toml ----------------------------------------
+
+_ROLES_TOML = '''
+coordinator = "cmo"
+
+[[roles]]
+id = "researcher"
+description = "Market research"
+skills = ["agentos"]
+
+[[roles]]
+id = "cmo"
+name = "CMO"
+persona = """
+You are the CMO. Brand-first and decisive.
+"""
+model = "openrouter/anthropic/claude-sonnet-5.5"
+avatar = "📣"
+
+[[roles]]
+id = "seo"
+name = "SEO"
+instructions = "Audit every page title."
+'''
+
+
+def test_team_create_roles_file_creates_the_custom_team(tmp_path, monkeypatch):
+    target = _setenv(monkeypatch, tmp_path)
+    roles = tmp_path / "roles.toml"
+    roles.write_text(_ROLES_TOML, encoding="utf-8")
+
+    result = _team_create(tmp_path, "--roles", str(roles), "--prefix", "acme", "--json")
+
+    assert result.exit_code == 0, result.stdout
+    assert json.loads(result.stdout)["coordinator"] == "acme-cmo"
+    by_id = {a.id: a for a in load_config(target).agents}
+    assert list(by_id) == ["acme-cmo", "acme-researcher", "acme-seo"]
+    assert by_id["acme-cmo"].subagents.allow_agents == ["acme-researcher", "acme-seo"]
+    assert by_id["acme-cmo"].model == "openrouter/anthropic/claude-sonnet-5.5"
+    assert by_id["acme-researcher"].skills == ["agentos"]
+    ws = tmp_path / "ws"
+    assert (ws / "acme-cmo" / "SOUL.md").read_text(encoding="utf-8") == (
+        "You are the CMO. Brand-first and decisive.\n"
+    )
+    assert "Emoji: 📣" in (ws / "acme-cmo" / "IDENTITY.md").read_text(encoding="utf-8")
+    assert (ws / "acme-seo" / "AGENTS.md").read_text(encoding="utf-8") == (
+        "Audit every page title.\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("toml", "message"),
+    [
+        ('[[roles]]\nid = "a"\n[[roles]]\nid = "../b"\n', "roles[2].id"),
+        ('[[roles]]\nid = "a"\npersona = "' + "x" * 8193 + '"\n[[roles]]\nid = "b"\n', "8 KB"),
+        ("".join(f'[[roles]]\nid = "r{n}"\n' for n in range(13)), "at most 12 roles"),
+        ('[[roles]]\nid = "a"\n[[roles]]\nid = "b"\nskills = ["no-such-skill"]\n', "Unknown skill"),
+        ('prefix = "x"\n[[roles]]\nid = "a"\n', "unsupported key"),
+    ],
+)
+def test_team_create_roles_file_is_checked_like_chat_and_writes_nothing(
+    tmp_path, monkeypatch, toml, message
+):
+    target = _setenv(monkeypatch, tmp_path)
+    roles = tmp_path / "roles.toml"
+    roles.write_text(toml, encoding="utf-8")
+
+    result = _team_create(tmp_path, "--roles", str(roles))
+
+    assert result.exit_code == 2
+    assert message in result.stdout + (result.stderr or "")
+    assert not target.exists() or load_config(target).agents == []
+    assert not (tmp_path / "ws").exists()
