@@ -116,21 +116,23 @@ def test_lock_all_works_while_the_gateway_is_stopped(
     secret_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import sqlite3
+    from contextlib import closing
 
     state = tmp_path / "state"
     state.mkdir()
-    with sqlite3.connect(state / "sessions.db") as conn:
+    with closing(sqlite3.connect(state / "sessions.db")) as conn:
         conn.execute("CREATE TABLE operator_proofs (id TEXT PRIMARY KEY, digest TEXT)")
         conn.executemany("INSERT INTO operator_proofs VALUES (?, ?)", [("a", "x"), ("b", "y")])
+        conn.commit()
     config = tmp_path / "agentos.toml"
-    config.write_text(f'state_dir = "{state}"\n', encoding="utf-8")
+    config.write_text(f"state_dir = '{state}'\n", encoding="utf-8")  # literal: Windows paths
     monkeypatch.setattr("agentos.cli.console_cmd._gateway_listening", lambda *a, **k: False)
 
     result = runner.invoke(app, ["console", "--lock-all", "--config", str(config)])
 
     assert result.exit_code == 0, result.output
     assert "not running" in result.output and "2 remembered" in result.output
-    with sqlite3.connect(state / "sessions.db") as conn:
+    with closing(sqlite3.connect(state / "sessions.db")) as conn:
         assert conn.execute("SELECT COUNT(*) FROM operator_proofs").fetchone() == (0,)
 
 
@@ -138,7 +140,7 @@ def test_lock_all_with_no_database_yet_removes_nothing(
     secret_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config = tmp_path / "agentos.toml"
-    config.write_text(f'state_dir = "{tmp_path / "none"}"\n', encoding="utf-8")
+    config.write_text(f"state_dir = '{tmp_path / 'none'}'\n", encoding="utf-8")
     monkeypatch.setattr("agentos.cli.console_cmd._gateway_listening", lambda *a, **k: False)
 
     result = runner.invoke(app, ["console", "--lock-all", "--config", str(config)])

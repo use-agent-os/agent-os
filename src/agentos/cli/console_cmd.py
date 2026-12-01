@@ -107,6 +107,7 @@ def _gateway_listening(gateway_url: str | None, config_path: str | Path | None) 
 def _lock_all_offline(config_path: str | Path | None) -> int:
     """Delete every stored console proof from ``sessions.db`` (the gateway is not running)."""
     import sqlite3
+    from contextlib import closing
 
     from agentos.onboarding.config_store import load_config
     from agentos.paths import default_agentos_home
@@ -116,13 +117,15 @@ def _lock_all_offline(config_path: str | Path | None) -> int:
     db = db / "sessions.db"
     if not db.exists():
         return 0
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn:
         exists = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'operator_proofs'"
         ).fetchone()
         if exists is None:
             return 0
-        return conn.execute("DELETE FROM operator_proofs").rowcount
+        removed = conn.execute("DELETE FROM operator_proofs").rowcount
+        conn.commit()
+        return removed
 
 
 def _lock_all(gateway_url: str | None, config_path: str | Path | None) -> None:
