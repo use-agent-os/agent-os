@@ -577,6 +577,37 @@ async def test_the_run_stops_a_harness_and_its_approvals_like_an_abort(
     assert withdrawn == [[harness_key]]
 
 
+async def test_one_child_that_fails_to_stop_does_not_keep_the_others_running(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stuck, other = "agent:main:subagent:stuck", "agent:main:subagent:other"
+    manager = _Manager(_row(_SEEN, "done"))
+    withdrawn: list[list[str]] = []
+    monkeypatch.setattr(run_abort, "_acp_manager", lambda: None)
+    monkeypatch.setattr(
+        run_abort, "_cancel_pending_approvals", lambda keys: withdrawn.append(keys) or []
+    )
+
+    async def _descendants(_runtime: Any, _sm: Any, key: str) -> list[str]:
+        return [other, stuck] if key == _SEEN else []  # stopped deepest first
+
+    monkeypatch.setattr(run_abort, "find_live_descendants", _descendants)
+
+    class _StuckRuntime(_Runtime):
+        async def cancel(self, **kwargs: Any) -> int:
+            if kwargs["session_key"] == stuck:
+                raise RuntimeError("cancel failed")
+            return await super().cancel(**kwargs)
+
+    runtime = _StuckRuntime(manager)
+
+    result = await _handle(manager, runtime)
+
+    assert result.summary == "Asked the reviewer."
+    assert runtime.cancelled == [other]
+    assert withdrawn == [[stuck, other]]
+
+
 @pytest.mark.parametrize(
     ("rows", "late_ends", "named"),
     [

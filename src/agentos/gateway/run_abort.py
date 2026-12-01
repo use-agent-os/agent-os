@@ -205,7 +205,8 @@ async def stop_child_sessions(
     subagents): each root's live descendants first, deepest first, then the
     root; harness turns with no runtime task behind them are cancelled
     through the ACP manager, and the approval prompts they were waiting on
-    are withdrawn. Returns the session keys stopped. Does not wait.
+    are withdrawn. One child whose cancel fails is logged and skipped; the
+    rest are still stopped. Returns the session keys stopped. Does not wait.
     """
     acp = _acp_manager()
     targets: list[str] = []
@@ -222,9 +223,18 @@ async def stop_child_sessions(
     if not targets:
         return []
     child_runs = {child: list(task_runtime.active_task_ids(child)) for child in targets}
-    await _cancel_child_runs(task_runtime, targets, child_runs, acp)
+    stopped: list[str] = []
+    for child in targets:
+        try:
+            await _cancel_child_runs(task_runtime, [child], child_runs, acp)
+        except Exception:
+            log.warning("run_abort.stop_child_failed", child=child, exc_info=True)
+            continue
+        stopped.append(child)
+    # Every target's prompts, a child that failed to stop included: nobody
+    # is left to answer them once the run is over.
     _cancel_pending_approvals(targets)
-    return targets
+    return stopped
 
 
 async def abort_session_runs(
