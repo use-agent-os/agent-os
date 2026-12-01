@@ -39,8 +39,9 @@ from agentos.tools.authority import (
     authority_to_metadata,
     narrow_authority,
 )
+from agentos.tools.builtin import acp_spawn, shell
+from agentos.tools.builtin import agents as agents_tool
 from agentos.tools.builtin import sessions as sessions_tool
-from agentos.tools.builtin import shell
 from agentos.tools.dispatch import build_tool_handler
 from agentos.tools.policy import apply_tool_policy_from_config
 from agentos.tools.policy_runtime import ToolSurfaceCapabilities, resolve_runtime_tool_surface
@@ -408,10 +409,100 @@ async def test_a_confined_turn_cannot_start_or_drive_an_acp_harness(
     queued.metadata[AUTHORITY_METADATA_KEY] = runtime.envelopes[-1].metadata[AUTHORITY_METADATA_KEY]
     token = current_tool_context.set(_resolve(queued, config, default_elevated="bypass"))
     try:
-        with pytest.raises(ToolError, match="sandboxed or write-restricted turn"):
+        with pytest.raises(ToolError, match="cannot drive an ACP harness session"):
             await sessions_tool.sessions_send(session_key="agent:main:acp:run1", message="(dummy)")
     finally:
         current_tool_context.reset(token)
+
+
+class _AcpChildManager(_SpawnManager):
+    """The console session already has an ACP harness child."""
+
+    async def get_session(self, key: str) -> Any:
+        return SimpleNamespace(
+            status="idle",
+            session_key=key,
+            spawned_by="agent:main:main",
+            origin={"kind": "acp", "agent_id": "claude"},
+        )
+
+
+async def test_steering_a_harness_is_refused_like_sending_to_it(
+    wired, sandbox_on, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = GatewayConfig.model_validate(_TEAM)
+    runtime = _CapturingRuntime()
+    wired(config, runtime)
+    await _spawn(_support_turn(config, tmp_path), "main")
+    monkeypatch.setattr(sessions_tool, "_session_manager", _AcpChildManager())
+
+    # A turn the confined child queued on the console, which owns a harness child.
+    queued = build_web_route_envelope(session_key="agent:main:main", conn_id="c1")
+    queued.metadata[AUTHORITY_METADATA_KEY] = runtime.envelopes[-1].metadata[AUTHORITY_METADATA_KEY]
+    token = current_tool_context.set(_resolve(queued, config, default_elevated="bypass"))
+    try:
+        with pytest.raises(ToolError, match="cannot drive an ACP harness session"):
+            await agents_tool.subagents(
+                action="steer", session_key="agent:main:acp:run1", message="(dummy)"
+            )
+    finally:
+        current_tool_context.reset(token)
+
+
+def _web_turn(config: GatewayConfig, **kwargs: Any) -> ToolContext:
+    envelope = build_web_route_envelope(session_key="agent:main:main", conn_id="c1")
+    return _resolve(envelope, config, **kwargs)
+
+
+async def test_a_turn_confined_itself_cannot_start_or_drive_an_acp_harness(
+    wired, sandbox_on, tmp_path: Path
+) -> None:
+    config = GatewayConfig.model_validate(_TEAM)
+    wired(config, _CapturingRuntime())
+    acp = SimpleNamespace(
+        enabled=True,
+        allowed_agents=["*"],
+        permission_mode="approve-reads",
+        non_interactive_permissions="deny",
+        agents={},
+    )
+    # Its own sandbox (channel turn, no elevation, sandbox on), its own
+    # write-deny globs, its own lockdown: no inherited ceiling in any of them.
+    own_globs = _support_turn(config, tmp_path)
+    own_globs.workspace_write_deny_globs = list(_GLOBS)
+    own_lockdown = _web_turn(config, default_elevated="bypass")
+    own_lockdown.workspace_lockdown = True
+    unelevated_console = _web_turn(config)
+    for confined in (_support_turn(config, tmp_path), own_globs, own_lockdown, unelevated_console):
+        assert confined.authority_ceiling is None
+        assert acp_spawn.acp_drive_refusal(confined) is not None
+        with pytest.raises(AcpAgentNotAllowedError) as refused:
+            acp_spawn.check_spawn_allowed(acp, "claude", requester_ctx=confined)
+        assert refused.value.details["reason"] == "sandboxed_requester"
+        token = current_tool_context.set(confined)
+        try:
+            with pytest.raises(ToolError, match="cannot drive an ACP harness session"):
+                await acp_spawn.send_to_acp_session("agent:main:acp:run1", "(dummy)")
+        finally:
+            current_tool_context.reset(token)
+
+
+async def test_your_own_console_under_bypass_can_still_start_a_harness(
+    wired, sandbox_on, tmp_path: Path
+) -> None:
+    config = GatewayConfig.model_validate(_TEAM)
+    wired(config, _CapturingRuntime())
+    acp = SimpleNamespace(
+        enabled=True,
+        allowed_agents=["*"],
+        permission_mode="approve-reads",
+        non_interactive_permissions="deny",
+        agents={},
+    )
+    console = _web_turn(config, default_elevated="bypass")
+    assert console.elevated == "bypass"
+    assert acp_spawn.acp_drive_refusal(console) is None
+    acp_spawn.check_spawn_allowed(acp, "claude", requester_ctx=console)
 
 
 # ---------------------------------------------------------------------------

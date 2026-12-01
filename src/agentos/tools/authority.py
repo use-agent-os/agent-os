@@ -190,6 +190,15 @@ def _sandbox_on() -> bool:
     return runtime is not None and bool(getattr(runtime.effective, "sandbox_enabled", False))
 
 
+def turn_sandboxed(ctx: ToolContext | None) -> bool:
+    """Whether *ctx*'s own commands run under the sandbox backend.
+
+    The shell tool's test: the sandbox runtime is on and the turn's effective
+    elevation (after its ceiling) is none.
+    """
+    return ctx is not None and context_elevated(ctx) is None and _sandbox_on()
+
+
 def sandbox_required(ctx: ToolContext | None) -> bool:
     """Whether *ctx* inherited a ceiling that requires the sandbox."""
     ceiling = ctx.authority_ceiling if ctx is not None else None
@@ -247,18 +256,15 @@ def authority_from_context(ctx: ToolContext | None) -> ToolAuthority | None:
     """Capture *ctx*'s effective authority as a ceiling for work it starts."""
     if ctx is None:
         return None
-    elevated = context_elevated(ctx)
     captured = ToolAuthority(
         allowed_tools=frozenset(ctx.allowed_tools) if ctx.allowed_tools is not None else None,
         denied_tools=frozenset(ctx.denied_tools),
-        elevated=elevated,
+        elevated=context_elevated(ctx),
         restricted=authority_restricted(ctx),
         caller_kind=_requester_kind(ctx),
         agent_id=ctx.agent_id,
         session_key=ctx.session_key,
-        # Mirrors the shell tool: with the sandbox on, an unelevated turn's
-        # commands run under the sandbox backend.
-        sandboxed=elevated is None and _sandbox_on(),
+        sandboxed=turn_sandboxed(ctx),
         workspace_lockdown=ctx.workspace_lockdown,
         write_deny_globs=_union_globs(ctx.workspace_write_deny_globs),
     )
@@ -379,4 +385,5 @@ __all__ = [
     "operator_caller",
     "sandbox_required",
     "sandbox_requirement_unmet",
+    "turn_sandboxed",
 ]

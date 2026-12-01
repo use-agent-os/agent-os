@@ -95,11 +95,17 @@ def requester_lacks_host_tools(ctx: Any) -> bool:
 def requester_confined(ctx: Any) -> bool:
     """``True`` when ``ctx``'s writes are confined in a way a harness cannot honour.
 
-    Workspace lockdown on the turn itself, or a ceiling inherited from a turn that
-    ran under the sandbox, workspace lockdown or write-deny globs: the harness runs
-    on the host with its own file and shell tools, outside all of them.
+    Workspace lockdown or write-deny globs on the turn itself, or a ceiling
+    inherited from a turn that ran under the sandbox, workspace lockdown or
+    write-deny globs: the harness runs on the host with its own file and shell
+    tools, outside all of them. Whether the turn's own commands run under the
+    sandbox depends on the gateway's sandbox runtime, which this package does not
+    see; the spawn and send tools check that too
+    (``agentos.tools.builtin.acp_spawn.acp_drive_refusal``).
     """
-    if _ctx_attr(ctx, "workspace_lockdown", False):
+    if _ctx_attr(ctx, "workspace_lockdown", False) or _ctx_attr(
+        ctx, "workspace_write_deny_globs", ()
+    ):
         return True
     ceiling = _ctx_attr(ctx, "authority_ceiling")
     return ceiling is not None and bool(

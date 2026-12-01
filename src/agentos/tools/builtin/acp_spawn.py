@@ -86,8 +86,42 @@ def check_spawn_allowed(acp_config: Any, agent_id: str, *, requester_ctx: Any) -
     try:
         checker = importlib.import_module("agentos.acp.policy").check_spawn_allowed
     except (ImportError, AttributeError):
-        return
-    checker(acp_config, agent_id, requester_ctx=requester_ctx)
+        checker = None
+    if checker is not None:
+        checker(acp_config, agent_id, requester_ctx=requester_ctx)
+    refusal = acp_drive_refusal(requester_ctx)
+    if refusal is not None:
+        raise AcpAgentNotAllowedError(
+            f"ACP harness sessions run on the host with their own file and shell tools: {refusal}",
+            agent_id=normalize_agent_id(agent_id),
+            reason="sandboxed_requester",
+        )
+
+
+def acp_drive_refusal(ctx: Any) -> str | None:
+    """Why *ctx* may not start or drive an ACP harness, or ``None`` when it may.
+
+    A harness runs on the host with its own shell and file tools, and none of
+    our confinement reaches it. So a turn that is confined itself (its commands
+    run under the sandbox, or it has workspace lockdown or write-deny globs),
+    that inherited such confinement, or whose tool policy withholds a shell or
+    file writes, cannot use one. Every route into a harness session (spawn,
+    ``sessions_send``, ``subagents steer``) checks this.
+    """
+    from agentos.acp.policy import requester_confined, requester_lacks_host_tools
+    from agentos.tools.authority import turn_sandboxed
+    from agentos.tools.types import ToolContext
+
+    if ctx is None:
+        return None
+    if requester_lacks_host_tools(ctx):
+        return "this context's tool policy withholds a shell or file writes."
+    if requester_confined(ctx) or (isinstance(ctx, ToolContext) and turn_sandboxed(ctx)):
+        return (
+            "this context runs under the sandbox, workspace lockdown or write-deny globs, "
+            "or was started by a turn that did."
+        )
+    return None
 
 
 # --------------------------------------------------------------------------
@@ -564,6 +598,9 @@ async def send_to_acp_session(
     from agentos.gateway.routing import build_subagent_route_envelope
     from agentos.tools.builtin import sessions as sessions_tool
 
+    refusal = acp_drive_refusal(current_tool_context.get())
+    if refusal is not None:
+        raise SafeToolError(f"This context cannot drive an ACP harness session: {refusal}")
     send_mode = (mode or "followup").strip().lower()
     if send_mode not in _SEND_MODES:
         raise SafeToolError("mode must be 'followup' or 'steer'")
