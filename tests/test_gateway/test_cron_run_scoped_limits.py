@@ -287,6 +287,102 @@ async def test_a_restart_wakes_nothing_under_the_run_either(storage: SessionStor
     assert runtime.sent == []
 
 
+class _RetryQueue:
+    def __init__(self) -> None:
+        self.envelopes: list[Any] = []
+
+    async def enqueue(self, envelope: Any, *_: Any, **__: Any) -> None:
+        self.envelopes.append(envelope)
+
+
+async def test_an_output_schema_retry_keeps_the_scheduled_run_marker(
+    storage: SessionStorage,
+) -> None:
+    manager = await _finished_run_tree(storage)
+    queue = _RetryQueue()
+    event = SimpleNamespace(
+        child_session_key=CHILD,
+        parent_session_key=RUN,
+        agent_id="main",
+        parent_task_id="task-run",
+        parent_collects=False,  # a run that lost it: the child's row still has it
+    )
+    try:
+        queued = await subagent_announce._queue_schema_retry(
+            event,
+            await manager.get_session(CHILD),
+            ["missing field"],
+            session_manager=manager,
+            task_runtime=queue,
+        )
+    finally:
+        subagent_announce._schema_retried.discard(CHILD)
+
+    assert queued is True
+    [envelope] = queue.envelopes
+    assert envelope.metadata["origin"] == "output_schema_retry"
+    assert envelope.metadata["parent_collects"] is True
+
+
+async def test_a_restart_during_the_only_childs_schema_retry_wakes_no_one(
+    storage: SessionStorage,
+) -> None:
+    # The run's only child was mid correction turn when the gateway restarted;
+    # that turn's task row was written by a build whose retry envelope dropped
+    # the marker, so only the child's own session row still carries it.
+    manager = await _finished_run_tree(storage)
+    set_wake_outbox(SubagentWakeOutbox(storage))
+    runtime = _WakeRecorder()
+    retry = SimpleNamespace(
+        task_id="task-reviewer-retry",
+        session_key=CHILD,
+        agent_id="main",
+        run_kind="subagent",
+        status=AgentTaskStatus.ABANDONED,
+        terminal_reason="process_restart",
+        created_at=1,
+        details={
+            "metadata": {
+                "parent_session_key": RUN,
+                "parent_task_id": "task-run",
+                "origin": "output_schema_retry",
+            }
+        },
+    )
+
+    class _Interrupted:
+        async def list_interrupted_agent_tasks(self, reasons: list[str], **_: Any) -> list[Any]:
+            return [retry]
+
+        async def update_agent_task(self, task_id: str, **fields: Any) -> None:
+            retry.details = fields["details"]
+
+    async def listener(event: Any) -> None:
+        await announce_subagent_completion(event, session_manager=manager, task_runtime=runtime)
+
+    try:
+        announced = await announce_restart_abandoned_children(
+            storage=_Interrupted(), listener=listener, max_age_ms=1000, now_ms=10_000
+        )
+        woken = await reconcile_awaiting_wakes(session_manager=manager, task_runtime=runtime)
+        # The group, closed by hand: its terminal payloads still carry the
+        # marker the child's row holds.
+        payloads = await subagent_announce._build_terminal_group_payloads(
+            parent_session_key=RUN,
+            parent_task_id="task-run",
+            session_manager=manager,
+            current_child_session_key=CHILD,
+            current_payload={"type": "subagent_completion", "child_session_key": CHILD},
+        )
+    finally:
+        _tracker.evict(RUN)
+
+    assert announced == 1
+    assert woken == 0
+    assert runtime.sent == []
+    assert [payload.get("parent_collects") for payload in payloads or []] == [True]
+
+
 # ---------------------------------------------------------------------------
 # No harness under a scheduled run
 # ---------------------------------------------------------------------------

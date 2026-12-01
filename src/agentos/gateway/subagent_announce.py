@@ -210,12 +210,20 @@ async def announce_subagent_completion(
                     child_row, status=payload.get("status"), cancel_source=event.cancel_source
                 )
             )
+        # The child's row records who spawned it, whatever run this event
+        # came from (a restart can cut off a turn whose envelope lost it).
+        parent_collects = (
+            event.parent_collects
+            or _origin_from_session(child_row).get(PARENT_COLLECTS_METADATA_KEY) is True
+        )
+        if parent_collects:
+            payload[PARENT_COLLECTS_METADATA_KEY] = True
         # A parent that collects its children inline (a scheduled run) is never
         # woken: its run is over once its turn ends, and a wake would start a
         # turn on its session with none of the cron turn's limits.
         if (
             task_runtime is not None
-            and not event.parent_collects
+            and not parent_collects
             and (not parent_task_id or _group_closed(event.parent_session_key, parent_task_id))
         ):
             parent_wake_payloads = await _build_parent_wake_payloads(
@@ -1223,17 +1231,20 @@ async def _queue_schema_retry(
     from agentos.gateway.routing import build_subagent_route_envelope
 
     depth = _int_value(_row_value(child_row, "spawn_depth"))
+    origin = _origin_from_session(child_row)
     # The correction reply needs no tools: an empty allowlist keeps it from
-    # doing (or redoing) anything beyond answering.
+    # doing (or redoing) anything beyond answering. It keeps the child's
+    # scheduled-run marker, so its own completion (or its abandonment by a
+    # restart) wakes nobody either.
     envelope = build_subagent_route_envelope(
         session_key=event.child_session_key,
         parent_session_key=event.parent_session_key,
         agent_id=event.agent_id,
-        parent_task_id=event.parent_task_id
-        or _origin_from_session(child_row).get("parent_task_id"),
+        parent_task_id=event.parent_task_id or origin.get("parent_task_id"),
         spawn_depth=depth,
         origin="output_schema_retry",
         authority=ToolAuthority(allowed_tools=frozenset(), restricted=True),
+        parent_collects=event.parent_collects or origin.get(PARENT_COLLECTS_METADATA_KEY) is True,
     )
     message = output_schema_mod.retry_message(errors)
     _schema_retried.add(event.child_session_key)
@@ -1461,7 +1472,13 @@ async def _build_terminal_group_payloads(
         child_session_key = _session_key(row)
         task_row = task_rows_by_session.get(child_session_key)
         if current_payload is not None and child_session_key == current_child_session_key:
-            payloads.append(_enrich_payload_from_task_row(current_payload, task_row))
+            current = _enrich_payload_from_task_row(current_payload, task_row)
+            # The child's own row is the record of who spawned it: the event
+            # can come from a run that lost the marker (a correction turn
+            # queued before it was carried over, then cut off by a restart).
+            if _origin_from_session(row).get(PARENT_COLLECTS_METADATA_KEY) is True:
+                current = {**current, PARENT_COLLECTS_METADATA_KEY: True}
+            payloads.append(current)
             continue
         payload: dict[str, Any] = {
             "type": "subagent_completion",
