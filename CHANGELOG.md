@@ -43,7 +43,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   edited press on any other prompt is refused. Both live in the gateway's memory for that
   one session and are cleared by `/new`, `/reset` (in the chat, the console or the CLI),
   deleting the session or a restart. On Slack and Discord `/permissions` also works as the
-  app's native slash command in your own DM.
+  app's native slash command in your own DM with the bot (not in a DM between you and
+  someone else).
   Groups keep Approve / Deny as before. See
   [`docs/approvals-and-permissions.md`](docs/approvals-and-permissions.md#your-own-direct-message)
   ([#4122](https://github.com/use-agent-os/agent-os/issues/4122)).

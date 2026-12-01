@@ -1162,13 +1162,16 @@ class DiscordChannel:
     def _interaction_is_direct_1to1(data: dict[str, Any], cached_type: int | None) -> bool:
         """Whether a slash command came from the invoker's own one-to-one DM.
 
-        Only on Discord's word: no guild and no member, a person (not a bot), and a
-        type-1 channel, read from the interaction's ``channel`` or, without it, from the
-        channel type Discord reported earlier. A group DM (type 3) or an unknown type is not.
+        Only on Discord's word: no guild and no member, a person (not a bot), the bot-DM
+        context (or none, for a bot-installed app), and a type-1 channel, read from the
+        interaction's ``channel`` or, without it, from the channel type Discord reported
+        earlier. A group DM (type 3), an unknown type, or a DM between two people (a
+        user-installed app's ``context`` 2) is not.
         """
         user = data.get("user")
         if (
             data.get("guild_id") is not None
+            or data.get("context") not in (None, 1)
             or isinstance(data.get("member"), dict)
             or not isinstance(user, dict)
             or not user.get("id")

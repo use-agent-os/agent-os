@@ -56,6 +56,10 @@ log = structlog.get_logger(__name__)
 
 SLACK_API_BASE = "https://slack.com/api"
 
+# How long a slash command waits to learn the bot's own IM with its sender; an HTTP
+# slash command must be answered within 3 seconds.
+_BOT_IM_LOOKUP_TIMEOUT = 2.0
+
 # Slack IDs: 'U' (workspace user), 'W' (Enterprise Grid user), 'B' (bot).
 _MENTION_RE = re.compile(r"<@([UWB][A-Z0-9]+)(?:\|[^>]*)?>")
 
@@ -171,6 +175,8 @@ class SlackChannel:
     _socket_task: asyncio.Task | None = field(default=None, init=False, repr=False)
     _socket_stop: asyncio.Event | None = field(default=None, init=False, repr=False)
     _background_tasks: set[asyncio.Task] = field(default_factory=set, init=False, repr=False)
+    # User id -> this bot's own IM with that user, from their DMs or ``conversations.open``.
+    _bot_ims: dict[str, str] = field(default_factory=dict, init=False, repr=False)
     supports_slash_commands: bool = True
     webhook_path: str = ""
     _admission: SenderAdmission = field(init=False, repr=False)
@@ -947,7 +953,7 @@ class SlackChannel:
         payload = msg.get("payload")
         if mtype == "slash_commands":
             if isinstance(payload, dict):
-                self._ingest_slash_command(payload)
+                await self._ingest_slash_command(payload)
             return
         if mtype == "interactive":
             if isinstance(payload, dict):
@@ -1033,7 +1039,7 @@ class SlackChannel:
                 self._background_tasks.add(task)
                 task.add_done_callback(self._background_tasks.discard)
                 return Response(status_code=200)
-            if not self._ingest_slash_command(form):
+            if not await self._ingest_slash_command(form):
                 return Response(status_code=400)
             return Response(status_code=200)
 
@@ -1053,7 +1059,7 @@ class SlackChannel:
 
         return Response(status_code=200)
 
-    def _ingest_slash_command(self, payload: Mapping[str, Any]) -> bool:
+    async def _ingest_slash_command(self, payload: Mapping[str, Any]) -> bool:
         """Normalize and enqueue a Slack slash command from either transport."""
         command = str(payload.get("command") or "").strip()
         if not command.startswith("/"):
@@ -1071,6 +1077,8 @@ class SlackChannel:
         # A slash command names its conversation by ``channel_name``: ``directmessage``
         # for a one-to-one DM (a multi-person DM is ``mpdm-...``). The proof needs that,
         # a D conversation from this bot's own workspace, and no Slack Connect sharing.
+        # A slash command also runs in a DM between two people, so the D conversation
+        # must be the bot's own IM with the sender.
         if (
             payload.get("channel_name") == "directmessage"
             and str(payload.get("is_ext_shared_channel") or "").lower() not in {"true", "1"}
@@ -1080,10 +1088,37 @@ class SlackChannel:
                 payload.get("user_team") or payload.get("team_id"),
                 payload.get("team_id"),
             )
+            and await self._bot_im_with(message.sender_id) == payload.get("channel_id")
         ):
             message.metadata[DIRECT_1TO1_METADATA_KEY] = True
         self.enqueue(message)
         return True
+
+    async def _bot_im_with(self, user_id: str) -> str | None:
+        """This bot's own IM with *user_id*, or None when it cannot be learned.
+
+        Known from that user's DMs to the bot; otherwise asked once with
+        ``conversations.open`` (which opens or returns the bot's IM, never a DM between
+        two people) and remembered. Any failure or timeout answers None.
+        """
+        if not user_id or user_id == "unknown":
+            return None
+        if known := self._bot_ims.get(user_id):
+            return known
+        try:
+            data = await asyncio.wait_for(
+                self._post_json("/conversations.open", {"users": user_id}),
+                timeout=_BOT_IM_LOOKUP_TIMEOUT,
+            )
+        except Exception as exc:
+            log.warning("slack.bot_im_lookup_failed", error=str(exc))
+            return None
+        channel = data.get("channel")
+        channel_id = channel.get("id") if isinstance(channel, dict) else None
+        if not isinstance(channel_id, str) or not channel_id:
+            return None
+        self._bot_ims[user_id] = channel_id
+        return channel_id
 
     async def send_setup_card(self, user_id: str, view: dict[str, Any]) -> str | None:
         """Post a setup proposal's card to *user_id*'s DM; return ``<channel>|<ts>``.
@@ -1362,6 +1397,8 @@ class SlackChannel:
             data.get("team_id"),
         ):
             message.metadata[DIRECT_1TO1_METADATA_KEY] = True
+            # Slack only delivers IMs the bot is in: this one is the bot's own IM.
+            self._bot_ims[message.sender_id] = str(event.get("channel"))
         self.enqueue(message)
 
     def _is_own_workspace_im(

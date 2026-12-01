@@ -996,11 +996,27 @@ def _slack_slash(channel_id: str, channel_name: str, **extra: Any) -> dict[str, 
     }
 
 
-async def _slack_native(monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any]) -> str:
-    adapter = _slack(monkeypatch)
-    adapter.team_id = "T1"
-    adapter.policy = replace(adapter.policy, allowlist_enabled=False)
-    assert adapter._ingest_slash_command(payload)
+async def _slack_native(
+    monkeypatch: pytest.MonkeyPatch,
+    payload: dict[str, Any],
+    *,
+    bot_im: str | None = SLACK_DM,
+    adapter: SlackChannel | None = None,
+) -> str:
+    """Run a native slash command; ``conversations.open`` answers ``bot_im`` (None: fails)."""
+    if adapter is None:
+        adapter = _slack(monkeypatch)
+        adapter.team_id = "T1"
+        adapter.policy = replace(adapter.policy, allowlist_enabled=False)
+
+    async def conversations_open(path: str, body: dict[str, Any]) -> dict[str, Any]:
+        assert (path, body) == ("/conversations.open", {"users": SLACK_USER})
+        if bot_im is None:
+            raise RuntimeError("Slack API error: missing_scope")
+        return {"ok": True, "channel": {"id": bot_im}}
+
+    monkeypatch.setattr(adapter, "_post_json", conversations_open)
+    assert await adapter._ingest_slash_command(payload)
     msg = adapter._queue.get_nowait()
     assert msg.content == "/permissions bypass"
     return await _native_permissions(adapter, "sl", msg)
@@ -1011,6 +1027,51 @@ async def test_slack_native_permissions_works_in_your_own_dm(monkeypatch) -> Non
 
     assert "Session mode set to bypass" in reply
     assert dict(chat_permissions._overrides.items()) == {SLACK_KEY: "bypass"}
+
+
+async def test_slack_native_permissions_knows_your_dm_from_your_messages(monkeypatch) -> None:
+    adapter = _slack(monkeypatch)
+    adapter.team_id = "T1"
+    adapter.policy = replace(adapter.policy, allowlist_enabled=False)
+    adapter._ingest_event_callback(
+        {
+            "type": "event_callback",
+            "team_id": "T1",
+            "event": {
+                "type": "message",
+                "user": SLACK_USER,
+                "channel": SLACK_DM,
+                "channel_type": "im",
+                "team": "T1",
+                "text": "hi",
+                "ts": "1.0",
+            },
+        }
+    )
+    adapter._queue.get_nowait()
+    assert adapter._bot_ims == {SLACK_USER: SLACK_DM}
+
+    # Known from your DM: no lookup at all (``bot_im=None`` would fail it).
+    reply = await _slack_native(
+        monkeypatch, _slack_slash(SLACK_DM, "directmessage"), bot_im=None, adapter=adapter
+    )
+
+    assert "Session mode set to bypass" in reply
+
+
+@pytest.mark.parametrize(
+    ("bot_im", "why"),
+    [
+        (SLACK_DM, "a DM between you and someone else"),
+        (None, "the bot's own DM with you cannot be learned"),
+    ],
+)
+async def test_slack_native_permissions_needs_the_bots_own_dm(monkeypatch, bot_im, why) -> None:
+    payload = _slack_slash("D777COLLEAGUE", "directmessage")
+    reply = await _slack_native(monkeypatch, payload, bot_im=bot_im)
+
+    assert reply == chat_permissions.REFUSAL, why
+    assert dict(chat_permissions._overrides.items()) == {}
 
 
 @pytest.mark.parametrize(
@@ -1063,10 +1124,22 @@ async def test_discord_native_permissions_works_in_your_own_dm(monkeypatch) -> N
     assert dict(chat_permissions._overrides.items()) == {DISCORD_KEY: "bypass"}
 
 
+async def test_discord_native_permissions_works_in_the_bot_dm_context(monkeypatch) -> None:
+    data = _discord_slash({"id": DISCORD_DM, "type": 1}, context=1)
+    reply = await _discord_native(monkeypatch, data)
+
+    assert "Session mode set to bypass" in reply
+
+
 @pytest.mark.parametrize(
     ("data", "why"),
     [
         (_discord_slash({"id": DISCORD_DM, "type": 3}), "a group DM"),
+        (
+            _discord_slash({"id": "dm-with-a-friend", "type": 1}, context=2),
+            "a DM between you and someone else, by a user-installed app",
+        ),
+        (_discord_slash({"id": DISCORD_DM, "type": 1}, context=0), "a guild context"),
         (_discord_slash(None), "no channel type at all"),
         (
             _discord_slash(

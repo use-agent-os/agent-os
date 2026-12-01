@@ -135,6 +135,13 @@ gateway admits the message, never from what the message says:
     is type 3; when the type is not known yet the gateway asks Discord once, and if
     that fails the message is not yours and that chat is not asked again for a
     minute), not from a bot or a webhook;
+  - the app's native `/permissions` slash command on Slack or Discord: the same
+    proof, and the conversation must be the bot's own DM with you, not a DM
+    between you and someone else. On Slack the `D` conversation must be the one
+    your messages to the bot came from, or the one `conversations.open` returns
+    for you (asked once, then remembered; if it fails, it is not yours). On
+    Discord the interaction context must be the bot's DM (a user-installed app's
+    command in a DM between two people is not);
 
   a group, a channel, a thread or anything the adapter cannot prove is not;
 - one sender: a debounce window that merged messages from two people is not
