@@ -123,10 +123,11 @@ def configured_cron_default_elevated(config: Any) -> str | None:
 def configured_owner_dm_mode(config: Any) -> str | None:
     """The elevation of a turn you start in your own direct message, or None when off.
 
-    Unreadable reads as off: this widens a chat turn, so it fails closed.
+    Only a config that actually carries ``permissions.owner_dm_mode`` turns it on (the
+    real ``GatewayConfig`` always does, defaulting to ``"on"``). A missing config, a
+    missing ``permissions`` section or field, or an unknown value reads as off: this
+    widens a chat turn, so it fails closed.
     """
     permissions = getattr(config, "permissions", None)
-    if permissions is None:
-        return "on"
-    mode = str(getattr(permissions, "owner_dm_mode", "on") or "").strip().lower()
+    mode = str(getattr(permissions, "owner_dm_mode", None) or "").strip().lower()
     return mode if mode in OWNER_DM_ELEVATED_MODES else None

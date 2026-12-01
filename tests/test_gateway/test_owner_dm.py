@@ -40,7 +40,7 @@ from agentos.gateway.routing import (
 from agentos.gateway.setup_auto_apply import decide_auto_apply
 from agentos.gateway.setup_channels import SetupChannelApprovals
 from agentos.gateway.task_runtime import TaskRuntime
-from agentos.permissions import configured_owner_dm_mode
+from agentos.permissions import configured_default_elevated, configured_owner_dm_mode
 from agentos.sandbox.integration import reset_runtime
 from agentos.sandbox.intent_cache import reset_intent_cache
 from agentos.tool_boundary import ToolCall
@@ -205,6 +205,20 @@ def test_the_default_mode_is_on() -> None:
 
     assert config.permissions.owner_dm_mode == "on"
     assert configured_owner_dm_mode(config) == "on"
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        pytest.param(None, id="no-config"),
+        pytest.param(SimpleNamespace(), id="no-permissions"),
+        pytest.param(SimpleNamespace(permissions=SimpleNamespace()), id="no-field"),
+        pytest.param(SimpleNamespace(permissions=SimpleNamespace(owner_dm_mode="full")), id="full"),
+        pytest.param(SimpleNamespace(permissions=SimpleNamespace(owner_dm_mode=7)), id="junk"),
+    ],
+)
+def test_an_unreadable_mode_reads_as_off(config) -> None:
+    assert configured_owner_dm_mode(config) is None
 
 
 # ── Everyone and everything else stays as it was ─────────────────────────────
@@ -429,6 +443,177 @@ def test_a_job_your_dm_schedules_keeps_the_chat_rules(monkeypatch) -> None:
         build_web_route_envelope(session_key="agent:main:main", conn_id="c1")
     )
     assert control._operator_caller(console)
+
+
+def _queued_on_console(ctx: ToolContext, session_key: str = "agent:main:main") -> ToolContext:
+    """The turn *ctx* queues on a console session with ``sessions_send``."""
+    web = build_web_route_envelope(session_key=session_key, conn_id="c1")
+    web.metadata[AUTHORITY_METADATA_KEY] = authority_to_metadata(authority_from_context(ctx))
+    return tool_context_from_envelope(web, default_elevated="bypass")
+
+
+@pytest.mark.parametrize(
+    "second_key",
+    [
+        pytest.param("agent:main:other", id="dm-to-console-to-another-console"),
+        pytest.param("agent:main:main", id="dm-to-console-to-itself"),
+    ],
+)
+def test_a_second_hop_keeps_your_dm_on_the_chat_rules(monkeypatch, second_key) -> None:
+    from agentos.tools.builtin import control
+
+    _install_approvers(monkeypatch, [OWNER])
+    first = _queued_on_console(_ctx(_admitted_route(), "bypass"))
+
+    second = _queued_on_console(first, second_key)
+    third = _queued_on_console(second)
+
+    for hop in (first, second, third):
+        assert hop.authority_ceiling is not None
+        assert hop.authority_ceiling.caller_kind == OWNER_DM_REQUESTER
+        assert not control._operator_caller(hop)
+        assert control._creator_authority_policy(None, hop)["elevated"] == "off"
+
+
+def test_a_subagent_of_your_dm_cannot_reach_cron_through_a_console(monkeypatch) -> None:
+    from agentos.tools.builtin import control
+
+    _install_approvers(monkeypatch, [OWNER])
+    child = tool_context_from_envelope(
+        build_subagent_route_envelope(
+            session_key="agent:main:subagent:s1",
+            parent_session_key=DM_KEY,
+            run_id="r1",
+            authority=authority_from_context(_ctx(_admitted_route(), "bypass")),
+        )
+    )
+
+    queued = _queued_on_console(child)
+
+    assert not control._operator_caller(queued)
+    assert control._creator_authority_policy(None, queued)["elevated"] == "off"
+
+
+class _FakeJob(SimpleNamespace):
+    pass
+
+
+@pytest.mark.parametrize(
+    ("payload", "tool_policy"),
+    [
+        pytest.param({"kind": "script", "script": "x.sh"}, None, id="script"),
+        pytest.param({"kind": "agent_turn", "message": "m"}, {"elevated": "full"}, id="elevated"),
+        pytest.param({"kind": "agent_turn", "message": "m"}, {"delegation": True}, id="delegating"),
+    ],
+)
+@pytest.mark.parametrize("action", ["run", "remove"])
+async def test_your_dm_cannot_run_or_remove_a_console_only_job(
+    monkeypatch, payload, tool_policy, action
+) -> None:
+    from agentos.tools.builtin import control
+    from agentos.tools.types import SafeToolError
+
+    _install_approvers(monkeypatch, [OWNER])
+    job = _FakeJob(
+        job_id="j1",
+        payload=payload,
+        tool_policy=tool_policy,
+        session_target="isolated",
+        session_key="",
+    )
+    touched: list[str] = []
+
+    class _Sched:
+        async def get_job(self, _job_id: str) -> Any:
+            return job
+
+        async def run_job_now(self, job_id: str) -> Any:
+            touched.append(job_id)
+            return SimpleNamespace(status="ok", execution=None)
+
+        async def remove_job(self, job_id: str) -> bool:
+            touched.append(job_id)
+            return True
+
+    monkeypatch.setattr(control, "_scheduler", _Sched())
+    owner = _ctx(_admitted_route(), "bypass")
+
+    token = current_tool_context.set(owner)
+    try:
+        with pytest.raises(SafeToolError, match="console"):
+            await control.cron(action=action, job_id="j1")
+    finally:
+        current_tool_context.reset(token)
+    assert touched == []
+
+    # Your console still can.
+    console = tool_context_from_envelope(
+        build_web_route_envelope(session_key="agent:main:main", conn_id="c1")
+    )
+    token = current_tool_context.set(console)
+    try:
+        await control.cron(action=action, job_id="j1")
+    finally:
+        current_tool_context.reset(token)
+    assert touched == ["j1"]
+
+
+# ── With the sandbox on, your DM stays sandboxed ─────────────────────────────
+
+
+async def test_with_the_sandbox_on_your_dm_runs_sandboxed(monkeypatch, _exec_env) -> None:
+    from agentos.tools import authority
+    from agentos.tools.builtin.acp_spawn import acp_drive_refusal
+
+    _install_approvers(monkeypatch, [OWNER])
+    monkeypatch.setattr(authority, "_sandbox_on", lambda: True)
+    # A /elevated mode left on this session from an earlier console decision.
+    _exec_env.set_elevated_mode(DM_KEY, "bypass")
+    config = SimpleNamespace(
+        permissions=SimpleNamespace(default_mode="off", owner_dm_mode="bypass")
+    )
+    ctx = _ctx(
+        _admitted_route(),
+        configured_owner_dm_mode(config),
+        default_elevated=configured_default_elevated(config),
+    )
+
+    assert owner_dm(ctx)
+    assert ctx.elevated is None
+    assert authority.context_elevated(ctx) is None
+    token = current_tool_context.set(ctx)
+    try:
+        assert shell._context_elevated_mode() is None
+    finally:
+        current_tool_context.reset(token)
+    ceiling = authority_from_context(ctx)
+    assert ceiling is not None and ceiling.sandboxed is True
+    assert acp_drive_refusal(ctx) is not None
+    # A child it starts stays sandboxed too.
+    child = tool_context_from_envelope(
+        build_subagent_route_envelope(
+            session_key="agent:main:subagent:s1",
+            parent_session_key=DM_KEY,
+            run_id="r1",
+            authority=ceiling,
+        )
+    )
+    assert child.authority_ceiling is not None and child.authority_ceiling.sandboxed
+
+
+async def test_a_stale_session_mode_cannot_lift_your_dm_above_on(monkeypatch, _exec_env) -> None:
+    from agentos.tools import authority
+
+    _install_approvers(monkeypatch, [OWNER])
+    _exec_env.set_elevated_mode(DM_KEY, "full")
+    ctx = _ctx(_admitted_route(), "on")
+
+    assert authority.context_elevated(ctx) == "on"
+    token = current_tool_context.set(ctx)
+    try:
+        assert shell._context_elevated_mode() == "on"
+    finally:
+        current_tool_context.reset(token)
 
 
 # ── Warned commands ask with buttons instead of failing ──────────────────────

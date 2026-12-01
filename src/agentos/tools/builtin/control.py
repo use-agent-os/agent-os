@@ -227,6 +227,33 @@ async def _check_stored_cron_session(ctx: Any, job: Any, job_id: str) -> None:
         raise SafeToolError(f"Job not found: {job_id}")
 
 
+def _check_console_only_job(ctx: Any, job: Any, verb: str) -> None:
+    """Refuse running or removing a script, elevated or delegating job off the console.
+
+    Each is the gateway owner's console decision to create or edit; firing one now, or
+    deleting it, from a chat (your own direct message included) is the same decision.
+    """
+    if _operator_caller(ctx):
+        return
+    from agentos.permissions import cron_tool_policy_delegation, cron_tool_policy_elevated
+
+    payload = getattr(job, "payload", None)
+    payload = payload if isinstance(payload, dict) else {}
+    tool_policy = getattr(job, "tool_policy", None)
+    kind = payload_kind(payload, getattr(job, "session_target", "isolated"))
+    if payload_script(payload) or kind == SCRIPT_KIND:
+        what = "a scheduled script"
+    elif cron_tool_policy_elevated(tool_policy):
+        what = "an elevated cron job"
+    elif cron_tool_policy_delegation(tool_policy):
+        what = "a delegating cron job"
+    else:
+        return
+    raise SafeToolError(
+        f"{verb} {what} requires an interactive CLI or Web caller; do it from the AgentOS console"
+    )
+
+
 def _delegating_caller(ctx: Any) -> bool:
     """True for a known caller that is not the operator's CLI/Web session.
 
@@ -1901,6 +1928,7 @@ async def cron(
         if _cron_job_agent_id(target_job) != current_agent_id:
             raise SafeToolError("cron job belongs to a different profile")
         await _check_stored_cron_session(ctx, target_job, job_id)
+        _check_console_only_job(ctx, target_job, "removing")
         removed = await sched.remove_job(job_id)
         if not removed:
             raise SafeToolError(f"Job not found: {job_id}")
@@ -1914,6 +1942,7 @@ async def cron(
     if _cron_job_agent_id(target_job) != current_agent_id:
         raise SafeToolError("cron job belongs to a different profile")
     await _check_stored_cron_session(ctx, target_job, job_id)
+    _check_console_only_job(ctx, target_job, "running")
     result = await sched.run_job_now(job_id)
     status = getattr(result, "status", "")
     status_str = status.value if hasattr(status, "value") else str(status)

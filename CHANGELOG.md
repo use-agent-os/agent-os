@@ -39,8 +39,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   arrive as buttons in the chat), and the work it starts counts as started by you, under
   the same ceilings. New `permissions.owner_dm_mode` = `"on"` (default, asks) |
   `"bypass"` (does not ask; also lets your DM's setup requests apply at once) | `"off"`.
-  It never runs above `permissions.default_mode`, and cron jobs created from the chat keep
-  the chat rules. **If you listed someone in `setup_approvers` only to approve setup
+  It never runs above `permissions.default_mode` (a session `/elevated` mode does not lift
+  it), cron jobs created from the chat keep the chat rules however many `sessions_send` hops
+  later, and the chat cannot run, edit or remove a script, elevated or delegating job. **If you listed someone in `setup_approvers` only to approve setup
   cards, their direct message now gets this trust too: list only yourself, or set
   `owner_dm_mode = "off"` to keep the old behaviour.** Groups, other senders' DMs, email,
   and queued or woken turns are unchanged; `requiresConsole` proposals still wait for the

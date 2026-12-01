@@ -223,7 +223,9 @@ def _context_elevated_mode() -> str | None:
     if ctx.elevated in ("on", "bypass", "full"):
         # Capped again: an approval can set ctx.elevated mid-turn.
         return cap_elevated(ctx.elevated, ctx.authority_ceiling)
-    if ctx.session_key:
+    if ctx.session_key and not ctx.owner_dm:
+        # Your own direct message runs at exactly the elevation its route set
+        # (permissions.owner_dm_mode, capped at the console's default).
         with contextlib.suppress(Exception):
             # The session's own /elevated mode does not lift work another,
             # lower-authority context queued on it (sessions_send, subagent).

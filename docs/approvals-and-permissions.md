@@ -68,7 +68,10 @@ owner_dm_mode = "on"   # "on" (default) | "bypass" | "off"
 
 Your direct message never runs above your console: the elevation is capped at
 `permissions.default_mode`, so with `agentos sandbox on` (`default_mode = "off"`)
-it runs sandboxed like the console does. `full` is not offered.
+it runs sandboxed like the console does (so it cannot start a coding agent, and
+the work it starts stays sandboxed). `full` is not offered. A session `/elevated`
+mode left on that chat's session never lifts it: it runs at exactly the mode
+above.
 
 With the mode `on` or `bypass`, your own direct message also gets what only the
 console had: `agents_list` and `subagents`, the [`session_access`](configuration.md#session-access-and-per-agent-skills)
@@ -102,6 +105,10 @@ started it still applies (tools, elevation, sandbox, workspace lockdown and
 write-deny globs). A scheduled job you create from the chat keeps the chat rules
 for now (not elevated, no scripts, no delegation): your direct message asks
 before each warned command, and a job would run them later with nobody asked.
+That holds however many hops on: a console turn your direct message queued, and
+anything that turn queues in turn, is still recorded as started from your direct
+message. For the same reason the chat cannot run, edit or remove a script,
+elevated or delegating job you created on the console; do that from the console.
 
 **Who can change it.** `setup_approvers` and `permissions.owner_dm_mode` are
 yours alone: an agent's config write, or a console that has not proved it is

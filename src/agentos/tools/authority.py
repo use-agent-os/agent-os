@@ -79,10 +79,13 @@ def context_elevated(ctx: ToolContext) -> str | None:
     """The elevation exec calls in *ctx* run with, after the ceiling.
 
     Mirrors the shell tool: ``ctx.elevated`` first, then the session's
-    ``/elevated`` mode held by the approval queue.
+    ``/elevated`` mode held by the approval queue. Your own direct message
+    runs at exactly what the route set (``permissions.owner_dm_mode``, capped
+    at the console's default), so a session mode left in the queue never
+    lifts it.
     """
     mode = ctx.elevated if ctx.elevated in _ELEVATION_RANK else None
-    if mode is None and ctx.session_key:
+    if mode is None and ctx.session_key and not ctx.owner_dm:
         with contextlib.suppress(Exception):
             from agentos.gateway.approval_queue import get_approval_queue
 
@@ -140,13 +143,19 @@ def _requester_kind(ctx: ToolContext) -> str | None:
     A turn running in an operator envelope on someone else's behalf keeps
     the original requester's kind, so a second hop cannot launder it. Your
     own direct message records :data:`OWNER_DM_REQUESTER`, so the work it
-    starts is yours the way console work is.
+    starts is yours the way console work is, and that kind sticks: a console
+    turn your direct message queued records it again, however many hops on,
+    so a gate that holds your direct message to the chat rules (cron) still
+    sees it.
     """
     if owner_dm(ctx):
         return OWNER_DM_REQUESTER
-    if ctx.caller_kind in _OPERATOR_CALLERS and not operator_caller(ctx):
+    if ctx.caller_kind in _OPERATOR_CALLERS:
         ceiling = ctx.authority_ceiling
-        return ceiling.caller_kind if ceiling is not None else None
+        if not operator_caller(ctx):
+            return ceiling.caller_kind if ceiling is not None else None
+        if ceiling is not None and ceiling.caller_kind == OWNER_DM_REQUESTER:
+            return OWNER_DM_REQUESTER
     return str(ctx.caller_kind.value)
 
 
