@@ -191,6 +191,17 @@ def record_owner_dm_prompt(
         )
 
 
+def forget_owner_dm_prompts(session_key: str) -> None:
+    """Drop the records of ``session_key``'s prompts: its conversation started over.
+
+    A prompt from before ``/reset`` may still show "Allow for this session"; without its
+    record a press on it grants nothing (:func:`session_grant_custody`).
+    """
+    for approval_id, recorded in list(_OWNER_DM_PROMPTS.items()):
+        if recorded[3] == session_key:
+            _OWNER_DM_PROMPTS.pop(approval_id, None)
+
+
 def session_grant_custody(
     entry: Any, *, channel_name: str, sender_id: str, chat_id: str
 ) -> CustodyDecision:
@@ -225,17 +236,29 @@ def resolve_press(queue: Any, entry: Any, action: str) -> None:
     ``chat_permissions``, capped at the console's default when the next turn is
     routed. The approval queue's own per-session mode is left alone: a turn that is
     not your own direct message falls back to it.
+
+    The prompt's record is used once: any answer takes it. A second press, a replayed
+    callback, or a press after ``/reset`` (:func:`forget_owner_dm_prompts`) finds none,
+    or finds the prompt already answered, and raises ``ValueError`` without granting.
     """
     approval_id = str(getattr(entry, "approval_id", "") or "")
+    recorded = _OWNER_DM_PROMPTS.pop(approval_id, None)
     if action != ALLOW_SESSION_ACTION:
         queue.resolve(approval_id, action == "approve")
         return
+    params = getattr(entry, "params", None)
+    params = params if isinstance(params, Mapping) else {}
+    session_key = str(params.get("sessionKey") or "")
+    try:
+        answered = queue.get(approval_id).resolved
+    except KeyError:
+        answered = True
+    if recorded is None or recorded[3] != session_key or answered:
+        raise ValueError(f"Approval already resolved: {approval_id}")
     queue.resolve(approval_id, True)
     from agentos.gateway.chat_permissions import set_session_mode
 
-    params = getattr(entry, "params", None)
-    params = params if isinstance(params, Mapping) else {}
-    set_session_mode(str(params.get("sessionKey") or ""), "bypass")
+    set_session_mode(session_key, "bypass")
 
 
 def press_outcome_text(action: str) -> str:
@@ -391,6 +414,7 @@ __all__ = [
     "child_requester",
     "custody_refusal_text",
     "display_name",
+    "forget_owner_dm_prompts",
     "has_setup_approvers",
     "note_child_requester",
     "offers_session_grant",

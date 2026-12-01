@@ -636,6 +636,48 @@ async def test_you_no_longer_listed_may_not_press_it(monkeypatch) -> None:
     assert not get_approval_queue().get(approval_id).resolved
 
 
+@pytest.mark.parametrize("command", ["/reset", "/clear", "/new"])
+async def test_a_prompt_from_before_reset_allows_nothing_for_the_new_session(
+    storage, tmp_path, command
+) -> None:
+    gw = await _gateway(storage, tmp_path)
+    channel = gw.channel
+    try:
+        channel.enqueue(channel.parse_incoming(_dm("delete target.txt")))
+        prompt = await _prompted(gw)
+        approval_id = gw.model.approval_id
+        assert approval_id in custody._OWNER_DM_PROMPTS
+
+        await _say(gw, _dm(command))
+        assert approval_id not in custody._OWNER_DM_PROMPTS
+
+        # The old prompt is still pending and still shows the button.
+        await channel._handle_telegram_callback(
+            _press_data(OWNER, prompt, _callback(prompt, "allow_session"))
+        )
+        assert _refusals(channel)
+        assert not get_approval_queue().get(approval_id).resolved
+        assert dict(chat_permissions._overrides.items()) == {}
+    finally:
+        await _stop(gw)
+
+
+@pytest.mark.parametrize("first", ["approve", "deny", "allow_session"])
+async def test_a_second_press_grants_nothing(monkeypatch, first) -> None:
+    channel = _tg_channel(monkeypatch, [str(OWNER)])
+    approval_id = _prompt_in_dm()
+    await channel._handle_telegram_callback(_tg_press(OWNER, OWNER, f"{first}:{approval_id}"))
+    assert get_approval_queue().get(approval_id).resolved
+    chat_permissions.forget_session(DM_KEY)  # whatever the first press set, start clean
+
+    # The button is still on screen (the edit failed), or the callback is replayed.
+    await channel._handle_telegram_callback(_tg_press(OWNER, OWNER, f"allow_session:{approval_id}"))
+
+    assert _refusals(channel)
+    assert chat_permissions.session_mode(DM_KEY) is None
+    assert get_approval_queue().get(approval_id).approved == (first != "deny")
+
+
 GROUP_KEY = "agent:main:tg:group:-100500"
 
 

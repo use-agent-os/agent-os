@@ -51,16 +51,20 @@ def set_session_mode(session_key: str, mode: str | None) -> None:
 
 
 def forget_session(session_key: str) -> None:
-    """Drop what this chat session was granted: its mode and remembered approvals.
+    """Drop what this chat session was granted: its mode, remembered approvals, and
+    "Allow for this session" on its prompts still showing.
 
-    Called when the chat starts over (``/reset``, ``/new``), so neither outlives the
-    conversation it was granted in.
+    Called when the session starts over (``/reset``, ``/new``, ``sessions.reset`` from
+    any surface), so none of them outlives the conversation it was granted in.
     """
+    from agentos.gateway.approval_custody import forget_owner_dm_prompts
+
     key = (session_key or "").strip()
     if not key:
         return
     _overrides.pop(key, None)
     _forget_approvals(key)
+    forget_owner_dm_prompts(key)
 
 
 def apply_command(
