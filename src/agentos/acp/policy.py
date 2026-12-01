@@ -92,6 +92,23 @@ def requester_lacks_host_tools(ctx: Any) -> bool:
     )
 
 
+def requester_confined(ctx: Any) -> bool:
+    """``True`` when ``ctx``'s writes are confined in a way a harness cannot honour.
+
+    Workspace lockdown on the turn itself, or a ceiling inherited from a turn that
+    ran under the sandbox, workspace lockdown or write-deny globs: the harness runs
+    on the host with its own file and shell tools, outside all of them.
+    """
+    if _ctx_attr(ctx, "workspace_lockdown", False):
+        return True
+    ceiling = _ctx_attr(ctx, "authority_ceiling")
+    return ceiling is not None and bool(
+        getattr(ceiling, "sandboxed", False)
+        or getattr(ceiling, "workspace_lockdown", False)
+        or getattr(ceiling, "write_deny_globs", ())
+    )
+
+
 def agent_allowed(config: AcpConfig, agent_id: str) -> bool:
     """Whether ``agent_id`` passes ``[acp].allowed_agents`` (``*`` = any)."""
     aid = normalize_agent_id(agent_id)
@@ -136,10 +153,11 @@ def check_spawn_allowed(
             agent_id=aid,
             reason="unknown",
         )
-    if _ctx_attr(requester_ctx, "workspace_lockdown", False):
+    if requester_confined(requester_ctx):
         raise AcpAgentNotAllowedError(
             "ACP harness sessions run on the host with their own file and shell tools, so a "
-            "workspace-locked run cannot start one.",
+            "workspace-locked run, or one started by a sandboxed or write-restricted turn, "
+            "cannot start one.",
             agent_id=aid,
             reason="sandboxed_requester",
         )

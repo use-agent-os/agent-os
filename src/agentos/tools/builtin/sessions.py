@@ -564,7 +564,7 @@ async def sessions_send(session_key: str, message: str, mode: str | None = None)
     ctx = current_tool_context.get()
     await _check_send_authority(ctx, session_key)
     if is_acp_key(session_key):
-        from agentos.acp.policy import requester_lacks_host_tools
+        from agentos.acp.policy import requester_confined, requester_lacks_host_tools
         from agentos.tools.builtin.acp_spawn import send_to_acp_session
 
         if requester_lacks_host_tools(ctx):
@@ -573,6 +573,12 @@ async def sessions_send(session_key: str, message: str, mode: str | None = None)
             raise SafeToolError(
                 "This context's tool policy withholds a shell or file writes, so it "
                 "cannot drive an ACP harness session"
+            )
+        if requester_confined(ctx):
+            # Nor can it honour a sandbox, lockdown or write-deny globs.
+            raise SafeToolError(
+                "This context is workspace-locked or was started by a sandboxed or "
+                "write-restricted turn, so it cannot drive an ACP harness session"
             )
         return await send_to_acp_session(session_key, message, mode=mode or "followup")
 

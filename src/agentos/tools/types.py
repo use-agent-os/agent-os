@@ -40,6 +40,12 @@ class ToolAuthority:
     a tool in ``denied_tools``, or raise elevation above ``elevated``.
     ``restricted`` records that the creator's surface was itself narrowed by
     policy, which gates cross-agent delegation (see ``agentos.tools.authority``).
+
+    The creator's confinement is carried the same way, and the stricter side
+    wins: ``sandboxed`` (the creator's processes ran under the sandbox
+    backend) makes the derived turn's run there too, ``workspace_lockdown``
+    locks its writes to its own workspace, and ``write_deny_globs`` are added
+    to its own.
     """
 
     allowed_tools: frozenset[str] | None = None
@@ -49,6 +55,9 @@ class ToolAuthority:
     caller_kind: str | None = None
     agent_id: str | None = None
     session_key: str | None = None
+    sandboxed: bool = False
+    workspace_lockdown: bool = False
+    write_deny_globs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

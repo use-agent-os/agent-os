@@ -14,16 +14,24 @@ carried in the derived turn's route metadata under
 only narrow it further. Elevation is capped the same way, including the
 per-session ``/elevated`` mode the shell tool falls back to.
 
-The ceiling is monotone: it can remove tools and lower elevation, never add
-either. That makes it safe to read from route metadata even where that
-metadata is partly caller-supplied, and a malformed entry fails closed to an
-empty surface.
+The creator's confinement rides along, and for each the stricter side wins:
+a creator whose processes ran under the sandbox makes the derived turn's run
+there too (refused when the sandbox is off), workspace lockdown applies if
+either side had it, and the write-deny globs are the union of both.
+
+The ceiling is monotone: it can remove tools, lower elevation and add
+confinement, never the reverse. That makes it safe to read from route
+metadata even where that metadata is partly caller-supplied, and a malformed
+entry fails closed. A ceiling stored before the confinement fields existed
+reads as carrying none (no sandbox requirement, no lockdown, no globs), which
+is what it enforced when it was written: those rows keep their tool and
+elevation bounds and are not refused for the missing fields.
 """
 
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from typing import Any
 
@@ -38,7 +46,12 @@ AUTHORITY_METADATA_KEY = "caller_authority"
 _ELEVATION_RANK: dict[str, int] = {"on": 1, "bypass": 2, "full": 3}
 _OPERATOR_CALLERS: frozenset[CallerKind] = frozenset({CallerKind.CLI, CallerKind.WEB})
 _OPERATOR_CALLER_VALUES: frozenset[str] = frozenset(kind.value for kind in _OPERATOR_CALLERS)
-_DENY_ALL = ToolAuthority(allowed_tools=frozenset(), restricted=True)
+_DENY_ALL = ToolAuthority(
+    allowed_tools=frozenset(),
+    restricted=True,
+    sandboxed=True,
+    workspace_lockdown=True,
+)
 
 
 def _rank(mode: str | None) -> int:
@@ -49,6 +62,9 @@ def cap_elevated(mode: str | None, ceiling: ToolAuthority | None) -> str | None:
     """Return *mode* lowered to the ceiling's elevation, if it is above it."""
     if ceiling is None:
         return mode
+    if ceiling.sandboxed:
+        # Host exec is what elevation buys; a sandboxed creator had none.
+        return None
     if _rank(mode) <= _rank(ceiling.elevated):
         return mode
     return ceiling.elevated if _rank(ceiling.elevated) > 0 else None
@@ -140,7 +156,12 @@ def unrestricted_authority(ctx: ToolContext | None, *, sandbox_enabled: bool) ->
         return "no tool context"
     ceiling = ctx.authority_ceiling
     if ceiling is not None and (
-        ceiling.restricted or ceiling.allowed_tools is not None or ceiling.denied_tools
+        ceiling.restricted
+        or ceiling.allowed_tools is not None
+        or ceiling.denied_tools
+        or ceiling.sandboxed
+        or ceiling.workspace_lockdown
+        or ceiling.write_deny_globs
     ):
         return "a restricting authority ceiling"
     if sandbox_enabled:
@@ -156,6 +177,48 @@ def unrestricted_authority(ctx: ToolContext | None, *, sandbox_enabled: bool) ->
     if context_elevated(ctx) not in ("bypass", "full"):
         return "exec is not unrestricted (elevation is not bypass or full)"
     return None
+
+
+def _sandbox_on() -> bool:
+    """Whether the gateway's sandbox runtime is configured and enabled."""
+    try:
+        from agentos.sandbox.integration import get_runtime
+
+        runtime = get_runtime()
+    except Exception:
+        return False
+    return runtime is not None and bool(getattr(runtime.effective, "sandbox_enabled", False))
+
+
+def sandbox_required(ctx: ToolContext | None) -> bool:
+    """Whether *ctx* inherited a ceiling that requires the sandbox."""
+    ceiling = ctx.authority_ceiling if ctx is not None else None
+    return ceiling is not None and ceiling.sandboxed
+
+
+def sandbox_requirement_unmet(ctx: ToolContext | None) -> str | None:
+    """Why *ctx* may not run a process or write a file, or ``None`` when it may.
+
+    Work a sandboxed turn started has to run under the sandbox too. When the
+    sandbox is off (turned off since the work was queued, say), that work is
+    refused rather than run on the host.
+    """
+    if not sandbox_required(ctx) or _sandbox_on():
+        return None
+    return (
+        "This run was started by a sandboxed turn, so it may only run commands and write "
+        "files under the sandbox, and the sandbox is off."
+    )
+
+
+def _union_globs(*groups: Iterable[object]) -> tuple[str, ...]:
+    merged: dict[str, None] = {}
+    for group in groups:
+        for pattern in group:
+            text = str(pattern).strip()
+            if text:
+                merged.setdefault(text, None)
+    return tuple(merged)
 
 
 def narrow_authority(first: ToolAuthority, second: ToolAuthority | None) -> ToolAuthority:
@@ -174,6 +237,9 @@ def narrow_authority(first: ToolAuthority, second: ToolAuthority | None) -> Tool
         denied_tools=first.denied_tools | second.denied_tools,
         elevated=cap_elevated(first.elevated, second),
         restricted=first.restricted or second.restricted,
+        sandboxed=first.sandboxed or second.sandboxed,
+        workspace_lockdown=first.workspace_lockdown or second.workspace_lockdown,
+        write_deny_globs=_union_globs(first.write_deny_globs, second.write_deny_globs),
     )
 
 
@@ -181,14 +247,20 @@ def authority_from_context(ctx: ToolContext | None) -> ToolAuthority | None:
     """Capture *ctx*'s effective authority as a ceiling for work it starts."""
     if ctx is None:
         return None
+    elevated = context_elevated(ctx)
     captured = ToolAuthority(
         allowed_tools=frozenset(ctx.allowed_tools) if ctx.allowed_tools is not None else None,
         denied_tools=frozenset(ctx.denied_tools),
-        elevated=context_elevated(ctx),
+        elevated=elevated,
         restricted=authority_restricted(ctx),
         caller_kind=_requester_kind(ctx),
         agent_id=ctx.agent_id,
         session_key=ctx.session_key,
+        # Mirrors the shell tool: with the sandbox on, an unelevated turn's
+        # commands run under the sandbox backend.
+        sandboxed=elevated is None and _sandbox_on(),
+        workspace_lockdown=ctx.workspace_lockdown,
+        write_deny_globs=_union_globs(ctx.workspace_write_deny_globs),
     )
     # A context that skipped surface resolution has not applied its own
     # inherited ceiling yet; carry it forward regardless.
@@ -207,6 +279,9 @@ def authority_to_metadata(authority: ToolAuthority) -> dict[str, Any]:
         "caller_kind": authority.caller_kind,
         "agent_id": authority.agent_id,
         "session_key": authority.session_key,
+        "sandboxed": authority.sandboxed,
+        "workspace_lockdown": authority.workspace_lockdown,
+        "write_deny_globs": list(authority.write_deny_globs),
     }
 
 
@@ -232,6 +307,16 @@ def authority_from_metadata(metadata: object) -> ToolAuthority | None:
     if (allowed_raw is not None and allowed is None) or denied is None:
         log.warning("caller_authority.malformed", reason="tool_sets")
         return _DENY_ALL
+    # Confinement fields postdate the ceiling: absent means a ceiling written
+    # before them, which carried none (see the module docstring). Present but
+    # malformed fails closed.
+    globs_raw = raw.get("write_deny_globs", [])
+    globs = _name_set(globs_raw) if isinstance(globs_raw, list | tuple) else None
+    if globs is None:
+        log.warning("caller_authority.malformed", reason="write_deny_globs")
+        return _DENY_ALL
+    sandboxed = raw.get("sandboxed", False)
+    lockdown = raw.get("workspace_lockdown", False)
     elevated = raw.get("elevated")
     restricted = raw.get("restricted", True)
 
@@ -247,11 +332,19 @@ def authority_from_metadata(metadata: object) -> ToolAuthority | None:
         caller_kind=_opt_str("caller_kind"),
         agent_id=_opt_str("agent_id"),
         session_key=_opt_str("session_key"),
+        sandboxed=sandboxed if isinstance(sandboxed, bool) else True,
+        workspace_lockdown=lockdown if isinstance(lockdown, bool) else True,
+        write_deny_globs=_union_globs(globs_raw),
     )
 
 
 def apply_authority_ceiling(ctx: ToolContext) -> ToolContext:
-    """Clip *ctx*'s tool surface and elevation to its inherited ceiling."""
+    """Clip *ctx*'s tool surface, elevation and confinement to its inherited ceiling.
+
+    The sandbox requirement has no field on the context: the exec and file
+    tools read it from the ceiling (:func:`sandbox_requirement_unmet`), and
+    :func:`cap_elevated` keeps elevation from routing around it.
+    """
     ceiling = ctx.authority_ceiling
     if ceiling is None:
         return ctx
@@ -266,6 +359,10 @@ def apply_authority_ceiling(ctx: ToolContext) -> ToolContext:
         allowed_tools=allowed,
         denied_tools=denied,
         elevated=cap_elevated(ctx.elevated, ceiling),
+        workspace_lockdown=ctx.workspace_lockdown or ceiling.workspace_lockdown,
+        workspace_write_deny_globs=list(
+            _union_globs(ctx.workspace_write_deny_globs, ceiling.write_deny_globs)
+        ),
     )
 
 
@@ -280,4 +377,6 @@ __all__ = [
     "context_elevated",
     "narrow_authority",
     "operator_caller",
+    "sandbox_required",
+    "sandbox_requirement_unmet",
 ]

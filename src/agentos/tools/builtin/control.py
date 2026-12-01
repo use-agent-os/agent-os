@@ -294,6 +294,14 @@ def _creator_authority_policy(tool_policy: Any, ctx: Any) -> dict[str, Any]:
         policy["deny"] = sorted(deny)
     else:
         policy.pop("deny", None)
+    if authority is not None and authority.write_deny_globs:
+        # Nor may it write where the creator could not.
+        globs: list[str] = []
+        for key in ("workspaceWriteDenyGlobs", "workspace_write_deny_globs"):
+            raw = policy.pop(key, None) or []
+            globs.extend(str(item) for item in ([raw] if isinstance(raw, str) else raw))
+        globs.extend(authority.write_deny_globs)
+        policy["workspace_write_deny_globs"] = list(dict.fromkeys(globs))
     return policy
 
 
