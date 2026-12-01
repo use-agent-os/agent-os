@@ -95,7 +95,7 @@ export interface WorkspacePanelState {
   show(tab: WorkspaceTab, opener?: HTMLElement | null): void
   /** ⌘\ and the strip toggle: open on the last tab, or close. */
   toggle(opener?: HTMLElement | null): void
-  /** ⇧⌘E / ⇧⌘B and the sidebar rows: close when that tab is showing, else open on it. */
+  /** ⇧⌘F / ⇧⌘B and the sidebar rows: close when that tab is showing, else open on it. */
   toggleTab(tab: WorkspaceTab, opener?: HTMLElement | null): void
   /** A deliberate close: focus goes back to the opener when focus was in the panel. */
   close(): void

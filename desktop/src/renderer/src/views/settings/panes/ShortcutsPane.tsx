@@ -8,16 +8,24 @@ interface Shortcut {
   label: MessageKey
 }
 
+// Same keys as the Claude desktop app wherever the action is shared; the
+// AgentOS-only sheets (skills, jobs, trading) keep their own.
 const APP: readonly Shortcut[] = [
   { keys: ['⌘', 'N'], label: 'settings.shortcuts.newSession' },
   { keys: ['⌘', ','], label: 'settings.shortcuts.settings' },
-  { keys: ['⌘', '⇧', 'K'], label: 'settings.shortcuts.skills' },
-  { keys: ['⌘', '⇧', 'J'], label: 'settings.shortcuts.jobs' },
+  { keys: ['⌘', '/'], label: 'settings.shortcuts.shortcutsList' },
+  { keys: ['⌘', 'B'], label: 'settings.shortcuts.toggleSidebar' },
+  { keys: ['⌘', '⇧', 'K'], label: 'settings.shortcuts.search' },
+  { keys: ['⌘', '['], label: 'settings.shortcuts.back' },
+  { keys: ['⌘', ']'], label: 'settings.shortcuts.forward' },
+  { keys: ['⌘', '⇧', '['], label: 'settings.shortcuts.previousSession' },
+  { keys: ['⌘', '⇧', ']'], label: 'settings.shortcuts.nextSession' },
   { keys: ['⌘', '\\'], label: 'settings.shortcuts.workspacePanel' },
-  { keys: ['⌘', '⇧', 'E'], label: 'settings.shortcuts.files' },
+  { keys: ['⌘', '⇧', 'F'], label: 'settings.shortcuts.files' },
   { keys: ['⌘', '⇧', 'B'], label: 'settings.shortcuts.browser' },
+  { keys: ['⌘', '⇧', 'S'], label: 'settings.shortcuts.skills' },
+  { keys: ['⌘', '⇧', 'J'], label: 'settings.shortcuts.jobs' },
   { keys: ['⌘', '⇧', 'T'], label: 'settings.shortcuts.trading' },
-  { keys: ['⌘', '⇧', 'S'], label: 'settings.shortcuts.toggleSidebar' },
   { keys: ['⌘', '+'], label: 'settings.shortcuts.zoomIn' },
   { keys: ['⌘', '−'], label: 'settings.shortcuts.zoomOut' },
   { keys: ['⌘', '0'], label: 'settings.shortcuts.zoomReset' },

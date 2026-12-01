@@ -52,7 +52,7 @@ export function QuickActions() {
     jobs: { open: jobsOpen, show: openJobs },
     skills: { open: skillsOpen, show: openSkills },
   } as const
-  // Files and Browser toggle their tab of the workspace panel, as ⇧⌘E and
+  // Files and Browser toggle their tab of the workspace panel, as ⇧⌘F and
   // ⇧⌘B do; each row reads as expanded while the panel shows its tab.
   const workspace = {
     files: { combo: FILES_COMBO, toggle: (el: HTMLElement) => toggleFiles(el) },

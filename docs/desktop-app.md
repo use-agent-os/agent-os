@@ -252,7 +252,7 @@ the count. A plain click still opens a chat and clears the selection.
 **Scheduled jobs** (⌘⇧J) opens as a panel over the current view, so checking
 a schedule never leaves the conversation. Jobs use the same `cron.*` model
 as the Web UI and `agentos cron`, with a natural-language schedule builder.
-See [Scheduling](scheduling.md). **Skills** (⌘⇧K) browses and installs
+See [Scheduling](scheduling.md). **Skills** (⌘⇧S) browses and installs
 skills; see [Skills](features/skills.md).
 
 ## Workspace panel
@@ -279,7 +279,7 @@ types.
   leaves the panel open.
 - **How to open it.** The panel button at the right end of the chat's session
   actions, **Files** and **Browser** in the sidebar, ⌘\ (the panel on its
-  last tab), ⌘⇧E (Files) and ⌘⇧B (Browser). Pressing a tab's key while that
+  last tab), ⌘⇧F (Files) and ⌘⇧B (Browser). Pressing a tab's key while that
   tab is showing closes the panel. **Session** is the third tab in the
   panel's header; it has no key or sidebar row of its own, so open the panel
   and pick it (or use the arrow keys on the tabs). Whether the panel is open,
@@ -680,7 +680,9 @@ The app and the engine update together from one release.
 
 ## Keyboard Shortcuts
 
-The full list is in Settings › Shortcuts.
+The full list is in Settings › Shortcuts (⌘/). Wherever AgentOS and the
+Claude desktop app share an action they use the same keys; AgentOS's own
+sheets (Skills, Scheduled jobs, the trading desk) keep keys of their own.
 
 | Keys | Action |
 | --- | --- |
@@ -688,13 +690,17 @@ The full list is in Settings › Shortcuts.
 | ⌘N | New session |
 | ⌘⇧O | New chat in this agent |
 | ⌘, | Open settings |
-| ⌘⇧K | Open skills |
-| ⌘⇧J | Open scheduled jobs |
+| ⌘/ | Show keyboard shortcuts |
+| ⌘B | Show or hide the sidebar |
+| ⌘⇧K | Search sessions |
+| ⌘[ / ⌘] | Go back / go forward |
+| ⌘⇧[ / ⌘⇧] | Previous / next session in the sidebar |
 | ⌘\\ | Show or hide the workspace panel |
-| ⌘⇧E | Open files |
+| ⌘⇧F | Open files |
 | ⌘⇧B | Open the browser view |
+| ⌘⇧S | Open skills |
+| ⌘⇧J | Open scheduled jobs |
 | ⌘⇧T | Switch Chat / Trade |
-| ⌘⇧S | Show or hide the sidebar |
 | ⌘+ / ⌘− / ⌘0 | Larger UI / smaller UI / actual size |
 | Escape | Stop the current reply, or close a sheet (beside the chat, the workspace panel hands focus back to the composer) |
 | Return (or ⌘Return) | Send; the other key adds a new line (Settings › Behaviour) |

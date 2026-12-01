@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+- **Desktop keyboard shortcuts now match the Claude desktop app.** Where the two apps share
+  an action they share the key: ⌘B shows or hides the sidebar (was ⇧⌘S), ⇧⌘F opens Files
+  (was ⇧⌘E), and new keys ⌘/ (shortcut list), ⇧⌘K (search sessions), ⌘[ / ⌘] (back /
+  forward) and ⇧⌘[ / ⇧⌘] (previous / next session in the sidebar). Skills moves from ⇧⌘K to
+  ⇧⌘S; Scheduled jobs (⇧⌘J) and the trading desk (⇧⌘T) keep their keys.
+
 ## [2026.12.1] - 2026-12-01
 
 ### Security

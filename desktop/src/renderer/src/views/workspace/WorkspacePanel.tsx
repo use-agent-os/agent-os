@@ -62,7 +62,7 @@ import { IconButton } from './parts'
 
 /** The shortcuts (design.md D3). */
 export const PANEL_COMBO = 'mod+\\'
-export const FILES_COMBO = 'mod+shift+e'
+export const FILES_COMBO = 'mod+shift+f'
 export const BROWSER_COMBO = 'mod+shift+b'
 
 /** How long the side column takes to open and to close (workspace-panel.css). */
@@ -753,7 +753,7 @@ export function WorkspacePanelToggle() {
 
 /**
  * ⌘\ toggles the panel on its last tab; ⇧⌘B opens Browser, or closes the
- * panel when Browser is showing. (⇧⌘E, Files, stays with the shell's other
+ * panel when Browser is showing. (⇧⌘F, Files, stays with the shell's other
  * sheet shortcuts.) They work from inputs and over other sheets, as those do.
  */
 export function useWorkspaceShortcuts(category: string) {

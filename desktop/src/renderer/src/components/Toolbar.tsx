@@ -35,7 +35,7 @@ export function Toolbar() {
           variant="ghost"
           size="icon"
           aria-label={sidebarLabel}
-          title={`${sidebarLabel} (⌘⇧S)`}
+          title={`${sidebarLabel} (⌘B)`}
           onClick={toggleSidebar}
         >
           <LayoutPanelLeft
