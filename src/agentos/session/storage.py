@@ -23,6 +23,7 @@ from agentos.session.models import (
     ProjectNode,
     SessionContextState,
     SessionNode,
+    SessionStatus,
     SessionSummary,
     TranscriptEntry,
 )
@@ -1155,6 +1156,23 @@ class SessionStorage:
             rows = await cur.fetchall()
         return [SessionNode(**_deserialize_row(dict(r))) for r in rows]
 
+    async def list_running_spawned_sessions(
+        self, *, updated_since_ms: int, limit: int = 500
+    ) -> list[SessionNode]:
+        """Spawned sessions still ``running``, touched since *updated_since_ms*.
+
+        Oldest first, so a child comes before the children it spawned.
+        """
+        sql = (
+            "SELECT * FROM sessions WHERE status = ? AND spawned_by IS NOT NULL "
+            "AND spawned_by != '' AND updated_at >= ? "
+            "ORDER BY created_at ASC, session_key ASC LIMIT ?"
+        )
+        params = (str(SessionStatus.RUNNING), updated_since_ms, limit)
+        async with self.conn.execute(sql, params) as cur:
+            rows = await cur.fetchall()
+        return [SessionNode(**_deserialize_row(dict(r))) for r in rows]
+
     async def list_child_sessions(
         self, parent_key: str, *, limit: int = 100, offset: int = 0
     ) -> list[SessionNode]:
@@ -1575,6 +1593,7 @@ class SessionStorage:
         task_id: str,
         report: dict[str, Any],
         once_per_session: bool,
+        session_status: str | None = None,
     ) -> bool:
         """Record that the run *task_id* is being reported to its parent, once.
 
@@ -1583,6 +1602,10 @@ class SessionStorage:
         one spawned run, however many turns it took). The mark lives in the
         run's ledger row (``details``), so it holds across restarts. A run
         without a ledger row has nothing to be marked on and is never refused.
+
+        With *session_status* the session's end is written in the same
+        transaction as the mark: a crash right after it cannot leave a
+        session that is reported and still ``running``.
         """
         session_key = canonicalize_session_key(session_key)
         reported = await self._child_reports(session_key)
@@ -1604,6 +1627,13 @@ class SessionStorage:
             "UPDATE agent_tasks SET details = ? WHERE task_id = ?",
             (_serialize(details), task_id),
         )
+        if session_status is not None:
+            now = _now_ms()
+            await self.conn.execute(
+                "UPDATE sessions SET status = ?, ended_at = ?, updated_at = ? "
+                "WHERE session_key = ?",
+                (str(session_status), now, now, session_key),
+            )
         await self.conn.commit()
         return True
 
