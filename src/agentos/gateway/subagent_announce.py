@@ -313,7 +313,13 @@ async def announce_subagent_completion(
                 payload,
             )
 
-        if channel_manager is not None and parent is not None:
+        if (
+            channel_manager is not None
+            and parent is not None
+            and not await _chat_hears_another_way(
+                payload, woken=wake is not None, cancel_source=event.cancel_source
+            )
+        ):
             await _announce_to_parent_channel(
                 payload, parent=parent, channel_manager=channel_manager
             )
@@ -711,6 +717,60 @@ async def _mark_child_terminal(
         return
 
 
+async def _chat_hears_another_way(
+    payload: dict[str, Any], *, woken: bool, cancel_source: str | None
+) -> bool:
+    """Whether the parent's chat learns of this child without the completion notice.
+
+    The notice (:func:`_announce_to_parent_channel`) is for a child its parent
+    did not yield to: typically one started in the background by a turn that
+    then ended. It is not sent as well when
+
+    * the parent yielded to this child's group: its wake turn answers the chat
+      with every result, so the notice was the same result a second time;
+    * the parent is a scheduled run: it collects the result inside its turn
+      and the run's output goes to the job's target;
+    * you stopped the parent: the stop itself was answered.
+    """
+    if woken or payload.get(PARENT_COLLECTS_METADATA_KEY) is True:
+        return True
+    if cancel_source in _PARENT_ABORT_CANCEL_SOURCES:
+        return True
+    parent_session_key = payload.get("parent_session_key")
+    parent_task_id = payload.get("parent_task_id")
+    if not isinstance(parent_session_key, str) or not isinstance(parent_task_id, str):
+        return False
+    if not parent_task_id:
+        return False
+    # A yielded group keeps its outbox row whatever became of the wake.
+    return (
+        _group_closed(parent_session_key, parent_task_id)
+        or await _wake_row(parent_session_key, parent_task_id) is not None
+    )
+
+
+#: Longest agent name shown in a completion notice.
+_NOTICE_NAME_MAX_CHARS = 80
+
+
+def _notice_child_name(payload: dict[str, Any]) -> str:
+    """The child agent's display name for a chat notice; never its session key."""
+    name: Any = payload.get("acp_agent_name")
+    if not (isinstance(name, str) and name.strip()):
+        agent_id = payload.get("agent_id")
+        name = None
+        if isinstance(agent_id, str) and agent_id:
+            try:
+                from agentos.tools.builtin.agents import agent_display_name
+
+                name = agent_display_name(agent_id)
+            except Exception:  # noqa: BLE001 - a name is decoration, never a failure
+                name = None
+            name = name or agent_id
+    text = " ".join(str(name or "").split())
+    return text[:_NOTICE_NAME_MAX_CHARS]
+
+
 async def _announce_to_parent_channel(
     payload: dict[str, Any],
     *,
@@ -733,7 +793,10 @@ async def _announce_to_parent_channel(
 
     result = payload.get("result")
     result_text = result.get("text") if isinstance(result, dict) else None
-    content = f"Subagent {payload['child_session_key']} completed with status {payload['status']}."
+    # Chat text names the agent: a session key is an internal id.
+    name = _notice_child_name(payload)
+    who = f"Subagent {name}" if name else "A subagent"
+    content = f"{who} completed with status {payload['status']}."
     if isinstance(result_text, str) and result_text:
         content = f"{content}\n{result_text[:500]}"
     stats = payload.get("stats")

@@ -241,7 +241,9 @@ Telegram, 3,000 in a Slack section, 2,000 on Discord), it carries no buttons and
 The text is plain: nothing in it renders as markup, a link or a mention on any
 platform. Pressing **Approve** or **Deny** decides it; the gateway then rewrites
 every card ("Approved by telegram user 123456789", "Denied", "Expired"), also when
-the decision was made in the console. A person who has not started the bot or
+the decision was made in the console. An approved card also names the agents the
+proposal created ("Created agents (6): cmo, researcher, …"; the first 12 ids, then
+"and N more"). A person who has not started the bot or
 blocks DMs from it is skipped (the gateway logs `setup.channel_card_skipped`); the
 others still get their card.
 
