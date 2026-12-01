@@ -253,6 +253,13 @@ aborted parent is not woken at all.
   The last child's completion turns it into the pending wake. If the gateway
   stops in between, the next boot wakes the parent of every closed group whose
   children have all ended.
+- A parent that is itself a subagent (a team coordinator main handed a job
+  to) is not reported to its own parent when it yields: it stays `running`
+  until its children are in. It is woken once, and that wake turn runs as the
+  same subagent, under the same parent and ceiling; when it ends, its answer is
+  reported to its parent like any child's, which wakes that parent in turn.
+  This holds at every level up to the spawn depth limit. A wake turn that a
+  restart cuts off is reported as `abandoned`, like any child run.
 - A parent whose interrupted turn is being resumed by restart recovery is not
   also woken for its abandoned children; their results are still added to its
   transcript. The wake is only held back: if no resumed turn completes (every

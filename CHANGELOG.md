@@ -142,6 +142,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   ([#4112](https://github.com/use-agent-os/agent-os/issues/4112)).
 
 ### Fixed
+- **A team coordinator that you reach through another agent is woken when its team is done,
+  and its answer reaches your chat.** When main handed a job to a coordinator that handed it
+  on to its specialists, the coordinator was never woken once they finished (only a gateway
+  restart did, minutes later), and even then its summary stayed in its own session. The
+  coordinator now counts as running until its specialists are in; it is woken once, its wake
+  turn runs as the subagent it is (same parent, same limits) and reports its summary to
+  main, which wakes and answers you, once. This holds at every level up to the spawn depth
+  limit and across a restart between the specialists finishing and the wake. Scheduled runs
+  and top-level sessions are unchanged
+  ([#4133](https://github.com/use-agent-os/agent-os/issues/4133)).
 - **Approve / Deny buttons reach a chat turn that runs on the gateway's task runtime.** In a
   running gateway every chat turn runs there, and a tool's pending approval in a chat turn
   was only sent as buttons on the in-process turn path, so the prompt never reached the

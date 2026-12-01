@@ -1951,7 +1951,9 @@ async def _wake_row(parent_session_key: str, parent_task_id: str) -> dict[str, A
     if outbox is None:
         return None
     try:
-        return await outbox.row(parent_session_key=parent_session_key, parent_task_id=parent_task_id)
+        return await outbox.row(
+            parent_session_key=parent_session_key, parent_task_id=parent_task_id
+        )
     except Exception:  # noqa: BLE001 - read as no row: the in-memory state decides
         log.warning(
             "subagent_announce.wake_row_read_failed",

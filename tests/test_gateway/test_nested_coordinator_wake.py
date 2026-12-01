@@ -31,7 +31,12 @@ from agentos.agents.limits import MAX_SPAWN_DEPTH
 from agentos.gateway import subagent_announce
 from agentos.gateway.background_completion import BackgroundCompletionManager
 from agentos.gateway.config import GatewayConfig
-from agentos.gateway.routing import ReplyTarget, RouteEnvelope, SourceKind, tool_context_from_envelope
+from agentos.gateway.routing import (
+    ReplyTarget,
+    RouteEnvelope,
+    SourceKind,
+    tool_context_from_envelope,
+)
 from agentos.gateway.subagent_announce import (
     _tracker,
     announce_subagent_completion,
@@ -443,9 +448,12 @@ async def test_a_restart_between_the_specialists_and_the_wake_loses_and_repeats_
     _forget_spawn_groups()
     team.manager = SessionManager(storage, inject_time_prefix=False)
     rebooted = rigs(team, chat)
-    assert await reconcile_awaiting_wakes(
-        session_manager=rebooted.manager, task_runtime=rebooted.runtime
-    ) == 1
+    assert (
+        await reconcile_awaiting_wakes(
+            session_manager=rebooted.manager, task_runtime=rebooted.runtime
+        )
+        == 1
+    )
     await _until(lambda: bool(chat.sent), "your chat")
     await _settled(rebooted)
 
@@ -455,9 +463,12 @@ async def test_a_restart_between_the_specialists_and_the_wake_loses_and_repeats_
     assert len(chat.sent) == 1
     assert "COORDINATOR-SUMMARY (Subagents: 3/3 succeeded)" in chat.texts()[0]
     # A second boot finds nothing left to send.
-    assert await reconcile_awaiting_wakes(
-        session_manager=rebooted.manager, task_runtime=rebooted.runtime
-    ) == 0
+    assert (
+        await reconcile_awaiting_wakes(
+            session_manager=rebooted.manager, task_runtime=rebooted.runtime
+        )
+        == 0
+    )
     await _settled(rebooted)
     assert len(team.turns_of("coordinator")) == 2
     assert len(chat.sent) == 1
