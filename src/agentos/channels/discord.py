@@ -903,11 +903,13 @@ class DiscordChannel:
         if custom_id.startswith("setup:"):
             await self._handle_setup_component(data, custom_id)
             return
-        if not custom_id.startswith("approve:") and not custom_id.startswith("deny:"):
-            return
+        from agentos.gateway.approval_custody import parse_approval_press
 
-        act, approval_id = custom_id.split(":", 1)
-        approved = act == "approve"
+        press = parse_approval_press(custom_id)
+        if press is None:
+            return
+        act, approval_id = press
+        approved = act != "deny"
 
         member = data.get("member")
         member_user = member.get("user") if isinstance(member, dict) else None
@@ -971,9 +973,13 @@ class DiscordChannel:
         # Custody: only the chat this approval's session is delivered to may
         # answer it (see gateway.approval_custody).
         from agentos.gateway.approval_custody import (
+            ALLOW_SESSION_ACTION,
             channel_custody,
             custody_refusal_text,
             log_custody_refusal,
+            press_outcome_text,
+            resolve_press,
+            session_grant_custody,
         )
 
         direct_1to1 = self._press_is_direct_1to1(data, approval_id, user_id, channel_id)
@@ -985,6 +991,10 @@ class DiscordChannel:
             # A positive DM signal only: a proven one-to-one DM (type 1).
             is_dm=direct_1to1,
         )
+        if custody.allowed and act == ALLOW_SESSION_ACTION:
+            custody = session_grant_custody(
+                entry, channel_name=self.config.name, sender_id=user_id, chat_id=channel_id
+            )
         if not custody.allowed:
             log_custody_refusal(custody, channel=self.config.name, approval_id=approval_id)
             client = self._get_client()
@@ -1006,7 +1016,7 @@ class DiscordChannel:
 
         # 3. Resolve Approval Queue
         try:
-            queue.resolve(approval_id, approved)
+            resolve_press(queue, entry, act)
         except ValueError:
             client = self._get_client()
             try:
@@ -1028,7 +1038,7 @@ class DiscordChannel:
         # 4. Respond with UPDATE_MESSAGE
         orig_message = data.get("message", {})
         orig_content = orig_message.get("content", "")
-        decision_text = "Approved ✅" if approved else "Denied ❌"
+        decision_text = press_outcome_text(act)
         new_content = f"{orig_content}\n\n**{decision_text}**"
 
         client = self._get_client()

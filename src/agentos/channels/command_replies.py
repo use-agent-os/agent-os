@@ -78,6 +78,8 @@ def format_channel_success_reply(*, name: str, method: str, payload: Any) -> str
         if payload["planMode"]:
             return "Plan mode on: research only until the plan is approved."
         return "Plan mode off."
+    if method == "permissions.chat" and isinstance(payload, dict) and payload.get("text"):
+        return bound_channel_text(str(payload["text"]))
     if method == "goal.command" and isinstance(payload, dict) and payload.get("message"):
         return bound_channel_text(str(payload["message"]))
     if method == "checkpoints.rollback" and isinstance(payload, dict) and payload.get("text"):

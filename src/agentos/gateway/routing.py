@@ -518,10 +518,15 @@ def tool_context_from_envelope(
     if caller_kind is CallerKind.CRON:
         elevated = cron_elevated if cron_elevated in CRON_ELEVATED_MODES else None
     elif owner_dm:
-        # Only the configured mode, never a value from the message's own metadata, and
-        # never above the console's own default: with the sandbox on (``default_mode``
-        # "off") your direct message runs sandboxed like the console does.
-        elevated = _lower_elevation(owner_dm_mode, default_elevated)
+        # Only the configured mode, or the one ``/permissions`` set on this session in
+        # this chat (``chat_permissions``), never a value from the message's own
+        # metadata, and never above the console's own default: with the sandbox on
+        # (``default_mode`` "off") your direct message runs sandboxed like the console.
+        from agentos.gateway.chat_permissions import session_mode
+
+        elevated = owner_dm_elevation(
+            session_mode(envelope.session_key) or owner_dm_mode, default_elevated
+        )
     elif (
         elevated not in ("on", "bypass", "full")
         or caller_kind not in {CallerKind.CLI, CallerKind.WEB}
@@ -587,6 +592,21 @@ def _lower_elevation(first: str | None, second: str | None) -> str | None:
     return first if a <= b else second
 
 
+def owner_dm_elevation(mode: str | None, default_elevated: str | None) -> str | None:
+    """Your own direct message's elevation: *mode* (``on`` / ``bypass`` only), capped
+    at the console's *default_elevated*. ``None`` runs sandboxed."""
+    if mode not in OWNER_DM_ELEVATED_MODES:
+        return None
+    return _lower_elevation(mode, default_elevated)
+
+
+def is_owner_dm_route(envelope: RouteEnvelope, owner_dm_mode: str | None) -> bool:
+    """Whether a turn on this route is your own direct message (see :func:`_is_owner_dm_route`)."""
+    return _caller_kind(envelope.source_kind) is CallerKind.CHANNEL and _is_owner_dm_route(
+        envelope, owner_dm_mode
+    )
+
+
 def _is_owner_dm_route(envelope: RouteEnvelope, owner_dm_mode: str | None) -> bool:
     """Whether this channel route is your own direct message, with the mode on.
 
@@ -617,9 +637,7 @@ def route_is_interactive(envelope: RouteEnvelope, owner_dm_mode: str | None) -> 
     """
     if _interaction_mode(envelope.interaction_mode) is InteractionMode.INTERACTIVE:
         return True
-    return _caller_kind(envelope.source_kind) is CallerKind.CHANNEL and _is_owner_dm_route(
-        envelope, owner_dm_mode
-    )
+    return is_owner_dm_route(envelope, owner_dm_mode)
 
 
 def _interaction_mode(value: InteractionMode | str) -> InteractionMode:

@@ -1068,11 +1068,13 @@ class TelegramChannel:
         if data.startswith("setup:"):
             await self._handle_setup_callback(cb)
             return
-        if not data.startswith("approve:") and not data.startswith("deny:"):
-            return
+        from agentos.gateway.approval_custody import parse_approval_press
 
-        act, approval_id = data.split(":", 1)
-        approved = act == "approve"
+        press = parse_approval_press(data)
+        if press is None:
+            return
+        act, approval_id = press
+        approved = act != "deny"
 
         sender = cb.get("from", {})
         sender_id = str(sender.get("id") or "")
@@ -1127,9 +1129,13 @@ class TelegramChannel:
         # Custody: only the chat this approval's session is delivered to may
         # answer it (see gateway.approval_custody).
         from agentos.gateway.approval_custody import (
+            ALLOW_SESSION_ACTION,
             channel_custody,
             custody_refusal_text,
             log_custody_refusal,
+            press_outcome_text,
+            resolve_press,
+            session_grant_custody,
         )
 
         custody = channel_custody(
@@ -1139,6 +1145,10 @@ class TelegramChannel:
             chat_id=chat_id,
             is_dm=chat_type == "private" and chat_id == sender_id,
         )
+        if custody.allowed and act == ALLOW_SESSION_ACTION:
+            custody = session_grant_custody(
+                entry, channel_name=self.config.name, sender_id=sender_id, chat_id=chat_id
+            )
         if not custody.allowed:
             log_custody_refusal(custody, channel=self.config.name, approval_id=approval_id)
             try:
@@ -1156,7 +1166,7 @@ class TelegramChannel:
 
         # 3. Resolve Approval Queue
         try:
-            queue.resolve(approval_id, approved)
+            resolve_press(queue, entry, act)
         except ValueError:
             try:
                 await self._api(
@@ -1183,7 +1193,7 @@ class TelegramChannel:
         # ``<``, ``>`` and ``&``. Spliced into an HTML-mode edit unescaped, those
         # made Telegram refuse the whole edit ("can't parse entities").
         orig_text = html.escape(msg.get("text", ""), quote=False)
-        decision_text = "Approved ✅" if approved else "Denied ❌"
+        decision_text = press_outcome_text(act)
         new_text = f"{orig_text}\n\n<b>{decision_text}</b>"
 
         if chat_id and message_id:

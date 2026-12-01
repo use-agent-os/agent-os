@@ -1152,11 +1152,13 @@ class SlackChannel:
         if value.startswith("setup:"):
             await self._handle_setup_interactive(payload, value)
             return
-        if not value.startswith("approve:") and not value.startswith("deny:"):
-            return
+        from agentos.gateway.approval_custody import parse_approval_press
 
-        act, approval_id = value.split(":", 1)
-        approved = act == "approve"
+        press = parse_approval_press(value)
+        if press is None:
+            return
+        act, approval_id = press
+        approved = act != "deny"
 
         user_id = payload.get("user", {}).get("id", "unknown")
         channel_id = payload.get("channel", {}).get("id", "unknown")
@@ -1203,9 +1205,13 @@ class SlackChannel:
         # Custody: only the chat this approval's session is delivered to may
         # answer it (see gateway.approval_custody).
         from agentos.gateway.approval_custody import (
+            ALLOW_SESSION_ACTION,
             channel_custody,
             custody_refusal_text,
             log_custody_refusal,
+            press_outcome_text,
+            resolve_press,
+            session_grant_custody,
         )
 
         custody = channel_custody(
@@ -1215,6 +1221,10 @@ class SlackChannel:
             chat_id=channel_id,
             is_dm=not is_group,
         )
+        if custody.allowed and act == ALLOW_SESSION_ACTION:
+            custody = session_grant_custody(
+                entry, channel_name=self.name, sender_id=user_id, chat_id=channel_id
+            )
         if not custody.allowed:
             log_custody_refusal(custody, channel=self.name, approval_id=approval_id)
             response_url = payload.get("response_url")
@@ -1234,7 +1244,7 @@ class SlackChannel:
 
         # 3. Resolve Approval Queue
         try:
-            queue.resolve(approval_id, approved)
+            resolve_press(queue, entry, act)
         except ValueError:
             response_url = payload.get("response_url")
             if response_url:
@@ -1259,7 +1269,7 @@ class SlackChannel:
             if block.get("block_id") != "approval_actions":
                 new_blocks.append(block)
 
-        decision_text = "Approved ✅" if approved else "Denied ❌"
+        decision_text = press_outcome_text(act)
         new_blocks.append(
             {
                 "type": "section",

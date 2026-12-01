@@ -44,6 +44,8 @@ CHANNEL_RPC_METHODS: frozenset[str] = frozenset(
         "gateway.restart",
         "models.list",
         "goal.command",
+        # Refused unless the chat is your own direct message (rpc_permissions).
+        "permissions.chat",
         "plan.mode.set",
         "router.hold.clear",
         "router.hold.set",

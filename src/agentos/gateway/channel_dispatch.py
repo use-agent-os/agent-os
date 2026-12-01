@@ -20,7 +20,7 @@ import re
 import uuid
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, cast
 
 import structlog
@@ -63,6 +63,7 @@ from agentos.engine.types import (
     ToolUseStartEvent,
 )
 from agentos.execution_status import normalize_execution_status
+from agentos.gateway.approval_custody import ALLOW_SESSION_ACTION
 from agentos.gateway.attachment_ingest import AttachmentIngestResult, ingest_attachments
 from agentos.gateway.audio_transcription import MAX_TRANSCRIPTION_BYTES
 from agentos.gateway.session_events import build_sessions_changed_payload
@@ -626,6 +627,7 @@ async def run_channel_dispatch(
                 task_runtime,
                 stream_relay,
                 interactive=_route_is_interactive(route_envelope, config),
+                session_grant=_route_offers_session_grant(route_envelope, config),
             )
             # Ghost-turn fix: enqueue BEFORE appending to transcript.
             # If enqueue raises TaskQueueFullError the user message is never
@@ -822,6 +824,12 @@ async def _dispatch_channel_slash_command(
         )
 
     name, method, _params_factory = match
+    if method == "sessions.reset":
+        # The chat starts over: a mode ``/permissions`` set and approvals remembered
+        # with "Allow for this session" stay with the conversation they were given in.
+        from agentos.gateway.chat_permissions import forget_session
+
+        forget_session(session_key)
     if name == "new" and method == "sessions.reset":
         return await _dispatch_channel_new_command(
             route_envelope=route_envelope,
@@ -1020,7 +1028,7 @@ async def _dispatch_combined_message_after_debounce(channel: Any, combined: Any,
 
     transcript_watermark = await _transcript_watermark(session_manager, session_key)
     stream_relay = _RuntimeChannelStreamRelay.maybe_start(channel, msg, task_runtime, config)
-    approval_prompts = _RuntimeApprovalPrompts.maybe_start(channel, msg, session_key, task_runtime, stream_relay, interactive=_route_is_interactive(route_envelope, config))  # noqa: E501
+    approval_prompts = _RuntimeApprovalPrompts.maybe_start(channel, msg, session_key, task_runtime, stream_relay, interactive=_route_is_interactive(route_envelope, config), session_grant=_route_offers_session_grant(route_envelope, config))  # noqa: E501
     # Ghost-turn fix: enqueue BEFORE appending to transcript (same as
     # run_channel_dispatch). On TaskQueueFullError, transcript is not written.
     # Reservation is released in the finally block below regardless of outcome.
@@ -1787,11 +1795,14 @@ class _RuntimeApprovalPrompts:
         inbound: IncomingMessage,
         session_key: str,
         inner: Callable[[Any], Awaitable[None]] | None = None,
+        *,
+        session_grant: bool = False,
     ) -> None:
         self._channel = channel
         self._inbound = inbound
         self._session_key = session_key
         self._inner = inner
+        self._session_grant = session_grant
         self._pending: dict[str, dict[str, Any]] = {}
         self._sent: set[str] = set()
 
@@ -1805,6 +1816,7 @@ class _RuntimeApprovalPrompts:
         stream_relay: _RuntimeChannelStreamRelay | None,
         *,
         interactive: bool,
+        session_grant: bool = False,
     ) -> _RuntimeApprovalPrompts | None:
         if not interactive:
             return None
@@ -1812,7 +1824,11 @@ class _RuntimeApprovalPrompts:
         if not callable(enqueue) or not accepts_keyword_arg(enqueue, "stream_event_sink"):
             return None
         return cls(
-            channel, inbound, session_key, stream_relay.emit if stream_relay is not None else None
+            channel,
+            inbound,
+            session_key,
+            stream_relay.emit if stream_relay is not None else None,
+            session_grant=session_grant,
         )
 
     @staticmethod
@@ -1842,7 +1858,11 @@ class _RuntimeApprovalPrompts:
             if prompt is None:
                 continue
             await _deliver_channel_approval_prompt(
-                self._channel, self._inbound, prompt, self._session_key
+                self._channel,
+                self._inbound,
+                prompt,
+                self._session_key,
+                session_grant=self._session_grant,
             )
 
 
@@ -1853,6 +1873,23 @@ def _route_is_interactive(route_envelope: Any, config: Any) -> bool:
         return route_is_interactive(route_envelope, configured_owner_dm_mode(config))
     except (TypeError, ValueError):  # an unreadable route is not interactive: no prompts
         return False
+
+
+def _route_offers_session_grant(route_envelope: Any, config: Any) -> bool:
+    """Whether this turn's prompts may offer "Allow for this session".
+
+    Only your own direct message (``routing.is_owner_dm_route``), and only when the
+    press would change something: the console's default lets the session reach
+    ``bypass`` (``permissions.default_mode``).
+    """
+    from agentos.gateway.routing import is_owner_dm_route, owner_dm_elevation
+
+    try:
+        if not is_owner_dm_route(route_envelope, configured_owner_dm_mode(config)):
+            return False
+    except (TypeError, ValueError):  # an unreadable route is nobody's own
+        return False
+    return owner_dm_elevation("bypass", configured_default_elevated(config)) == "bypass"
 
 
 def _own_pending_approval_prompt(approval_id: str, session_key: str) -> dict[str, Any] | None:
@@ -2245,6 +2282,8 @@ class _ApprovalAudience:
 
     buttons: bool = True
     note: str = ""
+    #: Add "Allow for this session": only on your own direct message's own prompt.
+    session_grant: bool = False
 
 
 def _approval_audience(
@@ -2281,6 +2320,43 @@ def _approval_audience(
             note="No one in this chat can approve this. Approve it in the console.",
         )
     return _ApprovalAudience(note=f"Only {custody.display_name(requester)} can approve this.")
+
+
+def _offer_session_grant(
+    channel: Any, inbound: IncomingMessage, pending: dict[str, Any], session_key: str
+) -> bool:
+    """Record your own direct message's prompt so "Allow for this session" may be pressed.
+
+    Only for a chat the adapter proved one-to-one, sent by the person the prompt goes
+    to, a ``setup_approvers`` sender there, and a command prompt *session_key* itself
+    raised (``approval_custody.offers_session_grant``).
+    """
+    from agentos.gateway import approval_custody as custody
+    from agentos.gateway.approval_queue import get_approval_queue
+
+    sender = str(inbound.sender_id or "")
+    chat_id = str(inbound.channel_id or "")
+    name = _channel_config_name(channel)
+    approval_id = str(pending.get("approval_id") or "")
+    if not (_is_proven_direct_1to1(inbound) and sender and chat_id and name and approval_id):
+        return False
+    try:
+        entry = get_approval_queue().get(approval_id)
+    except Exception:  # noqa: BLE001 - no entry on record: no session button
+        return False
+    params = entry.params if isinstance(entry.params, dict) else {}
+    if entry.resolved or not session_key or params.get("sessionKey") != session_key:
+        return False
+    if not custody.offers_session_grant(entry) or not custody.is_setup_approver(name, sender):
+        return False
+    custody.record_owner_dm_prompt(
+        approval_id,
+        channel_name=name,
+        chat_id=chat_id,
+        sender_id=sender,
+        session_key=session_key,
+    )
+    return True
 
 
 def _chat_is_direct(channel: Any, chat_id: str) -> bool:
@@ -2321,13 +2397,22 @@ def _channel_approval_prompt_text(pending: dict[str, Any], note: str = "") -> st
 
 
 async def _deliver_channel_approval_prompt(
-    channel: Any, inbound: IncomingMessage, pending: dict[str, Any], session_key: str = ""
+    channel: Any,
+    inbound: IncomingMessage,
+    pending: dict[str, Any],
+    session_key: str = "",
+    *,
+    session_grant: bool = False,
 ) -> None:
     """Send the approval prompt, degrading to plain text if rendering fails.
 
     The turn loops around this call only catch ``TimeoutError``, so anything
     raised while building the platform's interactive payload would unwind the
     whole turn and leave the user with silence.
+
+    *session_grant* is set only by your own direct message's turn
+    (:class:`_RuntimeApprovalPrompts`); the prompt then also offers "Allow for this
+    session" when :func:`_offer_session_grant` agrees.
     """
     if _is_proven_direct_1to1(inbound):
         from agentos.gateway.approval_custody import record_direct_1to1_prompt
@@ -2343,6 +2428,12 @@ async def _deliver_channel_approval_prompt(
     except Exception as exc:  # noqa: BLE001 - never lose the prompt over the audience note
         log.warning("channel_dispatch.approval_audience_failed", error=str(exc))
         audience = _ApprovalAudience(buttons=False, note="Approve it in the console.")
+    if (
+        session_grant
+        and audience.buttons
+        and _offer_session_grant(channel, inbound, pending, session_key)
+    ):
+        audience = replace(audience, session_grant=True)
     try:
         await _send_channel_approval_prompt(channel, inbound, pending, audience)
         return
@@ -2370,6 +2461,9 @@ async def _deliver_channel_approval_prompt(
             error_type=type(exc).__name__,
             error=str(exc),
         )
+
+
+_ALLOW_SESSION_LABEL = "Allow for this session"
 
 
 async def _send_channel_approval_prompt(
@@ -2401,7 +2495,19 @@ async def _send_channel_approval_prompt(
                 [
                     {"text": "Approve", "callback_data": f"approve:{approval_id}"},
                     {"text": "Deny", "callback_data": f"deny:{approval_id}"},
-                ]
+                ],
+                *(
+                    [
+                        [
+                            {
+                                "text": _ALLOW_SESSION_LABEL,
+                                "callback_data": f"{ALLOW_SESSION_ACTION}:{approval_id}",
+                            }
+                        ]
+                    ]
+                    if audience.session_grant
+                    else []
+                ),
             ]
         }
     elif kind == "slack":
@@ -2436,6 +2542,18 @@ async def _send_channel_approval_prompt(
                         "value": f"deny:{approval_id}",
                         "action_id": "deny_btn",
                     },
+                    *(
+                        [
+                            {
+                                "type": "button",
+                                "text": {"type": "plain_text", "text": _ALLOW_SESSION_LABEL},
+                                "value": f"{ALLOW_SESSION_ACTION}:{approval_id}",
+                                "action_id": "allow_session_btn",
+                            }
+                        ]
+                        if audience.session_grant
+                        else []
+                    ),
                 ],
             },
         ]
@@ -2456,6 +2574,18 @@ async def _send_channel_approval_prompt(
                         "label": "Deny",
                         "custom_id": f"deny:{approval_id}",
                     },
+                    *(
+                        [
+                            {
+                                "type": 2,
+                                "style": 2,
+                                "label": _ALLOW_SESSION_LABEL,
+                                "custom_id": f"{ALLOW_SESSION_ACTION}:{approval_id}",
+                            }
+                        ]
+                        if audience.session_grant
+                        else []
+                    ),
                 ],
             }
         ]
