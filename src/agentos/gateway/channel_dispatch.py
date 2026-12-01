@@ -952,7 +952,13 @@ async def _dispatch_combined_message_after_debounce(channel: Any, combined: Any,
     async with _maybe_lock(session_lock):
         await _record_delivery_context(session_manager, session_key, msg, session_prefix, route_envelope=route_envelope)  # noqa: E501
 
-        if _should_skip_unmentioned(channel, msg, session_key, route_envelope):
+        if _should_skip_unmentioned(
+            channel,
+            msg,
+            session_key,
+            route_envelope,
+            sender_ids=getattr(combined, "sender_ids", None),
+        ):
             return
 
     ingested = await _ingest_channel_message_attachments(
@@ -1265,15 +1271,25 @@ def _is_direct_message(msg: IncomingMessage, session_key: str) -> bool:
 
 
 def _mark_operator_dm(
-    channel: Any, msg: IncomingMessage, session_key: str, route_envelope: Any
+    channel: Any,
+    msg: IncomingMessage,
+    session_key: str,
+    route_envelope: Any,
+    sender_ids: frozenset[str] | None = None,
 ) -> None:
-    """Record on an admitted turn that a listed ``setup_approvers`` sender sent it in a DM."""
+    """Record on an admitted turn that a listed ``setup_approvers`` sender sent it in a DM.
+
+    A debounced batch carries every sender it merged in *sender_ids*; text from more than
+    one sender is nobody's own request, so such a batch is never marked.
+    """
     from agentos.gateway.setup_channels import get_setup_channel_approvals
     from agentos.tools.types import OperatorOrigin
 
     approvals = get_setup_channel_approvals()
     name = _channel_config_name(channel)
     sender = str(msg.sender_id or "")
+    if sender_ids is not None and sender_ids != frozenset({sender}):
+        return
     if (
         approvals is None
         or not name
@@ -1282,7 +1298,11 @@ def _mark_operator_dm(
     ):
         return
     route_envelope.runtime_state.operator_origin = OperatorOrigin(
-        surface="channel_dm", via="setup_approvers", channel=name, sender_id=sender
+        surface="channel_dm",
+        via="setup_approvers",
+        channel=name,
+        sender_id=sender,
+        reply_to=str(msg.channel_id or "") or None,
     )
 
 
@@ -1291,6 +1311,8 @@ def _should_skip_unmentioned(
     msg: IncomingMessage,
     session_key: str,
     route_envelope: Any | None = None,
+    *,
+    sender_ids: frozenset[str] | None = None,
 ) -> bool:
     """Return True when channel policy says to skip this inbound message.
 
@@ -1299,7 +1321,7 @@ def _should_skip_unmentioned(
     """
     skip = _channel_policy_skips(channel, msg, session_key, route_envelope)
     if not skip and route_envelope is not None:
-        _mark_operator_dm(channel, msg, session_key, route_envelope)
+        _mark_operator_dm(channel, msg, session_key, route_envelope, sender_ids)
     return skip
 
 

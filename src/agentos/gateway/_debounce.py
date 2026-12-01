@@ -97,7 +97,10 @@ class _DefaultDebounceCoordinator:
             content = "\n".join(m.content for m in buffer)
             attachments = [a for m in buffer for a in (m.attachments or [])]
             msg = IncomingMessage(sender_id=first.sender_id, channel_id=first.channel_id, content=content, attachments=attachments, metadata=dict(first.metadata or {}))
-            combined = SimpleNamespace(content=content, attachments=attachments, message=msg, coalesced_count=len(buffer))
+            # A batch may hold several senders under the first one's metadata; carry the whole
+            # set so nothing downstream attributes the merged text to one of them.
+            sender_ids = frozenset(str(m.sender_id or "") for m in buffer)
+            combined = SimpleNamespace(content=content, attachments=attachments, message=msg, coalesced_count=len(buffer), sender_ids=sender_ids)
             log.info("channel.debounce_coalesced", session_key=session_key, coalesced_count=combined.coalesced_count)
             await on_fire(combined)
         except asyncio.CancelledError:

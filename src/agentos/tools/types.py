@@ -66,6 +66,9 @@ class OperatorOrigin:
     via: str | None = None
     channel: str | None = None
     sender_id: str | None = None
+    #: A ``channel_dm`` origin: where the gateway's own notice for this turn goes (the chat
+    #: the message came from). Used only to send; never to decide anything.
+    reply_to: str | None = None
 
 
 @dataclass

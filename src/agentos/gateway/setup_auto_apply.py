@@ -12,11 +12,13 @@ proposal applies at once only when all of these hold:
 2. the session runs with unrestricted authority (:func:`~agentos.tools.authority.
    unrestricted_authority`): host exec without approval, no sandbox, no narrowing tool policy
    or ceiling. When that cannot be established the session counts as restricted;
-3. ``[setup] auto_apply`` is ``"operator"``.
+3. ``[setup] auto_apply`` is ``"operator"`` or ``"all"``.
 
-A proposal that must be decided in the console (it widens session access or changes the
-requesting agent's own access) is also applied at once from a proved console, desktop or CLI
-turn, but never from a chat direct message: that one waits for the console as before.
+A proposal that must be decided in the console (``requiresConsole``: it widens session access
+or changes the requesting agent's own access) is held to a stricter rule. With the default
+``"operator"`` it always waits as a pending card (one click in the console or desktop app).
+Only ``"all"`` applies it at once, and then only from a proved console, desktop or CLI turn,
+never from a chat direct message. ``"never"`` turns every automatic apply off.
 """
 
 from __future__ import annotations
@@ -46,7 +48,7 @@ PENDING_REASONS: dict[str, str] = {
     "caller_mismatch": "the turn does not match the operator surface it claims",
     "console_required": (
         "this change touches an agent's own access or routing, or widens session access, "
-        "so it must be approved in the console, not from a chat"
+        "so it waits for one click in the console or desktop app"
     ),
     "restricted": "this session does not run with unrestricted authority",
 }
@@ -86,7 +88,7 @@ def decide_auto_apply(
     sandbox_on: bool | None = None,
 ) -> AutoApplyDecision:
     """Apply *ctx*'s proposal at once, or say why it waits. See the module docstring."""
-    if mode != "operator":
+    if mode not in ("operator", "all"):
         return AutoApplyDecision(False, "disabled")
     if ctx is None:
         return AutoApplyDecision(False, "no_context")
@@ -95,7 +97,7 @@ def decide_auto_apply(
         return AutoApplyDecision(False, "not_operator")
     if ctx.caller_kind not in _SURFACE_CALLERS.get(origin.surface, frozenset()):
         return AutoApplyDecision(False, "caller_mismatch", origin)
-    if requires_console and origin.surface == "channel_dm":
+    if requires_console and (mode != "all" or origin.surface == "channel_dm"):
         return AutoApplyDecision(False, "console_required", origin)
     why = unrestricted_authority(
         ctx, sandbox_enabled=sandbox_enabled() if sandbox_on is None else sandbox_on

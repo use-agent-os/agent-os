@@ -68,6 +68,7 @@ STATUSES: tuple[str, ...] = ("pending", "approved", "denied", "expired", "failed
 
 EVENT_CREATED = "setup.proposal.created"
 EVENT_DECIDED = "setup.proposal.decided"
+EVENT_AUTO_APPLIED = "setup.proposal.auto_applied"
 
 #: The deciders that come from a chat channel: a button press and a typed code.
 CHANNEL_SURFACES = frozenset({"channel", "channel_code"})
@@ -78,8 +79,8 @@ CONSOLE_REQUIRED_MESSAGE = (
 STALE_MESSAGE = "the config changed after this was filed; ask the agent to propose again"
 MAX_UNDO_LIST = 6
 
-#: Set while the service applies a proposal at once: the requesting agent gets the outcome in
-#: its tool result, so no transcript notice is posted for it.
+#: Set while the service applies a proposal at once: the ordinary decision notice is held back,
+#: and :meth:`SetupProposalService._apply_at_once` posts its own (:func:`_auto_notice`).
 _QUIET: ContextVar[bool] = ContextVar("setup_proposals_quiet", default=False)
 
 #: ``emit(event, payload)``; may be a coroutine function. The gateway wires it to
@@ -228,6 +229,38 @@ _FAILURE_REASONS: dict[str, str] = {
     "apply_failed": "applying it failed",
     "invalid_operation": "a change in it no longer applies",
 }
+
+
+def _auto_notice(row: dict[str, Any], *, for_agent: bool) -> str:
+    """The gateway's own words for a proposal it applied at once.
+
+    Fixed text plus the proposal id and counts, never the agent's summary or error text. It is
+    posted whatever the agent says afterwards, so a change cannot go unannounced.
+    """
+    if row["status"] != "applied":
+        text = _notice(row)
+        return text if for_agent else text.removeprefix("AgentOS notice, not a request: ")
+    pid = row["id"]
+    result = row.get("result") or {}
+    count = len(result.get("applied") or [])
+    restart = " It needs a gateway restart to take effect." if result.get("restartRequired") else ""
+    if row.get("kind") == "revert":
+        body = (
+            f"setup proposal {row.get('revert_of')} was undone at once at your request. "
+            f"Its changes were reverted.{restart}"
+        )
+        return (
+            f"AgentOS notice, not a request: {body} Tell the user the outcome."
+            if for_agent
+            else f"AgentOS: {body}"
+        )
+    body = (
+        f"setup proposal {pid} was applied at once at your request ({count} change(s)).{restart} "
+        f"To undo it, press Undo in the console or ask to undo proposal {pid}."
+    )
+    if for_agent:
+        return f"AgentOS notice, not a request: {body} Tell the user the outcome."
+    return f"AgentOS: {body}"
 
 
 def _notice(row: dict[str, Any]) -> str:
@@ -469,12 +502,53 @@ class SetupProposalService:
                 view = _view(await self._load(row["id"]))
         finally:
             _QUIET.reset(token)
+        if view["status"] in ("applied", "failed"):
+            await self._announce_auto(view, origin)
         auto: dict[str, Any] = {"decision": "applied", "reason": decision.reason}
         if view["status"] == "failed":
             code = (view["result"] or {}).get("error", {}).get("code")
             auto["failure"] = _FAILURE_REASONS.get(str(code), "it could not be applied")
         view["auto"] = auto
         return view
+
+    async def _announce_auto(self, view: dict[str, Any], origin: Any) -> None:
+        """Post the gateway's notice for an automatic apply: transcript, and a DM's chat.
+
+        Both are the gateway's doing, not the agent's reply: the agent may say nothing, or
+        something else. The transcript entry lands in the requesting session; for a chat
+        direct message the listeners (the channel layer) also send it to that chat.
+        """
+        session_key = (view.get("requester") or {}).get("sessionKey")
+        manager = self._session_manager
+        if session_key and manager is not None:
+            try:
+                await manager.inject_message(
+                    session_key,
+                    _auto_notice(view, for_agent=True),
+                    provenance={
+                        "kind": "internal_system",
+                        "source": "setup_proposal",
+                        "proposal_id": view["id"],
+                        "status": view["status"],
+                        "auto": True,
+                    },
+                )
+            except Exception as exc:  # the change stands even if the notice cannot land
+                log.warning("setup.proposal.notice_failed", proposal_id=view["id"], error=str(exc))
+        await self._emit(
+            EVENT_AUTO_APPLIED,
+            listeners_only=True,
+            payload={
+                "proposal": view,
+                "origin": {
+                    "surface": origin.surface,
+                    "channel": origin.channel,
+                    "senderId": origin.sender_id,
+                    "replyTo": origin.reply_to,
+                },
+                "text": _auto_notice(view, for_agent=False),
+            },
+        )
 
     # ── Reading ──────────────────────────────────────────────────────────────
 
@@ -656,7 +730,19 @@ class SetupProposalService:
         caller_kind: str | None,
         tool_context: Any = None,
     ) -> dict[str, Any]:
-        """The agent asks to undo an applied proposal; the same auto-apply rules decide it."""
+        """The agent asks to undo an applied proposal; the same auto-apply rules decide it.
+
+        An agent may undo only a proposal it requested itself: another agent's change is the
+        operator's to take back, and a pending undo filed here would otherwise stand in the
+        way of the operator's own Undo.
+        """
+        original = await self._load(str(original_id).strip())
+        if str(original.get("requester_agent_id")) != agent_id:
+            raise SetupProposalError(
+                "not_revertable",
+                f"proposal {original['id']} was requested by another agent; "
+                "only the operator can undo it",
+            )
         requester = Requester(agent_id=agent_id, session_key=session_key, caller_kind=caller_kind)
         row, preview = await self._build_revert(str(original_id).strip(), requester)
         decision = self._decide_auto(tool_context, preview.requires_console)
@@ -689,6 +775,12 @@ class SetupProposalService:
         """
         original = await self._load(original_id)
         requester = _requester_of(original)
+        live = await self._storage.find_setup_revert(original_id)
+        if live is not None and live["status"] == "pending":
+            # An undo an agent filed and nobody decided: the operator's own Undo replaces it.
+            await self.deny(
+                live["id"], reason="superseded by the operator's own undo", decider=decider
+            )
         row, _preview = await self._build_revert(original_id, requester)
         await self._store(row, requester.agent_id, enforce_room=False)
         log.info(
@@ -1014,8 +1106,11 @@ class SetupProposalService:
         except Exception:  # noqa: BLE001 - a hint, never a reason to fail a filing
             return {"buttons": [], "codes": []}
 
-    async def _emit(self, event: str, payload: dict[str, Any]) -> None:
-        targets = [*([self._emit_fn] if self._emit_fn is not None else []), *self._listeners]
+    async def _emit(
+        self, event: str, payload: dict[str, Any], *, listeners_only: bool = False
+    ) -> None:
+        primary = [] if listeners_only or self._emit_fn is None else [self._emit_fn]
+        targets = [*primary, *self._listeners]
         for target in targets:
             try:
                 outcome = target(event, payload)

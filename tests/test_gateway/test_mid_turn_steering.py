@@ -279,3 +279,32 @@ async def test_no_memory_capture_steer_still_joins_the_running_turn(tmp_path: Pa
     assert runner.no_capture == [True]
     assert steered.terminal_reason == "steered"
     assert first_record.status == AgentTaskStatus.SUCCEEDED
+
+
+async def test_a_steer_from_another_sender_queues_behind_the_operators_turn(
+    tmp_path: Path,
+) -> None:
+    """A message that may not steer the operator's turn must not cancel it either."""
+    from agentos.tools.types import OperatorOrigin
+
+    runner = SteerableRunner()
+    async with turn_rig(tmp_path, runner) as rig:
+        first = await _send(rig, "first")
+        await asyncio.wait_for(runner.started.wait(), timeout=3)
+        running = rig.runtime._running_by_session[rig.key]
+        running.envelope.runtime_state.operator_origin = OperatorOrigin("console", "proof")
+
+        second = await _send(rig, "someone else", queueMode="steer")
+
+        assert second["queue_mode"] == "followup"
+        assert second["steer_fallback"] == "operator_turn"
+        stopped = await rig.runtime.status(first["task_id"])
+        assert stopped.status == AgentTaskStatus.RUNNING, "the operator's turn was not cancelled"
+        assert runner.steered == []
+
+        runner.release.set()
+        await rig.runtime.wait(first["task_id"], timeout=3)
+        done = await rig.runtime.wait(second["task_id"], timeout=3)
+
+    assert done.status == AgentTaskStatus.SUCCEEDED
+    assert len(runner.calls) == 2

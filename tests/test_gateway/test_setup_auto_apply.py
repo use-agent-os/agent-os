@@ -150,14 +150,95 @@ async def test_a_proved_operator_turn_applies_at_once(env, origin, caller) -> No
     assert all(e.created_via == "agent_proposal" for e in env.cfg.agents)
 
 
-async def test_an_auto_applied_proposal_posts_no_card_and_no_notice(env) -> None:
+async def test_an_auto_applied_proposal_posts_no_card_but_the_gateways_own_notice(env) -> None:
     view = await _file(env, _ctx())
 
-    # The agent gets the outcome in its tool result: no pending card, no transcript notice.
     assert [name for name, _ in env.events] == [sp.EVENT_DECIDED]
     assert env.events[0][1]["proposal"]["id"] == view["id"]
-    assert env.notices == []
+    # The gateway announces the change in the requesting session, whatever the agent says.
+    assert len(env.notices) == 1
+    notice = env.notices[0]
+    assert view["id"] in notice
+    assert "applied at once" in notice
+    assert "Undo" in notice
+    assert "Set up a research team" not in notice, "agent-written text stays out of the notice"
     assert env.writes, "the same registry write as an approval"
+
+
+async def test_a_failed_auto_apply_is_announced_too(env, monkeypatch) -> None:
+    original = env.service._preview
+    calls: list[int] = []
+
+    async def preview(*args: Any, **kwargs: Any) -> Any:
+        calls.append(1)
+        if len(calls) > 1:  # the dry run at apply time no longer works
+            raise sp.SetupProposalError("invalid_operation", "gone")
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(env.service, "_preview", preview)
+
+    view = await _file(env, _ctx())
+
+    assert view["status"] == "failed"
+    assert len(env.notices) == 1
+    assert "not applied" in env.notices[0]
+    assert "gone" not in env.notices[0]
+
+
+async def test_a_pending_proposal_posts_no_notice_in_the_transcript(env) -> None:
+    await _file(env, None)
+
+    assert env.notices == []
+
+
+async def test_a_channel_dm_auto_apply_is_announced_in_that_chat_by_the_gateway(env) -> None:
+    from agentos.channels.types import OutgoingMessage
+
+    sent: list[OutgoingMessage] = []
+
+    class _Adapter:
+        async def send(self, message: OutgoingMessage) -> None:
+            sent.append(message)
+
+    entry = SimpleNamespace(name="tg", type="telegram", enabled=True, setup_approvers=["42"])
+    cfg = SimpleNamespace(channels=SimpleNamespace(channels=[entry]))
+    approvals = SetupChannelApprovals(
+        config_getter=lambda: cfg, channel_getter=lambda name: _Adapter()
+    )
+    env.service.add_listener(approvals.on_event)
+    origin = OperatorOrigin(
+        "channel_dm", "setup_approvers", channel="tg", sender_id="42", reply_to="42"
+    )
+
+    view = await _file(env, _ctx(origin, caller=CallerKind.CHANNEL))
+    await approvals.drain()
+
+    assert view["status"] == "applied"
+    assert len(sent) == 1
+    assert sent[0].reply_to == "42"
+    assert view["id"] in sent[0].content
+    assert "Undo" in sent[0].content
+    assert "Set up a research team" not in sent[0].content
+    assert len(env.notices) == 1
+
+
+async def test_a_console_auto_apply_sends_nothing_to_any_chat(env) -> None:
+    sent: list[Any] = []
+
+    class _Adapter:
+        async def send(self, message: Any) -> None:
+            sent.append(message)
+
+    approvals = SetupChannelApprovals(
+        config_getter=lambda: SimpleNamespace(channels=SimpleNamespace(channels=[])),
+        channel_getter=lambda name: _Adapter(),
+    )
+    env.service.add_listener(approvals.on_event)
+
+    await _file(env, _ctx())
+    await approvals.drain()
+
+    assert sent == []
 
 
 async def test_the_apply_path_is_the_approval_path(env) -> None:
@@ -244,6 +325,8 @@ async def test_auto_apply_never_keeps_approval_for_every_change(env) -> None:
         pytest.param(_ctx(tool_policy_restricted=True), id="tool-policy"),
         pytest.param(_ctx(denied_tools={"exec_command"}), id="exec-denied"),
         pytest.param(_ctx(workspace_lockdown=True), id="workspace-lockdown"),
+        pytest.param(_ctx(workspace_strict=True), id="workspace-confinement"),
+        pytest.param(_ctx(workspace_write_deny_globs=["**/.env"]), id="write-deny-globs"),
         pytest.param(
             _ctx(authority_ceiling=ToolAuthority(restricted=True, elevated="full")),
             id="restricting-ceiling",
@@ -299,7 +382,30 @@ def test_an_unknown_sandbox_counts_as_on(monkeypatch) -> None:
 SELF_ACCESS = [{"op": "agent.set", "agent_id": "ops", "skills": ["a"]}]
 
 
-async def test_requires_console_applies_from_a_proved_console_turn(env) -> None:
+async def test_requires_console_stays_a_pending_card_by_default(env) -> None:
+    env.cfg.agents.append(AgentEntryConfig(id="ops"))
+
+    view = await _file(env, _ctx(agent_id="ops"), SELF_ACCESS, agent="ops")
+
+    assert view["requiresConsole"] is True
+    assert view["status"] == "pending"
+    assert view["auto"]["reason"] == "console_required"
+    assert env.cfg.agents[-1].skills != ["a"]
+
+
+async def test_widening_session_access_stays_pending_by_default(env) -> None:
+    env.cfg.session_access.visibility = "self"
+    changes = [{"op": "session_access.set", "visibility": "all"}]
+
+    view = await _file(env, _ctx(), changes)
+
+    assert view["requiresConsole"] is True
+    assert view["status"] == "pending"
+    assert view["auto"]["reason"] == "console_required"
+
+
+async def test_all_mode_applies_requires_console_from_a_proved_console_turn(env) -> None:
+    env.cfg.setup.auto_apply = "all"
     env.cfg.agents.append(AgentEntryConfig(id="ops"))
 
     view = await _file(env, _ctx(agent_id="ops"), SELF_ACCESS, agent="ops")
@@ -308,9 +414,17 @@ async def test_requires_console_applies_from_a_proved_console_turn(env) -> None:
     assert view["status"] == "applied"
 
 
+async def test_all_mode_still_leaves_ordinary_changes_to_the_operator_rule(env) -> None:
+    env.cfg.setup.auto_apply = "all"
+
+    assert (await _file(env, _ctx(None)))["status"] == "pending"
+    assert (await _file(env, _ctx()))["status"] == "applied"
+
+
 async def test_requires_console_from_a_chat_dm_stays_pending(env) -> None:
     origin = OperatorOrigin("channel_dm", "setup_approvers", channel="tg", sender_id="42")
 
+    env.cfg.setup.auto_apply = "all"
     env.cfg.agents.append(AgentEntryConfig(id="ops"))
 
     view = await _file(
@@ -561,7 +675,9 @@ def test_an_approvers_direct_message_is_marked(monkeypatch) -> None:
 
     origin = _marked(monkeypatch, msg, key)
 
-    assert origin == OperatorOrigin("channel_dm", "setup_approvers", channel="tg", sender_id="42")
+    assert origin == OperatorOrigin(
+        "channel_dm", "setup_approvers", channel="tg", sender_id="42", reply_to="42"
+    )
 
 
 @pytest.mark.parametrize(

@@ -1099,7 +1099,8 @@ _PERSISTED_IDEMPOTENCY_SCAN = 50
 #: ``steer_fallback`` of an explicit ``steer`` send that interrupted instead:
 #: it carries attachments (they need a new turn's setup), or the session has
 #: no running turn that takes steering messages (nothing runs, a turn still
-#: starting, a coding-harness turn).
+#: starting, a coding-harness turn). ``operator_turn`` is the exception: the running turn
+#: is the operator's and the sender is not, so the message queues behind it (``followup``).
 STEER_FALLBACK_ATTACHMENTS = "attachments"
 STEER_FALLBACK_NO_STEERABLE_TURN = "no_steerable_turn"
 STEER_FALLBACK_OPERATOR_TURN = "operator_turn"
@@ -1450,7 +1451,14 @@ async def _sessions_send_impl(params: dict | None, ctx: RpcContext) -> dict:
             # Nothing running takes it: ``steer`` keeps its old meaning and
             # replaces whatever runs (a coding-harness turn, a turn still
             # starting) with this message.
-            runtime_mode = "steer" if steer_running_turn else "interrupt"
+            if steer_running_turn:
+                runtime_mode = "steer"
+            elif steer_fallback == STEER_FALLBACK_OPERATOR_TURN:
+                # Not the operator's: it must neither steer nor cancel the turn the operator
+                # started, so it waits its turn.
+                runtime_mode = "followup"
+            else:
+                runtime_mode = "interrupt"
         else:
             runtime_mode = requested_mode
         try:

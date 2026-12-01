@@ -1621,6 +1621,14 @@ class TaskRuntime:
                 # equal (None == None) and keep merging as before.
                 return None
             if (
+                candidate.envelope.runtime_state.operator_origin
+                != envelope.runtime_state.operator_origin
+            ):
+                # The same rule for the operator origin: text never joins a pending
+                # turn with a different origin (None included), or it would run as
+                # the operator's own, or lose the operator's origin, by joining.
+                return None
+            if (
                 no_memory_capture
                 or candidate.run_kind != run_kind
                 or candidate.envelope.input_provenance != envelope.input_provenance

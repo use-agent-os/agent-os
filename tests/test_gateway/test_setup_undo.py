@@ -205,13 +205,13 @@ async def test_only_an_applied_proposal_can_be_undone(env, status) -> None:
 
 async def test_the_operators_undo_tells_the_agents_session(env) -> None:
     applied = await _apply(env)
-    assert env.notices == []
+    before = len(env.notices)  # the gateway's own notice for the automatic apply
 
     await env.service.revert(applied["id"], decider=OPERATOR)
 
-    assert len(env.notices) == 1
-    assert applied["id"] in env.notices[0]
-    assert "undid" in env.notices[0]
+    assert len(env.notices) == before + 1
+    assert applied["id"] in env.notices[-1]
+    assert "undid" in env.notices[-1]
 
 
 async def test_an_agent_undo_from_the_operators_turn_applies_at_once(env) -> None:
@@ -227,7 +227,9 @@ async def test_an_agent_undo_from_the_operators_turn_applies_at_once(env) -> Non
     assert reply["kept_workspaces"]
     assert "undo" not in reply
     assert _ids(env) == {"ops"}
-    assert env.notices == []
+    assert len(env.notices) == 2  # the apply and the undo, each announced by the gateway
+    assert "undone at once" in env.notices[-1]
+    assert "press Undo" not in env.notices[-1]
 
 
 async def test_an_agent_undo_from_another_origin_waits_for_the_operator(env) -> None:
@@ -378,3 +380,40 @@ async def test_the_revert_rpc_maps_a_conflict_to_a_stable_code(installed) -> Non
     assert res.ok is False
     assert res.error.code == "setup.revert_conflict"
     assert res.error.details["conflicts"]
+
+
+async def test_the_operators_undo_supersedes_an_agents_pending_undo(env) -> None:
+    applied = await _apply(env)
+    waiting = await env.service.propose_revert(
+        applied["id"],
+        agent_id="main",
+        session_key="agent:main:main",
+        caller_kind="web",
+        tool_context=_ctx(None),
+    )
+    assert waiting["status"] == "pending"
+
+    undone = await env.service.revert(applied["id"], decider=OPERATOR)
+
+    assert undone["status"] == "applied"
+    assert _ids(env) == {"ops"}
+    assert (await env.service.get(waiting["id"]))["status"] == "denied"
+
+
+async def test_an_agent_cannot_undo_what_another_agent_requested(env) -> None:
+    applied = await _apply(env)  # requested by "main"
+
+    with pytest.raises(sp.SetupProposalError) as err:
+        await env.service.propose_revert(
+            applied["id"],
+            agent_id="ops",
+            session_key="agent:ops:main",
+            caller_kind="web",
+            tool_context=_ctx(None),
+        )
+
+    assert err.value.code == "not_revertable"
+    assert "another agent" in err.value.message
+    assert await env.storage.find_setup_revert(applied["id"]) is None
+    # The operator's own Undo is untouched by the refused attempt.
+    assert (await env.service.revert(applied["id"], decider=OPERATOR))["status"] == "applied"

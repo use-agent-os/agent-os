@@ -329,14 +329,16 @@ class SetupConfig(BaseModel):
 
     ``auto_apply = "operator"`` applies a ``propose_setup`` change at once when the
     operator started the turn themself on a proved surface and the session runs with
-    unrestricted authority; every other request waits for approval. ``"never"`` keeps
-    approval for every change. ``console_remember_days`` is how long a browser the
+    unrestricted authority, except a change that needs the console (it changes an agent's own
+    access, or widens session access), which stays a pending card. ``"all"`` also applies
+    those from a console, desktop or CLI turn (never from a chat direct message).
+    ``"never"`` keeps approval for every change. ``console_remember_days`` is how long a browser the
     operator unlocked stays remembered without being used (sliding).
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    auto_apply: Literal["operator", "never"] = "operator"
+    auto_apply: Literal["operator", "all", "never"] = "operator"
     console_remember_days: int = Field(default=30, ge=1, le=365)
 
 
