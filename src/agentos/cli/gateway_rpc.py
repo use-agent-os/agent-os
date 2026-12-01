@@ -23,16 +23,31 @@ def default_gateway_url() -> str:
         return gateway_url_from_config(config_path)
     # The config the gateway itself would load (``./agentos.toml``, else
     # ``~/.agentos/config.toml``), as the token below is read from: a ``port``
-    # set there is where the gateway listens, so the CLI dials it too.
+    # set there is where the gateway listens, so the CLI dials it too. Only the
+    # port: a config found in the current directory must not choose the host
+    # your token is sent to, so the host stays loopback.
     from agentos.onboarding.config_store import resolve_config_path
 
     implicit, _source = resolve_config_path(None)
     if implicit.is_file():
         try:
-            return gateway_url_from_config(implicit)
+            return _loopback_gateway_url_from_config(implicit)
         except Exception:  # noqa: BLE001 - an unreadable config keeps the default
             pass
     return normalize_gateway_url("ws://localhost:18791/ws")
+
+
+def _loopback_gateway_url_from_config(config_path: str | Path) -> str:
+    """The config's ``port`` on this machine, whatever ``host`` it names."""
+
+    from agentos.gateway.access import is_loopback_bind
+    from agentos.onboarding.config_store import load_config
+
+    config = load_config(config_path)
+    host = _client_host(str(config.host or "127.0.0.1"))
+    if not is_loopback_bind(host):
+        host = "localhost"
+    return normalize_gateway_url(f"ws://{_format_url_host(host)}:{int(config.port)}/ws")
 
 
 def _client_host(host: str) -> str:

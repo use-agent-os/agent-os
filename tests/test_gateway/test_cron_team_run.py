@@ -20,11 +20,13 @@ import pytest
 import agentos.tools.builtin  # noqa: F401 - registers the built-in tools
 from agentos.engine.runtime import TurnRunner
 from agentos.gateway import subagent_announce
-from agentos.gateway.boot import _make_children_limit_resolver
-from agentos.gateway.config import GatewayConfig
+from agentos.gateway.boot import _make_children_limit_resolver, dispatch_task_runtime_turn
+from agentos.gateway.config import AgentOSRouterConfig, AttachmentsConfig, GatewayConfig
 from agentos.gateway.routing import SourceKind, tool_context_from_envelope
 from agentos.gateway.subagent_announce import announce_subagent_completion
 from agentos.gateway.task_runtime import TaskRuntime
+from agentos.provider import DoneEvent as ProviderDone
+from agentos.provider import TextDeltaEvent as ProviderText
 from agentos.scheduler.delivery import DeliveryChain
 from agentos.scheduler.handlers import make_agent_run_handler
 from agentos.scheduler.payloads import make_agent_turn_payload
@@ -32,6 +34,7 @@ from agentos.scheduler.types import CronJob, DeliveryConfig, SessionTarget
 from agentos.session.manager import SessionManager
 from agentos.session.storage import SessionStorage
 from agentos.tools.builtin import sessions as sessions_tool
+from agentos.tools.registry import ToolRegistry
 from agentos.tools.types import current_tool_context
 
 SPECIALISTS = 5
@@ -177,35 +180,88 @@ def _seed_workspace(root: Any, agent: str) -> None:
     (root / "BOOTSTRAP.md").write_text("BOOTSTRAP-MARK: first-run interview\n", encoding="utf-8")
 
 
-class _PromptCapture:
-    """A turn that assembles the real system prompt for its agent and session."""
+class _Provider:
+    """A model that records the request it is sent and replies in one line."""
 
-    def __init__(self, runner: TurnRunner) -> None:
-        self.runner = runner
-        self.prompt = ""
-        self.metadata: dict[str, Any] = {}
+    provider_name = "test"
+    model = "test/model"
+
+    def __init__(self) -> None:
+        self.systems: list[str] = []
+
+    def chat(self, messages: list[Any], tools: Any = None, config: Any = None) -> Any:
+        self.systems.append(str(getattr(config, "system", "") or ""))
+        return self._stream()
+
+    async def _stream(self) -> AsyncIterator[Any]:
+        yield ProviderText(text="ok")
+        yield ProviderDone(stop_reason="end_turn", input_tokens=1, output_tokens=1)
+
+    async def list_models(self) -> list[Any]:
+        return []
+
+
+class _Selector:
+    def __init__(self, provider: _Provider) -> None:
+        self.provider = provider
+
+    def clone(self) -> Any:
+        provider = self.provider
+
+        class _Clone:
+            current_config = SimpleNamespace(model="test/model")
+
+            def override_model(self, model: str) -> None:
+                self.current_config = SimpleNamespace(model=model)
+
+            def resolve(self) -> _Provider:
+                return provider
+
+        return _Clone()
+
+
+class _RealTurn:
+    """The gateway's own turn handler and a real ``TurnRunner``; only the model is a stub.
+
+    ``prompt`` is the system prompt that turn sent to the model.
+    """
+
+    def __init__(self, workspace: Any, **budgets: int) -> None:
+        self.config = GatewayConfig(
+            workspace_dir=str(workspace),
+            state_dir=str(workspace.parent / "state"),
+            attachments=AttachmentsConfig(media_root=str(workspace.parent / "media")),
+            agentos_router=AgentOSRouterConfig(enabled=False),
+            agent_stream_heartbeat_interval_seconds=0.0,
+            **budgets,
+        )
+        self.provider = _Provider()
+        self.runner: TurnRunner | None = None
+
+    @property
+    def prompt(self) -> str:
+        assert len(self.provider.systems) == 1, self.provider.systems
+        return self.provider.systems[0]
 
     async def __call__(self, manager: SessionManager, run: Any) -> None:
-        assembled = self.runner._assemble_prompt(
-            run.envelope.agent_id,
-            [],
-            session_key=run.session_key,
-            prompt_metadata=self.metadata,
+        if self.runner is None:
+            self.runner = TurnRunner(
+                provider_selector=_Selector(self.provider),
+                tool_registry=ToolRegistry(),
+                session_manager=manager,
+                config=self.config,
+            )
+
+        async def _emit(*_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        await dispatch_task_runtime_turn(
+            run,
+            config=self.config,
+            session_manager=manager,
+            turn_runner=self.runner,
+            event_emitter=_emit,
         )
-        self.prompt = "\n".join(assembled) if isinstance(assembled, tuple) else assembled
-        await manager.append_message(run.session_key, role="assistant", content="ok")
-
-
-def _runner(workspace: Any, **budgets: int) -> TurnRunner:
-    return TurnRunner(
-        provider_selector=None,
-        config=SimpleNamespace(
-            workspace_dir=str(workspace),
-            memory=SimpleNamespace(source="workspace"),
-            tools=SimpleNamespace(profile=None),
-            **budgets,
-        ),
-    )
 
 
 async def test_a_job_run_as_a_team_role_keeps_its_persona(
@@ -214,20 +270,19 @@ async def test_a_job_run_as_a_team_role_keeps_its_persona(
     workspace = tmp_path / "workspace"
     _seed_workspace(workspace, "main")
     _seed_workspace(workspace / "agents" / "cmo", "cmo")
-    capture = _PromptCapture(_runner(workspace))
+    turn = _RealTurn(workspace)
 
-    await _run_job(storage, monkeypatch, _job("cmo"), capture)
+    await _run_job(storage, monkeypatch, _job("cmo"), turn)
 
-    files = {report.filename for report in capture.metadata["bootstrap_files"]}
-    assert files == {"AGENTS.md", "SOUL.md", "IDENTITY.md", "TOOLS.md"}
-    assert "AGENTS-MARK:cmo" in capture.prompt
-    assert "SOUL-MARK:cmo Brand-first." in capture.prompt
-    assert "CMO Lead" in capture.prompt
-    assert "SOUL-MARK:main" not in capture.prompt
+    assert "AGENTS-MARK:cmo" in turn.prompt
+    assert "SOUL-MARK:cmo Brand-first." in turn.prompt
+    assert "CMO Lead" in turn.prompt
+    assert "TOOLS-MARK" in turn.prompt
+    assert "SOUL-MARK:main" not in turn.prompt
     # What the reduced set protects stays out: the per-user profile and the
     # first-run interview.
-    assert "USER-MARK" not in capture.prompt
-    assert "BOOTSTRAP-MARK" not in capture.prompt
+    assert "USER-MARK" not in turn.prompt
+    assert "BOOTSTRAP-MARK" not in turn.prompt
 
 
 async def test_a_scheduled_runs_persona_is_bounded_like_other_bootstrap_files(
@@ -236,12 +291,63 @@ async def test_a_scheduled_runs_persona_is_bounded_like_other_bootstrap_files(
     workspace = tmp_path / "workspace"
     _seed_workspace(workspace / "agents" / "cmo", "cmo")
     (workspace / "agents" / "cmo" / "SOUL.md").write_text("x" * 5_000, encoding="utf-8")
-    capture = _PromptCapture(_runner(workspace, bootstrap_max_chars=400))
+    turn = _RealTurn(workspace, bootstrap_max_chars=400)
 
-    await _run_job(storage, monkeypatch, _job("cmo"), capture)
+    await _run_job(storage, monkeypatch, _job("cmo"), turn)
 
-    soul = next(r for r in capture.metadata["bootstrap_files"] if r.filename == "SOUL.md")
-    assert soul.raw_chars == 5_000
-    assert soul.truncated is True
-    assert soul.injected_chars <= 400
-    assert "[TRUNCATED: SOUL.md from 5000 chars]" in capture.prompt
+    assert "[TRUNCATED: SOUL.md from 5000 chars]" in turn.prompt
+    assert "x" * 401 not in turn.prompt
+
+
+async def test_a_large_persona_does_not_push_out_the_runs_instructions(
+    storage: SessionStorage, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    workspace = tmp_path / "workspace"
+    cmo = workspace / "agents" / "cmo"
+    _seed_workspace(cmo, "cmo")
+    (cmo / "HEARTBEAT.md").write_text("HEARTBEAT-MARK\n", encoding="utf-8")
+    (cmo / "SOUL.md").write_text("SOUL-MARK:cmo " + "s" * 5_000, encoding="utf-8")
+    (cmo / "IDENTITY.md").write_text("name: CMO Lead\n" + "i" * 5_000, encoding="utf-8")
+    # SOUL.md and IDENTITY.md alone would fill the shared budget.
+    turn = _RealTurn(workspace, bootstrap_max_chars=600, bootstrap_total_max_chars=1_000)
+
+    await _run_job(storage, monkeypatch, _job("cmo"), turn)
+
+    assert "AGENTS-MARK:cmo" in turn.prompt
+    assert "TOOLS-MARK" in turn.prompt
+    assert "HEARTBEAT-MARK" in turn.prompt
+    # The persona takes what is left, cut to fit.
+    assert "SOUL-MARK:cmo" in turn.prompt
+    assert "[TRUNCATED: SOUL.md from" in turn.prompt
+    assert "s" * 601 not in turn.prompt
+
+
+class _TwoLimits:
+    async def list_agents(self, include_builtin: bool = True) -> list[dict[str, Any]]:
+        return [
+            {"id": "main", "subagents": {"max_concurrent_children": 8}},
+            {"id": "cmo", "subagents": {"max_concurrent_children": SPECIALISTS}},
+        ]
+
+
+@pytest.mark.parametrize(
+    ("session_key", "stored_agent_id"),
+    [
+        # A scheduled run: the key names no agent, the row does.
+        ("cron:brief:run:abc123", "cmo"),
+        # An older row that stored ``main`` under a key naming another agent:
+        # the session runs as the key's agent, so the limit is that agent's.
+        ("agent:cmo:webchat:legacy1", "main"),
+    ],
+)
+async def test_the_limit_is_the_one_of_the_agent_the_session_runs_as(
+    storage: SessionStorage, session_key: str, stored_agent_id: str
+) -> None:
+    manager = SessionManager(storage, inject_time_prefix=False, agent_registry=_TwoLimits())
+    await manager.create(session_key, agent_id=stored_agent_id)
+    row = await manager.get_session(session_key)
+    assert row is not None and row.agent_id == stored_agent_id
+
+    resolve = _make_children_limit_resolver(manager)
+
+    assert await resolve(session_key) == SPECIALISTS

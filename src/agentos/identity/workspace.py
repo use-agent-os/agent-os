@@ -39,6 +39,9 @@ _SUBAGENT_BOOTSTRAP_ALLOWLIST = frozenset({"AGENTS.md", "SOUL.md", "TOOLS.md"})
 _CRON_BOOTSTRAP_ALLOWLIST = frozenset(
     {"AGENTS.md", "SOUL.md", "IDENTITY.md", "TOOLS.md", "HEARTBEAT.md"}
 )
+# Its operational files load first: the files share one total budget in load
+# order, and a large persona must not push the run's instructions out of it.
+_CRON_BOOTSTRAP_ORDER = ("AGENTS.md", "TOOLS.md", "HEARTBEAT.md")
 _SHARED_BOOTSTRAP_ALLOWLIST = frozenset({"AGENTS.md", "SOUL.md", "TOOLS.md"})
 
 
@@ -97,7 +100,10 @@ def filter_workspace_filenames_for_session(
     allowlist = _bootstrap_allowlist_for_session(session_key)
     if allowlist is None:
         return ordered
-    return tuple(name for name in ordered if name in allowlist)
+    allowed = tuple(name for name in ordered if name in allowlist)
+    if allowlist is _CRON_BOOTSTRAP_ALLOWLIST:
+        return tuple(sorted(allowed, key=lambda name: name not in _CRON_BOOTSTRAP_ORDER))
+    return allowed
 
 
 def load_workspace_files(
@@ -270,7 +276,12 @@ def filter_workspace_files_for_session(
     if allowlist is None:
         return dict(workspace_files)
 
-    return {name: content for name, content in workspace_files.items() if name in allowlist}
+    names = [name for name in workspace_files if name in allowlist]
+    if allowlist is _CRON_BOOTSTRAP_ALLOWLIST:
+        # Loaded operational-first for the budget; rendered in the usual order.
+        position = {name: index for index, name in enumerate(BOOTSTRAP_FILENAMES)}
+        names.sort(key=lambda name: position.get(name, len(position)))
+    return {name: workspace_files[name] for name in names}
 
 
 async def load_workspace_files_async(workspace_dir: str | Path) -> dict[str, str]:

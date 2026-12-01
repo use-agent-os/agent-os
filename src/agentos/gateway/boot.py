@@ -747,15 +747,21 @@ def _make_children_limit_resolver(
 ) -> Callable[[str], Awaitable[int | None]]:
     """Resolve an agent's ``subagents.max_concurrent_children`` for its parent sessions.
 
-    The agent is the parent session's stored one: a scheduled run's key
-    (``cron:<job>:run:<id>``) names no agent, so parsing it gave ``main`` and a
-    job run as a coordinator got main's limit instead of its own.
+    A key that names an agent (``agent:ops:...``) is that agent's, whatever its
+    row stores. A scheduled run's key (``cron:<job>:run:<id>``) names none and
+    parses as ``main``, so there the row's agent is the one: a job run as a
+    coordinator gets its own limit instead of main's.
     """
 
     async def _resolve(parent_session_key: str) -> int | None:
-        from agentos.tools.builtin.sessions import _resolve_subagent_policy, _session_agent_id
+        from agentos.gateway.rpc_sessions import _effective_agent_id_for_session
+        from agentos.tools.builtin.sessions import _resolve_subagent_policy
 
-        agent_id = await _session_agent_id(session_manager, parent_session_key)
+        try:
+            row = await session_manager.get_session(parent_session_key)
+        except (AttributeError, NotImplementedError):
+            row = None
+        agent_id = _effective_agent_id_for_session(row, parent_session_key)
         policy = await _resolve_subagent_policy(session_manager, agent_id)
         value = policy.get("max_concurrent_children")
         return int(value) if isinstance(value, int) and value >= 1 else None

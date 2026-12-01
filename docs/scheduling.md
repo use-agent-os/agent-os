@@ -249,7 +249,10 @@ The run is the job's agent (`--agent`): it loads that agent's `AGENTS.md`,
 `SOUL.md` (a team role's persona), `IDENTITY.md`, `TOOLS.md` and
 `HEARTBEAT.md`, cut to the same `bootstrap_max_chars` /
 `bootstrap_total_max_chars` budget as any turn, and never `USER.md`,
-`BOOTSTRAP.md` or private memory. Its subagents run at that agent's
+`BOOTSTRAP.md` or private memory. `AGENTS.md`, `TOOLS.md` and `HEARTBEAT.md`
+are read first and `SOUL.md` and `IDENTITY.md` take what is left of
+`bootstrap_total_max_chars`, so a long persona is cut before the run's
+instructions are. Its subagents run at that agent's
 `subagents.max_concurrent_children`, so a team's coordinator runs its whole
 team at once on a schedule as it does in a chat
 ([`agents.md`](agents.md#the-whole-team-at-once)).

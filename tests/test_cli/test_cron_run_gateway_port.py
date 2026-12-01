@@ -81,3 +81,45 @@ def test_the_environment_still_wins(home: Path, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("AGENTOS_GATEWAY_URL", "ws://10.0.0.5:9000/ws")
 
     assert default_gateway_url() == "ws://10.0.0.5:9000/ws"
+
+
+@pytest.mark.parametrize("where", ["project", "home"])
+def test_a_config_never_chooses_the_host_your_token_is_sent_to(
+    home: Path, connections: list, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    target = Path("agentos.toml") if where == "project" else home / "config.toml"
+    target.write_text('host = "203.0.113.9"\nport = 47999\n', encoding="utf-8")
+    monkeypatch.setenv("AGENTOS_GATEWAY_TOKEN", "from-env")
+
+    result = runner.invoke(app, ["cron", "run", "job-1", "--yes", "--json"])
+
+    assert result.exit_code == 0, result.output
+    assert connections == [{"url": "ws://localhost:47999/ws", "token": "from-env"}]
+
+
+@pytest.mark.parametrize(
+    ("host", "dialled"),
+    [
+        ("0.0.0.0", "127.0.0.1"),
+        ("::", "[::1]"),
+        ("::1", "[::1]"),
+        ("localhost", "localhost"),
+        ("127.0.0.2", "127.0.0.2"),
+        ("gateway.example.com", "localhost"),
+        ("192.168.1.20", "localhost"),
+    ],
+)
+def test_the_implicit_config_gives_the_port_and_the_host_stays_loopback(
+    home: Path, host: str, dialled: str
+) -> None:
+    Path("agentos.toml").write_text(f'host = "{host}"\nport = 47999\n', encoding="utf-8")
+
+    assert default_gateway_url() == f"ws://{dialled}:47999/ws"
+
+
+def test_a_config_you_name_keeps_its_host(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    named = home / "remote.toml"
+    named.write_text('host = "192.168.1.20"\nport = 47999\n', encoding="utf-8")
+    monkeypatch.setenv("AGENTOS_GATEWAY_CONFIG_PATH", str(named))
+
+    assert default_gateway_url() == "ws://192.168.1.20:47999/ws"

@@ -132,7 +132,8 @@ live in the editor.
 Like every gateway-backed command, `agentos flows` connects to
 `AGENTOS_GATEWAY_URL`, else the port in the file `AGENTOS_GATEWAY_CONFIG_PATH`
 names, else the port in the config the gateway itself loads (`./agentos.toml`,
-else `config.toml` in the state directory), else `ws://localhost:18791/ws`. A
+else `config.toml` in the state directory) on this machine, else
+`ws://localhost:18791/ws`. A
 `gateway run --port` override is not written anywhere, so point
 `AGENTOS_GATEWAY_URL` at a gateway started that way.
 
