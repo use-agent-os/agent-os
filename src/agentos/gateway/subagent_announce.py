@@ -2616,13 +2616,13 @@ async def awaits_its_end(session_key: str, *, session_manager: Any) -> bool:
 
     It waits for its children's wake (a team coordinator that yielded: a
     group of its still owes it one; a turn may still run on it then, the one
-    that yielded, still closing, or somebody else's), or it is left over: not reported (no mark, and no completion of it on its
-    parent's transcript from before reports were marked), the run it was
-    spawned for over, and no wake owed (the outbox gave up on its wake, or a
-    crash cut its report off).
-    Either way only :func:`end_waiting_session` ends it. A coding-harness
-    session is never left over: it reports each of its turns and stays open
-    between them.
+    that yielded, still closing, or somebody else's), or it is left over:
+    not reported (no mark, and no completion of it on its parent's
+    transcript from before reports were marked), the run it was spawned for
+    over, and no wake owed (the outbox gave up on its wake, or a crash cut
+    its report off). Either way only :func:`end_waiting_session` ends it. A
+    coding-harness session is never left over: it reports each of its turns
+    and stays open between them.
     """
     row = await _read_child_row(session_key, session_manager=session_manager)
     if row is None or not _row_value(row, "spawned_by"):
