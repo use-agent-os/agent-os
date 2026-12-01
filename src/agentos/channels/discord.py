@@ -1016,7 +1016,7 @@ class DiscordChannel:
 
         # 3. Resolve Approval Queue
         try:
-            resolve_press(queue, entry, act)
+            resumed = resolve_press(queue, entry, act)
         except ValueError:
             client = self._get_client()
             try:
@@ -1057,7 +1057,10 @@ class DiscordChannel:
         except Exception as exc:
             log.warning("discord.component_response_failed", error=str(exc))
 
-        # 5. Enqueue the virtual message
+        # 5. Enqueue the virtual message -- unless the turn waiting on this approval
+        # took the answer and goes on: a message would start another turn.
+        if resumed:
+            return
         msg = IncomingMessage(
             sender_id=user_id,
             channel_id=channel_id,

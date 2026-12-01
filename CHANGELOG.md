@@ -156,6 +156,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   ([#4112](https://github.com/use-agent-os/agent-os/issues/4112)).
 
 ### Fixed
+- **Approve / Deny buttons in your own direct message show up while the command waits.**
+  The agent waits for the approval inside its reply, but the prompt was only sent once
+  the reply had ended, so no buttons appeared until the wait ran out and the command was
+  refused; "Allow for this session" could never be pressed. The prompt now goes out as
+  soon as the command asks, once, and the same reply carries on after your press; if the
+  chat fails to take it, it is sent again a couple of seconds later. A
+  press that answers a waiting command no longer also sends "Approve" / "Deny" as a new
+  message (a second, redundant reply) on Telegram, Slack or Discord. A press counts only
+  in the chat its prompt was sent to (your DM's prompt pressed from a group was
+  accepted), and "Allow for this session" on a prompt the gateway no longer has on
+  record says "This prompt is no longer active." instead of "Only the gateway owner
+  can…" ([#4134](https://github.com/use-agent-os/agent-os/issues/4134)).
 - **Approve / Deny buttons reach a chat turn that runs on the gateway's task runtime.** In a
   running gateway every chat turn runs there, and a tool's pending approval in a chat turn
   was only sent as buttons on the in-process turn path, so the prompt never reached the
