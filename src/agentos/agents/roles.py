@@ -689,8 +689,11 @@ class TeamParallelism:
     limit: int
     """``min(specialists, slots)``: what the coordinator can actually run at once."""
     setting: int | None
-    """The coordinator's ``subagents.max_concurrent_children``; ``None`` when the
-    gateway-wide ``[subagents] max_concurrent_children`` already allows *limit*."""
+    """The coordinator's ``subagents.max_concurrent_children``; ``None`` when the lane
+    an agent gets by default (``agents_defaults.subagents.max_concurrent_children``,
+    else ``[subagents] max_concurrent_children``) already allows *limit*."""
+    default_key: str = "subagents.max_concurrent_children"
+    """Which of those two keys sets the default lane."""
 
     @property
     def throttled(self) -> bool:
@@ -719,13 +722,20 @@ def team_parallelism(specialists: int, config: GatewayConfig) -> TeamParallelism
     slots = child_run_slots(config)
     limit = max(1, min(specialists, slots))
     defaults = config.agents_defaults.subagents
-    default = (
-        defaults.max_concurrent_children
-        if defaults is not None and defaults.max_concurrent_children is not None
-        else config.subagents.max_concurrent_children
-    )
+    if defaults is not None and defaults.max_concurrent_children is not None:
+        default = defaults.max_concurrent_children
+        default_key = "agents_defaults.subagents.max_concurrent_children"
+    else:
+        default = config.subagents.max_concurrent_children
+        default_key = "subagents.max_concurrent_children"
     setting = None if default == 0 or default >= limit else limit
-    return TeamParallelism(specialists=specialists, slots=slots, limit=limit, setting=setting)
+    return TeamParallelism(
+        specialists=specialists,
+        slots=slots,
+        limit=limit,
+        setting=setting,
+        default_key=default_key,
+    )
 
 
 def team_entries(

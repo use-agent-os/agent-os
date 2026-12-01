@@ -273,7 +273,9 @@ max_concurrency - subagent_reserved_slots` child runs at once across all
 parents (6 with the default `[task_runtime]` and `[subagents]`; see
 [Subagent lanes](configuration.md#subagent-lanes)). A team larger than that gets
 that number instead, and the card and the CLI say so, naming the keys to
-raise. Nothing is written when the default lane (`agents_defaults.subagents`
+raise. While the coordinator's own turn runs (rather than waiting on its
+children), it holds a slot too, so one fewer child may run until it waits or
+ends. Nothing is written when the default lane (`agents_defaults.subagents`
 or `[subagents] max_concurrent_children`, `0` = no limit) already allows the
 whole team, and agents that existed before keep their settings: set
 `subagents.max_concurrent_children` on them yourself.

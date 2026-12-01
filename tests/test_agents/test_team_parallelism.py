@@ -245,3 +245,48 @@ def test_cli_team_create_says_when_the_gateway_cap_bounds_it(tmp_path: Path, mon
     )
     assert "Note: cmo runs 3 of its 5 specialists at once" in result.stdout
     assert _children(load_config(target), "cmo") == 3
+
+
+@pytest.mark.parametrize(
+    ("toml", "key"),
+    [
+        ("[subagents]\nmax_concurrent_children = 8\n", "subagents.max_concurrent_children"),
+        (
+            "[subagents]\nmax_concurrent_children = 2\n"
+            "[agents_defaults.subagents]\nmax_concurrent_children = 6\n",
+            "agents_defaults.subagents.max_concurrent_children",
+        ),
+    ],
+)
+def test_cli_team_create_leaves_a_wide_enough_default_lane_alone(
+    tmp_path: Path, monkeypatch, toml: str, key: str
+) -> None:
+    target = tmp_path / "c.toml"
+    target.write_text(toml, encoding="utf-8")
+    monkeypatch.setenv("AGENTOS_GATEWAY_CONFIG_PATH", str(target))
+
+    created = _cli(tmp_path, monkeypatch, "--roles", str(_roles_file(tmp_path)))
+
+    assert (created["specialistsAtOnce"], created["concurrencyNote"]) == (5, None)
+    assert _children(load_config(target), "cmo") is None
+    result = runner.invoke(
+        app,
+        [
+            "agents",
+            "team",
+            "create",
+            "--roles",
+            str(_roles_file(tmp_path)),
+            "--prefix",
+            "acme",
+            "--workspace-root",
+            str(tmp_path / "ws"),
+            "--non-interactive",
+        ],
+    )
+    assert result.exit_code == 0, result.stdout
+    assert f"acme-cmo runs up to 5 specialists at once (the default lane, {key})." in (
+        result.stdout
+    )
+    assert "Note:" not in result.stdout
+    assert _children(load_config(target), "acme-cmo") is None

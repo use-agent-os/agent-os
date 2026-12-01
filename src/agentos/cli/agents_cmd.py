@@ -628,7 +628,7 @@ def _team_parallelism_lines(
     source = (
         "subagents.max_concurrent_children"
         if parallelism.setting is not None
-        else "the gateway default lane"
+        else f"the default lane, {parallelism.default_key}"
     )
     lines = [
         f"{coordinator_id} runs up to {parallelism.limit} specialist"
