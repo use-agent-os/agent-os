@@ -130,6 +130,7 @@ def _admitted_route(
 
 
 def _ctx(envelope: Any, mode: str | None = "on", **kwargs: Any) -> ToolContext:
+    kwargs.setdefault("default_elevated", "bypass")  # the console default
     return tool_context_from_envelope(envelope, owner_dm_mode=mode, **kwargs)
 
 
@@ -178,6 +179,25 @@ def test_your_own_dm_sees_the_console_only_tools(monkeypatch) -> None:
 
     assert {"agents_list", "subagents"}.isdisjoint(owner.denied_tools)
     assert {"agents_list", "subagents"} <= stranger.denied_tools
+
+
+@pytest.mark.parametrize(
+    ("console", "mode", "expected"),
+    [
+        pytest.param(None, "on", None, id="sandbox-on-console-keeps-the-dm-sandboxed"),
+        pytest.param(None, "bypass", None, id="sandbox-on-console-bypass-dm"),
+        pytest.param("on", "bypass", "on", id="console-on-caps-bypass"),
+        pytest.param("full", "bypass", "bypass", id="full-console-gives-no-full-dm"),
+    ],
+)
+def test_your_dm_never_runs_above_your_console(monkeypatch, console, mode, expected) -> None:
+    _install_approvers(monkeypatch, [OWNER])
+
+    ctx = _ctx(_admitted_route(), mode, default_elevated=console)
+
+    assert ctx.elevated == expected
+    assert ctx.interaction_mode is InteractionMode.INTERACTIVE
+    assert owner_dm(ctx)
 
 
 def test_the_default_mode_is_on() -> None:
@@ -261,14 +281,13 @@ def test_off_restores_todays_behaviour(monkeypatch) -> None:
     _install_approvers(monkeypatch, [OWNER])
     envelope = _admitted_route()
 
-    for mode in ("off",):
-        config = SimpleNamespace(permissions=SimpleNamespace(owner_dm_mode=mode))
-        ctx = _ctx(envelope, configured_owner_dm_mode(config))
-        assert not _is_owner(ctx)
-        assert ctx.interaction_mode is InteractionMode.UNATTENDED
-        assert ctx.elevated is None
-        # The setup auto-apply mark is untouched by the mode.
-        assert ctx.operator_origin is not None
+    config = SimpleNamespace(permissions=SimpleNamespace(owner_dm_mode="off"))
+    ctx = _ctx(envelope, configured_owner_dm_mode(config))
+    assert not _is_owner(ctx)
+    assert ctx.interaction_mode is InteractionMode.UNATTENDED
+    assert ctx.elevated is None
+    # The setup auto-apply mark is untouched by the mode.
+    assert ctx.operator_origin is not None
     # A caller that does not pass the mode at all is "off" too.
     assert not _is_owner(tool_context_from_envelope(envelope))
 
@@ -386,6 +405,30 @@ def test_a_strangers_work_is_not_laundered_into_yours(monkeypatch) -> None:
     web = build_web_route_envelope(session_key="agent:main:main", conn_id="c1")
     web.metadata[AUTHORITY_METADATA_KEY] = authority_to_metadata(ceiling)
     assert not operator_caller(tool_context_from_envelope(web))
+
+
+def test_a_job_your_dm_schedules_keeps_the_chat_rules(monkeypatch) -> None:
+    # The DM asks before each warned command; a job would run them later unasked.
+    from agentos.tools.builtin import control
+
+    _install_approvers(monkeypatch, [OWNER])
+    owner = _ctx(_admitted_route(), "bypass")
+
+    assert operator_caller(owner)
+    assert not control._operator_caller(owner)
+    assert control._delegating_caller(owner)
+    assert control._creator_authority_policy(None, owner)["elevated"] == "off"
+    # Nor through a turn it queued on your console session.
+    web = build_web_route_envelope(session_key="agent:main:main", conn_id="c1")
+    web.metadata[AUTHORITY_METADATA_KEY] = authority_to_metadata(authority_from_context(owner))
+    queued = tool_context_from_envelope(web, default_elevated="bypass")
+    assert operator_caller(queued)
+    assert not control._operator_caller(queued)
+    # Your console itself is unchanged.
+    console = tool_context_from_envelope(
+        build_web_route_envelope(session_key="agent:main:main", conn_id="c1")
+    )
+    assert control._operator_caller(console)
 
 
 # ── Warned commands ask with buttons instead of failing ──────────────────────

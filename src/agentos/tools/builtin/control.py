@@ -184,10 +184,18 @@ def _operator_caller(ctx: Any) -> bool:
     turn a channel sender queued onto a console session runs in that
     session's WEB envelope with the sender's ceiling, and is not the owner
     (:func:`agentos.tools.authority.operator_caller`).
-    """
-    from agentos.tools.authority import operator_caller
 
-    return operator_caller(ctx)
+    Your own direct message is not counted here yet, nor a turn it queued on a
+    console session: it asks before each warned command
+    (``permissions.owner_dm_mode = "on"``), and a job it scheduled would run
+    them later with nobody asked. Its jobs keep the chat rules.
+    """
+    from agentos.tools.authority import OWNER_DM_REQUESTER, operator_caller, owner_dm
+
+    if not operator_caller(ctx) or owner_dm(ctx):
+        return False
+    ceiling = getattr(ctx, "authority_ceiling", None)
+    return ceiling is None or ceiling.caller_kind != OWNER_DM_REQUESTER
 
 
 async def _check_cron_target_session(ctx: Any, session_key: str) -> None:

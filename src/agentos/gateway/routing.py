@@ -429,7 +429,8 @@ def tool_context_from_envelope(
 
     *owner_dm_mode* is ``permissions.owner_dm_mode`` (``configured_owner_dm_mode``):
     a channel turn that is your own direct message (:func:`_is_owner_dm_route`) runs
-    interactive with that elevation, so a warned command asks with buttons in the chat.
+    interactive with that elevation (capped at *default_elevated*, the console's), so a
+    warned command asks with buttons in the chat.
     ``None`` (off, or a caller that does not pass it) leaves every channel turn as it was.
     """
     caller_kind = _caller_kind(envelope.source_kind)
@@ -517,8 +518,10 @@ def tool_context_from_envelope(
     if caller_kind is CallerKind.CRON:
         elevated = cron_elevated if cron_elevated in CRON_ELEVATED_MODES else None
     elif owner_dm:
-        # Only the configured mode: never a value from the message's own metadata.
-        elevated = owner_dm_mode
+        # Only the configured mode, never a value from the message's own metadata, and
+        # never above the console's own default: with the sandbox on (``default_mode``
+        # "off") your direct message runs sandboxed like the console does.
+        elevated = _lower_elevation(owner_dm_mode, default_elevated)
     elif (
         elevated not in ("on", "bypass", "full")
         or caller_kind not in {CallerKind.CLI, CallerKind.WEB}
@@ -571,6 +574,17 @@ def tool_context_from_envelope(
             hard_denied=cron_baseline_deny,
         )
     return ctx
+
+
+_ELEVATION_RANK = {"on": 1, "bypass": 2, "full": 3}
+
+
+def _lower_elevation(first: str | None, second: str | None) -> str | None:
+    """The lower of two elevations; ``None`` when either is none."""
+    a, b = _ELEVATION_RANK.get(first or "", 0), _ELEVATION_RANK.get(second or "", 0)
+    if not a or not b:
+        return None
+    return first if a <= b else second
 
 
 def _is_owner_dm_route(envelope: RouteEnvelope, owner_dm_mode: str | None) -> bool:
