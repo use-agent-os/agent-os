@@ -2076,6 +2076,14 @@ secret) `cron add` and `cron update` fail with `cron.operator_required`, and so
 does any `cron update` of a job that already has one of them, except pausing it
 (`--disabled`). Plain jobs are unaffected.
 
+In chat, the in-agent `cron` tool takes delegation and an `agent_id` (another
+configured agent, the chat equivalent of `--agent`) from your own direct message
+too, and elevation from there only as `bypass` with `permissions.owner_dm_mode =
+"bypass"`; scripts stay console-only. Such a job is marked as created from your
+direct message and capped again at every run; `cron update --elevated` or
+`--delegation` on it makes it a console job. See
+[`scheduling.md`](scheduling.md#schedule-a-team-job-from-your-own-direct-message).
+
 **What you are accepting.** Every time the job fires, with nobody watching, an
 LLM decides which shell commands run on this host as you, and they run — no
 approval prompt, no sandbox, with your environment variables and API keys

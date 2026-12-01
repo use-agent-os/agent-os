@@ -198,6 +198,106 @@ def _operator_caller(ctx: Any) -> bool:
     return ceiling is None or ceiling.caller_kind != OWNER_DM_REQUESTER
 
 
+def _owner_dm_caller(ctx: Any) -> bool:
+    """True for a turn you started in your own direct message, and only that turn.
+
+    It may give a job delegation and pick the agent it runs as, and may elevate
+    it only as far as :func:`agentos.permissions.owner_dm_cron_elevation` allows
+    (your direct message's own unattended reach). Work it queued, woke or spawned
+    is not this turn (:func:`agentos.tools.authority.owner_dm`) and keeps the chat
+    rules, however many hops on.
+    """
+    from agentos.tools.authority import owner_dm
+
+    return owner_dm(ctx)
+
+
+def _owner_caller(ctx: Any) -> bool:
+    """Your console, or your own direct message: who may run a job as another agent."""
+    return _operator_caller(ctx) or _owner_dm_caller(ctx)
+
+
+def _dm_owns_job(ctx: Any, job: Any) -> bool:
+    """True when your own direct message is touching a job it created.
+
+    Such a job never runs above what your direct message may do unattended, so
+    running, editing or removing it from there is no console decision.
+    """
+    from agentos.permissions import cron_tool_policy_owner_dm
+
+    return _owner_dm_caller(ctx) and cron_tool_policy_owner_dm(getattr(job, "tool_policy", None))
+
+
+def _owner_dm_elevation_cap() -> str | None:
+    from agentos.permissions import (
+        configured_default_elevated,
+        configured_owner_dm_mode,
+        owner_dm_cron_elevation,
+    )
+
+    return owner_dm_cron_elevation(
+        configured_owner_dm_mode(_gateway_config),
+        configured_default_elevated(_gateway_config),
+    )
+
+
+def _check_owner_dm_elevation(ctx: Any, tool_policy: Any) -> None:
+    """Refuse a requested job elevation the caller may not give.
+
+    Only your own direct message gets past this, and only up to what it may do
+    unattended: a scheduled run has nobody to press Approve.
+    """
+    from agentos.permissions import cron_tool_policy_elevated
+
+    if not _owner_dm_caller(ctx):
+        raise SafeToolError("tool_policy.elevated requires an interactive CLI or Web caller")
+    requested = cron_tool_policy_elevated(tool_policy)
+    if requested != "bypass":
+        raise SafeToolError(
+            f"a job from your own direct message can be elevated to 'bypass' at most; "
+            f"'{requested}' is set from the AgentOS console"
+        )
+    if _owner_dm_elevation_cap() != "bypass":
+        raise SafeToolError(
+            "a job from your own direct message cannot be elevated here: your direct "
+            "message asks before each warned command (or runs sandboxed), and a scheduled "
+            "run has nobody to ask. Leave elevation off (the job gets no shell, and "
+            "delegation still works), set it from the AgentOS console, or set "
+            "permissions.owner_dm_mode = 'bypass'"
+        )
+
+
+def _resolve_job_agent(ctx: Any, agent_id: str | None, caller_agent_id: str) -> str:
+    """The profile a call addresses: the caller's own, or one you named.
+
+    Naming another agent is yours alone (your console or your own direct
+    message), and the agent has to be one the gateway config declares.
+    """
+    from agentos.session.keys import normalize_agent_id
+
+    requested = str(agent_id or "").strip()
+    if not requested or ctx is None:
+        return caller_agent_id
+    requested = normalize_agent_id(requested)
+    if requested == caller_agent_id:
+        return caller_agent_id
+    if not _owner_caller(ctx):
+        raise SafeToolError(
+            "agent_id is only accepted from your AgentOS console or your own direct "
+            "message; a job created here runs as this agent"
+        )
+    known = {"main"}
+    for entry in getattr(_gateway_config, "agents", None) or []:
+        if getattr(entry, "enabled", True) and getattr(entry, "id", ""):
+            known.add(normalize_agent_id(str(entry.id)))
+    if _gateway_config is None or requested not in known:
+        raise SafeToolError(
+            f"agent_id '{requested}' is not a configured agent; configured agents: "
+            + ", ".join(sorted(known))
+        )
+    return requested
+
+
 async def _check_cron_target_session(ctx: Any, session_key: str) -> None:
     """A job bound to another session queues turns there, like ``sessions_send``.
 
@@ -231,7 +331,9 @@ def _check_console_only_job(ctx: Any, job: Any, verb: str) -> None:
     """Refuse running or removing a script, elevated or delegating job off the console.
 
     Each is the gateway owner's console decision to create or edit; firing one now, or
-    deleting it, from a chat (your own direct message included) is the same decision.
+    deleting it, from a chat (your own direct message included) is the same decision. A
+    job your own direct message created is the exception there: it never runs above what
+    that direct message may do.
     """
     if _operator_caller(ctx):
         return
@@ -243,6 +345,8 @@ def _check_console_only_job(ctx: Any, job: Any, verb: str) -> None:
     kind = payload_kind(payload, getattr(job, "session_target", "isolated"))
     if payload_script(payload) or kind == SCRIPT_KIND:
         what = "a scheduled script"
+    elif _dm_owns_job(ctx, job):
+        return
     elif cron_tool_policy_elevated(tool_policy):
         what = "an elevated cron job"
     elif cron_tool_policy_delegation(tool_policy):
@@ -350,6 +454,59 @@ def _creator_authority_policy(tool_policy: Any, ctx: Any) -> dict[str, Any]:
         policy.pop(key, None)
     if globs:
         policy["workspace_write_deny_globs"] = globs
+    return policy
+
+
+#: tool_policy keys your own direct message may set beyond the narrowing ones.
+_OWNER_DM_GRANT_KEYS = frozenset({"delegation", "elevated", "requester"})
+
+
+def _owner_dm_policy_only_narrows(tool_policy: Any) -> bool:
+    """True for a policy that grants nothing but delegation and (checked) elevation."""
+    if not isinstance(tool_policy, dict):
+        return _policy_only_narrows(tool_policy)
+    return _policy_only_narrows(
+        {key: value for key, value in tool_policy.items() if key not in _OWNER_DM_GRANT_KEYS}
+    )
+
+
+def _owner_dm_job_policy(tool_policy: Any, ctx: Any) -> dict[str, Any]:
+    """The policy an agent_turn job created or edited from your own direct message carries.
+
+    The chat floor first (:func:`_creator_authority_policy`: elevation off, every
+    tool your direct message could not use denied, its write-deny globs kept), then
+    what your direct message may give an unattended job: delegation, and elevation
+    up to :func:`_owner_dm_elevation_cap`. The job is marked as yours from your
+    direct message, so every run is capped again by the mode in force then.
+    """
+    from agentos.permissions import (
+        CRON_OWNER_DM_REQUESTER,
+        CRON_REQUESTER_KEY,
+        cron_tool_policy_delegation,
+        cron_tool_policy_elevated,
+    )
+    from agentos.tools.authority import authority_from_context
+    from agentos.tools.types import CRON_DELEGATION_EXTRA_ALLOW
+
+    requested = cron_tool_policy_elevated(tool_policy)
+    delegation = cron_tool_policy_delegation(tool_policy)
+    policy = _creator_authority_policy(tool_policy, ctx)
+    if requested is not None and requested == _owner_dm_elevation_cap():
+        policy["elevated"] = requested
+    if delegation:
+        policy["delegation"] = True
+        # Nor does it start subagents if your direct message could not.
+        authority = authority_from_context(ctx)
+        if authority is not None:
+            denied = {
+                name
+                for name in CRON_DELEGATION_EXTRA_ALLOW
+                if name in authority.denied_tools
+                or (authority.allowed_tools is not None and name not in authority.allowed_tools)
+            }
+            if denied:
+                policy["deny"] = sorted(_policy_deny(policy) | denied)
+    policy[CRON_REQUESTER_KEY] = CRON_OWNER_DM_REQUESTER
     return policy
 
 
@@ -472,6 +629,7 @@ def _cron_job_view(job: Any) -> dict[str, Any]:
         configured_cron_default_elevated,
         cron_tool_policy_delegation,
         cron_tool_policy_elevated,
+        cron_tool_policy_owner_dm,
     )
 
     payload = job.payload if isinstance(getattr(job, "payload", None), dict) else {}
@@ -515,6 +673,8 @@ def _cron_job_view(job: Any) -> dict[str, Any]:
         )
         or "",
         "delegation": cron_tool_policy_delegation(getattr(job, "tool_policy", None)),
+        # Created from your own direct message: capped at what it may do unattended.
+        "from_your_dm": cron_tool_policy_owner_dm(getattr(job, "tool_policy", None)),
     }
 
 
@@ -821,6 +981,9 @@ def _session_storage_or_none() -> Any:
         "For recurring background agent tasks such as 'every morning summarize "
         "yesterday's emails', use job_kind=agent_turn with session_target=isolated. "
         "Channel users can create reminders and tasks bound to the calling channel. "
+        "From your own direct message you can also create a job that delegates to "
+        "subagents (tool_policy.delegation) and runs as another configured agent "
+        "(agent_id), delivered back to that direct message. "
         "List, remove, and run operate on all jobs in the current profile, regardless "
         "of which connected session created them."
     ),
@@ -972,8 +1135,13 @@ def _session_storage_or_none() -> Any:
         },
         "agent_id": {
             "type": "string",
-            "description": "Agent to run the task as (for add)",
-            "default": "main",
+            "description": (
+                "Another configured agent to run the job as, or whose jobs to list, "
+                "get, update, remove or run (e.g. a team coordinator such as 'cmo'). "
+                "Omit it for the agent you are. Only your AgentOS console or your own "
+                "direct message may name another agent; such a job uses "
+                "session_target=isolated and still delivers back here."
+            ),
         },
         "wake_mode": {
             "type": "string",
@@ -994,7 +1162,9 @@ def _session_storage_or_none() -> Any:
                 "name. May also carry elevated: 'bypass' to let the job run shell-based "
                 "skills unattended, and delegation: true to let the job start subagents "
                 "(sessions_spawn) and wait for them inside its run; only an interactive CLI "
-                "or Web caller may set either."
+                "or Web caller may set either, except that your own direct message may set "
+                "delegation, and elevated: 'bypass' only when permissions.owner_dm_mode is "
+                "'bypass' (a scheduled run has nobody to approve a warned command)."
             ),
         },
         "tz": {
@@ -1086,7 +1256,7 @@ async def cron(
     clone_from: str | None = None,
     name: str | None = None,
     enabled: bool | None = None,
-    agent_id: str = "main",
+    agent_id: str | None = None,
     wake_mode: str | None = None,
     tool_policy: dict[str, Any] | None = None,
     script: str | None = None,
@@ -1131,11 +1301,23 @@ async def cron(
 
     ctx = current_tool_context.get()
     channel_caller = ctx is not None and ctx.caller_kind is CallerKind.CHANNEL
-    current_agent_id = (
+    # Your own direct message: the one channel caller that may give a job delegation,
+    # bounded elevation and another agent. Never a turn derived from it.
+    owner_dm_caller = _owner_dm_caller(ctx)
+    caller_agent_id = (
         str(ctx.agent_id).strip()
         if ctx is not None and getattr(ctx, "agent_id", None)
         else str(agent_id or "main").strip() or "main"
     )
+    current_agent_id = _resolve_job_agent(ctx, agent_id, caller_agent_id)
+    # A job for another agent runs in a session of its own: the calling session,
+    # or one named by key, belongs to the caller's agent.
+    other_agent = current_agent_id != caller_agent_id
+    if other_agent and action in ("add", "update") and session_target not in (None, "isolated"):
+        raise SafeToolError(
+            "a job for another agent (agent_id) runs in an isolated session; "
+            "use session_target=isolated"
+        )
     caller_session_key = ctx.session_key if ctx is not None and ctx.session_key else ""
     caller_sender_id = str(getattr(ctx, "sender_id", "") or "") if ctx is not None else ""
 
@@ -1148,27 +1330,34 @@ async def cron(
                     "target_session_key is unavailable from a channel; "
                     "channel reminders stay in the current session"
                 )
-            if tool_policy:
+            if tool_policy and not owner_dm_caller:
                 raise SafeToolError("tool_policy is unavailable from a channel")
 
     # Elevation hands an unattended job a real shell, so it stays an operator
     # decision. Subagents and agent-kind callers already cannot reach `cron` at
     # all — this makes the rule explicit rather than emergent from two denylists.
+    # Your own direct message may ask for it only up to what it may do itself
+    # with nobody there to approve (_check_owner_dm_elevation).
     # Note: This gate only blocks explicit per-job tool_policy.elevated requests.
     # cron_default_mode would elevate an agent_turn job by default, so add and
     # update pin non-operator jobs to elevated=off (_creator_authority_policy).
     if cron_tool_policy_elevated(tool_policy):
         if not _operator_caller(ctx):
-            raise SafeToolError("tool_policy.elevated requires an interactive CLI or Web caller")
+            _check_owner_dm_elevation(ctx, tool_policy)
     # Delegation lets an unattended job start work on other sessions, and on
-    # other agents the operator listed for it: the same operator decision.
+    # other agents the operator listed for it: the same operator decision, which
+    # your own direct message may make as well.
     if isinstance(tool_policy, dict) and tool_policy.get("delegation"):
-        if not _operator_caller(ctx):
+        if not _owner_caller(ctx):
             raise SafeToolError("tool_policy.delegation requires an interactive CLI or Web caller")
     if (
         action in ("add", "update")
         and _delegating_caller(ctx)
-        and not _policy_only_narrows(tool_policy)
+        and not (
+            _owner_dm_policy_only_narrows(tool_policy)
+            if owner_dm_caller
+            else _policy_only_narrows(tool_policy)
+        )
     ):
         # A non-operator may narrow a job's tools, never widen them.
         raise SafeToolError(
@@ -1304,7 +1493,14 @@ async def cron(
         if source_job is not None:
             if session_target == "session" and not target_session_key and not channel_caller:
                 target_session_key = str(getattr(source_job, "session_key", "") or "") or None
-            if channel_caller and (not _policy_only_narrows(tool_policy) or script):
+            # Your own direct message may clone a job it created, grants and all
+            # (re-checked below); any other policy a job carries stays the console's.
+            narrows = (
+                _owner_dm_policy_only_narrows(tool_policy)
+                if _dm_owns_job(ctx, source_job)
+                else _policy_only_narrows(tool_policy)
+            )
+            if channel_caller and (not narrows or script):
                 raise SafeToolError(
                     "clone_from is unavailable from a channel for jobs that carry "
                     "a tool policy or a script"
@@ -1317,10 +1513,8 @@ async def cron(
                     "so it can only be cloned by an interactive CLI or Web caller"
                 )
             if cron_tool_policy_elevated(tool_policy) and not _operator_caller(ctx):
-                raise SafeToolError(
-                    "tool_policy.elevated requires an interactive CLI or Web caller"
-                )
-            if cron_tool_policy_delegation(tool_policy) and not _operator_caller(ctx):
+                _check_owner_dm_elevation(ctx, tool_policy)
+            if cron_tool_policy_delegation(tool_policy) and not _owner_caller(ctx):
                 raise SafeToolError(
                     "tool_policy.delegation requires an interactive CLI or Web caller"
                 )
@@ -1329,6 +1523,11 @@ async def cron(
 
         if job_kind != SCRIPT_KIND and not (task or "").strip():
             raise SafeToolError("'task' required for add")
+        if other_agent and session_target != "isolated":
+            raise SafeToolError(
+                "a job for another agent (agent_id) runs in an isolated session; "
+                "use session_target=isolated"
+            )
 
         if schedule is not None:
             schedule_kind, schedule_value, schedule_tz = _coerce_tool_schedule(
@@ -1570,7 +1769,9 @@ async def cron(
                 normalized_args,
             )
             handler_key = "agent_run"
-            if _delegating_caller(ctx):
+            if owner_dm_caller:
+                tool_policy = _owner_dm_job_policy(tool_policy, ctx)
+            elif _delegating_caller(ctx):
                 tool_policy = _creator_authority_policy(tool_policy, ctx)
         effective_tz = (schedule_tz or tz or "").strip()
         # A clone that was given a new prompt is a different job and gets a name
@@ -1693,18 +1894,33 @@ async def cron(
             )
         # Note: This gate only blocks updates to jobs with explicit per-job elevation requests.
         # Default elevation is handled with the payload edit below.
+        # A job your own direct message created is the exception: it never runs
+        # above what that direct message may do, so editing it there is no console
+        # decision.
+        dm_owns_target = _dm_owns_job(ctx, target_job)
         if cron_tool_policy_elevated(getattr(target_job, "tool_policy", None)):
-            if not _operator_caller(ctx):
+            if not _operator_caller(ctx) and not dm_owns_target:
                 raise SafeToolError(
                     "updating an elevated cron job requires an interactive CLI or Web caller"
                 )
         # Same for a job that may start subagents: its prompt decides what
         # they are told to do.
         if cron_tool_policy_delegation(getattr(target_job, "tool_policy", None)):
-            if not _operator_caller(ctx):
+            if not _operator_caller(ctx) and not dm_owns_target:
                 raise SafeToolError(
                     "updating a delegating cron job requires an interactive CLI or Web caller"
                 )
+        # And your direct message gives delegation or elevation only to a job it
+        # created: another job's prompt was not written there.
+        if (
+            owner_dm_caller
+            and not dm_owns_target
+            and (cron_tool_policy_delegation(tool_policy) or cron_tool_policy_elevated(tool_policy))
+        ):
+            raise SafeToolError(
+                "from your own direct message, delegation and elevation can only be "
+                "given to a job created there; change this one from the AgentOS console"
+            )
         # Rewriting what a job says is a routing grant when the job announces
         # somewhere the caller cannot post: the edit is refused rather than
         # quietly authoring content for another channel or a webhook.
@@ -1835,6 +2051,7 @@ async def cron(
                 payload_touched
                 and current_kind == AGENT_TURN_KIND
                 and not _pinned_off(current_policy)
+                and not dm_owns_target
             ):
                 raise SafeToolError(
                     "that agent_turn job runs with the operator's cron elevation, so its "
@@ -1847,7 +2064,11 @@ async def cron(
                 dict.fromkeys(_policy_globs(current_policy) + _policy_globs(tool_policy or {}))
             )
             merged.pop("workspaceWriteDenyGlobs", None)
-            patch["tool_policy"] = _creator_authority_policy(merged, ctx)
+            patch["tool_policy"] = (
+                _owner_dm_job_policy(merged, ctx)
+                if dm_owns_target
+                else _creator_authority_policy(merged, ctx)
+            )
         if payload_touched:
             payload_agent = payload_agent_id(current_payload, current_agent_id)
             # A script payload's "text" is its path, not a prompt — it must not

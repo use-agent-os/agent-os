@@ -30,6 +30,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   ([#4115](https://github.com/use-agent-os/agent-os/issues/4115)).
 
 ### Added
+- **Schedule team jobs from your own direct message, including for another agent.**
+  "Every morning at 8:00 the CMO plans content and assigns it to the team", sent from your
+  own direct message, now just works: the in-agent `cron` tool accepts
+  `tool_policy.delegation` there, and a new optional `agent_id` runs the job as another
+  configured agent (validated against `main` and the enabled `[[agents]]`, always in an
+  isolated session) and lists, edits, runs or removes that agent's jobs. Results deliver
+  back to the direct message the job was created from. Such a job never runs above what
+  your direct message may do unattended: it is marked `tool_policy.requester = "owner_dm"`
+  and capped again at every run, so with `owner_dm_mode = "on"` it has no elevation (no
+  shell; a warned command is refused, never run and never left waiting) and only with
+  `"bypass"` may it be elevated to `bypass` (never `full`). Scripts, `delivery.mode =
+  "channel"` and grants on console jobs stay console-only, and a turn your direct message
+  only queued, woke or spawned, every other chat, and an agent's own turn keep every
+  refusal, `agent_id` included. Granting such a job elevation or delegation from the
+  console makes it a console job. See
+  [`docs/scheduling.md`](docs/scheduling.md#schedule-a-team-job-from-your-own-direct-message)
+  ([#4123](https://github.com/use-agent-os/agent-os/issues/4123)).
 - **Your own direct message counts as you.** On Telegram, Slack and Discord, a direct
   message from one sender listed in that channel entry's `setup_approvers` (admitted by the
   channel, a one-to-one chat the platform itself proves — never a Slack multi-person DM, a

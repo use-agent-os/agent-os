@@ -11,6 +11,7 @@ from agentos.gateway.agent_surface import agent_binding
 from agentos.gateway.idempotency import run_idempotent
 from agentos.gateway.rpc import RpcContext, RpcHandlerError, RpcUnavailableError, get_dispatcher
 from agentos.permissions import (
+    CRON_REQUESTER_KEY,
     configured_cron_default_elevated,
     cron_tool_policy_delegation,
     cron_tool_policy_elevated,
@@ -1277,6 +1278,10 @@ async def _handle_cron_update(params: dict | None, ctx: RpcContext) -> dict[str,
                 merged["delegation"] = True
             else:
                 merged.pop("delegation", None)
+        if cron_tool_policy_elevated(merged) or cron_tool_policy_delegation(merged):
+            # A grant set here is your console's decision now, so the cap a job
+            # created from your own direct message carries no longer applies.
+            merged.pop(CRON_REQUESTER_KEY, None)
         patch["tool_policy"] = merged
 
     if patch:
