@@ -34,6 +34,15 @@ function LegacyAware({ children }: { children: ReactNode }) {
   return <>{children}</>
 }
 
+/**
+ * `/` opens the chat. The fragment rides along: the link `agentos console --unlock` prints
+ * ends in `#unlock=<nonce>`, and a redirect that dropped it would leave the console locked.
+ */
+function IndexRedirect() {
+  const { hash } = useLocation()
+  return <Navigate replace to={`chat${hash}`} />
+}
+
 function LegacyRedirect() {
   const { pathname, search, hash } = useLocation()
   const target = legacyRedirect(pathname, search) ?? '/chat'
@@ -204,7 +213,7 @@ export const LEGACY_PATHS: string[] = [
 ]
 
 export const webRouteChildren: RouteObject[] = [
-  { index: true, element: <Navigate replace to="chat" /> },
+  { index: true, element: <IndexRedirect /> },
   ...DESTINATION_ROUTES.map((route) => ({ ...route, errorElement: <RouteErrorBoundary /> })),
   // MCP OAuth finishes at this exact path, query intact, before any redirect.
   {

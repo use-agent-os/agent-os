@@ -18,6 +18,12 @@ describe('web routes', () => {
     await waitFor(() => expect(router.state.location.pathname).toBe('/chat'))
   })
 
+  it('keeps the fragment through the redirects, so an unlock link still reaches the connection', async () => {
+    const { router } = open('/#unlock=one-shot')
+    await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/chat\/main\//))
+    expect(router.state.location.hash).toBe('#unlock=one-shot')
+  })
+
   it.each(['/home', '/sessions', '/projects', '/projects/p1', '/usage', '/automations', '/inbox'])(
     'renders %s as a deep link without redirecting',
     async (path) => {
