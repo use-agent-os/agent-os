@@ -1669,14 +1669,14 @@ async def test_a_coordinator_left_running_with_no_wake_to_come_is_ended_and_repo
     team = _team(SessionManager(storage, inject_time_prefix=False))
     chat = _Chat()
     rig = rigs(team, chat)
-    await rig.ask("plan the launch with the team")
+    main_task = await rig.ask("plan the launch with the team")
     coordinator, _yield_task_id = await _coordinator_whose_wake_cannot_be_delivered(
         rig, monkeypatch
     )
     # As a gateway from before this fix left it: wake dropped, nothing ended.
     await _outbox_gives_up(rig, listener=False)
     assert (await rig.manager.get_session(coordinator)).status == "running"
-    assert await rig.owed_wakes() == {group_key(MAIN, rig.team.turns[0][3]["task_id"]): "awaiting"}
+    assert await rig.owed_wakes() == {group_key(MAIN, main_task): "awaiting"}
     assert await rig.completions_on(MAIN) == []
 
     if event == "stop main":
