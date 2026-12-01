@@ -2631,8 +2631,10 @@ async def awaits_its_end(session_key: str, *, session_manager: Any) -> bool:
     """Whether *session_key* is a subagent that no turn of its own will end.
 
     It waits for its children (:func:`waits_for_its_children`), or it is
-    left over: not reported, the run it was spawned for over, and no wake
-    owed (the outbox gave up on its wake, or a crash cut its report off).
+    left over: not reported (no mark, and no completion of it on its
+    parent's transcript from before reports were marked), the run it was
+    spawned for over, and no wake owed (the outbox gave up on its wake, or a
+    crash cut its report off).
     Either way only :func:`end_waiting_session` ends it. A coding-harness
     session is never left over: it reports each of its turns and stays open
     between them.
@@ -2647,7 +2649,27 @@ async def awaits_its_end(session_key: str, *, session_manager: Any) -> bool:
     if is_acp_key(session_key) or _origin_from_session(row).get("kind") == "acp":
         return False
     run = await _last_spawned_run(session_key, session_manager=session_manager)
-    return run is not None and str(_row_value(run, "status") or "") not in _LIVE_TASK_STATUSES
+    if run is None or str(_row_value(run, "status") or "") in _LIVE_TASK_STATUSES:
+        return False
+    return not await _reported_before_marks(row, session_manager=session_manager)
+
+
+async def _reported_before_marks(row: Any, *, session_manager: Any) -> bool:
+    """Whether a gateway that did not mark reports yet reported the subagent *row*.
+
+    Such a report left no mark on the run's ledger row
+    (:func:`_parent_report`); what it did leave is its completion on the
+    parent's transcript. A session it finished can be ``running`` again (a
+    message typed into it, cut off by a restart) and must not be taken for
+    left over and reported a second time.
+    """
+    find = getattr(get_session_storage(session_manager), "has_child_completion", None)
+    if not callable(find):
+        return False
+    try:
+        return bool(await find(str(_row_value(row, "spawned_by")), _session_key(row)))
+    except Exception:  # noqa: BLE001 - unreadable: the missing mark decides
+        return False
 
 
 async def forget_owed_wakes(session_key: str) -> list[str]:

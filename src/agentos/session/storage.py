@@ -1585,6 +1585,28 @@ class SessionStorage:
         task_id, details = reports[0]
         return {**details[CHILD_REPORT_KEY], "task_id": task_id}
 
+    async def has_child_completion(self, parent_session_key: str, child_session_key: str) -> bool:
+        """Whether *parent_session_key*'s transcript holds a completion of the child.
+
+        The line a child's report leaves on its parent's transcript, live or
+        archived by a compaction. It is how a report made by a gateway from
+        before :meth:`record_child_report` can still be told.
+        """
+        params = (
+            canonicalize_session_key(parent_session_key),
+            canonicalize_session_key(child_session_key),
+        )
+        for table in ("transcript_entries", "compacted_transcript_entries"):
+            sql = (
+                f"SELECT 1 FROM {table} WHERE session_key = ? "
+                "AND provenance_source_tool = 'subagent_completion' "
+                "AND provenance_source_session_key = ? LIMIT 1"
+            )
+            async with self.conn.execute(sql, params) as cur:
+                if await cur.fetchone() is not None:
+                    return True
+        return False
+
     @_serialized_write
     async def record_child_report(
         self,

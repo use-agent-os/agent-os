@@ -78,7 +78,7 @@ from agentos.gateway.subagent_wakes import (
 )
 from agentos.gateway.task_runtime import TERMINAL_STATUSES, TaskRuntime
 from agentos.session.manager import SessionManager
-from agentos.session.storage import SessionStorage, StaleEpochError
+from agentos.session.storage import CHILD_REPORT_KEY, SessionStorage, StaleEpochError
 from agentos.tools.authority import AUTHORITY_METADATA_KEY
 from agentos.tools.builtin import agents as agents_tool
 from agentos.tools.builtin import sessions as sessions_tool
@@ -2016,6 +2016,50 @@ async def test_a_crash_right_after_a_childs_report_is_claimed_leaves_it_finished
     assert len(chat.sent) == 1
     assert rig.announce_errors == []
     await _nothing_left_over(rig)
+
+
+async def test_a_child_reported_before_reports_were_marked_is_not_reported_again_at_boot(
+    rigs: Callable[[_Team, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    team = _Team(
+        SessionManager(storage, inject_time_prefix=False), {"main": ["writer"]}, hold_asides=True
+    )
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.ask("write the note")
+    team.gate.set()
+    await _until(lambda: bool(chat.sent), "your chat")
+    await _settled(rig)
+    writer = team.key("writer")
+    (reported,) = await rig.completions_on(MAIN)
+    assert (reported["child_session_key"], reported["status"]) == (writer, "succeeded")
+    # As a gateway from before the mark left it: reported and finished, with
+    # nothing on the run's ledger row to say so.
+    await storage.conn.execute(
+        "UPDATE agent_tasks SET details = json_remove(details, ?) WHERE session_key = ?",
+        (f"$.{CHILD_REPORT_KEY}", writer),
+    )
+    await storage.conn.commit()
+    assert await storage.get_child_report(writer) is None
+    # After the upgrade a message typed into its session is cut off by a
+    # crash, which leaves the session "running".
+    await rig.runtime.send(writer, f"{ASIDE} one more thing")
+    await _until(lambda: len(team.asides) == 1, "the typed turn")
+    assert (await rig.manager.get_session(writer)).status == "running"
+
+    rebooted = await _reboot(rig, rigs, storage)
+    await _settled(rebooted)
+
+    # Its completion is on main's transcript already: the boot adds no second.
+    assert (await rebooted.manager.get_session(writer)).status == "running"
+    assert await rebooted.completions_on(MAIN) == [reported]
+    assert len(team.turns_of("main")) == 2
+    assert len(chat.sent) == 1
+    assert rebooted.announce_errors == []
+    # Nor does a Stop on main end and report it as a child left over.
+    outcome = await rebooted.stop_main()
+    assert outcome.children_aborted == []
+    assert await rebooted.completions_on(MAIN) == [reported]
 
 
 # ---------------------------------------------- what reaches your chat, and how often
