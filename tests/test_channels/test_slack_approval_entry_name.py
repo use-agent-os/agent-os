@@ -17,6 +17,7 @@ import pytest
 
 from agentos.channels.registry import build_managed_channel
 from agentos.channels.slack import SlackChannel
+from agentos.gateway.approval_custody import Requester, record_prompt_requester
 from agentos.gateway.approval_queue import get_approval_queue, reset_approval_queue
 from agentos.gateway.config import SlackChannelEntry
 from agentos.session.keys import DmScope, build_direct_key, build_group_key
@@ -56,17 +57,22 @@ def _click(approval_id: str, *, action: str = "approve", channel_id: str = CHANN
     }
 
 
-def _pending(session_key: str) -> str:
-    return get_approval_queue().request(
+def _pending(session_key: str, *, requester: str | None = None) -> str:
+    approval_id = get_approval_queue().request(
         "exec", {"argv": ["rm", "-rf"], "action_kind": "exec", "sessionKey": session_key}
     )
+    if requester is not None:
+        # A group prompt only takes a click from the sender who started the turn.
+        record_prompt_requester(approval_id, Requester(requester))
+    return approval_id
 
 
 @pytest.mark.asyncio
 async def test_approval_resolves_for_a_non_default_entry_name() -> None:
     queue = get_approval_queue()
     approval_id = _pending(
-        build_group_key(agent_id="main", channel="slack-support", peer_id=CHANNEL_ID)
+        build_group_key(agent_id="main", channel="slack-support", peer_id=CHANNEL_ID),
+        requester=USER_ID,
     )
     channel = _channel("slack-support")
 
@@ -102,7 +108,10 @@ async def test_direct_message_approval_resolves_for_a_non_default_entry_name() -
 @pytest.mark.asyncio
 async def test_default_entry_name_keeps_working() -> None:
     queue = get_approval_queue()
-    approval_id = _pending(build_group_key(agent_id="main", channel="slack", peer_id=CHANNEL_ID))
+    approval_id = _pending(
+        build_group_key(agent_id="main", channel="slack", peer_id=CHANNEL_ID),
+        requester=USER_ID,
+    )
     channel = _channel("slack")
 
     await channel._handle_slack_interactive(_click(approval_id))
