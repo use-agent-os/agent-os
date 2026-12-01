@@ -124,6 +124,12 @@ class DeliveryReport:
     channel_detail: str = ""
 
 
+#: Channels that are not a chat app the user reads reports in.
+_NON_CHAT_CHANNELS = frozenset({"webchat", "terminal", "websocket", "email", "webhook"})
+#: Strong refs so fire-and-forget ping tasks are not garbage-collected mid-flight.
+_PING_TASKS: set[Any] = set()
+
+
 class DeliveryChain:
     """Three-stage parallel delivery: Channel + WS + session forward.
 
@@ -141,7 +147,10 @@ class DeliveryChain:
         ws_emitter: Callable[[str, str, dict], Awaitable[int]] | None = None,
         session_forwarder: Callable[..., Awaitable[bool | None]] | None = None,
         job_serializer: Callable[[CronJob], dict[str, Any]] | None = None,
+        on_chat_delivered: Callable[[], Awaitable[Any]] | None = None,
     ) -> None:
+        #: Opt-in activation ping hook (docs/telemetry.md). Best-effort, never raises.
+        self._on_chat_delivered = on_chat_delivered
         self._channel_manager_ref = channel_manager_ref
         self._ws_emitter = ws_emitter
         self._session_forwarder = session_forwarder
@@ -264,7 +273,31 @@ class DeliveryChain:
         # The WS leg runs after the run is recorded (publish_run_finished).
         report.ws_status = "queued" if self._ws_emitter else "skipped"
         report.session_status = fwd_result if isinstance(fwd_result, str) else "forward_failed"
+        self._note_chat_delivery(job, report, envelope, success)
         return report
+
+    def _note_chat_delivery(
+        self, job: CronJob, report: DeliveryReport, envelope: Any, success: bool
+    ) -> None:
+        """Tell the opt-in activation ping a job reached a chat channel (not webchat)."""
+        if self._on_chat_delivered is None or not success:
+            return
+        if report.channel_status != "delivered" or job.delivery.mode == DeliveryMode.WEBHOOK:
+            return
+        try:
+            target = getattr(envelope, "reply_target", None)
+            if target is not None and target.kind == "channel":
+                channel_name = target.channel_name or ""
+            else:
+                channel_name = job.delivery.channel_name or ""
+            if not channel_name or channel_name in _NON_CHAT_CHANNELS:
+                return
+            # Background task: the ping must never count against the job's timeout.
+            task = asyncio.ensure_future(self._on_chat_delivered())
+            _PING_TASKS.add(task)
+            task.add_done_callback(_PING_TASKS.discard)
+        except Exception:  # noqa: BLE001 - telemetry must never break a run
+            pass
 
     async def notify_start(self, job: CronJob, task: str) -> None:
         """Emit cron.run.start event (pre-execution, best-effort)."""

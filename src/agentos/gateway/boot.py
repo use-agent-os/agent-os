@@ -190,6 +190,19 @@ def install_setup_channel_approvals(config: Any, channel_manager: Any) -> Any | 
     return approvals
 
 
+def _activation_ping_hook(config: Any) -> Any:
+    """Hook for the opt-in activation ping (docs/telemetry.md). Reads the flag per call."""
+
+    async def _hook() -> None:
+        from agentos.observability.activation_ping import ping_enabled, record_chat_delivery
+
+        obs = getattr(config, "observability", None)
+        enabled = ping_enabled(bool(getattr(obs, "activation_ping", False)))
+        await record_chat_delivery(enabled=enabled)
+
+    return _hook
+
+
 def _interval_h_to_schedule(interval_h: int) -> tuple[Any, str]:
     """Map an hour interval to a structured (kind, value) schedule pair.
 
@@ -3638,6 +3651,7 @@ async def start_gateway_server(
             ws_emitter=_cron_ws_emitter,
             session_forwarder=_session_forwarder,
             job_serializer=lambda job: _job_to_wire(job, config),
+            on_chat_delivered=_activation_ping_hook(config),
         )
         # cron.run.finished goes out once the run and the job's health are on
         # record, so a client re-reading cron.list on it sees the new state.
