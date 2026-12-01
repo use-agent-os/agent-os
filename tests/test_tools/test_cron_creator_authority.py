@@ -240,3 +240,28 @@ async def test_non_operator_tool_policy_may_narrow_but_never_widen(sched) -> Non
     )
     job = await sched.get_job(added["job_id"])
     assert job.tool_policy == {"deny": ["web_fetch"], "elevated": "off"}
+
+
+@pytest.mark.parametrize("key", ["workspace_write_deny_globs", "workspaceWriteDenyGlobs"])
+async def test_a_non_operator_update_never_drops_a_jobs_write_deny_globs(sched, key: str) -> None:
+    agent = ToolContext(caller_kind=CallerKind.AGENT, session_key="agent:main:webchat:abc")
+    added = await _call(
+        agent,
+        action="add",
+        schedule=_SCHEDULE,
+        task="Tidy the notes",
+        job_kind="agent_turn",
+        tool_policy={"workspace_write_deny_globs": ["*.env"]},
+    )
+    await _call(
+        agent,
+        action="update",
+        job_id=added["job_id"],
+        tool_policy={key: ["*.pem"]},
+    )
+    await _call(agent, action="update", job_id=added["job_id"], tool_policy={key: []})
+
+    job = await sched.get_job(added["job_id"])
+    assert "workspaceWriteDenyGlobs" not in job.tool_policy
+    assert job.tool_policy["workspace_write_deny_globs"] == ["*.env", "*.pem"]
+    assert sorted(_cron_ctx(job).workspace_write_deny_globs) == ["*.env", "*.pem"]
