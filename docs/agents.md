@@ -362,7 +362,9 @@ filed; the agent cannot ask for it, and nothing it writes is read.
    ceiling from a turn that started this one. When this cannot be established the
    session counts as restricted. In your own direct message exec asks first under
    `permissions.owner_dm_mode = "on"` (the default); set it to `"bypass"` for your
-   DM's requests to apply at once (see
+   DM's requests to apply at once, or type `/permissions bypass` in that chat (or
+   press **Allow for this session** on a prompt there) for the rest of that chat
+   session (see
    [Your own direct message](approvals-and-permissions.md#your-own-direct-message)).
 
    This is a check on *who may ask*, not a claim that a shell could do the same.
@@ -643,7 +645,9 @@ You can drive a team from your phone too. Your own direct message with the bot
 tools for this, `agents_list`, `subagents` and coding agents included, and the
 agents it starts count as started by you, under the same tool, elevation and
 sandbox limits as your message. A subagent's or coding agent's approval prompt
-comes back to that chat with **Approve** / **Deny** buttons. See
+comes back to that chat with **Approve** / **Deny** buttons. To stop being asked
+for the rest of a session, press **Allow for this session** on a prompt of your
+own chat, or type `/permissions bypass` there. See
 [Your own direct message](approvals-and-permissions.md#your-own-direct-message).
 
 Each channel entry answers as one agent, its `agent_id` (default `main`).

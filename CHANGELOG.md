@@ -30,6 +30,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   ([#4115](https://github.com/use-agent-os/agent-os/issues/4115)).
 
 ### Added
+- **`/permissions` and "Allow for this session" in your own chat.** In your own direct
+  message on Telegram, Slack and Discord, `/permissions` (and `/elevated`) now works like
+  in the terminal: `bypass`, `on`, `off` (back to `permissions.owner_dm_mode`) and
+  `status`, for that chat session only, never `full` and never above
+  `permissions.default_mode`. Anywhere else (another sender's DM, a group, a channel) it
+  answers with a fixed refusal and changes nothing; before, every chat answered
+  "Unsupported command", although the docs told you to type `/elevated` there. A prompt in
+  your own DM also gets a third button, **Allow for this session**: it approves the
+  command and sets that session to `bypass` (capped the same way), so the rest of the
+  session does not ask. Only you can press it, in that chat, on that prompt; a copied or
+  edited press on any other prompt is refused. Both live in the gateway's memory for that
+  one session and are cleared by `/new`, `/reset`, deleting the session or a restart.
+  Groups keep Approve / Deny as before. See
+  [`docs/approvals-and-permissions.md`](docs/approvals-and-permissions.md#your-own-direct-message)
+  ([#4122](https://github.com/use-agent-os/agent-os/issues/4122)).
 - **Your own direct message counts as you.** On Telegram, Slack and Discord, a direct
   message from one sender listed in that channel entry's `setup_approvers` (admitted by the
   channel, a one-to-one chat the platform itself proves — never a Slack multi-person DM, a
