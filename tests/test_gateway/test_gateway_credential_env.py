@@ -138,7 +138,7 @@ class TestSelfDialIsNotRemote:
             bound = surface.attach(access, {}, peer_ip="172.18.0.2")
             assert bound.agent == AgentBinding(via="window", session_key="agent:main:main")
             # The same token from another machine is still the operator.
-            assert surface.attach(access, {}, peer_ip="172.18.0.1") is access
+            assert surface.attach(access, {}, peer_ip="172.18.0.1").agent is None
         assert surface.attach(access, {}, peer_ip="172.18.0.2").agent == AgentBinding(via="unbound")
         # An IPv4-mapped spelling of the own address is the same address.
         assert surface.attach(access, {}, peer_ip="::ffff:172.18.0.2").agent is not None

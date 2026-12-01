@@ -91,6 +91,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from agentos.gateway.access import ConnectionSurface, is_own_address
+from agentos.gateway.operator_proofs import OperatorProofStore
 from agentos.paths import default_agentos_home
 
 if TYPE_CHECKING:
@@ -111,7 +112,6 @@ _MAX_TOKENS = 4096
 #: How long an unlock nonce (``agentos console --unlock``) can be redeemed.
 UNLOCK_NONCE_TTL_S = 120.0
 _MAX_UNLOCK_NONCES = 8
-_MAX_SESSION_PROOFS = 64
 
 
 def _digest(value: str) -> str:
@@ -161,12 +161,13 @@ class AgentSurface:
         self._env_secret: str | None = None
         self._file_secret: str | None = None
         self._operator_file: Path | None = None
-        # Console unlock (``agentos console --unlock``): hashed single-use
-        # nonces with their expiry, and the hashed per-tab session proofs a
-        # redeemed nonce was exchanged for. Memory only: a restart drops both.
+        # Console unlock (``agentos console --unlock``): hashed single-use nonces
+        # with their expiry (memory only: a restart drops them).
         self._clock = time.monotonic
         self._unlock_nonces: OrderedDict[str, float] = OrderedDict()
-        self._session_proofs: OrderedDict[str, None] = OrderedDict()
+        # The proofs a nonce was exchanged for outlive the process: they are kept as digests
+        # in the gateway database and slide (``gateway.operator_proofs``).
+        self.proofs = OperatorProofStore()
 
     # ── operator ───────────────────────────────────────────────────────
 
@@ -338,8 +339,10 @@ class AgentSurface:
         for key in [k for k, until in self._unlock_nonces.items() if until <= now]:
             del self._unlock_nonces[key]
 
-    def redeem_unlock_nonce(self, presented: Any) -> str | None:
-        """Exchange a live nonce for a session proof; ``None`` when it is not one.
+    def redeem_unlock_nonce(self, presented: Any, label: Any = None) -> str | None:
+        """Exchange a live nonce for a remembered session proof; ``None`` when it is not one.
+
+        *label* names the browser in the list of remembered consoles.
 
         The nonce is consumed whatever happens next: unknown, expired and
         already-redeemed are indistinguishable to the caller.
@@ -352,34 +355,22 @@ class AgentSurface:
             self._drop_expired_nonces(now)
             if until is None or until <= now:
                 return None
-            proof = secrets.token_urlsafe(32)
-            self._session_proofs[_digest(proof)] = None
-            while len(self._session_proofs) > _MAX_SESSION_PROOFS:
-                self._session_proofs.popitem(last=False)
-        return proof
+        return self.proofs.mint(label)
 
     def is_session_proof(self, presented: Any) -> bool:
-        if not isinstance(presented, str) or not presented or len(presented) > 256:
-            return False
+        """Whether *presented* is a live remembered proof (it slides the proof's expiry)."""
         with self._lock:
-            return _digest(presented) in self._session_proofs
+            return self.proofs.is_valid(presented)
 
     def revoke_session_proof(self, presented: Any) -> bool:
-        """Drop one proof (a tab locked itself); later handshakes with it are unbound."""
-        if not isinstance(presented, str) or not presented:
-            return False
+        """Drop one proof (a browser forgot itself); later handshakes with it are unbound."""
         with self._lock:
-            if _digest(presented) not in self._session_proofs:
-                return False
-            del self._session_proofs[_digest(presented)]
-            return True
+            return self.proofs.revoke(presented)
 
     def revoke_all_session_proofs(self) -> int:
         with self._lock:
-            count = len(self._session_proofs)
-            self._session_proofs.clear()
             self._unlock_nonces.clear()
-        return count
+            return self.proofs.revoke_all()
 
     # ── agent tokens ───────────────────────────────────────────────────
 
@@ -552,7 +543,7 @@ class AgentSurface:
             self._file_secret = None
             self._operator_file = None
             self._unlock_nonces.clear()
-            self._session_proofs.clear()
+            self.proofs.reset()
 
 
 def _token_proved_remotely(access: AccessContext, peer_ip: str | None) -> bool:
