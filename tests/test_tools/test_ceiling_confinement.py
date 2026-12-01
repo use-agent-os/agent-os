@@ -677,3 +677,28 @@ def test_an_approval_cannot_lift_elevation_above_the_ceiling(sandbox_off) -> Non
         assert shell._context_elevated_mode() == "on"
     finally:
         current_tool_context.reset(token)
+
+
+async def test_git_is_refused_when_the_sandbox_is_off(
+    sandbox_off, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentos.tools.builtin import git
+
+    host_runs: list[Any] = []
+
+    async def _host(*args: Any, **_kwargs: Any) -> Any:
+        host_runs.append(args)
+        raise AssertionError("ran git on the host")
+
+    monkeypatch.setattr(git.asyncio, "create_subprocess_exec", _host)
+    child = _sandboxed_child(tmp_path, sandboxed=True)
+    result = await _call(child, "git_status")
+    assert result.is_error and "sandbox is off" in str(result.content)
+    # A subagent's surface has no git_commit; the gate sits under both.
+    token = current_tool_context.set(child)
+    try:
+        with pytest.raises(ToolError, match="sandbox is off"):
+            await git.git_commit(message="dummy", files=["notes.txt"])
+    finally:
+        current_tool_context.reset(token)
+    assert host_runs == []

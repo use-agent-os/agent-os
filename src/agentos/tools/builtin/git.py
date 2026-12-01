@@ -17,9 +17,10 @@ from agentos.sandbox.integration import (
     sandboxed,
 )
 from agentos.sandbox.policy import build_policy, select_level
+from agentos.tools.authority import sandbox_requirement_unmet
 from agentos.tools.path_policy import reject_foreign_host_path
 from agentos.tools.registry import tool
-from agentos.tools.types import current_tool_context
+from agentos.tools.types import ToolError, current_tool_context
 
 
 def _effective_workdir(workdir: str | None) -> str | None:
@@ -74,6 +75,10 @@ def _redact_git_output(output: str) -> str:
 
 
 async def _run_git(*args: str, cwd: str | None = None) -> str:
+    unmet = sandbox_requirement_unmet(current_tool_context.get())
+    if unmet is not None:
+        # git runs hooks and writes .git/: a process like any other.
+        raise ToolError(f"git blocked: {unmet}")
     runtime = get_runtime()
     if runtime is not None and runtime.effective.sandbox_enabled:
         # The configured workspace is the mount; the repository directory is
