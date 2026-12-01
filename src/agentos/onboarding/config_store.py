@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import logging
 import os
 import tempfile
+import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -90,6 +94,132 @@ def load_config(path: str | Path | None = None) -> GatewayConfig:
         cfg.mark_runtime_secret("llm.api_key")
     cfg.config_path = str(target)
     return cfg
+
+
+class ConfigChangedError(RuntimeError):
+    """The config file changed between a command reading it and writing it."""
+
+
+def config_file_bytes(path: str | Path) -> bytes | None:
+    """The config file's bytes, ``None`` when there is no file yet."""
+    try:
+        return Path(path).read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+class ConfigLockTimeoutError(ConfigChangedError):
+    """Another writer held the config's write lock for longer than a writer waits."""
+
+
+#: How long a writer waits for another writer's lock. A write takes well under
+#: a second; a lock held this long is a stuck command, not a slow one.
+CONFIG_LOCK_TIMEOUT_S = 30.0
+_LOCK_POLL_S = 0.05
+#: What a non-blocking lock attempt raises while another handle holds it:
+#: ``EWOULDBLOCK``/``EAGAIN`` from ``flock``, ``EACCES``/``EDEADLK`` from
+#: ``msvcrt.locking``.
+_LOCK_BUSY = {errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES, errno.EDEADLK}
+
+
+def _try_lock(fd: int) -> bool:
+    """Take the exclusive lock on *fd* without waiting; ``False`` while another holds it."""
+    try:
+        if os.name == "nt":  # pragma: no cover - exercised on Windows CI.
+            import msvcrt
+
+            # Byte 0, which needs no data there: Windows locks past the end of
+            # a file, so nothing is written before the lock is held.
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # type: ignore[attr-defined]
+    except OSError as exc:
+        if exc.errno in _LOCK_BUSY:
+            return False
+        raise
+    return True
+
+
+def _unlock(fd: int) -> None:
+    if os.name == "nt":  # pragma: no cover - exercised on Windows CI.
+        import msvcrt
+
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)  # type: ignore[attr-defined]
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_UN)  # type: ignore[attr-defined]
+
+
+@contextlib.contextmanager
+def config_write_lock(
+    path: str | Path, *, timeout: float = CONFIG_LOCK_TIMEOUT_S
+) -> Iterator[None]:
+    """Hold an exclusive cross-process lock for a write to the config at *path*.
+
+    The lock is a sibling ``<name>.lock`` file (mode ``0600``, like the config),
+    never the config itself, which ``persist_config`` replaces. The lock is the
+    operating system's on the open file, not the file being there: a command
+    that crashed released it, and the file it left behind blocks no one. A
+    writer waits up to *timeout* seconds, then raises
+    :class:`ConfigLockTimeoutError`. Not reentrant: take it once per write.
+    """
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = target.with_name(target.name + ".lock")
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    # O_CREAT without O_EXCL: two writers that both find no lock file open the
+    # same one, and only then race for the lock on it.
+    fd = os.open(lock_path, flags, 0o600)
+    try:
+        if os.name != "nt":
+            # A lock file from before it was created 0600; another user's is
+            # not ours to change, and the lock works the same.
+            with contextlib.suppress(OSError):
+                os.fchmod(fd, 0o600)
+        deadline = time.monotonic() + timeout
+        while not _try_lock(fd):
+            if time.monotonic() >= deadline:
+                raise ConfigLockTimeoutError(
+                    f"another agentos command has been writing {target} for over "
+                    f"{timeout:g}s (it holds {lock_path}); nothing was saved. Run the "
+                    "command again once it finishes."
+                )
+            time.sleep(_LOCK_POLL_S)
+        try:
+            yield
+        finally:
+            _unlock(fd)
+    finally:
+        os.close(fd)
+
+
+def persist_config_unchanged_since(
+    config: GatewayConfig,
+    base: bytes | None,
+    *,
+    path: str | Path,
+    restart_required: bool = False,
+) -> PersistResult:
+    """``persist_config``, unless the file is no longer *base* (what was read).
+
+    Two commands that each read the config, change it and write it back would
+    otherwise lose the first one's change. Under :func:`config_write_lock` the
+    check and the write are one step for every writer that takes the lock; a
+    writer that does not (a running gateway) is still caught when it wrote
+    before the check.
+    """
+    with config_write_lock(path):
+        if config_file_bytes(path) != base:
+            raise ConfigChangedError(
+                f"{path} changed while this command ran (another agentos command or the "
+                "gateway wrote it); nothing was saved. Run the command again."
+            )
+        return persist_config(config, path=path, restart_required=restart_required)
 
 
 def validate_config_payload(payload: dict[str, Any]) -> GatewayConfig:

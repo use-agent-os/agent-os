@@ -104,6 +104,10 @@ chose. A channel turn runs with your tools (including the shell), so
 | Email | `allowed_senders` From-address allowlist (required). |
 | Discord, Slack | `allowed_user_ids` and/or `pairing_enabled`. With neither, nobody is admitted. |
 
+A key a channel type does not have (`allowed_user_ids` on a Telegram entry,
+say) is ignored; the gateway logs `channels.entry_unknown_keys` naming the
+entry and the keys once when it reads the config.
+
 For Discord and Slack, set at least one of:
 
 - `allowed_user_ids`: comma-separated platform user ids that are always

@@ -9,7 +9,12 @@ import pytest
 from typer.testing import CliRunner
 
 from agentos.cli.main import app
-from agentos.onboarding.config_store import load_config, persist_config
+from agentos.onboarding.config_store import (
+    ConfigChangedError,
+    ConfigLockTimeoutError,
+    load_config,
+    persist_config,
+)
 
 runner = CliRunner()
 
@@ -83,6 +88,7 @@ def test_agents_delete_force_json_removes_config_entry(tmp_path, monkeypatch):
         "deleted": True,
         "workspaceDeleted": False,
         "stateDeleted": False,
+        "removedFromAllowAgents": [],
     }
     assert load_config(target).agents == []
 
@@ -516,18 +522,29 @@ def test_team_create_is_all_or_nothing_when_a_workspace_is_unsafe(tmp_path, monk
     assert sorted(p.name for p in (tmp_path / "ws").iterdir()) == ["reviewer"]
 
 
-def test_team_create_rolls_workspaces_back_when_the_config_write_fails(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "error",
+    [
+        OSError("disk full"),
+        ConfigChangedError("changed while this command ran"),
+        ConfigLockTimeoutError("another agentos command has been writing"),
+    ],
+)
+def test_team_create_rolls_workspaces_back_when_the_config_write_fails(
+    tmp_path, monkeypatch, error
+):
     target = _setenv(monkeypatch, tmp_path)
     from agentos.cli import agents_cmd
 
     def _boom(*_a, **_k):
-        raise OSError("disk full")
+        raise error
 
-    monkeypatch.setattr(agents_cmd, "persist_config", _boom)
+    monkeypatch.setattr(agents_cmd, "persist_config_unchanged_since", _boom)
 
     result = _team_create(tmp_path)
 
     assert result.exit_code == 2
+    assert str(error) in result.output
     assert not target.exists() or load_config(target).agents == []
     assert not (tmp_path / "ws").exists()
 
@@ -566,6 +583,124 @@ def test_agents_list_tree_nests_the_team_under_its_coordinator(tmp_path, monkeyp
     ids = [i for i in result.stdout.split() if i in column]
     assert ids == ["main", "t-coordinator", "t-researcher", "t-writer", "t-reviewer", "solo"]
     assert "[template: team]" in result.stdout
+
+
+def _tree_columns(stdout: str, ids: tuple[str, ...]) -> dict[str, int]:
+    return {
+        agent_id: line.index(agent_id)
+        for line in stdout.splitlines()
+        for agent_id in ids
+        if f"{agent_id}  (" in line
+    }
+
+
+TEAM_IDS = ("main", "t-coordinator", "t-researcher", "t-writer", "t-reviewer")
+
+
+def test_agents_list_tree_keeps_a_disabled_coordinators_team_under_it(tmp_path, monkeypatch):
+    target = _setenv(monkeypatch, tmp_path)
+    assert _team_create(tmp_path, "--prefix", "t").exit_code == 0
+    cfg = load_config(target)
+    cfg.agents[0].enabled = False
+    persist_config(cfg, path=target)
+
+    result = runner.invoke(app, ["agents", "list", "--tree"])
+
+    assert result.exit_code == 0, result.stdout
+    column = _tree_columns(result.stdout, TEAM_IDS)
+    assert len(column) == 5
+    for child in ("t-researcher", "t-writer", "t-reviewer"):
+        assert column[child] > column["t-coordinator"] == column["main"]
+
+
+def test_agents_list_tree_after_deleting_the_coordinator_lists_its_team_as_roots(
+    tmp_path, monkeypatch
+):
+    _setenv(monkeypatch, tmp_path)
+    assert _team_create(tmp_path, "--prefix", "t").exit_code == 0
+    assert runner.invoke(app, ["agents", "delete", "t-coordinator", "-f"]).exit_code == 0
+
+    result = runner.invoke(app, ["agents", "list", "--tree"])
+
+    assert result.exit_code == 0, result.stdout
+    column = _tree_columns(result.stdout, TEAM_IDS)
+    assert "t-coordinator" not in column
+    assert len(column) == 4
+    assert len(set(column.values())) == 1
+
+
+def test_agents_delete_drops_the_agent_from_other_allow_agents(tmp_path, monkeypatch):
+    target = _setenv(monkeypatch, tmp_path)
+    assert _team_create(tmp_path, "--prefix", "t").exit_code == 0
+    cfg = load_config(target)
+    researcher = next(a for a in cfg.agents if a.id == "t-researcher")
+    assert researcher.subagents is not None
+    researcher.subagents.allow_agents = ["t-writer"]  # only the writer
+    persist_config(cfg, path=target)
+
+    result = runner.invoke(app, ["agents", "delete", "t-writer", "-f", "--json"])
+
+    assert result.exit_code == 0, result.stdout
+    payload = json.loads(result.stdout)
+    assert payload["removedFromAllowAgents"] == ["t-coordinator", "t-researcher"]
+    allow = {a.id: a.subagents.allow_agents for a in load_config(target).agents}
+    assert allow["t-coordinator"] == ["t-researcher", "t-reviewer"]
+    # Emptied, not unset: unset would let it reach any agent again.
+    assert allow["t-researcher"] == []
+    assert allow["t-reviewer"] == []
+
+    text = runner.invoke(app, ["agents", "delete", "t-reviewer", "-f"])
+    assert text.exit_code == 0, text.stdout
+    assert "Removed from allow_agents of: t-coordinator" in text.stdout
+
+
+def test_agents_write_refuses_when_the_config_changed_since_it_was_read(tmp_path, monkeypatch):
+    """Two runs that read the same file: the second must not write over the first."""
+    from agentos.cli import agents_cmd
+
+    target = _setenv(monkeypatch, tmp_path)
+    assert runner.invoke(app, ["agents", "add", "first", "--json"]).exit_code == 0
+    real_load = agents_cmd._load_for_write
+
+    def load_then_another_run_writes(config_path):
+        loaded = real_load(config_path)
+        cfg = load_config(target)
+        cfg.agents.append(cfg.agents[0].model_copy(update={"id": "racer"}))
+        persist_config(cfg, path=target)
+        return loaded
+
+    monkeypatch.setattr(agents_cmd, "_load_for_write", load_then_another_run_writes)
+    result = runner.invoke(app, ["agents", "add", "second", "--json"])
+
+    assert result.exit_code == 2
+    assert "changed while this command ran" in result.output
+    assert [a.id for a in load_config(target).agents] == ["first", "racer"]
+    monkeypatch.setattr(agents_cmd, "_load_for_write", real_load)
+    assert runner.invoke(app, ["agents", "add", "second", "--json"]).exit_code == 0
+    assert [a.id for a in load_config(target).agents] == ["first", "racer", "second"]
+
+
+def test_agents_write_refuses_a_write_that_landed_while_it_was_loading(tmp_path, monkeypatch):
+    """A write between this run's two reads (the bytes, the parsed config) is caught too."""
+    from agentos.cli import agents_cmd
+
+    target = _setenv(monkeypatch, tmp_path)
+    assert runner.invoke(app, ["agents", "add", "first", "--json"]).exit_code == 0
+    real_load = agents_cmd.load_config
+
+    def load_then_another_run_writes(path):
+        loaded = real_load(path)
+        cfg = real_load(target)
+        cfg.agents.append(cfg.agents[0].model_copy(update={"id": "racer"}))
+        persist_config(cfg, path=target)
+        return loaded
+
+    monkeypatch.setattr(agents_cmd, "load_config", load_then_another_run_writes)
+    result = runner.invoke(app, ["agents", "add", "second", "--json"])
+
+    assert result.exit_code == 2
+    assert "changed while this command ran" in result.output
+    assert [a.id for a in load_config(target).agents] == ["first", "racer"]
 
 
 def test_agents_list_json_carries_the_provenance_and_subagent_fields(tmp_path, monkeypatch):

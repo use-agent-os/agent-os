@@ -296,3 +296,137 @@ def test_persist_round_trips_agents_list(tmp_path):
     assert len(loaded.agents) == 1
     assert loaded.agents[0].id == "ops"
     assert loaded.agents[0].model == "openai/test"
+
+
+# -- config_write_lock ---------------------------------------------------------
+
+_HOLD_LOCK = """
+import sys, time
+from agentos.onboarding.config_store import config_write_lock
+with config_write_lock(sys.argv[1]):
+    print("held", flush=True)
+    if sys.argv[2] == "crash":
+        import os
+        os._exit(1)  # no release: the process dies holding it
+    time.sleep(float(sys.argv[2]))
+"""
+
+
+def _hold_lock(path, mode: str):
+    import subprocess
+    import sys
+
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _HOLD_LOCK, str(path), mode],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert proc.stdout is not None
+    assert proc.stdout.readline().strip() == "held"
+    return proc
+
+
+def test_config_write_lock_times_out_with_a_clear_error_while_another_process_holds_it(
+    tmp_path,
+):
+    from agentos.onboarding.config_store import (
+        ConfigChangedError,
+        ConfigLockTimeoutError,
+        config_write_lock,
+    )
+
+    target = tmp_path / "config.toml"
+    holder = _hold_lock(target, "30")
+    try:
+        with pytest.raises(ConfigLockTimeoutError, match="nothing was saved") as caught:
+            with config_write_lock(target, timeout=0.3):
+                pass
+        assert isinstance(caught.value, ConfigChangedError)  # the CLI's exit 2
+    finally:
+        holder.kill()
+        holder.wait()
+    # Its process gone, the lock is free again.
+    with config_write_lock(target, timeout=5):
+        pass
+
+
+def test_config_write_lock_waits_for_the_holder_to_finish(tmp_path):
+    import time
+
+    from agentos.onboarding.config_store import config_write_lock
+
+    target = tmp_path / "config.toml"
+    holder = _hold_lock(target, "0.5")
+    try:
+        start = time.monotonic()
+        with config_write_lock(target, timeout=20):
+            waited = time.monotonic() - start
+    finally:
+        holder.wait()
+    assert holder.returncode == 0
+    assert waited > 0.1
+
+
+def test_a_lock_left_by_a_crashed_command_blocks_no_one(tmp_path):
+    from agentos.onboarding.config_store import config_write_lock
+
+    target = tmp_path / "config.toml"
+    crashed = _hold_lock(target, "crash")
+    crashed.wait()
+    assert (tmp_path / "config.toml.lock").exists()
+    with config_write_lock(target, timeout=5):
+        pass
+
+
+def test_concurrent_writers_never_lose_a_write(tmp_path):
+    """Each thread reads, then writes only if unchanged: every write lands or is refused."""
+    import threading
+
+    from agentos.onboarding.config_store import (
+        ConfigChangedError,
+        config_file_bytes,
+        load_config,
+        persist_config_unchanged_since,
+    )
+
+    target = tmp_path / "config.toml"
+    persist_config(GatewayConfig(), path=target)
+    saved: list[str] = []
+    start = threading.Barrier(6)
+
+    def writer(index: int) -> None:
+        start.wait()
+        for attempt in range(40):
+            base = config_file_bytes(target)
+            cfg = load_config(target)
+            cfg.agents.append(AgentEntryConfig(id=f"w{index}"))
+            try:
+                persist_config_unchanged_since(cfg, base, path=target)
+            except ConfigChangedError:
+                continue
+            saved.append(f"w{index}")
+            return
+
+    threads = [threading.Thread(target=writer, args=(i,)) for i in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert sorted(a.id for a in load_config(target).agents) == sorted(saved)
+    assert len(saved) == 6
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_config_write_lock_file_is_private(tmp_path):
+    from agentos.onboarding.config_store import config_write_lock
+
+    target = tmp_path / "config.toml"
+    with config_write_lock(target):
+        pass
+    lock = tmp_path / "config.toml.lock"
+    assert lock.stat().st_mode & 0o777 == 0o600
+    lock.chmod(0o644)  # one created before the lock was private
+    with config_write_lock(target):
+        pass
+    assert lock.stat().st_mode & 0o777 == 0o600

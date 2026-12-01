@@ -86,7 +86,39 @@ def parse_channel_entry(value: Any) -> BaseModel:
 
     if isinstance(value, registration.entry_model):
         return value
+    if isinstance(value, dict):
+        _warn_unknown_entry_keys(value, registration.entry_model)
     return registration.entry_model.model_validate(value)
+
+
+#: Entries already warned about, so a config read many times warns once.
+_warned_unknown_keys: set[tuple[str, tuple[str, ...]]] = set()
+
+
+def _warn_unknown_entry_keys(value: dict[str, Any], model: type[BaseModel]) -> None:
+    """Warn about keys the entry model does not have: they are dropped, not applied.
+
+    A misspelt or misplaced key (``allowed_user_ids`` on a Telegram entry) was
+    ignored without a word, so the setting it was meant to make never took effect.
+    """
+    if model.model_config.get("extra") == "allow":
+        return
+    known = set(model.model_fields)
+    known.update(field.alias for field in model.model_fields.values() if field.alias)
+    unknown = tuple(sorted(str(key) for key in value if key not in known))
+    if not unknown:
+        return
+    name = str(value.get("name") or value.get("type"))
+    if (name, unknown) in _warned_unknown_keys:
+        return
+    _warned_unknown_keys.add((name, unknown))
+    log.warning(
+        "channels.entry_unknown_keys",
+        channel=name,
+        channel_type=value.get("type"),
+        keys=list(unknown),
+        detail="not settings of this channel type; they are ignored",
+    )
 
 
 def build_managed_channel(entry: BaseModel) -> ManagedChannel | None:

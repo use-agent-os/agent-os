@@ -1897,6 +1897,11 @@ async def cron(
             # resolved form to know where to write the file.
             "script": payload_script(job.payload),
             "payload_kind": job_kind,
+            # Which agent runs it, and whether it may hand work to subagents,
+            # so "every morning, as the CMO, with the team" can be confirmed
+            # from the reply rather than assumed.
+            "agent_id": _cron_job_agent_id(job),
+            "delegation": cron_tool_policy_delegation(getattr(job, "tool_policy", None)),
             "session_target": session_target,
             "wake_mode": wake_mode,
             "tz": effective_tz,

@@ -12,6 +12,7 @@ from typer.testing import CliRunner
 
 from agentos.agents import roles as agent_roles
 from agentos.agents.registry import AgentRegistry
+from agentos.channels import _setup_cards as cards
 from agentos.cli.main import app
 from agentos.gateway import setup_proposals as sp
 from agentos.gateway.config import GatewayConfig
@@ -145,6 +146,17 @@ async def test_a_custom_team_coordinator_runs_its_five_specialists_at_once(env) 
 
     assert _children(gw.cfg, "acme-cmo") == 5
     assert _children(gw.cfg, "acme-seo") is None
+
+
+async def test_the_chat_card_shows_the_coordinators_limit(env) -> None:
+    gw = env()
+
+    view = await _file(gw, [CUSTOM])
+    text = cards.telegram_card(view, "4242")["text"]
+
+    assert "acme-cmo: subagents.max_concurrent_children=5 (runs 5 at once)" in text
+    # Only the coordinator gets the setting; the specialists keep the default.
+    assert text.count("max_concurrent_children") == 1
 
 
 async def test_the_gateway_cap_bounds_the_team_and_the_card_says_so(env) -> None:

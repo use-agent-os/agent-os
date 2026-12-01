@@ -52,6 +52,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   ([#4115](https://github.com/use-agent-os/agent-os/issues/4115)).
 
 ### Added
+- **Desktop: pick the agent and the project of a new chat.** The Chat home has two chips
+  under the composer, as the Web UI's new-session page does: **Agent** (who answers,
+  with **Manage agents…** into Settings) and **Project** (where the chat is filed).
+  Picking a project also switches to that project's agent unless you chose one yourself.
+  The chat is filed before its first message is sent, so the first reply already reads
+  the project's brief.
+- **Desktop: manage agents in Settings.** Settings has a new **Agents** section, the Web
+  UI's Agents screen in the app's own style: every agent with its ID, model, tools and
+  skills under a summary strip, **New agent** and **Edit** in one sheet (ID, display name,
+  description, tools, enabled; workspace and agent directory under **Advanced**),
+  **Delete** behind a confirm, **Customize** to start a new agent from the built-in `main`,
+  and **Chat** to open a new session with an agent. A new agent is created with everything
+  filled in at once; an edit sends only the fields that changed. Connected to a gateway the
+  app did not start, the page is read-only and says how to change that.
 - **`/permissions` and "Allow for this session" in your own chat.** In your own direct
   message on Telegram, Slack and Discord, `/permissions` (and `/elevated`) now works like
   in the terminal: `bypass`, `on`, `off` (back to `permissions.owner_dm_mode`) and
@@ -173,6 +187,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   session no longer finishes it and loses the team's result. `sessions.abort` lists a
   coordinator it ended while it waited. Scheduled runs and top-level sessions are unchanged
   ([#4133](https://github.com/use-agent-os/agent-os/issues/4133)).
+- **A scheduled job run as a team role is that role.** A cron run loaded only `AGENTS.md`,
+  `TOOLS.md` and `HEARTBEAT.md`, so a coordinator's persona (`SOUL.md`) and name
+  (`IDENTITY.md`) were missing; both now load, within the usual bootstrap budget and after
+  those three, so a long persona cannot push the run's instructions out of it, and
+  `USER.md`, `BOOTSTRAP.md` and private memory still stay out. Its subagents now run at the
+  job agent's own `subagents.max_concurrent_children` rather than `main`'s (the run's session
+  key names no agent), so a team's coordinator runs its whole team at once on a schedule.
+  The chat approval card for `team.create` shows the coordinator's
+  `subagents.max_concurrent_children`; the in-agent `cron add` result names `agent_id` and
+  `delegation`; CLI commands dial the `port` of the config the gateway loads
+  (`./agentos.toml`, else `config.toml` in the state directory) when neither
+  `AGENTOS_GATEWAY_URL` nor `AGENTOS_GATEWAY_CONFIG_PATH` is set, always on this machine
+  (that config's `host` is not dialled unless it is loopback); and an unknown key in a
+  channel entry is logged (`channels.entry_unknown_keys`) instead of dropped silently
+  ([#4135](https://github.com/use-agent-os/agent-os/issues/4135)).
 - **Approve / Deny buttons in your own direct message show up while the command waits.**
   The agent waits for the approval inside its reply, but the prompt was only sent once
   the reply had ended, so no buttons appeared until the wait ran out and the command was

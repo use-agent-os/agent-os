@@ -245,6 +245,18 @@ agentos cron update <job-id> --no-delegation
 agentos cron list --json          # each job carries "delegation": true | false
 ```
 
+The run is the job's agent (`--agent`): it loads that agent's `AGENTS.md`,
+`SOUL.md` (a team role's persona), `IDENTITY.md`, `TOOLS.md` and
+`HEARTBEAT.md`, cut to the same `bootstrap_max_chars` /
+`bootstrap_total_max_chars` budget as any turn, and never `USER.md`,
+`BOOTSTRAP.md` or private memory. `AGENTS.md`, `TOOLS.md` and `HEARTBEAT.md`
+are read first and `SOUL.md` and `IDENTITY.md` take what is left of
+`bootstrap_total_max_chars`, so a long persona is cut before the run's
+instructions are. Its subagents run at that agent's
+`subagents.max_concurrent_children`, so a team's coordinator runs its whole
+team at once on a schedule as it does in a chat
+([`agents.md`](agents.md#the-whole-team-at-once)).
+
 What the job gains is `sessions_spawn` and `sessions_yield`, nothing else:
 
 - **The run waits for its subagents.** A scheduled run is one-shot: once its
@@ -348,6 +360,8 @@ from your phone to your main assistant, becomes a job like the one
   `default_mode` of `bypass` or `full`. `"full"` is never accepted from a chat.
 
 The result is delivered back to the direct message the job was created from.
+The tool's answer to `add` names the agent (`agent_id`) and whether the job may
+delegate (`delegation`), so the reply in your chat can say both.
 
 The job is marked as created from your direct message (`tool_policy.requester =
 "owner_dm"`; the tool's `get` shows `"from_your_dm": true`) and that mark only

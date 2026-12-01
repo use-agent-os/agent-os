@@ -51,6 +51,8 @@ export const settings = {
     'pilot router routing tiers tier fast balanced strong frontier vision thinking reasoning cheap cost judge jev typesafe risk floor safety net translation fine-tuning default model experimental fallback usage',
   'settings.section.skills.keywords':
     'skills skill tools abilities catalog catalogs install installed library hub community partner plugins extensions needs setup',
+  'settings.section.agents.keywords':
+    'agent agents persona personas team teams custom built-in builtin main new create edit rename delete customize copy tools workspace directory enable disable switch off registry',
   'settings.section.channels.keywords':
     'telegram discord slack email mail bot bots messaging adapter pairing pair paired deny disconnect access allowed groups chat apps restart',
   'settings.section.environment.keywords':
@@ -91,6 +93,9 @@ export const settings = {
   'settings.skills.catalogs': 'Where skills come from',
   'settings.skills.catalogs.blurb':
     'Curated partner catalogs and the open community hub. Browse and install them in Skills.',
+  'settings.section.agents': 'Agents',
+  'settings.section.agents.blurb':
+    'Who answers: the agents this gateway runs, and the ones you add.',
   'settings.section.channels': 'Channels',
   'settings.section.channels.blurb':
     'Where the agent can be reached: Telegram, Discord, Slack and the other messaging adapters.',
