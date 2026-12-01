@@ -1246,6 +1246,15 @@ class TaskRuntime:
             and not running.terminal_emitted
         )
 
+    def running_turn_is_operators(self, session_key: str) -> bool:
+        """True when the session's running turn is one the operator started themself.
+
+        A steering message joins that turn and would be read under its authority, so only
+        the operator's own connection may steer it (``rpc_sessions._steer_fallback_reason``).
+        """
+        running = self._running_by_session.get(canonicalize_session_key(session_key))
+        return running is not None and running.envelope.runtime_state.operator_origin is not None
+
     def pending_inputs(self, session_key: str) -> builtins.list[dict[str, Any]]:
         """The session's queued messages, oldest first (``chat.history``).
 

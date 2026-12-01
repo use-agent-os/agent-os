@@ -1102,6 +1102,7 @@ _PERSISTED_IDEMPOTENCY_SCAN = 50
 #: starting, a coding-harness turn).
 STEER_FALLBACK_ATTACHMENTS = "attachments"
 STEER_FALLBACK_NO_STEERABLE_TURN = "no_steerable_turn"
+STEER_FALLBACK_OPERATOR_TURN = "operator_turn"
 
 
 def _steer_fallback_reason(
@@ -1110,8 +1111,12 @@ def _steer_fallback_reason(
     *,
     requested_mode: object,
     has_attachments: bool,
+    sender_is_operator: bool = True,
 ) -> str | None:
     """``None`` when a send joins the running turn as a steering message.
+
+    Only the operator's own connection steers a turn the operator started: a message
+    from any other connection would be read under that turn's authority.
 
     Otherwise, for an explicit ``steer`` send, why it falls back to
     interrupt (a ``STEER_FALLBACK_*`` value); ``""`` for any other mode.
@@ -1129,7 +1134,12 @@ def _steer_fallback_reason(
         accepted = bool(accepts(session_key))
     except Exception:  # noqa: BLE001 - steering is an optimisation over interrupt
         accepted = False
-    return None if accepted else STEER_FALLBACK_NO_STEERABLE_TURN
+    if not accepted:
+        return STEER_FALLBACK_NO_STEERABLE_TURN
+    is_operators = getattr(task_runtime, "running_turn_is_operators", None)
+    if not sender_is_operator and callable(is_operators) and is_operators(session_key):
+        return STEER_FALLBACK_OPERATOR_TURN
+    return None
 
 
 def _recorded_idempotency(params: dict[str, Any], field: str) -> str | None:
@@ -1336,6 +1346,7 @@ async def _sessions_send_impl(params: dict | None, ctx: RpcContext) -> dict:
         key,
         requested_mode=params.get("queueMode") or params.get("queue_mode"),
         has_attachments=bool(raw_attachments),
+        sender_is_operator=route_envelope.runtime_state.operator_origin is not None,
     )
     steer_running_turn = steer_fallback is None
 

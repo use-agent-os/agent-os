@@ -606,3 +606,46 @@ def test_the_mention_gate_marks_only_an_admitted_message(monkeypatch) -> None:
     admitted = build_channel_route_envelope(msg, session_key=key, session_prefix="tg")
     assert channel_dispatch._should_skip_unmentioned(_Open(), msg, key, admitted) is False
     assert admitted.runtime_state.operator_origin is not None
+
+
+# ── Steering ─────────────────────────────────────────────────────────────────
+
+
+class _Running:
+    def __init__(self, operators: bool) -> None:
+        self._operators = operators
+
+    def accepts_steering(self, key: str) -> bool:
+        return True
+
+    def running_turn_is_operators(self, key: str) -> bool:
+        return self._operators
+
+
+def test_only_the_operator_steers_a_turn_the_operator_started() -> None:
+    from agentos.gateway.rpc_sessions import STEER_FALLBACK_OPERATOR_TURN, _steer_fallback_reason
+
+    def reason(runtime: Any, *, operator: bool) -> str | None:
+        return _steer_fallback_reason(
+            runtime,
+            "agent:main:main",
+            requested_mode="steer",
+            has_attachments=False,
+            sender_is_operator=operator,
+        )
+
+    assert reason(_Running(True), operator=True) is None
+    assert reason(_Running(True), operator=False) == STEER_FALLBACK_OPERATOR_TURN
+    # Any other turn takes steering from anyone, as before.
+    assert reason(_Running(False), operator=False) is None
+
+
+def test_the_runtime_knows_whether_its_running_turn_is_the_operators() -> None:
+    runtime = TaskRuntime.__new__(TaskRuntime)
+    envelope = build_web_route_envelope(session_key="agent:main:main", conn_id="c1")
+    runtime._running_by_session = {"agent:main:main": SimpleNamespace(envelope=envelope)}
+
+    assert runtime.running_turn_is_operators("agent:main:main") is False
+    envelope.runtime_state.operator_origin = CONSOLE
+    assert runtime.running_turn_is_operators("agent:main:main") is True
+    assert runtime.running_turn_is_operators("agent:main:other") is False
