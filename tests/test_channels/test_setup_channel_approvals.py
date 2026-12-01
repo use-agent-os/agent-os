@@ -390,6 +390,17 @@ async def test_a_decision_closes_every_card_with_who_decided(rig: Rig) -> None:
     [dc] = rig.http.of("discord", "message_edit")
     assert dc["json"]["components"] == []
     assert "Approved by telegram user 111" in dc["json"]["content"]
+    # The closed card is the receipt: it names the agents the approval created.
+    created = _agents(rig) - {"main"}
+    assert created
+    for text in (
+        tg["json"]["text"],
+        sl["json"]["blocks"][1]["text"]["text"],
+        dc["json"]["content"],
+    ):
+        [line] = [row for row in text.splitlines() if row.startswith("Created agents (")]
+        assert line.startswith(f"Created agents ({len(created)}): ")
+        assert all(agent in line for agent in created)
 
 
 async def test_a_decision_made_in_the_console_updates_the_channel_cards(rig: Rig) -> None:

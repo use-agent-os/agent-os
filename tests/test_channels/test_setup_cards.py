@@ -232,6 +232,78 @@ def test_the_closing_line_names_the_channel_user_who_decided() -> None:
     assert cards.decision_line(_view()) is None
 
 
+def _team_changes(agents: list[str]) -> list[dict[str, Any]]:
+    return [
+        *({"path": f"agents.{agent}", "before": None, "after": {"id": agent}} for agent in agents),
+        {"path": "agents.main.allow_agents", "before": [], "after": agents},
+        {"path": "agents.old", "before": {"id": "old"}, "after": {"id": "old", "model": "m"}},
+        {"path": "bindings.telegram:group:-100", "before": None, "after": {"agent_id": "cmo"}},
+    ]
+
+
+def test_the_closed_card_names_the_agents_the_proposal_created_on_every_platform() -> None:
+    team = ["cmo", "researcher", "content", "designer", "seo", "reviewer"]
+    by = {"kind": "operator", "surface": "channel", "channel": "tg", "senderId": "4242"}
+    view = _view(status="applied", changes=_team_changes(team), decidedBy=by)
+    line = "Created agents (6): cmo, researcher, content, designer, seo, reviewer."
+
+    assert cards.created_agents_line(view) == line
+    closed = {
+        "telegram": cards.telegram_closed(view, "111", 5)["text"],
+        "slack": cards.slack_closed(view, "D1", "1.2")["blocks"][1]["text"]["text"],
+        "discord": cards.discord_closed(view)["content"],
+        "plain": cards.closed_plain_text(view),
+    }
+    for platform, text in closed.items():
+        assert line in text, platform
+        assert "Approved by tg user 4242. The changes were applied." in text, platform
+    # On Discord the ids sit inside the code block, like every other proposal text.
+    assert closed["discord"].index(line) < closed["discord"].rindex("```")
+    # The open card, and a card closed any other way, list nothing as created.
+    pending = _view(changes=_team_changes(team))
+    assert "Created agents" not in cards.telegram_card(pending, "1")["text"]
+    for status in ("denied", "expired", "failed"):
+        other = _view(status=status, changes=_team_changes(team), decidedBy=by)
+        assert cards.created_agents_line(other) is None
+        assert "Created agents" not in cards.telegram_closed(other, "111", 5)["text"]
+    assert cards.created_agents_line(_view(status="applied", changes=[])) is None
+    undo = _view(status="applied", kind="revert", changes=_team_changes(team))
+    assert cards.created_agents_line(undo) is None
+
+
+def test_the_created_agents_line_is_bounded_and_sanitised() -> None:
+    many = [f"agent-{i:03d}" for i in range(40)]
+    line = cards.created_agents_line(_view(status="applied", changes=_team_changes(many)))
+
+    assert line is not None
+    assert line.startswith("Created agents (40): agent-000, ")
+    assert "agent-011" in line and "agent-012" not in line
+    assert line.endswith(", and 28 more (see the AgentOS console).")
+
+    hostile = cards.created_agents_line(
+        _view(
+            status="applied",
+            changes=[
+                {"path": "agents.@everyone\u202e\nhttps://evil", "before": None, "after": {}},
+                {"path": f"agents.{'x' * 500}", "before": None, "after": {}},
+            ],
+        )
+    )
+    assert hostile is not None
+    assert "@everyone" not in hostile and "://" not in hostile
+    assert "\u202e" not in hostile and "\n" not in hostile
+    assert len(hostile) < 200
+
+    # A card too large for the platform falls back to the short card and keeps the line.
+    huge = _view(
+        status="applied",
+        operations=[{"op": "agent.set", "agent_id": "c", "model": "m" * 6000}],
+        changes=_team_changes(many),
+    )
+    closed = cards.telegram_closed(huge, "111", 5)["text"]
+    assert len(closed) <= 4096 and line in closed
+
+
 # ── Nothing is cut; what does not fit has no buttons ────────────────────────────
 
 
