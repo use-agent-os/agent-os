@@ -673,8 +673,19 @@ postinstall), run `node node_modules/electron/install.js` once; `npm run dev`
 then signs it on its `predev` step (see [Notifications](#notifications)).
 
 Pull requests run `npm run check` in CI too: the `desktop` job in
-`.github/workflows/ci.yml` runs on Ubuntu whenever this directory, or the
-console source it imports through `@/`, changes. The manifest's `os: darwin`
+`.github/workflows/ci.yml` runs on Ubuntu, and must pass, when a PR touches:
+
+- anything under `desktop/`;
+- anything under `frontend/` except `frontend/src/web/` (the renderer imports
+  the console's source through `@/` and installs its dependencies, so
+  `frontend/package.json` and `frontend/package-lock.json` count);
+- `.github/workflows/ci.yml` or `.github/scripts/classify-ci-changes.sh`, where
+  the gate is defined, or `.ci/run-all`.
+
+A change to `.github/workflows/desktop-release.yml` alone does not run it: the
+check runs none of that workflow's steps, so actionlint and `tests/test_ci`
+cover it instead. Vitest has no `passWithNoTests`, so a test glob that matches
+nothing fails the job rather than passing it. The manifest's `os: darwin`
 refuses `npm ci` on Linux, so the job uses `npm ci --force --ignore-scripts`:
 enough for the type-check, lint and tests, and it skips the macOS signing
 postinstall and the Electron download. Packaging and signing still need a
