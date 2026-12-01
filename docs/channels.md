@@ -176,7 +176,10 @@ unattended, and `agents_list`, `subagents` and coding agents work there. Anyone
 else's direct message, a group message (yours included), a Slack multi-person DM
 or Slack Connect sender from another workspace, a Telegram edit, a Discord group
 DM, a debounce batch that merged two senders, email, and a turn the gateway
-queued on that session stay as before. Set `owner_dm_mode = "off"` to keep the old behaviour. See
+queued on that session stay as before. Set `owner_dm_mode = "off"` to keep the old behaviour.
+In that chat `/permissions` (`/elevated`) changes the mode for the session, and a
+prompt's **Allow for this session** button stops the asking until `/new` or
+`/reset`; anywhere else `/permissions` is refused. See
 [Your own direct message](approvals-and-permissions.md#your-own-direct-message).
 
 ## Approve Setup Proposals From Chat

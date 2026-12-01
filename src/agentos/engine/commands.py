@@ -198,6 +198,12 @@ def _empty(_envelope: Any, _args: str = "") -> dict[str, Any]:
     return {}
 
 
+def _args(_envelope: Any, args: str = "") -> dict[str, str]:
+    """The text after the command word; the handler reads the session from the route."""
+
+    return {"args": args.strip()}
+
+
 def _tier_hold(tier: str) -> ParamsFactory:
     def factory(envelope: Any, _args: str = "") -> dict[str, str]:
         return {"key": envelope.session_key, "tier": tier}
@@ -457,7 +463,9 @@ _COMMANDS: tuple[CommandDef, ...] = (
         name="/permissions",
         usage="/permissions [mode]",
         description="Show or set the session permission override.",
-        execution={_T: _local("permissions.show")},
+        # In a chat: only your own direct message, capped by permissions.owner_dm_mode
+        # rules (rpc_permissions); anywhere else it answers with a refusal.
+        execution={_T: _local("permissions.show"), _C: _rpc("permissions.chat", _args)},
         aliases=("/elevated",),
         argument_choices=(
             ArgumentChoice("off", "Clear session override; configured default resumes."),

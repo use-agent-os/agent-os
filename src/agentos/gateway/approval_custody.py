@@ -23,6 +23,14 @@ In a group, channel or thread chat that is not enough: the prompt sits where
 every member can see it, so only the person whose message started the turn
 (recorded with the prompt) or a ``setup_approvers`` sender of that channel
 entry may press Approve / Deny. A direct message is unchanged.
+
+"Allow for this session" (:data:`ALLOW_SESSION_ACTION`) is offered only on a prompt
+sent to your own direct message (:func:`record_owner_dm_prompt`), and a press of it
+stands only for that same sender, in that same chat, on that prompt's own session
+(:func:`session_grant_custody`). It approves the prompt and stops the asking for the
+rest of that session, as ``/permissions bypass`` typed there would
+(``chat_permissions``): never above the console's own default, and only that one
+session's key ever reads it.
 """
 
 from __future__ import annotations
@@ -65,6 +73,10 @@ _PROMPT_REQUESTERS: OrderedDict[str, Requester | None] = OrderedDict()
 _CHILD_REQUESTERS: OrderedDict[str, Requester | None] = OrderedDict()
 #: approval id -> (channel entry, chat, sender) of a prompt sent in a proven 1:1 DM.
 _DIRECT_1TO1_PROMPTS: OrderedDict[str, tuple[str, str, str]] = OrderedDict()
+#: approval id -> (channel entry, chat, sender, session) of a prompt in your own DM.
+_OWNER_DM_PROMPTS: OrderedDict[str, tuple[str, str, str, str]] = OrderedDict()
+#: The same, for a prompt whose record was used by a press or dropped by a reset.
+_RETIRED_OWNER_DM_PROMPTS: OrderedDict[str, tuple[str, str, str, str]] = OrderedDict()
 _UNSAFE_NAME = re.compile(r"[^\w .,'()-]", re.UNICODE)
 
 
@@ -134,6 +146,147 @@ def prompted_in_direct_1to1(
 ) -> bool:
     """Whether ``approval_id``'s prompt was sent to this sender's proven 1:1 DM here."""
     return _DIRECT_1TO1_PROMPTS.get(str(approval_id)) == (channel_name, chat_id, sender_id)
+
+
+#: The press that approves and remembers the intent for the prompt's session.
+ALLOW_SESSION_ACTION = "allow_session"
+_PRESS_ACTIONS = frozenset({"approve", "deny", ALLOW_SESSION_ACTION})
+
+
+def parse_approval_press(data: str) -> tuple[str, str] | None:
+    """``(action, approval_id)`` from a button's callback data / value / custom id."""
+    action, separator, approval_id = str(data or "").partition(":")
+    if not separator or not approval_id or action not in _PRESS_ACTIONS:
+        return None
+    return action, approval_id
+
+
+def offers_session_grant(entry: Any) -> bool:
+    """Whether "Allow for this session" may be offered on ``entry``.
+
+    Only a command prompt (``exec`` with a command), as the console's **Always allow**
+    and **Bypass**; a skill command that signs with a hot-wallet key is approved one
+    by one, whatever the session's mode.
+    """
+    params = getattr(entry, "params", None)
+    params = params if isinstance(params, Mapping) else {}
+    return (
+        getattr(entry, "namespace", "") == "exec"
+        and bool(params.get("command"))
+        and not params.get("signing")
+    )
+
+
+def record_owner_dm_prompt(
+    approval_id: str, *, channel_name: str, chat_id: str, sender_id: str, session_key: str
+) -> None:
+    """Record that ``approval_id``'s prompt, raised by ``session_key``, went to your own DM.
+
+    Only the turn of your own direct message calls this, for an approval its own session
+    raised, so this record is what lets a press of "Allow for this session" stand.
+    """
+    if approval_id and channel_name and chat_id and sender_id and session_key:
+        _remember(
+            _OWNER_DM_PROMPTS,
+            str(approval_id),
+            (channel_name, chat_id, sender_id, session_key),
+        )
+
+
+def forget_owner_dm_prompts(session_key: str) -> None:
+    """Drop the records of ``session_key``'s prompts: its conversation started over.
+
+    A prompt from before ``/reset`` may still show "Allow for this session"; without its
+    record a press on it grants nothing (:func:`session_grant_custody`).
+    """
+    for approval_id, recorded in list(_OWNER_DM_PROMPTS.items()):
+        if recorded[3] == session_key:
+            _retire_owner_dm_prompt(approval_id)
+
+
+def _retire_owner_dm_prompt(approval_id: str) -> tuple[str, str, str, str] | None:
+    """Take ``approval_id``'s record, keeping it only to explain a later press."""
+    recorded = _OWNER_DM_PROMPTS.pop(approval_id, None)
+    if recorded is not None:
+        _remember(_RETIRED_OWNER_DM_PROMPTS, approval_id, recorded)
+    return recorded
+
+
+def session_grant_custody(
+    entry: Any, *, channel_name: str, sender_id: str, chat_id: str
+) -> CustodyDecision:
+    """Whether ``sender_id`` may press "Allow for this session" on ``entry`` here.
+
+    All of these hold: the prompt went to your own direct message on this channel entry
+    and chat (:func:`record_owner_dm_prompt`), the presser is the sender it went to and
+    still a ``setup_approvers`` sender of the entry, the approval is the prompt's own
+    session's, and the console would offer **Always allow** on it. A group prompt, a
+    stranger's, a relayed child prompt or a forged callback never qualifies.
+
+    A press by that same sender, in that same chat, on a prompt already answered or
+    from before ``/reset`` is refused as ``inactive``: the prompt, not the presser, is
+    the reason.
+    """
+    params = getattr(entry, "params", None)
+    params = params if isinstance(params, Mapping) else {}
+    own = str(params.get("sessionKey") or "").strip()
+    approval_id = str(getattr(entry, "approval_id", "") or "")
+    recorded = _OWNER_DM_PROMPTS.get(approval_id)
+    if (
+        not own
+        or recorded != (channel_name, chat_id, sender_id, own)
+        or not offers_session_grant(entry)
+        or not is_setup_approver(channel_name, sender_id)
+    ):
+        if recorded is None and _RETIRED_OWNER_DM_PROMPTS.get(approval_id) == (
+            channel_name,
+            chat_id,
+            sender_id,
+            own,
+        ):
+            return CustodyDecision(False, "inactive", own)
+        return CustodyDecision(False, "not-owner-dm", own)
+    return CustodyDecision(True, "owner-dm", own)
+
+
+def resolve_press(queue: Any, entry: Any, action: str) -> None:
+    """Answer ``entry`` for a press custody has already admitted.
+
+    "Allow for this session" approves it, then sets the approval's own session (your
+    direct message's, :func:`session_grant_custody`) to ``bypass`` in
+    ``chat_permissions``, capped at the console's default when the next turn is
+    routed. The approval queue's own per-session mode is left alone: a turn that is
+    not your own direct message falls back to it.
+
+    The prompt's record is used once: any answer takes it. A second press, a replayed
+    callback, or a press after ``/reset`` (:func:`forget_owner_dm_prompts`) finds none,
+    or finds the prompt already answered, and raises ``ValueError`` without granting.
+    """
+    approval_id = str(getattr(entry, "approval_id", "") or "")
+    recorded = _retire_owner_dm_prompt(approval_id)
+    if action != ALLOW_SESSION_ACTION:
+        queue.resolve(approval_id, action == "approve")
+        return
+    params = getattr(entry, "params", None)
+    params = params if isinstance(params, Mapping) else {}
+    session_key = str(params.get("sessionKey") or "")
+    try:
+        answered = queue.get(approval_id).resolved
+    except KeyError:
+        answered = True
+    if recorded is None or recorded[3] != session_key or answered:
+        raise ValueError(f"Approval already resolved: {approval_id}")
+    queue.resolve(approval_id, True)
+    from agentos.gateway.chat_permissions import set_session_mode
+
+    set_session_mode(session_key, "bypass")
+
+
+def press_outcome_text(action: str) -> str:
+    """What the prompt says once it is answered."""
+    if action == ALLOW_SESSION_ACTION:
+        return "Allowed for this session ✅"
+    return "Approved ✅" if action == "approve" else "Denied ❌"
 
 
 def is_setup_approver(channel_name: str, sender_id: str) -> bool:
@@ -258,6 +411,10 @@ def custody_refusal_text(decision: CustodyDecision) -> str:
     if decision.reason == "not-requester":
         who = decision.requester_name or "the person who asked or a setup approver"
         return f"Only {who} can approve this."
+    if decision.reason == "inactive":
+        return "This prompt is no longer active."
+    if decision.reason == "not-owner-dm":
+        return "Only the gateway owner can allow this for the session, in their own chat."
     return "Unauthorized: Approval does not belong to this chat."
 
 
@@ -272,6 +429,7 @@ def log_custody_refusal(decision: CustodyDecision, *, channel: str, approval_id:
 
 
 __all__ = [
+    "ALLOW_SESSION_ACTION",
     "ChannelKey",
     "CustodyDecision",
     "Requester",
@@ -279,13 +437,20 @@ __all__ = [
     "child_requester",
     "custody_refusal_text",
     "display_name",
+    "forget_owner_dm_prompts",
     "has_setup_approvers",
     "note_child_requester",
+    "offers_session_grant",
+    "parse_approval_press",
+    "press_outcome_text",
     "prompt_requester",
     "prompted_in_direct_1to1",
     "record_direct_1to1_prompt",
+    "record_owner_dm_prompt",
     "record_prompt_requester",
     "requester_custody",
+    "resolve_press",
+    "session_grant_custody",
     "log_custody_refusal",
     "parse_channel_session_key",
 ]

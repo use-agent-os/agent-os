@@ -38,6 +38,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   ([#4115](https://github.com/use-agent-os/agent-os/issues/4115)).
 
 ### Added
+- **`/permissions` and "Allow for this session" in your own chat.** In your own direct
+  message on Telegram, Slack and Discord, `/permissions` (and `/elevated`) now works like
+  in the terminal: `bypass`, `on`, `off` (back to `permissions.owner_dm_mode`) and
+  `status`, for that chat session only, never `full` and never above
+  `permissions.default_mode`. Anywhere else (another sender's DM, a group, a channel) it
+  answers with a fixed refusal and changes nothing; before, every chat answered
+  "Unsupported command", although the docs told you to type `/elevated` there. A prompt in
+  your own DM also gets a third button, **Allow for this session**: it approves the
+  command and sets that session to `bypass` (capped the same way), so the rest of the
+  session does not ask. Only you can press it, in that chat, on that prompt; a copied or
+  edited press on any other prompt is refused. Both live in the gateway's memory for that
+  one session and are cleared by `/new`, `/reset` (in the chat, the console or the CLI),
+  deleting the session or a restart. On Slack and Discord `/permissions` also works as the
+  app's native slash command in your own DM with the bot (not in a DM between you and
+  someone else).
+  Groups keep Approve / Deny as before. See
+  [`docs/approvals-and-permissions.md`](docs/approvals-and-permissions.md#your-own-direct-message)
+  ([#4122](https://github.com/use-agent-os/agent-os/issues/4122)).
 - **Schedule team jobs from your own direct message, including for another agent.**
   "Every morning at 8:00 the CMO plans content and assigns it to the team", sent from your
   own direct message, now just works: the in-agent `cron` tool accepts

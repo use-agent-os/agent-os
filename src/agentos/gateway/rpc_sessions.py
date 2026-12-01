@@ -2226,6 +2226,12 @@ async def _handle_sessions_reset(params: dict | None, ctx: RpcContext) -> dict[s
         except Exception as exc:  # noqa: BLE001
             log.warning("sessions.reset.goal_clear_failed", session_key=key, error=str(exc))
 
+    # So does what a chat granted it: a mode ``/permissions`` set, approvals remembered
+    # and "Allow for this session" on prompts still showing, from any surface's reset.
+    from agentos.gateway.chat_permissions import forget_session
+
+    forget_session(key)
+
     turn_runner = ctx.turn_runner
     lock = get_session_lock(turn_runner, key)
 

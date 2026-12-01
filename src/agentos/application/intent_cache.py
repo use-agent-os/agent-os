@@ -824,6 +824,12 @@ class IntentApprovalCache:
         with self._lock:
             self._entries.clear()
 
+    def forget_session(self, session_key: str) -> None:
+        """Drop every grant one session holds, leaving other sessions' intact."""
+        session = _session_scope(session_key)
+        with self._lock:
+            self._entries.discard_where(lambda key, _data: key[0] == session)
+
     def clear_scope(self, scope: str, *, session_key: str | None = None) -> None:
         """Drop every entry whose scope matches, leaving other scopes intact.
 

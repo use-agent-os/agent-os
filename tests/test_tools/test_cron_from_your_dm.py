@@ -457,6 +457,54 @@ async def test_under_bypass_a_job_from_your_dm_may_skip_prompts_like_your_dm(
     assert exec_env.list_pending("exec") == []
 
 
+@pytest.fixture
+def session_bypass():
+    """``/permissions bypass`` (or "Allow for this session") granted in your DM."""
+    from agentos.gateway import chat_permissions
+
+    chat_permissions.set_session_mode(DM_KEY, "bypass")
+    try:
+        yield
+    finally:
+        chat_permissions.forget_session(DM_KEY)
+
+
+async def test_a_session_grant_in_your_dm_does_not_raise_its_jobs(
+    sched, exec_env, session_bypass
+) -> None:
+    # owner_dm_mode stays "on"; only this chat session was raised to bypass.
+    dm = _your_dm("on")
+    assert dm.elevated == "bypass"
+
+    with pytest.raises(ToolError, match="nobody to ask"):
+        await _add_team_job(dm, tool_policy={"delegation": True, "elevated": "bypass"})
+    added = await _add_team_job(dm)
+    current = await _add_team_job(dm, agent_id=None, session_target="current")
+
+    for job_id in (added["job_id"], current["job_id"]):
+        job = await sched.get_job(job_id)
+        assert job.tool_policy["elevated"] == "off"
+        assert job.tool_policy[CRON_REQUESTER_KEY] == CRON_OWNER_DM_REQUESTER
+        runs = [
+            _run_ctx(job, mode="on"),
+            _runtime_run_ctx(job, mode="on"),
+            # Even a run on the very session that holds the grant.
+            tool_context_from_envelope(
+                build_cron_route_envelope(
+                    job, session_key=DM_KEY, agent_id=payload_agent_id(job.payload)
+                ),
+                default_elevated="bypass",
+                owner_dm_mode="on",
+            ),
+        ]
+        for run in runs:
+            assert run.elevated is None
+            assert not _offered(run, "exec_command")
+            with pytest.raises(UnsupportedSurfaceError, match="unattended"):
+                await _warned_command(run)
+    assert exec_env.list_pending("exec") == []
+
+
 def test_the_cap_follows_your_dm_and_your_console() -> None:
     assert owner_dm_cron_elevation("bypass", "bypass") == "bypass"
     assert owner_dm_cron_elevation("bypass", "full") == "bypass"

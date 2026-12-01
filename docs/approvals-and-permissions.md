@@ -74,8 +74,46 @@ Your direct message never runs above your console: the elevation is capped at
 `permissions.default_mode`, so with `agentos sandbox on` (`default_mode = "off"`)
 it runs sandboxed like the console does (so it cannot start a coding agent, and
 the work it starts stays sandboxed). `full` is not offered. A session `/elevated`
-mode left on that chat's session never lifts it: it runs at exactly the mode
-above.
+mode the console left on that chat's session never lifts it: it runs at exactly
+the mode above, or at the one you set from the chat itself (below).
+
+**Changing it from the chat.** In your own direct message you can change the
+mode for that chat session, the way `/permissions` does in the terminal:
+
+```text
+/permissions            # or /permissions status: what this chat runs at now
+/permissions bypass     # stop asking in this session
+/permissions on         # ask again for each warned command
+/permissions off        # clear the session's mode: owner_dm_mode applies again
+```
+
+`/elevated` is the same command. The same caps apply: `on` or `bypass` only
+(`/permissions full` is refused in a chat), never above
+`permissions.default_mode`, so with the sandbox on the chat still runs sandboxed
+and the reply says the mode was capped. Each change also forgets the approvals
+this session remembered. The mode lives in the gateway's memory for that one
+session: `/new`, `/reset` (`/clear`), a reset of that session from the console
+or the CLI, deleting the session or a restart clears it, and it is never written
+to your config. A reset also takes **Allow for this session** off the prompts
+from before it: a press on one of those grants nothing, and neither does a
+second press on a prompt already answered; either way it says "This prompt is no
+longer active." In any other chat (someone else's
+direct message, a group, a channel, a thread) `/permissions` and `/elevated`
+answer "/permissions works only in your own direct message with this bot" and
+change nothing.
+
+A prompt in your own direct message also has a third button, **Allow for this
+session**, when your console default allows `bypass`. Pressing it approves the
+command and sets that chat session to `bypass`, as `/permissions bypass` would:
+the rest of the session does not ask, until `/permissions on`, `/new` or
+`/reset`. A session at `bypass`, set either way, also gets [setup changes
+applied at once](agents.md#applied-at-once), as with `owner_dm_mode = "bypass"`;
+changes only the console may decide still wait. Only you can press it, in that
+chat, on that prompt: a press from
+anyone else, from another chat, or on a prompt that never showed the button (a
+group's, a stranger's, a subagent's relayed prompt, a signing command) is
+refused, even with the button's data copied. Groups keep **Approve** /
+**Deny** for the requester and setup approvers, as before.
 
 With the mode `on` or `bypass`, your own direct message also gets what only the
 console had: `agents_list` and `subagents`, the [`session_access`](configuration.md#session-access-and-per-agent-skills)
@@ -98,6 +136,13 @@ gateway admits the message, never from what the message says:
     is type 3; when the type is not known yet the gateway asks Discord once, and if
     that fails the message is not yours and that chat is not asked again for a
     minute), not from a bot or a webhook;
+  - the app's native `/permissions` slash command on Slack or Discord: the same
+    proof, and the conversation must be the bot's own DM with you, not a DM
+    between you and someone else. On Slack the `D` conversation must be the one
+    your messages to the bot came from, or the one `conversations.open` returns
+    for you (asked once, then remembered; if it fails, it is not yours). On
+    Discord the interaction context must be the bot's DM (a user-installed app's
+    command in a DM between two people is not);
 
   a group, a channel, a thread or anything the adapter cannot prove is not;
 - one sender: a debounce window that merged messages from two people is not
@@ -128,7 +173,10 @@ Such a job runs unattended, with nobody to press Approve, so it never runs above
 what your direct message may do without asking: with `owner_dm_mode = "on"` it is
 not elevated at all (no shell, so a warned command is refused, never run), and
 only with `"bypass"` (and a console default of `bypass` or `full`) may it be
-elevated to `bypass`. The cap is checked again at every run. Scripts stay
+elevated to `bypass`. The cap is checked again at every run. It follows
+`owner_dm_mode`, not the chat session's own mode: `/permissions bypass` or
+**Allow for this session** neither lets you elevate a job nor raises one already
+scheduled. Scripts stay
 console-only. Only the turn you start in your direct message gets this: a console
 turn your direct message queued, and anything that turn queues in turn, is still
 recorded as started from your direct message and keeps the chat rules (not
@@ -170,7 +218,8 @@ the project would be unacceptable.
 ## Interactive Approvals
 
 Interactive chat surfaces can pause sensitive tool calls for a human decision.
-The terminal chat supports:
+The terminal chat supports (`/permissions` also works in your own direct
+message with the bot, see [Changing it from the chat](#your-own-direct-message)):
 
 ```text
 /approvals
@@ -356,6 +405,9 @@ approval dialog. Beyond that:
   that chat, a child session to its parent's chat, and the shared main DM
   session to the chat it last delivered to. A paired sender cannot resolve a
   prompt that belongs to the web console, the desktop or another chat.
+  **Allow for this session** stands only for you, in your own direct message,
+  on a prompt that chat's own session raised, once, and not after the session
+  was reset.
 
 ## Sandbox Posture
 
