@@ -131,8 +131,10 @@ live in the editor.
 
 Like every gateway-backed command, `agentos flows` connects to
 `AGENTOS_GATEWAY_URL`, else the port in the file `AGENTOS_GATEWAY_CONFIG_PATH`
-names, else `ws://localhost:18791/ws`; `AGENTOS_STATE_DIR` alone does not
-move it (point `AGENTOS_GATEWAY_URL` at a gateway on another port).
+names, else the port in the config the gateway itself loads (`./agentos.toml`,
+else `config.toml` in the state directory), else `ws://localhost:18791/ws`. A
+`gateway run --port` override is not written anywhere, so point
+`AGENTOS_GATEWAY_URL` at a gateway started that way.
 
 Running a flow spends money, so `flows run` and `flows stop` are the user's
 actions: from an agent's shell (an agent-bound connection) the gateway refuses
