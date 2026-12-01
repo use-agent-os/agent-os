@@ -48,6 +48,66 @@ implications. Starting subagents from a cron job is a separate, per-job opt-in (
 off by default) that never raises the tools or elevation the job or its subagents get; see
 [`scheduling.md`](scheduling.md#delegate-to-subagents).
 
+## Your Own Direct Message
+
+A direct message you send the bot on Telegram, Slack or Discord counts as you,
+the way your console does, when the channel entry lists your user id in
+`setup_approvers` (see [`channels.md`](channels.md#your-own-direct-message)).
+`permissions.owner_dm_mode` decides how much it may do:
+
+```toml
+[permissions]
+owner_dm_mode = "on"   # "on" (default) | "bypass" | "off"
+```
+
+| `owner_dm_mode` | A warned command (`rm`, `pip install`, a write outside the workspace) |
+| --- | --- |
+| `on` (default) | asks: the chat gets the prompt with **Approve** / **Deny** buttons, and your press comes back as your next message, which carries on |
+| `bypass` | runs without asking; the sensitive-path floor still applies |
+| `off` | fails with "requires human approval, but this run is unattended", as in anyone else's chat |
+
+Your direct message never runs above your console: the elevation is capped at
+`permissions.default_mode`, so with `agentos sandbox on` (`default_mode = "off"`)
+it runs sandboxed like the console does. `full` is not offered.
+
+With the mode `on` or `bypass`, your own direct message also gets what only the
+console had: `agents_list` and `subagents`, the [`session_access`](configuration.md#session-access-and-per-agent-skills)
+exemptions, coding agents (ACP harnesses; their permission prompts arrive in the
+same chat as buttons) and, with `bypass`, [setup changes applied at
+once](agents.md#applied-at-once). Changes only the console may decide still wait
+for the console.
+
+**What counts as your own direct message.** All of these, judged when the
+gateway admits the message, never from what the message says:
+
+- a one-to-one chat: the adapter marks it as not a group and the session key is a
+  direct one (a Slack multi-person DM, a group, a channel or a thread is not);
+- one sender: a debounce window that merged messages from two people is not
+  anyone's own request;
+- that sender is listed in `setup_approvers` of **that** channel entry (a listing
+  on another bot does not count) and the channel admitted them (paired, or in
+  `allowed_user_ids`);
+- a platform that names the sender itself: Telegram, Slack or Discord. An email
+  `From` is whatever the message says, so email never counts;
+- the turn is not work another turn started (it inherited no authority ceiling).
+
+A turn the gateway queues on your direct-message session itself (a wake after a
+subagent or background command, a goal continuation, a `sessions_send` from
+another session) is never your own message: it runs as before, unattended.
+
+**Work it starts.** A subagent, a `sessions_send` or a coding agent your direct
+message starts records you as the requester, the same as console work: a turn it
+sends to your console session is still yours. The ceiling of the turn that
+started it still applies (tools, elevation, sandbox, workspace lockdown and
+write-deny globs). A scheduled job you create from the chat keeps the chat rules
+for now (not elevated, no scripts, no delegation): your direct message asks
+before each warned command, and a job would run them later with nobody asked.
+
+**Who can change it.** `setup_approvers` and `permissions.owner_dm_mode` are
+yours alone: an agent's config write, or a console that has not proved it is
+you, is refused both. To keep a listed approver's direct message as it was
+before, set `owner_dm_mode = "off"`.
+
 ## Workspace Containment
 
 Set a workspace for file and shell work:
@@ -203,7 +263,8 @@ How a harness prompt is answered depends on `[acp].permission_mode`:
 | `deny-all` | Everything is rejected without asking. |
 
 A spawn may pick a stricter mode than the configured one, never a looser one.
-When nobody can answer (an unattended cron or channel run), `ask` follows
+When nobody can answer (an unattended cron run, or a chat that is not
+[your own direct message](#your-own-direct-message)), `ask` follows
 `[acp].non_interactive_permissions`: `fail` (default) ends the harness turn
 with `ACP_PERMISSION_PROMPT_UNAVAILABLE`, `deny` rejects the prompt and lets
 the harness continue. Questions are always declined when nobody can answer.

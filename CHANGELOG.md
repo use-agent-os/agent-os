@@ -30,6 +30,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   ([#4115](https://github.com/use-agent-os/agent-os/issues/4115)).
 
 ### Added
+- **Your own direct message counts as you.** On Telegram, Slack and Discord, a direct
+  message from one sender listed in that channel entry's `setup_approvers` (admitted by the
+  channel, not a merged batch of several senders, not work another turn started) now gets
+  your console's trust: a warned command (`rm`, `pip install`, a write outside the
+  workspace) asks with **Approve** / **Deny** buttons in that chat instead of failing as
+  unattended, `agents_list`, `subagents` and ACP harnesses work there (harness prompts
+  arrive as buttons in the chat), and the work it starts counts as started by you, under
+  the same ceilings. New `permissions.owner_dm_mode` = `"on"` (default, asks) |
+  `"bypass"` (does not ask; also lets your DM's setup requests apply at once) | `"off"`.
+  It never runs above `permissions.default_mode`, and cron jobs created from the chat keep
+  the chat rules. **If you listed someone in `setup_approvers` only to approve setup
+  cards, their direct message now gets this trust too: list only yourself, or set
+  `owner_dm_mode = "off"` to keep the old behaviour.** Groups, other senders' DMs, email,
+  and queued or woken turns are unchanged; `requiresConsole` proposals still wait for the
+  console, and an agent or an unproved console cannot change `setup_approvers` or
+  `owner_dm_mode`. See
+  [`docs/approvals-and-permissions.md`](docs/approvals-and-permissions.md#your-own-direct-message)
+  ([#4121](https://github.com/use-agent-os/agent-os/issues/4121)).
 - **A scheduled job can delegate to subagents.** `agentos cron add --delegation` (off by
   default, `agent_turn` jobs only) lets a cron turn start subagents with `sessions_spawn` and
   wait for them, so a coordinator and its team can run on a schedule, or a job can have an

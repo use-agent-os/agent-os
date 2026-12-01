@@ -2139,6 +2139,7 @@ agentos sandbox reset
 - `agentos sandbox full`: Disables runtime sandboxing and skips approval and sensitive-path gates (`permissions.default_mode = "full"`).
 - Neither mode answers a skill signing prompt: a bundled skill command that signs with its hot-wallet key and moves funds always waits for you (see [Skill signing prompts](approvals-and-permissions.md#skill-signing-prompts)).
 - `agentos sandbox reset`: Resets sandbox posture to AgentOS defaults (`bypass`).
+- Your own direct message (a sender in a channel entry's `setup_approvers`) follows `permissions.owner_dm_mode` (`on` default, `bypass`, `off`), never above `permissions.default_mode`: `agentos config set permissions.owner_dm_mode off` keeps it unattended like any other chat. See [Your own direct message](approvals-and-permissions.md#your-own-direct-message).
 
 Pass `--config <path>` to target an explicit configuration file. Changes require a gateway restart (`agentos gateway restart`) to apply to running processes.
 

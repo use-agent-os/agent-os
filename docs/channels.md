@@ -166,6 +166,18 @@ any config write (`config.set` / `patch` / `apply`, `onboarding.channel.upsert`)
 that adds an id to a channel's `allowed_user_ids`. It may still deny, revoke,
 or remove ids.
 
+## Your Own Direct Message
+
+A direct message from a sender listed in the channel entry's `setup_approvers`
+(below) is your own, the way the console is: on Telegram, Slack and Discord it
+runs with `permissions.owner_dm_mode` (default `"on"`), so a warned command asks
+with **Approve** / **Deny** buttons in that chat instead of failing as
+unattended, and `agents_list`, `subagents` and coding agents work there. Anyone
+else's direct message, a group message (yours included), a debounce batch that
+merged two senders, email, and a turn the gateway queued on that session stay as
+before. Set `owner_dm_mode = "off"` to keep the old behaviour. See
+[Your own direct message](approvals-and-permissions.md#your-own-direct-message).
+
 ## Approve Setup Proposals From Chat
 
 An agent that is asked to set up agents or routes files a *setup proposal* (see
@@ -177,7 +189,9 @@ It is off until you list who may approve.
 Set `setup_approvers` on the channel entry: the platform user ids of the people
 who may approve or deny. Empty (the default) means no approval from that
 channel. It is your setting: an agent's config write cannot add, remove or change
-an approver (the same rule as `agent_id` or `api_base`).
+an approver (the same rule as `agent_id` or `api_base`). A listed sender's direct
+message on Telegram, Slack or Discord is also treated as yours
+([Your own direct message](#your-own-direct-message)), so list only yourself.
 
 ```toml
 [[channels.channels]]
