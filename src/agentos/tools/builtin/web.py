@@ -16,12 +16,12 @@ from agentos.env import trust_env as _trust_env
 from agentos.redact import credential_text_marker, secret_header_marker, secret_literal_marker
 from agentos.sandbox.integration import sandboxed
 from agentos.search.types import SearchProviderError, SearchResult
+from agentos.tools.builtin.filesystem import gate_confined_write
 from agentos.tools.path_policy import reject_foreign_host_path
 from agentos.tools.registry import tool
 from agentos.tools.ssrf import assert_not_gateway_endpoint, assert_not_metadata_endpoint
 from agentos.tools.ssrf_client import ssrf_guarded_client, validate_agent_http_address
 from agentos.tools.types import ToolError, UnsupportedURLSchemeError, current_tool_context
-from agentos.tools.builtin.filesystem import gate_confined_write
 from agentos.tools.write_tracking import record_workspace_file_write
 
 

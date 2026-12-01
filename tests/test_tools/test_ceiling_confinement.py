@@ -539,6 +539,10 @@ async def test_sandbox_unavailable_refuses_processes_and_writes(
 
     write = await _call(child, "write_file", path="notes.txt", content="x")
     assert write.is_error and "sandbox is off" in str(write.content)
+    (tmp_path / "existing.txt").write_text("before")
+    edit = await _call(child, "edit_file", path="existing.txt", old_text="before", new_text="after")
+    assert edit.is_error and "sandbox is off" in str(edit.content)
+    assert (tmp_path / "existing.txt").read_text() == "before"
     patch = await _call(
         child,
         "apply_patch",
@@ -576,6 +580,29 @@ async def test_a_sandboxed_ceiling_runs_the_child_under_the_backend(
     result = await _call(child, "exec_command", command="echo hi")
     assert not result.is_error, result.content
     assert ran == [("sh", "-lc", "echo hi")]
+
+    # background_process and execute_code go through the backend too.
+    from agentos.tools.builtin import code_exec
+
+    monkeypatch.setattr(code_exec, "run_under_backend", _backend)
+    started: list[tuple[str, ...]] = []
+
+    async def _sandboxed_background(*, runtime: Any, request: Any) -> Any:
+        started.append(tuple(request.argv))
+        raise ToolError("stopped before spawning (test)")
+
+    async def _host(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("started on the host")
+
+    monkeypatch.setattr(shell, "_spawn_sandboxed_background_process", _sandboxed_background)
+    monkeypatch.setattr(shell.asyncio, "create_subprocess_shell", _host)
+    background = await _call(child, "background_process", command="sleep 1")
+    assert "stopped before spawning" in str(background.content)
+    assert started == [("sh", "-lc", "sleep 1")]
+
+    code = await _call(child, "execute_code", code="print(1)")
+    assert not code.is_error, code.content
+    assert ran[-1][1:] == ("-c", "print(1)")
 
 
 async def test_inherited_lockdown_confines_writes_and_fails_closed_without_a_workspace(
