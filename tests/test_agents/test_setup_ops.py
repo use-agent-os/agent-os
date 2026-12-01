@@ -17,7 +17,7 @@ from agentos.agents.setup_ops import (
     parse_operations,
     rollback_seeded,
 )
-from agentos.agents.setup_schema import OPERATION_NAMES, ROLE_NAMES
+from agentos.agents.setup_schema import MAX_TEAM_ROLES, OPERATION_NAMES, ROLE_NAMES
 from agentos.gateway.config import GatewayConfig
 
 MAIN = Requester(agent_id="main", session_key="agent:main:chat", caller_kind="agent")
@@ -74,7 +74,8 @@ def test_every_operation_parses_in_normalized_form() -> None:
 
 def test_operation_names_and_roles_match_the_registry_and_role_templates() -> None:
     assert ROLE_NAMES == agent_roles.ROLE_NAMES
-    assert "agent.create" in OPERATION_NAMES and len(OPERATION_NAMES) == 6
+    assert MAX_TEAM_ROLES == agent_roles.MAX_TEAM_ROLES
+    assert "agent.create" in OPERATION_NAMES and len(OPERATION_NAMES) == 7
 
 
 @pytest.mark.parametrize(

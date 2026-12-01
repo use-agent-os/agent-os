@@ -1769,7 +1769,7 @@ agentos agents bindings [--agent ops] [--json]     # in the order they are tried
 agentos agents list --bindings
 agentos agents list --tree [--json]                # team members under their coordinator
 agentos agents add research --role researcher      # seed a bundled role (never overwrites files)
-agentos agents team create [--prefix P] [--coordinator ID] [--workspace-root DIR] [--non-interactive] [--json]
+agentos agents team create [--prefix P] [--coordinator ID] [--roles roles.toml] [--workspace-root DIR] [--non-interactive] [--json]
 agentos agents unbind --agent ops --channel slack --team T012345   # exact match
 agentos agents unbind --index 2 [--agent ops --channel slack ...]  # one rule by #
 agentos agents unbind --agent ops --all
@@ -1791,8 +1791,16 @@ writer and reviewer in one config write, all ids checked first, with their
 workspaces; the coordinator gets `allow_agents = [the three specialists]` and
 `delegation_mode = "prefer"`, the specialists `allow_agents = []`. A taken id
 exits 2 and changes nothing; a failed write removes the workspaces it created.
-`--prefix P` makes the ids `P-coordinator`, `P-researcher`, ...; `--coordinator`
-names the coordinator; without `--non-interactive` (or `--json`) it asks first.
+`--prefix P` makes the ids `P-coordinator`, `P-researcher`, ... (a prefix of at
+most 40 characters, each id at most 64); `--coordinator` names the coordinator; without `--non-interactive` (or `--json`) it asks first.
+`--roles FILE` creates your own roles instead of the preset: a TOML file of
+`[[roles]]` tables (`id`, `name`, `description`, `persona`, `instructions`,
+`skills`, `model`, `avatar`; 2 to 12 roles) and an optional top-level
+`coordinator` (a role id; `--coordinator` wins; default the first role). The
+coordinator may hand work to every other role. The file is checked as the
+`team.create` change from chat is (safe ids, 8 KB per persona or instructions,
+no credentials, installed skills only); anything wrong exits 2 and writes
+nothing. Read: [`agents.md#custom-roles`](agents.md#custom-roles)
 Agent entries record `created_via` (`operator`, or `template` for `--role` and
 the preset) and `created_by`. `agents add`, `delete`, `bind`, `unbind` and
 `team create` exit 2 when run from inside an agent's own session; `list` and
@@ -1929,8 +1937,11 @@ those that are), `setup.approver_required` (several approvers, none named;
 `requiresConsole` is set when the proposal is filed, from its typed operations and the
 config (not from the agent's words), and is part of the content hash. It is `true`
 when an operation widens `session_access`, or when the requesting agent is the target
-of `agent.set` or `binding.add`/`binding.remove`, or is named in an `allow_agents`
-list being set: an agent changing its own access or routing. Chat channels show such a
+of `agent.set`, `binding.add`/`binding.remove` or `agent.persona.set`, or is named in
+an `allow_agents` list being set: an agent changing its own access, routing or persona.
+It is also `true` for any `agent.persona.set` on an agent that existed before the
+proposal, with or without `overwrite`, since `AGENTS.md` and `SOUL.md` are its system
+prompt even when written for the first time. Chat channels show such a
 proposal without buttons and refuse presses and codes for it; the console decides it. Not a refusal but a proposal result: `interrupted` in
 `result.error.code` (see below).
 

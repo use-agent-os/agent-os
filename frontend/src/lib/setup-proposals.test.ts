@@ -6,7 +6,9 @@ import {
   hasSensitiveLines,
   flattenValue,
   formatCountdown,
+  isEmojiAvatar,
   operationLines,
+  teamRoles,
   proposalIdFromToolResult,
   proposalsForSession,
   proposalView,
@@ -95,6 +97,8 @@ describe('operations, risks, edit', () => {
     expect(lines[0]).toEqual({
       op: 'team.create',
       fields: [{ key: 'prefix', value: 'research', written: true }],
+      roles: [],
+      texts: [],
     })
     expect(lines[1]!.fields.map((f) => f.key)).toEqual([
       'agent_id',
@@ -115,6 +119,82 @@ describe('operations, risks, edit', () => {
       role: false,
       model: true,
     })
+  })
+
+  it("lists a custom team's roles apart, coordinator first, and never as chips", () => {
+    const persona = 'Brand-first.\nDecisive.'
+    const [op] = operationLines([
+      {
+        op: 'team.create',
+        prefix: 'acme',
+        coordinator: 'cmo',
+        roles: [
+          { id: 'seo', name: 'SEO', skills: ['seo-audit'], avatar: 'https://example.com/a.png' },
+          { id: 'cmo', name: 'CMO', persona, model: 'm', avatar: '📣' },
+        ],
+      },
+    ])
+    expect(op!.fields).toEqual([
+      { key: 'prefix', value: 'acme', written: true },
+      { key: 'coordinator', value: 'cmo', written: true },
+    ])
+    expect(op!.roles.map((r) => [r.id, r.lead])).toEqual([
+      ['cmo', true],
+      ['seo', false],
+    ])
+    expect(op!.roles[0]).toMatchObject({ name: 'CMO', persona, model: 'm', avatar: '📣' })
+    expect(op!.roles[1]).toMatchObject({ skills: ['seo-audit'], persona: null })
+    expect(isEmojiAvatar('📣')).toBe(true)
+    expect(isEmojiAvatar('https://example.com/a.png')).toBe(false)
+    for (const emoji of [
+      '🛠️',
+      '1\ufe0f\u20e3',
+      '#\ufe0f\u20e3',
+      '👍🏽',
+      '👩\u200d💻',
+      '🇫🇷',
+      '©️',
+      '‼️',
+    ]) {
+      expect(isEmojiAvatar(emoji)).toBe(true)
+    }
+    for (const text of [
+      'Привет',
+      '\u202e\u202e',
+      '📣\u2028é',
+      '📣\u0085',
+      '📣 📣',
+      '\u200b📣',
+      '\u200d\ufe0f',
+      '1\u20e3a',
+      '1',
+      '📣'.repeat(9),
+      '',
+      // Tags spelling "hi" after a pictograph: invisible text, not a flag.
+      '📣\u{e0068}\u{e0069}',
+      '\u{1f3f4}\u{e0067}\u{e0062}',
+      '⃣',
+      '📣⃣',
+      '️📣',
+    ]) {
+      expect(isEmojiAvatar(text)).toBe(false)
+    }
+    // Scotland: the black flag, tags "gbsct", the cancel tag.
+    expect(isEmojiAvatar('\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}')).toBe(
+      true,
+    )
+    // Without a coordinator named, the first role leads.
+    const [first] = teamRoles({ op: 'team.create', roles: [{ id: 'a' }, { id: 'b' }] })
+    expect(first).toMatchObject({ id: 'a', name: 'a', lead: true })
+    expect(teamRoles({ op: 'team.create', prefix: 'x' })).toEqual([])
+  })
+
+  it("keeps an agent.persona.set's persona and instructions out of the chips, in full", () => {
+    const [op] = operationLines([
+      { op: 'agent.persona.set', agent_id: 'ops', persona: 'Dry humour.', overwrite: true },
+    ])
+    expect(op!.fields.map((f) => f.key)).toEqual(['agent_id', 'overwrite'])
+    expect(op!.texts).toEqual([{ key: 'persona', text: 'Dry humour.' }])
   })
 
   it('finds sensitive settings in a diff block, not harmless ones', () => {

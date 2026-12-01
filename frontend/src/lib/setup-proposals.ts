@@ -147,6 +147,21 @@ export function rawDiff(changes: readonly SetupChange[]): string {
 
 // ── operations, risks, affected ──────────────────────────────────────────────
 
+/** One custom role of a `team.create`, as the card shows it. */
+export interface TeamRole {
+  id: string
+  name: string
+  description: string | null
+  persona: string | null
+  instructions: string | null
+  skills: string[] | null
+  model: string | null
+  /** An emoji, an https URL or a workspace path: always shown as text, never loaded. */
+  avatar: string | null
+  /** The coordinator: it may hand work to every other role. */
+  lead: boolean
+}
+
 export interface OperationLine {
   op: string
   /**
@@ -155,6 +170,79 @@ export interface OperationLine {
    * (`role` only seeds files in the workspace): it must not read as a setting.
    */
   fields: Array<{ key: string; value: string; written: boolean }>
+  /** A custom team's roles, coordinator first (empty for every other operation). */
+  roles: TeamRole[]
+  /** Long seed-file text (`persona`, `instructions`) shown folded, in full, not as chips. */
+  texts: Array<{ key: string; text: string }>
+}
+
+/** Fields shown in their own block rather than as chips: a list of roles, a seed file's text. */
+const BLOCK_FIELDS = new Set(['roles', 'persona', 'instructions'])
+
+function text(value: unknown): string | null {
+  return typeof value === 'string' && value !== '' ? value : null
+}
+
+/** The custom roles of a `team.create`, coordinator first; `[]` for the preset team. */
+export function teamRoles(operation: SetupOperation): TeamRole[] {
+  if (operation.op !== 'team.create' || !Array.isArray(operation.roles)) return []
+  const roles = operation.roles.filter(
+    (r): r is Record<string, unknown> => typeof r === 'object' && r !== null,
+  )
+  const leadId = text(operation.coordinator) ?? text(roles[0]?.id)
+  const all = roles.map((r): TeamRole => ({
+    id: text(r.id) ?? '?',
+    name: text(r.name) ?? text(r.id) ?? '?',
+    description: text(r.description),
+    persona: text(r.persona),
+    instructions: text(r.instructions),
+    skills: Array.isArray(r.skills) ? r.skills.map(String) : null,
+    model: text(r.model),
+    avatar: text(r.avatar),
+    lead: text(r.id) === leadId,
+  }))
+  return [...all.filter((r) => r.lead), ...all.filter((r) => !r.lead)]
+}
+
+const KEYCAP = '\u20e3'
+/** A keycap is only ever 0-9, # or *, an optional VS16, then the keycap mark. */
+const KEYCAP_SEQUENCE = /[0-9#*]\ufe0f?\u20e3/gu
+/** Tag characters only spell a subdivision flag: the black flag, tags, the cancel tag. */
+const FLAG_SEQUENCE = /\u{1f3f4}[\u{e0020}-\u{e007e}]+\u{e007f}/gu
+const TAGS = /[\u{e0020}-\u{e007f}]/u
+/** A pictograph: a symbol, or one of the emoji Unicode files as punctuation. */
+const PICTOGRAPH = /^[\p{So}\u203c\u2049\u3030\u303d]$/u
+/** What only shapes an emoji: a skin tone, VS16, a mark, the joiner. */
+const EMOJI_PART = /^[\p{Sk}\p{Mn}\p{Me}\u200d]$/u
+
+/**
+ * Whether an avatar is one short emoji (sequence) to draw rather than a URL, a path or text.
+ * The same rule as the gateway's `is_emoji_avatar`: it starts with a pictograph, the rest is
+ * only what emoji sequences are built from, ASCII only as a keycap's base (1️⃣), the keycap
+ * mark only after one, and tag characters only inside a subdivision flag.
+ */
+export function isEmojiAvatar(avatar: string): boolean {
+  const chars = [...avatar]
+  const [first] = chars
+  if (first === undefined || chars.length > 8 || EMOJI_PART.test(first)) return false
+  let keycaps = 0
+  const rest = avatar
+    .replace(KEYCAP_SEQUENCE, () => {
+      keycaps += 1
+      return ''
+    })
+    .replace(FLAG_SEQUENCE, '\u{1f3f4}')
+  if (TAGS.test(rest)) return false
+  let pictograph = keycaps > 0
+  for (const c of rest) {
+    if (c < '\u0080' || c === KEYCAP) return false
+    if (PICTOGRAPH.test(c)) {
+      pictograph = true
+    } else if (!EMOJI_PART.test(c)) {
+      return false
+    }
+  }
+  return pictograph
 }
 
 /** Operations whose fields are checked against the exact changes (the rest are shown as filed). */
@@ -169,15 +257,27 @@ export function operationLines(
     for (const v of flattenValue(c.after).values()) inChanges.add(v)
     for (const v of flattenValue(c.before).values()) inChanges.add(v)
   }
-  return operations.map(({ op, ...rest }) => ({
-    op,
-    fields: [...flattenValue(rest)].map(([key, value]) => ({
-      key,
-      value,
-      written:
-        !CHECKED_OPS.has(op) || changes.length === 0 || key === 'agent_id' || inChanges.has(value),
-    })),
-  }))
+  return operations.map((operation) => {
+    const { op, ...rest } = operation
+    const chips = Object.fromEntries(Object.entries(rest).filter(([k]) => !BLOCK_FIELDS.has(k)))
+    return {
+      op,
+      fields: [...flattenValue(chips)].map(([key, value]) => ({
+        key,
+        value,
+        written:
+          !CHECKED_OPS.has(op) ||
+          changes.length === 0 ||
+          key === 'agent_id' ||
+          inChanges.has(value),
+      })),
+      roles: teamRoles(operation),
+      texts: (['persona', 'instructions'] as const).flatMap((key) => {
+        const value = text(rest[key])
+        return value === null ? [] : [{ key, text: value }]
+      }),
+    }
+  })
 }
 
 /** Settings that widen what an agent can do or reach: a new agent's block must not hide them. */
@@ -220,12 +320,17 @@ export function autoApplied(proposal: SetupProposal): AutoApplied | null {
   return { origin: by.origin ?? null }
 }
 
-/** Whether Undo is offered: an applied, ordinary proposal nobody undid yet. */
+/**
+ * Whether Undo is offered: an applied, ordinary proposal nobody undid yet that changed some
+ * config. One that only wrote an agent's workspace files (`agent.persona.set`) has no Undo:
+ * the gateway refuses it, since undoing would change nothing.
+ */
 export function canUndo(proposal: SetupProposal): boolean {
   return (
     proposal.status === 'applied' &&
     (proposal.kind ?? 'proposal') === 'proposal' &&
-    !proposal.revertedBy
+    !proposal.revertedBy &&
+    proposal.changes.length > 0
   )
 }
 

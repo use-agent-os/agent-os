@@ -28,11 +28,12 @@ SKILL = Path(__file__).parents[2] / "src/agentos/skills/bundled/agentos/SKILL.md
 PROPOSER = {"agent_id": "main", "session_key": "agent:main:chat-1", "caller_kind": "agent"}
 OPERATOR = sp.Decider(conn_id="operator", surface="control")
 
-#: The three requests the issue names, as the examples must cover them.
+#: The requests the examples must cover (a custom team since #4124).
 REQUIRED_REQUESTS = (
     "research team and route my telegram work group",
     "writer only the docs skills",
     "coordinator delegate to the reviewer",
+    "marketing company",
 )
 
 
@@ -64,10 +65,10 @@ def _schema() -> dict[str, Any]:
     }
 
 
-def test_the_skill_has_four_to_six_worked_examples_covering_the_named_requests() -> None:
+def test_the_skill_has_four_to_seven_worked_examples_covering_the_named_requests() -> None:
     requests = [request.lower() for request, _ in EXAMPLES]
 
-    assert 4 <= len(EXAMPLES) <= 6
+    assert 4 <= len(EXAMPLES) <= 7
     for needle in REQUIRED_REQUESTS:
         assert any(needle in request for request in requests), needle
 

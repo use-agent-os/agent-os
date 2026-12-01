@@ -72,6 +72,43 @@ describe('a pending card', () => {
     expect(within(diff).getByLabelText('After')).toBeInTheDocument()
   })
 
+  it("lists a custom team's roles, coordinator first, with each persona folded in full", async () => {
+    standing(true)
+    const persona = '<b>Brand-first</b>\nand decisive.'
+    mount(
+      makeProposal({
+        operations: [
+          {
+            op: 'team.create',
+            prefix: 'acme',
+            roles: [
+              { id: 'cmo', name: 'CMO', persona, model: 'm-large', avatar: '📣' },
+              { id: 'seo', name: 'SEO', skills: ['seo-audit'], avatar: 'https://x.test/a.png' },
+            ],
+          },
+        ],
+      }),
+    )
+    const roles = screen.getByRole('list', { name: 'Roles of the new team' })
+    const items = within(roles).getAllByRole('listitem')
+    expect(items.map((li) => li.querySelector('strong')?.textContent)).toEqual(['CMO', 'SEO'])
+    expect(within(items[0]!).getByText('Coordinator')).toBeInTheDocument()
+    expect(within(items[0]!).getByText('📣')).toBeInTheDocument()
+    expect(within(items[1]!).getByText('seo-audit', { exact: false })).toBeInTheDocument()
+    // An avatar URL is text, never an image the card loads.
+    expect(
+      within(items[1]!).getByText('https://x.test/a.png', { exact: false }),
+    ).toBeInTheDocument()
+    expect(roles.querySelector('img[src^="https://x.test"]')).toBeNull()
+    // The persona is the agent's text: folded, plain, whole.
+    const folded = within(items[0]!).getByText('Persona (SOUL.md)').closest('details')!
+    expect(folded.open).toBe(false)
+    expect(folded.querySelector('.sp-seed-text')?.textContent).toBe(persona)
+    expect(folded.querySelector('b')).toBeNull()
+    // No chip repeats a role field.
+    expect(screen.queryByText(/roles\[0\]/)).toBeNull()
+  })
+
   it('counts down every second and turns urgent in the last minutes', async () => {
     standing(true)
     mount(makeProposal({ expiresAt: NOW + 4 * 60_000 + 3000 }))

@@ -43,7 +43,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `"bypass"` (does not ask; also lets your DM's setup requests apply at once) | `"off"`.
   It never runs above `permissions.default_mode` (a session `/elevated` mode does not lift
   it), cron jobs created from the chat keep the chat rules however many `sessions_send` hops
-  later, and the chat cannot run, edit or remove a script, elevated or delegating job. **If you listed someone in `setup_approvers` only to approve setup
+  later, and the chat cannot run, edit or remove a script, elevated or delegating job.
+  **If you listed someone in `setup_approvers` only to approve setup
   cards, their direct message now gets this trust too: list only yourself, or set
   `owner_dm_mode = "off"` to keep the old behaviour.** Groups, other senders' DMs, email,
   and queued or woken turns are unchanged; `requiresConsole` proposals still wait for the
@@ -51,6 +52,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `owner_dm_mode`. See
   [`docs/approvals-and-permissions.md`](docs/approvals-and-permissions.md#your-own-direct-message)
   ([#4121](https://github.com/use-agent-os/agent-os/issues/4121)).
+- **Custom agent teams from chat.** `team.create` in `propose_setup` takes `roles`: 2 to 12
+  roles, each with an id and optional name, description, persona, instructions, skills, model
+  and avatar. The coordinator (the first role, or `coordinator`) may hand work to every other
+  one, and the whole team counts as one of a proposal's 10 changes, so a six-role team plus
+  its routes fits in one proposal. A new `agent.persona.set` change writes an existing agent's
+  `SOUL.md`, `AGENTS.md` and `IDENTITY.md` (avatar included), replacing files already there
+  only with `overwrite: true`; changing the files of the requesting agent or of any agent that
+  existed before the proposal is approved in the console only, like `agent.set` on itself. A proposal
+  that only sets personas writes no config and has no Undo. `agentos agents team create --roles
+  roles.toml` does the same from the CLI. Role ids must be safe ids, persona and instructions
+  (the coordinator's roster included) are capped at 8 KB each, free text holding a credential
+  is refused, and a skill no installed skill has is refused when the proposal is filed. Tools
+  and `allow_agents` stay under `agent.set`. Without `roles`, `team.create` writes the same
+  preset as before. The setup cards in the console, the desktop app and chat list the roles.
+  See [`docs/agents.md`](docs/agents.md#custom-roles)
+  ([#4124](https://github.com/use-agent-os/agent-os/issues/4124)).
 - **A scheduled job can delegate to subagents.** `agentos cron add --delegation` (off by
   default, `agent_turn` jobs only) lets a cron turn start subagents with `sessions_spawn` and
   wait for them, so a coordinator and its team can run on a schedule, or a job can have an

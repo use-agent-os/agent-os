@@ -49,8 +49,9 @@ export interface SetupProposal {
   expiresAt: number
   decidedAt: number | null
   /**
-   * Chat channels cannot approve it: it widens session access or changes the
-   * requesting agent's own definition or routes. Only the console decides.
+   * Chat channels cannot approve it: it widens session access, changes the
+   * requesting agent's own definition, routes or persona files, or overwrites an
+   * existing agent's persona files. Only the console decides.
    */
   requiresConsole?: boolean
   /** `revert` for the undo of an applied proposal; `revertOf` names that proposal. */

@@ -2796,6 +2796,14 @@ async def build_services(
 
         create_skill_tools(skill_loader)
         log.info("build_services.skill_tools_registered")
+
+        # A custom team role naming a skill nobody installed is refused when it is filed.
+        from agentos.gateway.setup_proposals import get_setup_service
+
+        _setup = get_setup_service()
+        if _setup is not None:
+            _loader = skill_loader
+            _setup.set_skill_names(lambda: [skill.name for skill in _loader.load_all()])
     except Exception as e:
         log.warning("build_services.skill_loader_failed", error=str(e))
 

@@ -261,7 +261,8 @@ others still get their card.
   press wins, once.
 - A proposal that only the console may decide (`requiresConsole`): it widens
   `session_access`, or the requesting agent is changing its own definition, its own
-  routes or an `allow_agents` list that names it. Its cards have no buttons and say
+  routes, its own persona files or an `allow_agents` list that names it, or an
+  `agent.persona.set` overwrites an existing agent's files. Its cards have no buttons and say
   "approve in the console"; a forged press, or a code, is refused with fixed wording,
   and the service refuses a channel decision for it whatever the caller did. Everything
   else is approvable from a DM.

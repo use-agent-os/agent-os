@@ -52,7 +52,16 @@ export const webSetup = defineNamespace('webSetup', {
   opBindingRemove: 'Remove a chat route',
   opAgentSet: 'Change an agent',
   opSessionAccessSet: 'Change session access',
+  opPersonaSet: "Set an agent's persona",
   opRevert: 'Undo an applied setup change',
+  rolesLabel: 'Roles of the new team',
+  roleLead: 'Coordinator',
+  roleLeadHint: 'May hand work to every other role.',
+  roleModel: 'model',
+  roleSkills: 'skills',
+  roleAvatar: 'avatar',
+  rolePersona: 'Persona (SOUL.md)',
+  roleInstructions: 'Instructions (AGENTS.md)',
   opUnknown: 'Unknown operation',
   notWritten: 'not in the exact changes',
   notWrittenHint:
@@ -74,7 +83,7 @@ export const webSetup = defineNamespace('webSetup', {
   errAlreadyDecided: 'This request was already decided.',
   errOperator: 'This connection cannot decide. Unlock approvals first.',
   errConsole:
-    'This request can only be decided in the console: it widens session access or changes the requesting agent itself.',
+    'This request can only be decided in the console: it widens session access, changes the requesting agent itself, or rewrites an existing agent’s persona files.',
   errNoApprovers: 'That channel has no setup approver that takes a code.',
   errApprover: 'Choose which approver the code is for.',
   errCodeLimit: 'Too many codes for this request. Wait for one to expire.',
@@ -159,7 +168,7 @@ export const webSetup = defineNamespace('webSetup', {
   autoApplyTitle: 'Setup requests from chat',
   autoApplyLabel: 'Apply my own setup requests at once',
   autoApplyHelp:
-    'operator (your own requests): when you ask an agent to set something up in your own chat and it runs with full access, the change applies at once and you can undo it. A change to an agent’s own access, or one that widens session access, still waits for one click. all: those apply at once too, from this console, the desktop app or the terminal (never from a chat). never: every change waits for your approval.',
+    'operator (your own requests): when you ask an agent to set something up in your own chat and it runs with full access, the change applies at once and you can undo it. A change to an agent’s own access or persona, an overwrite of an existing agent’s persona files, or one that widens session access, still waits for one click. all: those apply at once too, from this console, the desktop app or the terminal (never from a chat). never: every change waits for your approval.',
   rememberDaysLabel: 'Remember an unlocked browser for (days)',
   rememberDaysHelp:
     'How long a browser you unlocked stays unlocked after its last use (1 to 90). Using it again starts the clock over, but a browser is locked again 90 days after you unlocked it, however often it is used.',
@@ -191,7 +200,7 @@ export const webSetup = defineNamespace('webSetup', {
   // Chat channels
   consoleOnlyTitle: 'Approve here: chat channels can’t approve this',
   consoleOnlyBody:
-    'It widens session access or changes the requesting agent itself, so a chat button or code is refused.',
+    'It widens session access, changes the requesting agent itself, or rewrites an existing agent’s persona files, so a chat button or code is refused.',
   decidedByChannel: 'Approved by {sender} on {channel}',
   deniedByChannel: 'Denied by {sender} on {channel}',
   decidedByChannelCode: 'Approved by {sender} on {channel} with a one-time code',

@@ -137,7 +137,10 @@ class AgentRegistry:
         try:
             yield
             self._batch = None
-            await self._write(batch.paths, expected_revision=expected_revision)
+            # A block that changed no config (an ``agent.persona.set`` only writes
+            # workspace files) leaves the file, and its backups, as they are.
+            if batch.paths:
+                await self._write(batch.paths, expected_revision=expected_revision)
         except BaseException:
             self._batch = None
             self._restore(snapshot)
