@@ -48,8 +48,13 @@ def _pair_allowed(config: Any, caller: str, target: str) -> bool:
     if getattr(access, "agent_to_agent", True) is False:
         return False
     pairs = getattr(access, "allow_pairs", None) or []
+    caller, target = normalize_agent_id(caller), normalize_agent_id(target)
+
+    def side(item: Any) -> str:
+        return "*" if str(item).strip() == "*" else normalize_agent_id(str(item))
+
     return not pairs or any(
-        source in ("*", caller) and dest in ("*", target) for source, dest in pairs
+        side(source) in ("*", caller) and side(dest) in ("*", target) for source, dest in pairs
     )
 
 
@@ -62,6 +67,7 @@ def delegation_targets(config: Any, agent_id: str) -> list[str]:
     not advertised even though your own turns with the caller are exempt from
     that policy.
     """
+    agent_id = normalize_agent_id(agent_id)
     allowed = _subagent_field(config, agent_id, "allow_agents")
     if not allowed:
         return []

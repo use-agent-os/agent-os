@@ -96,6 +96,18 @@ def test_targets_leave_out_agents_session_access_keeps_out_of_reach() -> None:
     assert delegation_targets(config, "coordinator") == ["researcher", "writer", "reviewer"]
 
 
+def test_targets_match_ids_and_pairs_as_sessions_spawn_does() -> None:
+    """A raw caller id, and pairs not run through the config's validator, still match."""
+    config = _team(delegation_mode="prefer")
+    config.session_access = SessionAccessConfig(allow_pairs=[["coordinator", "writer"]])
+    assert delegation_targets(config, "Coordinator") == ["writer"]
+    # Set after validation, as a hand-built config could hold it.
+    config.session_access.allow_pairs = [[" Coordinator ", "Writer"], ["*", " * "]]
+    assert delegation_targets(config, "coordinator") == ["researcher", "writer", "reviewer"]
+    config.session_access.allow_pairs = [[" Coordinator ", "Writer"]]
+    assert delegation_targets(config, "coordinator") == ["writer"]
+
+
 def test_global_default_applies_and_a_per_agent_value_wins() -> None:
     config = _team()
     config.agents_defaults = AgentDefaults(
