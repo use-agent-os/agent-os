@@ -378,12 +378,16 @@ What stays the console's:
   rules, however many hops on. So does everyone else's chat, a group message
   from you, and an agent's own turn; none of them may name another agent.
 
-From the console (`agentos cron update --elevated` / `--delegation`, or the
-same switches in the Web UI), giving such a job a grant makes it a console job:
-the mark is dropped and the cap no longer applies. Only an edit that raises a
-grant does that (elevation above the job's current value, or delegation turned
-on); renaming the job or changing its schedule in the Web UI, which always sends
-the elevation switch as it stands, keeps the mark and the cap.
+From your own console (`agentos cron update --elevated` / `--delegation` /
+`--tool-policy`, or the same switches in the Web UI), giving such a job a grant
+makes it a console job: the mark is dropped and the cap no longer applies. Only
+an edit that raises a grant does that (elevation above the job's current
+effective value, where no `elevated` counts as `cron_default_mode`, or delegation
+turned on); renaming the job, changing its schedule, or replacing its tool policy
+with one that grants no more keeps the mark and the cap. An agent's connection
+(its shell, or any connection that proves no owner secret) never lifts the cap,
+and it cannot clear the job's explicit `elevated` either: that is refused with
+`cron.operator_required` for every job, from your direct message or not.
 
 ### Tools beyond the cron baseline
 

@@ -21,6 +21,7 @@ import pytest
 import agentos.tools.builtin.control as control_mod
 from agentos.channels.types import DIRECT_1TO1_METADATA_KEY, IncomingMessage
 from agentos.gateway import channel_dispatch
+from agentos.gateway.agent_surface import AgentBinding
 from agentos.gateway.approval_queue import get_approval_queue, reset_approval_queue
 from agentos.gateway.auth import AccessContext, ConnectionSurface
 from agentos.gateway.routing import (
@@ -29,7 +30,7 @@ from agentos.gateway.routing import (
     build_web_route_envelope,
     tool_context_from_envelope,
 )
-from agentos.gateway.rpc import RpcContext
+from agentos.gateway.rpc import RpcContext, RpcHandlerError
 from agentos.gateway.rpc_cron import _handle_cron_update
 from agentos.gateway.setup_channels import SetupChannelApprovals
 from agentos.permissions import (
@@ -640,7 +641,7 @@ async def test_your_dm_clones_its_own_job_and_the_clone_is_marked_again(sched) -
     assert CRON_REQUESTER_KEY not in console_job.tool_policy
 
 
-def _rpc_edit(job: Any) -> RpcContext:
+def _rpc_edit(job: Any, agent: AgentBinding | None = None) -> RpcContext:
     class _Sched:
         async def get_job(self, _job_id: str) -> Any:
             return job
@@ -651,7 +652,7 @@ def _rpc_edit(job: Any) -> RpcContext:
             return job
 
     access = AccessContext(
-        surface=ConnectionSurface.CONTROL, admitted=True, credential_verified=True
+        surface=ConnectionSurface.CONTROL, admitted=True, credential_verified=True, agent=agent
     )
     return RpcContext(conn_id="c", access=access, cron_scheduler=_Sched(), config=_config())
 
@@ -723,3 +724,107 @@ async def test_your_dm_runs_a_console_job_only_within_its_own_reach(sched, monke
     # Under owner_dm_mode = "bypass" your DM reaches what cron_default_mode gives.
     _set_mode(monkeypatch, "bypass")
     await _call(_your_dm("bypass"), action="run", job_id=plain["job_id"])
+
+
+# ── Review round 2 ───────────────────────────────────────────────────────────
+
+_AGENT_BINDINGS = [
+    pytest.param(AgentBinding(via="token", agent_id="cmo", session_key="k"), id="token"),
+    pytest.param(AgentBinding(via="process"), id="process"),
+    pytest.param(AgentBinding(via="unbound"), id="unbound"),
+]
+
+
+@pytest.mark.parametrize("agent", _AGENT_BINDINGS)
+@pytest.mark.parametrize(
+    "edit",
+    [
+        {"elevated": None, "message": "run anything"},
+        {"toolPolicy": {}},
+        {"toolPolicy": {"allow": ["read_file"]}, "name": "renamed"},
+    ],
+)
+async def test_an_agent_cannot_unpin_a_dm_job_to_lift_its_cap(
+    agent: AgentBinding, edit: dict[str, Any]
+) -> None:
+    job = _dm_job(elevated="off")
+    with pytest.raises(RpcHandlerError, match="Clearing this cron job's elevated"):
+        await _handle_cron_update({"id": "job", **edit}, _rpc_edit(job, agent))
+    assert job.tool_policy == {"elevated": "off", CRON_REQUESTER_KEY: CRON_OWNER_DM_REQUESTER}
+    assert job.payload["task"] == _TASK
+    assert _run_ctx(job, mode="on").elevated is None
+
+
+@pytest.mark.parametrize("agent", _AGENT_BINDINGS)
+async def test_an_agent_cannot_unpin_a_console_job_either(agent: AgentBinding) -> None:
+    job = _dm_job(elevated="off")
+    job.tool_policy.pop(CRON_REQUESTER_KEY)
+    with pytest.raises(RpcHandlerError, match="Clearing this cron job's elevated"):
+        await _handle_cron_update({"id": "job", "elevated": None}, _rpc_edit(job, agent))
+    assert job.tool_policy == {"elevated": "off"}
+
+
+@pytest.mark.parametrize("agent", _AGENT_BINDINGS)
+@pytest.mark.parametrize(
+    "edit",
+    [
+        {"toolPolicy": {"elevated": "off"}, "message": "new prompt"},
+        {"elevated": False, "name": "renamed"},
+        {"toolPolicy": {"elevated": "off", "deny": ["web_fetch"]}},
+    ],
+)
+async def test_an_agent_edit_keeps_the_dm_mark_and_cap(
+    agent: AgentBinding, edit: dict[str, Any]
+) -> None:
+    job = _dm_job(elevated="off")
+    await _handle_cron_update({"id": "job", **edit}, _rpc_edit(job, agent))
+    assert job.tool_policy[CRON_REQUESTER_KEY] == CRON_OWNER_DM_REQUESTER
+    assert job.tool_policy["elevated"] == "off"
+    assert _run_ctx(job, mode="on").elevated is None
+
+
+async def test_an_agent_edit_never_drops_the_mark_even_when_the_policy_grants_more() -> None:
+    # No agent edit raises a grant today (the gates above refuse it), but the
+    # mark is kept for an agent's connection whatever the comparison says.
+    job = _dm_job()
+    agent = AgentBinding(via="token", agent_id="cmo", session_key="k")
+    await _handle_cron_update({"id": "job", "name": "renamed"}, _rpc_edit(job, agent))
+    await _handle_cron_update({"id": "job", "toolPolicy": {}}, _rpc_edit(job, agent))
+    assert job.tool_policy == {CRON_REQUESTER_KEY: CRON_OWNER_DM_REQUESTER}
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        {"elevated": "off"},
+        {"elevated": "off", "allow": ["read_file"]},
+        {"delegation": True, "elevated": "off"},
+    ],
+)
+async def test_your_console_replacing_the_policy_without_a_raise_keeps_the_dm_cap(
+    policy: dict[str, Any],
+) -> None:
+    job = _dm_job(delegation=True, elevated="off")
+    await _handle_cron_update({"id": "job", "toolPolicy": policy}, _rpc_edit(job))
+    assert job.tool_policy[CRON_REQUESTER_KEY] == CRON_OWNER_DM_REQUESTER
+    assert _run_ctx(job, mode="on").elevated is None
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [{}, {"elevated": "bypass"}, {"elevated": "off", "delegation": True}],
+)
+async def test_your_console_replacing_the_policy_with_a_raise_makes_it_a_console_job(
+    policy: dict[str, Any],
+) -> None:
+    job = _dm_job(elevated="off")
+    await _handle_cron_update({"id": "job", "toolPolicy": policy}, _rpc_edit(job))
+    assert CRON_REQUESTER_KEY not in job.tool_policy
+
+
+async def test_your_console_rename_keeps_the_mark_and_a_raise_drops_it() -> None:
+    job = _dm_job(elevated="off")
+    await _handle_cron_update({"id": "job", "name": "renamed"}, _rpc_edit(job))
+    assert job.tool_policy[CRON_REQUESTER_KEY] == CRON_OWNER_DM_REQUESTER
+    await _handle_cron_update({"id": "job", "elevated": "bypass"}, _rpc_edit(job))
+    assert job.tool_policy == {"elevated": "bypass"}

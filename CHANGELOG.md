@@ -7,6 +7,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Security
+- **An agent's connection can no longer un-pin a cron job's elevation.** A job pinned
+  to `elevated: "off"` runs without elevation whatever `cron_default_mode` says.
+  Before, an agent's shell (or any connection that proves no owner secret) could
+  clear that pin with `cron update` (`"elevated": null`, or a `--tool-policy` without
+  `elevated`), and the job then ran at `cron_default_mode` (`bypass` by default).
+  Such an update is now refused with `cron.operator_required`, like setting an
+  elevation; your own terminal and the app are unchanged
+  ([#4123](https://github.com/use-agent-os/agent-os/issues/4123)).
 - **Delegated work keeps the sandbox, workspace lockdown and write-deny globs of the turn
   that started it.** The authority ceiling carried to subagents (nested ones included),
   `sessions_send` turns, completion wakes, goal continuations and a scheduled run's
@@ -46,8 +54,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   refusal, `agent_id` included. The mark is written by AgentOS only (a
   `tool_policy.requester` from a chat is refused), and your direct message runs a
   console job only when it would not run above that reach. Raising such a job's
-  elevation or turning on delegation from the console makes it a console job; an
-  edit that grants nothing (a rename, a new schedule) keeps the cap. See
+  elevation or turning on delegation from your own console (toggle or
+  `--tool-policy`) makes it a console job; an edit that grants nothing (a rename, a
+  new schedule, a replacement policy that grants no more) keeps the cap, and an
+  agent's connection never lifts it. See
   [`docs/scheduling.md`](docs/scheduling.md#schedule-a-team-job-from-your-own-direct-message)
   ([#4123](https://github.com/use-agent-os/agent-os/issues/4123)).
 - **A new team's coordinator runs the whole team at once.** `agentos agents team create`
