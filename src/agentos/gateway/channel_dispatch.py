@@ -75,6 +75,7 @@ from agentos.util.bounded_registry import BoundedRegistry
 
 if TYPE_CHECKING:
     from agentos.gateway.event_bridge import EventBridge
+    from agentos.tools.types import TurnRequester
 
 log = structlog.get_logger(__name__)
 
@@ -1318,11 +1319,13 @@ def _should_skip_unmentioned(
     """Return True when channel policy says to skip this inbound message.
 
     An admitted direct message from a ``setup_approvers`` sender also marks the route as
-    the operator's own (:func:`_mark_operator_dm`).
+    the operator's own (:func:`_mark_operator_dm`), and every admitted message records on
+    the route the one human who sent it (:func:`_turn_requester`).
     """
     skip = _channel_policy_skips(channel, msg, session_key, route_envelope)
     if not skip and route_envelope is not None:
         _mark_operator_dm(channel, msg, session_key, route_envelope, sender_ids)
+        route_envelope.runtime_state.requester = _turn_requester(msg, session_key, sender_ids)
     return skip
 
 
@@ -1584,7 +1587,6 @@ async def _run_turn_with_streaming(
         default_elevated=configured_default_elevated(config),
     )
     use_streaming = resolve_channel_stream_policy(channel).relay_stream
-    _note_turn_requester(msg, session_key)
 
     if use_streaming:
         await _run_turn_streaming_path(
@@ -2105,29 +2107,20 @@ def _approval_audience(
     """Record who may decide this prompt and what the chat is told about it.
 
     A direct message is unchanged. In a group, channel or thread only the person whose
-    message started the turn (a relayed child prompt: its parent's turn) or a
-    ``setup_approvers`` sender may press; with neither, the buttons are left off.
+    message started the turn or a ``setup_approvers`` sender may press; with neither,
+    the buttons are left off. A relayed child prompt (no inbound sender) comes with the
+    child's ``session_key``: its requester is the one recorded when it was spawned.
     """
     from agentos.gateway import approval_custody as custody
 
     name = _channel_config_name(channel)
-    sender = str(inbound.sender_id or "")
-    if sender:
-        multi = getattr(inbound, "sender_ids", None)
-        requester = (
-            None
-            if multi is not None and multi != frozenset({sender})
-            else custody.Requester(
-                sender_id=sender,
-                name=str((inbound.metadata or {}).get("sender_display_name") or ""),
-                is_dm=_is_direct_message(inbound, session_key),
-            )
-        )
+    if inbound.sender_id:
+        requester = _turn_requester(inbound, session_key, getattr(inbound, "sender_ids", None))
     else:
-        requester = custody.turn_requester(session_key)
+        requester = custody.child_requester(session_key)
         if requester is None and _chat_is_direct(channel, inbound.channel_id):
-            # A relayed prompt whose parent turn is not on record (a restart since): a chat
-            # the platform's own id shape marks as one-to-one is still a direct message.
+            # A relayed prompt whose spawn is not on record (a restart since): a chat the
+            # platform's own id shape marks as one-to-one is still a direct message.
             return _ApprovalAudience()
     if requester is not None and requester.is_dm:
         return _ApprovalAudience()
@@ -2154,20 +2147,23 @@ def _chat_is_direct(channel: Any, chat_id: str) -> bool:
     return False
 
 
-def _note_turn_requester(msg: IncomingMessage, session_key: str) -> None:
-    """Remember who started this turn, so a child's relayed prompt can name them."""
-    from agentos.gateway import approval_custody as custody
+def _turn_requester(
+    msg: IncomingMessage, session_key: str, sender_ids: frozenset[str] | None = None
+) -> TurnRequester | None:
+    """The one human whose message started this turn.
+
+    None without a sender, and for a debounced batch that merged several senders
+    (*sender_ids*): text from more than one sender is nobody's own request.
+    """
+    from agentos.tools.types import TurnRequester
 
     sender = str(msg.sender_id or "")
-    custody.note_turn_requester(
-        session_key,
-        custody.Requester(
-            sender_id=sender,
-            name=str((msg.metadata or {}).get("sender_display_name") or ""),
-            is_dm=_is_direct_message(msg, session_key),
-        )
-        if sender
-        else None,
+    if not sender or (sender_ids is not None and sender_ids != frozenset({sender})):
+        return None
+    return TurnRequester(
+        sender_id=sender,
+        name=str((msg.metadata or {}).get("sender_display_name") or ""),
+        is_dm=_is_direct_message(msg, session_key),
     )
 
 

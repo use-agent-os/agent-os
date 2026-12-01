@@ -31,6 +31,7 @@ from agentos.tools.types import (
     OperatorOrigin,
     ToolAuthority,
     ToolContext,
+    TurnRequester,
 )
 
 log = structlog.get_logger(__name__)
@@ -71,11 +72,15 @@ class RouteRuntimeState:
     #: direct message). Never persisted and never carried to a derived turn: see
     #: :func:`without_operator_origin`.
     operator_origin: OperatorOrigin | None = None
+    #: The one human whose channel message started this turn, set where a channel turn
+    #: is admitted; like ``operator_origin`` never persisted nor carried to a derived turn.
+    requester: TurnRequester | None = None
 
     def clear_channel_admission(self) -> None:
         self.channel_admission = None
         self.channel_admission_validator = None
         self.operator_origin = None
+        self.requester = None
 
 
 @dataclass(frozen=True)
@@ -129,10 +134,10 @@ def without_operator_origin(envelope: RouteEnvelope) -> RouteEnvelope:
 
     A wake, a goal continuation, a ``sessions_send`` and any other turn queued on a
     session reuse that session's cached envelope; none of them is the operator's own
-    turn, whoever started the session.
+    turn, whoever started the session, nor any one sender's (no ``requester``).
     """
     state = envelope.runtime_state
-    if state.operator_origin is None:
+    if state.operator_origin is None and state.requester is None:
         return envelope
     return replace(
         envelope,
@@ -505,6 +510,7 @@ def tool_context_from_envelope(
             if caller_kind in {CallerKind.WEB, CallerKind.CLI, CallerKind.CHANNEL}
             else None
         ),
+        requester=(envelope.runtime_state.requester if caller_kind is CallerKind.CHANNEL else None),
     )
     ctx = apply_authority_ceiling(ctx)
     if caller_kind is CallerKind.CRON:

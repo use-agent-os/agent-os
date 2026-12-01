@@ -71,6 +71,22 @@ class OperatorOrigin:
     reply_to: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class TurnRequester:
+    """The one human whose channel message started this turn, as the platform names them.
+
+    Set where a channel turn is admitted and never read from a message or a tool
+    argument. A merged batch of several senders and every turn the runtime derives
+    (queued, wake, subagent, cron, goal continuation) carry none. A child spawned by the
+    turn keeps it, so only that person (or a ``setup_approvers`` sender) may answer the
+    child's approval prompts in a group chat (see ``gateway.approval_custody``).
+    """
+
+    sender_id: str
+    name: str = ""
+    is_dm: bool = False
+
+
 @dataclass
 class ToolContext:
     """Constructed at the entry point, flows through to tool list building.
@@ -123,6 +139,8 @@ class ToolContext:
     tool_policy_restricted: bool = False
     # Set only for a turn the operator started themself (see ``OperatorOrigin``).
     operator_origin: OperatorOrigin | None = None
+    # The human whose channel message started this turn (see ``TurnRequester``).
+    requester: TurnRequester | None = None
     tool_result_budget_policy: Any | None = None
     tool_result_budget_tracker_factory: Callable[[], Any] | None = None
     tool_run_budget_policy: Any | None = None

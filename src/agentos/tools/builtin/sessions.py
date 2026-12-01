@@ -12,6 +12,7 @@ import structlog
 
 from agentos import run_kinds
 from agentos.agents.limits import MAX_SPAWN_DEPTH
+from agentos.gateway.approval_custody import note_child_requester
 from agentos.gateway.routing import build_subagent_route_envelope
 from agentos.result_budget import register_persisted_result_budget
 from agentos.session.keys import (
@@ -932,6 +933,8 @@ async def sessions_spawn(
                 **create_kwargs,
             )
             await mgr.append_message(session_key, role="user", content=grounded_task)
+        # Who may answer the child's approval prompts relayed to a group chat.
+        note_child_requester(session_key, parent_session_key, ctx.requester if ctx else None)
         envelope = build_subagent_route_envelope(
             session_key=session_key,
             parent_session_key=parent_session_key,

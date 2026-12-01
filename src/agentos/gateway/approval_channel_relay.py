@@ -9,7 +9,8 @@ ancestors), it finds the nearest ancestor delivered on a channel -- by its
 recorded delivery route, or by a group/channel session key -- and sends the
 usual prompt with Approve / Deny buttons there. Clicking them goes through
 the same custody check as any channel approval, which admits that chat
-because it is the parent's.
+because it is the parent's; in a group only the person whose message spawned
+the child (recorded at spawn) or a ``setup_approvers`` sender may decide.
 
 Nothing is sent for a session's own prompts (its turn already does that) or
 when no ancestor is delivered on a channel.
@@ -41,6 +42,8 @@ class RelayTarget:
     session_key: str
     channel: str
     chat_id: str
+    #: The child session that raised the prompt: its spawn record names who may decide.
+    child_key: str = ""
 
 
 def _is_child(session_key: str) -> bool:
@@ -55,10 +58,10 @@ def relay_target(entry: Any, index: SessionIndex | None) -> RelayTarget | None:
     for key in audience[1:]:
         route = index.route(key) if index is not None else None
         if route is not None and route.channel and route.to:
-            return RelayTarget(session_key=key, channel=route.channel, chat_id=route.to)
+            return RelayTarget(key, route.channel, route.to, child_key=audience[0])
         named = parse_channel_session_key(key)
         if named is not None and named.kind in _SHARED_KINDS:
-            return RelayTarget(session_key=key, channel=named.channel, chat_id=named.peer)
+            return RelayTarget(key, named.channel, named.peer, child_key=audience[0])
         if not _is_child(key):
             break
     return None
@@ -117,7 +120,7 @@ class ChannelApprovalRelay:
         from agentos.gateway.channel_dispatch import _deliver_channel_approval_prompt
 
         inbound = IncomingMessage(sender_id="", channel_id=target.chat_id, content="")
-        await _deliver_channel_approval_prompt(channel, inbound, pending, target.session_key)
+        await _deliver_channel_approval_prompt(channel, inbound, pending, target.child_key)
         log.info(
             "approval.relayed_to_parent_chat",
             approval_id=pending.get("approval_id"),

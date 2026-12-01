@@ -37,6 +37,7 @@ import structlog
 
 from agentos.gateway.session_index import SessionIndex, get_session_index
 from agentos.session.keys import is_child_session_key
+from agentos.tools.types import TurnRequester
 
 log = structlog.get_logger(__name__)
 
@@ -56,18 +57,12 @@ class CustodyDecision:
     requester_name: str = ""
 
 
-@dataclass(frozen=True, slots=True)
-class Requester:
-    """The human whose message started a turn, as the platform names them."""
-
-    sender_id: str
-    name: str = ""
-    is_dm: bool = False
-
+#: The human whose message started a turn (``ToolContext.requester``).
+Requester = TurnRequester
 
 _MAX_RECORDS = 4096
-_TURN_REQUESTERS: OrderedDict[str, Requester] = OrderedDict()
 _PROMPT_REQUESTERS: OrderedDict[str, Requester | None] = OrderedDict()
+_CHILD_REQUESTERS: OrderedDict[str, Requester | None] = OrderedDict()
 _UNSAFE_NAME = re.compile(r"[^\w .,'()-]", re.UNICODE)
 
 
@@ -87,14 +82,27 @@ def _remember(store: OrderedDict[str, Any], key: str, value: Any) -> None:
         store.popitem(last=False)
 
 
-def note_turn_requester(session_key: str, requester: Requester | None) -> None:
-    """Remember who started the running turn of ``session_key`` (for relayed prompts)."""
-    if session_key:
-        _remember(_TURN_REQUESTERS, session_key, requester)
+def note_child_requester(child_key: str, parent_key: str, requester: Requester | None) -> None:
+    """Record, at spawn time, who may decide the approval prompts ``child_key`` relays.
+
+    A child outlives the turn that spawned it, and later turns of the same group
+    session are other people's, so the record is fixed now: ``requester`` is the
+    spawning turn's own (``ToolContext.requester``), and a child spawned by a child
+    inherits its parent's record. No record -- a turn with no one human sender, or a
+    restart since -- leaves the relayed prompt to ``setup_approvers`` only.
+    """
+    if not child_key:
+        return
+    if is_child_session_key(parent_key) or parent_key.startswith("subagent:"):
+        requester = _CHILD_REQUESTERS.get(parent_key)
+    elif requester is not None and not requester.sender_id:
+        requester = None
+    _remember(_CHILD_REQUESTERS, child_key, requester)
 
 
-def turn_requester(session_key: str) -> Requester | None:
-    return _TURN_REQUESTERS.get(session_key)
+def child_requester(child_key: str) -> Requester | None:
+    """Who the spawning turn of ``child_key`` was from (None: not on record)."""
+    return _CHILD_REQUESTERS.get(child_key)
 
 
 def record_prompt_requester(approval_id: str, requester: Requester | None) -> None:
@@ -247,14 +255,14 @@ __all__ = [
     "CustodyDecision",
     "Requester",
     "channel_custody",
+    "child_requester",
     "custody_refusal_text",
     "display_name",
     "has_setup_approvers",
-    "note_turn_requester",
+    "note_child_requester",
     "prompt_requester",
     "record_prompt_requester",
     "requester_custody",
-    "turn_requester",
     "log_custody_refusal",
     "parse_channel_session_key",
 ]
