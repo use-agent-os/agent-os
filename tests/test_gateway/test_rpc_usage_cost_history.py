@@ -1,0 +1,252 @@
+"""``usage.cost`` over the per-call history: empty filters, agent scope, dates."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+from agentos.cli.main import app
+from agentos.engine.usage import UsageTracker
+from agentos.gateway.agent_surface import AgentBinding
+from agentos.gateway.rpc import RpcHandlerError
+from agentos.gateway.rpc_usage import _handle_usage_cost
+
+YESTERDAY_MS = int((datetime.now(UTC) - timedelta(days=1)).timestamp() * 1000)
+TODAY = datetime.now(UTC).date().isoformat()
+
+
+class _Sessions:
+    """A session store whose lifetime totals must never leak into a recorded answer."""
+
+    async def list_sessions(self, **kwargs: Any) -> list[dict[str, Any]]:
+        if kwargs.get("offset"):
+            return []
+        return [
+            {"session_key": "agent:main:webchat:a", "agent_id": "main", "input_tokens": 9999},
+            {"session_key": "agent:other:webchat:b", "agent_id": "other", "input_tokens": 9999},
+        ]
+
+
+def _tracker(tmp_path: Path, *rows: tuple[str, str]) -> UsageTracker:
+    """Rows of (session_key, agent_id), all recorded yesterday."""
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    conn = sqlite3.connect(db)
+    with conn:
+        conn.executemany(
+            "INSERT INTO usage_records (session_key, agent_id, model, provider, input_tokens,"
+            " output_tokens, cost_usd, created_at) VALUES (?, ?, 'm', 'p', 10, 1, 0.5, ?)",
+            [(key, agent, YESTERDAY_MS) for key, agent in rows],
+        )
+    conn.close()
+    return tracker
+
+
+def _ctx(tracker: Any, agent: AgentBinding | None = None) -> Any:
+    return SimpleNamespace(
+        usage_tracker=tracker, session_manager=_Sessions(), access=SimpleNamespace(agent=agent)
+    )
+
+
+def _keys(result: dict[str, Any]) -> list[str]:
+    return [row["sessionKey"] for row in result["breakdown"]]
+
+
+async def test_a_date_range_with_no_rows_is_an_empty_answer(tmp_path: Path) -> None:
+    tracker = _tracker(tmp_path, ("agent:main:webchat:a", "main"))
+    result = await _handle_usage_cost({"startDate": TODAY, "endDate": TODAY}, _ctx(tracker))
+    assert result == {
+        "breakdown": [],
+        "totalCostUsd": 0.0,
+        "source": "records",
+        "recordedSince": YESTERDAY_MS,
+    }
+
+
+async def test_an_agent_with_no_rows_never_gets_lifetime_totals(tmp_path: Path) -> None:
+    tracker = _tracker(tmp_path, ("agent:main:webchat:a", "main"))
+    result = await _handle_usage_cost({"agentId": "other"}, _ctx(tracker))
+    assert result["breakdown"] == [] and result["source"] == "records"
+
+
+async def test_an_empty_history_still_falls_back_to_the_session_totals(tmp_path: Path) -> None:
+    result = await _handle_usage_cost({}, _ctx(_tracker(tmp_path)))
+    assert sorted(_keys(result)) == ["agent:main:webchat:a", "agent:other:webchat:b"]
+    assert result["source"] == "session_totals" and result["recordedSince"] is None
+
+
+async def test_an_unreadable_history_is_an_error_not_the_lifetime_totals(tmp_path: Path) -> None:
+    tracker = _tracker(tmp_path, ("agent:main:webchat:a", "main"))
+    (tmp_path / "usage.db").write_bytes(b"not a database" * 100)
+    with pytest.raises(RpcHandlerError) as caught:
+        await _handle_usage_cost({"agentId": "other"}, _ctx(tracker))
+    assert caught.value.code == "usage.history_unavailable"
+
+
+async def test_a_recognized_agent_reads_its_own_agents_usage_only(tmp_path: Path) -> None:
+    tracker = _tracker(
+        tmp_path, ("agent:main:webchat:a", "main"), ("agent:other:webchat:b", "other")
+    )
+    agent = AgentBinding(via="token", session_key="agent:other:webchat:b", agent_id="other")
+    result = await _handle_usage_cost({}, _ctx(tracker, agent))
+    assert _keys(result) == ["agent:other:webchat:b"]
+
+
+async def test_an_agent_token_reads_its_own_session_totals_before_any_row(
+    tmp_path: Path,
+) -> None:
+    agent = AgentBinding(via="token", session_key="agent:other:webchat:b", agent_id="other")
+    result = await _handle_usage_cost({}, _ctx(_tracker(tmp_path), agent))
+    assert _keys(result) == ["agent:other:webchat:b"]
+
+
+@pytest.mark.parametrize(
+    "agent",
+    [
+        # The user's own CLI while an agent's shell command runs.
+        AgentBinding(via="window", session_key="agent:other:webchat:b"),
+        AgentBinding(via="process", session_key="agent:other:webchat:b"),
+        # A cron run's key names no agent; it must not be read as ``main``.
+        AgentBinding(via="process", session_key="cron:nightly:run:1"),
+        AgentBinding(via="token"),  # a token this gateway never minted
+    ],
+)
+async def test_an_agent_binding_without_a_token_is_refused_not_narrowed(
+    tmp_path: Path, agent: AgentBinding
+) -> None:
+    tracker = _tracker(
+        tmp_path, ("agent:main:webchat:a", "main"), ("agent:other:webchat:b", "other")
+    )
+    with pytest.raises(RpcHandlerError) as caught:
+        await _handle_usage_cost({}, _ctx(tracker, agent))
+    assert caught.value.code == "usage.operator_required"
+
+
+async def test_an_open_agent_shell_tells_the_user_how_to_get_the_report(tmp_path: Path) -> None:
+    agent = AgentBinding(via="window", session_key="agent:other:webchat:b")
+    with pytest.raises(RpcHandlerError) as caught:
+        await _handle_usage_cost({}, _ctx(_tracker(tmp_path), agent))
+    assert "shell command is running" in caught.value.message
+    assert "Run it again once the command ends" in caught.value.message
+    # The desktop app has no Usage page to send the user to.
+    assert "desktop" not in caught.value.message
+
+
+@pytest.mark.parametrize("name", ["key", "sessionKey", "session_key"])
+async def test_an_agent_token_asking_for_another_agents_session_is_refused(
+    tmp_path: Path, name: str
+) -> None:
+    tracker = _tracker(tmp_path, ("agent:main:webchat:a", "main"))
+    agent = AgentBinding(via="token", agent_id="other")
+    with pytest.raises(RpcHandlerError) as caught:
+        await _handle_usage_cost({name: "agent:main:webchat:a"}, _ctx(tracker, agent))
+    assert caught.value.code == "usage.operator_required"
+
+
+async def test_an_agent_token_reads_its_own_session_by_key(tmp_path: Path) -> None:
+    tracker = _tracker(
+        tmp_path, ("agent:main:webchat:a", "main"), ("agent:other:webchat:b", "other")
+    )
+    agent = AgentBinding(via="token", agent_id="other")
+    result = await _handle_usage_cost({"key": "agent:other:webchat:b"}, _ctx(tracker, agent))
+    assert _keys(result) == ["agent:other:webchat:b"]
+
+
+async def test_a_recognized_agent_asking_for_another_agent_is_refused(tmp_path: Path) -> None:
+    tracker = _tracker(tmp_path, ("agent:main:webchat:a", "main"))
+    agent = AgentBinding(via="token", agent_id="other")
+    with pytest.raises(RpcHandlerError) as caught:
+        await _handle_usage_cost({"agentId": "main"}, _ctx(tracker, agent))
+    assert caught.value.code == "usage.operator_required"
+
+
+async def test_the_users_unbound_console_reads_every_agent(tmp_path: Path) -> None:
+    tracker = _tracker(
+        tmp_path, ("agent:main:webchat:a", "main"), ("agent:other:webchat:b", "other")
+    )
+    result = await _handle_usage_cost({}, _ctx(tracker, AgentBinding(via="unbound")))
+    assert sorted(_keys(result)) == ["agent:main:webchat:a", "agent:other:webchat:b"]
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"startDate": "0001-01-01"},
+        {"endDate": "9999-12-31"},
+        {"startDate": "20261202"},
+        {"endDate": "2026-W49-3"},
+        {"endDate": "yesterday"},
+        {"endDate": "2026-12-02\n"},
+        {"startDate": "\u0662\u0660\u0662\u0666-12-02"},  # Arabic-Indic digits
+        {"startDate": ""},
+        {"startDate": 0},
+        {"endDate": False},
+        {"endDate": []},
+    ],
+)
+async def test_malformed_or_extreme_dates_are_invalid_input(
+    tmp_path: Path, params: dict[str, Any]
+) -> None:
+    with pytest.raises(ValueError):
+        await _handle_usage_cost(params, _ctx(_tracker(tmp_path, ("agent:main:x", "main"))))
+
+
+@pytest.mark.parametrize("day", ["1970-01-01", "9998-12-31"])
+async def test_the_first_and_last_allowed_dates_are_accepted(tmp_path: Path, day: str) -> None:
+    tracker = _tracker(tmp_path, ("agent:main:x", "main"))
+    result = await _handle_usage_cost({"startDate": day, "endDate": day}, _ctx(tracker))
+    assert result["breakdown"] == []
+
+
+def _cli_against(tracker: UsageTracker, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    sent: list[dict[str, Any]] = []
+
+    def _run(fn: Any, **kwargs: Any) -> dict[str, Any]:
+        import asyncio
+
+        class _Client:
+            async def usage_cost(self, params: dict[str, Any]) -> dict[str, Any]:
+                sent.append(params)
+                return await _handle_usage_cost(params, _ctx(tracker))
+
+        return asyncio.run(fn(_Client()))
+
+    monkeypatch.setattr("agentos.cli.cost_cmd.run_gateway_sync", _run)
+    return sent
+
+
+def test_agentos_cost_says_since_when_calls_are_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _cli_against(_tracker(tmp_path, ("agent:main:webchat:a", "main")), monkeypatch)
+    result = CliRunner().invoke(app, ["cost"])
+    assert result.exit_code == 0, result.output
+    first = datetime.fromtimestamp(YESTERDAY_MS / 1000, UTC).strftime("%Y-%m-%d %H:%M UTC")
+    assert f"Recorded per model call since {first}" in " ".join(result.output.split())
+
+
+def test_agentos_cost_says_when_it_shows_lifetime_session_totals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _cli_against(_tracker(tmp_path), monkeypatch)
+    result = CliRunner().invoke(app, ["cost"])
+    assert result.exit_code == 0, result.output
+    assert "Lifetime session totals" in result.output
+
+
+def test_agentos_cost_for_today_before_any_call_today_is_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent = _cli_against(_tracker(tmp_path, ("agent:main:webchat:a", "main")), monkeypatch)
+    result = CliRunner().invoke(app, ["cost", "--start-date", TODAY, "--json"])
+
+    assert result.exit_code == 0, result.output
+    assert sent == [{"startDate": TODAY}]
+    assert json.loads(result.output)["breakdown"] == []

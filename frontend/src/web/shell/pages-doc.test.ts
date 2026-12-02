@@ -20,8 +20,11 @@ describe('docs/web-ui.md page facts', () => {
   const doc = readFileSync('../docs/web-ui.md', 'utf8')
 
   it('states what Home and Usage figures cover', () => {
-    expect(doc).toContain('usage (all time, plus how many sessions were active today)')
+    expect(doc).toContain(
+      "usage (today's tokens and spend, plus how many sessions were active today)",
+    )
     expect(doc).toContain('**Usage** lists the sessions active in the chosen range')
+    expect(doc).toContain('drawn as "Not recorded"')
   })
 
   it('states the session list limit and the Automations poll', () => {

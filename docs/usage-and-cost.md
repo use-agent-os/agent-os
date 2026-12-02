@@ -25,7 +25,26 @@ agentos cost
 ```
 
 The default view lists session/model rows with input tokens, output tokens, and
-estimated cost.
+estimated cost. The rows come from the per-call history described in
+[Usage per Day](#usage-per-day): usage recorded since the upgrade that added it,
+one row per session and model (split further by tool or skill when a call ran
+under one). `--start-date`/`--end-date` are UTC days; a range or filter that
+matches nothing is an empty report. Before the first call is recorded, the
+report falls back to each session's lifetime totals, which cannot be filtered
+by date, tool or skill. Under the table a dim line names the basis: the date
+of the first recorded call, or that the figures are lifetime session totals
+(the `usage.cost` answer carries the same as `source`, `records` or
+`session_totals`, and `recordedSince`, epoch milliseconds or `null`). A read
+of `usage.db` that fails is an error (`usage.history_unavailable`), never the
+lifetime totals.
+
+An agent's shell presents its agent token, so `agentos cost` there reports
+that agent's own usage only; asking for another agent, or for a session key
+that is not that agent's, is refused with `usage.operator_required`. Every
+other connection the gateway counts as an agent's is refused the same way,
+as with `usage.daily`. That includes your own terminal while an agent's shell
+command is still running (an open agent shell outranks your operator secret):
+the error says so; run `agentos cost` again once the command ends.
 
 ## Group by Model
 
@@ -45,6 +64,58 @@ agentos cost --by-model --json
 
 JSON output is useful for local dashboards, regression checks, and automated
 reports.
+
+## Usage per Day
+
+The gateway records every billed model call with its time (UTC), session,
+agent, model, tokens and cost in `~/.agentos/state/usage.db`. That covers chat
+turns, subagent turns, scheduled jobs and CLI-backed providers alike, and a
+turn that is stopped mid-reply still keeps the calls it already made. Rows are
+written on a background thread, so recording never slows a turn; a write that
+fails is logged and dropped. At most 10,000 rows wait for that thread; past
+that the oldest is dropped, with a warning. A graceful stop writes what is
+waiting, for up to 5 seconds, and logs any rows it could not write. The
+history is kept indefinitely and is not removed when a session is deleted;
+a day with no records, including one where writes failed, shows as zero.
+
+The web console's Home ("today") and Usage pages (the 7, 14 and 30 day ranges)
+read these records through the `usage.daily` RPC:
+
+| Param | Meaning |
+| --- | --- |
+| `startDate`, `endDate` | Inclusive `YYYY-MM-DD` dates. Default: the last 7 days ending today. At most 400 days. |
+| `timeZone` | Where a day starts: an IANA name (`Europe/Berlin`) or a UTC offset (`+07:00`). Default `UTC`. |
+| `utcOffsetMinutes` | The caller's current offset east of UTC, used instead when this host cannot resolve the `timeZone` name (a legacy alias such as `Asia/Saigon` that a slimmed system tz database leaves out). The answer's `timeZone` then names the offset. |
+
+A fixed offset is applied to the whole range, so when the range crosses a DST
+change, the days on the other side of it are cut an hour off.
+
+The answer lists every day of the range (`days`, zero where nothing ran), the
+range's totals and its split by model (`models`, with the number of sessions
+each served), and `recordedSince`: the time of the first record. Usage from
+before that (an upgrade from a version without this record) exists only as
+per-session totals and is never placed on a day. `recording` is `false` when
+the gateway keeps no history (an in-memory session store). Cost is the
+provider-billed amount where the provider reported one and the pricing-table
+estimate otherwise.
+
+![Usage, last 7 days: spend by day, with the days before the first record drawn as not recorded](assets/usage-per-day/usage-7-days-light.png#gh-light-mode-only)
+![Usage, last 7 days: spend by day, with the days before the first record drawn as not recorded](assets/usage-per-day/usage-7-days-dark.png#gh-dark-mode-only)
+
+![Home: today's tokens and spend](assets/usage-per-day/home-today-light.png#gh-light-mode-only)
+![Home: today's tokens and spend](assets/usage-per-day/home-today-dark.png#gh-dark-mode-only)
+
+Right after an upgrade, before the first record, both pages keep the
+per-session lifetime totals and say that per-day records start with the next
+turn:
+
+![Usage before the first record: lifetime totals and a note](assets/usage-per-day/usage-before-first-record-light.png)
+
+![Home before the first record: "Usage, all time" and a note](assets/usage-per-day/home-before-first-record-light.png)
+
+`usage.daily` is a Control read. Usage across every agent is the user's, so a
+connection the gateway recognizes as an agent's (its token, a process it
+spawned, an open agent shell) is refused with `usage.operator_required`.
 
 ## Report What Routing Saved
 

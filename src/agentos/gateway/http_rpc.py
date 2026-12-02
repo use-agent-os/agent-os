@@ -91,6 +91,7 @@ HTTP_RPC_METHODS: frozenset[str] = frozenset(
         # Usage, scheduling, channels, integrations
         "usage.status",
         "usage.cost",
+        "usage.daily",
         "cron.list",
         "cron.status",
         "cron.runs",

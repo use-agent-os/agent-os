@@ -205,6 +205,50 @@
     gap: 0.25rem 0.75rem;
   }
 
+  /* Spend by day: one column per local day, oldest on the left. A day before
+     the first per-call record is a dashed outline: not recorded, not zero. */
+  .us-days {
+    display: flex;
+    align-items: flex-end;
+    gap: 0.25rem;
+    height: 7rem;
+    border-bottom: 1px solid var(--border);
+  }
+  .us-day {
+    flex: 1 1 0;
+    min-width: 0;
+    height: calc(max(var(--h, 0), 1.5) * 1%);
+    border-radius: 4px 4px 1px 1px;
+    background: var(--us-c);
+    opacity: 0.88;
+    transform-origin: bottom;
+    animation: us-grow var(--duration-enter) var(--ease-enter) backwards;
+    animation-delay: calc(60ms + var(--bar-i, 0) * 12ms);
+  }
+  .us-day:hover {
+    opacity: 1;
+  }
+  .us-day[data-unrecorded] {
+    height: 100%;
+    background: none;
+    border: 1px dashed color-mix(in oklab, var(--text-muted) 45%, transparent);
+    border-bottom: 0;
+    opacity: 1;
+  }
+  .us-day-swatch-unrecorded {
+    display: inline-block;
+    width: 0.625rem;
+    height: 0.625rem;
+    border-radius: 3px;
+    border: 1px dashed var(--text-muted);
+  }
+  .us-days-axis {
+    display: flex;
+    justify-content: space-between;
+    color: var(--text-muted);
+    font-size: var(--text-small);
+  }
+
   /* By model: the ring beside a ranked list (stacked when narrow). */
   .us-models {
     container: us-models / inline-size;
@@ -520,6 +564,11 @@
     clip-path: inset(0 0 0 0);
   }
 }
+@keyframes us-grow {
+  from {
+    transform: scaleY(0);
+  }
+}
 @keyframes us-arc {
   from {
     stroke-dasharray: 0 340;
@@ -539,6 +588,14 @@
   }
   .us-donut-arc {
     stroke: CanvasText;
+  }
+  .us-day {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+  .us-day[data-unrecorded] {
+    background: none;
+    border-color: GrayText;
   }
   .us-bar,
   .us-lead,

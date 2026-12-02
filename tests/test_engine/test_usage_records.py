@@ -1,0 +1,464 @@
+"""The per-call usage history: background writes, per-day sums, upgrades."""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+from datetime import UTC, date, datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from agentos.engine.usage import UsageTracker, _UsageRecordWriter
+
+SESSION = "agent:main:webchat:peer"
+
+# The usage_records table exactly as main created it before this history was
+# wired into the gateway (no index).
+_MAIN_SCHEMA = """
+CREATE TABLE IF NOT EXISTS usage_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_key TEXT NOT NULL,
+    agent_id TEXT,
+    channel_type TEXT,
+    tool_name TEXT,
+    skill TEXT,
+    model TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0.0,
+    billed_cost_usd REAL NOT NULL DEFAULT 0.0,
+    created_at INTEGER NOT NULL
+)
+"""
+
+
+def _ms(text: str) -> int:
+    return int(datetime.fromisoformat(text).timestamp() * 1000)
+
+
+def _insert(db: Path, *rows: tuple[str, str, int, int, float, int]) -> None:
+    """Rows of (session_key, model, input, output, billed cost, created_at ms)."""
+    conn = sqlite3.connect(db)
+    with conn:
+        conn.executemany(
+            "INSERT INTO usage_records (session_key, agent_id, channel_type, model, provider,"
+            " input_tokens, output_tokens, billed_cost_usd, created_at)"
+            " VALUES (?, 'main', 'webchat', ?, 'test', ?, ?, ?, ?)",
+            rows,
+        )
+    conn.close()
+
+
+def _count(db: Path) -> int:
+    conn = sqlite3.connect(db)
+    try:
+        return int(conn.execute("SELECT COUNT(*) FROM usage_records").fetchone()[0])
+    finally:
+        conn.close()
+
+
+def _add(tracker: UsageTracker, session_key: str = SESSION, **kw: Any) -> None:
+    tracker.add(
+        session_key,
+        input_tokens=kw.get("input_tokens", 100),
+        output_tokens=kw.get("output_tokens", 10),
+        model_id=kw.get("model_id", "test-model"),
+        billed_cost=kw.get("billed_cost", 0.5),
+        provider_id="test",
+    )
+
+
+def test_every_model_call_gets_a_timestamped_row(tmp_path: Path) -> None:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    before = int(datetime.now(UTC).timestamp() * 1000)
+
+    _add(tracker, input_tokens=100, output_tokens=10)
+    _add(tracker, "subagent:agent:main:subagent:child", model_id="other-model")
+    assert tracker.flush_records()
+
+    conn = sqlite3.connect(db)
+    rows = conn.execute(
+        "SELECT session_key, agent_id, model, input_tokens, output_tokens, billed_cost_usd,"
+        " created_at FROM usage_records ORDER BY id"
+    ).fetchall()
+    conn.close()
+    assert [r[:6] for r in rows] == [
+        (SESSION, "main", "test-model", 100, 10, 0.5),
+        ("subagent:agent:main:subagent:child", "main", "other-model", 100, 10, 0.5),
+    ]
+    assert all(r[6] >= before for r in rows)
+
+
+def test_a_row_is_written_off_the_calling_thread(tmp_path: Path) -> None:
+    """``add`` only queues; a stalled disk never holds up the turn."""
+    tracker = UsageTracker(db_path=str(tmp_path / "usage.db"))
+    writer = tracker._records
+    assert writer is not None
+    release = threading.Event()
+    writer_threads: list[str] = []
+    real_write = _UsageRecordWriter._write
+
+    def slow_write(self: _UsageRecordWriter, batch: list[tuple[Any, ...]]) -> None:
+        writer_threads.append(threading.current_thread().name)
+        release.wait(5)
+        real_write(self, batch)
+
+    writer._write = slow_write.__get__(writer)  # type: ignore[method-assign]
+
+    _add(tracker)  # returns although the write is stalled
+    assert not tracker.flush_records(timeout=0.05)
+    release.set()
+    assert tracker.flush_records()
+
+    assert writer_threads == ["usage-records-writer"]
+    assert _count(tmp_path / "usage.db") == 1
+
+
+def test_a_failed_write_is_logged_and_never_raises(tmp_path: Path) -> None:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    db.unlink()
+    (tmp_path / "usage.db").mkdir()  # sqlite cannot open a directory
+
+    _add(tracker)  # no exception reaches the turn
+    assert tracker.flush_records()
+    # In-memory totals and the spend mirror are unaffected.
+    usage = tracker.get(SESSION)
+    assert usage is not None and usage.input_tokens == 100
+
+
+def test_a_queue_failure_never_reaches_the_turn(tmp_path: Path) -> None:
+    tracker = UsageTracker(db_path=str(tmp_path / "usage.db"))
+
+    def broken(row: tuple[Any, ...]) -> None:
+        raise RuntimeError("queue gone")
+
+    assert tracker._records is not None
+    tracker._records.submit = broken  # type: ignore[method-assign]
+    _add(tracker)
+    assert tracker.get(SESSION) is not None
+
+
+def test_close_writes_what_is_queued_and_drops_later_rows(tmp_path: Path) -> None:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    _add(tracker)
+    tracker.close()
+    _add(tracker)
+    assert _count(db) == 1
+
+
+def test_no_history_without_a_db_path() -> None:
+    tracker = UsageTracker()
+    _add(tracker)
+    assert tracker.daily_usage(start=date(2026, 12, 1), end=date(2026, 12, 1), tz=UTC) is None
+
+
+def test_days_are_cut_at_midnight_in_the_callers_zone(tmp_path: Path) -> None:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    _insert(
+        db,
+        (SESSION, "m", 1, 0, 1.0, _ms("2026-12-01T16:59:00+00:00")),  # 23:59 Bangkok
+        (SESSION, "m", 2, 0, 2.0, _ms("2026-12-01T17:00:00+00:00")),  # 00:00 Bangkok
+        (SESSION, "m", 4, 0, 4.0, _ms("2026-12-01T18:20:00+00:00")),  # 23:50 India
+        (SESSION, "m", 8, 0, 8.0, _ms("2026-12-01T18:35:00+00:00")),  # 00:05 India
+    )
+
+    def by_day(tz: Any) -> dict[str, int]:
+        result = tracker.daily_usage(start=date(2026, 12, 1), end=date(2026, 12, 2), tz=tz)
+        assert result is not None
+        return {d["date"]: d["inputTokens"] for d in result["days"]}
+
+    assert by_day(UTC) == {"2026-12-01": 15, "2026-12-02": 0}
+    assert by_day(ZoneInfo("Asia/Bangkok")) == {"2026-12-01": 1, "2026-12-02": 14}
+    assert by_day(timezone(timedelta(hours=5, minutes=30))) == {
+        "2026-12-01": 7,
+        "2026-12-02": 8,
+    }
+
+
+def test_a_dst_day_keeps_its_own_hours(tmp_path: Path) -> None:
+    """Berlin's 2026-10-25 is 25 hours long; both ends land on the right day."""
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    _insert(
+        db,
+        (SESSION, "m", 1, 0, 0.0, _ms("2026-10-24T21:59:00+00:00")),  # 23:59 CEST, 24th
+        (SESSION, "m", 2, 0, 0.0, _ms("2026-10-24T22:00:00+00:00")),  # 00:00 CEST, 25th
+        (SESSION, "m", 4, 0, 0.0, _ms("2026-10-25T22:59:00+00:00")),  # 23:59 CET, 25th
+        (SESSION, "m", 8, 0, 0.0, _ms("2026-10-25T23:00:00+00:00")),  # 00:00 CET, 26th
+    )
+    result = tracker.daily_usage(
+        start=date(2026, 10, 24), end=date(2026, 10, 26), tz=ZoneInfo("Europe/Berlin")
+    )
+    assert result is not None
+    assert [d["inputTokens"] for d in result["days"]] == [1, 6, 8]
+
+
+def test_daily_sums_models_sessions_and_billed_or_estimated_cost(tmp_path: Path) -> None:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    _insert(
+        db,
+        ("agent:main:a", "big", 100, 10, 0.75, _ms("2026-12-01T10:00:00+00:00")),
+        ("agent:main:b", "big", 50, 5, 0.25, _ms("2026-12-02T10:00:00+00:00")),
+        ("agent:main:b", "small", 10, 1, 0.0, _ms("2026-12-02T11:00:00+00:00")),
+        ("agent:main:c", "big", 999, 9, 9.0, _ms("2026-11-30T23:59:59+00:00")),  # before
+    )
+    conn = sqlite3.connect(db)
+    with conn:  # the unbilled call carries only a pricing-table estimate
+        conn.execute("UPDATE usage_records SET cost_usd = 0.01 WHERE model = 'small'")
+    conn.close()
+
+    result = tracker.daily_usage(start=date(2026, 12, 1), end=date(2026, 12, 3), tz=UTC)
+
+    assert result is not None
+    assert [(d["date"], d["costUsd"], d["modelCalls"]) for d in result["days"]] == [
+        ("2026-12-01", 0.75, 1),
+        ("2026-12-02", 0.26, 2),
+        ("2026-12-03", 0.0, 0),
+    ]
+    assert [(m["model"], m["costUsd"], m["sessions"]) for m in result["models"]] == [
+        ("big", 1.0, 2),
+        ("small", 0.01, 1),
+    ]
+    totals = result["totals"]
+    assert (totals["inputTokens"], totals["outputTokens"], totals["sessions"]) == (160, 16, 2)
+    assert totals["totalTokens"] == 176
+    # The earliest row overall, even outside the range.
+    assert result["recordedSince"] == _ms("2026-11-30T23:59:59+00:00")
+
+
+def test_recorded_since_is_none_before_the_first_row(tmp_path: Path) -> None:
+    tracker = UsageTracker(db_path=str(tmp_path / "usage.db"))
+    result = tracker.daily_usage(start=date(2026, 12, 1), end=date(2026, 12, 1), tz=UTC)
+    assert result is not None
+    assert result["recordedSince"] is None
+    assert result["days"] == [
+        {
+            "date": "2026-12-01",
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "cacheReadTokens": 0,
+            "cacheWriteTokens": 0,
+            "totalTokens": 0,
+            "costUsd": 0.0,
+            "modelCalls": 0,
+        }
+    ]
+
+
+def test_a_history_file_from_main_keeps_its_rows(tmp_path: Path) -> None:
+    """Upgrade: a usage_records file in main's shape opens with its rows intact."""
+    db = tmp_path / "usage.db"
+    conn = sqlite3.connect(db)
+    with conn:
+        conn.execute(_MAIN_SCHEMA)
+    conn.close()
+    _insert(db, (SESSION, "m", 7, 1, 0.5, _ms("2026-12-01T09:00:00+00:00")))
+
+    tracker = UsageTracker(db_path=str(db))
+    _add(tracker, input_tokens=3)
+    result = tracker.daily_usage(start=date(2026, 12, 1), end=date(2026, 12, 1), tz=UTC)
+
+    assert result is not None and result["days"][0]["inputTokens"] == 7
+    assert _count(db) == 2
+    conn = sqlite3.connect(db)
+    indexes = {row[1] for row in conn.execute("PRAGMA index_list(usage_records)")}
+    conn.close()
+    assert "idx_usage_records_created_at" in indexes
+
+
+def test_query_usage_answers_one_row_per_session_and_model(tmp_path: Path) -> None:
+    """``usage.cost`` must not grow by one row per model call forever."""
+    tracker = UsageTracker(db_path=str(tmp_path / "usage.db"))
+    for _ in range(3):
+        _add(tracker, input_tokens=10, billed_cost=0.1)
+    _add(tracker, model_id="other-model", input_tokens=1)
+
+    rows = tracker.query_usage(session_key=SESSION)
+
+    assert sorted((r["model"], r["inputTokens"]) for r in rows) == [
+        ("other-model", 1),
+        ("test-model", 30),
+    ]
+    assert next(r for r in rows if r["model"] == "test-model")["billedCostUsd"] == pytest.approx(
+        0.3
+    )
+
+
+def test_an_idle_writer_thread_exits_and_the_next_row_restarts_it(tmp_path: Path) -> None:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    writer = tracker._records
+    assert writer is not None
+    writer._IDLE_EXIT_S = 0.01  # type: ignore[misc]
+
+    _add(tracker)
+    first = writer._thread
+    assert first is not None
+    first.join(5)
+    assert not first.is_alive() and writer._thread is None
+
+    _add(tracker)
+    assert tracker.flush_records()
+    assert _count(db) == 2
+
+
+def test_a_failed_thread_start_is_retried_by_the_next_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    writer = tracker._records
+    assert writer is not None
+    real_start = threading.Thread.start
+    calls = 0
+
+    def start_once_fails(self: threading.Thread) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("can't start new thread")
+        real_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", start_once_fails)
+    _add(tracker)  # logged, never raised
+    assert writer._thread is None
+    assert tracker.flush_records(timeout=0.05)  # nothing left waiting
+
+    _add(tracker)
+    assert tracker.flush_records()
+    assert _count(db) == 1
+
+
+def test_a_full_queue_drops_its_oldest_rows(tmp_path: Path) -> None:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    writer = tracker._records
+    assert writer is not None
+    writer._MAX_QUEUED = 3  # type: ignore[misc]
+    release = threading.Event()
+    real_write = _UsageRecordWriter._write
+
+    def stalled_write(self: _UsageRecordWriter, batch: list[tuple[Any, ...]]) -> None:
+        release.wait(5)
+        real_write(self, batch)
+
+    writer._write = stalled_write.__get__(writer)  # type: ignore[method-assign]
+    _add(tracker, input_tokens=1)  # taken by the stalled writer
+    assert not tracker.flush_records(timeout=0.05)
+    for n in range(2, 7):
+        _add(tracker, input_tokens=n)
+    assert len(writer._rows) == 3 and writer._dropped == 2
+    release.set()
+    assert tracker.flush_records()
+
+    conn = sqlite3.connect(db)
+    kept = [r[0] for r in conn.execute("SELECT input_tokens FROM usage_records ORDER BY id")]
+    conn.close()
+    assert kept == [1, 4, 5, 6]
+
+
+def test_close_reports_rows_it_could_not_write_in_time(tmp_path: Path) -> None:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    writer = tracker._records
+    assert writer is not None
+    release = threading.Event()
+    real_write = _UsageRecordWriter._write
+
+    def stalled_write(self: _UsageRecordWriter, batch: list[tuple[Any, ...]]) -> None:
+        release.wait(5)
+        real_write(self, batch)
+
+    writer._write = stalled_write.__get__(writer)  # type: ignore[method-assign]
+    _add(tracker)
+    assert not tracker.flush_records(timeout=0.05)
+    _add(tracker)  # queued behind the stalled batch
+    assert tracker.close(timeout=0.05) is False
+    release.set()
+    thread = writer._thread
+    if thread is not None:
+        thread.join(5)
+    # The writer drains what was queued before close, then stops.
+    assert _count(db) == 2
+
+
+def test_the_first_dropped_row_is_logged_outside_the_lock_even_just_after_boot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import agentos.engine.usage as usage_module
+
+    writer = _UsageRecordWriter(str(tmp_path / "usage.db"))
+    writer._MAX_QUEUED = 1  # type: ignore[misc]
+    writer._thread = threading.current_thread()  # a busy writer: nothing new is started
+    # A host up for five seconds: the monotonic clock is still under a minute.
+    monkeypatch.setattr(usage_module, "time", SimpleNamespace(monotonic=lambda: 5.0))
+    warned: list[tuple[str, bool]] = []
+    monkeypatch.setattr(
+        usage_module,
+        "log",
+        SimpleNamespace(warning=lambda event, **kw: warned.append((event, writer._lock.locked()))),
+    )
+
+    writer.submit(("a",))
+    writer.submit(("b",))  # drops "a"
+
+    assert list(writer._rows) == [("b",)]
+    assert warned == [("usage_tracker.usage_record_queue_full", False)]
+
+
+# The writer thread is meant to die here; pytest reports that as a warning.
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_a_writer_killed_mid_batch_leaves_flush_idle_and_the_next_row_restarts_it(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    writer = tracker._records
+    assert writer is not None
+    real_write = _UsageRecordWriter._write
+    calls = 0
+
+    def dies_once(self: _UsageRecordWriter, batch: list[tuple[Any, ...]]) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise SystemExit  # past ``_write``'s ``except Exception``
+        real_write(self, batch)
+
+    writer._write = dies_once.__get__(writer)  # type: ignore[method-assign]
+    _add(tracker)
+    assert tracker.flush_records(timeout=2)
+    first = writer._thread
+    if first is not None:
+        first.join(5)
+    assert writer._thread is None
+
+    _add(tracker)
+    assert tracker.flush_records()
+    assert _count(db) == 1
+
+
+def test_recorded_since_is_the_first_row_and_raises_on_an_unreadable_file(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    assert tracker.recorded_since() is None
+    _insert(db, (SESSION, "m", 1, 1, 0.0, 2_000), (SESSION, "m", 1, 1, 0.0, 1_000))
+    assert tracker.recorded_since() == 1_000
+
+    db.write_bytes(b"not a database" * 100)
+    with pytest.raises(sqlite3.DatabaseError):
+        tracker.recorded_since()
