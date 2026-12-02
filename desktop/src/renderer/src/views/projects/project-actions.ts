@@ -5,8 +5,10 @@ import { useRpc } from '@/app/providers'
 import { projectAgentId, projectId, projectName, type RawProject } from '@/views/projects/logic'
 import { sessionPath } from '~/components/sidebar/SessionRow'
 import { t } from '~/i18n'
-import { errorText, invalidateProjects } from '~/stores/projects'
+import { errorText, invalidateProjects, useAgents } from '~/stores/projects'
 import { useUi } from '~/stores/ui'
+import { homeProjectState, projectAgent } from '~/views/chat/home-targets'
+import { TRADING_AGENT_ID } from '~/views/trading/desk/agent'
 import { normalizeName } from './logic'
 
 /**
@@ -20,7 +22,11 @@ export function useProjectActions(project: RawProject): {
   rename: (name: string) => void
   /** Resolves when the gateway has the brief. */
   saveBrief: (text: string) => Promise<unknown>
-  /** A chat filed here, with the project's agent, opened once created. */
+  /**
+   * A new chat in this project. The home opens on it with the project's
+   * agent, both still changeable, and files the chat on its first send. The
+   * Trading desk's project still creates its chat here: it opens as the desk.
+   */
   newChat: () => void
   /** True once the project is gone. */
   remove: () => Promise<boolean>
@@ -35,7 +41,9 @@ export function useProjectActions(project: RawProject): {
   const setFolderOpen = useUi((s) => s.setFolderOpen)
   const id = projectId(project)
   const name = projectName(project)
+  const agents = useAgents()
   const agentId = projectAgentId(project) || 'main'
+  const desk = agentId === TRADING_AGENT_ID
   const rawUpdated = Number(project.updated_at ?? project.updatedAt)
 
   // ── Save (name or brief), compare-and-swap on updated_at ─────────────────
@@ -82,6 +90,8 @@ export function useProjectActions(project: RawProject): {
   })
 
   // ── New chat in this folder ──────────────────────────────────────────────
+  // Only the desk's project creates its chat up front (`agent:trading:<id>`
+  // opens as the desk); every other project hands the home its choice.
   const newChat = useMutation({
     mutationFn: () => rpc.call<{ key?: string }>('sessions.create', { agentId, projectId: id }),
     onSuccess: (res) => {
@@ -120,7 +130,15 @@ export function useProjectActions(project: RawProject): {
       update.mutate({ name: clean, expected: rawUpdated })
     },
     saveBrief: (text) => update.mutateAsync({ knowledge: text, expected: rawUpdated }),
-    newChat: () => newChat.mutate(),
+    newChat: () => {
+      if (desk) {
+        newChat.mutate()
+        return
+      }
+      void navigate('/sessions', {
+        state: homeProjectState({ id, name }, projectAgent(project, agents)),
+      })
+    },
     remove: () =>
       remove.mutateAsync().then(
         () => true,

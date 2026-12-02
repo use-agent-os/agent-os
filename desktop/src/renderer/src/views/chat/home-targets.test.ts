@@ -6,6 +6,8 @@ import {
   findProject,
   freshSessionKey,
   homeProjects,
+  homeProjectFromState,
+  homeProjectState,
   projectAgent,
 } from './home-targets'
 
@@ -55,5 +57,26 @@ describe('agentLabel', () => {
     expect(agentLabel('research', AGENTS)).toBe('Research')
     expect(agentLabel('ops', AGENTS)).toBe('ops')
     expect(agentLabel('main', [])).toBe('main')
+  })
+})
+
+describe('homeProjectState / homeProjectFromState', () => {
+  it('round-trips a project and its agent through router state', () => {
+    const state = homeProjectState({ id: 'p1', name: 'Papers' }, 'research')
+    expect(homeProjectFromState(state)).toEqual({
+      project: { id: 'p1', name: 'Papers' },
+      agentId: 'research',
+    })
+  })
+
+  it('ignores state that asks for no project, and defaults a missing agent', () => {
+    expect(homeProjectFromState(null)).toBeNull()
+    expect(homeProjectFromState(undefined)).toBeNull()
+    expect(homeProjectFromState({ homeProject: 'p1' })).toBeNull()
+    expect(homeProjectFromState({ homeProject: { id: '' } })).toBeNull()
+    expect(homeProjectFromState({ homeProject: { id: 'p1' } })).toEqual({
+      project: { id: 'p1', name: 'p1' },
+      agentId: DEFAULT_AGENT,
+    })
   })
 })
