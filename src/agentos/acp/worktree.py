@@ -23,9 +23,9 @@ import os
 import re
 import shutil
 import time
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
-from collections.abc import Iterable
 from typing import Any
 
 import structlog

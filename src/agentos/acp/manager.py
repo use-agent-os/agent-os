@@ -383,9 +383,7 @@ class AcpSessionManager:
         """
         from agentos.acp.policy import row_job_mode
 
-        mode = self.turn_permission_mode(
-            session_key, origin, acp_config, owner_rooted=owner_rooted
-        )
+        mode = self.turn_permission_mode(session_key, origin, acp_config, owner_rooted=owner_rooted)
         attended = origin.get("attended")
         requested = origin.get("requested_by")
         requested_by: tuple[str, str] | None = None
