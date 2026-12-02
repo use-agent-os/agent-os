@@ -3,7 +3,7 @@ import './acp.css'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { useNavigate, useParams } from 'react-router'
+import { useLocation, useNavigate, useParams } from 'react-router'
 import { toast } from 'sonner'
 import { ArrowDown, Download, RotateCcw, SquarePen, Terminal, X } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
@@ -59,7 +59,7 @@ import { useWorkspacePanel } from '~/stores/workspace-panel'
 import { configuredProvider } from '@/views/setup/logic'
 import { useConfigSnapshot } from '~/views/settings/use-snapshot'
 import { AcpSessionBar } from './AcpSessionBar'
-import { DEFAULT_AGENT, freshSessionKey } from './home-targets'
+import { DEFAULT_AGENT, freshSessionKey, homeProjectFromState } from './home-targets'
 import { NewChatTargets } from './NewChatTargets'
 import { AgentChip } from './AgentChip'
 import { ProjectChip } from './ProjectChip'
@@ -192,19 +192,39 @@ function ConnectedChat({
   // one the gateway creates lazily on the first chat.send. Landing back on the
   // keyless route (New session) must mint another fresh key, which is state
   // derived from the previous param: adjusted during render, not in an effect.
-  const [freshKey, setFreshKey] = useState(() => genSessionKey(DEFAULT_AGENT_KEY))
+  // A project's "New chat" lands here keyless, its project and that project's
+  // agent in the navigation's state (homeProjectState): the home opens on them.
+  const location = useLocation()
+  const [arrival] = useState(() => (paramKey ? null : homeProjectFromState(location.state)))
+  const [freshKey, setFreshKey] = useState(() =>
+    arrival ? freshSessionKey(arrival.agentId) : genSessionKey(DEFAULT_AGENT_KEY),
+  )
   const [prevParamKey, setPrevParamKey] = useState(paramKey)
+  const [prevLocationKey, setPrevLocationKey] = useState(location.key)
   // What the home's chips chose for the chat about to start (NewChatTargets).
   // The agent is the fresh key's own, so it carries over to the next new chat;
   // the project is one chat's, and every return to the home starts unfiled.
   const [agentPicked, setAgentPicked] = useState(false)
-  const [homeProject, setHomeProject] = useState<{ id: string; name: string } | null>(null)
+  const [homeProject, setHomeProject] = useState<{ id: string; name: string } | null>(
+    () => arrival?.project ?? null,
+  )
   if (prevParamKey !== paramKey) {
     setPrevParamKey(paramKey)
     if (!paramKey) {
       // An agent that only came with the last chat's project goes with it.
       setFreshKey((prev) => genSessionKey(agentPicked ? prev : DEFAULT_AGENT_KEY))
       setHomeProject(null)
+    }
+  }
+  // After the reset above, so a project's "New chat" from an open chat keeps
+  // its project. Also when the home is already on screen (same keyless route).
+  if (prevLocationKey !== location.key) {
+    setPrevLocationKey(location.key)
+    const asked = paramKey ? null : homeProjectFromState(location.state)
+    if (asked) {
+      setAgentPicked(false)
+      setHomeProject(asked.project)
+      setFreshKey(freshSessionKey(asked.agentId))
     }
   }
   const sessionKey = paramKey || freshKey
@@ -538,8 +558,8 @@ function ConnectedChat({
 
   const pendingIntentRef = useRef<string | null>(null)
   // `new_chat` belongs to the keyless home's fresh key. This view stays
-  // mounted across sessions, so landing on a keyed one (a sidebar session, a
-  // project folder's New chat, which creates its row first) must drop it, or
+  // mounted across sessions, so landing on a keyed one (a sidebar session, the
+  // desk project's New chat, which creates its row first) must drop it, or
   // the first send there is rejected as a session_key conflict (#3612). The
   // home's own first send consumes the intent before it gives the key a URL.
   useEffect(() => {
