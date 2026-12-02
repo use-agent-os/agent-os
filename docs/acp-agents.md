@@ -142,6 +142,7 @@ The main agent delegates with `sessions_spawn`:
 | `cwd` | Working directory (default: the agent workspace). Must be inside the workspace, a managed worktree or an `[acp] allowed_cwds` entry; see [Working directory](#working-directory). |
 | `mode` | `oneshot` (default for spawn): the harness process exits after each turn, and a follow-up resumes the same harness session in a new process. `persistent`: the process stays up between turns. |
 | `harness_mode` | ACP session mode id the harness advertises (`read-only`, `acceptEdits`, `plan`, ...). |
+| `permission_mode` | A stricter mode than the configured one for this harness (`approve-reads`, `ask`, `deny-all`); a looser one is refused with `ACP_PERMISSION_MODE_NOT_ALLOWED`, since only you can loosen it. |
 | `resume_session_id` | Carry a closed child's harness conversation (its `acp_session_id`) into a new child. A finished or stopped child is continued with `sessions_send` to its key instead; a session key passed here is refused with that advice. |
 | `worktree`, `worktree_name`, `worktree_base_ref` | Run in a managed git worktree under `<state>/acp/worktrees/` instead of the checkout itself. |
 
@@ -153,6 +154,7 @@ and no elevation), one with workspace lockdown or
 and one whose tool policy withholds `exec_command` or `write_file`. The spawn
 fails with `reason: sandboxed_requester` (or `restricted_requester`). Your own
 Web or CLI session runs elevated (`bypass`) by default and is not affected.
+A subagent's spawn follows [Subagents and teams](#subagents-and-teams).
 See [Delegated Work and Caller Authority](tools-and-sandbox.md#delegated-work-and-caller-authority).
 
 The child session key looks like `agent:main:acp:1a2b3c4d`. After spawning,
@@ -253,14 +255,9 @@ permission_mode` decides who answers:
 | `approve-all` | Everything is allowed. Only this mode may answer "always allow". |
 | `deny-all` | Everything is rejected; the harness continues without the tool. |
 
-For your own team (a coordinator and specialists that hand coding work to
-harnesses, see [Agents](agents.md#the-whole-team-at-once)), `approve-reads` is
-the low-noise mode: the harnesses read, search and fetch without asking, and you
-still approve each edit and command. It is gateway-wide:
-
-```sh
-agentos config set acp.permission_mode approve-reads
-```
+`[acp] permission_mode` is gateway-wide. An agent can have its own mode in
+`[acp] agent_permission_modes`, used for every harness that agent spawns (see
+[Subagents and teams](#subagents-and-teams)).
 
 Answering an `ask` prompt with **Always allow** skips later prompts of the
 same kind in that harness session. For commands the grant covers one
@@ -372,6 +369,52 @@ any ACP session, live, idle or closed, plus `idle`, `closed`, `mode`,
 (and any queued one); `acp.close {session_key, discard?}` closes the
 session for good.
 
+## Subagents and teams
+
+A subagent, or a team member (a coordinator and its specialists, see
+[Agents](agents.md#the-whole-team-at-once)), runs unattended: nobody is typing in
+its session. Who can answer its harness's permission prompts depends on who
+started the chain:
+
+| Chain started by | Under `ask` (the default) |
+| --- | --- |
+| You, at the console, the desktop app or the CLI | Allowed. The prompts come to your approval queue. |
+| You, in your own direct message (`permissions.owner_dm_mode`) | Allowed. The prompts come to your approval queue and to that DM with Approve / Deny buttons. |
+| A scheduled job, a channel stranger or group, an OpenAI-compatible API request | Refused at spawn (`reason: unattended_requester`); a scheduled run and its subagents are refused whatever the mode. |
+
+This holds at any depth (your subagent's own subagent, coordinator → specialist).
+Each prompt names the agent that asked and its harness session, for example
+`Claude Code wants to edit: Write hello.txt (asked for agent researcher in
+agent:researcher:subagent:…; harness session agent:researcher:acp:…)`. An
+unanswered prompt is rejected after `approval_timeout_s`. Who started the chain
+is recorded by the gateway when each child is spawned, never read from anything
+a model writes; a child the gateway lost track of (after a restart) counts as
+unattended. Sandboxed, workspace-locked and tool-restricted requesters stay
+refused as before (`sandboxed_requester`, `restricted_requester`).
+
+**Per-agent mode.** To let one agent's harnesses edit and run commands without
+asking anyone, for example a specialist that codes overnight, give that agent its
+own mode in `[acp] agent_permission_modes` (keyed by AgentOS agent id):
+
+```sh
+agentos config set acp.agent_permission_modes '{"researcher": "approve-all"}'
+```
+
+`config set` replaces the whole table, so list every agent you keep. An agent at
+`approve-all` must spawn with `worktree=true` or into an `[acp] allowed_cwds`
+directory; anything else is refused with `ACP_WORKTREE_REQUIRED`. The key is
+yours alone like `permission_mode`: an agent's connection, or one that proved
+nothing (`unbound`), cannot write it, an edit of the config file waits for
+`agentos config reload`, and a spawn can only ask for a stricter mode
+(`permission_mode` on `sessions_spawn`), never a looser one.
+
+**When nobody can answer.** `ask` and `approve-reads` both ask for every edit and
+command, so an unattended spawn under either (with `non_interactive_permissions =
+"fail"`) is refused at spawn instead of failing on its first edit. The refusal
+says what makes it work: start the work yourself from the console or your DM, or
+set that agent's mode as above. `non_interactive_permissions = "deny"` lets such a
+harness start but rejects every edit and command it asks for.
+
 ## Configuration
 
 All keys live under `[acp]` (see also
@@ -383,6 +426,7 @@ enabled = true                      # false = no ACP spawns, agentos acp run ref
 default_agent = "claude"
 allowed_agents = ["*"]              # ids sessions_spawn(runtime="acp") may launch
 permission_mode = "ask"             # ask | approve-all | approve-reads | deny-all
+agent_permission_modes = {}         # per AgentOS agent id, e.g. { researcher = "approve-all" }
 non_interactive_permissions = "fail"  # fail | deny (ask mode with nobody to answer)
 approval_timeout_s = 900
 turn_timeout_s = 0                  # 0 = no wall-clock limit
@@ -448,9 +492,18 @@ command, missing CLIs, and whether ACP `initialize` succeeds.
 - **`ACP_UNAVAILABLE` from `agentos acp sessions/cancel/close`.** The
   running gateway has no ACP session manager (older build, or ACP disabled).
   `agentos acp list` / `doctor` still work locally.
-- **`ACP_PERMISSION_PROMPT_UNAVAILABLE`.** `permission_mode = "ask"` in a run
-  nobody can answer. Choose `approve-reads` / `deny-all` for that agent, or
-  set `non_interactive_permissions = "deny"`.
+- **`ACP_AGENT_NOT_ALLOWED` with `reason: unattended_requester`.** A subagent,
+  scheduled job, channel or API turn you did not start yourself spawned a harness
+  under `ask` or `approve-reads`. Start the work from the console or your own DM,
+  or set that agent's `acp.agent_permission_modes` entry to `approve-all` (see
+  [Subagents and teams](#subagents-and-teams)).
+- **`ACP_WORKTREE_REQUIRED`.** The spawning agent is at `approve-all` in
+  `acp.agent_permission_modes`: spawn with `worktree=true` or a `cwd` under
+  `[acp] allowed_cwds`.
+- **`ACP_PERMISSION_PROMPT_UNAVAILABLE`.** A harness asked for permission in a
+  session nobody can answer (`ask` or `approve-reads`). Same fixes as
+  `unattended_requester`; `non_interactive_permissions = "deny"` rejects such
+  prompts instead of failing the turn.
 
 Read next:
 

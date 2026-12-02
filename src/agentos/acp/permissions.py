@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from agentos.acp.policy import AcpConfig, is_unattended_ctx
+from agentos.acp.policy import AcpConfig, is_unattended_ctx, unattended_fix_hint
 from agentos.acp.registry import get_harness, normalize_agent_id
 from agentos.acp.types import (
     PermissionDecision,
@@ -548,6 +548,11 @@ class ApprovalQueuePermissionBridge:
             name="ApprovalQueuePermissionBridge._remembered",
             session_of=lambda key, _value: key,
         )
+        #: harness session -> (the AgentOS agent that spawned it, its session).
+        self._requesters: BoundedRegistry[str, tuple[str, str]] = BoundedRegistry(
+            name="ApprovalQueuePermissionBridge._requesters",
+            session_of=lambda key, _value: key,
+        )
 
     # ------------------------------------------------------------------
     # session bookkeeping
@@ -560,16 +565,21 @@ class ApprovalQueuePermissionBridge:
         permission_mode: str | None = None,
         interactive: bool | None = None,
         requester_ctx: Any = None,
+        requested_by: tuple[str, str] | None = None,
     ) -> None:
         """Record a session's effective mode and whether a human can answer.
 
         Pass the spawning turn's ``ToolContext`` as ``requester_ctx``: an
         ``UNATTENDED`` interaction mode (cron, channel automation) marks the
         session as having no operator, exactly as ``tools/builtin/shell.py``
-        decides it for exec approvals. ``interactive`` overrides that.
+        decides it for exec approvals. ``interactive`` overrides that (a
+        subagent in a chain you started yourself). ``requested_by`` is the
+        ``(agent id, session key)`` that spawned it, named in its prompts.
         """
         if permission_mode:
             self._session_modes[session_key] = permission_mode
+        if requested_by is not None:
+            self._requesters[session_key] = requested_by
         if interactive is None and requester_ctx is not None:
             interactive = not is_unattended_ctx(requester_ctx)
         if interactive is not None:
@@ -580,6 +590,7 @@ class ApprovalQueuePermissionBridge:
         self._session_modes.pop(session_key, None)
         self._session_surfaces.pop(session_key, None)
         self._remembered.pop(session_key, None)
+        self._requesters.pop(session_key, None)
 
     def remembered(self, session_key: str) -> set[tuple[str, str]]:
         return set(self._remembered.get(session_key) or ())
@@ -667,24 +678,59 @@ class ApprovalQueuePermissionBridge:
             tool_kind=request.tool_kind,
             reason=reason,
         )
-        raise PermissionPromptUnavailableError(
+        asked = (
             f"{agent_display_name(request.agent_id)} asked for permission "
             f"({request.tool_kind or 'tool'}: {request.title}) but the gateway owner cannot answer "
-            f"({reason}). Set [acp].permission_mode or non_interactive_permissions = 'deny' "
-            "for unattended runs.",
+            f"({reason})."
+        )
+        if reason == "unattended":
+            detail = (
+                f" This harness session is unattended (you did not start its work yourself at "
+                f"the console or in your own direct message) and its permission mode {mode!r} "
+                "asks for this. " + unattended_fix_hint(self._config, self._owner_agent(request))
+            )
+        else:
+            detail = (
+                " Set [acp].permission_mode or non_interactive_permissions = 'deny' "
+                "for unattended runs."
+            )
+        raise PermissionPromptUnavailableError(
+            asked + detail,
             session_key=request.session_key,
             agent_id=request.agent_id,
             tool_call_id=request.tool_call_id,
             reason=reason,
         )
 
+    def _owner_agent(self, request: PermissionRequest) -> str | None:
+        """The AgentOS agent whose harness asked: who spawned it, else the key's owner."""
+        requested = self._requesters.get(request.session_key)
+        if requested is not None:
+            return requested[0]
+        parts = str(request.session_key or "").split(":")
+        return parts[1] if len(parts) >= 3 and parts[0] == "agent" and parts[1] else None
+
     def build_params(self, request: PermissionRequest) -> dict[str, Any]:
         """Queue-row params: the brief's contract keys plus the display keys
-        the existing Web UI renders (``toolName``, ``command``, ``warning``)."""
+        the existing Web UI renders (``toolName``, ``command``, ``warning``).
+
+        A harness a subagent spawned names that agent and both sessions, so
+        the person answering knows which part of the team is asking.
+        """
         raw_input = redact_raw_input(request.raw_input)
         command = command_of(raw_input) if str(request.tool_kind) == "execute" else ""
         title = acp_approval_title(request.agent_id, request.tool_kind, request.title)
+        requested = self._requesters.get(request.session_key)
+        extra: dict[str, Any] = {}
+        if requested is not None:
+            agent, requester_key = requested
+            title = (
+                f"{title} (asked for agent {agent} in {requester_key}; "
+                f"harness session {request.session_key})"
+            )
+            extra = {"requested_by_agent": agent, "requested_by_session": requester_key}
         return {
+            **extra,
             "session_key": request.session_key,
             "agent_id": normalize_agent_id(request.agent_id),
             "acp_session_id": request.acp_session_id,

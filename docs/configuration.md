@@ -1627,6 +1627,7 @@ enabled = true
 default_agent = "claude"
 allowed_agents = ["*"]
 permission_mode = "ask"
+agent_permission_modes = {}
 non_interactive_permissions = "fail"
 approval_timeout_s = 900
 turn_timeout_s = 0
@@ -1649,7 +1650,8 @@ env = {}
 | `default_agent` | `"claude"` | Harness used when `sessions_spawn(runtime="acp")` names none. |
 | `allowed_agents` | `["*"]` | Harness ids the agent may launch; `*` = any. |
 | `permission_mode` | `"ask"` | Who answers harness permission prompts: `ask` (approval queue), `approve-reads`, `approve-all`, `deny-all`. |
-| `non_interactive_permissions` | `"fail"` | `ask` with nobody to answer: `fail` the turn or `deny` the request. |
+| `agent_permission_modes` | `{}` | Per AgentOS agent id, the `permission_mode` of the harnesses that agent spawns, in place of `permission_mode` (`agentos config set acp.agent_permission_modes '{"researcher": "approve-all"}'`, which replaces the whole table; applies to the next spawn). An agent at `approve-all` must spawn with `worktree = true` or into `allowed_cwds`. Owner-only like `permission_mode`, and refused to an `unbound` connection too. |
+| `non_interactive_permissions` | `"fail"` | `ask` with nobody to answer: `fail` the turn or `deny` the request. A subagent in a chain you started yourself (console or your own DM) is answered by you; see [Subagents and teams](acp-agents.md#subagents-and-teams). |
 | `approval_timeout_s` | `900` | Seconds an `ask` prompt waits before it is rejected. |
 | `turn_timeout_s` | `0` | Wall-clock limit per harness turn; `0` = none. |
 | `max_concurrent` | `8` | Live harness sessions per gateway (1-64). |
@@ -2123,7 +2125,7 @@ event listing `hot` and `restartRequired` paths. Restart to apply those.
 **Owner-only settings are held.** A change to `trading`, `hooks`,
 `tools` (including `tools.invoke`), `permissions`, `sandbox`, `auth`,
 `safety`, `workspace_dir`, `workspace_strict`, `acp.permission_mode`,
-`acp.non_interactive_permissions`, `acp.agents`, `acp.allowed_agents`,
+`acp.agent_permission_modes`, `acp.non_interactive_permissions`, `acp.agents`, `acp.allowed_agents`,
 `acp.allowed_cwds`, `acp.install_missing_adapters`, `gateway_control`, `mcp`,
 `skills.install_policy`, `browser.binary_path`, `browser.cdp_port`,
 `browser.attach_confirmed`, `browser.allow_unsafe_evaluate`, `cors`,

@@ -1,0 +1,545 @@
+"""Subagents and teams start coding harnesses, with the default ``[acp]`` config.
+
+Every cell runs the real spawn tools, the real ``TaskRuntime`` with
+``dispatch_task_runtime_turn``, the real announce, the real
+``ApprovalQueuePermissionBridge`` over a real approval queue and the real
+channel relay. Only the model (:class:`TeamTurns`: it calls the tools a
+model would) and the harness (:class:`EditingHarness`: it asks to edit one
+file) are scripted.
+
+A chain you started yourself, at the console or in your own direct message,
+is attended: its harnesses' prompts come to you. A chain a scheduled job, a
+stranger, an OpenAI-compatible API turn or a sandboxed turn started is refused
+exactly as before.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator, Awaitable, Callable
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from acp_perm_helpers import STANDARD_OPTIONS, make_queue
+from acp_s_fakes import FakeRuntime
+from acp_s_harness import PARENT_KEY, acp_rig
+
+import agentos.tools.builtin  # noqa: F401 - registers the builtin tools
+from agentos.acp.permissions import ApprovalQueuePermissionBridge
+from agentos.acp.types import (
+    AcpEvent,
+    AcpSessionHandle,
+    AcpTurn,
+    AcpTurnResult,
+    PermissionPromptUnavailableError,
+    PermissionRequest,
+)
+from agentos.application import approval_delivery
+from agentos.channels.types import DIRECT_1TO1_METADATA_KEY, IncomingMessage
+from agentos.engine.types import DoneEvent, TextDeltaEvent
+from agentos.gateway import channel_dispatch
+from agentos.gateway.approval_channel_relay import ChannelApprovalRelay
+from agentos.gateway.routing import (
+    build_channel_route_envelope,
+    build_cron_route_envelope,
+    build_web_route_envelope,
+    tool_context_from_envelope,
+)
+from agentos.gateway.setup_channels import SetupChannelApprovals
+from agentos.tools.builtin import sessions as sessions_tool
+from agentos.tools.types import (
+    CallerKind,
+    InteractionMode,
+    OperatorOrigin,
+    ToolContext,
+    current_tool_context,
+)
+
+OWNER = "42"
+STRANGER = "99"
+DM_KEY = f"agent:main:tg:direct:{OWNER}"
+EDIT_TITLE = "Write hello.txt"
+
+
+# ── The scripted harness and model ───────────────────────────────────────────
+
+
+class EditingHarness(FakeRuntime):
+    """A harness whose turn asks once to edit a file, through the real bridge.
+
+    It reports what the bridge decided, like the repo's fake ACP agent's
+    ``script:permission_write``; a prompt nobody can answer fails the turn as the
+    real ACP client does (``acp.client``).
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.bridge: Any = None
+        self.decisions: list[str] = []
+
+    async def start_turn(
+        self,
+        handle: AcpSessionHandle,
+        *,
+        text: str,
+        attachments: list[dict[str, Any]] | None = None,
+        session_key: str,
+    ) -> AcpTurn:
+        self.calls.append(("start_turn", text))
+        result: asyncio.Future[AcpTurnResult] = asyncio.get_running_loop().create_future()
+        request = PermissionRequest(
+            session_key=session_key,
+            acp_session_id=handle.acp_session_id or "",
+            agent_id=handle.agent_id,
+            tool_call_id="call-1",
+            title=EDIT_TITLE,
+            tool_kind="edit",
+            raw_input={"path": "hello.txt"},
+            options=list(STANDARD_OPTIONS),
+            cwd=handle.cwd,
+        )
+
+        async def _events() -> AsyncIterator[AcpEvent]:
+            try:
+                decision = await self.bridge.decide(request)
+            except PermissionPromptUnavailableError as exc:
+                result.set_exception(exc)
+                return
+            self.decisions.append(decision)
+            answer = f"permission: {decision}"
+            yield AcpEvent(kind="text_delta", text=answer)
+            result.set_result(AcpTurnResult(stop_reason="end_turn", text=answer))
+
+        async def _noop() -> None:
+            return None
+
+        return AcpTurn(events=_events(), result=result, cancel=_noop, close_stream=_noop)
+
+
+Plan = Callable[[ToolContext], Awaitable[str]]
+
+
+class TeamTurns:
+    """The model, scripted. A session's first turn runs the plan for its agent (it
+    calls the tools); a later turn (the wake that brings a child's result) answers
+    with what it was told, so the result travels up the chain."""
+
+    def __init__(self) -> None:
+        self.sessions: Any = None
+        self.plans: dict[str, Plan] = {}
+        self.contexts: dict[str, ToolContext] = {}
+        self.outcomes: dict[str, str] = {}
+        self.wakes: dict[str, list[str]] = {}
+
+    async def run(self, message: str, session_key: str, **kwargs: Any) -> AsyncIterator[Any]:
+        ctx: ToolContext = kwargs["tool_context"]
+        token = current_tool_context.set(ctx)
+        try:
+            if session_key not in self.contexts:
+                self.contexts[session_key] = ctx
+                plan = self.plans.get(ctx.agent_id or "")
+                text = await plan(ctx) if plan is not None else "nothing to do"
+                self.outcomes[session_key] = text
+            else:
+                self.wakes.setdefault(session_key, []).append(message)
+                text = f"relayed: {message}"
+        finally:
+            current_tool_context.reset(token)
+        # What the real turn runner does with the model's answer.
+        await self.sessions.append_message(session_key, role="assistant", content=text)
+        yield TextDeltaEvent(text=text)
+        yield DoneEvent(text=text)
+
+
+async def _try_spawn(**kwargs: Any) -> str:
+    """``sessions_spawn`` as the model calls it: the result or the error text."""
+    try:
+        return await sessions_tool.sessions_spawn(**kwargs)
+    except Exception as exc:  # noqa: BLE001 - the model reads the error
+        return f"ERROR: {exc}"
+
+
+def spawn_harness(**extra: Any) -> Plan:
+    async def _plan(ctx: ToolContext) -> str:
+        out = await _try_spawn(
+            runtime="acp", acp_agent="claude", task="script:permission_write", **extra
+        )
+        if not out.startswith("ERROR"):
+            await sessions_tool.sessions_yield()
+        return out
+
+    return _plan
+
+
+def spawn_agent(agent_id: str) -> Plan:
+    async def _plan(ctx: ToolContext) -> str:
+        out = await _try_spawn(agent_id=agent_id, task=f"have {agent_id} write hello.txt")
+        if not out.startswith("ERROR"):
+            await sessions_tool.sessions_yield()
+        return out
+
+    return _plan
+
+
+# ── Requesters ───────────────────────────────────────────────────────────────
+
+
+def console_ctx(rig: Any, **overrides: Any) -> ToolContext:
+    """Your own console turn, admitted as the operator's (``operator_origin``)."""
+    envelope = build_web_route_envelope(session_key=PARENT_KEY, agent_id="main", conn_id="c1")
+    envelope.runtime_state.operator_origin = OperatorOrigin(surface="console", via="proof")
+    ctx = tool_context_from_envelope(
+        envelope, workspace_dir=str(rig.workspace), default_elevated="bypass"
+    )
+    ctx.task_id = "task-parent"
+    for name, value in overrides.items():
+        setattr(ctx, name, value)
+    return ctx
+
+
+class _Channel:
+    name = "tg"
+
+    def evaluate_access(self, *_a: Any, **_k: Any) -> Any:
+        return SimpleNamespace(admit=True, admission=None, admission_validator=None)
+
+    def is_group_mentioned(self, _msg: Any) -> bool:
+        return True
+
+
+def _install_approvers(monkeypatch: pytest.MonkeyPatch) -> None:
+    entry = SimpleNamespace(name="tg", type="telegram", enabled=True, setup_approvers=[OWNER])
+    config = SimpleNamespace(channels=SimpleNamespace(channels=[entry]))
+    approvals = SetupChannelApprovals(config_getter=lambda: config, channel_getter=lambda n: None)
+    monkeypatch.setattr(
+        "agentos.gateway.setup_channels.get_setup_channel_approvals", lambda: approvals
+    )
+
+
+def channel_ctx(rig: Any, sender: str) -> ToolContext:
+    """A direct message from *sender*, through the channel's real admission."""
+    key = f"agent:main:tg:direct:{sender}"
+    msg = IncomingMessage(
+        sender_id=sender,
+        channel_id=sender,
+        content="build it",
+        metadata={"is_group": False, DIRECT_1TO1_METADATA_KEY: True},
+    )
+    envelope = build_channel_route_envelope(msg, session_key=key, session_prefix="tg")
+    assert not channel_dispatch._should_skip_unmentioned(_Channel(), msg, key, envelope)
+    ctx = tool_context_from_envelope(
+        envelope,
+        workspace_dir=str(rig.workspace),
+        default_elevated="bypass",
+        owner_dm_mode="on",
+    )
+    ctx.task_id = "task-dm"
+    return ctx
+
+
+def api_ctx(rig: Any) -> ToolContext:
+    return ToolContext(
+        caller_kind=CallerKind.API,
+        interaction_mode=InteractionMode.UNATTENDED,
+        agent_id="main",
+        session_key=PARENT_KEY,
+        task_id="task-api",
+        workspace_dir=str(rig.workspace),
+    )
+
+
+def cron_ctx(rig: Any) -> ToolContext:
+    job = SimpleNamespace(
+        id="j1",
+        name="nightly",
+        handler_key="agent_run",
+        tool_policy={"delegation": True, "elevated": "bypass"},
+        delivery=None,
+    )
+    envelope = build_cron_route_envelope(job, session_key=PARENT_KEY, agent_id="main")
+    ctx = tool_context_from_envelope(envelope, workspace_dir=str(rig.workspace))
+    ctx.task_id = "task-cron"
+    return ctx
+
+
+# ── The rig ──────────────────────────────────────────────────────────────────
+
+
+class Team:
+    def __init__(self, rig: Any, harness: EditingHarness, turns: TeamTurns, queue: Any) -> None:
+        self.rig = rig
+        self.harness = harness
+        self.turns = turns
+        self.queue = queue
+        self.parents: dict[str, str] = {}
+        self.main_wakes: list[str] = []
+        self.dm_sent: list[Any] = []
+
+    def child_of(self, parent: str) -> str:
+        return next(k for k, p in self.parents.items() if p == parent)
+
+    async def start(self, ctx: ToolContext, plan: Plan) -> str:
+        """Run *plan* as the root turn of the chain (under *ctx*)."""
+        token = current_tool_context.set(ctx)
+        try:
+            return await plan(ctx)
+        finally:
+            current_tool_context.reset(token)
+
+    async def pending(self) -> dict[str, Any]:
+        for _ in range(500):
+            rows = self.queue.list_pending("acp")
+            if rows:
+                return rows[0]
+            await asyncio.sleep(0.01)
+        raise AssertionError("no harness prompt reached the approval queue")
+
+    async def settle(self, predicate: Callable[[], bool]) -> None:
+        for _ in range(500):
+            if predicate():
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError("the chain did not settle")
+
+
+@pytest.fixture
+async def team(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Team]:
+    harness = EditingHarness()
+    turns = TeamTurns()
+    async with acp_rig(tmp_path, harness) as rig:  # default [acp]: ask + fail
+        assert rig.config.acp.permission_mode == "ask"
+        assert rig.config.acp.non_interactive_permissions == "fail"
+        for agent in ("coordinator", "researcher", "tester"):
+            (rig.workspace / "agents" / agent).mkdir(parents=True)
+        queue = make_queue(tmp_path)
+        bridge = ApprovalQueuePermissionBridge(rig.config.acp, queue=queue)
+        harness.bridge = bridge
+        rig.manager.permission_bridge = bridge
+        rig.turn_runner = turns  # type: ignore[assignment]
+        turns.sessions = rig.sessions
+        out = Team(rig, harness, turns, queue)
+
+        # Who spawned whom, as the gateway's session index answers it.
+        create = rig.sessions.create
+
+        async def _create(*args: Any, **kwargs: Any) -> Any:
+            if kwargs.get("spawned_by"):
+                out.parents[kwargs["session_key"]] = kwargs["spawned_by"]
+            return await create(*args, **kwargs)
+
+        monkeypatch.setattr(rig.sessions, "create", _create)
+        approval_delivery.set_lineage_resolver(lambda key: [out.parents.get(key, "")])
+
+        # The main session's wakes (it is not part of the scripted team).
+        send = rig.task_runtime.send
+
+        async def _send(session_key: str, message: str, *args: Any, **kwargs: Any) -> Any:
+            if session_key in (PARENT_KEY, DM_KEY):
+                out.main_wakes.append(message)
+                return SimpleNamespace(task_id="wake")
+            return await send(session_key, message, *args, **kwargs)
+
+        monkeypatch.setattr(rig.task_runtime, "send", _send)
+
+        # Your DM, delivered on a Telegram channel the relay can send to.
+        class _Telegram:
+            name = "tg"
+            capability_profile = SimpleNamespace(channel_type="telegram")
+
+            async def send(self, message: Any) -> None:
+                out.dm_sent.append(message)
+
+        routes = {DM_KEY: SimpleNamespace(channel="tg", to=OWNER)}
+        relay = ChannelApprovalRelay(
+            lambda: SimpleNamespace(get=lambda name: _Telegram() if name == "tg" else None),
+            index_ref=lambda: SimpleNamespace(route=routes.get),  # type: ignore[arg-type,return-value]
+        )
+        approval_delivery.register_listener(relay)
+        try:
+            yield out
+        finally:
+            approval_delivery.unregister_listener(relay)
+            approval_delivery.set_lineage_resolver(None)
+
+
+def _ok(out: str) -> dict[str, Any]:
+    assert not out.startswith("ERROR"), out
+    return json.loads(out)
+
+
+# ── Allowed: chains you started yourself ─────────────────────────────────────
+
+
+async def _console_subagent(team: Team) -> tuple[str, str]:
+    team.turns.plans["researcher"] = spawn_harness()
+    _ok(await team.start(console_ctx(team.rig), spawn_agent("researcher")))
+    researcher = team.child_of(PARENT_KEY)
+    await team.settle(lambda: researcher in team.turns.outcomes)
+    harness_key = _ok(team.turns.outcomes[researcher])["session_key"]
+    return researcher, harness_key
+
+
+async def test_console_subagent_starts_a_harness_whose_prompt_you_approve(team: Team) -> None:
+    researcher, harness_key = await _console_subagent(team)
+
+    row = await team.pending()
+    params = row["params"]
+    assert params["sessionKey"] == harness_key
+    # The prompt names the agent that asked and both sessions.
+    assert params["requested_by_agent"] == "researcher"
+    assert params["requested_by_session"] == researcher
+    assert "researcher" in params["displayTitle"] and harness_key in params["displayTitle"]
+    team.queue.resolve(row["id"], True, resolved_by="operator")
+
+    await team.settle(lambda: any("permission: allow_once" in w for w in team.main_wakes))
+    assert team.harness.decisions == ["allow_once"]
+    # harness -> researcher (woken with the result) -> main
+    assert any("permission: allow_once" in w for w in team.turns.wakes[researcher])
+
+
+async def test_rejecting_the_prompt_rejects_the_edit(team: Team) -> None:
+    _, _ = await _console_subagent(team)
+
+    row = await team.pending()
+    team.queue.resolve(row["id"], False, resolved_by="operator")
+
+    await team.settle(lambda: any("permission: reject_once" in w for w in team.main_wakes))
+    assert team.harness.decisions == ["reject_once"]
+
+
+async def test_an_unanswered_prompt_times_out_to_reject(
+    team: Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _timed_out(approval_id: str, timeout: float | None = None) -> bool:
+        return False  # approval_timeout_s ran out with nobody answering
+
+    monkeypatch.setattr(team.queue, "wait", _timed_out)
+    await _console_subagent(team)
+
+    await team.settle(lambda: any("permission: reject_once" in w for w in team.main_wakes))
+    assert team.harness.decisions == ["reject_once"]
+    assert team.queue.list_pending("acp") == []
+
+
+async def test_a_console_subagents_child_starts_a_harness(team: Team) -> None:
+    team.turns.plans["researcher"] = spawn_agent("tester")
+    team.turns.plans["tester"] = spawn_harness()
+    _ok(await team.start(console_ctx(team.rig), spawn_agent("researcher")))
+    researcher = team.child_of(PARENT_KEY)
+    await team.settle(lambda: any(p == researcher for p in team.parents.values()))
+    tester = team.child_of(researcher)
+    await team.settle(lambda: tester in team.turns.outcomes)
+    harness_key = _ok(team.turns.outcomes[tester])["session_key"]
+
+    row = await team.pending()
+    assert row["params"]["sessionKey"] == harness_key
+    assert row["params"]["requested_by_agent"] == "tester"
+    team.queue.resolve(row["id"], True, resolved_by="operator")
+
+    await team.settle(lambda: any("permission: allow_once" in w for w in team.main_wakes))
+    assert any("permission: allow_once" in w for w in team.turns.wakes[tester])
+    assert any("permission: allow_once" in w for w in team.turns.wakes[researcher])
+
+
+async def test_coordinator_to_specialist_starts_a_harness(team: Team) -> None:
+    team.turns.plans["coordinator"] = spawn_agent("researcher")
+    team.turns.plans["researcher"] = spawn_harness()
+    _ok(await team.start(console_ctx(team.rig), spawn_agent("coordinator")))
+    coordinator = team.child_of(PARENT_KEY)
+    await team.settle(lambda: any(p == coordinator for p in team.parents.values()))
+    researcher = team.child_of(coordinator)
+    await team.settle(lambda: researcher in team.turns.outcomes)
+    assert researcher.startswith("agent:researcher:")
+
+    row = await team.pending()
+    assert row["params"]["requested_by_agent"] == "researcher"
+    team.queue.resolve(row["id"], True, resolved_by="operator")
+
+    await team.settle(lambda: any("permission: allow_once" in w for w in team.main_wakes))
+    assert any("permission: allow_once" in w for w in team.turns.wakes[coordinator])
+
+
+async def test_a_team_started_in_your_dm_asks_you_there_with_buttons(
+    team: Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_approvers(monkeypatch)
+    await team.rig.sessions.create(DM_KEY, agent_id="main")
+    team.turns.plans["coordinator"] = spawn_agent("researcher")
+    team.turns.plans["researcher"] = spawn_harness()
+    dm = channel_ctx(team.rig, OWNER)
+    assert dm.owner_dm
+
+    _ok(await team.start(dm, spawn_agent("coordinator")))
+    coordinator = team.child_of(DM_KEY)
+    await team.settle(lambda: any(p == coordinator for p in team.parents.values()))
+    researcher = team.child_of(coordinator)
+    await team.settle(lambda: researcher in team.turns.outcomes)
+    harness_key = _ok(team.turns.outcomes[researcher])["session_key"]
+
+    row = await team.pending()
+    assert row["params"]["sessionKey"] == harness_key
+    # The approval queue (console) has it, and your DM got it with Approve / Deny.
+    await team.settle(lambda: bool(team.dm_sent))
+    prompt = team.dm_sent[0]
+    buttons = prompt.metadata["reply_markup"]["inline_keyboard"][0]
+    assert [b["callback_data"] for b in buttons] == [f"approve:{row['id']}", f"deny:{row['id']}"]
+    assert prompt.metadata["chat_id"] == OWNER
+    assert "researcher" in prompt.content and harness_key in prompt.content
+    team.queue.resolve(row["id"], True, resolved_by="operator")
+
+    await team.settle(lambda: any("permission: allow_once" in w for w in team.main_wakes))
+    assert team.harness.decisions == ["allow_once"]
+
+
+# ── Refused: chains you did not start (no change from before) ────────────────
+
+
+async def _subagent_spawn_result(team: Team, ctx: ToolContext, agent: str = "researcher") -> str:
+    team.turns.plans[agent] = spawn_harness()
+    out = await team.start(ctx, spawn_agent(agent))
+    _ok(out)
+    child = team.child_of(ctx.session_key or "")
+    await team.settle(lambda: child in team.turns.outcomes)
+    return team.turns.outcomes[child]
+
+
+async def test_a_strangers_subagent_is_refused(team: Team, monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_approvers(monkeypatch)
+    stranger = channel_ctx(team.rig, STRANGER)
+    assert not stranger.owner_dm
+
+    out = await _subagent_spawn_result(team, stranger)
+
+    assert out.startswith("ERROR: ACP_AGENT_NOT_ALLOWED")
+    assert "unattended" in out
+    assert team.harness.calls == [] and team.queue.list_pending("acp") == []
+
+
+async def test_an_api_turns_subagent_is_refused(team: Team) -> None:
+    out = await _subagent_spawn_result(team, api_ctx(team.rig))
+
+    assert out.startswith("ERROR: ACP_AGENT_NOT_ALLOWED")
+    assert "unattended" in out
+    assert team.harness.calls == []
+
+
+async def test_a_confined_console_turns_subagent_is_refused(team: Team) -> None:
+    out = await _subagent_spawn_result(team, console_ctx(team.rig, workspace_lockdown=True))
+
+    assert out.startswith("ERROR: ACP_AGENT_NOT_ALLOWED")
+    assert "workspace-locked run, or one started by a sandboxed" in out
+    assert team.harness.calls == []
+
+
+async def test_a_scheduled_runs_subagent_is_refused(team: Team) -> None:
+    # A delegating job may hand work to its own agent's subagents.
+    out = await _subagent_spawn_result(team, cron_ctx(team.rig), agent="main")
+
+    assert out == (
+        "ERROR: runtime='acp' is unavailable in a scheduled run and its subagents; "
+        "use runtime='subagent'"
+    )
+    assert team.harness.calls == []

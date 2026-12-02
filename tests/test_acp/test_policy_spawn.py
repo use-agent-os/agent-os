@@ -81,10 +81,17 @@ def test_unattended_requester_only_refused_when_every_prompt_would_fail() -> Non
     with pytest.raises(AcpAgentNotAllowedError) as exc:
         check_spawn_allowed(AcpConfig(), "claude", requester_ctx=ctx)
     assert exc.value.details["reason"] == "unattended_requester"
-    # deny fallback, or a non-ask mode, is fine unattended
+    # deny fallback, or a mode that never asks, is fine unattended
     check_spawn_allowed(AcpConfig(non_interactive_permissions="deny"), "claude", requester_ctx=ctx)
-    check_spawn_allowed(AcpConfig(permission_mode="approve-reads"), "claude", requester_ctx=ctx)
+    check_spawn_allowed(AcpConfig(permission_mode="approve-all"), "claude", requester_ctx=ctx)
     check_spawn_allowed(AcpConfig(), "claude", requester_ctx=ctx, permission_mode="deny-all")
+    # approve-reads still asks for every edit and command: the bridge would fail the
+    # harness's first write, so the gate refuses it too
+    with pytest.raises(AcpAgentNotAllowedError) as exc:
+        check_spawn_allowed(AcpConfig(permission_mode="approve-reads"), "claude", requester_ctx=ctx)
+    assert exc.value.details["reason"] == "unattended_requester"
+    # a requester the caller knows is attended (a chain you started yourself) passes
+    check_spawn_allowed(AcpConfig(), "claude", requester_ctx=ctx, attended=True)
     # interactive requester always passes
     check_spawn_allowed(AcpConfig(), "claude", requester_ctx=ToolContext())
 

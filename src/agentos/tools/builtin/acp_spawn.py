@@ -27,11 +27,18 @@ from agentos import run_kinds
 from agentos.acp.registry import get_harness, normalize_agent_id
 from agentos.acp.types import AcpAgentNotAllowedError, AcpError
 from agentos.gateway.acp_wiring import acp_config_of, acp_state_dir
-from agentos.gateway.approval_custody import note_child_requester
+from agentos.gateway.approval_custody import note_child_requester, operator_root
 from agentos.session.keys import build_acp_session_key, is_acp_key, parse_agent_id
+from agentos.session.keys import normalize_agent_id as normalize_owner_agent_id
 from agentos.tools import output_schema as output_schema_mod
 from agentos.tools.authority import api_restricted
-from agentos.tools.types import SafeToolError, ToolContext, ToolError, current_tool_context
+from agentos.tools.types import (
+    CallerKind,
+    SafeToolError,
+    ToolContext,
+    ToolError,
+    current_tool_context,
+)
 
 log = structlog.get_logger("agentos.tools.acp_spawn")
 
@@ -76,17 +83,33 @@ def _check_launch_rules(acp_config: Any, agent_id: str) -> None:
         raise AcpAgentNotAllowedError(f"ACP harness '{agent_id}' is not in [acp] allowed_agents")
 
 
-def check_spawn_allowed(acp_config: Any, agent_id: str, *, requester_ctx: Any) -> None:
+def check_spawn_allowed(
+    acp_config: Any,
+    agent_id: str,
+    *,
+    requester_ctx: Any,
+    permission_mode: str | None = None,
+    owner_agent: str | None = None,
+) -> None:
     """Apply ``agentos.acp.policy.check_spawn_allowed`` plus the gateway-side checks.
 
     The local launch rules run first (an unknown harness id is refused even
     if it is allow-listed), then the policy module, then the sandbox check the
     policy module cannot see (whether the turn's own commands run sandboxed).
+    A subagent in a chain you started yourself (``approval_custody.operator_root``)
+    counts as attended: its harness's prompts come to you.
     """
     from agentos.acp.policy import check_spawn_allowed as policy_check_spawn_allowed
 
     _check_launch_rules(acp_config, agent_id)
-    policy_check_spawn_allowed(acp_config, agent_id, requester_ctx=requester_ctx)
+    policy_check_spawn_allowed(
+        acp_config,
+        agent_id,
+        requester_ctx=requester_ctx,
+        permission_mode=permission_mode,
+        attended=True if operator_root(requester_ctx) is not None else None,
+        owner_agent=owner_agent,
+    )
     refusal = acp_drive_refusal(requester_ctx)
     if refusal is not None:
         # The policy module already refused a requester without host tools
@@ -161,6 +184,37 @@ def allowed_cwd_roots(
             roots.append(_real(Path(os.path.expanduser(str(raw).strip()))))
     roots.append(_real(state_dir / "worktrees"))
     return roots
+
+
+def require_isolated_cwd(
+    *, acp_config: Any, owner_agent: str, permission_mode: str, cwd: Path, worktree: bool
+) -> None:
+    """Refuse an ``approve-all`` agent's spawn into a directory nobody set aside for it.
+
+    An agent whose ``[acp].agent_permission_modes`` entry is ``approve-all``
+    has harnesses that edit and run commands without asking, so they work in
+    a fresh managed worktree (``worktree=true``) or under an ``[acp]
+    allowed_cwds`` directory the owner listed, never the agent workspace.
+    """
+    from agentos.acp.policy import agent_permission_mode
+
+    if permission_mode != "approve-all" or worktree:
+        return
+    if agent_permission_mode(acp_config, owner_agent) != "approve-all":
+        return
+    roots = [
+        _real(Path(os.path.expanduser(str(raw).strip())))
+        for raw in getattr(acp_config, "allowed_cwds", None) or []
+        if raw and str(raw).strip()
+    ]
+    if any(_within(cwd, root) for root in roots):
+        return
+    raise ToolError(
+        f"ACP_WORKTREE_REQUIRED: agent {owner_agent!r}'s harnesses run with permission mode "
+        "'approve-all' ([acp].agent_permission_modes), so they edit files and run commands "
+        f"without asking. Spawn again with worktree=true (a managed git worktree of {cwd}) "
+        "or with a cwd under [acp].allowed_cwds."
+    )
 
 
 def resolve_spawn_cwd(
@@ -363,8 +417,10 @@ async def spawn_acp_session(
     worktree_base_ref: str | None = None,
     model: str | None = None,
     output_schema: dict[str, Any] | None = None,
+    permission_mode: str | None = None,
 ) -> str:
     from agentos.acp.manager import agent_display_name, get_acp_manager
+    from agentos.acp.policy import effective_permission_mode
     from agentos.gateway.routing import build_subagent_route_envelope
     from agentos.tools.builtin import sessions as sessions_tool
 
@@ -400,6 +456,7 @@ async def spawn_acp_session(
     owner_agent_id = (ctx.agent_id if ctx is not None else None) or parse_agent_id(
         parent_session_key
     )
+    owner_key = normalize_owner_agent_id(owner_agent_id)
 
     manager = get_acp_manager()
     if manager is None or not manager.available:
@@ -410,9 +467,22 @@ async def spawn_acp_session(
     if not harness:
         raise ToolError("acp_agent is required (no [acp] default_agent configured)")
     try:
-        check_spawn_allowed(acp_cfg, harness, requester_ctx=ctx)
+        # The owner's per-agent mode, or a stricter one the caller asked for; the
+        # spawn gate and the permission bridge both use this one value.
+        session_permission_mode = effective_permission_mode(
+            acp_cfg, permission_mode, owner_agent=owner_key
+        )
+        check_spawn_allowed(
+            acp_cfg,
+            harness,
+            requester_ctx=ctx,
+            permission_mode=session_permission_mode,
+            owner_agent=owner_key,
+        )
     except AcpError as exc:
         raise ToolError(f"{exc.code}: {exc}") from exc
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
 
     session_mode = (mode or "oneshot").strip().lower()
     if session_mode not in _VALID_MODES:
@@ -428,6 +498,13 @@ async def spawn_acp_session(
     state_dir = acp_state_dir(gateway_config)
     resolved_cwd = resolve_spawn_cwd(
         cwd, workspace_dir=workspace_dir, acp_config=acp_cfg, state_dir=state_dir
+    )
+    require_isolated_cwd(
+        acp_config=acp_cfg,
+        owner_agent=owner_key,
+        permission_mode=session_permission_mode,
+        cwd=resolved_cwd,
+        worktree=bool(worktree),
     )
 
     resume_origin: dict[str, Any] | None = None
@@ -518,8 +595,16 @@ async def spawn_acp_session(
     # Who may answer the harness's approval prompts relayed to a group chat.
     note_child_requester(session_key, parent_session_key, ctx.requester if ctx else None)
     # The spawning turn's context decides whether an operator can answer the
-    # harness's permission prompts (cron / channel automation cannot).
-    manager.bind_permissions(session_key, requester_ctx=ctx)
+    # harness's permission prompts (cron / channel automation cannot); a subagent
+    # in a chain you started yourself sends them to you.
+    from_subagent = ctx is not None and ctx.caller_kind is CallerKind.SUBAGENT
+    manager.bind_permissions(
+        session_key,
+        permission_mode=session_permission_mode,
+        requester_ctx=ctx,
+        interactive=True if operator_root(ctx) is not None else None,
+        requested_by=(owner_key, parent_session_key) if from_subagent else None,
+    )
     envelope = build_subagent_route_envelope(
         session_key=session_key,
         parent_session_key=parent_session_key,
@@ -550,6 +635,7 @@ async def spawn_acp_session(
         "cwd": str(resolved_cwd),
         "mode": session_mode,
         "harness_mode": harness_mode or None,
+        "permission_mode": session_permission_mode,
         "task_id": handle.task_id,
         "status": "queued",
         "spawn_depth": spawn_depth,

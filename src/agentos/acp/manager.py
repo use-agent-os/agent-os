@@ -256,16 +256,22 @@ class AcpSessionManager:
         permission_mode: str | None = None,
         requester_ctx: Any = None,
         interactive: bool | None = None,
+        requested_by: tuple[str, str] | None = None,
     ) -> None:
         """Tell the permission bridge which mode and operator surface this
-        session has (spawn-time ``ToolContext`` decides unattended vs not)."""
+        session has (spawn-time ``ToolContext`` decides unattended vs not),
+        and, for a subagent's harness, which agent and session asked for it."""
         bind = getattr(self.permission_bridge, "bind_session", None)
         if callable(bind):
+            extra: dict[str, Any] = {}
+            if requested_by is not None:
+                extra["requested_by"] = requested_by
             bind(
                 session_key,
                 permission_mode=permission_mode,
                 requester_ctx=requester_ctx,
                 interactive=interactive,
+                **extra,
             )
 
     def _forget_permissions(self, session_key: str) -> None:

@@ -7,6 +7,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- **Subagents and teams you started can use coding harnesses.** A subagent, its
+  own subagents and a coordinator's specialists, in a chain you started yourself at
+  the console or in your own direct message, may now start an ACP harness under the
+  default `[acp] permission_mode = "ask"`: the harness's permission prompts go to your
+  approval queue (and to that DM with Approve / Deny buttons), name the agent and
+  sessions that asked, and are rejected after `approval_timeout_s`. Who started the
+  chain is recorded by the gateway at each spawn, never read from model output.
+  Chains a scheduled job, a channel stranger or group, or an OpenAI-compatible API
+  request started are refused as before, as are sandboxed and tool-restricted
+  requesters. New owner-only `[acp] agent_permission_modes` (per agent id) sets the
+  mode of the harnesses one agent spawns; an agent at `approve-all` must spawn with
+  `worktree=true` or into `allowed_cwds`. `sessions_spawn(runtime="acp")` takes a
+  `permission_mode` that may only be stricter. See
+  [ACP → Subagents and teams](docs/acp-agents.md#subagents-and-teams) (#4169).
 - **OpenAI-compatible `GET /v1/models` and `POST /v1/chat/completions` (non-streaming).**
   Off by default: `[gateway.http] chat_completions = true` (restart to apply) lets any
   OpenAI client drive an agent with the gateway token. `model` names an agent
@@ -47,6 +61,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   days ([#3868](https://github.com/use-agent-os/agent-os/issues/3868)).
 
 ### Changed
+- **An unattended ACP spawn that would fail on its first edit is refused up front.**
+  Under `approve-reads` (as under `ask`) with `non_interactive_permissions = "fail"`, a
+  spawn nobody can answer was accepted and then failed on the harness's first edit; it
+  is now refused at spawn (`reason: unattended_requester`). That refusal, and the
+  harness-side "cannot answer" error, say what makes it work (start it yourself from
+  the console or your DM, or set that agent's `acp.agent_permission_modes` entry), that
+  the key is the owner's and that `agentos config reload` applies a file edit. The docs
+  no longer recommend `approve-reads` for teams (#4169).
 - **`agentos cost` reads the per-call history.** `agentos cost`, the `usage.cost`
   RPC (and the breakdown in `GET /api/usage` and the web chat's `/usage cost`) now
   report usage recorded in the new state file `~/.agentos/state/usage.db` since this

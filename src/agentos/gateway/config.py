@@ -2736,6 +2736,9 @@ class AcpAgentOverride(BaseModel):
     """Extra environment for this harness only (merged last)."""
 
 
+AcpPermissionMode = Literal["ask", "approve-all", "approve-reads", "deny-all"]
+
+
 class AcpConfig(BaseModel):
     """ACP coding-harness consumer (``[acp]``). AgentOS drives Claude Code,
     Codex, Gemini CLI, Cursor, ... as ACP agents over stdio."""
@@ -2747,6 +2750,11 @@ class AcpConfig(BaseModel):
     permission_mode: Literal["ask", "approve-all", "approve-reads", "deny-all"] = "ask"
     """``ask`` routes harness permission prompts to the operator approval
     queue; the other values answer them without a human."""
+    agent_permission_modes: dict[str, AcpPermissionMode] = Field(default_factory=dict)
+    """Per AgentOS agent id: the ``permission_mode`` of the harnesses that
+    agent spawns, in place of ``permission_mode``. Owner-held like it. An agent
+    at ``approve-all`` must spawn with ``worktree = true`` or into an
+    ``allowed_cwds`` directory."""
     non_interactive_permissions: Literal["fail", "deny"] = "fail"
     """What ``ask`` does when no operator surface can answer (unattended run)."""
     approval_timeout_s: int = Field(default=900, ge=1)
@@ -2766,6 +2774,13 @@ class AcpConfig(BaseModel):
     """Directories (and their subtrees) a spawned harness may use as ``cwd``
     besides the agent workspace, e.g. your project checkouts."""
     agents: dict[str, AcpAgentOverride] = Field(default_factory=dict)
+
+    @field_validator("agent_permission_modes")
+    @classmethod
+    def _normalize_agent_ids(cls, value: dict[str, Any]) -> dict[str, Any]:
+        from agentos.session.keys import normalize_agent_id
+
+        return {normalize_agent_id(str(agent)): mode for agent, mode in value.items()}
 
 
 class ObservabilityConfig(BaseSettings):
