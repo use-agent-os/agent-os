@@ -517,3 +517,57 @@ async def test_edit_file_gated_outside_workspace_records_nothing(tmp_path: Path)
         assert ctx.workspace_file_writes == []
     finally:
         current_tool_context.reset(token)
+
+
+def _parent_and_nested_agent_workspace(tmp_path: Path) -> tuple[Path, Path]:
+    parent = tmp_path / "home" / ".agentos" / "workspace"
+    agent = parent / "agents" / "coder"
+    (agent / "projects").mkdir(parents=True)
+    (agent / "projects" / "own.json").write_text("{}", encoding="utf-8")
+    (parent / "projects" / "app").mkdir(parents=True)
+    (parent / "projects" / "app" / "main.py").write_text("print('parent')\n", encoding="utf-8")
+    return parent, agent
+
+
+@pytest.mark.asyncio
+async def test_file_tools_reach_a_real_workspace_dir_outside_the_agent_workspace(
+    tmp_path: Path,
+) -> None:
+    # An agent whose workspace sits inside another one asked for the outer
+    # ``projects/app`` and was answered from its own ``projects/``: the path
+    # has a ``workspace`` segment, so it was taken for an alias of the active
+    # workspace. A directory that exists is not an alias.
+    parent, agent = _parent_and_nested_agent_workspace(tmp_path)
+
+    with tool_context(agent, strict=False):
+        listed = await fs.list_dir(str(parent / "projects" / "app"))
+        top = await fs.list_dir(str(parent))
+        text = await fs.read_file(str(parent / "projects" / "app" / "main.py"))
+        found = await fs.glob_search("*.py", path=str(parent / "projects" / "app"))
+
+    assert "main.py" in listed
+    assert "agents/" in top and "own.json" not in top
+    assert "print('parent')" in text
+    assert "main.py" in found
+
+
+@pytest.mark.asyncio
+async def test_strict_read_still_refuses_a_real_workspace_dir_outside_the_agent_workspace(
+    tmp_path: Path,
+) -> None:
+    parent, agent = _parent_and_nested_agent_workspace(tmp_path)
+
+    with tool_context(agent, strict=True):
+        with pytest.raises(ToolError, match="outside active read roots"):
+            await fs.read_file(str(parent / "projects" / "app" / "main.py"))
+
+
+def test_resolve_path_keeps_the_sandbox_alias_inside_a_nested_agent_workspace(
+    tmp_path: Path,
+) -> None:
+    _parent, agent = _parent_and_nested_agent_workspace(tmp_path)
+
+    with tool_context(agent, strict=False):
+        assert fs._resolve_path("/workspace/projects/own.json") == (
+            agent / "projects" / "own.json"
+        ).resolve(strict=False)

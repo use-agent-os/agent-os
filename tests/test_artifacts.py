@@ -403,6 +403,33 @@ async def test_publish_artifact_tool_accepts_workspace_alias(tmp_path: Path) -> 
 
 
 @pytest.mark.asyncio
+async def test_publish_artifact_refuses_a_real_workspace_dir_outside_the_workspace(
+    tmp_path: Path,
+) -> None:
+    # The outer workspace's ``paper.pdf`` used to publish the nested agent's
+    # own ``paper.pdf``: same relative name, different file.
+    parent = tmp_path / "home" / "workspace"
+    workspace = parent / "agents" / "coder"
+    workspace.mkdir(parents=True)
+    (workspace / "paper.pdf").write_bytes(b"%PDF-1.5\nagent")
+    (parent / "paper.pdf").write_bytes(b"%PDF-1.5\nparent")
+    ctx = ToolContext(
+        workspace_dir=str(workspace),
+        artifact_media_root=str(tmp_path / "media"),
+        artifact_session_id="session-1",
+        session_key="agent:coder:webchat:session-1",
+    )
+
+    token = current_tool_context.set(ctx)
+    try:
+        with pytest.raises(ToolError, match="outside workspace"):
+            await publish_artifact(path=str(parent / "paper.pdf"))
+    finally:
+        current_tool_context.reset(token)
+    assert ctx.published_artifacts == []
+
+
+@pytest.mark.asyncio
 async def test_publish_artifact_tool_is_idempotent_for_existing_turn_artifact(
     tmp_path: Path,
 ) -> None:
