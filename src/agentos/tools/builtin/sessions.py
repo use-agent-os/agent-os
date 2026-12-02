@@ -13,6 +13,7 @@ import structlog
 from agentos import run_kinds
 from agentos.agents.limits import MAX_SPAWN_DEPTH
 from agentos.gateway.approval_custody import note_child_requester
+from agentos.gateway.routing import PARENT_COLLECTS_METADATA_KEY, build_subagent_route_envelope
 from agentos.result_budget import register_persisted_result_budget
 from agentos.session.keys import (
     build_subagent_session_key,
@@ -921,12 +922,6 @@ async def sessions_spawn(
         )
     if spawn_runtime != "subagent":
         raise ToolError("runtime must be 'subagent' or 'acp'")
-    # Imported here: gateway.routing imports agentos.tools, whose package init
-    # registers this module, so a top-level import is circular.
-    from agentos.gateway.routing import (
-        PARENT_COLLECTS_METADATA_KEY,
-        build_subagent_route_envelope,
-    )
 
     try:
         mgr = _get_session_manager()

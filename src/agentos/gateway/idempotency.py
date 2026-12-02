@@ -31,7 +31,7 @@ from agentos.gateway.protocol import (
     ErrorCode,
     ErrorDetailCode,
 )
-from agentos.gateway.rpc.registry import RpcHandlerError
+from agentos.gateway.rpc import RpcHandlerError
 
 #: Request fields that are not part of the request's meaning.
 _KEY_FIELDS = frozenset({"idempotency_key", "idempotencyKey"})

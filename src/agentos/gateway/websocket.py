@@ -51,7 +51,7 @@ from agentos.gateway.protocol import (
     protocol_mismatch_details,
     validation_error_details,
 )
-from agentos.gateway.rpc.registry import RpcContext, RpcDispatcher
+from agentos.gateway.rpc import RpcContext, RpcDispatcher
 from agentos.gateway.ws_transport import TRANSPORT_PEER_EXTENSION, raise_message_limit
 from agentos.session.keys import canonicalize_session_key
 

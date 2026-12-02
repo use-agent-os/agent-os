@@ -25,7 +25,7 @@ from agentos.engine.commands import DEFAULT_REGISTRY, ExecutionKind, ParamsFacto
 from agentos.gateway.access import ConnectionSurface
 from agentos.gateway.auth import AccessContext
 from agentos.gateway.routing import RouteEnvelope, SourceKind
-from agentos.gateway.rpc.registry import RpcContext
+from agentos.gateway.rpc import RpcContext
 
 
 class CommandRegistry:

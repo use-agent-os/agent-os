@@ -11,14 +11,15 @@ still resolves, because the names are re-exported from
 
 Sibling modules ``agentos.gateway.rpc_*`` live outside this package and
 register their handlers when imported. The package-level
-:func:`get_registry`/:func:`get_dispatcher` import every one of them (once)
-and then audit and lock the registry, so whoever asks for the dispatcher
-sees the full surface. Importing the package itself stays cheap and does not
-import the handlers: they import this package, and helpers they share
-(``idempotency``, ``channel_dispatch``, ...) do too, so loading them from the
-package ``__init__`` made every one of those modules a circular-import hazard
-whenever it was imported before the package. Handler modules register through
-:mod:`agentos.gateway.rpc.registry` directly for the same reason.
+:func:`get_registry`/:func:`get_dispatcher` import every one of them (once),
+then audit and lock the registry, so whoever asks for the dispatcher sees the
+full surface. Importing the package does not import the handlers: a handler,
+or a helper one imports (``idempotency``, ``session_read_access``, ...),
+imported first would otherwise re-enter its own half-loaded module through
+this ``__init__``. Handler modules register through
+:mod:`agentos.gateway.rpc.registry` for the same reason: calling the
+package's :func:`get_dispatcher` while being imported locks the registry
+before their own handlers are in.
 """
 
 from __future__ import annotations
@@ -52,7 +53,6 @@ __all__ = [
     "get_registry",
     "require_params_dict",
     "validate_classification",
-    "load_handlers",
 ]
 
 
@@ -107,7 +107,7 @@ _HANDLER_MODULES: tuple[str, ...] = (
 _handlers_loaded = False
 
 
-def load_handlers() -> None:
+def _load_handlers() -> None:
     """Import every RPC handler module, then audit and lock the registry.
 
     Idempotent. Fails fast if any registered handler crosses a
@@ -124,7 +124,7 @@ def load_handlers() -> None:
 
 def get_registry() -> RpcRegistry:
     """Return the process-wide registry with every handler module registered."""
-    load_handlers()
+    _load_handlers()
     return _registry_singleton()
 
 

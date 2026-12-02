@@ -29,7 +29,7 @@ from agentos.config_roots import OPERATOR_ONLY_CONFIG_ROOTS as _OPERATOR_ONLY_CO
 from agentos.gateway.config_persist import persist_config, prepare_persist_payload
 
 if TYPE_CHECKING:
-    from agentos.gateway.rpc.registry import RpcContext
+    from agentos.gateway.rpc import RpcContext
 
 HotApply = Callable[[Any], None]
 _PENDING_RESTART_REASONS_ATTR = "_gateway_pending_restart_reasons"
