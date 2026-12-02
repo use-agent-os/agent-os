@@ -1405,6 +1405,7 @@ CONCURRENT_READ_METHODS: frozenset[str] = frozenset(
         "skills.list",
         "status",
         "usage.cost",
+        "usage.daily",
         "usage.status",
     }
 )

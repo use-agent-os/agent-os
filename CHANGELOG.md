@@ -6,6 +6,76 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- **Usage per day.** The gateway now records every billed model call with its time,
+  session, agent, model, tokens and cost in `~/.agentos/state/usage.db` (chat,
+  subagent and scheduled turns and CLI-backed providers alike), written on a
+  background thread so a turn never waits on it. The new `usage.daily` RPC sums the
+  records per day for a date range in the caller's time zone, with a split by model.
+  The web console's Home shows today's tokens and spend from it, and the Usage page's
+  7, 14 and 30 day ranges show exact figures and a spend-by-day chart. Usage from
+  before the upgrade has no per-call times and is labelled as such, not spread over
+  days ([#3868](https://github.com/use-agent-os/agent-os/issues/3868)).
+
+### Changed
+- **`agentos cost` reads the per-call history.** `agentos cost`, the `usage.cost`
+  RPC (and the breakdown in `GET /api/usage` and the web chat's `/usage cost`) now
+  report usage recorded in the new state file `~/.agentos/state/usage.db` since this
+  upgrade, one row per session and model, instead of what the running gateway held
+  in memory. `--start-date`/`--end-date` are UTC days and work for any range; one
+  that matches nothing is an empty report. Lifetime per-session totals are shown
+  only until the first call is recorded; the answer's `source` and `recordedSince`
+  (and a line under `agentos cost`) say which. An agent's token now reads its own
+  agent's usage only, and any other connection the gateway counts as an agent's
+  is refused (`usage.operator_required`), including the user's own terminal while
+  an agent's shell command runs
+  ([#3868](https://github.com/use-agent-os/agent-os/issues/3868)).
+
+### Fixed
+- **Your chat gets a subagent's result once, also when it ends before its parent yields
+  ([#4149](https://github.com/use-agent-os/agent-os/issues/4149)).** A subagent that
+  ended while the turn that started it was still running (it failed at once, or the
+  parent's model was slow to call `sessions_yield`) sent `Subagent <name> completed …`
+  and then the parent answered too. That line now waits for the turn to end and is sent
+  only when the turn did not yield to it (and was not stopped or reset). A wake turn that succeeds with no text (and did
+  not delegate again, answer with the `message` tool or answer `NO_REPLY`), and a wake
+  given up on after 30 minutes, now tell the chat once, in the fixed "could not be
+  written" words, instead of nothing. A wake turn's `NO_REPLY` is no longer sent to the
+  chat verbatim. Two helpers of one agent are numbered in the line
+  (`Subagent Launch Lead #2 …`). `/abort` replies `Turn aborted. Also stopped 2 subagent
+  runs started from this chat.` / `Stopped 6 subagent runs started from this chat.`. A
+  scheduled run's failure text names the subagents' agents, not their session keys. A
+  restart-recovery wake hold that no recovery will settle is sent by the next boot (one
+  older than a day, the limit of the other boot sweeps, is closed without a wake), and
+  a stopped subagent's report that arrives after its parent's chat was reset stays out
+  of the new conversation.
+- **GitHub releases carry the wheel and the Windows portable zip again.** Since
+  2026.11.30 the Windows release build refused the wheel it had just built: its release
+  guard did not know the bundled role templates
+  (`agents/role_templates/<role>/AGENTS.md`, `SOUL.md`, `IDENTITY.md`), which a team
+  needs at runtime. The GitHub releases 2026.11.30, 2026.12.1 and 2026.12.2 therefore
+  have no `use_agent_os-<version>-py3-none-any.whl`, no Windows portable zip and no
+  `SHA256SUMS`, so `install.sh`, `install.ps1` and the README's wheel URL fail for
+  them; installs from PyPI were not affected. The guard now allows exactly those three
+  files per role, and a test checks the real template tree on every pull request.
+- **Copying a plain code block of wrapped prose pastes as flowing paragraphs.** A reply
+  that hands over text to paste elsewhere (an email, a message) in an unlabeled, `text`
+  or `markdown` block is often hard-wrapped at about 80 columns, and the block's Copy
+  button used to keep every one of those breaks. Copy now joins the lines a wrap broke
+  and keeps the breaks the author meant (blank lines, list items, headings, quotes,
+  short lines), in the desktop app and the web console. Code, tables, aligned columns
+  and blocks in a programming language still copy exactly as shown.
+
+### Changed
+- **One rule for every CLI confirmation prompt.** `sessions delete`, `agents delete`,
+  `agents team create`, `projects delete`, `checkpoints restore`, `env get --reveal`,
+  `env unset` and `wallet remove` now behave like `cron run`: off a terminal (a script,
+  `echo y | ...`) they exit 2 and name the skip flag instead of reading a piped answer,
+  and with `--json` they need that flag (`env get --reveal --json` and `env unset --json`
+  used to skip the question, `agents delete --json` and `projects delete --json` used to
+  ask; pass the flag. `agents team create --json` still runs without asking). Git Bash and other mintty terminals on
+  Windows count as a terminal.
+
 ## [2026.12.2] - 2026-12-02
 
 ### Security

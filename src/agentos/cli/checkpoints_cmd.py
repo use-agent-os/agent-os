@@ -17,6 +17,7 @@ from agentos.checkpoints.store import (
     list_checkpoints,
     prune_all,
 )
+from agentos.cli.gateway_rpc import confirm_or_exit
 from agentos.cli.output import print_json
 from agentos.cli.ui import console, error_panel
 
@@ -101,8 +102,7 @@ def restore_cmd(
             _print(f"in {store.root}")
             stat = store.diff(checkpoint, path, max_chars=2_000, stat_only=True).strip()
             _print(stat or "(workspace already matches)")
-            if not typer.confirm("Restore these files?", default=False):
-                raise typer.Exit(1)
+            confirm_or_exit("Restore these files?", yes=False)
         _print(render_restore(store.restore(checkpoint, path)))
     except CheckpointError as exc:
         raise _fail(exc) from exc

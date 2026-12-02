@@ -20,7 +20,7 @@ from typing import Any
 import typer
 from rich.table import Table
 
-from agentos.cli.gateway_rpc import run_gateway_sync
+from agentos.cli.gateway_rpc import confirm_or_exit, run_gateway_sync
 from agentos.cli.output import emit_error, print_json
 from agentos.cli.ui import ACCENT, ACCENT_HEADER, console, markup_escape
 from agentos.display_text import display_safe
@@ -556,15 +556,11 @@ def wallet_remove(
 ) -> None:
     """Remove a wallet from the vault (export it first; this deletes the keystore)."""
 
-    if not yes:
-        if json_output:
-            emit_error(
-                "confirmation required; rerun with --yes to execute",
-                json_output=True,
-                code="CONFIRMATION_REQUIRED",
-            )
-            raise typer.Exit(2)
-        typer.confirm(f"Delete the keystore for {address}? Funds stay on-chain.", abort=True)
+    confirm_or_exit(
+        f"Delete the keystore for {address}? Funds stay on-chain.",
+        yes=yes,
+        json_output=json_output,
+    )
     password = read_password("Vault password", json_output=json_output)
 
     async def _run(client):

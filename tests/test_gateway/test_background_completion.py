@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from agentos.engine.types import DoneEvent, TextDeltaEvent
-from agentos.gateway.background_completion import BackgroundCompletionManager
+from agentos.gateway.background_completion import WAKE_FAILED_NOTICE, BackgroundCompletionManager
 from agentos.gateway.boot import GatewayServer
 from agentos.gateway.routing import ReplyTarget, RouteEnvelope, SourceKind
 from agentos.session.models import AgentTaskStatus
@@ -331,7 +331,8 @@ async def test_parent_wake_uses_target_captured_before_parent_task_eviction() ->
 
 
 @pytest.mark.asyncio
-async def test_unrelated_post_watermark_assistant_text_is_not_applicable() -> None:
+async def test_unrelated_post_watermark_assistant_text_is_not_delivered() -> None:
+    """The wake turn streamed nothing: the chat gets the fixed notice, never other text."""
     events: list[tuple[str, dict[str, Any]]] = []
     runtime = _TaskRuntime()
     adapter = _Adapter()
@@ -359,8 +360,8 @@ async def test_unrelated_post_watermark_assistant_text_is_not_applicable() -> No
     runtime.synthesis_released.set()
     await _wait_until(lambda: any(event == "session.event.task_group.done" for event, _ in events))
 
-    assert adapter.sent == []
-    assert events[-1][1]["delivery_status"] == "not_applicable"
+    assert [message.content for message in adapter.sent] == [WAKE_FAILED_NOTICE]
+    assert events[-1][1]["delivery_status"] == "sent"
 
 
 @pytest.mark.asyncio
@@ -427,6 +428,35 @@ async def test_synthesis_failure_emits_group_failed() -> None:
     assert failed["status"] == "failed"
     assert failed["synthesis_status"] == "failed"
     assert failed["delivery_status"] == "not_applicable"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("adapter", "status", "error_class"),
+    [(_Adapter(), "sent", None), (None, "failed", "ChannelUnavailable")],
+    ids=["sent", "channel not up"],
+)
+async def test_a_given_up_wake_records_how_its_notice_was_delivered(
+    adapter: _Adapter | None, status: str, error_class: str | None
+) -> None:
+    """The fixed notice for a wake given up on: its delivery is in the failed event."""
+    events: list[tuple[str, dict[str, Any]]] = []
+    manager = BackgroundCompletionManager(
+        session_manager=_SessionManager(
+            parent=SimpleNamespace(last_channel="slack", last_to="C123", spawned_by=None)
+        ),
+        event_emitter=lambda _session, event, payload: _record(events, event, payload),
+        channel_manager_ref=lambda: _ChannelManager(adapter),
+    )
+
+    await manager.emit_wake_dropped(PARENT, PARENT_TASK, "delivery_timeout")
+
+    ((event, failed),) = events
+    assert event == "session.event.task_group.failed"
+    assert failed["delivery_status"] == status
+    assert failed.get("delivery_error_class") == error_class
+    if adapter is not None:
+        assert [message.content for message in adapter.sent] == [WAKE_FAILED_NOTICE]
 
 
 @pytest.mark.asyncio

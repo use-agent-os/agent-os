@@ -155,7 +155,7 @@ than reading a version out of `uv tool list` or `pip show`.
 | `search` | `list`, `status [provider]`, `query`, `configure` |
 | `auth` | `login xai` (`--no-wait`/`--resume`/`--json` for non-blocking use), `status`, `logout xai` — xAI OAuth (SuperGrok / X Premium+) for `x_search`; tokens in `~/.agentos/auth.json`, never printed |
 | `configure x-search` | xAI X (Twitter) search: `--api-key-env`, `--x-search-model`, `--x-search-reasoning-effort`, `--no-x-search-enabled`; catalog via `onboard catalog x-search` |
-| `cost` | usage and estimated cost report; `savings` for the Pilot Router savings report (`--pdf`) |
+| `cost` | usage and estimated cost report since the per-call history began (`usage.db`; `--start-date`/`--end-date` are UTC days; from an agent's shell, that agent's own usage only; refused with `usage.operator_required` in the user's terminal while an agent's shell command runs; a dim line names the basis: first recorded call, or lifetime session totals); `savings` for the Pilot Router savings report (`--pdf`) |
 | `diagnostics` | `status`, `on`, `off` |
 | `migrate` | `openclaw`, `hermes` (`--source`, `--profile` (hermes only: profile under `~/.hermes/profiles`), `--preset user-data\|full`, `--apply`, `--migrate-secrets`, `--overwrite`, `--include`, `--exclude`, `--skill-conflict skip\|overwrite\|rename`, `--persona-conflict` (openclaw only), `--json`; dry-run without `--apply`); bare `migrate` auto-detects `~/.openclaw` / `~/.hermes` |
 | `agents` | `list` (`--bindings`, `--json`), `add` (`--model`, `--description`, `--workspace`, `--name`, `--bind TYPE[:ACCOUNT][:group=ID\|:direct=ID]` repeatable, `--json`), `delete` (`--force`/`-f`, `--json`), `bind --agent ID --channel TYPE` (`--account NAME`, `--peer-kind group\|direct --peer ID`, `--guild ID`, `--team ID`, `--comment`, `--force`, `--json`; refuses a match another rule has, refuses an unknown agent unless `--force`, warns on a disabled one), `unbind` (same match flags = exact rule, `--index N` = rule #N only, or `--agent ID --all` with no match flag), `bindings` (`--agent`, `--json`; in the order tried). Routing: most specific rule wins (peer > peer kind > guild > team > account > channel; a thread's own rule beats its parent channel's), then config order; no match, or a bound agent that is unknown/disabled = the channel entry's `agent_id`. Slack ids stored upper-case; an agent cannot change a channel entry's `agent_id`. Gateway restart needed. RPC `agents.bindings.list\|add\|remove`, owner only |
@@ -966,6 +966,12 @@ several). A proposal's `requiresConsole` is true when only the console may decid
 agentos sessions list / show <id>
 agentos sessions export <id> --format md --output notes.md   # --format json|md; no --output writes <id>.md
 agentos sessions delete <id> -y
+# Every command that asks first (sessions/projects/agents delete, agents team create,
+# env get --reveal / unset, wallet remove, checkpoints restore, cron run|remove,
+# channels start|restart|logout, trade ... approve) never reads a piped answer: from a
+# script or your shell it exits 2 (CONFIRMATION_REQUIRED) unless you pass -y/--yes
+# (agents delete: -f; agents team create: --non-interactive), also with --json
+# (except agents team create, which --json alone already runs without asking).
 # Label a session so it is findable later; --search matches the name.
 agentos sessions rename <id> "api-refactor"   # --clear drops the name
 agentos sessions list --search api-refactor

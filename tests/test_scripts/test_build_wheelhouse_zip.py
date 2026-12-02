@@ -342,6 +342,57 @@ def test_real_bundled_skill_markdown_passes_release_guard() -> None:
     assert module.forbidden_release_wheel_entries(wheel_names) == []
 
 
+def test_release_wheel_allows_role_template_markdown() -> None:
+    """A bundled role's three workspace files ship; other role markdown does not.
+
+    `agentos.agents.roles.load_role` reads them from the installed package, so
+    a wheel without them cannot create a team.
+    """
+
+    module = load_script()
+    role_files = tuple(
+        f"agentos/agents/role_templates/coordinator/{name}"
+        for name in ("AGENTS.md", "SOUL.md", "IDENTITY.md")
+    )
+    role_notes = "agentos/agents/role_templates/coordinator/NOTES.md"
+    nested_doc = "agentos/agents/role_templates/coordinator/extra/AGENTS.md"
+    top_level_doc = "agentos/agents/role_templates/README.md"
+    sibling_doc = "agentos/agents/AGENTS.md"
+
+    violations = module.forbidden_release_wheel_entries(
+        (*role_files, role_notes, nested_doc, top_level_doc, sibling_doc)
+    )
+
+    assert violations == [role_notes, nested_doc, top_level_doc, sibling_doc]
+
+
+def test_release_guard_role_file_names_match_the_runtime() -> None:
+    from agentos.agents.roles import ROLE_FILE_NAMES
+
+    module = load_script()
+
+    assert set(module.ROLE_TEMPLATE_FILE_NAMES) == set(ROLE_FILE_NAMES)
+
+
+def test_real_role_template_markdown_passes_release_guard() -> None:
+    """Guard the real role-template tree, not just synthetic names.
+
+    The wheel-path guard runs against a built wheel only in the tagged release
+    job, so the role templates added in 2026.11.30 passed PR CI and failed the
+    Windows release build of three releases in a row.
+    """
+
+    module = load_script()
+    templates = REPO_ROOT / "src" / "agentos" / "agents" / "role_templates"
+    wheel_names = tuple(
+        f"agentos/agents/role_templates/{path.relative_to(templates).as_posix()}"
+        for path in sorted(templates.rglob("*.md"))
+    )
+
+    assert wheel_names
+    assert module.forbidden_release_wheel_entries(wheel_names) == []
+
+
 def test_release_wheel_allows_dist_info_license_files() -> None:
     module = load_script()
     license_md = "use_agent_os-2026.7.15.dist-info/licenses/THIRD_PARTY_NOTICES.md"

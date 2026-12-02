@@ -11,6 +11,7 @@ import { useCallback, useMemo, type MouseEvent } from 'react'
 import { toast } from 'sonner'
 import { t } from '@/i18n'
 import '@/i18n/en/webChat'
+import { codeCopyText } from '@/lib/code-copy'
 import { qrDataUrl } from '@/lib/qr'
 import { cn } from '@/lib/utils'
 import '@/web/styles/transcript.css'
@@ -381,8 +382,11 @@ export function Markdown({ text, className }: { text: string; className?: string
   const onClick = useCallback((e: MouseEvent<HTMLDivElement>) => {
     const button = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-copy="code"]')
     if (!button) return
-    const code = button.closest('.code-block')?.querySelector('pre')?.textContent ?? ''
-    void copyText(code)
+    const block = button.closest('.code-block')
+    const code = block?.querySelector('pre')?.textContent ?? ''
+    // The header's first span names the language; wrapped prose copies as paragraphs.
+    const language = block?.querySelector('.code-block-header span')?.textContent ?? ''
+    void copyText(codeCopyText(code, language))
       .then(() => {
         // Confirmed where the eye is (Copied, with a check) and announced by the toast.
         toast.success(t('webChat.copied'))

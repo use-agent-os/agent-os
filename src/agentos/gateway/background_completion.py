@@ -61,6 +61,9 @@ class _SynthesisStreamCollector:
     def __init__(self) -> None:
         self._text_deltas: list[str] = []
         self._done_text = ""
+        #: The turn ran a tool that answers on its own: ``message`` sent to a
+        #: chat, or ``sessions_spawn`` started children whose results come later.
+        self.handed_on = False
 
     async def __call__(self, event: Any) -> None:
         event_kind = _event_kind(event)
@@ -72,11 +75,26 @@ class _SynthesisStreamCollector:
             text = _optional_str(_event_value(event, "text"))
             if text:
                 self._done_text = text
+        elif event_kind == "tool_result" and _event_value(event, "is_error") is not True:
+            tool_name = _event_value(event, "tool_name")
+            arguments = _event_value(event, "arguments")
+            action = arguments.get("action") if isinstance(arguments, dict) else None
+            if tool_name == "sessions_spawn" or (
+                tool_name == "message" and action in (None, "", "send")
+            ):
+                self.handed_on = True
 
     def text(self) -> str:
         if self._text_deltas:
             return "".join(self._text_deltas)
         return self._done_text
+
+    def silent(self) -> bool:
+        """The turn answered with a silent sentinel (``NO_REPLY``): it chose to say nothing."""
+        from agentos.engine.runtime import _SENTINELS, _unwrap_sentinel
+
+        text = self.text()
+        return bool(text) and _unwrap_sentinel(text) in _SENTINELS
 
 
 #: Sent to the chat when the turn that was to answer with the subagents'
@@ -235,16 +253,38 @@ class BackgroundCompletionManager:
     async def emit_wake_dropped(
         self, parent_session_key: str, parent_task_id: str | None, reason: str
     ) -> None:
-        """The durable outbox gave up on this group's wake: report it failed."""
+        """The durable outbox gave up on this group's wake: report it failed.
+
+        The chat the parent answers in got no completion notice (the wake turn
+        was to answer it), so it is told, in fixed words, that no answer comes.
+        """
 
         if not parent_task_id:
             return
+        group_id = self.group_id(parent_session_key, parent_task_id)
+        parent = await _get_session(self._session_manager, parent_session_key)
+        delivery: _DeliveryResult | None = None
+        # A subagent parent answers nobody's chat: it is reported to its own
+        # parent instead, whose answer is the one the chat gets.
+        if parent is not None and not getattr(parent, "spawned_by", None):
+            delivery = await self._deliver_channel_final(
+                group_id=group_id,
+                parent_session_key=parent_session_key,
+                content=WAKE_FAILED_NOTICE,
+                delivery_target=self._delivery_targets.get(group_id)
+                or _delivery_target_from_fields(
+                    channel_name=getattr(parent, "last_channel", None),
+                    channel_id=getattr(parent, "last_to", None),
+                    thread_id=getattr(parent, "last_thread_id", None),
+                ),
+            )
         await self._emit_terminal_failure(
             parent_session_key=parent_session_key,
             parent_task_id=parent_task_id,
             synthesis_task_id=None,
             error_class="ParentWakeDropped",
             error_message=f"the parent wake was not delivered ({reason})",
+            delivery=delivery,
         )
 
     async def drain(self, *, timeout: float | None = 30.0) -> None:
@@ -407,7 +447,7 @@ class BackgroundCompletionManager:
             parent_session_key=parent_session_key,
             parent_task_id=parent_task_id,
             synthesis_task_id=synthesis_task_id,
-            final_text=stream_collector.text,
+            stream_collector=stream_collector,
             delivery_target=delivery_target,
             task_runtime=task_runtime,
         )
@@ -430,13 +470,46 @@ class BackgroundCompletionManager:
                 parent_task_id=parent_task_id,
             )
 
+    async def _wake_turn_handed_on(
+        self,
+        stream_collector: _SynthesisStreamCollector,
+        parent_session_key: str,
+        synthesis_task_id: str,
+        task_runtime: Any,
+    ) -> bool:
+        """Whether a wake turn with no text answers some other way.
+
+        It sent its answer with the ``message`` tool, or delegated again:
+        spawned children (and possibly yielded to them), whose results come
+        in a later wake or notice.
+        """
+        if stream_collector.handed_on:
+            return True
+        from agentos.gateway.subagent_announce import spawned_more_work
+
+        try:
+            return await spawned_more_work(
+                parent_session_key,
+                synthesis_task_id,
+                task_runtime=task_runtime,
+                session_manager=self._session_manager,
+            )
+        except Exception:  # noqa: BLE001 - unknown: the chat is told, as with no work
+            log.warning(
+                "background_completion.handed_on_check_failed",
+                parent_session_key=parent_session_key,
+                synthesis_task_id=synthesis_task_id,
+                exc_info=True,
+            )
+            return False
+
     async def _watch_parent_synthesis(
         self,
         *,
         parent_session_key: str,
         parent_task_id: str,
         synthesis_task_id: str,
-        final_text: Callable[[], str],
+        stream_collector: _SynthesisStreamCollector,
         delivery_target: _DeliveryTarget | None,
         task_runtime: Any,
     ) -> None:
@@ -464,10 +537,11 @@ class BackgroundCompletionManager:
 
         synthesis_status = _status_value(getattr(record, "status", None))
         if synthesis_status != AgentTaskStatus.SUCCEEDED.value:
+            delivery: _DeliveryResult | None = None
             if synthesis_status in _UNANSWERED_STATUSES:
                 # The chat got no completion notice (the answer was to come
                 # from this turn), so it is told the answer is not coming.
-                await self._deliver_channel_final(
+                delivery = await self._deliver_channel_final(
                     group_id=self.group_id(parent_session_key, parent_task_id),
                     parent_session_key=parent_session_key,
                     content=WAKE_FAILED_NOTICE,
@@ -480,13 +554,31 @@ class BackgroundCompletionManager:
                 synthesis_status=synthesis_status,
                 error_class=_optional_str(getattr(record, "error_class", None)),
                 error_message=_optional_str(getattr(record, "error_message", None)),
+                delivery=delivery,
             )
             return
 
+        answer = stream_collector.text()
+        if not answer.strip():
+            answer = ""  # blank is no text
+        if stream_collector.silent():
+            answer = ""  # it chose to say nothing (``NO_REPLY``): not sent, not a failure
+        elif not answer and not await self._wake_turn_handed_on(
+            stream_collector, parent_session_key, synthesis_task_id, task_runtime
+        ):
+            # Succeeded with nothing to say and nothing left to say it: the
+            # chat got no completion notice either, so it would hear nothing.
+            log.info(
+                "background_completion.parent_wake_answered_nothing",
+                parent_session_key=parent_session_key,
+                parent_task_id=parent_task_id,
+                synthesis_task_id=synthesis_task_id,
+            )
+            answer = WAKE_FAILED_NOTICE
         delivery = await self._deliver_channel_final(
             group_id=self.group_id(parent_session_key, parent_task_id),
             parent_session_key=parent_session_key,
-            content=final_text(),
+            content=answer,
             delivery_target=delivery_target,
         )
         payload = self._base_payload(
@@ -517,7 +609,9 @@ class BackgroundCompletionManager:
         error_class: str | None = None,
         error_message: str | None = None,
         synthesis_status: str | None = None,
+        delivery: _DeliveryResult | None = None,
     ) -> None:
+        """Report the group failed; *delivery* is that of the fixed notice sent for it."""
         payload = self._base_payload(
             parent_session_key=parent_session_key,
             parent_task_id=parent_task_id,
@@ -531,7 +625,18 @@ class BackgroundCompletionManager:
             payload["error_class"] = error_class
         if error_message:
             payload["error_message"] = error_message
-        payload["delivery_status"] = "not_applicable"
+        payload["delivery_status"] = delivery.status if delivery else "not_applicable"
+        if delivery and delivery.error_class:
+            payload["delivery_error_class"] = delivery.error_class
+        if delivery and delivery.error_message:
+            payload["delivery_error_message"] = delivery.error_message
+        if delivery and delivery.status == "failed":
+            log.warning(
+                "background_completion.failure_notice_not_delivered",
+                parent_session_key=parent_session_key,
+                parent_task_id=parent_task_id,
+                error_class=delivery.error_class,
+            )
         await self._emit(parent_session_key, "failed", payload)
         await self._evict_group(self.group_id(parent_session_key, parent_task_id))
 
