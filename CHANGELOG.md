@@ -17,6 +17,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   before the upgrade has no per-call times and is labelled as such, not spread over
   days ([#3868](https://github.com/use-agent-os/agent-os/issues/3868)).
 
+### Changed
+- **`agentos cost` reads the per-call history.** `agentos cost`, the `usage.cost`
+  RPC (and the breakdown in `GET /api/usage` and the web chat's `/usage cost`) now
+  report usage recorded in the new state file `~/.agentos/state/usage.db` since this
+  upgrade, one row per session and model, instead of what the running gateway held
+  in memory. `--start-date`/`--end-date` are UTC days and work for any range; one
+  that matches nothing is an empty report. Lifetime per-session totals are shown
+  only until the first call is recorded. A connection the gateway recognizes as an
+  agent's now reads its own agent's usage only
+  ([#3868](https://github.com/use-agent-os/agent-os/issues/3868)).
+
 ## [2026.12.2] - 2026-12-02
 
 ### Security

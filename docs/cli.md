@@ -2260,7 +2260,16 @@ the command's own. Set `AGENTOS_LOG_LEVEL=debug` to see the debug-level events
 too (the gateway process keeps its own configured `log_level`, `DEBUG` by
 default, and `agentos chat` its `WARNING`).
 
-`agentos cost` aggregates and displays model usage and estimated cost reports from the gateway:
+`agentos cost` aggregates and displays model usage and estimated cost reports from the gateway.
+It reads the per-call usage history in `~/.agentos/state/usage.db`, so it
+reports usage recorded since the upgrade that introduced that file,
+one row per session and model (and tool or skill, when a call ran under one),
+with `CreatedAt` the time of that row's last call. `--start-date` and
+`--end-date` are inclusive UTC days in `YYYY-MM-DD`; a range or filter that
+matches no recorded call prints an empty report. Only before the first call is
+recorded does it show each session's lifetime totals instead (that fallback
+cannot filter by date, tool or skill). From an agent's shell it reports that
+agent's own usage only.
 
 ```sh
 agentos cost [--by-model] [--json] [--csv]

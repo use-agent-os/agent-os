@@ -25,7 +25,15 @@ agentos cost
 ```
 
 The default view lists session/model rows with input tokens, output tokens, and
-estimated cost.
+estimated cost. The rows come from the per-call history described in
+[Usage per Day](#usage-per-day): usage recorded since the upgrade that added it,
+one row per session and model (split further by tool or skill when a call ran
+under one). `--start-date`/`--end-date` are UTC days; a range or filter that
+matches nothing is an empty report. Before the first call is recorded, the
+report falls back to each session's lifetime totals, which cannot be filtered
+by date, tool or skill. A connection the gateway recognizes as an agent's gets
+that agent's own usage only, and is refused (`usage.operator_required`) when
+it asks for another agent.
 
 ## Group by Model
 
@@ -53,7 +61,11 @@ agent, model, tokens and cost in `~/.agentos/state/usage.db`. That covers chat
 turns, subagent turns, scheduled jobs and CLI-backed providers alike, and a
 turn that is stopped mid-reply still keeps the calls it already made. Rows are
 written on a background thread, so recording never slows a turn; a write that
-fails is logged and dropped.
+fails is logged and dropped. At most 10,000 rows wait for that thread; past
+that the oldest is dropped, with a warning. A graceful stop writes what is
+waiting, for up to 5 seconds, and logs any rows it could not write. The
+history is kept indefinitely and is not removed when a session is deleted;
+a day with no records, including one where writes failed, shows as zero.
 
 The web console's Home ("today") and Usage pages (the 7, 14 and 30 day ranges)
 read these records through the `usage.daily` RPC:
