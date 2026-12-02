@@ -68,6 +68,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   top. bwrap now starts with the allowlist only (`PATH`, `HOME`, `LANG`, `LC_ALL`,
   `TERM`, `SHELL`, `USER`, `LOGNAME`, `HOSTNAME`, `PWD`). A command that relied on
   another variable under bubblewrap no longer sees it. Seatbelt already did this.
+- **An `execute_code` timeout returns on time and stops what the script started
+  ([#4160](https://github.com/use-agent-os/agent-os/issues/4160)).** A timeout killed
+  only the interpreter, then waited for its output pipes, which a grandchild still held:
+  a 2 s timeout with a 60 s grandchild returned after 60 s, and the grandchild kept
+  running. On the host (sandbox off, or the re-run after an approved sandbox denial) the
+  interpreter now leads a process group of its own; a timeout or a cancelled call kills
+  the group (`SIGTERM`, then `SIGKILL`; `taskkill /T /F` on Windows) and stops reading
+  output 0.25 s later. The same case now returns in about 2.3 s with no survivor, and the
+  result keeps what the script printed before the timeout.
 - **Your chat gets a subagent's result once, also when it ends before its parent yields
   ([#4149](https://github.com/use-agent-os/agent-os/issues/4149)).** A subagent that
   ended while the turn that started it was still running (it failed at once, or the

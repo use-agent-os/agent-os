@@ -7,6 +7,7 @@ operator file, if the code got hold of it, was honoured.
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -31,11 +32,21 @@ async def test_execute_code_holds_an_exec_window(
     monkeypatch.setattr(code_exec, "get_runtime", lambda: host_runtime)
     seen: list[Any] = []
 
+    def _reader(data: bytes) -> asyncio.StreamReader:
+        reader = asyncio.StreamReader()
+        reader.feed_data(data)
+        reader.feed_eof()
+        return reader
+
     class _Proc:
         returncode = 0
 
-        async def communicate(self) -> tuple[bytes, bytes]:
-            return b"ok\n", b""
+        def __init__(self) -> None:
+            self.stdout = _reader(b"ok\n")
+            self.stderr = _reader(b"")
+
+        async def wait(self) -> int:
+            return 0
 
     async def fake_exec(*_args: Any, **_kwargs: Any) -> _Proc:
         # What a connection the code opens right now would be bound as.

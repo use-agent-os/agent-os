@@ -343,6 +343,15 @@ host with most of the gateway's environment, provider keys included unless
 `AGENTOS_STRIP_PROVIDER_ENV=1` (see
 [configuration.md](configuration.md#credentials-and-child-processes)).
 
+### Timeouts and leftover processes
+
+A command or `execute_code` script that times out, or whose tool call is
+cancelled, is stopped together with everything it started: it runs in a
+process group of its own, which gets `SIGTERM` and then `SIGKILL` (on Windows,
+`taskkill /T /F`). The call returns within about half a second of the timeout,
+even when a process outside the group still holds its output open; output
+printed before the timeout is kept.
+
 ## Recommended Patterns
 
 | Task | Recommended posture |
