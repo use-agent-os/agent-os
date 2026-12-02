@@ -296,9 +296,9 @@ Run these on the host, from the directory that holds `compose.yaml`.
 need `docker compose up -d`. `docker compose restart` keeps the old values, which
 is a common surprise after rotating a token.
 
-Settings in the gateway's own config file persist on the volume. Name the file
-explicitly, because `agentos config set` without `--config` only prints an
-`export` line and changes nothing:
+Settings in the gateway's own config file persist on the volume. `agentos
+config set` writes the file the gateway loads and prints its path; naming it
+with `--config` keeps the command independent of the shell's environment:
 
 ```sh
 docker compose exec gateway agentos config set gateway.public_origin https://agent.example.com --config /var/lib/agentos/config.toml

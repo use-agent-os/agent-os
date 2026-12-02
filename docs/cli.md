@@ -618,11 +618,13 @@ Coding harnesses (`sessions_spawn(runtime="acp")`) run in the agent workspace
 unless the spawn passes a `cwd`; that `cwd` must sit inside the workspace or
 under one of `acp.allowed_cwds` (managed worktrees are always allowed). The
 workspace suits read-only work; list the project a harness should write in
-(the value replaces the whole list, and a refused spawn prints this command
-with the directory filled in):
+(the value replaces the whole list, and a refused spawn prints these commands
+with the directory filled in; the key is owner-only, so a running gateway
+applies it on `config reload`):
 
 ```sh
 agentos config set acp.allowed_cwds '["~/Code/my-app"]'
+agentos config reload
 ```
 
 A subagent or team member you started at the console or in your own DM sends
@@ -828,11 +830,16 @@ agentos config get llm.provider
 agentos config set port 18791
 ```
 
-Without `--config`, `config set` prints the `export AGENTOS_GATEWAY_…` line
-that applies the setting; with `--config <path>` it writes the file. Both
-validate the value first, so a value the gateway would refuse (`tools.profile
-bogus`) is reported as `Invalid value for …` here rather than when the
-gateway starts. A gateway started with an invalid setting reports each bad
+`config set` writes the config file the gateway loads and prints its path:
+`AGENTOS_GATEWAY_CONFIG_PATH`, else `agentos.toml` in the current directory,
+else `<state dir>/config.toml` (`~/.agentos/config.toml`, or under
+`AGENTOS_STATE_DIR`). `--config <path>` names another file. It then says
+whether a running gateway applies the key on its own or needs a restart. An
+owner-only key (`auth.*`, `acp.allowed_cwds`, `permissions.*`, ...) set while
+the gateway runs is written but held: the command says so, and
+`agentos config reload` from your own terminal applies it. The value is
+validated first, so one the gateway would refuse (`tools.profile bogus`) is
+reported as `Invalid value for …` here rather than when the gateway starts. A gateway started with an invalid setting reports each bad
 key on one line, naming the environment variable when one supplies it.
 
 A long-lived gateway keeps per-session state in memory — stream replay
@@ -1782,7 +1789,7 @@ fallback). The same values are in `--json` as `deepProvider` / `deepModel` /
 the switch lives in the gateway until it restarts and does not change
 `[memory.recall] enabled`.
 
-`agentos config set <key> <value> --config <path>` says whether a running
+`agentos config set <key> <value>` says whether a running
 gateway applies the key on its own or needs a restart; `[memory.recall]` and
 `[memory.nudge]` apply without one.
 

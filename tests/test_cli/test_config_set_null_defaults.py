@@ -110,18 +110,19 @@ def test_enabling_gateway_auth_works_end_to_end(config_file: Path) -> None:
     assert loaded.auth.token == "s3cr3t"
 
 
-def test_the_env_var_branch_prints_the_export_line(
+def test_without_config_the_null_defaulted_key_is_written_too(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Without ``--config`` the command exists to print an export hint; the
-    same check stopped it before reaching that line."""
+    """Without ``--config`` the command writes the gateway's own file; the
+    same check stopped it before reaching that write."""
     monkeypatch.setenv("AGENTOS_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("AGENTOS_GATEWAY_CONFIG_PATH", raising=False)
     monkeypatch.chdir(tmp_path)
 
     result = runner.invoke(app, ["config", "set", "auth.token", "s3cr3t"])
 
     assert result.exit_code == 0, result.output
-    assert "AGENTOS_GATEWAY_AUTH__TOKEN" in result.output
+    assert GatewayConfig.load(tmp_path / "state" / "config.toml").auth.token == "s3cr3t"
 
 
 def test_a_typed_value_is_still_parsed(config_file: Path) -> None:

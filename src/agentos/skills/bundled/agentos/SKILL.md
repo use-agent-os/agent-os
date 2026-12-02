@@ -496,8 +496,11 @@ agentos config set auth.token "<long random secret>" --config ~/.agentos/config.
 agentos gateway restart
 ```
 
-Without `--config`, `config set` only prints an `export` line; name the file
-the gateway actually reads (`agentos doctor` shows it). These are the user's
+Without `--config`, `config set` writes the file the gateway loads
+(`AGENTOS_GATEWAY_CONFIG_PATH`, else `agentos.toml` in the current directory,
+else `<state dir>/config.toml`) and prints its path, then says whether a
+restart is needed; an owner-only key set while the gateway runs is held until
+`agentos config reload` from the user's own terminal. These are the user's
 commands: `auth` is owner-only, and the active config file (and
 `<state dir>/wallets`, and the trading ledger `<state dir>/state/trading.sqlite`)
 is a sensitive path an agent's shell and file tools

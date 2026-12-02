@@ -12,7 +12,6 @@ from rich.markup import escape
 from rich.table import Table
 
 from agentos.cli.ui import ACCENT_HEADER, ACCENT_MARKUP, console
-from agentos.cli_quoting import quote_cli_arg
 
 app = typer.Typer(help="Manage AgentOS configuration.")
 
@@ -56,71 +55,57 @@ def _get_key(data: dict[str, Any], key: str) -> Any:
     return val
 
 
+_SOURCE_LABEL = {
+    "explicit": "from --config",
+    "env": "from AGENTOS_GATEWAY_CONFIG_PATH",
+    "cwd": "found in cwd",
+    "home": "default in $HOME",
+}
+
+
 @app.command("set")
 def config_set(
     key: str = typer.Argument(..., help="Config key (dot-notation)"),
     value: str = typer.Argument(..., help="Value to set"),
-    config_path: Path | None = typer.Option(None, "--config", help="Persist to config path."),
+    config_path: Path | None = typer.Option(
+        None, "--config", help="Config file to write (default: the one the gateway loads)."
+    ),
 ) -> None:
-    """Set a configuration value (env-var backed, prints export command)."""
-    if config_path is not None:
-        from agentos.onboarding.config_store import load_config, persist_config
+    """Set a configuration value in the gateway's config file."""
+    from agentos.onboarding.config_store import load_config, persist_config, resolve_config_path
 
-        cfg = load_config(config_path)
-        data = cfg.to_toml_dict()
-        if not _set_key(data, key, _parse_config_value(value)):
-            console.print(f"[red]Key not found: {escape(key)}[/red]")
-            raise typer.Exit(1)
-        updated = _validated_config(data, key)
-        # ``updated`` is rebuilt from a dict, so it starts with no record of
-        # which secrets came from the environment; carry that over, except for
-        # the key the operator just set on purpose.
-        updated.inherit_runtime_secrets(cfg)
-        updated.clear_runtime_secret(key)
-        persist = persist_config(updated, path=config_path, restart_required=True)
-        console.print(f"[{ACCENT_MARKUP}]Config:[/] {persist.path}")
-        if persist.backup_path:
-            console.print(f"[dim]Backup:[/dim] {persist.backup_path}")
-        if persist.held:
-            # Operator-only and not approved by this write (a gateway is
-            # running, or the file already held an edit nobody approved).
-            for warning in persist.warnings:
-                console.print(f"[yellow]{escape(warning)}[/yellow]", soft_wrap=True)
-            return
-        from agentos.gateway.rpc_config import _has_unproven_live_change
-
-        if _has_unproven_live_change({key}):
-            console.print("[yellow]Restart the gateway to apply this setting.[/yellow]")
-        else:
-            # The same per-key table config.patch and config.reload use.
-            console.print("[dim]A running gateway applies this setting without a restart.[/dim]")
-        return
-
-    from agentos.gateway.config import GatewayConfig
-
-    data = GatewayConfig().to_toml_dict()
-    parts = key.split(".")
-    skill_config_map = len(parts) >= 3 and parts[0] == "skills" and parts[1] == "config"
-    if skill_config_map or not (_get_key(data, key) is not _MISSING or _is_declared_key(key)):
+    # Without --config, the file the gateway itself loads (the same precedence
+    # as GatewayConfig.load), so the setting is there at the next reload.
+    target, source = resolve_config_path(config_path)
+    cfg = load_config(target)
+    data = cfg.to_toml_dict()
+    if not _set_key(data, key, _parse_config_value(value)):
         console.print(f"[red]Key not found: {escape(key)}[/red]")
         raise typer.Exit(1)
-    # The export line is an instruction; validate what it would set exactly as
-    # the --config branch does, or the gateway is the first to see the mistake
-    # -- as a traceback at boot (#3100).
-    _set_key(data, key, _parse_config_value(value))
-    _validated_config(data, key)
+    updated = _validated_config(data, key)
+    # ``updated`` is rebuilt from a dict, so it starts with no record of
+    # which secrets came from the environment; carry that over, except for
+    # the key the operator just set on purpose.
+    updated.inherit_runtime_secrets(cfg)
+    updated.clear_runtime_secret(key)
+    persist = persist_config(updated, path=target, restart_required=True)
+    label = "" if config_path is not None else f" ({_SOURCE_LABEL[source]})"
+    console.print(f"[{ACCENT_MARKUP}]Config:[/] {persist.path}{label}", soft_wrap=True)
+    if persist.backup_path:
+        console.print(f"[dim]Backup:[/dim] {persist.backup_path}", soft_wrap=True)
+    if persist.held:
+        # Operator-only and not approved by this write (a gateway is
+        # running, or the file already held an edit nobody approved).
+        for warning in persist.warnings:
+            console.print(f"[yellow]{escape(warning)}[/yellow]", soft_wrap=True)
+        return
+    from agentos.gateway.rpc_config import _has_unproven_live_change
 
-    env_key = "AGENTOS_GATEWAY_" + key.upper().replace(".", "__")
-    console.print("[dim]To persist this setting, export:[/dim]")
-    # This line is the whole output of the command: it is meant to be pasted
-    # back into a shell. So the value is quoted for that shell (a path with a
-    # space is one argument), escaped so Rich does not read "[...]" in it as
-    # markup, and printed with soft_wrap so a long value is not folded mid-token
-    # when stdout is redirected.
-    console.print(
-        f"  [bold]export {env_key}={escape(quote_cli_arg(value))}[/bold]",
-        soft_wrap=True,
-    )
+    if _has_unproven_live_change({key}):
+        console.print("[yellow]Restart the gateway to apply this setting.[/yellow]")
+    else:
+        # The same per-key table config.patch and config.reload use.
+        console.print("[dim]A running gateway applies this setting without a restart.[/dim]")
 
 
 @app.command("reload")

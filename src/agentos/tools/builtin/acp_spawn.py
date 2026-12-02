@@ -362,7 +362,9 @@ def cwd_refusal_message(
         f"in the agent workspace{workspace}, so pass it relative to the workspace (or omit cwd) "
         "and spawn again. Only if the task really targets this directory: tell the user and "
         f"ask them to allow it with `agentos config set acp.allowed_cwds '{value}'` "
-        "(restart the gateway if it says a restart is required), then spawn again."
+        "and then `agentos config reload`, both from their own terminal (the first writes "
+        "the gateway's config file, the second applies this owner-only setting to the "
+        "running gateway), then spawn again."
     )
 
 

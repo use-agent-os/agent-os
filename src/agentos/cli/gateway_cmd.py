@@ -56,7 +56,7 @@ def _load_config_or_exit(config_path: str | None, *, exit_code: int = 2) -> Gate
 
     A value that fails validation -- from the config file or from an
     ``AGENTOS_GATEWAY_*`` override, which is what ``agentos config set``
-    prints for the operator to export -- used to surface as a pydantic
+    once printed for the operator to export -- used to surface as a pydantic
     traceback through typer (#3100). Each error is reported as ``key: reason``
     with the environment variable named when one is set for that key, since
     that is the setting the operator has to fix or unset.
