@@ -22,7 +22,7 @@ import anyio
 from agentos.agents.scope import resolve_agent_workspace_dir
 from agentos.gateway.access import CONTROL_ONLY
 from agentos.gateway.protocol import ErrorCode
-from agentos.gateway.rpc import RpcContext, RpcHandlerError, get_dispatcher
+from agentos.gateway.rpc.registry import RpcContext, RpcHandlerError, get_dispatcher
 from agentos.gateway.workspace_files import (
     MAX_DIR_ENTRIES,
     MAX_IMAGE_BYTES,

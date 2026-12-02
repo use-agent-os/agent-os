@@ -10,7 +10,7 @@ from typing import Any
 
 import structlog
 
-from agentos.gateway.rpc import (
+from agentos.gateway.rpc.registry import (
     RpcContext,
     RpcHandlerError,
     RpcUnavailableError,

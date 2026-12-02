@@ -37,7 +37,12 @@ import structlog
 from agentos import credential_sources, env_catalog, env_policy, env_store
 from agentos.gateway.access import CONTROL_ONLY
 from agentos.gateway.agent_surface import recognized_agent
-from agentos.gateway.rpc import RpcContext, RpcHandlerError, get_dispatcher, require_params_dict
+from agentos.gateway.rpc.registry import (
+    RpcContext,
+    RpcHandlerError,
+    get_dispatcher,
+    require_params_dict,
+)
 
 log = structlog.get_logger(__name__)
 

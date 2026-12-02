@@ -24,8 +24,12 @@ from agentos.checkpoints.store import CheckpointError, CheckpointPolicy
 from agentos.gateway.access import CONTROL_AND_CHANNEL, CONTROL_ONLY, ConnectionSurface
 from agentos.gateway.agent_surface import recognized_agent
 from agentos.gateway.protocol import ErrorCode
-from agentos.gateway.rpc import RpcContext, get_dispatcher
-from agentos.gateway.rpc.registry import RpcHandlerError, require_params_dict
+from agentos.gateway.rpc.registry import (
+    RpcContext,
+    RpcHandlerError,
+    get_dispatcher,
+    require_params_dict,
+)
 from agentos.gateway.session_read_access import authorize_session_read
 from agentos.session.keys import canonicalize_session_key
 

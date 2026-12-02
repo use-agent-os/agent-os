@@ -18,7 +18,7 @@ from __future__ import annotations
 from typing import Any
 
 from agentos.gateway.access import CONTROL_AND_CHANNEL, CONTROL_ONLY
-from agentos.gateway.rpc import RpcContext, RpcHandlerError, get_dispatcher
+from agentos.gateway.rpc.registry import RpcContext, RpcHandlerError, get_dispatcher
 from agentos.router_control import (
     HOLD_SOURCE_USER,
     RouterControlHold,

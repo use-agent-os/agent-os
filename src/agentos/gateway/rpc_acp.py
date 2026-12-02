@@ -33,7 +33,7 @@ from agentos.acp.inventory import (
     known_agent_ids,
     to_plain,
 )
-from agentos.gateway.rpc import RpcContext, RpcHandlerError, get_dispatcher
+from agentos.gateway.rpc.registry import RpcContext, RpcHandlerError, get_dispatcher
 
 _d = get_dispatcher()
 log = structlog.get_logger(__name__)

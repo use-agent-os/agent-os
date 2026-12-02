@@ -11,7 +11,7 @@ from typing import Any, cast
 from agentos.gateway.bindings import binding_doctor_rows
 from agentos.gateway.config import GatewayConfig
 from agentos.gateway.exposure import gateway_security_payload
-from agentos.gateway.rpc import RpcContext, get_dispatcher
+from agentos.gateway.rpc.registry import RpcContext, get_dispatcher
 from agentos.gateway.rpc_channels import _handle_channels_status
 from agentos.gateway.rpc_logs import _build_logs_status
 from agentos.gateway.rpc_system import _handle_doctor_memory_status

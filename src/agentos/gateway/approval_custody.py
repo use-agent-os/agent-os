@@ -39,13 +39,12 @@ import re
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
 from agentos.gateway.session_index import SessionIndex, get_session_index
 from agentos.session.keys import is_child_session_key
-from agentos.tools.types import TurnRequester
 
 log = structlog.get_logger(__name__)
 
@@ -66,8 +65,23 @@ class CustodyDecision:
     requester_name: str = ""
 
 
-#: The human whose message started a turn (``ToolContext.requester``).
-Requester = TurnRequester
+if TYPE_CHECKING:
+    from agentos.tools.types import TurnRequester
+
+    #: The human whose message started a turn (``ToolContext.requester``).
+    Requester = TurnRequester
+
+
+def __getattr__(name: str) -> Any:
+    # ``Requester`` is resolved on access: importing ``agentos.tools`` registers
+    # every builtin tool, and some of those import this module, so a top-level
+    # import is circular (and costs ~0.3 s for callers that only check custody).
+    if name == "Requester":
+        from agentos.tools.types import TurnRequester
+
+        return TurnRequester
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 _MAX_RECORDS = 4096
 _PROMPT_REQUESTERS: OrderedDict[str, Requester | None] = OrderedDict()

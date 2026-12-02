@@ -15,7 +15,12 @@ from typing import Any
 
 import structlog
 
-from agentos.gateway.rpc import RpcContext, RpcHandlerError, RpcUnavailableError, get_dispatcher
+from agentos.gateway.rpc.registry import (
+    RpcContext,
+    RpcHandlerError,
+    RpcUnavailableError,
+    get_dispatcher,
+)
 from agentos.session.keys import normalize_agent_id
 from agentos.session.manager import ProjectUpdateConflictError
 

@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from agentos.gateway.access import CONTROL_AND_CHANNEL
-from agentos.gateway.rpc import RpcContext, get_dispatcher
+from agentos.gateway.rpc.registry import RpcContext, get_dispatcher
 from agentos.gateway.session_services import get_session_storage
 from agentos.provider.model_catalog import ModelCatalog
 from agentos.session.cost_rollup import rollup_cost_source

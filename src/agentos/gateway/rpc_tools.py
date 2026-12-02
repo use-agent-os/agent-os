@@ -8,7 +8,7 @@ import time
 from typing import Any
 
 from agentos.gateway.access import CONTROL_ONLY
-from agentos.gateway.rpc import RpcContext, get_dispatcher
+from agentos.gateway.rpc.registry import RpcContext, get_dispatcher
 from agentos.tools.builtin.web import (
     get_active_provider,
     run_web_search_payload,

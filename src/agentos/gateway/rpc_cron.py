@@ -9,7 +9,12 @@ from typing import Any, TypeGuard
 
 from agentos.gateway.agent_surface import agent_binding
 from agentos.gateway.idempotency import run_idempotent
-from agentos.gateway.rpc import RpcContext, RpcHandlerError, RpcUnavailableError, get_dispatcher
+from agentos.gateway.rpc.registry import (
+    RpcContext,
+    RpcHandlerError,
+    RpcUnavailableError,
+    get_dispatcher,
+)
 from agentos.permissions import (
     CRON_REQUESTER_KEY,
     configured_cron_default_elevated,
