@@ -2268,8 +2268,16 @@ with `CreatedAt` the time of that row's last call. `--start-date` and
 `--end-date` are inclusive UTC days in `YYYY-MM-DD`; a range or filter that
 matches no recorded call prints an empty report. Only before the first call is
 recorded does it show each session's lifetime totals instead (that fallback
-cannot filter by date, tool or skill). From an agent's shell it reports that
-agent's own usage only.
+cannot filter by date, tool or skill). A dim line under the table says which:
+"Recorded per model call since <first call, UTC>" or "Lifetime session
+totals"; `--json` carries the same as `source` (`records` or
+`session_totals`) and `recordedSince` (epoch ms or `null`). If `usage.db`
+cannot be read the command fails (`usage.history_unavailable`) rather than
+show lifetime totals. From an agent's shell (its agent token) it reports that
+agent's own usage only. While an agent's shell command is running, the
+gateway counts your own terminal's connection as that agent's and refuses the
+report (`usage.operator_required`): run it again once the command ends, or
+open Usage in the desktop app.
 
 ```sh
 agentos cost [--by-model] [--json] [--csv]

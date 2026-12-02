@@ -24,8 +24,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   upgrade, one row per session and model, instead of what the running gateway held
   in memory. `--start-date`/`--end-date` are UTC days and work for any range; one
   that matches nothing is an empty report. Lifetime per-session totals are shown
-  only until the first call is recorded. A connection the gateway recognizes as an
-  agent's now reads its own agent's usage only
+  only until the first call is recorded; the answer's `source` and `recordedSince`
+  (and a line under `agentos cost`) say which. An agent's token now reads its own
+  agent's usage only, and any other connection the gateway counts as an agent's
+  is refused (`usage.operator_required`), including the user's own terminal while
+  an agent's shell command runs
   ([#3868](https://github.com/use-agent-os/agent-os/issues/3868)).
 
 ## [2026.12.2] - 2026-12-02

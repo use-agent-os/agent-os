@@ -31,9 +31,21 @@ one row per session and model (split further by tool or skill when a call ran
 under one). `--start-date`/`--end-date` are UTC days; a range or filter that
 matches nothing is an empty report. Before the first call is recorded, the
 report falls back to each session's lifetime totals, which cannot be filtered
-by date, tool or skill. A connection the gateway recognizes as an agent's gets
-that agent's own usage only, and is refused (`usage.operator_required`) when
-it asks for another agent.
+by date, tool or skill. Under the table a dim line names the basis: the date
+of the first recorded call, or that the figures are lifetime session totals
+(the `usage.cost` answer carries the same as `source`, `records` or
+`session_totals`, and `recordedSince`, epoch milliseconds or `null`). A read
+of `usage.db` that fails is an error (`usage.history_unavailable`), never the
+lifetime totals.
+
+An agent's shell presents its agent token, so `agentos cost` there reports
+that agent's own usage only; asking for another agent, or for a session key
+that is not that agent's, is refused with `usage.operator_required`. Every
+other connection the gateway counts as an agent's is refused the same way,
+as with `usage.daily`. That includes your own terminal while an agent's shell
+command is still running (an open agent shell outranks your operator secret):
+the error says so; run `agentos cost` again once the command ends, or open
+Usage in the desktop app.
 
 ## Group by Model
 
@@ -75,6 +87,9 @@ read these records through the `usage.daily` RPC:
 | `startDate`, `endDate` | Inclusive `YYYY-MM-DD` dates. Default: the last 7 days ending today. At most 400 days. |
 | `timeZone` | Where a day starts: an IANA name (`Europe/Berlin`) or a UTC offset (`+07:00`). Default `UTC`. |
 | `utcOffsetMinutes` | The caller's current offset east of UTC, used instead when this host cannot resolve the `timeZone` name (a legacy alias such as `Asia/Saigon` that a slimmed system tz database leaves out). The answer's `timeZone` then names the offset. |
+
+A fixed offset is applied to the whole range, so when the range crosses a DST
+change, the days on the other side of it are cut an hour off.
 
 The answer lists every day of the range (`days`, zero where nothing ran), the
 range's totals and its split by model (`models`, with the number of sessions
