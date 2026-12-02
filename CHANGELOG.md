@@ -6,6 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- **Usage per day.** The gateway now records every billed model call with its time,
+  session, agent, model, tokens and cost in `~/.agentos/state/usage.db` (chat,
+  subagent and scheduled turns and CLI-backed providers alike), written on a
+  background thread so a turn never waits on it. The new `usage.daily` RPC sums the
+  records per day for a date range in the caller's time zone, with a split by model.
+  The web console's Home shows today's tokens and spend from it, and the Usage page's
+  7, 14 and 30 day ranges show exact figures and a spend-by-day chart. Usage from
+  before the upgrade has no per-call times and is labelled as such, not spread over
+  days ([#3868](https://github.com/use-agent-os/agent-os/issues/3868)).
+
+### Changed
+- **`agentos cost` reads the per-call history.** `agentos cost`, the `usage.cost`
+  RPC (and the breakdown in `GET /api/usage` and the web chat's `/usage cost`) now
+  report usage recorded in the new state file `~/.agentos/state/usage.db` since this
+  upgrade, one row per session and model, instead of what the running gateway held
+  in memory. `--start-date`/`--end-date` are UTC days and work for any range; one
+  that matches nothing is an empty report. Lifetime per-session totals are shown
+  only until the first call is recorded; the answer's `source` and `recordedSince`
+  (and a line under `agentos cost`) say which. An agent's token now reads its own
+  agent's usage only, and any other connection the gateway counts as an agent's
+  is refused (`usage.operator_required`), including the user's own terminal while
+  an agent's shell command runs
+  ([#3868](https://github.com/use-agent-os/agent-os/issues/3868)).
+
 ### Fixed
 - **Your chat gets a subagent's result once, also when it ends before its parent yields
   ([#4149](https://github.com/use-agent-os/agent-os/issues/4149)).** A subagent that

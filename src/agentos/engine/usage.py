@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 import time
 import uuid
+from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import Any
 
 import structlog
@@ -404,6 +406,185 @@ class SessionTotalsSnapshot:
         )
 
 
+_INSERT_USAGE_RECORD = """
+    INSERT INTO usage_records (
+        session_key, agent_id, channel_type, tool_name, skill,
+        model, provider, input_tokens, output_tokens,
+        cache_read_tokens, cache_write_tokens, cost_usd, billed_cost_usd,
+        created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+"""
+
+_DAY_SLOT_MS = 15 * 60 * 1000
+"""Rows are summed per quarter hour before they are assigned to a local day.
+
+Every UTC offset in the tz database is a whole number of quarter hours, and
+so is every DST transition, so a quarter-hour slot never straddles a local
+midnight: the per-day split is exact in any zone while SQLite still does the
+summing."""
+
+MAX_DAILY_RANGE_DAYS = 400
+"""Longest date range :py:meth:`UsageTracker.daily_usage` answers for."""
+
+_EFFECTIVE_COST_SQL = "CASE WHEN billed_cost_usd > 0 THEN billed_cost_usd ELSE cost_usd END"
+
+
+class _UsageRecordWriter:
+    """Appends ``usage_records`` rows on one background thread.
+
+    A row is queued from the turn hot path and written later, so a turn never
+    waits on SQLite: a slow disk, a locked file or a full disk costs the
+    history a row (logged), never the turn its time. Rows queued close
+    together are written in one transaction. The queue holds at most
+    ``_MAX_QUEUED`` rows; past that the oldest is dropped (logged at most once
+    a minute) so a stuck disk cannot grow memory without limit.
+    """
+
+    _BATCH = 500
+    _IDLE_EXIT_S = 30.0
+    _MAX_QUEUED = 10_000
+    _DROP_LOG_INTERVAL_S = 60.0
+
+    def __init__(self, path: str) -> None:
+        self._path = path
+        self._lock = threading.Lock()
+        self._changed = threading.Condition(self._lock)
+        self._rows: deque[tuple[Any, ...]] = deque()
+        self._writing = 0
+        self._thread: threading.Thread | None = None
+        self._closed = False
+        self._dropped = 0
+        self._drop_logged_at: float | None = None
+
+    def submit(self, row: tuple[Any, ...]) -> None:
+        dropped = 0
+        try:
+            with self._lock:
+                if self._closed:
+                    return
+                if len(self._rows) >= self._MAX_QUEUED:
+                    self._rows.popleft()
+                    self._dropped += 1
+                    now = time.monotonic()
+                    if (
+                        self._drop_logged_at is None
+                        or now - self._drop_logged_at >= self._DROP_LOG_INTERVAL_S
+                    ):
+                        self._drop_logged_at = now
+                        dropped = self._dropped
+                self._rows.append(row)
+                if self._thread is None:
+                    thread = threading.Thread(
+                        target=self._run, name="usage-records-writer", daemon=True
+                    )
+                    try:
+                        thread.start()
+                    except BaseException:
+                        # Nothing will write this row: take it back so the next
+                        # call starts a thread again and ``flush`` is not stuck.
+                        self._rows.pop()
+                        raise
+                    self._thread = thread
+                self._changed.notify_all()
+        finally:
+            # Logged after the lock is released: a slow log handler must not
+            # stall the turns queueing rows or the writer taking them.
+            if dropped:
+                log.warning("usage_tracker.usage_record_queue_full", dropped=dropped)
+
+    def flush(self, timeout: float = 5.0) -> bool:
+        """Wait until every queued row is written (or dropped). True when idle."""
+        with self._changed:
+            return self._changed.wait_for(lambda: not self._rows and not self._writing, timeout)
+
+    def close(self, timeout: float = 5.0) -> bool:
+        """Write what is queued, then stop the thread. Later rows are dropped.
+
+        Waits at most ``timeout`` seconds; rows still unwritten then are
+        logged and lost with the daemon thread. True when everything was
+        written.
+        """
+        with self._lock:
+            self._closed = True
+            thread = self._thread
+            self._changed.notify_all()
+        if thread is not None:
+            thread.join(timeout)
+        with self._lock:
+            left = len(self._rows) + self._writing
+        if left:
+            log.warning("usage_tracker.close_left_rows_unwritten", rows=left)
+        return left == 0
+
+    def _run(self) -> None:
+        while True:
+            with self._changed:
+                if not self._rows and not self._closed:
+                    self._changed.wait(self._IDLE_EXIT_S)
+                if not self._rows:
+                    # ``submit`` queues under this lock, so nothing is on
+                    # its way: the next row starts a fresh thread.
+                    self._thread = None
+                    return
+                batch = [self._rows.popleft() for _ in range(min(self._BATCH, len(self._rows)))]
+                self._writing = len(batch)
+            try:
+                self._write(batch)
+            except BaseException:
+                # ``_write`` catches ``Exception``; anything past that ends the
+                # thread, so let the next row start a new one.
+                with self._changed:
+                    self._thread = None
+                raise
+            finally:
+                with self._changed:
+                    self._writing = 0
+                    self._changed.notify_all()
+
+    def _write(self, batch: list[tuple[Any, ...]]) -> None:
+        try:
+            conn = sqlite3.connect(self._path, timeout=5.0)
+        except Exception as e:
+            log.warning("usage_tracker.insert_usage_record_failed", error=str(e), rows=len(batch))
+            return
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            with conn:
+                conn.executemany(_INSERT_USAGE_RECORD, batch)
+        except Exception as e:
+            log.warning("usage_tracker.insert_usage_record_failed", error=str(e), rows=len(batch))
+        finally:
+            conn.close()
+
+
+def _local_day_bounds_ms(start: date, end: date, tz: tzinfo) -> tuple[int, int]:
+    """``[start 00:00, end + 1 day 00:00)`` in ``tz``, as epoch milliseconds."""
+    low = datetime.combine(start, datetime.min.time(), tzinfo=tz)
+    high = datetime.combine(end + timedelta(days=1), datetime.min.time(), tzinfo=tz)
+    return int(low.timestamp() * 1000), int(high.timestamp() * 1000)
+
+
+def _usage_sums(row: tuple[Any, ...]) -> dict[str, Any]:
+    """The token and cost columns shared by every ``daily_usage`` aggregate."""
+    input_tokens, output_tokens, cache_read, cache_write, cost, calls = row
+    return {
+        "inputTokens": int(input_tokens or 0),
+        "outputTokens": int(output_tokens or 0),
+        "cacheReadTokens": int(cache_read or 0),
+        "cacheWriteTokens": int(cache_write or 0),
+        "totalTokens": int(input_tokens or 0) + int(output_tokens or 0),
+        "costUsd": round(float(cost or 0.0), 6),
+        "modelCalls": int(calls or 0),
+    }
+
+
+_SUM_COLUMNS = (
+    "SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens), "
+    f"SUM(cache_write_tokens), SUM({_EFFECTIVE_COST_SQL}), COUNT(*)"
+)
+
+
 _global_usage_tracker: UsageTracker | None = None
 
 
@@ -418,7 +599,10 @@ class UsageTracker:
         ledger_db_path: str | None = None,
     ) -> None:
         """
-        ``db_path`` backs the detailed ``usage_records`` history.
+        ``db_path`` backs the detailed ``usage_records`` history: one
+        timestamped row per billed model call, which is what per-day figures
+        are summed from. Rows are written on a background thread
+        (:py:class:`_UsageRecordWriter`), never on the turn's event loop.
 
         ``ledger_db_path`` backs the spend ledger that budget ceilings read.
         It is deliberately a *separate* file from the session database: the
@@ -476,10 +660,12 @@ class UsageTracker:
         # ceiling. Keyed by ledger scope, mirroring the spend it stands in for.
         self._pending_spend: dict[tuple[str, str], float] = {}
         self._reservations: dict[str, tuple[float, tuple[tuple[str, str], ...]]] = {}
+        self._records: _UsageRecordWriter | None = None
         _global_usage_tracker = self
 
         if self._db_path:
             self._init_db()
+            self._records = _UsageRecordWriter(self._db_path)
         if self._ledger_db_path:
             self._init_ledger_db()
 
@@ -557,6 +743,10 @@ class UsageTracker:
                         created_at INTEGER NOT NULL
                     )
                     """
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_usage_records_created_at "
+                    "ON usage_records (created_at)"
                 )
         except Exception as e:
             log.warning("usage_tracker.db_init_failed", error=str(e))
@@ -981,53 +1171,56 @@ class UsageTracker:
             self._session_spend[session_key] += effective_cost
             self._persist_ledger(day, ledger_scopes, session_key, effective_cost)
 
-        if not self._db_path:
+        if self._records is None:
             return
-
-        tool_name = _current_tool_name.get()
-        scope_key = _current_usage_scope.get()
-        if not tool_name and scope_key:
-            tool_name = scope_key
-
-        skill = _current_skill_name.get()
-        if not skill:
-            skill = self._session_active_skill.get(session_key)
-
-        created_at = int(time.time() * 1000)
-
-        conn = self._connect(self._db_path)
+        # Never let the history cost the turn: anything wrong here is logged
+        # and the row dropped. The write itself happens on the writer thread.
         try:
-            with conn:
-                conn.execute(
-                    """
-                    INSERT INTO usage_records (
-                        session_key, agent_id, channel_type, tool_name, skill,
-                        model, provider, input_tokens, output_tokens,
-                        cache_read_tokens, cache_write_tokens, cost_usd, billed_cost_usd,
-                        created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        session_key,
-                        agent_id,
-                        channel,
-                        tool_name,
-                        skill,
-                        model_id,
-                        effective_provider_id,
-                        input_tokens,
-                        output_tokens,
-                        cache_read_tokens,
-                        cache_write_tokens,
-                        cost,
-                        billed_cost,
-                        created_at,
-                    ),
+            tool_name = _current_tool_name.get()
+            scope_key = _current_usage_scope.get()
+            if not tool_name and scope_key:
+                tool_name = scope_key
+
+            skill = _current_skill_name.get()
+            if not skill:
+                skill = self._session_active_skill.get(session_key)
+
+            self._records.submit(
+                (
+                    session_key,
+                    agent_id,
+                    channel,
+                    tool_name,
+                    skill,
+                    model_id,
+                    effective_provider_id,
+                    input_tokens,
+                    output_tokens,
+                    cache_read_tokens,
+                    cache_write_tokens,
+                    cost,
+                    billed_cost,
+                    int(time.time() * 1000),
                 )
+            )
         except Exception as e:
-            log.warning("usage_tracker.insert_usage_record_failed", error=str(e))
-        finally:
-            conn.close()
+            log.warning("usage_tracker.queue_usage_record_failed", error=str(e))
+
+    def flush_records(self, timeout: float = 5.0) -> bool:
+        """Wait for queued ``usage_records`` rows to reach disk. True when done."""
+        if self._records is None:
+            return True
+        return self._records.flush(timeout)
+
+    def close(self, timeout: float = 5.0) -> bool:
+        """Write queued ``usage_records`` rows and stop the writer thread.
+
+        True when every queued row reached the writer's transaction within
+        ``timeout``; rows left after that are logged and lost.
+        """
+        if self._records is None:
+            return True
+        return self._records.close(timeout)
 
     def _persist_ledger(
         self,
@@ -1250,16 +1443,21 @@ class UsageTracker:
             params.append(session_key)
 
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        # One row per session, model and attribution, like the in-memory
+        # path: the table holds a row per model call, and a long-lived
+        # gateway would otherwise answer with every call it ever made.
         sql = f"""
             SELECT session_key, agent_id, channel_type, tool_name, skill,
-                   model, provider, input_tokens, output_tokens,
-                   cache_read_tokens, cache_write_tokens, cost_usd, billed_cost_usd,
-                   created_at
+                   model, provider, SUM(input_tokens), SUM(output_tokens),
+                   SUM(cache_read_tokens), SUM(cache_write_tokens), SUM(cost_usd),
+                   SUM(billed_cost_usd), MAX(created_at) AS last_at
             FROM usage_records
             {where}
-            ORDER BY created_at DESC
+            GROUP BY session_key, agent_id, channel_type, tool_name, skill, model, provider
+            ORDER BY last_at DESC
         """
 
+        self.flush_records(timeout=1.0)
         conn = sqlite3.connect(self._db_path)
         try:
             cursor = conn.cursor()
@@ -1289,6 +1487,83 @@ class UsageTracker:
             return []
         finally:
             conn.close()
+
+    def recorded_since(self) -> int | None:
+        """When the first ``usage_records`` row was written (epoch ms); None while empty.
+
+        None without a ``db_path`` too. A database error is raised, not read
+        as an empty history: callers fall back to lifetime totals on None.
+        """
+        if not self._db_path:
+            return None
+        self.flush_records(timeout=1.0)
+        conn = sqlite3.connect(self._db_path)
+        try:
+            (first,) = conn.execute("SELECT MIN(created_at) FROM usage_records").fetchone()
+        finally:
+            conn.close()
+        return int(first) if first is not None else None
+
+    def daily_usage(self, *, start: date, end: date, tz: tzinfo) -> dict[str, Any] | None:
+        """Usage from ``usage_records`` for ``start``..``end``, days cut at midnight in ``tz``.
+
+        None when this tracker keeps no history (no ``db_path``). Every day of
+        the range is listed, zero when nothing was recorded on it. Cost is the
+        provider-billed figure where a call had one and the pricing-table
+        estimate otherwise. ``recordedSince`` is the first row ever written:
+        usage from before it was never recorded per call, so it cannot be
+        placed on a day.
+        """
+        if not self._db_path:
+            return None
+        low_ms, high_ms = _local_day_bounds_ms(start, end, tz)
+        per_day: dict[str, list[float]] = {}
+        day = start
+        while day <= end:
+            per_day[day.isoformat()] = [0, 0, 0, 0, 0.0, 0]
+            day += timedelta(days=1)
+        window = "WHERE created_at >= ? AND created_at < ?"
+
+        self.flush_records(timeout=1.0)
+        conn = sqlite3.connect(self._db_path)
+        try:
+            for slot, *sums in conn.execute(
+                f"SELECT created_at / ? AS slot, {_SUM_COLUMNS} FROM usage_records "
+                f"{window} GROUP BY slot",
+                (_DAY_SLOT_MS, low_ms, high_ms),
+            ):
+                key = datetime.fromtimestamp(slot * _DAY_SLOT_MS / 1000, tz).date().isoformat()
+                bucket = per_day.get(key)
+                if bucket is None:  # pragma: no cover - the window keeps rows in range
+                    continue
+                for index, value in enumerate(sums):
+                    bucket[index] += value or 0
+            models = [
+                {"model": model or "", "provider": provider or "", **_usage_sums(tuple(sums))}
+                | {"sessions": int(sessions or 0)}
+                for model, provider, *sums, sessions in conn.execute(
+                    f"SELECT model, provider, {_SUM_COLUMNS}, COUNT(DISTINCT session_key) "
+                    f"FROM usage_records {window} GROUP BY model, provider "
+                    "ORDER BY SUM(" + _EFFECTIVE_COST_SQL + ") DESC, COUNT(*) DESC",
+                    (low_ms, high_ms),
+                )
+            ]
+            *total_sums, sessions = conn.execute(
+                f"SELECT {_SUM_COLUMNS}, COUNT(DISTINCT session_key) FROM usage_records {window}",
+                (low_ms, high_ms),
+            ).fetchone()
+            (recorded_since,) = conn.execute("SELECT MIN(created_at) FROM usage_records").fetchone()
+        finally:
+            conn.close()
+
+        return {
+            "days": [{"date": key, **_usage_sums(tuple(sums))} for key, sums in per_day.items()],
+            "models": models,
+            "totals": {**_usage_sums(tuple(total_sums)), "sessions": int(sessions or 0)},
+            "recordedSince": int(recorded_since) if recorded_since is not None else None,
+            "rangeStartMs": low_ms,
+            "rangeEndMs": high_ms,
+        }
 
     @staticmethod
     def _date_bounds_ms(start_date: str | None, end_date: str | None) -> tuple[int, int]:

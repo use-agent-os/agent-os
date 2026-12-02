@@ -442,6 +442,12 @@ class ServiceContainer:
                 set_task_runtime(None)
             except Exception:
                 pass
+        if self.usage_tracker is not None and hasattr(self.usage_tracker, "close"):
+            # Turns have stopped: write the usage rows still queued.
+            try:
+                await asyncio.to_thread(self.usage_tracker.close)
+            except Exception:
+                pass
         if self.acp_manager is not None:
             try:
                 from agentos.gateway.acp_wiring import stop_acp
@@ -2896,19 +2902,25 @@ async def build_services(
     # every ledger commit behind that write lock on the event loop. An
     # in-memory session DB (CLI standalone / tests) means no durable state
     # directory is in play, so the tracker stays in-memory too.
+    # The per-call usage history (``usage.db``, read by ``usage.daily``) is a
+    # third file for the same reason; its rows are written on a background
+    # thread, so it never costs a turn any time.
     if usage_tracker is None:
         ledger_db_path: str | None = None
+        records_db_path: str | None = None
         if session_db_path != ":memory:":
             ledger_db = _state_path(config, "spend_ledger.db")
             try:
                 ledger_db.parent.mkdir(parents=True, exist_ok=True)
                 ledger_db_path = str(ledger_db)
+                records_db_path = str(_state_path(config, "usage.db"))
             except OSError as e:
                 # A ledger we cannot create must not stop the gateway; budgets
                 # fall back to in-process accounting for this run.
                 log.warning("build_services.spend_ledger_unavailable", error=str(e))
         usage_tracker = _UsageTracker(
             default_provider_id=config.llm.provider,
+            db_path=records_db_path,
             ledger_db_path=ledger_db_path,
         )
 

@@ -52,6 +52,12 @@ import { PageHeader } from '@/web/components/ui/page-header'
 import { ErrorState, LoadingRegion, Skeleton, StaleBadge } from '@/web/components/ui/states'
 import { useCountUp } from '@/web/components/ui/use-count-up'
 import { useSessionsTotal } from '@/web/features/sessions/sessions-total'
+import {
+  dailyCoverage,
+  dailyParams,
+  fetchDailyUsage,
+  type DailyUsage,
+} from '@/web/features/usage/daily'
 import { useDocumentVisible, useSessionsList } from '@/web/shell/session-data'
 import {
   sessionChannel,
@@ -121,6 +127,23 @@ export function homeUsageFigures(rows: UsageRow[], now: number = Date.now()) {
     tokens: all.totalTokens,
     cost: all.cost,
     activeToday: activeSinceCount(rows, startOfLocalDay(now)),
+  }
+}
+
+/**
+ * Today's figures from the gateway's per-call records (`usage.daily` for the
+ * local day), or null where there are none to read: a gateway that predates
+ * them, keeps none, or has not recorded a call yet. `since` is set when the
+ * records began after local midnight, so the figure covers only part of today.
+ */
+export function homeTodayFigures(daily: DailyUsage | null | undefined) {
+  if (!daily?.totals) return null
+  const coverage = dailyCoverage(daily)
+  if (coverage.kind === 'none') return null
+  return {
+    tokens: daily.totals.totalTokens,
+    cost: daily.totals.costUsd,
+    since: coverage.kind === 'partial' ? coverage.since : null,
   }
 }
 
@@ -876,6 +899,18 @@ export function HomePage() {
     refetchInterval: poll,
     refetchOnWindowFocus: false,
   })
+  const todayParams = dailyParams(1)
+  const daily = useQuery({
+    queryKey: ['home', 'usage.daily', todayParams],
+    queryFn: async () => {
+      await rpc.waitForConnection()
+      return fetchDailyUsage(rpc, todayParams)
+    },
+    refetchInterval: poll,
+    refetchOnWindowFocus: false,
+    // A failure falls back to the all-time figures; the next poll tries again.
+    retry: false,
+  })
   const cron = useQuery({
     queryKey: ['home', 'cron.list'],
     queryFn: async () => {
@@ -906,6 +941,12 @@ export function HomePage() {
 
   const usageRows = usage.data?.sessions ?? []
   const usageFigures = usage.data ? homeUsageFigures(usageRows) : null
+  const today = homeTodayFigures(daily.data)
+  const shownTokens = today ? today.tokens : (usageFigures?.tokens ?? 0)
+  const shownCost = today ? today.cost : (usageFigures?.cost ?? 0)
+  // Hold the card's skeleton until today's figures have settled, so it does
+  // not show all-time numbers first and then swap them.
+  const usageQuery = { ...usage, isPending: usage.isPending || daily.isPending }
   const totals = useSessionsTotal(sessions.data?.length ?? 0)
   const nextJob = cron.data ? nextScheduledJob(cron.data) : null
   const routeLabel = route.data
@@ -1023,25 +1064,25 @@ export function HomePage() {
           <Tile
             area="usage"
             index={3}
-            title={t('webPagesOverview.homeUsage')}
+            title={t(today ? 'webPagesOverview.homeUsageToday' : 'webPagesOverview.homeUsage')}
             icon={<Coins />}
             tone="accent"
             to="/usage"
             linkLabel={t('webPagesOverview.homeUsageLink')}
-            query={usage}
+            query={usageQuery}
             bodyClassName="gap-4"
           >
             <div className="flex flex-wrap items-end gap-x-8 gap-y-2">
               <div className="min-w-0">
                 <p className="text-stat tabular-nums">
-                  <Counted value={usageFigures?.tokens ?? 0} render={tokensShown} />{' '}
+                  <Counted value={shownTokens} render={tokensShown} />{' '}
                   <span className="text-ui font-normal tracking-normal text-text-muted">
                     {t('webPagesOverview.homeTokensUnit')}
                   </span>
                 </p>
               </div>
               <p className="text-[1.25rem] leading-8 font-semibold tracking-[-0.015em] tabular-nums">
-                {formatCost(usageFigures?.cost ?? 0, { decimals: 2 })}{' '}
+                {formatCost(shownCost, { decimals: 2 })}{' '}
                 <span className="text-ui font-normal tracking-normal text-text-muted">
                   {t('webPagesOverview.homeSpentUnit')}
                 </span>
@@ -1086,6 +1127,18 @@ export function HomePage() {
                 <span className="ml-auto">
                   {tPlural('webPagesOverview.homeActiveToday', usageFigures?.activeToday ?? 0)}
                 </span>
+                {today?.since != null ? (
+                  <span className="basis-full">
+                    {t('webPagesOverview.homeUsageSince', {
+                      time: new Date(today.since).toLocaleTimeString(undefined, {
+                        hour: 'numeric',
+                        minute: '2-digit',
+                      }),
+                    })}
+                  </span>
+                ) : daily.data?.recording && !today ? (
+                  <span className="basis-full">{t('webPagesOverview.homeUsageNoRecords')}</span>
+                ) : null}
               </div>
             </div>
           </Tile>

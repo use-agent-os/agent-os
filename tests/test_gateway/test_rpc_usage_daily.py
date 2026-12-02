@@ -1,0 +1,155 @@
+"""``usage.daily``: per-day usage for a date range in the caller's time zone."""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from agentos.engine.usage import UsageTracker
+from agentos.gateway.access import CONTROL_ONLY
+from agentos.gateway.agent_surface import AgentBinding
+from agentos.gateway.http_rpc import HTTP_RPC_METHODS
+from agentos.gateway.rpc import RpcHandlerError, get_dispatcher
+from agentos.gateway.rpc_usage import _handle_usage_daily
+from agentos.gateway.websocket import CONCURRENT_READ_METHODS
+
+
+def _ctx(tracker: Any, agent: AgentBinding | None = None) -> Any:
+    return SimpleNamespace(usage_tracker=tracker, access=SimpleNamespace(agent=agent))
+
+
+def _tracker(tmp_path: Path, *created: str) -> UsageTracker:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    conn = sqlite3.connect(db)
+    with conn:
+        conn.executemany(
+            "INSERT INTO usage_records (session_key, agent_id, model, provider, input_tokens,"
+            " output_tokens, billed_cost_usd, created_at) VALUES (?, 'main', 'm', 'p', 10, 1,"
+            " 0.5, ?)",
+            [
+                ("agent:main:webchat:a", int(datetime.fromisoformat(c).timestamp() * 1000))
+                for c in created
+            ],
+        )
+    conn.close()
+    return tracker
+
+
+async def test_days_follow_the_iana_zone_the_caller_names(tmp_path: Path) -> None:
+    tracker = _tracker(tmp_path, "2026-12-01T20:00:00+00:00")  # Dec 2, 03:00 in Bangkok
+
+    utc = await _handle_usage_daily(
+        {"startDate": "2026-12-01", "endDate": "2026-12-02"}, _ctx(tracker)
+    )
+    bangkok = await _handle_usage_daily(
+        {"startDate": "2026-12-01", "endDate": "2026-12-02", "timeZone": "Asia/Bangkok"},
+        _ctx(tracker),
+    )
+
+    assert utc["timeZone"] == "UTC" and utc["recording"] is True
+    assert [d["inputTokens"] for d in utc["days"]] == [10, 0]
+    assert bangkok["timeZone"] == "Asia/Bangkok"
+    assert [d["inputTokens"] for d in bangkok["days"]] == [0, 10]
+    assert bangkok["totals"]["costUsd"] == 0.5
+
+
+@pytest.mark.parametrize(
+    ("raw", "name", "tokens"),
+    [("+07:00", "+07:00", [0, 10]), ("-0500", "-05:00", [10, 0]), ("UTC+7", "+07:00", [0, 10])],
+)
+async def test_a_utc_offset_is_accepted(
+    tmp_path: Path, raw: str, name: str, tokens: list[int]
+) -> None:
+    tracker = _tracker(tmp_path, "2026-12-01T20:00:00+00:00")
+    result = await _handle_usage_daily(
+        {"startDate": "2026-12-01", "endDate": "2026-12-02", "timeZone": raw}, _ctx(tracker)
+    )
+    assert result["timeZone"] == name
+    assert [d["inputTokens"] for d in result["days"]] == tokens
+
+
+async def test_the_range_defaults_to_the_last_seven_days_in_the_zone(tmp_path: Path) -> None:
+    result = await _handle_usage_daily({"timeZone": "Asia/Bangkok"}, _ctx(_tracker(tmp_path)))
+    # Today in Bangkok, whatever zone this machine is in.
+    end = datetime.now(ZoneInfo("Asia/Bangkok")).date()
+    assert result["endDate"] == end.isoformat()
+    assert result["startDate"] == (end - timedelta(days=6)).isoformat()
+    assert len(result["days"]) == 7
+
+
+async def test_an_unresolvable_zone_name_falls_back_to_the_callers_offset(
+    tmp_path: Path,
+) -> None:
+    """A browser may report a legacy alias this host's tz database lacks."""
+    tracker = _tracker(tmp_path, "2026-12-01T20:00:00+00:00")
+    result = await _handle_usage_daily(
+        {
+            "startDate": "2026-12-01",
+            "endDate": "2026-12-02",
+            "timeZone": "Asia/Nowhere",
+            "utcOffsetMinutes": 420,
+        },
+        _ctx(tracker),
+    )
+    assert result["timeZone"] == "+07:00"
+    assert [d["inputTokens"] for d in result["days"]] == [0, 10]
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"timeZone": "Asia/Nowhere", "utcOffsetMinutes": 15 * 60},
+        {"timeZone": "Asia/Nowhere", "utcOffsetMinutes": "420"},
+        {"timeZone": "Mars/Olympus"},
+        {"timeZone": "+15:00"},
+        {"timeZone": 7},
+        {"startDate": "2026-13-01"},
+        {"startDate": "2026-12-02", "endDate": "2026-12-01"},
+        {"startDate": "2020-01-01", "endDate": "2026-12-01"},
+        {"endDate": "0001-01-02"},
+        {"endDate": "9999-12-31"},
+        {"startDate": "20261202"},
+    ],
+)
+async def test_bad_params_are_refused(tmp_path: Path, params: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        await _handle_usage_daily(params, _ctx(_tracker(tmp_path)))
+
+
+async def test_a_recognized_agent_is_refused(tmp_path: Path) -> None:
+    ctx = _ctx(_tracker(tmp_path), AgentBinding(via="token", agent_id="worker"))
+    with pytest.raises(RpcHandlerError) as caught:
+        await _handle_usage_daily({}, ctx)
+    assert caught.value.code == "usage.operator_required"
+
+
+async def test_the_users_own_unbound_console_is_answered(tmp_path: Path) -> None:
+    ctx = _ctx(_tracker(tmp_path), AgentBinding(via="unbound"))
+    assert (await _handle_usage_daily({}, ctx))["recording"] is True
+
+
+async def test_an_in_memory_tracker_reports_no_history_rather_than_inventing_one() -> None:
+    tracker = UsageTracker()
+    tracker.add("agent:main:webchat:a", input_tokens=10, output_tokens=1, model_id="m")
+
+    result = await _handle_usage_daily({"startDate": "2026-12-01"}, _ctx(tracker))
+
+    assert result["recording"] is False
+    assert result["days"] == [] and result["totals"] is None
+    assert result["recordedSince"] is None
+
+
+def test_usage_daily_is_a_control_only_read() -> None:
+    import agentos.gateway.rpc_usage  # noqa: F401 - registers the handlers
+
+    entry = get_dispatcher()._methods["usage.daily"]
+    assert entry.audiences == CONTROL_ONLY
+    assert "usage.daily" in HTTP_RPC_METHODS
+    assert "usage.daily" in CONCURRENT_READ_METHODS

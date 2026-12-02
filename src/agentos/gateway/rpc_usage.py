@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
+import re
 import time
 from collections.abc import Mapping
+from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from agentos.engine.usage import MAX_DAILY_RANGE_DAYS
 from agentos.gateway.access import CONTROL_AND_CHANNEL
-from agentos.gateway.rpc import RpcContext, get_dispatcher
+from agentos.gateway.rpc import RpcContext, RpcHandlerError, get_dispatcher
 from agentos.gateway.session_services import get_session_storage
 from agentos.provider.model_catalog import ModelCatalog
 from agentos.session.cost_rollup import rollup_cost_source
+from agentos.session.keys import normalize_agent_id, parse_agent_id
 from agentos.session.tokenizer import estimate_tokens
 
 _d = get_dispatcher()
@@ -687,13 +693,26 @@ async def _handle_usage_status(params: dict | None, ctx: RpcContext) -> dict[str
 
 @_d.method("usage.cost")
 async def _handle_usage_cost(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
-    from collections.abc import Mapping
+    """Cost per session and model, from the per-call history once it has a row.
 
-    query_params = {}
+    Before the first recorded call the answer falls back to the session
+    store's lifetime totals (which cannot be cut by date, tool or skill).
+    Once anything is recorded, a filter that matches nothing is an empty
+    answer, never the lifetime totals. ``source`` says which (``records`` or
+    ``session_totals``) and ``recordedSince`` is the first recorded call
+    (epoch ms, None before it). Dates are UTC days. A caller holding an
+    agent token reads its own agent's usage only; any other connection the
+    gateway recognizes as an agent's (an open agent shell, an agent process)
+    is refused, as in ``usage.daily``.
+    """
+    from agentos.gateway.agent_surface import recognized_agent
+
+    query_params: dict[str, Any] = {}
     if isinstance(params, Mapping):
         query_params = {
-            "start_date": params.get("startDate") or params.get("start_date"),
-            "end_date": params.get("endDate") or params.get("end_date"),
+            # Not ``or``: a present but empty or falsy date is invalid, not "no filter".
+            "start_date": _first_given(params, "startDate", "start_date"),
+            "end_date": _first_given(params, "endDate", "end_date"),
             "agent_id": params.get("agentId") or params.get("agent_id"),
             "channel_type": params.get("channelType")
             or params.get("channel_type")
@@ -705,11 +724,50 @@ async def _handle_usage_cost(params: dict | None, ctx: RpcContext) -> dict[str, 
             or params.get("key"),
         }
 
-    rows = []
-    if ctx.usage_tracker is not None:
-        rows = ctx.usage_tracker.query_usage(**query_params)
+    for field, name in (("start_date", "startDate"), ("end_date", "endDate")):
+        parsed = _iso_date(query_params.get(field), name)
+        query_params[field] = parsed.isoformat() if parsed is not None else None
 
-    if not rows and ctx.session_manager is not None:
+    binding = recognized_agent(ctx)
+    if binding is not None:
+        # Only a token names its agent; a shell window or process binding
+        # holds a session key at most, and the user's own CLI is bound to an
+        # open window too, so narrowing those would mislabel the user's report.
+        own_agent = binding.agent_id if binding.via == "token" else None
+        asked = query_params.get("agent_id")
+        key = query_params.get("session_key")
+        if (
+            not own_agent
+            or (asked and normalize_agent_id(asked) != normalize_agent_id(own_agent))
+            or (key and _session_agent(key) != normalize_agent_id(own_agent))
+        ):
+            raise RpcHandlerError(
+                "usage.operator_required",
+                _COST_REFUSED_WINDOW if binding.via == "window" else _COST_REFUSED,
+                details=binding.to_dict(),
+            )
+        query_params["agent_id"] = normalize_agent_id(own_agent)
+
+    rows = []
+    recorded_since: int | None = None
+    tracker = ctx.usage_tracker
+    if tracker is not None:
+        # A persisted tracker reads SQLite: keep that off the event loop.
+        rows = await asyncio.to_thread(tracker.query_usage, **query_params)
+        if hasattr(tracker, "recorded_since"):
+            try:
+                recorded_since = await asyncio.to_thread(tracker.recorded_since)
+            except Exception as exc:
+                # Not "no history": lifetime totals would pass for a filtered answer.
+                raise RpcHandlerError(
+                    "usage.history_unavailable",
+                    f"The usage history could not be read ({exc}); try again.",
+                    retryable=True,
+                ) from exc
+    recorded = recorded_since is not None
+    source = "records" if rows or recorded else "session_totals"
+
+    if not rows and not recorded and ctx.session_manager is not None:
         if (
             query_params.get("tool_name")
             or query_params.get("skill")
@@ -867,9 +925,157 @@ async def _handle_usage_cost(params: dict | None, ctx: RpcContext) -> dict[str, 
         return {
             "breakdown": formatted_rows,
             "totalCostUsd": round(total_cost, 6),
+            "source": source,
+            "recordedSince": recorded_since,
         }
 
     return {
         "breakdown": [],
         "totalCostUsd": 0.0,
+        "source": source,
+        "recordedSince": recorded_since,
     }
+
+
+_COST_REFUSED = (
+    "Another agent's usage is the user's; an agent reads its own agent's usage "
+    "only, with its agent token."
+)
+_COST_REFUSED_WINDOW = (
+    "An agent's shell command is running, so this connection counts as that agent's "
+    "and the user's cost report is refused. Run it again once the command ends."
+)
+
+
+def _first_given(params: Mapping[str, Any], *names: str) -> Any:
+    """The first of ``names`` present with a value other than None."""
+    for name in names:
+        if params.get(name) is not None:
+            return params[name]
+    return None
+
+
+def _session_agent(key: Any) -> str | None:
+    """The agent an ``agent:<id>:…`` session key belongs to; None for any other key."""
+    if not isinstance(key, str):
+        return None
+    text = key.strip()
+    if not (text.startswith("agent:") or text.startswith("subagent:agent:")):
+        return None
+    return parse_agent_id(text)
+
+
+_ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
+# Far enough from date.min/max that a range default or a day's end never overflows.
+_MIN_YEAR, _MAX_YEAR = 1970, 9998
+_UTC_OFFSET = re.compile(r"^(?:UTC|GMT)?([+-])(\d{1,2})(?::?(\d{2}))?$")
+
+
+def _offset_zone(minutes: int) -> tuple[tzinfo, str]:
+    sign = "-" if minutes < 0 else "+"
+    hours, mins = divmod(abs(minutes), 60)
+    return timezone(timedelta(minutes=minutes)), f"{sign}{hours:02d}:{mins:02d}"
+
+
+def _time_zone(raw: Any, fallback_offset: Any = None) -> tuple[tzinfo, str]:
+    """An IANA zone (``Europe/Berlin``) or a UTC offset (``+07:00``); UTC when absent.
+
+    ``fallback_offset`` (minutes east of UTC) is used when this host cannot
+    resolve the zone name: a browser may name a zone by a legacy alias
+    (``Asia/Saigon``) that a slimmed system tz database leaves out. A fixed
+    offset is exact except across a DST change inside the range.
+    """
+    if raw is None or raw == "":
+        return UTC, "UTC"
+    if not isinstance(raw, str):
+        raise ValueError("params.timeZone must be a string")
+    text = raw.strip()
+    if text.upper() in {"UTC", "GMT", "Z"}:
+        return UTC, "UTC"
+    match = _UTC_OFFSET.match(text.upper())
+    if match:
+        sign, hours, minutes = match.group(1), int(match.group(2)), int(match.group(3) or 0)
+        if hours > 14 or minutes >= 60:
+            raise ValueError(f"params.timeZone {raw!r} is not a valid UTC offset")
+        total = hours * 60 + minutes
+        return _offset_zone(-total if sign == "-" else total)
+    try:
+        return ZoneInfo(text), text
+    except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
+        if (
+            isinstance(fallback_offset, int)
+            and not isinstance(fallback_offset, bool)
+            and abs(fallback_offset) <= 14 * 60
+        ):
+            return _offset_zone(fallback_offset)
+        raise ValueError(
+            f"params.timeZone {raw!r} is not an IANA time zone or a UTC offset like +07:00"
+        ) from exc
+
+
+def _iso_date(raw: Any, field: str) -> date | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise ValueError(f"params.{field} must be a YYYY-MM-DD string")
+    try:
+        parsed = date.fromisoformat(raw) if _ISO_DATE.fullmatch(raw) else None
+    except ValueError:
+        parsed = None
+    if parsed is None:
+        raise ValueError(f"params.{field} must be a YYYY-MM-DD date")
+    if not _MIN_YEAR <= parsed.year <= _MAX_YEAR:
+        raise ValueError(f"params.{field} must be a date between {_MIN_YEAR} and {_MAX_YEAR}")
+    return parsed
+
+
+@_d.method("usage.daily")
+async def _handle_usage_daily(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
+    """Usage per day for a date range, from the per-call ``usage_records`` history.
+
+    ``startDate``/``endDate`` are inclusive local dates in ``timeZone`` (IANA
+    name or UTC offset, default UTC; ``utcOffsetMinutes`` stands in for a
+    name this host cannot resolve); the range defaults to the last 7 days
+    and is capped at ``MAX_DAILY_RANGE_DAYS``. Usage across every agent is the
+    operator's, so a connection the gateway recognizes as an agent's is
+    refused. ``recording`` is False when the gateway keeps no history (an
+    in-memory tracker); the figures are then empty, not invented.
+    """
+    from agentos.gateway.agent_surface import recognized_agent
+
+    binding = recognized_agent(ctx)
+    if binding is not None:
+        raise RpcHandlerError(
+            "usage.operator_required",
+            "Usage across all agents is the user's; an agent reads its own session's "
+            "usage with usage.status.",
+            details=binding.to_dict(),
+        )
+    p = params if isinstance(params, Mapping) else {}
+    tz, tz_name = _time_zone(p.get("timeZone", p.get("time_zone")), p.get("utcOffsetMinutes"))
+    end = _iso_date(p.get("endDate", p.get("end_date")), "endDate")
+    start = _iso_date(p.get("startDate", p.get("start_date")), "startDate")
+    if end is None:
+        end = datetime.now(tz).date()
+    if start is None:
+        start = end - timedelta(days=6)
+    if start > end:
+        raise ValueError("params.startDate must not be after params.endDate")
+    if (end - start).days + 1 > MAX_DAILY_RANGE_DAYS:
+        raise ValueError(f"the date range is limited to {MAX_DAILY_RANGE_DAYS} days")
+
+    tracker = ctx.usage_tracker
+    result = None
+    if tracker is not None and hasattr(tracker, "daily_usage"):
+        result = await asyncio.to_thread(tracker.daily_usage, start=start, end=end, tz=tz)
+    head = {"timeZone": tz_name, "startDate": start.isoformat(), "endDate": end.isoformat()}
+    if result is None:
+        return {
+            **head,
+            "recording": False,
+            "days": [],
+            "models": [],
+            "totals": None,
+            "recordedSince": None,
+        }
+    return {**head, "recording": True, **result}
