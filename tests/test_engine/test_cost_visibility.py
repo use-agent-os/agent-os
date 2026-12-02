@@ -32,6 +32,8 @@ def test_usage_records_creation_and_query(tmp_path: Path):
         provider_id="openrouter",
     )
 
+    # Rows are written on a background thread; a slow disk can outlast a read's 1 s wait.
+    assert tracker.flush_records()
     # Let's query it
     rows = tracker.query_usage(agent_id="agent-1")
     assert len(rows) == 1
@@ -72,6 +74,8 @@ def test_context_attribution_in_usage_tracker(tmp_path: Path):
         _current_tool_name.reset(tool_token)
         _current_skill_name.reset(skill_token)
 
+    # Rows are written on a background thread; a slow disk can outlast a read's 1 s wait.
+    assert tracker.flush_records()
     rows = tracker.query_usage(session_key=session_key)
     assert len(rows) == 1
     row = rows[0]
@@ -93,6 +97,8 @@ def test_session_active_skill_attribution(tmp_path: Path):
         output_tokens=5,
     )
 
+    # Rows are written on a background thread; a slow disk can outlast a read's 1 s wait.
+    assert tracker.flush_records()
     rows = tracker.query_usage(session_key=session_key)
     assert len(rows) == 1
     assert rows[0]["skill"] == "git-skills"
@@ -144,6 +150,8 @@ async def test_rpc_handle_usage_cost(tmp_path: Path):
         output_tokens=50,
         billed_cost=0.0005,
     )
+    # Rows are written on a background thread; a slow disk can outlast a read's 1 s wait.
+    assert tracker.flush_records()
 
     class MockRpcContext:
         usage_tracker = tracker
