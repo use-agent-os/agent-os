@@ -1153,6 +1153,11 @@ agentos acp cancel agent:main:acp:1a2b3c4d
 agentos acp close agent:main:acp:1a2b3c4d --discard
 ```
 
+`run` is for your own terminal: inside an agent session (an agent's shell, a
+scheduled job or its script, another harness) it exits 1 with
+`ACP_AGENT_SESSION`. A scheduled job reaches a harness through its grant
+instead (`agentos cron add|update --acp`).
+
 `list` and `doctor` ask the running gateway (`acp.agents`, `acp.doctor`) and
 fall back to this machine's config and `PATH` when no gateway answers;
 `--local` skips the gateway. `doctor <id>` exits 1 when that harness cannot
@@ -2130,7 +2135,19 @@ another agent must be named in the job agent's `subagents.allow_agents`, and
 subagents still running at the job's `--timeout` are stopped. `cron list --json`
 shows it as `delegation`. See [`scheduling.md`](scheduling.md#delegate-to-subagents).
 
-`--delegation`, `--elevated` / `--elevated-mode` and `--script` are the
+`--acp <harness ids>` (agent-turn jobs only) grants the job ACP coding
+harnesses: a comma-separated list such as `codex,claude`. The job's run may
+start those, and only those, with `sessions_spawn(runtime="acp")`, in a managed
+git worktree (`worktree=true`) or an `[acp] allowed_cwds` directory, gets the
+answer inside the run, and stops them at its `--timeout`. `--acp-mode
+{approve-reads,approve-all,deny-all}` fixes their permission mode (default
+`approve-reads`: reads allowed, edits and commands rejected; `ask` is refused
+because nobody answers a scheduled run) and needs `--acp`. `--no-acp` removes
+the grant. `cron list` shows a `Harnesses` column when a job has one, and
+`--json` rows carry `acp` (`null` without a grant). See
+[`scheduling.md`](scheduling.md#let-a-job-drive-a-coding-harness).
+
+`--delegation`, `--acp`, `--elevated` / `--elevated-mode` and `--script` are the
 gateway owner's: from an agent's shell (or any connection that proves no owner
 secret) `cron add` and `cron update` fail with `cron.operator_required`, and so
 does any `cron update` of a job that already has one of them, except pausing it
@@ -2165,7 +2182,7 @@ on *destructive* operations against `~/.ssh`, `.env*` and private keys, which
 `bypass` keeps and `full` disables; workspace lockdown and write-deny globs; no
 private-memory reads (force-denied for every cron caller, and no tool policy can
 revive them); no `cron` tool, so the job cannot schedule or elevate another; no
-`sessions_spawn` unless you also passed `--delegation`; and
+`sessions_spawn` unless you also passed `--delegation` or `--acp`; and
 no `message` tool, so output goes only where you configured delivery. Note the
 sensitive-path block does not stop a *read* of a secret file — once
 `exec_command` is on, secrets on disk are reachable.

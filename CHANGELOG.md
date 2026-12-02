@@ -7,6 +7,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- **A scheduled job can drive a coding harness you grant it.** `agentos cron
+  add|update --acp <harness ids> [--acp-mode approve-reads|approve-all|deny-all]`
+  (`--no-acp` removes it; RPC `acp` / `toolPolicy.acp`, cron tool
+  `tool_policy.acp`) lets one `agent_turn` job's run, and its subagents when it
+  also delegates, start the named ACP harnesses with
+  `sessions_spawn(runtime="acp")`; every other scheduled run is refused as
+  before. The harness runs with the job's fixed mode (`ask` is not accepted;
+  what the mode does not approve is rejected, not asked), tightened by a
+  gateway-wide `deny-all` or a stricter `[acp] agent_permission_modes` entry at
+  every turn, must start with `worktree=true` or under `[acp] allowed_cwds`,
+  returns its answer inside the run, and is stopped by the job's timeout, a
+  cancel or the end of the run; nothing is woken afterwards. The grant is live
+  only while the run is and is yours alone: an agent's connection, an unbound
+  connection, a channel stranger or group, an OpenAI-compatible API turn and
+  the job's own run cannot set or widen it, nor edit a job that has it; your own
+  direct message may give one in a mode it could run unattended itself.
+  `cron list` shows it in a `Harnesses` column and `--json` as `acp`. See
+  [Scheduling → Let a job drive a coding harness](docs/scheduling.md#let-a-job-drive-a-coding-harness)
+  (#4168).
 - **Subagents and teams you started can use coding harnesses.** A subagent, its
   own subagents and a coordinator's specialists, in a chain you started yourself at
   the console or in your own direct message, may now start an ACP harness under the
@@ -87,6 +106,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   [Tools and sandbox](docs/tools-and-sandbox.md#timeouts-and-leftover-processes).
 
 ### Changed
+- **`agentos acp run` refuses to run inside an agent session.** From an agent's
+  shell, a scheduled job or its script, or another harness (any of
+  `AGENTOS_AGENT_TOKEN`, `AGENTOS_SESSION_KEY`, `AGENTOS_AGENT`,
+  `AGENTOS_ACP_LEASE` set, or a running gateway among the process's ancestors)
+  it exits 1 with `ACP_AGENT_SESSION` and points at
+  `sessions_spawn(runtime="acp")` and the job grant: it started the same harness
+  with none of the checks the spawn tool applies. Your own terminal is
+  unaffected. A scheduled run and its subagents can also no longer send a
+  follow-up to a harness session (`sessions_send` to an ACP key) unless the
+  job's grant covers it and the run started that session (#4168).
 - **An unattended ACP spawn that would fail on its first edit is refused up front.**
   Under `approve-reads` (as under `ask`) with `non_interactive_permissions = "fail"`, a
   spawn nobody can answer was accepted and then failed on the harness's first edit; it

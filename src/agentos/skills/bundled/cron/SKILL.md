@@ -122,6 +122,8 @@ from that rather than assuming it.
 
 A scheduled `agent_turn` job gets no shell (`exec_command`) and no file writes unless its `tool_policy` sets `"elevated"` to `"bypass"` or `"full"`; `permissions.cron_default_mode` does not change that. Only the owner can grant elevation (their console, or their own direct message with `owner_dm_mode = "bypass"`); a job you create from any other chat is pinned to `"elevated": "off"`. Other job kinds (like reminders and script runs) are never elevated. When a task needs a shell, say so and ask the owner to run `agentos cron update <id> --elevated` rather than promising it will work.
 
+A scheduled job cannot start a coding harness either (`sessions_spawn(runtime="acp")` is refused in the run and its subagents) unless the owner granted it harnesses: `tool_policy.acp = {"agents": ["codex"], "permission_mode": "approve-reads" | "approve-all" | "deny-all"}` (never `"ask"`: nobody answers a scheduled run). Only the owner's console or their own direct message may pass it; from any other chat it is refused, and so is editing, cloning, running or removing a job that has it. `get` and `list` show the grant as `acp`. When a recurring task needs Claude Code, Codex or another harness, say so and ask the owner to run `agentos cron update <id> --acp <harness ids> [--acp-mode approve-all]` from their own terminal. In a granted job's turn, call `sessions_spawn(runtime="acp", acp_agent=<a granted id>, worktree=true, ...)` (or a `cwd` under `[acp] allowed_cwds`), then `sessions_yield`: it returns the harness's answer in the same turn.
+
 ## Editing an existing job
 
 Never re-create a job to change it. `cron(action="add", ...)` builds a fresh job
