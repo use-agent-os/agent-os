@@ -236,6 +236,14 @@ agentos agent \
 `--workspace-lockdown` is intended for automation where writes must stay inside
 the workspace or scratch directory.
 
+The file tools accept two alias forms for the active workspace, because models
+reuse them: `/workspace/...` (what a sandboxed command sees) and a default-home
+workspace path on a host where that directory does not exist. Both are mapped
+into the active workspace. A path under a `workspace` directory that does exist
+on the host, such as another agent's workspace, is not an alias: it is read or
+written where it says, under the same rules as any other path outside the
+workspace (refused by `--workspace-strict`, approval for a write).
+
 For shell commands, lockdown inspects the command text for write targets —
 redirections (`>`, `>>`, `2>`, `&>`, `>&`, `>|`, with or without surrounding
 whitespace) and `tee` (including pipe-adjacent `|tee` and long options such as

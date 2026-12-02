@@ -34,6 +34,7 @@ from pathlib import Path, PurePath
 from typing import Any, Literal
 
 from agentos.redact import CREDENTIAL_FILE_NAMES
+from agentos.tools.path_aliases import names_real_workspace_dir
 
 MAX_PATH_LENGTH = 1024
 MAX_DEPTH = 32
@@ -312,6 +313,11 @@ def relative_location(raw: Any, root: Path) -> str:
     whether the file exists, so it reveals no more than the root itself. The
     answer is then held to :func:`parse_relative_path`, and opening it goes
     through every check a listed file does.
+
+    One probe leaves the root, the same one the file tools make: a path
+    under a ``workspace`` directory that really exists elsewhere on this host
+    (another agent's workspace) is that place, not an alias of this one, so
+    it is ``outside`` here just as the tool that wrote it left it there.
     """
     if not isinstance(raw, str) or not raw.strip():
         raise WorkspaceFileError("invalid_path", "path must be a non-empty string")
@@ -340,7 +346,7 @@ def relative_location(raw: Any, root: Path) -> str:
                 break
         if parts is None:
             segments = candidate.parts
-            if _WORKSPACE_ALIAS_SEGMENT in segments:
+            if _WORKSPACE_ALIAS_SEGMENT in segments and not names_real_workspace_dir(candidate):
                 last = len(segments) - 1 - segments[::-1].index(_WORKSPACE_ALIAS_SEGMENT)
                 parts = segments[last + 1 :]
         if parts is None:

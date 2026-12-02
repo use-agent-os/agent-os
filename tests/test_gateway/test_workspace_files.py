@@ -627,6 +627,27 @@ class TestRelativeLocation:
             wf.relative_location(str(sibling), root)
         assert _code(exc) == "outside"
 
+    def test_a_real_workspace_dir_elsewhere_is_outside(self, tmp_path: Path) -> None:
+        # A transcript of an agent nested in another workspace names the outer
+        # one's file. That is a real place, not an alias of the agent's root:
+        # mapping it would open the agent's own file of the same relative name.
+        parent = tmp_path / "home" / "workspace"
+        agent = parent / "agents" / "coder"
+        (agent / "projects").mkdir(parents=True)
+        (agent / "projects" / "notes.txt").write_text("agent", encoding="utf-8")
+        (parent / "projects").mkdir()
+        (parent / "projects" / "notes.txt").write_text("parent", encoding="utf-8")
+
+        with pytest.raises(WorkspaceFileError) as exc:
+            wf.relative_location(str(parent / "projects" / "notes.txt"), agent)
+        assert _code(exc) == "outside"
+        assert wf.relative_location("/workspace/projects/notes.txt", agent) == (
+            "projects/notes.txt"
+        )
+        assert wf.relative_location(str(agent / "projects" / "notes.txt"), agent) == (
+            "projects/notes.txt"
+        )
+
     def test_reads_nothing(self, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         def forbidden(*_a: Any, **_k: Any) -> Any:
             raise AssertionError("relative_location touched the workspace")
