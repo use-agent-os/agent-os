@@ -308,13 +308,15 @@ aborted parent is not woken at all.
   transcript. The wake is only held back: if no resumed turn completes (every
   attempt failed and the run is tombstoned, your message cancelled the resume,
   or a later boot closes it), the parent is woken once for those children
-  after all, on that boot or a later one. Once a resumed turn completes, the
-  held wake is final: a later recovery of the same session (another
+  after all, on that boot or a later one. A boot that finds a held wake whose
+  session it is not recovering (that recovery never finished) sends it too.
+  Once a resumed turn completes, the held wake is final: a later recovery of the same session (another
   interrupted turn) never sends it.
 - A wake whose delivery has had no outcome for 10 minutes is taken over and
   retried; one still not delivered 30 minutes after it was written is given up
   (`delivery_timeout`). Only then does the session's task-group card show the
-  group as failed.
+  group as failed, and the chat the parent answers in gets the fixed notice
+  described below.
 - Deleting a session (or pruning stale sessions) deletes its wake records.
   Delivered, given-up and awaiting records are deleted after 7 days.
 
@@ -324,23 +326,40 @@ started it once:
 - When the parent yielded to its subagents, the chat gets the parent's own
   answer from the wake turn and nothing else. No separate line is sent per
   subagent, whether it succeeded, failed or was cut off by a restart.
-- When the parent did not yield to it (`sessions_yield` without a
-  `session_key`; typically a subagent started in the background by a turn that
-  then ended), no wake turn follows, so the gateway sends one line when it
-  finishes: `Subagent <agent name> completed with status
-  <status>.`, then the first 500 characters of its answer. It names the agent
-  (its ACP harness name, its `[[agents]]` name, or its id); a session key is
-  never written into chat text.
+- When the turn that started a subagent ends without yielding to it (it never
+  called `sessions_yield` without a `session_key`; typically a subagent
+  started in the background), no wake turn follows, so the gateway sends one
+  line for it: `Subagent <agent name> completed with status <status>.`, then
+  the first 500 characters of its answer. It names the agent (its ACP harness
+  name, its `[[agents]]` name, or its id), followed by `#1`, `#2`, … when
+  that turn started more than one subagent of the same agent; a session key is
+  never written into chat text. A subagent that ends while that turn still
+  runs (spawning and yielding are separate steps) has its line held until the
+  turn ends: if the turn yielded meanwhile, the wake turn's answer replaces
+  it; if you stopped the turn (`/abort`) or reset the chat, it is not sent.
+  Held lines live in the gateway's memory; a restart in that window drops
+  them (the completion is still recorded on the parent session).
 - A scheduled run sends neither: it collects its subagents inside its turn and
   its output goes to the job's delivery target.
 - After `/abort` nothing more arrives. The reply to `/abort` says what was
-  stopped: `Turn aborted.`, `Turn aborted. Stopped 2 subagent runs it started.`,
-  `Stopped 6 subagent runs this chat was waiting for.` (the chat was waiting
-  for its team and had no turn of its own running), or `No turn is currently
-  running.` when nothing was.
-- If the wake turn itself fails or times out, the chat is told once, in fixed
-  words, that the answer could not be written; ask again to get the results,
-  which are in the parent session's transcript.
+  stopped: `Turn aborted.`, `Turn aborted. Also stopped 2 subagent runs started
+  from this chat.`, `Stopped 6 subagent runs started from this chat.` (no turn
+  of its own was running: the chat was waiting for its team, or helpers ran in
+  the background), or `No turn is currently running.` when nothing was. The
+  count takes in subagents at every depth.
+- If the wake turn fails, times out, or succeeds without any text, or the
+  wake is given up on (not delivered within 30 minutes), the chat is told
+  once, in fixed words, that the answer could not be written; ask again to get
+  the results, which are in the parent session's transcript. The notice never
+  quotes a subagent's or an error's words. A wake turn with no text is not a
+  failure when it delegated again (started more subagents, whose results come
+  later), sent its answer with the `message` tool, or answered `NO_REPLY`:
+  then no notice is sent. A `message` send counts whatever chat it went to:
+  a wake turn that posts its answer to another chat leaves this one without
+  a line. Blank text counts as no text, and yielding with no subagent started
+  is not delegating.
+- A stopped subagent's report that arrives after its parent's chat was reset
+  (`/reset`, `/new`) is not written into the new conversation.
 
 The console and the desktop app are unchanged: every completion is still
 recorded on the parent session and sent as `session.event.subagent_completion`.

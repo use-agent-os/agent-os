@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { render } from './markdown'
+import { describe, expect, it, vi } from 'vitest'
+import { bindCopy, render } from './markdown'
 
 function fragment(markdown: string): HTMLDivElement {
   const root = document.createElement('div')
@@ -84,6 +84,30 @@ describe('chat markdown renderer', () => {
     expect(block?.querySelector('.code-lang')?.textContent).toBe('js')
     expect(pre?.querySelector('code.language-js')?.textContent).toContain('const answer = 42')
     expect(button?.dataset.target).toBe(pre?.id)
+  })
+
+  it('copies wrapped prose in a plain block as flowing lines, code verbatim', async () => {
+    const writeText = vi.fn(async () => {})
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    const prose =
+      'Thanks for the careful note, and for reading the guardrails docs closely. The\n' +
+      'on-chain angle is interesting, and we see the value for unattended automation\n' +
+      'with larger balances.'
+    const code =
+      'const first = makeTheValueWithAVeryLongFunctionName(argumentNumberOne)\n' +
+      'const second = makeTheValueWithAVeryLongFunctionName(argumentNumberTwo)'
+    const host = document.createElement('div')
+    host.innerHTML = render(`\`\`\`\n${prose}\n\`\`\`\n\n\`\`\`ts\n${code}\n\`\`\``)
+    document.body.appendChild(host)
+    bindCopy(host)
+    const [proseButton, codeButton] = host.querySelectorAll<HTMLButtonElement>('.copy-btn')
+    proseButton!.click()
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(1))
+    expect(writeText).toHaveBeenLastCalledWith(prose.replace(/\n/g, ' ') + '\n')
+    codeButton!.click()
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(2))
+    expect(writeText).toHaveBeenLastCalledWith(code + '\n')
+    host.remove()
   })
 
   it('draws an agentos-qr image here instead of asking a web service for it', () => {

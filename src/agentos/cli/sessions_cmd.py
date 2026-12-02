@@ -12,7 +12,12 @@ import typer
 from rich.table import Table
 
 from agentos.cli.chat.session_state import messages_to_markdown
-from agentos.cli.gateway_rpc import default_gateway_token, default_gateway_url, run_gateway_sync
+from agentos.cli.gateway_rpc import (
+    confirm_or_exit,
+    default_gateway_token,
+    default_gateway_url,
+    run_gateway_sync,
+)
 from agentos.cli.output import print_json
 from agentos.cli.ui import ACCENT, ACCENT_HEADER, console, error_panel, markup_escape
 from agentos.session.manager import _safe_archive_part
@@ -445,10 +450,7 @@ def sessions_delete(
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation"),
 ) -> None:
     """Delete a session."""
-    if not yes:
-        confirmed = typer.confirm(f"Delete session {session_id!r}?")
-        if not confirmed:
-            raise typer.Abort()
+    confirm_or_exit(f"Delete session {session_id!r}?", yes=yes)
 
     async def _run(client):
         resolved = await client.resolve_session(session_id)
