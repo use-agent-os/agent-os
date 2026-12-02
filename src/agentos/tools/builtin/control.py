@@ -217,15 +217,174 @@ def _owner_caller(ctx: Any) -> bool:
     return _operator_caller(ctx) or _owner_dm_caller(ctx)
 
 
+def _chain_root(ctx: Any) -> str | None:
+    """How a subagent's chain started, when you started it yourself; else ``None``.
+
+    ``"console"`` or ``"owner_dm"`` (:func:`agentos.tools.authority.rooted_subagent`).
+    Such a subagent schedules and manages jobs under the rules of that root: the
+    grants your console or your direct message could give, on the jobs it or its
+    chain created (:func:`_chain_owns_job`). It is neither :func:`_operator_caller`
+    nor :func:`_owner_dm_caller`: scripts, another channel as the destination and
+    a job bound to a session stay your own turn's to set.
+    """
+    from agentos.tools.authority import rooted_subagent
+
+    return rooted_subagent(ctx)
+
+
+def _console_chain(ctx: Any) -> bool:
+    from agentos.tools.authority import CONSOLE_ROOT
+
+    return _chain_root(ctx) == CONSOLE_ROOT
+
+
+def _owner_dm_chain(ctx: Any) -> bool:
+    from agentos.tools.authority import OWNER_DM_ROOT
+
+    return _chain_root(ctx) == OWNER_DM_ROOT
+
+
+def _requested_by_agent(job: Any) -> str:
+    """The agent whose subagent created *job*, or ``""`` for any other job."""
+    from agentos.session.keys import is_subagent_key, parse_agent_id
+
+    creator = str(getattr(job, "creator_session_key", "") or "")
+    return parse_agent_id(creator) if creator and is_subagent_key(creator) else ""
+
+
+async def _chain_owns_job(ctx: Any, job: Any) -> bool:
+    """Whether a subagent's own agent, or a session it started, created *job*.
+
+    The job's creator session is the record (the scheduler writes it, no caller
+    does): a subagent session of this turn's agent, or one this turn's session
+    spawned, however deep.
+    """
+    from agentos.session.keys import normalize_agent_id
+    from agentos.tools.builtin.sessions import _get_session_manager, _session_in_caller_scope
+
+    requested_by = _requested_by_agent(job)
+    if not requested_by:
+        return False
+    if requested_by == normalize_agent_id(str(getattr(ctx, "agent_id", "") or "")):
+        return True
+    try:
+        mgr = _get_session_manager()
+    except ToolError:
+        return False
+    return await _session_in_caller_scope(
+        mgr, ctx, str(job.creator_session_key), legacy_parent=False
+    )
+
+
+def _console_took_over(job: Any) -> str | None:
+    """What you set on a subagent-created *job* from the console that no subagent
+    could have, or ``None``.
+
+    An elevation above ``bypass``, or a channel or webhook as the destination:
+    no chain can give a job either, so a job that has one was changed by you
+    since, and is yours alone from then on.
+    """
+    from agentos.permissions import cron_tool_policy_elevated
+
+    elevation = cron_tool_policy_elevated(getattr(job, "tool_policy", None))
+    if elevation and elevation != "bypass":
+        return (
+            f"this job was elevated to '{elevation}' from the AgentOS console, above what "
+            "a subagent may give"
+        )
+    mode = _enum_value(getattr(getattr(job, "delivery", None), "mode", ""))
+    if mode in (DeliveryMode.CHANNEL.value, DeliveryMode.WEBHOOK.value):
+        return (
+            "this job was pointed at a destination of your choosing from the AgentOS "
+            "console, one a subagent may not choose"
+        )
+    return None
+
+
+async def _require_chain_job(ctx: Any, job: Any, verb: str) -> None:
+    """Refuse a subagent *verb* a job its agent and its chain did not create,
+    or one you changed from the console since (:func:`_console_took_over`)."""
+    if _chain_root(ctx) is None:
+        return
+    if not await _chain_owns_job(ctx, job):
+        raise SafeToolError(
+            f"{verb} this cron job is not this subagent's to do: neither this agent nor an "
+            "agent it started created it. A subagent can read every job (list, get) and "
+            "change, run or remove the ones it or its chain created; the rest are changed "
+            "from the AgentOS console"
+        )
+    taken_over = _console_took_over(job)
+    if taken_over is not None:
+        raise SafeToolError(
+            f"{verb} this cron job is no longer this subagent's to do: {taken_over}. It "
+            "is changed, run and removed from the console"
+        )
+
+
+def _chain_grant_refusal(ctx: Any) -> str | None:
+    """Why a subagent may not give a job a shell or a coding harness, or ``None``.
+
+    A job's shell and a harness run on the host, outside any confinement, so a
+    subagent that is confined itself, or whose tool policy withholds a shell or
+    file writes, cannot schedule one (``acp_spawn.acp_drive_refusal``).
+    """
+    from agentos.tools.builtin.acp_spawn import acp_drive_refusal
+
+    return acp_drive_refusal(ctx)
+
+
+def _check_chain_may_drive_grant(ctx: Any, tool_policy: Any, verb: str) -> None:
+    """Refuse a subagent *verb* a job with a shell or a harness it could not give.
+
+    Rewriting or firing such a job drives that shell or harness, so a subagent
+    that could not schedule one (:func:`_chain_grant_refusal`) may do neither.
+    """
+    from agentos.permissions import cron_tool_policy_elevated
+
+    if _chain_root(ctx) is None:
+        return
+    if not cron_tool_policy_elevated(tool_policy) and _policy_acp(tool_policy) is None:
+        return
+    refusal = _chain_grant_refusal(ctx)
+    if refusal is not None:
+        raise SafeToolError(
+            f"{verb} a cron job with a shell or a coding-harness grant is unavailable to "
+            f"this subagent: {refusal}"
+        )
+
+
+async def _check_chain_reaches_agent(ctx: Any, caller_agent_id: str, agent_id: str) -> None:
+    """A subagent addresses another agent's jobs only if it may delegate to that agent."""
+    from agentos.tools.builtin.sessions import _check_cross_agent, _get_session_manager
+
+    try:
+        mgr: Any = _get_session_manager()
+    except ToolError:
+        mgr = None
+    try:
+        await _check_cross_agent(
+            mgr,
+            ctx,
+            caller_agent_id=caller_agent_id,
+            target_agent_id=agent_id,
+            verb="schedule for",
+        )
+    except ToolError as exc:
+        raise SafeToolError(str(exc)) from exc
+
+
 def _dm_owns_job(ctx: Any, job: Any) -> bool:
     """True when your own direct message is touching a job it created.
 
     Such a job never runs above what your direct message may do unattended, so
-    running, editing or removing it from there is no console decision.
+    running, editing or removing it from there is no console decision. A
+    subagent in a chain your direct message started counts the same way.
     """
     from agentos.permissions import cron_tool_policy_owner_dm
 
-    return _owner_dm_caller(ctx) and cron_tool_policy_owner_dm(getattr(job, "tool_policy", None))
+    return (_owner_dm_caller(ctx) or _owner_dm_chain(ctx)) and cron_tool_policy_owner_dm(
+        getattr(job, "tool_policy", None)
+    )
 
 
 def _owner_dm_elevation_cap() -> str | None:
@@ -245,13 +404,28 @@ def _check_owner_dm_elevation(ctx: Any, tool_policy: Any) -> None:
     """Refuse a requested job elevation the caller may not give.
 
     Only your own direct message gets past this, and only up to what it may do
-    unattended: a scheduled run has nobody to press Approve.
+    unattended: a scheduled run has nobody to press Approve. A subagent in a
+    chain you started gets what that root could give, ``bypass`` at most.
     """
     from agentos.permissions import cron_tool_policy_elevated
 
-    if not _owner_dm_caller(ctx):
-        raise SafeToolError("tool_policy.elevated requires an interactive CLI or Web caller")
     requested = cron_tool_policy_elevated(tool_policy)
+    root = _chain_root(ctx)
+    if root is not None:
+        # A subagent in a chain you started: what its root could give, never
+        # 'full', and nothing a confined subagent could not do itself.
+        refusal = _chain_grant_refusal(ctx)
+        if refusal is not None:
+            raise SafeToolError(f"tool_policy.elevated is unavailable to this subagent: {refusal}")
+        if requested != "bypass":
+            raise SafeToolError(
+                f"a job from a subagent can be elevated to 'bypass' at most; "
+                f"'{requested}' is set from the AgentOS console"
+            )
+        if _console_chain(ctx):
+            return
+    elif not _owner_dm_caller(ctx):
+        raise SafeToolError("tool_policy.elevated requires an interactive CLI or Web caller")
     if requested != "bypass":
         raise SafeToolError(
             f"a job from your own direct message can be elevated to 'bypass' at most; "
@@ -285,7 +459,9 @@ def _check_acp_grant(ctx: Any, tool_policy: Any) -> None:
 
     Yours alone: your console (never a connection the gateway knows is an
     agent's) or your own direct message, and from there only a mode that
-    direct message could run unattended itself (``owner_dm_acp_modes``).
+    direct message could run unattended itself (``owner_dm_acp_modes``). A
+    subagent in a chain you started gives what that root could, unless it could
+    not drive a harness itself (:func:`_chain_grant_refusal`).
     """
     from agentos.permissions import (
         configured_default_elevated,
@@ -297,7 +473,12 @@ def _check_acp_grant(ctx: Any, tool_policy: Any) -> None:
 
     if _policy_acp(tool_policy) is None:
         return
-    if not _owner_caller(ctx) or getattr(ctx, "agent_connection", False):
+    root = _chain_root(ctx)
+    if root is not None:
+        refusal = _chain_grant_refusal(ctx)
+        if refusal is not None:
+            raise SafeToolError(f"tool_policy.acp is unavailable to this subagent: {refusal}")
+    elif not _owner_caller(ctx) or getattr(ctx, "agent_connection", False):
         raise SafeToolError(_ACP_GRANT_OWNER_ONLY)
     try:
         grant = normalize_cron_acp(tool_policy["acp"])
@@ -311,7 +492,7 @@ def _check_acp_grant(ctx: Any, tool_policy: Any) -> None:
             f"tool_policy.acp: unknown coding harness {', '.join(unknown)}: not a built-in "
             "harness and no [acp.agents.<id>] entry"
         )
-    if _operator_caller(ctx):
+    if _operator_caller(ctx) or _console_chain(ctx):
         return
     allowed = owner_dm_acp_modes(
         configured_owner_dm_mode(_gateway_config), configured_default_elevated(_gateway_config)
@@ -330,7 +511,9 @@ def _resolve_job_agent(ctx: Any, agent_id: str | None, caller_agent_id: str) -> 
     """The profile a call addresses: the caller's own, or one you named.
 
     Naming another agent is yours alone (your console or your own direct
-    message), and the agent has to be one the gateway config declares.
+    message), and the agent has to be one the gateway config declares. A
+    subagent in a chain you started may name one it may delegate to
+    (:func:`_check_chain_reaches_agent`, checked by the caller).
     """
     from agentos.session.keys import normalize_agent_id
 
@@ -340,7 +523,7 @@ def _resolve_job_agent(ctx: Any, agent_id: str | None, caller_agent_id: str) -> 
     requested = normalize_agent_id(requested)
     if requested == caller_agent_id:
         return caller_agent_id
-    if not _owner_caller(ctx):
+    if not _owner_caller(ctx) and _chain_root(ctx) is None:
         raise SafeToolError(
             "agent_id is only accepted from your AgentOS console or your own direct "
             "message; a job created here runs as this agent"
@@ -423,7 +606,11 @@ def _check_console_only_job(ctx: Any, job: Any, verb: str) -> None:
     kind = payload_kind(payload, getattr(job, "session_target", "isolated"))
     if payload_script(payload) or kind == SCRIPT_KIND:
         what = "a scheduled script"
-    elif _dm_owns_job(ctx, job):
+    elif _dm_owns_job(ctx, job) or _console_chain(ctx):
+        # A subagent in a chain your console started reaches this only for a
+        # job its chain created (the caller checked: _require_chain_job).
+        if verb == "running":
+            _check_chain_may_drive_grant(ctx, tool_policy, verb)
         return
     elif cron_tool_policy_elevated(tool_policy):
         what = "an elevated cron job"
@@ -603,8 +790,6 @@ def _owner_dm_job_policy(tool_policy: Any, ctx: Any) -> dict[str, Any]:
         cron_tool_policy_elevated,
         owner_dm_acp_modes,
     )
-    from agentos.tools.authority import authority_from_context
-    from agentos.tools.types import CRON_DELEGATION_EXTRA_ALLOW
 
     requested = cron_tool_policy_elevated(tool_policy)
     delegation = cron_tool_policy_delegation(tool_policy)
@@ -618,19 +803,56 @@ def _owner_dm_job_policy(tool_policy: Any, ctx: Any) -> dict[str, Any]:
         # Checked again at every run against the mode in force then (the route).
         policy["acp"] = acp_grant
     if delegation:
-        policy["delegation"] = True
-        # Nor does it start subagents if your direct message could not.
-        authority = authority_from_context(ctx)
-        if authority is not None:
-            denied = {
-                name
-                for name in CRON_DELEGATION_EXTRA_ALLOW
-                if name in authority.denied_tools
-                or (authority.allowed_tools is not None and name not in authority.allowed_tools)
-            }
-            if denied:
-                policy["deny"] = sorted(_policy_deny(policy) | denied)
+        _keep_delegation(policy, ctx)
     policy[CRON_REQUESTER_KEY] = CRON_OWNER_DM_REQUESTER
+    return policy
+
+
+def _keep_delegation(policy: dict[str, Any], ctx: Any) -> None:
+    """Give *policy* delegation, minus the delegation tools the creator lacks."""
+    from agentos.tools.authority import authority_from_context
+    from agentos.tools.types import CRON_DELEGATION_EXTRA_ALLOW
+
+    policy["delegation"] = True
+    authority = authority_from_context(ctx)
+    if authority is not None:
+        denied = {
+            name
+            for name in CRON_DELEGATION_EXTRA_ALLOW
+            if name in authority.denied_tools
+            or (authority.allowed_tools is not None and name not in authority.allowed_tools)
+        }
+        if denied:
+            policy["deny"] = sorted(_policy_deny(policy) | denied)
+
+
+def _console_chain_job_policy(tool_policy: Any, ctx: Any) -> dict[str, Any]:
+    """The policy an agent_turn job carries when a subagent in a chain your console
+    started creates or edits it.
+
+    The floor every non-operator job gets (:func:`_creator_authority_policy`:
+    every tool the subagent could not use denied, its write-deny globs kept),
+    then the grants your console could give: delegation, elevation up to
+    ``bypass`` and a coding-harness grant, the last two only for a subagent
+    that could drive a harness itself (:func:`_chain_grant_refusal`).
+    """
+    from agentos.permissions import (
+        cron_tool_policy_acp,
+        cron_tool_policy_delegation,
+        cron_tool_policy_elevated,
+    )
+
+    requested = cron_tool_policy_elevated(tool_policy)
+    delegation = cron_tool_policy_delegation(tool_policy)
+    acp_grant = cron_tool_policy_acp(tool_policy)
+    policy = _creator_authority_policy(tool_policy, ctx)
+    if _chain_grant_refusal(ctx) is None:
+        if requested == "bypass":
+            policy["elevated"] = requested
+        if acp_grant is not None:
+            policy["acp"] = acp_grant
+    if delegation:
+        _keep_delegation(policy, ctx)
     return policy
 
 
@@ -784,6 +1006,8 @@ def _cron_job_view(job: Any) -> dict[str, Any]:
         "wake_mode": _enum_value(getattr(job, "wake_mode", ""), "now"),
         "timeout_seconds": float(getattr(job, "timeout_seconds", 600.0) or 600.0),
         "created_from": str(getattr(job, "creator_session_key", "") or ""),
+        # The agent whose subagent created it (a chain you started), or "".
+        "requested_by_agent": _requested_by_agent(job),
         "next_run_at": next_run_at.isoformat() if next_run_at is not None else "",
         "last_run_at": last_run_at.isoformat() if last_run_at is not None else "",
         # Only the job's own elevation: cron_default_mode never reaches a run.
@@ -987,8 +1211,13 @@ async def _cron_update_delivery(
     ctx: Any,
     caller_session_key: str,
     session_target: str,
+    *,
+    origin: DeliveryConfig | None = None,
 ) -> DeliveryConfig:
     """The delivery config an ``action=update`` repoint should persist.
+
+    *origin* is what ``mode='origin'`` means for a caller whose own session has
+    no chat behind it (a subagent: :func:`_chain_delivery`).
 
     ``ws_topic`` is per-job, not per-destination, so it is carried across the
     move: dropping it would orphan every websocket subscriber already watching
@@ -1011,6 +1240,9 @@ async def _cron_update_delivery(
             thread_id=override["thread_id"],
             ws_topic=ws_topic,
         )
+    elif origin is not None:
+        config = origin
+        config.ws_topic = ws_topic
     else:
         # mode='origin' means "report back to the conversation asking for this",
         # which is the calling session — the same inference a bare add makes.
@@ -1058,6 +1290,45 @@ async def _cron_update_delivery(
     if existing is not None and getattr(existing, "failure_destination", None) is not None:
         config.failure_destination = existing.failure_destination
     return config
+
+
+async def _chain_delivery(ctx: Any) -> DeliveryConfig:
+    """Where a job a subagent created reports.
+
+    A subagent's own session has no chat behind it. In a chain your direct
+    message started, the job reports to that chat, read off that session's own
+    row (nothing is inferred from another session); in a chain your console
+    started it reports nowhere, and its result stays in the run history.
+    """
+    from agentos.tools.authority import root_session
+
+    storage = _session_storage_or_none()
+    root_key = root_session(ctx)
+    if _owner_dm_chain(ctx) and root_key and storage is not None:
+        try:
+            node = await storage.get_session(root_key)
+        except Exception:  # noqa: BLE001 - no row: the job reports nowhere
+            node = None
+        channel = str(getattr(node, "last_channel", "") or "")
+        to = str(getattr(node, "last_to", "") or "")
+        if channel and to:
+            account_id = str(getattr(node, "last_account_id", "") or "")
+            thread_id = str(getattr(node, "last_thread_id", "") or "")
+            return DeliveryConfig(
+                mode=DeliveryMode.ORIGIN,
+                channel_name=channel,
+                channel_id=to,
+                account_id=account_id,
+                thread_id=thread_id,
+                originating_reply_target=ReplyTargetSnapshot(
+                    channel_name=channel,
+                    channel_type=channel,
+                    to=to,
+                    account_id=account_id,
+                    thread_id=thread_id,
+                ),
+            )
+    return DeliveryConfig(mode=DeliveryMode.NONE)
 
 
 def _session_storage_or_none() -> Any:
@@ -1429,6 +1700,15 @@ async def cron(
     from agentos.tools.types import CallerKind, current_tool_context
 
     ctx = current_tool_context.get()
+    from agentos.tools.authority import unrooted_subagent
+
+    if unrooted_subagent(ctx):
+        raise SafeToolError(
+            "cron is unavailable to this subagent: its chain was not started by the "
+            "gateway owner at the console or in their own direct message"
+        )
+    # A subagent in a chain you started: your root's grants, its own chain's jobs.
+    chain_root = _chain_root(ctx)
     channel_caller = ctx is not None and ctx.caller_kind is CallerKind.CHANNEL
     # The owner_dm mark says your own direct message created the job, which lets it
     # run, edit and grant that job later. AgentOS writes it (_owner_dm_job_policy);
@@ -1451,6 +1731,16 @@ async def cron(
     # A job for another agent runs in a session of its own: the calling session,
     # or one named by key, belongs to the caller's agent.
     other_agent = current_agent_id != caller_agent_id
+    if other_agent and chain_root is not None:
+        await _check_chain_reaches_agent(ctx, caller_agent_id, current_agent_id)
+    if chain_root is not None and action in ("add", "update"):
+        # A subagent's session ends with its task, and any other session is not
+        # its to queue turns on: its jobs run in a session of their own.
+        if session_target not in (None, "isolated") or target_session_key:
+            raise SafeToolError(
+                "a job created or changed by a subagent runs in an isolated session; "
+                "use session_target=isolated and no target_session_key"
+            )
     if other_agent and action in ("add", "update") and session_target not in (None, "isolated"):
         raise SafeToolError(
             "a job for another agent (agent_id) runs in an isolated session; "
@@ -1486,7 +1776,7 @@ async def cron(
     # other agents the operator listed for it: the same operator decision, which
     # your own direct message may make as well.
     if isinstance(tool_policy, dict) and tool_policy.get("delegation"):
-        if not _owner_caller(ctx):
+        if not _owner_caller(ctx) and chain_root is None:
             raise SafeToolError("tool_policy.delegation requires an interactive CLI or Web caller")
     # A coding-harness grant puts a harness with its own shell under an
     # unattended job: yours to give too, and never an agent's connection's.
@@ -1496,7 +1786,7 @@ async def cron(
         and _delegating_caller(ctx)
         and not (
             _owner_dm_policy_only_narrows(tool_policy)
-            if owner_dm_caller
+            if owner_dm_caller or chain_root is not None
             else _policy_only_narrows(tool_policy)
         )
     ):
@@ -1530,6 +1820,7 @@ async def cron(
                 "status": j.status.value if hasattr(j.status, "value") else str(j.status),
                 "agent_id": _cron_job_agent_id(j),
                 "created_from": getattr(j, "creator_session_key", "") or "",
+                "requested_by_agent": _requested_by_agent(j),
                 "elevated": cron_tool_policy_elevated(getattr(j, "tool_policy", None)) or "",
                 "acp": cron_tool_policy_acp(getattr(j, "tool_policy", None)),
             }
@@ -1553,6 +1844,7 @@ async def cron(
             raise SafeToolError(f"Job not found: {job_id}")
         if _cron_job_agent_id(target_job) != current_agent_id:
             raise SafeToolError("cron job belongs to a different profile")
+        await _require_chain_job(ctx, target_job, "reading the run history of")
         try:
             requested = int(limit)
         except (TypeError, ValueError):
@@ -1577,6 +1869,8 @@ async def cron(
                 raise SafeToolError(f"Job not found: {clone_from}")
             if _cron_job_agent_id(source_job) != current_agent_id:
                 raise SafeToolError("cron job belongs to a different profile")
+            # A clone keeps the source's destination and settings.
+            await _require_chain_job(ctx, source_job, "cloning")
 
         # Every field the source defines becomes this job's default; anything the
         # caller passed wins. This is the whole point of clone_from — a job
@@ -1663,7 +1957,11 @@ async def cron(
                 )
             if cron_tool_policy_elevated(tool_policy) and not _operator_caller(ctx):
                 _check_owner_dm_elevation(ctx, tool_policy)
-            if cron_tool_policy_delegation(tool_policy) and not _owner_caller(ctx):
+            if (
+                cron_tool_policy_delegation(tool_policy)
+                and not _owner_caller(ctx)
+                and chain_root is None
+            ):
                 raise SafeToolError(
                     "tool_policy.delegation requires an interactive CLI or Web caller"
                 )
@@ -1674,6 +1972,12 @@ async def cron(
 
         if job_kind != SCRIPT_KIND and not (task or "").strip():
             raise SafeToolError("'task' required for add")
+        if chain_root is not None and (session_target != "isolated" or target_session_key):
+            # Also what a clone would inherit.
+            raise SafeToolError(
+                "a job created or changed by a subagent runs in an isolated session; "
+                "use session_target=isolated and no target_session_key"
+            )
         if other_agent and session_target != "isolated":
             raise SafeToolError(
                 "a job for another agent (agent_id) runs in an isolated session; "
@@ -1807,6 +2111,8 @@ async def cron(
             )
         elif source_job is not None:
             delivery_config = clone_delivery
+        elif chain_root is not None:
+            delivery_config = await _chain_delivery(ctx)
         elif caller_session_key:
             # Auto-detect delivery target from session storage.
             try:
@@ -1855,6 +2161,7 @@ async def cron(
             not redirected
             and source_job is None
             and ctx is not None
+            and chain_root is None
             and getattr(ctx, "channel_kind", None)
             and getattr(delivery_config, "originating_reply_target", None) is None
         ):
@@ -1920,8 +2227,10 @@ async def cron(
                 normalized_args,
             )
             handler_key = "agent_run"
-            if owner_dm_caller:
+            if owner_dm_caller or _owner_dm_chain(ctx):
                 tool_policy = _owner_dm_job_policy(tool_policy, ctx)
+            elif _console_chain(ctx):
+                tool_policy = _console_chain_job_policy(tool_policy, ctx)
             elif _delegating_caller(ctx):
                 tool_policy = _creator_authority_policy(tool_policy, ctx)
         effective_tz = (schedule_tz or tz or "").strip()
@@ -1992,6 +2301,7 @@ async def cron(
             "agent_id": _cron_job_agent_id(job),
             "delegation": cron_tool_policy_delegation(getattr(job, "tool_policy", None)),
             "acp": cron_tool_policy_acp(getattr(job, "tool_policy", None)),
+            "requested_by_agent": _requested_by_agent(job),
             "session_target": session_target,
             "wake_mode": wake_mode,
             "tz": effective_tz,
@@ -2032,6 +2342,7 @@ async def cron(
         if _cron_job_agent_id(target_job) != current_agent_id:
             raise SafeToolError("cron job belongs to a different profile")
         await _check_stored_cron_session(ctx, target_job, job_id)
+        await _require_chain_job(ctx, target_job, "changing")
 
         current_payload: dict[str, Any] = (
             target_job.payload if isinstance(getattr(target_job, "payload", None), dict) else {}
@@ -2055,15 +2366,20 @@ async def cron(
         # above what that direct message may do, so editing it there is no console
         # decision.
         dm_owns_target = _dm_owns_job(ctx, target_job)
-        if cron_tool_policy_elevated(getattr(target_job, "tool_policy", None)):
-            if not _operator_caller(ctx) and not dm_owns_target:
+        # So is a job a subagent in a chain your console started is changing: it
+        # only reaches a job its chain created (_require_chain_job above), and the
+        # job leaves the edit with no more than that subagent may give.
+        owns_target = dm_owns_target or _console_chain(ctx)
+        stored_elevation = cron_tool_policy_elevated(getattr(target_job, "tool_policy", None))
+        if stored_elevation:
+            if not _operator_caller(ctx) and not owns_target:
                 raise SafeToolError(
                     "updating an elevated cron job requires an interactive CLI or Web caller"
                 )
         # Same for a job that may start subagents: its prompt decides what
         # they are told to do.
         if cron_tool_policy_delegation(getattr(target_job, "tool_policy", None)):
-            if not _operator_caller(ctx) and not dm_owns_target:
+            if not _operator_caller(ctx) and not owns_target:
                 raise SafeToolError(
                     "updating a delegating cron job requires an interactive CLI or Web caller"
                 )
@@ -2071,15 +2387,21 @@ async def cron(
         # what they are told to do.
         _refuse_agent_connection_on_acp_job(ctx, target_job, "updating")
         if _policy_acp(getattr(target_job, "tool_policy", None)) is not None:
-            if not _operator_caller(ctx) and not dm_owns_target:
+            if not _operator_caller(ctx) and not owns_target:
                 raise SafeToolError(
                     "updating a cron job with a coding-harness grant requires an interactive "
                     "CLI or Web caller"
                 )
+        # A job from a chain your direct message started keeps its shell and its
+        # harness grant through an edit (_owner_dm_job_policy), so a subagent that
+        # could give neither does not edit one that keeps either.
+        if dm_owns_target:
+            stored_policy = dict(getattr(target_job, "tool_policy", None) or {})
+            _check_chain_may_drive_grant(ctx, {**stored_policy, **(tool_policy or {})}, "changing")
         # And your direct message gives delegation, elevation or a harness grant
         # only to a job it created: another job's prompt was not written there.
         if (
-            owner_dm_caller
+            (owner_dm_caller or _owner_dm_chain(ctx))
             and not dm_owns_target
             and (
                 cron_tool_policy_delegation(tool_policy)
@@ -2142,6 +2464,8 @@ async def cron(
                 ctx,
                 caller_session_key,
                 new_target,
+                # As on add: 'origin' is the chat of the turn that started the chain.
+                origin=await _chain_delivery(ctx) if chain_root is not None else None,
             )
 
         if task is not None:
@@ -2222,7 +2546,7 @@ async def cron(
                 payload_touched
                 and current_kind == AGENT_TURN_KIND
                 and not _pinned_off(current_policy)
-                and not dm_owns_target
+                and not owns_target
             ):
                 raise SafeToolError(
                     "that agent_turn job runs with the operator's cron elevation, so its "
@@ -2235,11 +2559,12 @@ async def cron(
                 dict.fromkeys(_policy_globs(current_policy) + _policy_globs(tool_policy or {}))
             )
             merged.pop("workspaceWriteDenyGlobs", None)
-            patch["tool_policy"] = (
-                _owner_dm_job_policy(merged, ctx)
-                if dm_owns_target
-                else _creator_authority_policy(merged, ctx)
-            )
+            if dm_owns_target:
+                patch["tool_policy"] = _owner_dm_job_policy(merged, ctx)
+            elif _console_chain(ctx):
+                patch["tool_policy"] = _console_chain_job_policy(merged, ctx)
+            else:
+                patch["tool_policy"] = _creator_authority_policy(merged, ctx)
         if payload_touched:
             payload_agent = payload_agent_id(current_payload, current_agent_id)
             # A script payload's "text" is its path, not a prompt — it must not
@@ -2320,6 +2645,7 @@ async def cron(
         if _cron_job_agent_id(target_job) != current_agent_id:
             raise SafeToolError("cron job belongs to a different profile")
         await _check_stored_cron_session(ctx, target_job, job_id)
+        await _require_chain_job(ctx, target_job, "removing")
         _check_console_only_job(ctx, target_job, "removing")
         removed = await sched.remove_job(job_id)
         if not removed:
@@ -2334,6 +2660,7 @@ async def cron(
     if _cron_job_agent_id(target_job) != current_agent_id:
         raise SafeToolError("cron job belongs to a different profile")
     await _check_stored_cron_session(ctx, target_job, job_id)
+    await _require_chain_job(ctx, target_job, "running")
     _check_console_only_job(ctx, target_job, "running")
     result = await sched.run_job_now(job_id)
     status = getattr(result, "status", "")

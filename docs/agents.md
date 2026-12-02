@@ -349,6 +349,38 @@ agentos config set acp.agent_permission_modes '{ researcher = "approve-all" }'
 
 See [Subagents and teams](acp-agents.md#subagents-and-teams).
 
+### What a team you started can manage
+
+When you started the team yourself (at the console, or in your own direct
+message), each member, at any depth, also keeps four tools every other subagent
+is denied:
+
+| Tool | What a member may do with it |
+| --- | --- |
+| `cron` | Schedule jobs with the grants you could give from where you started the team, read its agent's jobs, and change, run or remove the ones its chain created. See [Jobs a team you started schedules](scheduling.md#jobs-a-team-you-started-schedules). |
+| `subagents` | List, steer and stop the sessions it started and the ones they started (a coordinator stops its specialist's harness). Never a session outside its own tree. |
+| `agents_list` | List the configured agents. |
+| `acp` | Inspect and control the harness sessions its own chain started (`status`, `cancel`, `close`, `set_mode`, `set_model` under the [harness-mode rule](acp-agents.md#permission-modes)); not `doctor`. Like for any turn, the tool is offered only where a tool policy allows it. |
+
+```mermaid
+flowchart TD
+  Y(["You: console or your own DM"]) -->|start| C[coordinator]
+  C -->|sessions_spawn| S[specialist]
+  S -->|"sessions_spawn(runtime='acp')"| H[harness session]
+  C -. "cron: add, update, run, remove<br/>its chain's jobs" .-> J[(scheduled jobs)]
+  S -. "cron: its own jobs" .-> J
+  C -. "subagents: list, steer, kill" .-> S
+  C -. "subagents kill / acp close" .-> H
+  X(["stranger, scheduled run, API turn,<br/>agent connection"]) -->|start| U[subagent]
+  U -. "cron, subagents, agents_list, acp" .-> N[not offered]
+```
+
+A team anyone else started (a channel stranger or group, a scheduled job, an
+OpenAI-compatible API request, an agent's own connection) gets none of the
+four, and after a gateway restart a member spawned before it has none either.
+`subagents` and `agents_list` are loaded with one `tool_search` call, as in any
+session.
+
 ### Delegation mode
 
 `subagents.delegation_mode` tells an agent, in its system prompt, that it works

@@ -7,6 +7,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- **A team you started manages its jobs, its helpers and its harness sessions.**
+  A subagent in a chain you started yourself (console, desktop, CLI or your own
+  direct message; the root recorded by the gateway at each spawn, as for ACP
+  harnesses), at any depth, keeps four tools every other subagent is denied.
+  `cron`: it schedules jobs with the grants that root could give (from a console
+  chain `delegation`, `elevated: "bypass"` and a coding-harness grant `acp`; from
+  a chain your direct message started, that message's own caps), never `"full"`,
+  a script, another channel as the destination or a bound session, and no shell
+  or harness grant from a subagent that is sandboxed, locked down or without
+  `exec_command` / `write_file`. A job records who asked (`requested_by_agent`
+  in the tool's `add`, `list` and `get`), runs isolated, and reports to your
+  direct message or, for a console chain, to its run history only. A subagent
+  reads its agent's jobs and changes, runs, removes or clones only those its
+  agent's subagents or a session it started created. `subagents`: it lists,
+  steers and stops the sessions it started and the ones they started (rows below
+  its own children carry `started_by`); your own turns reach that depth too.
+  `agents_list`. `acp`: only the harness sessions its own chain started, under
+  the harness-mode rule, without `doctor`. Chains a channel stranger or group, a
+  scheduled job, an OpenAI-compatible API request or an agent's connection
+  started keep the full deny list, as does every subagent after a restart. See
+  [Agents → What a team you started can manage](docs/agents.md#what-a-team-you-started-can-manage)
+  and [Scheduling → Jobs a team you started schedules](docs/scheduling.md#jobs-a-team-you-started-schedules)
+  (#4181).
 - **A scheduled job can drive a coding harness you grant it.** `agentos cron
   add|update --acp <harness ids> [--acp-mode approve-reads|approve-all|deny-all]`
   (`--no-acp` removes it; RPC `acp` / `toolPolicy.acp`, cron tool

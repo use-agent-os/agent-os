@@ -7,7 +7,7 @@ from typing import Any
 
 import structlog
 
-from agentos.tools.authority import authority_from_context
+from agentos.tools.authority import authority_from_context, operator_root, unrooted_subagent
 from agentos.tools.builtin.sessions import _get_session_manager, _get_task_runtime
 from agentos.tools.registry import tool
 from agentos.tools.types import ToolError, current_tool_context
@@ -138,6 +138,8 @@ def _compact_child(row: Any) -> Any:
         "runtime": runtime,
         "status": row.get("status"),
     }
+    if row.get("started_by"):
+        out["started_by"] = row.get("started_by")
     if runtime == "acp":
         out["acp_agent"] = row.get("acp_agent") or origin.get("agent_id")
         out["acp_mode"] = row.get("acp_mode") or origin.get("mode")
@@ -168,6 +170,79 @@ def _check_spawned_by_or_raise(session_or_dict: object, current_key: str | None)
         raise ToolError("session context required")
     if _spawned_by(session_or_dict) != current_key:
         raise ToolError("Session was not spawned by this session")
+
+
+def _reaches_descendants() -> bool:
+    """Whether the calling turn manages its whole tree, not only its own children.
+
+    A turn you started yourself, or a subagent in a chain you started
+    (``authority.operator_root``): a coordinator stops or redirects the helper
+    its specialist started. Any other caller keeps to the sessions it spawned.
+    """
+    return operator_root(current_tool_context.get()) is not None
+
+
+async def _hidden_below_children(mgr: Any, session_key: str) -> bool:
+    """Whether ``[session_access]`` keeps a deeper descendant from this caller.
+
+    A caller's own children stay reachable in every mode; under ``self`` the
+    sessions they started do not.
+    """
+    from agentos.tools.builtin.sessions import session_access_denial
+
+    return await session_access_denial(session_key, mgr=mgr) is not None
+
+
+async def _check_descendant_or_raise(
+    mgr: Any, session: object, session_key: str, current_key: str
+) -> None:
+    """Refuse a session the caller's own session did not start, however deep."""
+    from agentos.session.keys import canonicalize_session_key
+    from agentos.tools.builtin.sessions import _session_in_caller_scope
+
+    if _spawned_by(session) == current_key:
+        return
+    ctx = current_tool_context.get()
+    own = canonicalize_session_key(current_key)
+    if (
+        canonicalize_session_key(session_key) == own
+        or not await _session_in_caller_scope(mgr, ctx, session_key, legacy_parent=False)
+        or await _hidden_below_children(mgr, session_key)
+    ):
+        raise ToolError("Session was not spawned by this session or one it started")
+
+
+#: The most rows ``subagents(list)`` gathers below the caller's own children.
+_DESCENDANT_LIST_CAP = 200
+
+
+async def _list_descendants(mgr: Any, children: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*children* plus the sessions they started, each deeper row naming its parent."""
+    from agentos.tools.builtin.sessions import _MAX_SPAWN_DEPTH
+
+    rows = list(children)
+    seen = {row.get("session_key") for row in rows}
+    level = rows
+    for _ in range(_MAX_SPAWN_DEPTH):
+        deeper: list[dict[str, Any]] = []
+        for parent in level:
+            key = parent.get("session_key")
+            if not isinstance(key, str) or not key:
+                continue
+            for row in await _list_children(mgr, key):
+                if row.get("session_key") in seen:
+                    continue
+                seen.add(row.get("session_key"))
+                if await _hidden_below_children(mgr, str(row.get("session_key") or "")):
+                    continue
+                deeper.append(row)
+                if len(rows) + len(deeper) >= _DESCENDANT_LIST_CAP:
+                    return rows + deeper
+        if not deeper:
+            break
+        rows += deeper
+        level = deeper
+    return rows
 
 
 # ---------------------------------------------------------------------------
@@ -201,8 +276,9 @@ async def agents_list() -> str:
 @tool(
     name="subagents",
     description=(
-        "List, stop (kill) or steer the sessions you spawned, including coding harnesses "
-        "(Claude Code, Codex, ...). When the user asks to stop a harness: "
+        "List, stop (kill) or steer the sessions you spawned and the ones they started, "
+        "including coding harnesses (Claude Code, Codex, ...). When the user asks to stop a "
+        "harness: "
         'subagents(action="kill", session_key=<the child key>), never a shell command.'
     ),
     params={
@@ -234,6 +310,11 @@ async def subagents(
 ) -> str:
     if action not in _VALID_SUBAGENT_ACTIONS:
         raise ToolError(f"Invalid action: {action}. Must be list|kill|steer")
+    if unrooted_subagent(current_tool_context.get()):
+        raise ToolError(
+            "subagents is unavailable to this subagent: its chain was not started by the "
+            "gateway owner at the console or in their own direct message"
+        )
 
     if action in ("kill", "steer") and not session_key:
         raise ToolError(f"'session_key' required for {action}")
@@ -249,6 +330,14 @@ async def subagents(
                 log.warning("subagents.list_no_session_context")
                 return json.dumps({"action": "list", "subagents": []})
             subs = await _list_children(mgr, current_key)
+            if _reaches_descendants():
+                own = {row.get("session_key") for row in subs}
+                subs = [
+                    row
+                    if row.get("session_key") in own
+                    else {**row, "started_by": row.get("spawned_by")}
+                    for row in await _list_descendants(mgr, subs)
+                ]
             from agentos.tools.builtin.acp_spawn import annotate_acp_rows
 
             ordered = _by_relevance(annotate_acp_rows(subs))
@@ -278,7 +367,10 @@ async def subagents(
         if session is None:
             raise ToolError(f"Subagent not found: {session_key}")
 
-        _check_spawned_by_or_raise(session, current_key)
+        if _reaches_descendants():
+            await _check_descendant_or_raise(mgr, session, str(session_key), current_key)
+        else:
+            _check_spawned_by_or_raise(session, current_key)
 
         from agentos.tools.builtin.acp_spawn import acp_subagent_action, row_is_acp
 

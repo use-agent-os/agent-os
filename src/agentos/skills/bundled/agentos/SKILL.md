@@ -962,7 +962,19 @@ has no shell and a warned command is refused; a session's `/permissions` grant n
 scripts stay console-only, `tool_policy.requester`
 is never accepted from a chat, and that DM runs a console job only if it would not run above the
 DM's own reach (this check counts a plain one as running at `cron_default_mode`). A turn that DM only
-queued, woke or spawned keeps the chat rules, and nobody else may pass `agent_id`.
+queued or woke keeps the chat rules, and no other chat may pass `agent_id`.
+A subagent in a chain the owner started themself (console, or that DM), at any depth, keeps four
+tools every other subagent is denied, each held to its own chain: `cron` (grants only as far as
+that root could give: from a console chain `delegation`, `elevated: "bypass"` and `acp` in any
+mode but `ask`; from a DM chain the DM's caps above; never for a subagent that is sandboxed,
+locked down or without `exec_command` / `write_file`; it reads its agent's jobs and changes, runs
+or removes only those its agent's subagents or a session it started created, shown as
+`requested_by_agent`; its jobs run isolated and report to that DM or, for a console chain, only to
+the run history; `agent_id` only for an agent it may delegate to; scripts, `delivery.mode =
+"channel"`, a bound session and `elevated: "full"` stay the owner's own turn's), `subagents` (list,
+steer, kill the sessions it started and the ones they started), `agents_list`, and `acp` (only the
+harness sessions its own chain started; no `doctor`). A chain a stranger, a scheduled job, an API
+request or an agent's connection started gets none of them; nor does any subagent after a restart.
 It is the owner's setting: an agent's config write cannot change it. `agentos doctor` flags an
 approver the channel does not admit. Apps decide with `setup.proposals.list|get|approve|deny`
 (approve needs the `contentHash` that `get` returned; agent connections are refused) and mint

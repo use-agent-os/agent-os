@@ -416,6 +416,40 @@ def operator_root(ctx: ToolContext | None) -> str | None:
     return None
 
 
+def rooted_subagent(ctx: ToolContext | None) -> str | None:
+    """:func:`operator_root` for a subagent turn; ``None`` for every other turn.
+
+    Such a subagent keeps ``cron``, ``subagents``, ``agents_list`` and ``acp``
+    (``types.SUBAGENT_OWNER_ROOTED_ALLOW``), each held to its own chain. A turn
+    anyone else queued on the subagent's session carries that caller's ceiling
+    and is not one.
+    """
+    if ctx is None or ctx.caller_kind is not CallerKind.SUBAGENT:
+        return None
+    return operator_root(ctx)
+
+
+def unrooted_subagent(ctx: ToolContext | None) -> bool:
+    """Whether *ctx* is a subagent turn in a chain you did not start."""
+    return ctx is not None and ctx.caller_kind is CallerKind.SUBAGENT and operator_root(ctx) is None
+
+
+def root_session(ctx: ToolContext | None) -> str | None:
+    """The session of the turn that started *ctx*'s chain, when you started it.
+
+    The turn's own session for the root itself, else the session the ceiling's
+    token was issued for. ``None`` without a root.
+    """
+    if ctx is None or operator_root(ctx) is None:
+        return None
+    ceiling = ctx.authority_ceiling
+    if ceiling is None or not ceiling.root_token:
+        return ctx.session_key or None
+    with _ROOT_TOKENS_LOCK:
+        entry = _ROOT_TOKENS.get(ceiling.root_token)
+    return (entry.turn[1] or None) if entry is not None else None
+
+
 def _root_token_for(ctx: ToolContext) -> str | None:
     """The token standing for *ctx*'s root, or ``None`` when it has none.
 
@@ -650,6 +684,9 @@ __all__ = [
     "operator_caller",
     "operator_root",
     "root_ref",
+    "root_session",
+    "rooted_subagent",
+    "unrooted_subagent",
     "owner_dm",
     "sandbox_required",
     "stored_authority_metadata",

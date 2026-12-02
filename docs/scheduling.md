@@ -489,6 +489,64 @@ with one that grants no more keeps the mark and the cap. An agent's connection
 and it cannot clear the job's explicit `elevated` either: that is refused with
 `cron.operator_required` for every job, from your direct message or not.
 
+### Jobs a team you started schedules
+
+A subagent has the `cron` tool when you started its chain yourself: at the
+console (Web, desktop or CLI) or in
+[your own direct message](approvals-and-permissions.md#your-own-direct-message),
+at any depth (your subagent's own subagent, a coordinator's specialist). So a
+coordinator can set up the team's nightly job, check it, run it and remove it
+without you doing each step from the console. Who started the chain is recorded
+by the gateway at every spawn (the root [ACP harnesses](acp-agents.md#subagents-and-teams)
+use); nothing a model writes is read. Every other subagent keeps the tool
+denied: a chain a channel stranger or group, a scheduled job, an
+OpenAI-compatible API request or an agent's own connection started, a turn
+anyone else queued on one of your subagents, and every subagent after a gateway
+restart.
+
+What such a subagent may give a job is what the turn that started the chain
+could give:
+
+| Chain started | `delegation` | `elevated` | `acp` (coding-harness grant) |
+| --- | --- | --- | --- |
+| at your console | yes | `"bypass"`; `"full"` is set from the console | any mode but `ask` |
+| in your own direct message | yes | `"bypass"`, only with `owner_dm_mode = "bypass"` | the modes that direct message may give (`approve-all` only under `"bypass"`) |
+
+- A subagent that could not use a shell itself gives neither `elevated` nor
+  `acp`: one whose tool policy withholds `exec_command` or `write_file`, or
+  that runs sandboxed, workspace-locked or under write-deny globs. Whatever
+  tool the subagent lacks is denied to its job as well. In a chain your direct
+  message started it does not change a job that keeps either grant (an edit
+  from a console chain drops both from the job instead), and in either chain
+  it does not run one.
+- The job records who asked: `created_from` is the subagent's session, and
+  `list` / `get` / `add` show `requested_by_agent`. A job from a chain your
+  direct message started is marked `from_your_dm` and capped at every run, as
+  [above](#schedule-a-team-job-from-your-own-direct-message).
+- A subagent reads every job of its agent (`list`, `get`) and changes, runs,
+  removes, clones or reads the run history of the ones its chain created: jobs
+  a subagent of the same agent created, and jobs a session it started created
+  (a coordinator manages the job its specialist just made). Anything else is
+  refused and says so. A job you later changed from the console in a way no
+  subagent could (raised to `elevated: "full"`, or pointed at a channel or a
+  webhook) is yours alone from then on: a subagent still reads it, and its
+  change, run, removal, clone and run history are refused.
+- `agent_id` (another agent's jobs, or a new job for it) is accepted only for
+  an agent the subagent may delegate to: `subagents.allow_agents` and
+  `[session_access]`, the rule `sessions_spawn` applies.
+- Its jobs run in an isolated session. `session_target` `current` / `session` /
+  `main`, `target_session_key`, scripts, `delivery.mode = "channel"`, `profile`
+  / `allow` lists and `tool_policy.requester` stay your own turn's to set.
+- Where the job reports: to your direct message when the chain started there,
+  nowhere when it started at the console (the result is in the job's run
+  history: `agentos cron runs <id>`, or `cron(action="runs")`).
+
+A job a subagent creates with `acp` in `approve-all`, or with `elevated`, runs a
+coding harness or a shell with nobody asked, where the same subagent's own
+harness would ask you before each edit. That is the grant your console turn
+could already give; a stricter `[acp] agent_permission_modes` entry for the
+job's agent, or a gateway-wide `deny-all`, still wins at every run.
+
 ### Tools beyond the cron baseline
 
 The cron surface is a fixed allowlist (read and search tools, `web_search`,

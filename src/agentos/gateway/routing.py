@@ -26,6 +26,7 @@ from agentos.tools.authority import (
     apply_authority_ceiling,
     authority_from_metadata,
     authority_to_metadata,
+    rooted_subagent,
 )
 from agentos.tools.job_grants import ACP_RUN_GRANT_KEY, live_grant
 from agentos.tools.policy import apply_tool_policy_layer
@@ -36,6 +37,7 @@ from agentos.tools.types import (
     CRON_DELEGATION_EXTRA_ALLOW,
     CRON_ELEVATED_ALLOW,
     CRON_ELEVATED_DENY,
+    SUBAGENT_OWNER_ROOTED_ALLOW,
     SUBAGENT_TOOL_DENY,
     CallerKind,
     InteractionMode,
@@ -651,6 +653,11 @@ def tool_context_from_envelope(
         ),
         acp_run_grant=acp_run_grant,
     )
+    if rooted_subagent(ctx) is not None:
+        # A chain you started yourself: its subagents keep scheduled jobs, their
+        # own helpers and their own harness sessions. The ceiling below takes
+        # back whatever the turn that spawned this one did not have.
+        ctx.denied_tools = set(ctx.denied_tools) - SUBAGENT_OWNER_ROOTED_ALLOW
     ctx = apply_authority_ceiling(ctx)
     if caller_kind is CallerKind.CRON:
         ctx = apply_tool_policy_layer(

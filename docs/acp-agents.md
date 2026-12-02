@@ -224,9 +224,11 @@ children with `runtime: "acp"`, `acp_idle` (finished, takes follow-ups) and
 spawning a harness loads it (otherwise one `tool_search` does). `acp.cancel` and
 `acp.close` refuse a key that is not an existing ACP session.
 
-The owner-only `acp` tool (not exposed by default) offers `agents`,
-`sessions`, `status`, `cancel`, `close`, `set_mode`, `set_model` and
-`doctor`.
+The `acp` tool (not exposed by default: offered only where a tool policy
+allows it) offers `agents`, `sessions`, `status`, `cancel`, `close`,
+`set_mode`, `set_model` and `doctor`. A subagent has it, and `subagents`, only
+in a chain you started yourself, and then only for the harness sessions its own
+chain started (see [Subagents and teams](#subagents-and-teams)).
 
 ## Working directory
 
@@ -422,6 +424,21 @@ harness sessions on their next turn, and a session spawned under `ask` stays at
 `ask` if you loosen the config later. Who answers the prompts depends on who
 sends the follow-up. Sandboxed, workspace-locked and tool-restricted requesters stay
 refused as before (`sandboxed_requester`, `restricted_requester`).
+
+**Managing its own harnesses.** In a chain you started, a subagent also has
+`subagents` and `acp` for the sessions its own chain started: its own harness,
+and one a subagent it spawned started (a coordinator stops or redirects its
+specialist's harness with `subagents(action="kill" | "steer", session_key=...)`).
+`subagents(action="list")` shows those deeper sessions with `started_by`. A
+harness session another chain started is refused, also when it belongs to a
+subagent of the same agent. `acp set_mode` / `set_model` follow the
+[harness-mode rule](#permission-modes) and are refused to a subagent that could not start a harness itself
+(sandboxed, workspace-locked or without `exec_command` / `write_file`); `acp
+doctor` is not available to a subagent, as it launches a harness process outside
+the spawn checks. Under `[session_access] visibility = "self"` a subagent keeps
+to the sessions it spawned directly. Subagents of every other chain have
+neither tool. A team can also schedule a job that drives a harness: see
+[Jobs a team you started schedules](scheduling.md#jobs-a-team-you-started-schedules).
 
 **Per-agent mode.** To let one agent's harnesses edit and run commands without
 asking anyone, for example a specialist you hand long coding tasks to, give that

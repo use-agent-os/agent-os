@@ -221,6 +221,14 @@ SUBAGENT_TOOL_DENY: frozenset[str] = frozenset(
     }
 )
 
+# What a subagent keeps in a chain you started yourself
+# (``authority.rooted_subagent``): scheduled jobs, its own helpers and its own
+# harness sessions. Each tool holds such a caller to its own chain: ``cron`` to
+# the jobs it or its chain created and to the grants you could give yourself,
+# ``subagents`` to its descendants, ``acp`` to the harness sessions its chain
+# started. Every other subagent keeps ``SUBAGENT_TOOL_DENY`` whole.
+SUBAGENT_OWNER_ROOTED_ALLOW: frozenset[str] = frozenset({"cron", "agents_list", "subagents", "acp"})
+
 CRON_AGENT_ALLOW: frozenset[str] = frozenset(
     {
         "git_diff",

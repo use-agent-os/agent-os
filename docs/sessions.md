@@ -470,8 +470,9 @@ allow_pairs = [["coordinator", "researcher"], ["coordinator", "writer"]]
 - Contexts that may not read private memory (group chats, cron, subagents)
   were already confined to their own session and its children; `self` narrows
   them further.
-- The `subagents` tool is not affected: it only ever reaches the caller's
-  direct children.
+- The `subagents` tool reaches the caller's direct children in every mode. A
+  turn you started yourself, and a subagent in a chain you started, also reach
+  the sessions those children started, except under `self`.
 - Not covered: `memory_search(source="sessions")` searches snippets of the
   calling agent's own sessions (indexed only with
   `memory.session_source_enabled`), so under `tree` and `self` it can still
