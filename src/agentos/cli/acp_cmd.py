@@ -447,6 +447,36 @@ async def _run_turn(
             pass
 
 
+AGENT_SESSION_REFUSAL = (
+    "`agentos acp run` starts a coding harness with its own shell and file tools, so it does "
+    "not run inside an agent session (an agent's shell, a scheduled job, a script or another "
+    'harness). In a chat or a subagent, start one with sessions_spawn(runtime="acp"). A '
+    "scheduled job needs the gateway owner's grant: `agentos cron update <id> --acp <harness "
+    'ids>` from their own terminal, then the job\'s turn calls sessions_spawn(runtime="acp").'
+)
+
+
+def _refuse_agent_session(*, json_output: bool) -> None:
+    """Refuse ``acp run`` from a process the gateway started for an agent.
+
+    The spawn tool checks who asks (a scheduled run needs the job's grant, a
+    confined turn is refused); this command would be the same harness with none
+    of that, one ``exec_command`` away.
+    """
+    from agentos.cli.gateway_client import agent_session_marker
+
+    marker = agent_session_marker()
+    if marker is None:
+        return
+    emit_error(
+        AGENT_SESSION_REFUSAL,
+        json_output=json_output,
+        code="ACP_AGENT_SESSION",
+        details={"marker": marker},
+    )
+    raise typer.Exit(1)
+
+
 @app.command("run")
 def acp_run(
     agent: str = typer.Argument(..., help="Harness id, e.g. claude, codex, gemini"),
@@ -479,7 +509,12 @@ def acp_run(
     No gateway is needed. Permission prompts are answered by a static policy:
     reads are allowed and everything else is denied unless --permissions says
     otherwise. Harness questions are declined.
+
+    Refused inside an agent session (an agent's shell, a cron script, another
+    harness): there the harness would run with none of the limits the gateway
+    puts on that agent.
     """
+    _refuse_agent_session(json_output=json_output)
     if permissions not in PERMISSION_CHOICES:
         raise typer.BadParameter(
             f"--permissions must be one of {', '.join(PERMISSION_CHOICES)}",

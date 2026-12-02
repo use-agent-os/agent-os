@@ -17,6 +17,7 @@ from agentos.permissions import (
     cron_tool_policy_delegation,
     cron_tool_policy_elevated,
     cron_tool_policy_owner_dm,
+    owner_dm_acp_modes,
     owner_dm_cron_elevation,
 )
 from agentos.session.keys import normalize_agent_id, parse_agent_id
@@ -26,8 +27,10 @@ from agentos.tools.authority import (
     authority_from_metadata,
     authority_to_metadata,
 )
+from agentos.tools.job_grants import ACP_RUN_GRANT_KEY, live_grant
 from agentos.tools.policy import apply_tool_policy_layer
 from agentos.tools.types import (
+    CRON_ACP_EXTRA_ALLOW,
     CRON_AGENT_ALLOW,
     CRON_AGENT_DENY,
     CRON_DELEGATION_EXTRA_ALLOW,
@@ -482,6 +485,7 @@ def tool_context_from_envelope(
     if owner_dm:
         interaction_mode = InteractionMode.INTERACTIVE
     cron_elevated: str | None = None
+    acp_run_grant: str | None = None
     cron_baseline_allow = CRON_AGENT_ALLOW
     cron_baseline_deny = CRON_AGENT_DENY
     if caller_kind is CallerKind.CRON:
@@ -537,10 +541,28 @@ def tool_context_from_envelope(
                 job_name=envelope.metadata.get("job_name"),
                 agent_id=envelope.agent_id,
             )
+        acp_run_grant = _cron_run_grant(envelope, tool_policy, owner_dm_mode, default_elevated)
+        if acp_run_grant is not None:
+            # You let this job drive coding harnesses, and its run is live. It
+            # starts one with ``sessions_spawn(runtime="acp")`` and collects the
+            # result with ``sessions_yield``; without delegation that is all
+            # ``sessions_spawn`` does here (``CRON_ACP_EXTRA_ALLOW``).
+            cron_baseline_allow = cron_baseline_allow | CRON_ACP_EXTRA_ALLOW
+            cron_baseline_deny = cron_baseline_deny - CRON_ACP_EXTRA_ALLOW
+            log.info(
+                "cron_acp_grant_tool_surface",
+                job_id=envelope.metadata.get("job_id"),
+                job_name=envelope.metadata.get("job_name"),
+                agent_id=envelope.agent_id,
+            )
         allowed_tools = set(cron_baseline_allow)
         denied_tools = set(cron_baseline_deny)
     elif caller_kind is CallerKind.SUBAGENT:
         denied_tools = set(SUBAGENT_TOOL_DENY)
+        # A subagent under a granted run carries the run's token in its ceiling.
+        ceiling = authority_from_metadata(envelope.metadata)
+        if ceiling is not None and live_grant(ceiling.acp_run_grant) is not None:
+            acp_run_grant = ceiling.acp_run_grant
     if caller_kind not in {CallerKind.CRON, CallerKind.SUBAGENT}:
         # Plan mode: the session is research-only until the plan is approved.
         # Applied as an ALLOWLIST intersection so a tool added later is never
@@ -627,6 +649,7 @@ def tool_context_from_envelope(
             caller_kind is CallerKind.CRON
             or envelope.metadata.get(PARENT_COLLECTS_METADATA_KEY) is True
         ),
+        acp_run_grant=acp_run_grant,
     )
     ctx = apply_authority_ceiling(ctx)
     if caller_kind is CallerKind.CRON:
@@ -637,6 +660,36 @@ def tool_context_from_envelope(
             hard_denied=cron_baseline_deny,
         )
     return ctx
+
+
+def _cron_run_grant(
+    envelope: RouteEnvelope,
+    tool_policy: Any,
+    owner_dm_mode: str | None,
+    default_elevated: str | None,
+) -> str | None:
+    """The token of the live coding-harness grant a cron turn runs under, or ``None``.
+
+    The scheduler opens the grant for the run and puts its token on the route
+    (``scheduler.handlers``); a token it did not issue, or one whose run has
+    ended, counts for nothing. A job your own direct message created keeps its
+    grant only while that direct message could still do the same unattended
+    (:func:`agentos.permissions.owner_dm_acp_modes`).
+    """
+    token = envelope.metadata.get(ACP_RUN_GRANT_KEY)
+    grant = live_grant(token)
+    if grant is None:
+        return None
+    if cron_tool_policy_owner_dm(tool_policy) and grant.permission_mode not in owner_dm_acp_modes(
+        owner_dm_mode, default_elevated
+    ):
+        log.info(
+            "cron_owner_dm_acp_grant_dropped",
+            job_id=envelope.metadata.get("job_id"),
+            permission_mode=grant.permission_mode,
+        )
+        return None
+    return str(token)
 
 
 _ELEVATION_RANK = {"on": 1, "bypass": 2, "full": 3}

@@ -24,14 +24,17 @@ from typing import Any
 import structlog
 
 from agentos import run_kinds
+from agentos.acp.policy import JOB_GRANT_ORIGIN_KEY
 from agentos.acp.registry import get_harness, normalize_agent_id
 from agentos.acp.types import AcpAgentNotAllowedError, AcpError
 from agentos.gateway.acp_wiring import acp_config_of, acp_state_dir
 from agentos.gateway.approval_custody import note_child_requester
+from agentos.gateway.routing import PARENT_COLLECTS_METADATA_KEY
 from agentos.session.keys import build_acp_session_key, is_acp_key, parse_agent_id
 from agentos.session.keys import normalize_agent_id as normalize_owner_agent_id
 from agentos.tools import output_schema as output_schema_mod
 from agentos.tools.authority import api_restricted, operator_root
+from agentos.tools.job_grants import context_grant, context_grant_ref
 from agentos.tools.types import (
     CallerKind,
     SafeToolError,
@@ -41,6 +44,11 @@ from agentos.tools.types import (
 )
 
 log = structlog.get_logger("agentos.tools.acp_spawn")
+
+#: What a scheduled run without a coding-harness grant is told.
+SCHEDULED_RUN_REFUSAL = (
+    "runtime='acp' is unavailable in a scheduled run and its subagents; use runtime='subagent'"
+)
 
 _VALID_MODES = ("persistent", "oneshot")
 _SEND_MODES = ("followup", "steer")
@@ -90,6 +98,7 @@ def check_spawn_allowed(
     requester_ctx: Any,
     permission_mode: str | None = None,
     owner_agent: str | None = None,
+    job_grant: bool = False,
 ) -> None:
     """Apply ``agentos.acp.policy.check_spawn_allowed`` plus the gateway-side checks.
 
@@ -97,7 +106,8 @@ def check_spawn_allowed(
     if it is allow-listed), then the policy module, then the sandbox check the
     policy module cannot see (whether the turn's own commands run sandboxed).
     A subagent in a chain you started yourself (``authority.operator_root``)
-    counts as attended: its harness's prompts come to you.
+    counts as attended: its harness's prompts come to you. ``job_grant``: the
+    requester is a scheduled run you granted this harness (see the policy module).
     """
     from agentos.acp.policy import check_spawn_allowed as policy_check_spawn_allowed
 
@@ -109,8 +119,9 @@ def check_spawn_allowed(
         permission_mode=permission_mode,
         attended=True if operator_root(requester_ctx) is not None else None,
         owner_agent=owner_agent,
+        job_grant=job_grant,
     )
-    refusal = acp_drive_refusal(requester_ctx)
+    refusal = acp_drive_refusal(requester_ctx, job_grant=job_grant)
     if refusal is not None:
         # The policy module already refused a requester without host tools
         # ("restricted_requester") or with its own confinement; what is left
@@ -127,7 +138,7 @@ def check_spawn_allowed(
         )
 
 
-def acp_drive_refusal(ctx: Any) -> str | None:
+def acp_drive_refusal(ctx: Any, *, job_grant: bool = False) -> str | None:
     """Why *ctx* may not start or drive an ACP harness, or ``None`` when it may.
 
     A harness runs on the host with its own shell and file tools, and none of
@@ -137,7 +148,8 @@ def acp_drive_refusal(ctx: Any) -> str | None:
     lockdown or write-deny globs), that inherited such confinement, or whose
     tool policy withholds a shell or file writes, cannot use one. Every route
     into a harness session (spawn, ``sessions_send``, ``subagents steer``)
-    checks this.
+    checks this. With *job_grant* (a scheduled run you granted the harness) the
+    grant stands in for the run's own shell and file tools; the rest applies.
     """
     from agentos.acp.policy import requester_confined, requester_lacks_host_tools
     from agentos.tools.authority import turn_sandboxed
@@ -146,7 +158,7 @@ def acp_drive_refusal(ctx: Any) -> str | None:
         return None
     if isinstance(ctx, ToolContext) and api_restricted(ctx):
         return "an OpenAI-compatible API turn, and the work it started, cannot use one."
-    if requester_lacks_host_tools(ctx):
+    if not job_grant and requester_lacks_host_tools(ctx):
         return "this context's tool policy withholds a shell or file writes."
     if requester_confined(ctx) or (isinstance(ctx, ToolContext) and turn_sandboxed(ctx)):
         return (
@@ -187,7 +199,13 @@ def allowed_cwd_roots(
 
 
 def require_isolated_cwd(
-    *, acp_config: Any, owner_agent: str, permission_mode: str, cwd: Path, worktree: bool
+    *,
+    acp_config: Any,
+    owner_agent: str,
+    permission_mode: str,
+    cwd: Path,
+    worktree: bool,
+    job_grant: bool = False,
 ) -> None:
     """Refuse an ``approve-all`` agent's spawn into a directory nobody set aside for it.
 
@@ -195,12 +213,17 @@ def require_isolated_cwd(
     has harnesses that edit and run commands without asking, so they work in
     a fresh managed worktree (``worktree=true``) or under an ``[acp]
     allowed_cwds`` directory the owner listed, never the agent workspace.
+    A scheduled job's granted harness (*job_grant*) does too, whatever its
+    mode: nobody watches it.
     """
     from agentos.acp.policy import agent_permission_mode
 
-    if permission_mode != "approve-all" or worktree:
+    if worktree:
         return
-    if agent_permission_mode(acp_config, owner_agent) != "approve-all":
+    if not job_grant and (
+        permission_mode != "approve-all"
+        or agent_permission_mode(acp_config, owner_agent) != "approve-all"
+    ):
         return
     roots = [
         _real(Path(os.path.expanduser(str(raw).strip())))
@@ -209,6 +232,13 @@ def require_isolated_cwd(
     ]
     if any(_within(cwd, root) for root in roots):
         return
+    if job_grant:
+        raise ToolError(
+            "ACP_WORKTREE_REQUIRED: a scheduled job's coding harness starts in a managed git "
+            f"worktree or under [acp].allowed_cwds, and {cwd} is neither. Spawn again with "
+            f"worktree=true (a managed git worktree of {cwd}; it must be a git repository) or "
+            "with a cwd under [acp].allowed_cwds."
+        )
     raise ToolError(
         f"ACP_WORKTREE_REQUIRED: agent {owner_agent!r}'s harnesses run with permission mode "
         "'approve-all' ([acp].agent_permission_modes), so they edit files and run commands "
@@ -429,15 +459,15 @@ async def spawn_acp_session(
     acp_cfg = acp_config_of(gateway_config)
 
     ctx = current_tool_context.get()
-    if sessions_tool.waits_for_children_inline(ctx):
+    scheduled = sessions_tool.waits_for_children_inline(ctx)
+    grant = context_grant(ctx)
+    if scheduled and grant is None:
         # A harness is an agent CLI with its own shell and its own tools: the
         # job's tool surface and elevation do not reach inside it. The ``acp``
         # tool is denied to a scheduled run and its subagents for that reason,
-        # and this is the same harness by another door.
-        raise ToolError(
-            "runtime='acp' is unavailable in a scheduled run and its subagents; "
-            "use runtime='subagent'"
-        )
+        # and this is the same harness by another door. Only a job the gateway
+        # owner granted harnesses gets past this, for the ones it names.
+        raise ToolError(SCHEDULED_RUN_REFUSAL)
     parent_session_key = ctx.session_key if ctx is not None else None
     parent_task_id = ctx.task_id if ctx is not None else None
     current_depth = (ctx.subagent_depth if ctx is not None else 0) or 0
@@ -466,11 +496,22 @@ async def spawn_acp_session(
     harness = normalize_agent_id(acp_agent or getattr(acp_cfg, "default_agent", "") or "")
     if not harness:
         raise ToolError("acp_agent is required (no [acp] default_agent configured)")
+    if grant is not None and not grant.allows(harness):
+        raise ToolError(
+            f"ACP_AGENT_NOT_GRANTED: this scheduled job may start only the coding harnesses "
+            f"the gateway owner granted it ({', '.join(sorted(grant.agents))}), not "
+            f"{harness!r}. Use one of those, or ask the owner to add it with "
+            f"`agentos cron update {grant.job_id} --acp <ids>` from their own terminal."
+        )
     try:
         # The owner's per-agent mode, or a stricter one the caller asked for; the
-        # spawn gate and the permission bridge both use this one value.
+        # spawn gate and the permission bridge both use this one value. Under a
+        # scheduled job's grant it is the job's fixed mode instead.
         session_permission_mode = effective_permission_mode(
-            acp_cfg, permission_mode, owner_agent=owner_key
+            acp_cfg,
+            permission_mode,
+            owner_agent=owner_key,
+            job_mode=grant.permission_mode if grant is not None else None,
         )
         # A harness mode that may stop the harness asking needs approve-all.
         check_harness_mode(harness, harness_mode, session_permission_mode)
@@ -480,6 +521,7 @@ async def spawn_acp_session(
             requester_ctx=ctx,
             permission_mode=session_permission_mode,
             owner_agent=owner_key,
+            job_grant=grant is not None,
         )
     except AcpError as exc:
         raise ToolError(f"{exc.code}: {exc}") from exc
@@ -489,6 +531,12 @@ async def spawn_acp_session(
     session_mode = (mode or "oneshot").strip().lower()
     if session_mode not in _VALID_MODES:
         raise ToolError("mode must be 'persistent' or 'oneshot'")
+    if grant is not None and session_mode != "oneshot":
+        # The harness ends with the run; a session kept open has nobody to use it.
+        raise ToolError(
+            "mode='persistent' is unavailable in a scheduled run: its harness session ends "
+            "with the run. Use mode='oneshot' (the default)."
+        )
 
     workspace_dir: Path | None = None
     if ctx is not None and getattr(ctx, "workspace_dir", None):
@@ -507,6 +555,7 @@ async def spawn_acp_session(
         permission_mode=session_permission_mode,
         cwd=resolved_cwd,
         worktree=bool(worktree),
+        job_grant=grant is not None,
     )
 
     resume_origin: dict[str, Any] | None = None
@@ -555,6 +604,10 @@ async def spawn_acp_session(
         "permission_mode": session_permission_mode,
         **harness_binding(ctx, owner_key),
     }
+    if scheduled:
+        # The run takes the result inside its turn; the row says so too, so no
+        # path that reads it back later (a restart included) wakes anyone.
+        origin[PARENT_COLLECTS_METADATA_KEY] = True
     if harness_mode:
         origin["harness_mode"] = harness_mode
     if model:
@@ -612,6 +665,7 @@ async def spawn_acp_session(
         parent_task_id=parent_task_id,
         spawn_depth=spawn_depth,
         origin="sessions_spawn_acp",
+        parent_collects=scheduled,
     )
     message_id = getattr(entry, "message_id", None)
     enqueue_kwargs: dict[str, Any] = {"mode": "followup", "run_kind": run_kinds.ACP}
@@ -638,10 +692,12 @@ async def spawn_acp_session(
         "task_id": handle.task_id,
         "status": "queued",
         "spawn_depth": spawn_depth,
-        "completion_delivery": "pushed_to_parent_session",
-        "yield_instruction": (
-            "Call sessions_yield with no session_key after spawning; the harness result "
-            "is pushed back to this session when the turn finishes."
+        **sessions_tool.completion_hint(
+            ctx,
+            pushed=(
+                "Call sessions_yield with no session_key after spawning; the harness result "
+                "is pushed back to this session when the turn finishes."
+            ),
         ),
     }
     if worktree_info is not None:
@@ -650,9 +706,11 @@ async def spawn_acp_session(
             "branch": worktree_info["branch"],
             "base_ref": worktree_info["base_ref"],
         }
-    payload["followup"] = "sessions_send(session_key, message, mode='followup'|'steer')"
-    payload["stop"] = f'subagents(action="kill", session_key="{session_key}")'
-    await _load_subagents_tool()
+    if not scheduled:
+        # A scheduled run has neither tool: its harness ends with the run.
+        payload["followup"] = "sessions_send(session_key, message, mode='followup'|'steer')"
+        payload["stop"] = f'subagents(action="kill", session_key="{session_key}")'
+        await _load_subagents_tool()
     return json.dumps(payload)
 
 
@@ -665,13 +723,20 @@ def harness_binding(ctx: Any, owner_agent: str) -> dict[str, Any]:
     ``sender_agent``: the AgentOS agent the sender runs as (``owner_agent`` when
     it has none); its configured mode bounds the turn too
     (``policy.turn_permission_mode``). ``requested_by``: the subagent that asked,
-    as (its agent, its session), named in the prompts. Written at spawn and again
-    by every follow-up, so a later sender never inherits it.
+    as (its agent, its session), named in the prompts. ``job_grant``: a reference
+    to the scheduled job's live grant the sender runs under, which fixes the
+    turn's mode while that run lasts (``policy.row_job_mode``). Written at spawn
+    and again by every follow-up, so a later sender never inherits it.
     """
     from agentos.acp.policy import is_unattended_ctx
 
     if not isinstance(ctx, ToolContext):
-        return {"attended": None, "requested_by": None, "sender_agent": None}
+        return {
+            "attended": None,
+            "requested_by": None,
+            "sender_agent": None,
+            JOB_GRANT_ORIGIN_KEY: None,
+        }
     attended = operator_root(ctx) is not None or not is_unattended_ctx(ctx)
     sender = normalize_owner_agent_id(ctx.agent_id) if ctx.agent_id else owner_agent
     from_subagent = ctx.caller_kind is CallerKind.SUBAGENT and bool(ctx.session_key)
@@ -679,6 +744,7 @@ def harness_binding(ctx: Any, owner_agent: str) -> dict[str, Any]:
         "attended": attended,
         "sender_agent": sender,
         "requested_by": [sender, str(ctx.session_key)] if from_subagent else None,
+        JOB_GRANT_ORIGIN_KEY: context_grant_ref(ctx),
     }
 
 
@@ -718,7 +784,12 @@ async def send_to_acp_session(
     from agentos.gateway.routing import build_subagent_route_envelope
     from agentos.tools.builtin import sessions as sessions_tool
 
-    refusal = acp_drive_refusal(current_tool_context.get())
+    sender_ctx = current_tool_context.get()
+    scheduled = sessions_tool.waits_for_children_inline(sender_ctx)
+    grant = context_grant(sender_ctx)
+    if scheduled and grant is None:
+        raise SafeToolError(SCHEDULED_RUN_REFUSAL)
+    refusal = acp_drive_refusal(sender_ctx, job_grant=grant is not None)
     if refusal is not None:
         raise SafeToolError(f"This context cannot drive an ACP harness session: {refusal}")
     send_mode = (mode or "followup").strip().lower()
@@ -731,6 +802,12 @@ async def send_to_acp_session(
     origin = _origin(session)
     if origin.get("kind") != "acp":
         raise SafeToolError(f"Session '{session_key}' is not an ACP session")
+    if grant is not None and origin.get(JOB_GRANT_ORIGIN_KEY) != context_grant_ref(sender_ctx):
+        # The grant covers the harness sessions this run started, no others.
+        raise SafeToolError(
+            f"ACP session '{session_key}' was not started by this scheduled run; a scheduled "
+            "job can only continue the harness sessions its own run started."
+        )
     status = str(_field(session, "status") or "running")
     # A stopped turn leaves the row "killed" (the task-status mapping) but the
     # session open; only an operator close (origin.closed) ends it.
@@ -808,6 +885,7 @@ async def send_to_acp_session(
             parent_task_id=origin.get("parent_task_id"),
             spawn_depth=int(_field(session, "spawn_depth") or 1),
             origin=source_tool,
+            parent_collects=scheduled,
         )
         handle = await runtime.enqueue(envelope, message, mode="followup", run_kind=run_kinds.ACP)
     else:

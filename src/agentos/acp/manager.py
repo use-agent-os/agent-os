@@ -273,15 +273,20 @@ class AcpSessionManager:
         requester_ctx: Any = None,
         interactive: bool | None = None,
         requested_by: tuple[str, str] | None = None,
+        reject_unanswered: bool = False,
     ) -> None:
         """Tell the permission bridge which mode and operator surface this
         session has (spawn-time ``ToolContext`` decides unattended vs not),
-        and, for a subagent's harness, which agent and session asked for it."""
+        and, for a subagent's harness, which agent and session asked for it.
+        ``reject_unanswered``: a scheduled job's harness, whose prompts nobody
+        can answer, has them rejected instead of failing its turn."""
         bind = getattr(self.permission_bridge, "bind_session", None)
         if callable(bind):
             extra: dict[str, Any] = {}
             if requested_by is not None:
                 extra["requested_by"] = requested_by
+            if reject_unanswered:
+                extra["reject_unanswered"] = True
             bind(
                 session_key,
                 permission_mode=permission_mode,
@@ -298,8 +303,10 @@ class AcpSessionManager:
         The stricter of the row's saved mode and what *acp_config* (the live
         ``[acp]``; the manager's own when omitted) gives the session's owning
         agent and the agent that sent the follow-up. ``None`` without a config.
+        A row a scheduled job's run started is held to that job's fixed mode
+        while the run is live (``policy.row_job_mode``).
         """
-        from agentos.acp.policy import turn_permission_mode
+        from agentos.acp.policy import row_job_mode, turn_permission_mode
 
         config = acp_config if acp_config is not None else self._config
         if config is None or not hasattr(config, "permission_mode"):
@@ -312,6 +319,7 @@ class AcpSessionManager:
             saved=saved if isinstance(saved, str) and saved else None,
             owner_agent=owner_agent_of(session_key),
             sender_agent=sender if isinstance(sender, str) and sender else None,
+            job_mode=row_job_mode(origin),
         )
 
     def harness_mode_refusal(
@@ -348,6 +356,8 @@ class AcpSessionManager:
         registry entries) and with a restart. A row without these keys leaves
         the bridge's defaults.
         """
+        from agentos.acp.policy import row_job_mode
+
         mode = self.turn_permission_mode(session_key, origin, acp_config)
         attended = origin.get("attended")
         requested = origin.get("requested_by")
@@ -359,6 +369,7 @@ class AcpSessionManager:
             permission_mode=mode if isinstance(mode, str) and mode else None,
             interactive=attended if isinstance(attended, bool) else None,
             requested_by=requested_by,
+            reject_unanswered=row_job_mode(origin) is not None,
         )
 
     def _forget_permissions(self, session_key: str) -> None:

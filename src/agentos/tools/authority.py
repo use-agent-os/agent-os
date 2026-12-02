@@ -47,6 +47,12 @@ log = structlog.get_logger(__name__)
 
 AUTHORITY_METADATA_KEY = "caller_authority"
 
+#: The ceiling field (and the cron route-metadata key) of a scheduled run's
+#: harness grant token (``agentos.tools.job_grants.ACP_RUN_GRANT_KEY``).
+ACP_RUN_GRANT_FIELD = "acp_run_grant"
+#: Ceiling fields the task ledger and the goal store never keep or give back.
+_MEMORY_ONLY_FIELDS = ("root_token", "root_ref", ACP_RUN_GRANT_FIELD)
+
 _ELEVATION_RANK: dict[str, int] = {"on": 1, "bypass": 2, "full": 3}
 _OPERATOR_CALLERS: frozenset[CallerKind] = frozenset({CallerKind.CLI, CallerKind.WEB})
 #: The requester kind recorded for work your own direct message starts
@@ -434,6 +440,13 @@ def _root_token_for(ctx: ToolContext) -> str | None:
     return token
 
 
+def _run_grant_for(ctx: ToolContext) -> str | None:
+    """The token of the scheduled-run harness grant *ctx* holds, for work it starts."""
+    from agentos.tools.job_grants import context_grant
+
+    return ctx.acp_run_grant if context_grant(ctx) is not None else None
+
+
 def authority_from_context(ctx: ToolContext | None) -> ToolAuthority | None:
     """Capture *ctx*'s effective authority as a ceiling for work it starts."""
     if ctx is None:
@@ -448,6 +461,7 @@ def authority_from_context(ctx: ToolContext | None) -> ToolAuthority | None:
         session_key=ctx.session_key,
         sandboxed=turn_sandboxed(ctx),
         root_token=_root_token_for(ctx),
+        acp_run_grant=_run_grant_for(ctx),
         workspace_lockdown=ctx.workspace_lockdown,
         write_deny_globs=_union_globs(ctx.workspace_write_deny_globs),
     )
@@ -469,6 +483,7 @@ def authority_to_metadata(authority: ToolAuthority) -> dict[str, Any]:
         "agent_id": authority.agent_id,
         "session_key": authority.session_key,
         "root_token": authority.root_token,
+        ACP_RUN_GRANT_FIELD: authority.acp_run_grant,
         "sandboxed": authority.sandboxed,
         "workspace_lockdown": authority.workspace_lockdown,
         "write_deny_globs": list(authority.write_deny_globs),
@@ -523,6 +538,7 @@ def authority_from_metadata(metadata: object) -> ToolAuthority | None:
         agent_id=_opt_str("agent_id"),
         session_key=_opt_str("session_key"),
         root_token=_opt_str("root_token"),
+        acp_run_grant=_opt_str(ACP_RUN_GRANT_FIELD),
         sandboxed=sandboxed if isinstance(sandboxed, bool) else True,
         workspace_lockdown=lockdown if isinstance(lockdown, bool) else True,
         write_deny_globs=_union_globs(globs_raw),
@@ -533,6 +549,7 @@ def stored_authority_metadata(authority: ToolAuthority) -> dict[str, Any]:
     """:func:`authority_to_metadata` as storage keeps it: the root token as its
     :func:`root_ref`, never the token itself."""
     data = authority_to_metadata(authority)
+    data.pop(ACP_RUN_GRANT_FIELD, None)
     token = data.pop("root_token", None)
     if isinstance(token, str) and token:
         data["root_ref"] = root_ref(token)
@@ -546,9 +563,11 @@ def stored_metadata(metadata: Mapping[str, Any]) -> dict[str, Any]:
     gateway issued becomes one.
     """
     data = dict(metadata)
+    # A run's harness grant token lives only as long as the run does.
+    data.pop(ACP_RUN_GRANT_FIELD, None)
     raw = data.get(AUTHORITY_METADATA_KEY)
     if isinstance(raw, Mapping):
-        ceiling = {k: v for k, v in raw.items() if k not in ("root_token", "root_ref")}
+        ceiling = {k: v for k, v in raw.items() if k not in _MEMORY_ONLY_FIELDS}
         token = raw.get("root_token")
         if isinstance(token, str) and token:
             ceiling["root_ref"] = root_ref(token)
@@ -569,7 +588,7 @@ def authority_from_stored_metadata(metadata: object) -> ToolAuthority | None:
     raw = metadata.get(AUTHORITY_METADATA_KEY)
     if not isinstance(raw, Mapping):
         return authority_from_metadata(metadata)
-    ceiling = {k: v for k, v in raw.items() if k not in ("root_token", "root_ref")}
+    ceiling = {k: v for k, v in raw.items() if k not in _MEMORY_ONLY_FIELDS}
     ref = raw.get("root_ref")
     if isinstance(ref, str) and ref:
         with _ROOT_TOKENS_LOCK:
