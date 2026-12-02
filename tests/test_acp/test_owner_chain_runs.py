@@ -102,13 +102,20 @@ def _project(ops: Ops, *, elsewhere: bool = False) -> Path:
     return project
 
 
+#: Windows has no warn list: ``rm`` is blocked there outright, whoever asks.
+WARNED_COMMANDS = sys.platform != "win32"
+warned_commands = pytest.mark.skipif(
+    not WARNED_COMMANDS, reason="no command is warned on Windows: rm is blocked outright"
+)
+
+
 def _add_file_patch(path: Path) -> str:
     return f"*** Begin Patch\n*** Add File: {path}\n+patched\n*** End Patch\n"
 
 
 async def _dev_work(project: Path) -> dict[str, str]:
     """What a specialist does to fix a bug in the project, one tool each."""
-    return {
+    results = {
         "write_file": await call(
             "write_file", path=str(project / "test_calc.py"), content="assert True\n"
         ),
@@ -116,27 +123,21 @@ async def _dev_work(project: Path) -> dict[str, str]:
             "edit_file", path=str(project / "calc.py"), old_text="a - b", new_text="a + b"
         ),
         "apply_patch": await call("apply_patch", patch=_add_file_patch(project / "notes.txt")),
-        "rm": await call("exec_command", command="rm -f old.log", workdir=str(project)),
     }
-
-
-def _rm_ran(project: Path, out: str) -> bool:
-    """Whether the warned ``rm`` was let through to the shell.
-
-    Where the host shell has ``rm`` the file is gone; elsewhere (Windows) the
-    command still reached the shell, which is what the gate decides."""
-    if sys.platform != "win32":
-        return not (project / "old.log").exists()
-    return not out.startswith("ERROR") and '"status": "approval' not in out
+    if WARNED_COMMANDS:
+        results["rm"] = await call("exec_command", command="rm -f old.log", workdir=str(project))
+    return results
 
 
 def _done(project: Path, results: dict[str, str]) -> dict[str, bool]:
-    return {
+    done = {
         "write_file": (project / "test_calc.py").exists(),
         "edit_file": "a + b" in (project / "calc.py").read_text(encoding="utf-8"),
         "apply_patch": (project / "notes.txt").exists(),
-        "rm": _rm_ran(project, results["rm"]),
     }
+    if "rm" in results:
+        done["rm"] = not (project / "old.log").exists()
+    return done
 
 
 # ── 1. A subagent runs at its chain's elevation ──────────────────────────────
@@ -170,7 +171,8 @@ async def test_a_chain_you_did_not_start_is_refused_the_same_work(
         results = await _dev_work(project)
 
     assert UNATTENDED in results["write_file"] and UNATTENDED in results["edit_file"]
-    assert UNATTENDED in results["rm"]
+    if WARNED_COMMANDS:
+        assert UNATTENDED in results["rm"]
     # A scheduled run's surface never had apply_patch; the others are refused the path.
     refused_patch = "not offered" if who == "a-scheduled-run" else "resolves outside patch root"
     assert refused_patch in results["apply_patch"]
@@ -249,6 +251,7 @@ async def _exec_row() -> dict[str, Any]:
     raise AssertionError("no exec approval reached the queue")
 
 
+@warned_commands
 async def test_a_warned_command_from_your_dms_team_asks_you_there_and_runs_once_allowed(
     ops: Ops, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -296,12 +299,13 @@ async def test_a_warned_command_from_your_dms_team_asks_you_there_and_runs_once_
             get_approval_queue().resolve(row["id"], True, resolved_by="operator")
             out = await running
 
-        assert not out.startswith("ERROR") and _rm_ran(project, out)
+        assert not out.startswith("ERROR") and not (project / "old.log").exists()
     finally:
         approval_delivery.unregister_listener(relay)
         approval_delivery.set_lineage_resolver(None)
 
 
+@warned_commands
 async def test_denying_it_in_your_dm_stops_the_command(
     ops: Ops, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -335,6 +339,7 @@ async def test_bypass_in_your_dm_runs_its_teams_warned_commands_unasked(
     assert get_approval_queue().list_pending("exec") == []
 
 
+@warned_commands
 async def test_a_strangers_team_is_never_asked_about(
     ops: Ops, monkeypatch: pytest.MonkeyPatch
 ) -> None:
