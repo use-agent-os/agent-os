@@ -17,6 +17,7 @@ import json
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,7 @@ from agentos.sandbox.backend import bubblewrap
 from agentos.sandbox.config import SandboxSettings
 from agentos.sandbox.policy import build_policy
 from agentos.sandbox.types import SandboxPolicy, SandboxRequest, SecurityLevel
+from agentos.tools.env_passthrough import clear_env_passthrough, register_env_passthrough
 
 LINUX_ONLY = pytest.mark.skipif(
     not sys.platform.startswith("linux"), reason="bubblewrap is Linux-only"
@@ -49,7 +51,8 @@ def _request(workspace: Path, env: dict[str, str] | None = None) -> SandboxReque
 
 
 def _allowed(policy: SandboxPolicy) -> set[str]:
-    return set(policy.env_allowlist)
+    """The allowlist, plus proxy and CA settings the runner may happen to have."""
+    return set(policy.env_allowlist) | bubblewrap.NETWORK_ENV_NAMES
 
 
 def test_child_env_is_the_allowlist_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -64,6 +67,72 @@ def test_child_env_is_the_allowlist_only(tmp_path: Path, monkeypatch: pytest.Mon
     assert env["LANG"] == "C.UTF-8"
     assert SECRET_KEY not in env
     assert "AWS_SECRET_ACCESS_KEY" not in env
+
+
+@pytest.fixture
+def passthrough() -> Iterator[object]:
+    clear_env_passthrough(all_sessions=True)
+    yield register_env_passthrough
+    clear_env_passthrough(all_sessions=True)
+
+
+_NETWORK = {
+    "HTTPS_PROXY": "http://proxy.corp:3128",
+    "http_proxy": "http://proxy.corp:3128",
+    "NO_PROXY": "localhost,.corp",
+    "no_proxy": "localhost",
+    "SSL_CERT_FILE": "/etc/corp/ca.pem",
+    "SSL_CERT_DIR": "/etc/corp/certs",
+    "REQUESTS_CA_BUNDLE": "/etc/corp/ca.pem",
+    "NODE_EXTRA_CA_CERTS": "/etc/corp/ca.pem",
+}
+
+
+def test_proxy_and_certificate_settings_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, passthrough: object
+) -> None:
+    for key, value in _NETWORK.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv(SECRET_KEY, SECRET_VALUE)
+    request = _request(tmp_path, env={"HTTP_PROXY": "http://override:8080"})
+
+    env = bubblewrap._child_env(request.policy, request.env)
+
+    for key, value in _NETWORK.items():
+        assert env[key] == value
+    assert env["HTTP_PROXY"] == "http://override:8080"
+    assert SECRET_KEY not in env
+
+
+def test_a_declared_passthrough_name_passes_and_others_stay_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, passthrough: object
+) -> None:
+    """The names a skill declared (``metadata.requires.env``), as
+    ``execute_code`` honours them; nothing else the gateway holds."""
+    monkeypatch.setenv("WEATHER_API_KEY", "w-123")
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp-not-declared")
+    monkeypatch.setenv(SECRET_KEY, SECRET_VALUE)
+    assert register_env_passthrough(["WEATHER_API_KEY"]) == []
+    request = _request(tmp_path, env={"WEATHER_API_KEY": "w-override", "GITHUB_TOKEN": "x"})
+
+    env = bubblewrap._child_env(request.policy, request.env)
+
+    assert env["WEATHER_API_KEY"] == "w-override"
+    assert "GITHUB_TOKEN" not in env
+    assert SECRET_KEY not in env
+
+
+def test_a_hub_skill_cannot_pass_a_provider_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, passthrough: object
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-provider")
+    refused = register_env_passthrough(["OPENAI_API_KEY"])
+    request = _request(tmp_path)
+
+    env = bubblewrap._child_env(request.policy, request.env)
+
+    assert "OPENAI_API_KEY" in refused
+    assert "OPENAI_API_KEY" not in env
 
 
 @LINUX_ONLY

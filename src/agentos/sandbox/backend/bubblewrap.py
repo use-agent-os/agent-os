@@ -88,24 +88,57 @@ def _mount_args(spec: MountSpec) -> list[str]:
     return [flag, str(spec.host_path), str(spec.sandbox_path)]
 
 
+#: Network settings a command needs to reach anything through a corporate
+#: proxy or with a private CA, passed under bubblewrap besides the policy
+#: allowlist. Upper- and lower-case spellings, as tools read either.
+NETWORK_ENV_NAMES: frozenset[str] = frozenset(
+    {
+        *(
+            spelling
+            for name in ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY")
+            for spelling in (name, name.lower())
+        ),
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "REQUESTS_CA_BUNDLE",
+        "NODE_EXTRA_CA_CERTS",
+    }
+)
+
+
+def _passthrough(name: str) -> bool:
+    """Whether a skill declared *name* for passthrough in this session.
+
+    The same registry ``execute_code`` honours
+    (:func:`agentos.tools.env_passthrough.register_env_passthrough`): a hub
+    skill is refused AgentOS's own credentials there, so this cannot widen
+    past them.
+    """
+    from agentos.tools.env_passthrough import is_env_passthrough
+
+    return is_env_passthrough(name)
+
+
 def _child_env(policy: SandboxPolicy, override_env: dict[str, str]) -> dict[str, str]:
     """Return the allowlisted environment the sandboxed child runs with.
 
-    Both inherited host values and caller-provided ``override_env`` keys are
-    filtered through ``policy.env_allowlist``. Previously overrides bypassed
-    the allowlist, which let callers reintroduce disallowed variables such as
-    ``SSH_AUTH_SOCK`` / ``AWS_SECRET_ACCESS_KEY`` / proxy settings — the
-    stated env-scrubbing guarantee depends on the override path being gated
-    too.
+    A name gets through if it is on ``policy.env_allowlist``, is a proxy or
+    certificate setting (:data:`NETWORK_ENV_NAMES`), or a skill loaded in
+    this session declared it for passthrough. Everything else the gateway
+    holds -- provider API keys, ``SSH_AUTH_SOCK``, ``AWS_SECRET_ACCESS_KEY`` --
+    stays out. Both inherited host values and caller-provided
+    ``override_env`` keys are filtered the same way: previously overrides
+    bypassed the allowlist, and the env-scrubbing guarantee depends on the
+    override path being gated too.
     """
-    allowlist = set(policy.env_allowlist)
-    resolved: dict[str, str] = {}
-    for key in policy.env_allowlist:
-        value = os.environ.get(key)
-        if value is not None:
-            resolved[key] = value
+    allowlist = set(policy.env_allowlist) | NETWORK_ENV_NAMES
+
+    def allowed(key: str) -> bool:
+        return key in allowlist or _passthrough(key)
+
+    resolved = {key: value for key, value in os.environ.items() if allowed(key)}
     for key, value in override_env.items():
-        if key not in allowlist:
+        if not allowed(key):
             log.debug(
                 "sandbox.env_override_rejected: key=%s (not in allowlist)",
                 key,
