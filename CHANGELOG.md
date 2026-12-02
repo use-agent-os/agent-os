@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.2] - 2026-12-02
+
 ### Security
 - **A cron job cloned from a chat or by an agent keeps the source job's denies and
   write-deny globs.** `cron add clone_from=... tool_policy=...` from anything but your
