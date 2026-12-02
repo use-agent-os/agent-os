@@ -153,6 +153,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   [Tools and sandbox](docs/tools-and-sandbox.md#timeouts-and-leftover-processes).
 
 ### Changed
+- **`agentos config set <key> <value>` writes the config file.** Without
+  `--config` it printed an `export AGENTOS_GATEWAY_…` line and changed
+  nothing. It now writes the file the gateway loads
+  (`AGENTOS_GATEWAY_CONFIG_PATH`, else `agentos.toml` in the current
+  directory, else `<state dir>/config.toml`), prints its path, and says whether
+  a restart is needed. An owner-only key set while the gateway runs is written
+  but held until `agentos config reload`, as with `--config`. A script that
+  parsed the `export` line must set the environment variable itself. The
+  `ACP_CWD_NOT_ALLOWED` hint and the docs now give the two commands that work
+  (`config set acp.allowed_cwds ...`, then `config reload`) (#4186).
 - **Defaults that changed for work you start yourself** (#4183). Each applies
   only to a chain the gateway recorded as started by you at the console, the
   desktop app, the CLI or your own direct message, or to a scheduled job you
@@ -265,6 +275,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   ([#4159](https://github.com/use-agent-os/agent-os/issues/4159)).
 
 ### Fixed
+- **Your console keeps its standing after the team reports back.** When a
+  console, desktop or CLI turn of yours delegated to a subagent and ended, the
+  wake that resumed the session ran as a bare system turn, so "fix it, then
+  schedule a nightly job with `--dev`" failed at the second half
+  (`tool_policy.elevated requires an interactive CLI or Web caller`). The wake
+  now runs on the route of the turn that delegated, under that turn's ceiling
+  and console root, so it can do what that turn could and nothing more. Wakes
+  of work a channel sender, an API request, an agent's connection or a
+  scheduled run started are unchanged, as is every wake after a gateway
+  restart (#4186).
+- **`--dev` finds a harness launched through `npx`.** A dev job's harness grant
+  left out Claude Code and Codex when their own CLI was installed and only the
+  ACP adapter came through `npx` (how the console launches them). They count
+  now, unless `[acp] install_missing_adapters = false`; a harness `npx` would
+  download whole is still not counted (#4186).
+- A completion on a console session is no longer recorded with
+  `delivery_status: "failed"` (`ChannelManagerUnavailable`): a Web or CLI turn
+  has no channel to deliver to, so it reads `not_applicable` (#4186).
 - **A file tool no longer redirects a real path into the active workspace because it
   has a `workspace` folder in it
   ([#4176](https://github.com/use-agent-os/agent-os/issues/4176)).** `read_file`,

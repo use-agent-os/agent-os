@@ -1159,11 +1159,15 @@ class TaskRuntime:
             # target's, and the sender's ceiling narrows any it already had.
             # An idle console session of yours is woken on the route of the
             # turn that started the work (``_owner_spawn``).
-            base = cached or owner_route or RouteEnvelope(
-                source_kind=SourceKind.SYSTEM,
-                source_name="task_runtime",
-                agent_id=parse_agent_id(session_key),
-                session_key=session_key,
+            base = (
+                cached
+                or owner_route
+                or RouteEnvelope(
+                    source_kind=SourceKind.SYSTEM,
+                    source_name="task_runtime",
+                    agent_id=parse_agent_id(session_key),
+                    session_key=session_key,
+                )
             )
             if authority.caller_kind == API_REQUESTER:
                 base = _api_derived_route(base)
