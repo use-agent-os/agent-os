@@ -35,6 +35,10 @@ RELEASE_NOTICE_RELS = ("LICENSE", "THIRD_PARTY_NOTICES.md")
 WHEEL_EMBEDDING_PREFIX = "agentos/memory/models"
 TOKENJUICE_PROVENANCE_WHEEL_PATH = "agentos/plugins/tokenjuice/PROVENANCE.md"
 ROUTER_MODEL_WHEEL_PREFIX = "agentos/agentos_router/models/"
+ROLE_TEMPLATE_WHEEL_PARTS = ("agentos", "agents", "role_templates")
+# Mirrors agentos.agents.roles.ROLE_FILE_NAMES (this script cannot import the
+# package); test_release_guard_role_file_names_match_the_runtime keeps them equal.
+ROLE_TEMPLATE_FILE_NAMES = frozenset({"AGENTS.md", "SOUL.md", "IDENTITY.md"})
 ALLOWED_SKILL_REFERENCE_WHEEL_PATHS = frozenset(
     {
         "agentos/skills/bundled/pptx/references/pptxgenjs.md",
@@ -240,9 +244,24 @@ def _is_bundled_skill_asset(name: str) -> bool:
     )
 
 
+def _is_role_template_file(name: str) -> bool:
+    """A bundled role's workspace files: agents/role_templates/<role>/<file>."""
+    parts = name.split("/")
+    return (
+        len(parts) == 5
+        and tuple(parts[:3]) == ROLE_TEMPLATE_WHEEL_PARTS
+        and parts[4] in ROLE_TEMPLATE_FILE_NAMES
+    )
+
+
 def _is_allowed_runtime_markdown(path: str) -> bool:
     name = _release_name(path)
     if _is_dist_info_license_file(name):
+        return True
+    # Role templates are package data that agentos.agents.roles.load_role reads
+    # at runtime to seed a team's workspaces; a wheel without them cannot create
+    # a team (tests/test_ci/test_role_templates_packaged.py requires them).
+    if _is_role_template_file(name):
         return True
     if name == TOKENJUICE_PROVENANCE_WHEEL_PATH:
         return True
