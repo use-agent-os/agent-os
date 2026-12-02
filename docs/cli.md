@@ -1803,6 +1803,8 @@ agentos agents list --bindings
 agentos agents list --tree [--json]                # team members under their coordinator
 agentos agents add research --role researcher      # seed a bundled role (never overwrites files)
 agentos agents team create [--prefix P] [--coordinator ID] [--roles roles.toml] [--workspace-root DIR] [--non-interactive] [--json]
+# an agent with no --workspace lives beside the main workspace: <workspace_dir>-<id>
+# (team members too, unless --workspace-root DIR puts them in DIR/<id>)
 agentos agents unbind --agent ops --channel slack --team T012345   # exact match
 agentos agents unbind --index 2 [--agent ops --channel slack ...]  # one rule by #
 agentos agents unbind --agent ops --all

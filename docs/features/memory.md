@@ -505,7 +505,7 @@ entry it should have kept, so a store that stays full is worth reviewing.
 
 Both stores live at the workspace root and are §-delimited lists of small
 entries, not free-form prose. A new workspace (the main one and each
-`workspace/agents/<id>/`) gets both files empty: everything in them is
+agent's own, `workspace-<id>/` beside it) gets both files empty: everything in them is
 injected as something the agent remembers, so they hold only what the agent
 or you put there. What belongs in each is part of the system prompt's memory
 guidance. Each store is char-budgeted rather than line- or entry-limited:

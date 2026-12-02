@@ -62,6 +62,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   [Tools and sandbox](docs/tools-and-sandbox.md#timeouts-and-leftover-processes).
 
 ### Changed
+- **An agent's workspace is beside the main workspace, not inside it
+  ([#4178](https://github.com/use-agent-os/agent-os/issues/4178)).** An agent with no
+  `workspace` of its own used to get `<workspace_dir>/agents/<id>`, which made its files
+  part of the main agent's workspace: `main`'s checkpoints and `/rollback`, its searches,
+  its `--workspace-strict` read roots and its sandbox mount all covered them, and `main`
+  could rewrite another agent's `SOUL.md` or `MEMORY.md` with no approval. The default is
+  now `<workspace_dir>-<id>` (`~/.agentos/workspace-<id>`). **Existing installs are moved
+  when the gateway starts:** each agent folder is renamed to the new path with everything
+  in it, its file checkpoints follow, and the old path stays as a link (where the platform
+  allows) so paths in chats, memory, scheduled jobs and harness sessions keep working. The
+  desktop app's `trading` agent moves the same way, prompt files and what it learned
+  (`USER.md`, `MEMORY.md`, `memory/`) together. Not moved: an agent whose `workspace` is
+  set in the config (teams created earlier name `<workspace_dir>/agents/<id>` explicitly),
+  a folder under `agents/` that is not an agent's, and anything when the main workspace is
+  its own volume (a sibling would be off the volume; that layout keeps
+  `<workspace_dir>/agents/<id>`). A move that cannot be done leaves the agent in use
+  where it is and logs `agent_workspace_layout.not_moved`. `agents team create` without
+  `--workspace-root` now gives each member its default workspace. What changes for you:
+  with `--workspace-strict`, `main` no longer reads other agents' workspaces, and a write
+  from `main` into one asks for approval like any write outside the workspace.
 - **`agentos cost` reads the per-call history.** `agentos cost`, the `usage.cost`
   RPC (and the breakdown in `GET /api/usage` and the web chat's `/usage cost`) now
   report usage recorded in the new state file `~/.agentos/state/usage.db` since this

@@ -150,7 +150,7 @@ def test_a_per_agent_workspace_is_seeded_empty_and_cleaned(tmp_path: Path) -> No
     config = GatewayConfig(workspace_dir=str(tmp_path), memory=MemoryConfig(source="workspace"))
     fresh = resolve_agent_workspace_dir("research", config)
     ensure_agent_workspace(fresh)
-    assert fresh == tmp_path / "agents" / "research"
+    assert fresh == tmp_path.with_name(f"{tmp_path.name}-research")
     assert (fresh / "MEMORY.md").read_bytes() == b""
     assert (fresh / "USER.md").read_bytes() == b""
 
