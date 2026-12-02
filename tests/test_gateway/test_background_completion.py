@@ -431,6 +431,35 @@ async def test_synthesis_failure_emits_group_failed() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("adapter", "status", "error_class"),
+    [(_Adapter(), "sent", None), (None, "failed", "ChannelUnavailable")],
+    ids=["sent", "channel not up"],
+)
+async def test_a_given_up_wake_records_how_its_notice_was_delivered(
+    adapter: _Adapter | None, status: str, error_class: str | None
+) -> None:
+    """The fixed notice for a wake given up on: its delivery is in the failed event."""
+    events: list[tuple[str, dict[str, Any]]] = []
+    manager = BackgroundCompletionManager(
+        session_manager=_SessionManager(
+            parent=SimpleNamespace(last_channel="slack", last_to="C123", spawned_by=None)
+        ),
+        event_emitter=lambda _session, event, payload: _record(events, event, payload),
+        channel_manager_ref=lambda: _ChannelManager(adapter),
+    )
+
+    await manager.emit_wake_dropped(PARENT, PARENT_TASK, "delivery_timeout")
+
+    ((event, failed),) = events
+    assert event == "session.event.task_group.failed"
+    assert failed["delivery_status"] == status
+    assert failed.get("delivery_error_class") == error_class
+    if adapter is not None:
+        assert [message.content for message in adapter.sent] == [WAKE_FAILED_NOTICE]
+
+
+@pytest.mark.asyncio
 async def test_waiting_event_is_not_reemitted_after_wake_starts() -> None:
     events: list[tuple[str, dict[str, Any]]] = []
     runtime = _TaskRuntime()

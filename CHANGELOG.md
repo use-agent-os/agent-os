@@ -31,7 +31,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `env unset` and `wallet remove` now behave like `cron run`: off a terminal (a script,
   `echo y | ...`) they exit 2 and name the skip flag instead of reading a piped answer,
   and with `--json` they need that flag (`env get --reveal --json` and `env unset --json`
-  used to skip the question; pass `--yes`). Git Bash and other mintty terminals on
+  used to skip the question, `agents delete --json` and `projects delete --json` used to
+  ask; pass the flag. `agents team create --json` still runs without asking). Git Bash and other mintty terminals on
   Windows count as a terminal.
 
 ## [2026.12.2] - 2026-12-02

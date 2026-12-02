@@ -970,7 +970,8 @@ agentos sessions delete <id> -y
 # env get --reveal / unset, wallet remove, checkpoints restore, cron run|remove,
 # channels start|restart|logout, trade ... approve) never reads a piped answer: from a
 # script or your shell it exits 2 (CONFIRMATION_REQUIRED) unless you pass -y/--yes
-# (agents delete: -f; agents team create: --non-interactive), also with --json.
+# (agents delete: -f; agents team create: --non-interactive), also with --json
+# (except agents team create, which --json alone already runs without asking).
 # Label a session so it is findable later; --search matches the name.
 agentos sessions rename <id> "api-refactor"   # --clear drops the name
 agentos sessions list --search api-refactor

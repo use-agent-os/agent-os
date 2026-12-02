@@ -263,10 +263,11 @@ class BackgroundCompletionManager:
             return
         group_id = self.group_id(parent_session_key, parent_task_id)
         parent = await _get_session(self._session_manager, parent_session_key)
+        delivery: _DeliveryResult | None = None
         # A subagent parent answers nobody's chat: it is reported to its own
         # parent instead, whose answer is the one the chat gets.
         if parent is not None and not getattr(parent, "spawned_by", None):
-            await self._deliver_channel_final(
+            delivery = await self._deliver_channel_final(
                 group_id=group_id,
                 parent_session_key=parent_session_key,
                 content=WAKE_FAILED_NOTICE,
@@ -283,6 +284,7 @@ class BackgroundCompletionManager:
             synthesis_task_id=None,
             error_class="ParentWakeDropped",
             error_message=f"the parent wake was not delivered ({reason})",
+            delivery=delivery,
         )
 
     async def drain(self, *, timeout: float | None = 30.0) -> None:
@@ -532,10 +534,11 @@ class BackgroundCompletionManager:
 
         synthesis_status = _status_value(getattr(record, "status", None))
         if synthesis_status != AgentTaskStatus.SUCCEEDED.value:
+            delivery: _DeliveryResult | None = None
             if synthesis_status in _UNANSWERED_STATUSES:
                 # The chat got no completion notice (the answer was to come
                 # from this turn), so it is told the answer is not coming.
-                await self._deliver_channel_final(
+                delivery = await self._deliver_channel_final(
                     group_id=self.group_id(parent_session_key, parent_task_id),
                     parent_session_key=parent_session_key,
                     content=WAKE_FAILED_NOTICE,
@@ -548,6 +551,7 @@ class BackgroundCompletionManager:
                 synthesis_status=synthesis_status,
                 error_class=_optional_str(getattr(record, "error_class", None)),
                 error_message=_optional_str(getattr(record, "error_message", None)),
+                delivery=delivery,
             )
             return
 
@@ -600,7 +604,9 @@ class BackgroundCompletionManager:
         error_class: str | None = None,
         error_message: str | None = None,
         synthesis_status: str | None = None,
+        delivery: _DeliveryResult | None = None,
     ) -> None:
+        """Report the group failed; *delivery* is that of the fixed notice sent for it."""
         payload = self._base_payload(
             parent_session_key=parent_session_key,
             parent_task_id=parent_task_id,
@@ -614,7 +620,18 @@ class BackgroundCompletionManager:
             payload["error_class"] = error_class
         if error_message:
             payload["error_message"] = error_message
-        payload["delivery_status"] = "not_applicable"
+        payload["delivery_status"] = delivery.status if delivery else "not_applicable"
+        if delivery and delivery.error_class:
+            payload["delivery_error_class"] = delivery.error_class
+        if delivery and delivery.error_message:
+            payload["delivery_error_message"] = delivery.error_message
+        if delivery and delivery.status == "failed":
+            log.warning(
+                "background_completion.failure_notice_not_delivered",
+                parent_session_key=parent_session_key,
+                parent_task_id=parent_task_id,
+                error_class=delivery.error_class,
+            )
         await self._emit(parent_session_key, "failed", payload)
         await self._evict_group(self.group_id(parent_session_key, parent_task_id))
 

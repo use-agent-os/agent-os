@@ -64,7 +64,8 @@ the skip flag (`--yes` / `-y`, `--force` / `-f` for `agents delete`,
 not a terminal (a script, `echo y | ...`) the question is not asked and a piped
 answer is not read: the command exits 2 at once and names the flag. With
 `--json` and no skip flag it exits 2 with `{"error": {"code":
-"CONFIRMATION_REQUIRED", ...}}`. On Windows, Git Bash and other mintty
+"CONFIRMATION_REQUIRED", ...}}`, except `agents team create`: with `--json` it
+does not ask and creates the team, as with `--non-interactive`. On Windows, Git Bash and other mintty
 terminals count as a terminal. The commands: `sessions delete`, `agents
 delete`, `agents team create`, `projects delete`, `checkpoints restore`, `env
 get --reveal`, `env unset`, `wallet remove`, `cron run|remove`, `channels
