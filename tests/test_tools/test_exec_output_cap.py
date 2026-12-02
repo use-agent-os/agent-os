@@ -227,3 +227,51 @@ def test_execute_code_char_cap_still_applies_with_marker() -> None:
 
     assert len(payload["stdout"]) <= code_exec._MAX_OUTPUT_CHARS
     assert MARKER.search(payload["stdout"])
+
+
+# ── a secret at the cut is masked whole ─────────────────────────────────────
+
+_KEY = "sk-ant" + "A" * 80
+
+
+@pytest.mark.parametrize(
+    "masked_before",
+    [
+        pytest.param(0, id="straddles-the-cap"),
+        # Masking these shrinks the text by more than the margin, so the
+        # cap no longer cuts; the key straddling the end of what was read
+        # must still not come back.
+        pytest.param(400, id="straddles-the-read-window"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_exec_command_masks_a_secret_cut_by_the_cap(
+    tmp_path: Path, masked_before: int
+) -> None:
+    """Masking ran on the already-cut text: a key straddling the cap left its
+    prefix behind, too short for its shape to be recognised."""
+    head = ("\n" + "sk-ant" + "B" * 80) * masked_before + "\n"
+    window = shell._MAX_EXEC_OUTPUT_BYTES + (shell._EXEC_MASK_MARGIN_BYTES if masked_before else 0)
+    filler = b"x" * (window - 20 - len(head) - 1)
+    data = tmp_path / "out.txt"
+    data.write_bytes(head.encode() + filler + b"\n" + _KEY.encode() + b"\n" + b"y" * 20_000)
+
+    result = await shell.exec_command(f"cat {data}", timeout=30)
+
+    assert result.startswith("exit_code=0\n")
+    assert MARKER.search(result), result[-200:]
+    assert "sk-ant" + "A" * 10 not in result
+    assert len(result) < shell._MAX_EXEC_OUTPUT_BYTES + 200
+
+
+@pytest.mark.asyncio
+async def test_exec_command_keeps_exactly_the_cap_without_secrets(tmp_path: Path) -> None:
+    data = tmp_path / "out.txt"
+    data.write_bytes(b"x" * (shell._MAX_EXEC_OUTPUT_BYTES + 100))
+
+    result = await shell.exec_command(f"cat {data}", timeout=30)
+
+    body = result.removeprefix("exit_code=0\n")
+    assert body == "x" * shell._MAX_EXEC_OUTPUT_BYTES + truncation_marker(
+        shell._MAX_EXEC_OUTPUT_BYTES, 100
+    )

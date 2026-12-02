@@ -20,7 +20,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, cast
+from typing import IO, Any, cast
 
 import structlog
 
@@ -46,7 +46,7 @@ from agentos.sandbox.integration import (
     sandbox_workspace_root,
 )
 from agentos.sandbox.policy import build_policy, select_level
-from agentos.sandbox.procio import read_file_capped, truncation_marker
+from agentos.sandbox.procio import OutputFile, read_file_capped, truncation_marker
 from agentos.sandbox.types import DenialReason, DenialResult, SandboxPolicy, SandboxRequest
 from agentos.skill_stdio import INLINE_ARTIFACT_NONCE_ENV
 from agentos.tools.authority import cap_elevated, sandbox_required, sandbox_requirement_unmet
@@ -85,6 +85,9 @@ _BACKGROUND_KILL_TIMEOUT = 1.0
 _MAX_BACKGROUND_OUTPUT_CHARS = 1_000_000
 # What exec_command reads back of a host command's output; the rest is counted.
 _MAX_EXEC_OUTPUT_BYTES = 1_048_576
+# Read past the cap and masked with it, so a secret straddling the cut is
+# masked whole (a PEM private key fits); then dropped.
+_EXEC_MASK_MARGIN_BYTES = 8192
 _EXEC_TERMINATE_TIMEOUT = 0.25
 _EXEC_KILL_TIMEOUT = 0.25
 # ``taskkill /T /F`` is a process launch plus a tree walk. On a loaded Windows
@@ -1226,16 +1229,24 @@ def _subreaper_script() -> str | None:
     return origin if origin and os.path.isfile(origin) else None
 
 
-def _host_shell_argv(command: str) -> list[str] | None:
+def _reap_detached_enabled() -> bool:
+    """Whether the operator turned on ``[sandbox] reap_detached`` (off by default)."""
+    runtime = get_runtime()
+    return bool(runtime is not None and runtime.settings.reap_detached)
+
+
+def _host_shell_argv(command: str, report_fd: int | None = None) -> list[str] | None:
     """Linux: ``/bin/sh -c command`` under the subreaper wrapper, else ``None``.
 
-    The process-group kill at command end reaches only what stayed in the
-    group; ``setsid`` leaves it. Under the wrapper every orphaned descendant is
-    re-parented to the wrapper instead of init, and the wrapper stops them all
-    when the command ends or it is told to stop. It is the same ``/bin/sh -c``
-    ``create_subprocess_shell`` runs, one short-lived interpreter in front
-    (about 10 ms). ``PR_SET_CHILD_SUBREAPER`` is Linux-only; elsewhere, and if
-    the script or interpreter cannot be found, the shell runs bare.
+    Only used with ``[sandbox] reap_detached`` on. The process-group kill at
+    command end reaches only what stayed in the group; ``setsid`` leaves it.
+    Under the wrapper every orphaned descendant is re-parented to the wrapper
+    instead of init, and the wrapper stops them all when the command ends or
+    it is told to stop. It runs ``/bin/sh -c`` with the environment and signal
+    dispositions ``create_subprocess_shell`` gives it, one short-lived
+    interpreter in front (about 10 ms). ``PR_SET_CHILD_SUBREAPER`` is
+    Linux-only; elsewhere, and if the script or interpreter cannot be found,
+    the shell runs bare.
     """
     if not sys.platform.startswith("linux") or not sys.executable:
         return None
@@ -1244,14 +1255,69 @@ def _host_shell_argv(command: str) -> list[str] | None:
     script = _subreaper_script()
     if script is None:
         return None
-    return [sys.executable, "-I", "-S", script, "/bin/sh", "-c", command]
+    report = ["--report-fd", str(report_fd)] if report_fd is not None else []
+    return [sys.executable, "-I", "-S", script, *report, "/bin/sh", "-c", command]
 
 
-async def _spawn_host_shell(command: str, **kwargs: Any) -> asyncio.subprocess.Process:
-    argv = _host_shell_argv(command)
+async def _spawn_host_shell(
+    command: str, report_file: IO[bytes] | None = None, **kwargs: Any
+) -> asyncio.subprocess.Process:
+    """Start the host shell; under the wrapper when *report_file* is given and it applies."""
+    argv = None
+    if report_file is not None:
+        argv = _host_shell_argv(command, report_file.fileno())
     if argv is None:
         return await asyncio.create_subprocess_shell(command, **kwargs)
-    return await asyncio.create_subprocess_exec(*argv, **kwargs)
+    return await asyncio.create_subprocess_exec(
+        *argv, pass_fds=(report_file.fileno(),) if report_file else (), **kwargs
+    )
+
+
+def _leftovers_note(report_file: IO[bytes] | None) -> str:
+    """The result line for what the wrapper stopped at command end, if anything."""
+    if report_file is None:
+        return ""
+    report_file.seek(0)
+    try:
+        count = int(report_file.read(32) or b"0")
+    except ValueError:
+        return ""
+    if count <= 0:
+        return ""
+    return (
+        f"\n[{count} leftover process(es) stopped at command end "
+        "([sandbox] reap_detached); use background_process for long-running services]"
+    )
+
+
+def _read_exec_output(output_file: OutputFile, command: str) -> str:
+    """Read back the command's output, masked, cut to ``_MAX_EXEC_OUTPUT_BYTES``.
+
+    The output went to a file, not into memory; only the cap plus a margin is
+    read back, so a command that prints gigabytes cannot grow the gateway by
+    as much. Secrets are masked before the cut, over the margin too, so a
+    secret that straddles the cut is masked whole rather than leaving its
+    prefix behind. A secret cut by the end of what was read can only sit in
+    the margin, which is dropped.
+    """
+    captured = read_file_capped(output_file, _MAX_EXEC_OUTPUT_BYTES + _EXEC_MASK_MARGIN_BYTES)
+    total = len(captured.data) + captured.dropped
+    read_all = not captured.truncated
+    raw = captured.text()
+    del captured
+    masked = redact_terminal_output(raw, command)
+    del raw
+    if read_all and total <= _MAX_EXEC_OUTPUT_BYTES:
+        return masked
+    data = masked.encode("utf-8")
+    del masked
+    keep = _MAX_EXEC_OUTPUT_BYTES
+    if not read_all:
+        keep = min(keep, max(0, len(data) - _EXEC_MASK_MARGIN_BYTES))
+    if keep >= len(data):
+        return data.decode("utf-8")
+    text = data[:keep].decode("utf-8", errors="ignore")
+    return text + truncation_marker(keep, max(0, total - keep))
 
 
 async def _run_host_shell(
@@ -1265,11 +1331,16 @@ async def _run_host_shell(
 
     Output goes to a temporary file rather than a pipe, so nothing the command
     leaves running can hold the return open, and only the first
-    ``_MAX_EXEC_OUTPUT_BYTES`` of it are read back. On Linux what the command
-    detached from its process group is stopped too (:func:`_spawn_host_shell`).
+    ``_MAX_EXEC_OUTPUT_BYTES`` of it are read back. On Linux with
+    ``[sandbox] reap_detached`` on, what the command detached from its process
+    group is stopped too (:func:`_spawn_host_shell`).
     """
     try:
-        with tempfile.TemporaryFile() as output_file:
+        with contextlib.ExitStack() as files:
+            output_file = files.enter_context(tempfile.TemporaryFile())
+            report_file = (
+                files.enter_context(tempfile.TemporaryFile()) if _reap_detached_enabled() else None
+            )
             subprocess_kwargs: dict[str, Any] = {
                 "stdout": output_file,
                 "stderr": asyncio.subprocess.STDOUT,
@@ -1283,7 +1354,7 @@ async def _run_host_shell(
                 if creationflags:
                     subprocess_kwargs["creationflags"] = creationflags
 
-            proc = await _spawn_host_shell(command, **subprocess_kwargs)
+            proc = await _spawn_host_shell(command, report_file, **subprocess_kwargs)
             try:
                 finished = await _wait_exec_process(proc, effective_timeout)
             except asyncio.CancelledError:
@@ -1300,19 +1371,7 @@ async def _run_host_shell(
                 return f"[timeout after {effective_timeout}s]\ncommand: {command}"
             await _reap_exec_process_tree(proc)
 
-            # The output went to a file, not into memory; read back at most
-            # the cap, so a command that prints gigabytes cannot grow the
-            # gateway by as much.
-            captured = read_file_capped(output_file, _MAX_EXEC_OUTPUT_BYTES)
-            marker = (
-                truncation_marker(len(captured.data), captured.dropped)
-                if captured.truncated
-                else ""
-            )
-            raw = captured.text()
-            del captured
-            output = redact_terminal_output(raw, command) + marker
-            del raw
+            output = _read_exec_output(output_file, command) + _leftovers_note(report_file)
             output = await publish_inline_artifacts(output, cwd=cwd, nonce=artifact_nonce)
             return f"exit_code={proc.returncode}\n{output}"
     except Exception as e:

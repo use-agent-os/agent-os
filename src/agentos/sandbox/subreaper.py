@@ -1,6 +1,11 @@
 """Run a command as a child subreaper and stop what it leaves behind (Linux).
 
-Usage: ``python -I -S subreaper.py ARGV...``
+Usage: ``python -I -S subreaper.py [--report-fd N] ARGV...``
+
+Opt-in (``[sandbox] reap_detached``): ``exec_command`` runs its host shell
+bare unless the operator turned this on, since build servers and services
+that dev tools daemonise on purpose (a Bazel server, ``pg_ctl start``) are
+exactly what it stops.
 
 ``exec_command`` starts its host shell in a session of its own and kills that
 session's process group when the command ends, but a process that called
@@ -10,7 +15,16 @@ before it starts ``ARGV``, so every orphaned descendant of the command is
 re-parented to it instead of to init, wherever it moved its session. When
 the command exits, or the wrapper gets ``SIGTERM``, each descendant still
 alive gets ``SIGTERM``, then ``SIGKILL``, and is reaped. The wrapper's exit
-status mirrors the command's.
+status mirrors the command's. With ``--report-fd N`` it writes how many
+leftover processes it stopped at command end to file descriptor ``N``, which
+the command does not inherit.
+
+The command starts with the signal dispositions a bare ``/bin/sh -c`` from
+``asyncio`` gets: CPython ignores ``SIGPIPE`` and ``SIGXFSZ`` at startup and
+an ignored disposition survives ``exec``, so both are reset to the default
+(``restore_signals=True`` does the same for ``subprocess``). Without that,
+``producer | head`` gets ``EPIPE`` instead of dying, and a shell loop writing
+into a closed pipe never ends.
 
 What it cannot reach: a process the command asked another, unrelated process
 to start (``systemd-run``, ``at``, a request to a running daemon), which was
@@ -119,20 +133,23 @@ def _signal_all(pids: list[int], sig: int) -> None:
             os.kill(pid, sig)
 
 
-def sweep(grace: float) -> None:
+def sweep(grace: float) -> int:
     """``SIGTERM`` every descendant, ``SIGKILL`` what is left after *grace*.
 
     A killed process's own children are re-parented here, so the kill rounds
     repeat until nothing is left (or a bounded number of rounds passed: a
-    process stuck in uninterruptible sleep cannot be helped).
+    process stuck in uninterruptible sleep cannot be helped). Returns how many
+    descendants were alive when the sweep started.
     """
     me = os.getpid()
-    _signal_all(descendants(me), signal.SIGTERM)
+    _reap()  # orphans that already exited are not leftovers
+    found = descendants(me)
+    _signal_all(found, signal.SIGTERM)
     deadline = time.monotonic() + grace
     while time.monotonic() < deadline:
         _reap()
         if not descendants(me):
-            return
+            return len(found)
         time.sleep(0.01)
     for _ in range(_KILL_ROUNDS):
         left = descendants(me)
@@ -142,6 +159,7 @@ def sweep(grace: float) -> None:
         time.sleep(0.005)
         _reap()
     _reap()
+    return len(found)
 
 
 def _exit_like(status: int) -> None:
@@ -182,24 +200,65 @@ def _original_environ() -> dict[bytes, bytes]:
     return env
 
 
+def _report(fd: int | None, count: int) -> None:
+    if fd is None:
+        return
+    with contextlib.suppress(OSError):
+        os.write(fd, str(count).encode("ascii"))
+
+
+def _parse_args(argv: list[str]) -> tuple[int | None, list[str]]:
+    if len(argv) >= 2 and argv[0] == "--report-fd":
+        try:
+            fd = int(argv[1])
+        except ValueError:
+            return None, []
+        # The command must not inherit it (``posix_spawn`` passes on every
+        # inheritable descriptor).
+        with contextlib.suppress(OSError):
+            os.set_inheritable(fd, False)
+        return fd, argv[2:]
+    return None, argv
+
+
 def main(argv: list[str]) -> None:
+    report_fd, argv = _parse_args(argv)
     if not argv:
-        sys.stderr.write("usage: subreaper.py ARGV...\n")
+        sys.stderr.write("usage: subreaper.py [--report-fd N] ARGV...\n")
         os._exit(2)
+    # Reset to the default in the command: what CPython ignores on its own
+    # (``SIGPIPE``, ``SIGXFSZ``), as ``restore_signals=True`` does, and the
+    # stop signals this wrapper handles. A stop signal ignored by whoever
+    # started the wrapper stays ignored here and in the command, as it would
+    # for a bare shell.
+    restore = [
+        sig for name in ("SIGPIPE", "SIGXFSZ") if (sig := getattr(signal, name, None)) is not None
+    ]
+    stop_signals = tuple(
+        sig
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+        if signal.getsignal(sig) is not signal.SIG_IGN
+    )
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
         # Nothing to sweep with; behave exactly like the bare command.
+        for sig in restore:
+            signal.signal(sig, signal.SIG_DFL)
+        if report_fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(report_fd)
         os.execvp(argv[0], argv)
 
     def on_signal(signum: int, _frame: object) -> None:
         raise _StopRequestedError(signum)
 
-    stop_signals = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
     for signum in stop_signals:
         signal.signal(signum, on_signal)
     try:
         try:
-            pid = os.posix_spawnp(argv[0], argv, _original_environ(), setsigdef=stop_signals)
+            pid = os.posix_spawnp(
+                argv[0], argv, _original_environ(), setsigdef=(*stop_signals, *restore)
+            )
         except OSError as exc:
             sys.stderr.write(f"{argv[0]}: {exc.strerror}\n")
             os._exit(127)
@@ -207,7 +266,7 @@ def main(argv: list[str]) -> None:
             reaped, status = os.waitpid(-1, 0)
             if reaped == pid:
                 break
-        sweep(SWEEP_GRACE_S)
+        _report(report_fd, sweep(SWEEP_GRACE_S))
     except _StopRequestedError as stop:
         for signum in stop_signals:
             signal.signal(signum, signal.SIG_IGN)
