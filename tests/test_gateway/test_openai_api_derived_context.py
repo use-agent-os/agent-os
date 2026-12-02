@@ -445,3 +445,16 @@ async def test_the_acp_harness_is_unavailable_to_api_turns_and_what_they_lead_to
     )
     assert acp_spawn.acp_drive_refusal(plain) is None
     acp_spawn.check_spawn_allowed(loosened, "claude", requester_ctx=plain)
+
+
+@pytest.mark.asyncio
+async def test_the_gateway_tool_is_unavailable_to_api_turns_and_what_they_lead_to() -> None:
+    for label, ctx in (await _api_derived_contexts()).items():
+        assert "gateway" in _resolved_with_scheduler(ctx).denied_tools, label
+        result = await _call(
+            ctx,
+            "gateway",
+            {"action": "config_get", "key": "gateway.http.chat_completions"},
+        )
+        assert result.is_error, (label, result.content)
+        assert json.loads(result.content)["error_class"] == "PolicyDenied", label

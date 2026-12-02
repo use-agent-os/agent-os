@@ -104,8 +104,11 @@ API_CALLER_KIND = CallerKind.API.value
 #: Denied to every API turn, and through the ceiling to its wakes and
 #: subagents: a cron job runs later outside the API's limits (it may write
 #: into the operator's main session and deliver to the operator's channels),
-#: and an ACP harness runs on the host with its own shell and file tools.
-API_DENIED_TOOLS = frozenset({"cron", "acp"})
+#: an ACP harness runs on the host with its own shell and file tools, and the
+#: ``gateway`` tool can restart the gateway (when
+#: ``[gateway_control] chat_restart`` is on) or read configuration with
+#: ``config_get``.
+API_DENIED_TOOLS = frozenset({"cron", "acp", "gateway"})
 API_TURN_AUTHORITY = ToolAuthority(
     caller_kind=API_CALLER_KIND, restricted=True, denied_tools=API_DENIED_TOOLS
 )
