@@ -489,7 +489,10 @@ class BackgroundCompletionManager:
 
         try:
             return await spawned_more_work(
-                parent_session_key, synthesis_task_id, task_runtime=task_runtime
+                parent_session_key,
+                synthesis_task_id,
+                task_runtime=task_runtime,
+                session_manager=self._session_manager,
             )
         except Exception:  # noqa: BLE001 - unknown: the chat is told, as with no work
             log.warning(
@@ -556,6 +559,8 @@ class BackgroundCompletionManager:
             return
 
         answer = stream_collector.text()
+        if not answer.strip():
+            answer = ""  # blank is no text
         if stream_collector.silent():
             answer = ""  # it chose to say nothing (``NO_REPLY``): not sent, not a failure
         elif not answer and not await self._wake_turn_handed_on(

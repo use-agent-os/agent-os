@@ -2625,20 +2625,29 @@ def _group_closed(parent_session_key: str, parent_task_id: str) -> bool:
     return _tracker.is_closed(parent_session_key, parent_task_id)
 
 
-async def spawned_more_work(parent_session_key: str, task_id: str, *, task_runtime: Any) -> bool:
+async def spawned_more_work(
+    parent_session_key: str, task_id: str, *, task_runtime: Any, session_manager: Any
+) -> bool:
     """Whether turn *task_id* left children whose results reach the chat later.
 
-    It yielded to a group of its own (a wake follows), a child of it still
-    runs (its notice or wake follows), or a notice for one is held until the
-    turn ended.
+    A child of it still runs (its notice or wake follows), a notice for one
+    is held until the turn ended, or it spawned any, by whatever tool
+    (``sessions_spawn``, an ACP run): the children's rows say so after they
+    ended and their notices went out, and after a restart. A group it yielded
+    to with no children is no work: no wake ever comes for it.
     """
     has_active_child = getattr(task_runtime, "has_active_child_of_task", None)
-    return (
-        _group_closed(parent_session_key, task_id)
-        or (callable(has_active_child) and has_active_child(task_id) is True)
-        or (parent_session_key, task_id) in _held_notices
-        or await _wake_row(parent_session_key, task_id) is not None
+    if (callable(has_active_child) and has_active_child(task_id) is True) or (
+        parent_session_key,
+        task_id,
+    ) in _held_notices:
+        return True
+    children = await _list_spawn_group_sessions(
+        parent_session_key=parent_session_key,
+        parent_task_id=task_id,
+        session_manager=session_manager,
     )
+    return bool(children)
 
 
 async def _group_closed_or_awaiting(

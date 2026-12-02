@@ -64,6 +64,7 @@ from agentos.gateway.subagent_announce import (
     PARENT_RECOVERING_REASON,
     PARENT_RECOVERY_EXPIRED_REASON,
     WAKE_UNDELIVERED_SOURCE,
+    _task_cancel_source,
     _tracker,
     announce_subagent_completion,
     deliver_pending_wake,
@@ -341,7 +342,7 @@ class _Rig:
         monkeypatch.setattr(sessions_tool, "_task_runtime", self.runtime)
         monkeypatch.setattr(sessions_tool, "_gateway_config", GatewayConfig())
 
-    async def ask(self, text: str, *, cron: bool = False) -> str:
+    async def ask(self, text: str, *, cron: bool = False, mode: str | None = None) -> str:
         if cron:
             envelope = RouteEnvelope(
                 source_kind=SourceKind.CRON,
@@ -363,7 +364,9 @@ class _Rig:
             # Your chat's session remembers where to answer (what a restart
             # still knows once the turn that came from the chat is gone).
             await self.manager.get_or_create(MAIN, last_channel="tg", last_to=CHAT)
-            handle = await self.runtime.enqueue(envelope, text, run_kind=run_kinds.CHANNEL_TURN)
+            handle = await self.runtime.enqueue(
+                envelope, text, mode=mode, run_kind=run_kinds.CHANNEL_TURN
+            )
         return handle.task_id
 
     async def close(self) -> None:
@@ -2300,8 +2303,10 @@ class _SlowParent:
     between. With *yields* main closes the group, and its wake turn answers
     with *wake_answer* (nothing at all when empty), unless *wake_does*
     ``delegates`` (spawns one more helper and yields, with no text; the next
-    wake answers), ``messages`` (answers with the message tool, no text) or
-    is ``silent`` (``NO_REPLY``). A helper answers at once,
+    wake answers), ``messages`` (answers with the message tool, no text), is
+    ``silent`` (``NO_REPLY``), ``yields_empty`` (yields with nothing spawned,
+    no text) or ``spawns`` (one more helper it does not yield to, no text;
+    its notice is the answer). A helper answers at once,
     fails at once (*helper_fails*), or works until ``gate`` opens
     (*helper_waits*).
     """
@@ -2329,6 +2334,7 @@ class _SlowParent:
         self.roles: dict[str, str] = {MAIN: "main"}
         self.go_on = asyncio.Event()
         self.gate = asyncio.Event()
+        self.wake_spawned = asyncio.Event()
         self.turns: list[str] = []
 
     async def __call__(self, run: Any) -> None:
@@ -2358,6 +2364,30 @@ class _SlowParent:
                 spawned = json.loads(await sessions_tool.sessions_spawn(task="dig deeper"))
                 self.roles[spawned["session_key"]] = "helper"
                 await sessions_tool.sessions_yield()
+                reply = ""
+            elif self.turns.count(MAIN) == 2 and self.wake_does == "yields_empty":
+                # The spawn-then-yield habit, with nothing spawned this time.
+                await sessions_tool.sessions_yield()
+                reply = ""
+            elif self.turns.count(MAIN) == 2 and self.wake_does == "spawns":
+                # No ``sessions_spawn`` event in the stream (as for an ACP
+                # run): only the helper's own row says the turn spawned it.
+                spawned = json.loads(await sessions_tool.sessions_spawn(task="dig deeper"))
+                self.roles[spawned["session_key"]] = "helper"
+                self.helper_waits = True
+                self.wake_spawned.set()
+                reply = ""
+            elif self.turns.count(MAIN) == 2 and self.wake_does == "streams_spawn":
+                # The engine reports a successful ``sessions_spawn``; the turn's text is empty.
+                assert run.stream_event_sink is not None
+                await run.stream_event_sink(
+                    ToolResultEvent(
+                        tool_use_id="s1",
+                        tool_name="sessions_spawn",
+                        result='{"status": "accepted"}',
+                        arguments={"task": "dig deeper"},
+                    )
+                )
                 reply = ""
             elif self.turns.count(MAIN) == 2 and self.wake_does == "messages":
                 # The answer goes out through the message tool; the turn's text is empty.
@@ -2575,12 +2605,13 @@ async def test_a_yielded_group_sends_no_notice_once_the_in_memory_marks_are_gone
     assert len(await rig.completions_on(MAIN)) == 3
 
 
+@pytest.mark.parametrize("wake_answer", ["", " \n"], ids=["empty", "whitespace"])
 async def test_a_wake_turn_that_answers_nothing_tells_your_chat_in_fixed_words(
-    rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage
+    rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage, wake_answer: str
 ) -> None:
     """#4149: a wake turn that succeeds with no text must not leave your chat with nothing."""
     team = _SlowParent(
-        SessionManager(storage, inject_time_prefix=False), yields=True, wake_answer=""
+        SessionManager(storage, inject_time_prefix=False), yields=True, wake_answer=wake_answer
     )
     team.go_on.set()
     chat = _Chat()
@@ -2640,6 +2671,116 @@ async def test_a_wake_turn_that_answered_another_way_gets_no_notice(
     assert chat.sent == []
     (wake,) = [t for t in await rig.runtime.list(session_key=MAIN) if t.task_id != main_task]
     assert wake.status == "succeeded"
+
+
+async def test_a_wake_turn_that_yields_to_nothing_tells_your_chat_in_fixed_words(
+    rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    """The wake turn yields with nothing spawned and no text: no wake will follow."""
+    team = _SlowParent(
+        SessionManager(storage, inject_time_prefix=False), yields=True, wake_does="yields_empty"
+    )
+    team.go_on.set()
+    chat = _Chat()
+    rig = rigs(team, chat)
+    main_task = await rig.ask("look into the numbers")
+    await rig.runtime.wait(main_task, timeout=5)
+    await _until(lambda: bool(chat.sent), "your chat")
+    await _settled(rig)
+
+    assert chat.texts() == [WAKE_FAILED_NOTICE]
+    assert team.turns.count(MAIN) == 2
+    assert rig.announce_errors == []
+
+
+async def test_a_sessions_spawn_in_the_wake_turns_stream_counts_as_delegating(
+    rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    """The engine reported a successful ``sessions_spawn``: its results answer, not the notice."""
+    team = _SlowParent(
+        SessionManager(storage, inject_time_prefix=False), yields=True, wake_does="streams_spawn"
+    )
+    team.go_on.set()
+    chat = _Chat()
+    rig = rigs(team, chat)
+    main_task = await rig.ask("look into the numbers")
+    await rig.runtime.wait(main_task, timeout=5)
+    await _until(lambda: team.turns.count(MAIN) == 2, "the wake turn")
+    await _settled(rig)
+
+    assert chat.sent == []
+
+
+def _helper_notices(chat: _Chat) -> list[str]:
+    return [text for text in chat.texts() if text.startswith("Subagent ")]
+
+
+@pytest.mark.parametrize("ends", ["after the turn", "before the check"])
+async def test_a_helper_the_wake_turn_left_running_is_its_only_answer(
+    rigs: Callable[[Any, _Chat], _Rig],
+    storage: SessionStorage,
+    monkeypatch: pytest.MonkeyPatch,
+    ends: str,
+) -> None:
+    """The wake turn spawned a helper it does not wait for, with no text: its notice answers.
+
+    Nothing in the turn's stream names the spawn (as for an ACP run). The
+    helper still works when the turn ends, or has ended and told your chat
+    by the time the turn's empty answer is looked at.
+    """
+    team = _SlowParent(
+        SessionManager(storage, inject_time_prefix=False), yields=True, wake_does="spawns"
+    )
+    team.go_on.set()
+    chat = _Chat()
+    rig = rigs(team, chat)
+    if ends == "before the check":
+        handed_on = rig.completion._wake_turn_handed_on
+
+        async def _after_the_helper(*args: Any) -> bool:
+            team.gate.set()
+            await _until(lambda: bool(chat.sent), "the helper's notice")
+            return await handed_on(*args)
+
+        monkeypatch.setattr(rig.completion, "_wake_turn_handed_on", _after_the_helper)
+    main_task = await rig.ask("look into the numbers")
+    await rig.runtime.wait(main_task, timeout=5)
+    await team.wake_spawned.wait()
+    (wake,) = [t for t in await rig.runtime.list(session_key=MAIN) if t.task_id != main_task]
+    await rig.runtime.wait(wake.task_id, timeout=5)
+    await rig.completion.drain(timeout=5)
+    if ends == "after the turn":
+        assert chat.sent == []  # the helper still works: no notice that the answer is lost
+    team.gate.set()
+    await _until(lambda: bool(chat.sent), "your chat")
+    await _settled(rig)
+
+    assert len(chat.texts()) == 1, chat.texts()
+    (notice,) = _helper_notices(chat)
+    assert notice.endswith("HELPER-DONE: 42")
+    assert rig.announce_errors == []
+
+
+async def test_a_held_line_still_goes_when_your_next_message_replaces_the_turn(
+    rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    """Your next message interrupts main after its helper succeeded: the helper's line arrives."""
+    team = _SlowParent(SessionManager(storage, inject_time_prefix=False), yields=False)
+    chat = _Chat()
+    rig = rigs(team, chat)
+    main_task = await rig.ask("look into the numbers")
+    await _helpers_reported(rig)
+    assert chat.sent == []
+
+    await rig.ask("never mind, something else", mode="interrupt")
+    await _until(lambda: bool(chat.sent), "your chat")
+    await _settled(rig)
+
+    record = await rig.runtime.status(main_task)
+    assert (record.status, _task_cancel_source(record)) == ("cancelled", "queue_interrupt")
+    (notice,) = chat.texts()
+    assert notice.startswith("Subagent ") and notice.endswith("HELPER-DONE: 42")
+    assert rig.announce_errors == []
 
 
 async def test_a_wake_the_outbox_gives_up_on_tells_your_chat_in_fixed_words(
