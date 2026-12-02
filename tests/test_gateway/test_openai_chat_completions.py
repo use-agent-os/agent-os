@@ -1156,11 +1156,14 @@ async def test_a_throwaway_turn_leaves_no_memory_or_cron_job(tools_wired: Simple
     first = gw.model.calls[0]
     assert first["no_memory_capture"] is True
     assert {"cron", "memory", "memory_save", "memory_delete"} <= first["tool_context"].denied_tools
-    # A session that keeps its history may.
-    await gw.client.post("/v1/chat/completions", json=_body(user="keeper"))
+    # A session that keeps its history may write memory, but schedules no
+    # cron job either: a job would run later outside the API's limits.
+    *_, cron = await _api_turn_with_tools(gw, ("cron", {"action": "list"}), user="keeper")
+    assert json.loads(cron.content)["error_class"] == "PolicyDenied", cron.content
     second = gw.model.calls[1]
     assert second["no_memory_capture"] is False
-    assert "cron" not in second["tool_context"].denied_tools
+    assert "cron" in second["tool_context"].denied_tools
+    assert not {"memory", "memory_save", "memory_delete"} & second["tool_context"].denied_tools
 
 
 async def _async(value: bool) -> bool:

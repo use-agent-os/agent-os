@@ -101,11 +101,18 @@ API_CALLER_KIND = CallerKind.API.value
 #: ``process`` sees only its own session's processes, the session tools reach
 #: only its own session and the sessions it spawned, and the artifacts tool
 #: keeps local paths out of the reply.
-API_TURN_AUTHORITY = ToolAuthority(caller_kind=API_CALLER_KIND, restricted=True)
+#: Denied to every API turn, and through the ceiling to its wakes and
+#: subagents: a cron job runs later outside the API's limits (it may write
+#: into the operator's main session and deliver to the operator's channels),
+#: and an ACP harness runs on the host with its own shell and file tools.
+API_DENIED_TOOLS = frozenset({"cron", "acp"})
+API_TURN_AUTHORITY = ToolAuthority(
+    caller_kind=API_CALLER_KIND, restricted=True, denied_tools=API_DENIED_TOOLS
+)
 #: What a throwaway (stateless) turn may not do on top of that: nothing it
-#: does may outlive its session, so it schedules no cron job and writes no
-#: long-term memory (its automatic memory capture is off as well).
-STATELESS_DENIED_TOOLS = frozenset({"cron", "memory", "memory_save", "memory_delete"})
+#: does may outlive its session, so it writes no long-term memory (its
+#: automatic memory capture is off as well).
+STATELESS_DENIED_TOOLS = API_DENIED_TOOLS | frozenset({"memory", "memory_save", "memory_delete"})
 STATELESS_TURN_AUTHORITY = replace(API_TURN_AUTHORITY, denied_tools=STATELESS_DENIED_TOOLS)
 
 #: The key segment every session a client keeps here starts with, inside the
