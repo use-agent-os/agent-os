@@ -274,6 +274,28 @@ class AcpSessionManager:
                 **extra,
             )
 
+    def bind_permissions_from_origin(self, session_key: str, origin: dict[str, Any]) -> None:
+        """Bind ``session_key`` from what its row keeps (``permission_mode``,
+        ``attended``, ``requested_by``, written at spawn and by each follow-up).
+
+        Called at the start of every harness turn: the bridge's in-memory
+        binding ends with each turn (``SessionManager.finish`` drops a session's
+        registry entries) and with a restart. A row without these keys leaves
+        the bridge's defaults.
+        """
+        mode = origin.get("permission_mode")
+        attended = origin.get("attended")
+        requested = origin.get("requested_by")
+        requested_by: tuple[str, str] | None = None
+        if isinstance(requested, (list, tuple)) and len(requested) == 2:
+            requested_by = (str(requested[0]), str(requested[1]))
+        self.bind_permissions(
+            session_key,
+            permission_mode=mode if isinstance(mode, str) and mode else None,
+            interactive=attended if isinstance(attended, bool) else None,
+            requested_by=requested_by,
+        )
+
     def _forget_permissions(self, session_key: str) -> None:
         forget = getattr(self.permission_bridge, "forget_session", None)
         if callable(forget):

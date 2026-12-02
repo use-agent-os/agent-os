@@ -395,6 +395,9 @@ async def _projected_turn_stream(
         return
     spec = admitted
     assert manager is not None  # _admit_turn refuses without a usable manager
+    # Who answers this turn's permission prompts, and in which mode: from the row,
+    # since the bridge's own binding ends with every turn and with a restart.
+    manager.bind_permissions_from_origin(session_key, origin)
 
     delivery = (
         getattr(acp_config, "stream_delivery", DEFAULT_STREAM_DELIVERY)

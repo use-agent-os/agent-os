@@ -135,7 +135,7 @@ def test_admission_reads_limit_live_from_config() -> None:
     assert AcpAdmission(limit=3).limit == 3
 
 
-def test_the_suggested_command_parses_and_keeps_the_agents_already_listed() -> None:
+def test_the_suggested_command_parses_and_shows_no_other_agents() -> None:
     import re
 
     from agentos.acp.policy import unattended_fix_hint
@@ -148,6 +148,7 @@ def test_the_suggested_command_parses_and_keeps_the_agents_already_listed() -> N
 
     assert value is not None
     parsed = _parse_config_value(value.group(1))
-    assert parsed == {"coder": "deny-all", "researcher": "approve-all"}
+    assert parsed == {"researcher": "approve-all"}
+    assert "coder" not in hint and "keep any agents already listed" in hint
     validated = GatewayConfig.model_validate({"acp": {"agent_permission_modes": parsed}})
     assert validated.acp.agent_permission_modes == parsed

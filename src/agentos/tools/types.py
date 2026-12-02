@@ -61,6 +61,9 @@ class ToolAuthority:
     sandboxed: bool = False
     workspace_lockdown: bool = False
     write_deny_globs: tuple[str, ...] = ()
+    #: Set when the creator was a turn you started yourself (``authority.operator_root``):
+    #: a random id the gateway holds in memory, never a claim read on its own.
+    root_token: str | None = None
 
 
 @dataclass(frozen=True)

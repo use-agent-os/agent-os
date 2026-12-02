@@ -388,8 +388,10 @@ Each prompt names the agent that asked and its harness session, for example
 agent:researcher:subagent:…; harness session agent:researcher:acp:…)`. An
 unanswered prompt is rejected after `approval_timeout_s`. Who started the chain
 is recorded by the gateway when each child is spawned, never read from anything
-a model writes; a child the gateway lost track of (after a restart) counts as
-unattended. Sandboxed, workspace-locked and tool-restricted requesters stay
+a model writes. A turn someone else queues on one of your subagents (a scheduled
+job, a channel, another session) does not count as yours, and after a restart a
+child spawned before it counts as unattended. A harness's follow-ups keep the
+mode it was spawned with; who answers them depends on who sends them. Sandboxed, workspace-locked and tool-restricted requesters stay
 refused as before (`sandboxed_requester`, `restricted_requester`).
 
 **Per-agent mode.** To let one agent's harnesses edit and run commands without

@@ -235,18 +235,18 @@ def unattended_fix_hint(config: AcpConfig, owner_agent: str | None) -> str:
     """What makes a harness work when nobody can answer its prompts.
 
     Shown by the spawn refusal and by the bridge when a prompt cannot be
-    answered. ``config set`` replaces the whole table, so the suggested value
-    keeps the agents already listed.
+    answered. Other agents' entries are not repeated here (the text reaches the
+    model and the chat); the hint says to keep them.
     """
-    existing = dict(getattr(config, "agent_permission_modes", None) or {})
     agent = owner_agent or "<agent id>"
-    value = _toml_inline_table({**existing, agent: "approve-all"})
+    value = _toml_inline_table({agent: "approve-all"})
     return (
         "To make it work, start the work yourself from the console or your own direct "
         "message (the harness's prompts then come to you), or ask the gateway owner to let "
         f"the harnesses of agent {agent!r} work without asking: "
-        f"`agentos config set acp.agent_permission_modes '{value}'` (then spawn with "
-        "worktree=true or a cwd under [acp].allowed_cwds). That key is held for the gateway "
+        f"`agentos config set acp.agent_permission_modes '{value}'` (the value replaces the "
+        "whole table, so keep any agents already listed; then spawn with worktree=true or a "
+        "cwd under [acp].allowed_cwds). That key is held for the gateway "
         "owner: an agent cannot set it, and an edit of the config file applies only after "
         "`agentos config reload`."
     )

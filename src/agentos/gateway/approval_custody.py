@@ -45,7 +45,7 @@ import structlog
 
 from agentos.gateway.session_index import SessionIndex, get_session_index
 from agentos.session.keys import is_child_session_key
-from agentos.tools.types import ToolContext, TurnRequester
+from agentos.tools.types import TurnRequester
 
 log = structlog.get_logger(__name__)
 
@@ -72,8 +72,6 @@ Requester = TurnRequester
 _MAX_RECORDS = 4096
 _PROMPT_REQUESTERS: OrderedDict[str, Requester | None] = OrderedDict()
 _CHILD_REQUESTERS: OrderedDict[str, Requester | None] = OrderedDict()
-#: child session -> (its chain's root, the session that spawned it) (:func:`operator_root`).
-_OPERATOR_ROOTS: OrderedDict[str, tuple[str, str]] = OrderedDict()
 #: approval id -> the (channel entry, chat) pairs its Approve / Deny buttons were sent to.
 _PROMPT_CHATS: OrderedDict[str, frozenset[tuple[str, str]]] = OrderedDict()
 #: approval id -> (channel entry, chat, sender) of a prompt sent in a proven 1:1 DM.
@@ -122,64 +120,6 @@ def note_child_requester(child_key: str, parent_key: str, requester: Requester |
 def child_requester(child_key: str) -> Requester | None:
     """Who the spawning turn of ``child_key`` was from (None: not on record)."""
     return _CHILD_REQUESTERS.get(child_key)
-
-
-#: A chain you started yourself (:func:`operator_root`): at the console (Web, desktop or
-#: CLI), or in your own direct message.
-CONSOLE_ROOT = "console"
-OWNER_DM_ROOT = "owner_dm"
-
-
-def operator_root(ctx: ToolContext | None) -> str | None:
-    """How *ctx*'s chain started, when you started it yourself; ``None`` otherwise.
-
-    :data:`CONSOLE_ROOT` for an interactive console, desktop or CLI turn that speaks
-    for the operator (``authority.operator_caller``: no ceiling, or one captured from
-    the operator), the same turn whose own harness prompts already go to the approval
-    queue. The browser console on loopback is ``unbound`` and has no
-    ``operator_origin``, yet it is yours (``rpc_approvals.require_human``); a turn a
-    channel, an API request or a subagent queued on a console session carries that
-    caller's ceiling and is not. :data:`OWNER_DM_ROOT` for your own direct message
-    (``authority.owner_dm``). A
-    subagent has the root recorded when it was spawned (:func:`note_child_operator_root`),
-    and only while it runs under the ceiling of the session that spawned it, so a turn
-    another session queued on it does not count. Nothing a model writes is read here.
-    Work an OpenAI-compatible API turn started, a scheduled run and everything under
-    it, a channel turn that is not your own DM, and any child after a restart (the
-    record is in memory) have no root.
-    """
-    from agentos.tools.authority import api_restricted, operator_caller, owner_dm
-    from agentos.tools.types import CallerKind, InteractionMode
-
-    if ctx is None or api_restricted(ctx) or ctx.scheduled_run:
-        return None
-    if owner_dm(ctx):
-        return OWNER_DM_ROOT
-    if ctx.caller_kind in (CallerKind.WEB, CallerKind.CLI):
-        if ctx.interaction_mode is InteractionMode.INTERACTIVE and operator_caller(ctx):
-            return CONSOLE_ROOT
-        return None
-    if ctx.caller_kind is CallerKind.SUBAGENT and ctx.session_key:
-        record = _OPERATOR_ROOTS.get(ctx.session_key)
-        ceiling = ctx.authority_ceiling
-        if record is not None and ceiling is not None and ceiling.session_key == record[1]:
-            return record[0]
-    return None
-
-
-def note_child_operator_root(child_key: str, parent_key: str, ctx: ToolContext | None) -> None:
-    """Record, at spawn time, that ``child_key`` belongs to a chain you started yourself.
-
-    Recorded only when the spawning turn (*ctx*, running on *parent_key*) has a root
-    (:func:`operator_root`); a child's child inherits it the same way.
-    """
-    if not child_key:
-        return
-    root = operator_root(ctx) if ctx is not None and ctx.session_key == parent_key else None
-    if root is None:
-        _OPERATOR_ROOTS.pop(child_key, None)
-    else:
-        _remember(_OPERATOR_ROOTS, child_key, (root, parent_key))
 
 
 def record_prompt_requester(approval_id: str, requester: Requester | None) -> None:
@@ -540,8 +480,6 @@ def log_custody_refusal(decision: CustodyDecision, *, channel: str, approval_id:
 
 __all__ = [
     "ALLOW_SESSION_ACTION",
-    "CONSOLE_ROOT",
-    "OWNER_DM_ROOT",
     "ChannelKey",
     "CustodyDecision",
     "Requester",
@@ -551,10 +489,8 @@ __all__ = [
     "display_name",
     "forget_owner_dm_prompts",
     "has_setup_approvers",
-    "note_child_operator_root",
     "note_child_requester",
     "offers_session_grant",
-    "operator_root",
     "parse_approval_press",
     "press_outcome_text",
     "prompt_requester",

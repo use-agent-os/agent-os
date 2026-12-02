@@ -31,13 +31,16 @@ elevation bounds and are not refused for the missing fields.
 from __future__ import annotations
 
 import contextlib
+import secrets
+import threading
+from collections import OrderedDict
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from typing import Any
 
 import structlog
 
-from agentos.tools.types import CallerKind, ToolAuthority, ToolContext
+from agentos.tools.types import CallerKind, InteractionMode, ToolAuthority, ToolContext
 
 log = structlog.get_logger(__name__)
 
@@ -322,6 +325,63 @@ def narrow_authority(first: ToolAuthority, second: ToolAuthority | None) -> Tool
     )
 
 
+#: A chain you started yourself (:func:`operator_root`): at the console (Web, desktop or
+#: CLI), or in your own direct message.
+CONSOLE_ROOT = "console"
+OWNER_DM_ROOT = "owner_dm"
+
+_ROOT_TOKENS_MAX = 16384
+#: root token -> the root of the turn whose ceiling carries it. In memory only: a
+#: token is unguessable, so one written into route metadata by anyone else matches
+#: nothing, and after a restart no derived work has a root.
+_ROOT_TOKENS: OrderedDict[str, str] = OrderedDict()
+_ROOT_TOKENS_LOCK = threading.Lock()
+
+
+def operator_root(ctx: ToolContext | None) -> str | None:
+    """How *ctx*'s chain started, when you started it yourself; ``None`` otherwise.
+
+    :data:`CONSOLE_ROOT` for an interactive console, desktop or CLI turn that speaks
+    for the operator (:func:`operator_caller`), the same turn whose own harness prompts
+    already go to the approval queue. The browser console on loopback is ``unbound``
+    and has no ``operator_origin``, yet it is yours (``rpc_approvals.require_human``).
+    :data:`OWNER_DM_ROOT` for your own direct message (:func:`owner_dm`). Work such a
+    turn starts (a subagent, its wakes, its own children) inherits the root through
+    the ceiling's ``root_token``, captured from that very turn: a turn a cron job, a
+    channel, an API request or any other caller queued on a subagent or a console
+    session carries that caller's ceiling, and no root. Nothing a model writes is read.
+    """
+    if ctx is None or api_restricted(ctx) or ctx.scheduled_run:
+        return None
+    if owner_dm(ctx):
+        return OWNER_DM_ROOT
+    if ctx.caller_kind in _OPERATOR_CALLERS:
+        if ctx.interaction_mode is InteractionMode.INTERACTIVE and operator_caller(ctx):
+            return CONSOLE_ROOT
+        return None
+    ceiling = ctx.authority_ceiling
+    if ctx.caller_kind is CallerKind.SUBAGENT and ceiling is not None and ceiling.root_token:
+        with _ROOT_TOKENS_LOCK:
+            root = _ROOT_TOKENS.get(ceiling.root_token)
+            if root is not None:
+                _ROOT_TOKENS.move_to_end(ceiling.root_token)
+        return root
+    return None
+
+
+def _root_token_for(ctx: ToolContext) -> str | None:
+    """A fresh token standing for *ctx*'s root, or ``None`` when it has none."""
+    root = operator_root(ctx)
+    if root is None:
+        return None
+    token = secrets.token_hex(16)
+    with _ROOT_TOKENS_LOCK:
+        _ROOT_TOKENS[token] = root
+        while len(_ROOT_TOKENS) > _ROOT_TOKENS_MAX:
+            _ROOT_TOKENS.popitem(last=False)
+    return token
+
+
 def authority_from_context(ctx: ToolContext | None) -> ToolAuthority | None:
     """Capture *ctx*'s effective authority as a ceiling for work it starts."""
     if ctx is None:
@@ -335,6 +395,7 @@ def authority_from_context(ctx: ToolContext | None) -> ToolAuthority | None:
         agent_id=ctx.agent_id,
         session_key=ctx.session_key,
         sandboxed=turn_sandboxed(ctx),
+        root_token=_root_token_for(ctx),
         workspace_lockdown=ctx.workspace_lockdown,
         write_deny_globs=_union_globs(ctx.workspace_write_deny_globs),
     )
@@ -355,6 +416,7 @@ def authority_to_metadata(authority: ToolAuthority) -> dict[str, Any]:
         "caller_kind": authority.caller_kind,
         "agent_id": authority.agent_id,
         "session_key": authority.session_key,
+        "root_token": authority.root_token,
         "sandboxed": authority.sandboxed,
         "workspace_lockdown": authority.workspace_lockdown,
         "write_deny_globs": list(authority.write_deny_globs),
@@ -408,6 +470,7 @@ def authority_from_metadata(metadata: object) -> ToolAuthority | None:
         caller_kind=_opt_str("caller_kind"),
         agent_id=_opt_str("agent_id"),
         session_key=_opt_str("session_key"),
+        root_token=_opt_str("root_token"),
         sandboxed=sandboxed if isinstance(sandboxed, bool) else True,
         workspace_lockdown=lockdown if isinstance(lockdown, bool) else True,
         write_deny_globs=_union_globs(globs_raw),
@@ -444,6 +507,8 @@ def apply_authority_ceiling(ctx: ToolContext) -> ToolContext:
 
 __all__ = [
     "AUTHORITY_METADATA_KEY",
+    "CONSOLE_ROOT",
+    "OWNER_DM_ROOT",
     "OWNER_DM_REQUESTER",
     "apply_authority_ceiling",
     "authority_from_context",
@@ -454,6 +519,7 @@ __all__ = [
     "context_elevated",
     "narrow_authority",
     "operator_caller",
+    "operator_root",
     "owner_dm",
     "sandbox_required",
     "sandbox_requirement_unmet",

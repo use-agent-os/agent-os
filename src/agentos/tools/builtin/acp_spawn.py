@@ -27,11 +27,11 @@ from agentos import run_kinds
 from agentos.acp.registry import get_harness, normalize_agent_id
 from agentos.acp.types import AcpAgentNotAllowedError, AcpError
 from agentos.gateway.acp_wiring import acp_config_of, acp_state_dir
-from agentos.gateway.approval_custody import note_child_requester, operator_root
+from agentos.gateway.approval_custody import note_child_requester
 from agentos.session.keys import build_acp_session_key, is_acp_key, parse_agent_id
 from agentos.session.keys import normalize_agent_id as normalize_owner_agent_id
 from agentos.tools import output_schema as output_schema_mod
-from agentos.tools.authority import api_restricted
+from agentos.tools.authority import api_restricted, operator_root
 from agentos.tools.types import (
     CallerKind,
     SafeToolError,
@@ -96,7 +96,7 @@ def check_spawn_allowed(
     The local launch rules run first (an unknown harness id is refused even
     if it is allow-listed), then the policy module, then the sandbox check the
     policy module cannot see (whether the turn's own commands run sandboxed).
-    A subagent in a chain you started yourself (``approval_custody.operator_root``)
+    A subagent in a chain you started yourself (``authority.operator_root``)
     counts as attended: its harness's prompts come to you.
     """
     from agentos.acp.policy import check_spawn_allowed as policy_check_spawn_allowed
@@ -548,6 +548,10 @@ async def spawn_acp_session(
         "parent_session_key": parent_session_key,
         "parent_task_id": parent_task_id,
         "task": task,
+        # Kept on the row and bound at the start of every harness turn (after a
+        # restart too): the mode fixed now, and who answers the prompts.
+        "permission_mode": session_permission_mode,
+        **harness_binding(ctx, owner_key),
     }
     if harness_mode:
         origin["harness_mode"] = harness_mode
@@ -597,14 +601,7 @@ async def spawn_acp_session(
     # The spawning turn's context decides whether an operator can answer the
     # harness's permission prompts (cron / channel automation cannot); a subagent
     # in a chain you started yourself sends them to you.
-    from_subagent = ctx is not None and ctx.caller_kind is CallerKind.SUBAGENT
-    manager.bind_permissions(
-        session_key,
-        permission_mode=session_permission_mode,
-        requester_ctx=ctx,
-        interactive=True if operator_root(ctx) is not None else None,
-        requested_by=(owner_key, parent_session_key) if from_subagent else None,
-    )
+    manager.bind_permissions_from_origin(session_key, origin)
     envelope = build_subagent_route_envelope(
         session_key=session_key,
         parent_session_key=parent_session_key,
@@ -655,6 +652,27 @@ async def spawn_acp_session(
     payload["stop"] = f'subagents(action="kill", session_key="{session_key}")'
     await _load_subagents_tool()
     return json.dumps(payload)
+
+
+def harness_binding(ctx: Any, owner_agent: str) -> dict[str, Any]:
+    """Who answers a harness turn's permission prompts, as kept in the row's origin.
+
+    ``attended``: the sender is an operator's turn, or a subagent in a chain you
+    started yourself (``authority.operator_root``); ``False`` for automation
+    nobody watches; ``None`` (bridge default) for a caller with no tool context.
+    ``requested_by``: the subagent that asked, named in the prompts. Written at
+    spawn and again by every follow-up, so a later sender never inherits it.
+    """
+    from agentos.acp.policy import is_unattended_ctx
+
+    if not isinstance(ctx, ToolContext):
+        return {"attended": None, "requested_by": None}
+    attended = operator_root(ctx) is not None or not is_unattended_ctx(ctx)
+    from_subagent = ctx.caller_kind is CallerKind.SUBAGENT and bool(ctx.session_key)
+    return {
+        "attended": attended,
+        "requested_by": [owner_agent, str(ctx.session_key)] if from_subagent else None,
+    }
 
 
 async def _load_subagents_tool() -> None:
@@ -721,6 +739,12 @@ async def send_to_acp_session(
     runtime = sessions_tool._get_task_runtime()
 
     ctx = current_tool_context.get()
+    # This sender decides who answers the follow-up's prompts (bound at turn start).
+    owner = normalize_owner_agent_id(
+        str(_field(session, "agent_id") or parse_agent_id(session_key))
+    )
+    if ctx is not None:
+        origin.update(harness_binding(ctx, owner))
     changes: dict[str, Any] = {}
     parent_key = origin.get("parent_session_key") or _field(session, "spawned_by")
     if ctx is not None and ctx.session_key and ctx.session_key == parent_key and ctx.task_id:

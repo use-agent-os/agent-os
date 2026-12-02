@@ -649,7 +649,8 @@ FIX = (
     "message (the harness's prompts then come to you), or ask the gateway owner to let "
     "the harnesses of agent 'researcher' work without asking: "
     "`agentos config set acp.agent_permission_modes '{ researcher = \"approve-all\" }'` "
-    "(then spawn with worktree=true or a cwd under [acp].allowed_cwds). That key is held "
+    "(the value replaces the whole table, so keep any agents already listed; then spawn "
+    "with worktree=true or a cwd under [acp].allowed_cwds). That key is held "
     "for the gateway owner: an agent cannot set it, and an edit of the config file applies "
     "only after `agentos config reload`."
 )
@@ -713,8 +714,7 @@ async def test_the_bridge_says_the_same_when_a_prompt_cannot_be_answered(tmp_pat
 
 async def test_a_turn_another_session_queued_on_your_subagent_is_not_yours(team: Team) -> None:
     """The record holds only under the ceiling of the session that spawned the child."""
-    from agentos.gateway.approval_custody import operator_root
-    from agentos.tools.authority import authority_from_context
+    from agentos.tools.authority import authority_from_context, operator_root
 
     researcher, _ = await _console_subagent(team)
     own = team.turns.contexts[researcher]
@@ -774,3 +774,81 @@ async def test_the_unproved_browser_console_on_loopback_is_still_yours(team: Tea
     row = await team.pending()
     team.queue.resolve(row["id"], True, resolved_by="operator")
     await team.settle(lambda: team.harness.decisions == ["allow_once"])
+
+
+async def test_a_turn_someone_else_ran_on_the_parent_session_does_not_count(team: Team) -> None:
+    """A job (or any caller) running on your console session that messages your
+    subagent hands it the job's ceiling: same parent session, but not your turn."""
+    from agentos.tools.authority import authority_from_context, operator_root
+
+    researcher, _ = await _console_subagent(team)
+    own = team.turns.contexts[researcher]
+    job_on_main = ToolContext(
+        caller_kind=CallerKind.CRON,
+        interaction_mode=InteractionMode.UNATTENDED,
+        agent_id="main",
+        session_key=PARENT_KEY,
+    )
+    ceiling = authority_from_context(job_on_main)
+    assert ceiling is not None and ceiling.session_key == PARENT_KEY
+    sent = ToolContext(
+        caller_kind=CallerKind.SUBAGENT,
+        interaction_mode=InteractionMode.UNATTENDED,
+        agent_id="researcher",
+        session_key=researcher,
+        task_id="task-sent",
+        workspace_dir=own.workspace_dir,
+        authority_ceiling=ceiling,
+    )
+
+    assert operator_root(sent) is None
+    token = current_tool_context.set(sent)
+    try:
+        out = await _try_spawn(runtime="acp", acp_agent="claude", task="x")
+    finally:
+        current_tool_context.reset(token)
+    assert out.startswith("ERROR: ACP_AGENT_NOT_ALLOWED") and "unattended" in out
+
+
+async def test_a_follow_up_after_a_restart_keeps_the_spawns_mode(team: Team) -> None:
+    """The mode fixed at spawn is kept on the row and bound again for a follow-up."""
+    researcher, out = await _team_spawn(team, permission_mode="deny-all")
+    harness_key = _ok(out)["session_key"]
+    await team.settle(lambda: team.harness.decisions == ["reject_once"])
+    # A restart: the bridge forgets every session it had bound.
+    fresh = ApprovalQueuePermissionBridge(team.rig.config.acp, queue=team.queue)
+    team.harness.bridge = fresh
+    team.rig.manager.permission_bridge = fresh
+
+    token = current_tool_context.set(team.turns.contexts[researcher])
+    try:
+        sent = await sessions_tool.sessions_send(session_key=harness_key, message="again")
+    finally:
+        current_tool_context.reset(token)
+
+    assert json.loads(sent)["status"] == "queued"
+    await team.settle(lambda: team.harness.decisions == ["reject_once", "reject_once"])
+    assert team.queue.list_pending("acp") == []
+    await team.rig.task_runtime.wait(json.loads(sent)["task_id"], timeout=5)
+
+
+def test_a_root_token_the_gateway_did_not_issue_counts_for_nothing() -> None:
+    """Route metadata may be partly caller-supplied: a token must match one in memory."""
+    from agentos.tools.authority import (
+        AUTHORITY_METADATA_KEY,
+        authority_from_metadata,
+        operator_root,
+    )
+
+    forged = authority_from_metadata(
+        {AUTHORITY_METADATA_KEY: {"denied_tools": [], "root_token": "0" * 32}}
+    )
+    ctx = ToolContext(
+        caller_kind=CallerKind.SUBAGENT,
+        interaction_mode=InteractionMode.UNATTENDED,
+        session_key="agent:researcher:subagent:ab12cd34",
+        authority_ceiling=forged,
+    )
+
+    assert forged is not None and forged.root_token == "0" * 32
+    assert operator_root(ctx) is None
