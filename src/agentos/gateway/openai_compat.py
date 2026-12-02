@@ -31,7 +31,8 @@ endpoint") can then drive an AgentOS agent with the gateway token.
   Windows have no peer-process check.
 * Limits: ``max_body_bytes`` on the declared length and on the bytes that
   actually arrive (chunked bodies included), ``read_timeout_s`` for the body
-  to arrive. The shared rate limit, auth and CORS middleware apply as to
+  to arrive, ``max_concurrent_completions`` requests in flight gateway-wide
+  (``429`` past it). The shared rate limit, auth and CORS middleware apply as to
   every other route.
 * ``stream: true`` is refused with ``400`` until streaming lands.
 
@@ -565,9 +566,33 @@ def register_openai_compat_routes(
             return _internal(exc).response()
         return JSONResponse(models_payload(ids, int(time.time())))
 
+    in_flight = 0
+
     async def completions(request: Request) -> JSONResponse:
+        nonlocal in_flight
         try:
             ctx = admit(request)
+            http = config.gateway.http
+            if in_flight >= http.max_concurrent_completions:
+                raise OpenAIError(
+                    429,
+                    f"Too many completions in flight (max {http.max_concurrent_completions}); "
+                    "retry later",
+                    type_="rate_limit_error",
+                    openai_code="rate_limit_exceeded",
+                )
+        except OpenAIError as exc:
+            return exc.response()
+        except Exception as exc:  # noqa: BLE001 - logged redacted, answered generically
+            return _internal(exc).response()
+        in_flight += 1
+        try:
+            return await _completion(ctx, request)
+        finally:
+            in_flight -= 1
+
+    async def _completion(ctx: Any, request: Request) -> JSONResponse:
+        try:
             http = config.gateway.http
             raw = await read_bounded_body(
                 request, limit=http.max_body_bytes, timeout_s=http.read_timeout_s

@@ -2857,7 +2857,9 @@ class GatewayHttpConfig(BaseModel):
     /v1/chat/completions`` at startup (off by default; ``gateway.openai_compat``).
     The gateway token then drives every agent through them. ``max_body_bytes``
     caps a request body, declared or chunked; ``read_timeout_s`` is how long
-    the body may take to arrive (not how long the turn may run).
+    the body may take to arrive (not how long the turn may run);
+    ``max_concurrent_completions`` is how many completion requests may be in
+    flight at once, gateway-wide (one more is ``429``).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -2865,6 +2867,7 @@ class GatewayHttpConfig(BaseModel):
     chat_completions: bool = False
     max_body_bytes: int = Field(default=20 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024)
     read_timeout_s: float = Field(default=60.0, gt=0, le=600)
+    max_concurrent_completions: int = Field(default=8, ge=1, le=256)
 
 
 class GatewayServeConfig(BaseModel):

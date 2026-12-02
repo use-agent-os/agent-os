@@ -22,7 +22,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   waiting, and approvals, setup changes and trades still wait for you. An agent's token,
   its own process (Linux) and any local caller while an agent's shell runs are refused
   with `403`. Bodies are capped at `max_body_bytes` (20 MiB, chunked too) and
-  must arrive within `read_timeout_s` (60 s); errors use OpenAI's shape with keys and
+  must arrive within `read_timeout_s` (60 s); at most `max_concurrent_completions` (8)
+  requests are in flight at once, then `429`; errors use OpenAI's shape with keys and
   local paths removed. With `auth.mode = "none"` the gateway refuses to start the
   endpoints unless it is loopback-only with no `public_origin`. `stream: true` answers
   `400` until streaming lands. See

@@ -1138,3 +1138,78 @@ async def _async_not_in(key: str, gw: SimpleNamespace) -> bool:
 
 async def _async_empty(gw: SimpleNamespace) -> bool:
     return await _throwaway_keys(gw.storage) == []
+
+
+# ── Limits on what a request may hold ────────────────────────────────────────
+
+
+async def test_completions_in_flight_are_capped(storage: SessionStorage) -> None:
+    gateway = await _gateway(storage, _config(max_concurrent_completions=1))
+    gateway.model.block = asyncio.Event()
+    try:
+        first = asyncio.ensure_future(
+            gateway.client.post("/v1/chat/completions", json=_body(user="a"))
+        )
+        await _until(lambda: _async(len(gateway.model.calls) == 1))
+        second = await gateway.client.post("/v1/chat/completions", json=_body(user="b"))
+        assert second.status_code == 429, second.text
+        error = second.json()["error"]
+        assert error["type"] == "rate_limit_error"
+        assert error["code"] == "rate_limit_exceeded"
+        assert len(gateway.model.calls) == 1
+        gateway.model.block.set()
+        assert (await first).status_code == 200
+        # The slot is free again.
+        third = await gateway.client.post("/v1/chat/completions", json=_body(user="b"))
+        assert third.status_code == 200, third.text
+    finally:
+        await gateway.client.aclose()
+        await gateway.runtime.shutdown()
+
+
+async def test_a_sandbox_approval_in_an_api_turn_is_refused_at_once(tmp_path: Path) -> None:
+    # With the sandbox on, a command whose level needs approval waits inline on the
+    # approval queue (``sandbox.governance.ApprovalGate``). Nobody in an API
+    # request can answer, so it is refused instead of holding the request.
+    from dataclasses import replace
+
+    from agentos.sandbox.config import SandboxSettings
+    from agentos.sandbox.governance import ApprovalGate, DenialResult
+    from agentos.sandbox.policy import build_policy
+    from agentos.sandbox.types import SandboxRequest, SecurityLevel
+    from agentos.tools.types import ToolContext, current_tool_context
+
+    class _Queue:
+        def __init__(self) -> None:
+            self.requests: list[dict[str, Any]] = []
+
+        def request(self, namespace: str = "exec", params: dict | None = None) -> str:
+            self.requests.append(params or {})
+            return "a1"
+
+        async def wait(self, approval_id: str, timeout: float | None = None) -> bool:
+            await asyncio.sleep(timeout or 0)
+            return False
+
+        def resolve(self, approval_id: str, approved: bool) -> None:
+            return None
+
+    policy = replace(
+        build_policy(SecurityLevel.STRICT, "shell.exec", tmp_path, SandboxSettings()),
+        require_approval=True,
+    )
+    request = SandboxRequest(
+        argv=("rm", "x"), cwd=tmp_path, action_kind="shell.exec", policy=policy
+    )
+    queue = _Queue()
+    gate = ApprovalGate(queue, timeout=30)
+    token = current_tool_context.set(
+        ToolContext(caller_kind=CallerKind.API, session_key="agent:main:openai:x")
+    )
+    try:
+        decision = await asyncio.wait_for(gate.gate(request, policy, session_id="s"), 2)
+    finally:
+        current_tool_context.reset(token)
+    assert isinstance(decision, DenialResult)
+    assert "requires human approval" in decision.message
+    assert queue.requests == []

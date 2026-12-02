@@ -412,10 +412,13 @@ whatever the request presents (the desktop's operator secret included). It
 runs in the API's own route (source and caller kind `api`, never the
 console's `web`), records `api` as who asked, and is restricted:
 
-- **Host commands** run without elevation. One that needs an approval is
-  refused at once ("requires human approval"): nobody in the HTTP request
-  can approve it, the turn cannot approve it itself, and the request never
-  waits on a prompt in the console. The agent answers without running it.
+- **Host commands** run without elevation. One that needs an approval (a
+  warned command, one the sandbox level gates, a patch outside the
+  workspace, a flow over its cost limit) is refused at once ("requires human
+  approval"): nobody in the HTTP request can approve it, the turn cannot
+  approve it itself (an `approval_id` it passes is not accepted), and the
+  request never waits on a prompt in the console. The agent answers
+  without running it.
 - **Background processes**: the `process` tool sees only the processes this
   turn's session started, never the operator's or another session's.
 - **Other sessions**: `sessions_send`, `sessions_history`, `sessions_list`
@@ -465,6 +468,7 @@ with credentials and local paths removed from `message`:
 | `404` | `model_not_found` | `model` names no enabled agent. |
 | `408` | `request_timeout` | The body did not arrive within `read_timeout_s` (60 s). |
 | `413` | `request_too_large` | The body is over `max_body_bytes` (20 MiB), declared or streamed. |
+| `429` | `rate_limit_exceeded` | More than `max_concurrent_completions` (8) completion requests in flight at once. |
 | `429` | `queue_full` | The session's queue is full. The shared rate limit (`[rate_limit]`, by transport peer, never by `X-Forwarded-For` from an untrusted peer) answers `429` too, with the gateway's own body. |
 | `500` | `turn_failed`, … | The agent's turn failed or was cancelled. |
 | `504` | `timeout` | No answer within 15 minutes. |
