@@ -7,15 +7,23 @@ child is killed, so a timed-out ``communicate()`` followed by a second
 reads both pipes in tasks of their own, stops the process through the
 caller's ``terminate`` on timeout, gives the readers a short bounded drain and
 then cancels them, whatever still holds the pipes.
+
+With a ``cap`` the readers keep at most that many bytes per pipe and count
+the rest without holding it, so a command that prints gigabytes costs the
+gateway no more memory than the cap. :func:`read_file_capped` does the same
+for output a command wrote to a file, and :func:`truncation_marker` is the
+line every capped surface appends so the model knows output is missing.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
+import signal
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol, cast
 
 #: How long the readers may keep draining after a timed-out process is gone.
 DRAIN_GRACE_S = 0.25
@@ -46,7 +54,38 @@ class CapturedStream:
             self.feed(chunk)
 
     def text(self) -> str:
-        return bytes(self.data).decode("utf-8", errors="replace")
+        return self.data.decode("utf-8", errors="replace")
+
+    def text_with_marker(self) -> str:
+        """The kept text, followed by :func:`truncation_marker` if any was dropped."""
+        text = self.text()
+        if self.truncated:
+            text += truncation_marker(len(self.data), self.dropped)
+        return text
+
+
+def truncation_marker(kept: int, dropped: int) -> str:
+    return f"\n[output truncated: kept the first {kept:,} bytes, {dropped:,} more not shown]"
+
+
+class _OutputFile(Protocol):
+    def flush(self) -> None: ...
+    def seek(self, offset: int, whence: int = ..., /) -> int: ...
+    def readinto(self, buffer: bytearray, /) -> int | None: ...
+
+
+def read_file_capped(file: _OutputFile, cap: int) -> CapturedStream:
+    """Read at most ``cap`` bytes from the start of ``file``; count the rest."""
+    file.flush()
+    size = file.seek(0, os.SEEK_END)
+    file.seek(0)
+    captured = CapturedStream(cap)
+    # Straight into the buffer: no second copy of up to ``cap`` bytes.
+    captured.data = bytearray(min(cap, size))
+    read = file.readinto(captured.data)
+    del captured.data[read or 0 :]
+    captured.dropped = max(0, size - len(captured.data))
+    return captured
 
 
 @dataclass
@@ -54,6 +93,21 @@ class Collected:
     stdout: CapturedStream
     stderr: CapturedStream
     timed_out: bool
+
+
+async def terminate_process_group(proc: asyncio.subprocess.Process, *, grace: float = 2.0) -> None:
+    """POSIX: ``SIGTERM`` the group ``proc`` leads, ``SIGKILL`` it after ``grace``."""
+    os_mod = cast(Any, os)
+    signal_mod = cast(Any, signal)
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os_mod.killpg(proc.pid, signal_mod.SIGTERM)
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=grace)
+    except TimeoutError:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os_mod.killpg(proc.pid, signal_mod.SIGKILL)
+        with contextlib.suppress(ProcessLookupError):
+            await proc.wait()
 
 
 async def _feed_stdin(proc: asyncio.subprocess.Process, data: bytes) -> None:
@@ -117,4 +171,12 @@ async def collect(
     return Collected(out, err, timed_out=True)
 
 
-__all__ = ["DRAIN_GRACE_S", "CapturedStream", "Collected", "collect"]
+__all__ = [
+    "DRAIN_GRACE_S",
+    "CapturedStream",
+    "Collected",
+    "collect",
+    "read_file_capped",
+    "terminate_process_group",
+    "truncation_marker",
+]

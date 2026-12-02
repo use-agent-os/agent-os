@@ -43,6 +43,7 @@ from agentos.sandbox.integration import (
     sandbox_workspace_root,
 )
 from agentos.sandbox.policy import build_policy, select_level
+from agentos.sandbox.procio import read_file_capped, truncation_marker
 from agentos.sandbox.types import DenialReason, DenialResult, SandboxPolicy, SandboxRequest
 from agentos.skill_stdio import INLINE_ARTIFACT_NONCE_ENV
 from agentos.tools.authority import cap_elevated, sandbox_required, sandbox_requirement_unmet
@@ -79,6 +80,8 @@ _MAX_BACKGROUND_TIMEOUT = 3600.0
 _BACKGROUND_TERMINATE_TIMEOUT = 1.0
 _BACKGROUND_KILL_TIMEOUT = 1.0
 _MAX_BACKGROUND_OUTPUT_CHARS = 1_000_000
+# What exec_command reads back of a host command's output; the rest is counted.
+_MAX_EXEC_OUTPUT_BYTES = 1_048_576
 _EXEC_TERMINATE_TIMEOUT = 0.25
 _EXEC_KILL_TIMEOUT = 0.25
 # ``taskkill /T /F`` is a process launch plus a tree walk. On a loaded Windows
@@ -1196,35 +1199,9 @@ async def _run_exec_subprocess(
             )
             if isinstance(escalation, DenialResult):
                 return json.dumps(escalation.to_dict())
-            try:
-                fallback_kwargs: dict[str, Any] = {
-                    "stdout": asyncio.subprocess.PIPE,
-                    "stderr": asyncio.subprocess.STDOUT,
-                    "cwd": cwd,
-                    "env": merged_env,
-                }
-                if os.name == "posix":
-                    # Own process group, so what the command detached dies
-                    # with it (see the host path below).
-                    fallback_kwargs["start_new_session"] = True
-                proc = await asyncio.create_subprocess_shell(command, **fallback_kwargs)
-                try:
-                    stdout_bytes, _ = await asyncio.wait_for(
-                        proc.communicate(), timeout=effective_timeout
-                    )
-                except TimeoutError:
-                    proc.kill()
-                    await proc.communicate()
-                    await _reap_exec_process_tree(proc)
-                    return f"[timeout after {effective_timeout}s]\ncommand: {command}"
-                await _reap_exec_process_tree(proc)
-                output = redact_terminal_output(
-                    stdout_bytes.decode("utf-8", errors="replace"), command
-                )
-                output = await publish_inline_artifacts(output, cwd=cwd, nonce=artifact_nonce)
-                return f"exit_code={proc.returncode}\n{output}"
-            except Exception as e:
-                return f"[error] {e}"
+            return await _run_host_shell(
+                command, cwd, merged_env, effective_timeout, artifact_nonce
+            )
         output = sandbox_result.stdout
         if sandbox_result.stderr:
             output += sandbox_result.stderr
@@ -1235,6 +1212,22 @@ async def _run_exec_subprocess(
     if elevated_bypass:
         log.info("shell_exec_elevated_host", command=_audit_command(command))
 
+    return await _run_host_shell(command, cwd, merged_env, effective_timeout, artifact_nonce)
+
+
+async def _run_host_shell(
+    command: str,
+    cwd: str | None,
+    merged_env: dict[str, str],
+    effective_timeout: float,
+    artifact_nonce: str,
+) -> str:
+    """Run *command* through the host shell: the sandbox is off or was overridden.
+
+    Output goes to a temporary file rather than a pipe, so nothing the command
+    leaves running can hold the return open, and only the first
+    ``_MAX_EXEC_OUTPUT_BYTES`` of it are read back.
+    """
     try:
         with tempfile.TemporaryFile() as output_file:
             subprocess_kwargs: dict[str, Any] = {
@@ -1267,11 +1260,19 @@ async def _run_exec_subprocess(
                 return f"[timeout after {effective_timeout}s]\ncommand: {command}"
             await _reap_exec_process_tree(proc)
 
-            output_file.flush()
-            output_file.seek(0)
-            output = redact_terminal_output(
-                output_file.read().decode("utf-8", errors="replace"), command
+            # The output went to a file, not into memory; read back at most
+            # the cap, so a command that prints gigabytes cannot grow the
+            # gateway by as much.
+            captured = read_file_capped(output_file, _MAX_EXEC_OUTPUT_BYTES)
+            marker = (
+                truncation_marker(len(captured.data), captured.dropped)
+                if captured.truncated
+                else ""
             )
+            raw = captured.text()
+            del captured
+            output = redact_terminal_output(raw, command) + marker
+            del raw
             output = await publish_inline_artifacts(output, cwd=cwd, nonce=artifact_nonce)
             return f"exit_code={proc.returncode}\n{output}"
     except Exception as e:

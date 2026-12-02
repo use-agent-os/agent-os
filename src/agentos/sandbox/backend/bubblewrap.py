@@ -17,8 +17,9 @@ Design notes:
   action).
 * Capabilities are dropped via ``--cap-drop ALL`` and ``--new-session``
   detaches the controlling terminal to prevent ``TIOCSTI`` style escapes.
-* Output is captured in memory with an upper bound; excess bytes are
-  truncated and the ``truncated_*`` flags are set on the result.
+* Output is read while the command runs and at most 1 MiB per stream is
+  kept; the rest is counted, not held, the text ends with a truncation
+  marker and the ``truncated_*`` flags are set on the result.
 * Wall timeouts are enforced with :func:`asyncio.wait_for`; on expiry we
   terminate the process group so dangling grandchildren do not outlive the
   sandbox. If SIGTERM isn't observed within a small grace window we follow
@@ -35,13 +36,12 @@ import asyncio
 import logging
 import os
 import shutil
-import signal
 import sys
 import time
 from pathlib import Path
-from typing import Any, cast
 
 from agentos.sandbox.backend.base import Backend
+from agentos.sandbox.procio import collect, terminate_process_group
 from agentos.sandbox.types import (
     MountSpec,
     NetworkMode,
@@ -260,19 +260,19 @@ class BubblewrapBackend(Backend):
         except OSError as exc:
             raise SandboxBackendError(f"bwrap launch failed: {exc}") from exc
 
-        timed_out = False
-        try:
-            stdout_bytes, stderr_bytes = await asyncio.wait_for(
-                proc.communicate(input=request.stdin), timeout=wall
-            )
-        except TimeoutError:
-            timed_out = True
-            stdout_bytes, stderr_bytes = await _terminate_process_group(proc)
+        collected = await collect(
+            proc,
+            timeout=wall,
+            terminate=_terminate_process_group,
+            cap=_OUTPUT_BYTE_CAP,
+            stdin=request.stdin,
+        )
+        timed_out = collected.timed_out
 
         elapsed = time.monotonic() - started
 
-        stdout, trunc_out = _decode_capped(stdout_bytes)
-        stderr, trunc_err = _decode_capped(stderr_bytes)
+        stdout = collected.stdout.text_with_marker()
+        stderr = collected.stderr.text_with_marker()
 
         returncode = proc.returncode if proc.returncode is not None else -1
         return SandboxResult(
@@ -282,61 +282,14 @@ class BubblewrapBackend(Backend):
             wall_time_s=elapsed,
             backend_used=self.name,
             policy_used=request.policy.summary(),
-            truncated_stdout=trunc_out,
-            truncated_stderr=trunc_err,
+            truncated_stdout=collected.stdout.truncated,
+            truncated_stderr=collected.stderr.truncated,
             timed_out=timed_out,
         )
 
 
-def _decode_capped(raw: bytes | None) -> tuple[str, bool]:
-    if not raw:
-        return "", False
-    if len(raw) <= _OUTPUT_BYTE_CAP:
-        return raw.decode("utf-8", errors="replace"), False
-    return raw[:_OUTPUT_BYTE_CAP].decode("utf-8", errors="replace"), True
-
-
-async def _terminate_process_group(
-    proc: asyncio.subprocess.Process,
-) -> tuple[bytes, bytes]:
-    """Best-effort process-group cleanup after a wall-timeout.
-
-    We can't ``communicate`` a second time once the outer ``wait_for`` was
-    cancelled, so we signal the group and then gather whatever the transport
-    buffered. If SIGTERM doesn't clear the group we escalate to SIGKILL.
-    """
-    pid = proc.pid
-    os_mod = cast(Any, os)
-    signal_mod = cast(Any, signal)
-    try:
-        os_mod.killpg(pid, signal_mod.SIGTERM)
-    except (ProcessLookupError, PermissionError):
-        pass
-    try:
-        await asyncio.wait_for(proc.wait(), timeout=_TERMINATE_GRACE_S)
-    except TimeoutError:
-        try:
-            os_mod.killpg(pid, signal_mod.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
-        try:
-            await proc.wait()
-        except ProcessLookupError:
-            pass
-
-    stdout = b""
-    stderr = b""
-    if proc.stdout is not None:
-        try:
-            stdout = await proc.stdout.read()
-        except Exception:  # noqa: BLE001 — best effort after kill
-            stdout = b""
-    if proc.stderr is not None:
-        try:
-            stderr = await proc.stderr.read()
-        except Exception:  # noqa: BLE001 — best effort after kill
-            stderr = b""
-    return stdout, stderr
+async def _terminate_process_group(proc: asyncio.subprocess.Process) -> None:
+    await terminate_process_group(proc, grace=_TERMINATE_GRACE_S)
 
 
 __all__ = ["BubblewrapBackend", "build_bwrap_argv"]

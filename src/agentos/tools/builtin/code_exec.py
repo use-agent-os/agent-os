@@ -21,7 +21,7 @@ from agentos.sandbox.integration import (
     get_runtime,
     run_under_backend,
 )
-from agentos.sandbox.procio import collect
+from agentos.sandbox.procio import collect, truncation_marker
 from agentos.sandbox.types import DenialResult, SandboxRequest
 from agentos.tools.registry import tool
 from agentos.tools.types import ToolError, current_tool_context
@@ -751,6 +751,10 @@ def _check_code_sensitive_access(code: str) -> tuple[str, str] | None:
 _MAX_TIMEOUT = 120
 _DEFAULT_TIMEOUT = 30
 _MAX_OUTPUT_CHARS = 50_000
+# Bytes read per pipe while the code runs; the rest is counted, not held. Room
+# for _MAX_OUTPUT_CHARS of 4-byte characters plus a margin, so the redaction
+# below still sees a credential that straddles the character cap whole.
+_MAX_OUTPUT_BYTES = _MAX_OUTPUT_CHARS * 4 + 4096
 _SANDBOX_PYTHON_CANDIDATES: tuple[Path, ...] = (
     Path("/usr/bin/python3"),
     Path("/bin/python3"),
@@ -796,6 +800,18 @@ def _build_safe_env() -> dict[str, str]:
     }
 
 
+def _cap_output(text: str, dropped: int) -> str:
+    """Cut *text* to ``_MAX_OUTPUT_CHARS``, marker included, if anything is missing.
+
+    ``dropped`` is what the reader already discarded past ``_MAX_OUTPUT_BYTES``.
+    """
+    if len(text) <= _MAX_OUTPUT_CHARS and not dropped:
+        return text
+    kept = text[: _MAX_OUTPUT_CHARS - 100]
+    more = len(text[len(kept) :].encode("utf-8")) + dropped
+    return kept + truncation_marker(len(kept.encode("utf-8")), more)
+
+
 def _execution_result_json(
     *,
     returncode: int,
@@ -803,6 +819,8 @@ def _execution_result_json(
     stderr: str,
     timed_out: bool,
     elapsed_ms: int,
+    stdout_dropped: int = 0,
+    stderr_dropped: int = 0,
 ) -> str:
     # Redact secrets from captured output before it reaches the model.
     # shell.py does this on every output surface; execute_code must match the
@@ -827,12 +845,12 @@ def _execution_result_json(
     return json.dumps(
         {
             "exit_code": returncode,
-            "stdout": (redacted_stdout if redacted_stdout is not None else stdout)[
-                :_MAX_OUTPUT_CHARS
-            ],
-            "stderr": (redacted_stderr if redacted_stderr is not None else stderr)[
-                :_MAX_OUTPUT_CHARS
-            ],
+            "stdout": _cap_output(
+                redacted_stdout if redacted_stdout is not None else stdout, stdout_dropped
+            ),
+            "stderr": _cap_output(
+                redacted_stderr if redacted_stderr is not None else stderr, stderr_dropped
+            ),
             "timed_out": timed_out,
             "elapsed_ms": elapsed_ms,
         },
@@ -911,7 +929,12 @@ async def _run_host_python(
             env=env,
             **kwargs,
         )
-        collected = await collect(proc, timeout=timeout, terminate=_terminate_exec_process_tree)
+        collected = await collect(
+            proc,
+            timeout=timeout,
+            terminate=_terminate_exec_process_tree,
+            cap=_MAX_OUTPUT_BYTES,
+        )
     except Exception as exc:
         return _execution_result_json(
             returncode=-1,
@@ -931,6 +954,8 @@ async def _run_host_python(
             stderr=f"{stderr}\n{notice}" if stderr else notice,
             timed_out=True,
             elapsed_ms=elapsed_ms,
+            stdout_dropped=collected.stdout.dropped,
+            stderr_dropped=collected.stderr.dropped,
         )
     return _execution_result_json(
         returncode=proc.returncode if proc.returncode is not None else -1,
@@ -938,6 +963,8 @@ async def _run_host_python(
         stderr=stderr,
         timed_out=False,
         elapsed_ms=elapsed_ms,
+        stdout_dropped=collected.stdout.dropped,
+        stderr_dropped=collected.stderr.dropped,
     )
 
 

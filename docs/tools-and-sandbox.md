@@ -352,6 +352,21 @@ process group of its own, which gets `SIGTERM` and then `SIGKILL` (on Windows,
 even when a process outside the group still holds its output open; output
 printed before the timeout is kept.
 
+### Output caps
+
+Output is capped while it is read, so a command that prints gigabytes does
+not grow the gateway's memory by as much:
+
+| Path | Kept |
+| --- | --- |
+| `exec_command` on the host | first 1 MiB of combined stdout and stderr |
+| `exec_command` / `execute_code` under bubblewrap or seatbelt | first 1 MiB of each stream |
+| `execute_code` (all paths) | first 50,000 characters of each stream, after secrets are masked |
+
+Cut output ends with a line such as
+`[output truncated: kept the first 1,048,576 bytes, 28,311,552 more not shown]`.
+Write large output to a file in the workspace and read the part you need.
+
 ## Recommended Patterns
 
 | Task | Recommended posture |

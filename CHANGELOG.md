@@ -77,6 +77,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   the group (`SIGTERM`, then `SIGKILL`; `taskkill /T /F` on Windows) and stops reading
   output 0.25 s later. The same case now returns in about 2.3 s with no survivor, and the
   result keeps what the script printed before the timeout.
+- **Command output is capped while it is read
+  ([#4160](https://github.com/use-agent-os/agent-os/issues/4160)).** `exec_command` on the
+  host read the command's whole output back (28 MiB of output came back whole and grew
+  the gateway by about 56 MB); `execute_code` and the bubblewrap and seatbelt backends
+  read whole pipes and cut afterwards. Each now keeps at most its cap and only counts the
+  rest: 1 MiB for host `exec_command` (new; it had none), 1 MiB per stream for the
+  backends, about 200 KB per stream for `execute_code` before its 50,000-character cut. Cut
+  output ends with `[output truncated: kept the first N bytes, M more not shown]`, also
+  where `execute_code` used to cut silently. The same flood now grows the gateway by
+  about 1 MB. The host re-run after an approved sandbox denial now goes through the same
+  path as host `exec_command`, so it gets the cap, the cancellation cleanup, and no
+  longer waits on pipes a leftover process holds.
 - **Your chat gets a subagent's result once, also when it ends before its parent yields
   ([#4149](https://github.com/use-agent-os/agent-os/issues/4149)).** A subagent that
   ended while the turn that started it was still running (it failed at once, or the
