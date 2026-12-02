@@ -11,6 +11,7 @@ runtime wrapper.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -212,9 +213,7 @@ def _make_stage(
 ) -> tuple[StreamConsumerStage, dict[str, Any]]:
     agent_run = agent_run or _RecordingAgentRun()
     compaction_persist = compaction_persist or _RecordingCompactionPersist()
-    memory_snapshot_refresh = (
-        memory_snapshot_refresh or _RecordingMemorySnapshotRefresh()
-    )
+    memory_snapshot_refresh = memory_snapshot_refresh or _RecordingMemorySnapshotRefresh()
     memory_sync_notify = memory_sync_notify or _RecordingMemorySyncNotify()
     if warning_transformer is None:
         warning_transformer = lambda event: event  # noqa: E731
@@ -794,6 +793,61 @@ async def test_outer_stage_yields_text_then_done_and_notifies_post_stream() -> N
     assert len(recs["memory_sync_notify"].calls) == 1
     assert recs["memory_sync_notify"].calls[0]["runtime_message"] == "hello there"
     assert recs["memory_sync_notify"].calls[0]["sync_manager_present"] is True
+
+
+@pytest.mark.asyncio
+async def test_turn_finish_does_not_wait_on_a_live_price_fetch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression for #4158: a cold price cache froze the event loop at done.
+
+    The savings estimate looks up every tier's price when the turn finishes.
+    The OpenRouter fetch below does not return until the test releases it, so
+    ``done`` can only arrive if no lookup waits on it, and the fetch must run
+    off the event loop's thread.
+    """
+    from agentos.engine import pricing
+
+    monkeypatch.setenv("AGENTOS_OPENROUTER_LIVE_PRICING", "1")
+    pricing.reset_live_price_cache_for_tests()
+    release = threading.Event()
+    loop_thread = threading.get_ident()
+    fetched: list[tuple[str, bool]] = []
+
+    def blocked_fetch(url: str) -> dict:
+        fetched.append((url, threading.get_ident() == loop_thread))
+        release.wait(5)
+        return {"data": {"endpoints": []}}
+
+    monkeypatch.setattr(pricing, "_fetch_openrouter_json_sync", blocked_fetch)
+    tiers = {
+        "c0": {"provider": "openrouter", "model": "vendor/small"},
+        "c3": {"provider": "openrouter", "model": "vendor/large"},
+    }
+    agent_run = _RecordingAgentRun(
+        events=[
+            TextDeltaEvent(text="hi"),
+            DoneEvent(text="hi", input_tokens=1000, output_tokens=10, model="vendor/small"),
+        ]
+    )
+    stage, _ = _make_stage(agent_run=agent_run)
+    inp = _make_input(
+        turn=_make_turn(metadata={"routed_tier": "c0", "routed_model": "vendor/small"}),
+        router_cfg=SimpleNamespace(tiers=tiers, estimated_output_savings_pct=0.03),
+    )
+    try:
+        yielded = await _drain(stage, inp)
+        done_before_fetch_returned = not release.is_set()
+    finally:
+        release.set()
+        pricing.reset_live_price_cache_for_tests()
+
+    assert type(yielded[-1]).__name__ == "DoneEvent"
+    assert done_before_fetch_returned
+    assert sorted(fetched) == [
+        (pricing._openrouter_endpoint_url("vendor/large"), False),
+        (pricing._openrouter_endpoint_url("vendor/small"), False),
+    ]
 
 
 @pytest.mark.asyncio

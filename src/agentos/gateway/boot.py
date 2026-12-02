@@ -2372,6 +2372,28 @@ async def _discover_configured_mcp_servers(
             supervisor.schedule_retry(mcp_cfg, error=str(outcome), reason="boot")
 
 
+def _pricing_preload_models(config: GatewayConfig) -> list[tuple[str, str]]:
+    """``(model_id, provider_id)`` pairs the gateway will price on a turn."""
+    default_provider = str(config.llm.provider or "")
+    pairs: dict[tuple[str, str], None] = {}
+    if config.llm.model:
+        pairs[(str(config.llm.model), default_provider)] = None
+    router_cfg = getattr(config, "agentos_router", None)
+    tiers = getattr(router_cfg, "tiers", None) if router_cfg is not None else None
+    if isinstance(tiers, dict):
+        for tier_cfg in tiers.values():
+            if not isinstance(tier_cfg, dict):
+                continue
+            model_id = str(tier_cfg.get("model") or "").strip()
+            if model_id:
+                # The savings baseline prices a tier under its own provider
+                # field, empty when unset; the routed price uses the gateway's.
+                provider = str(tier_cfg.get("provider") or "").strip()
+                pairs[(model_id, provider)] = None
+                pairs[(model_id, provider or default_provider)] = None
+    return list(pairs)
+
+
 async def build_services(
     config: GatewayConfig | None = None,
     session_manager: Any = None,
@@ -2609,25 +2631,6 @@ async def build_services(
             log.info("build_services.model_catalog_ready", count=len(model_catalog))
         except Exception as e:
             log.warning("build_services.model_catalog_failed", error=str(e))
-
-        try:
-            from agentos.engine.pricing import refresh_live_prices
-
-            pricing_models = {str(config.llm.model)} if config.llm.model else set()
-            router_cfg = getattr(config, "agentos_router", None)
-            if router_cfg is not None:
-                for tier_cfg in getattr(router_cfg, "tiers", {}).values():
-                    model_id = tier_cfg.get("model") if isinstance(tier_cfg, dict) else None
-                    if model_id:
-                        pricing_models.add(str(model_id))
-            await asyncio.to_thread(
-                refresh_live_prices,
-                pricing_models,
-                f"{resolved_base.rstrip('/')}/v1",
-            )
-            log.info("build_services.pricing_cache_ready", count=len(pricing_models))
-        except Exception as e:
-            log.warning("build_services.pricing_cache_failed", error=str(e))
     elif config.llm.provider == "bankr":
         # The Bankr gateway serves a live model catalog; fetch it so model
         # metadata (context/output/vision) reflects the current gateway state.
@@ -2683,6 +2686,22 @@ async def build_services(
                 log.info("build_services.pricing_cache_ready", count=price_count)
             except Exception as e:
                 log.warning("build_services.pricing_cache_failed", error=str(e))
+
+    # Warm the price cache for the configured model and every router tier, for
+    # any provider: the turn-finish savings estimate prices all of them. The
+    # fetches run on background threads; boot does not wait for them, and a
+    # turn that finishes first is priced from the static table.
+    try:
+        from agentos.engine.pricing import preload_prices
+
+        pricing_models = _pricing_preload_models(config)
+        preload_prices(
+            pricing_models,
+            f"{resolved_base.rstrip('/')}/v1" if config.llm.provider == "openrouter" else None,
+        )
+        log.info("build_services.pricing_preload_started", count=len(pricing_models))
+    except Exception as e:
+        log.warning("build_services.pricing_cache_failed", error=str(e))
 
     # ── Tool registry ───────────────────────────────────────────────
     if tool_registry is None:

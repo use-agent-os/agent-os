@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from math import isfinite
 from typing import Any, cast
@@ -141,6 +141,62 @@ _PRICE_LOCK = threading.RLock()
 _LIVE_PRICE_CACHE: dict[str, PriceEntry] = {}
 _LIVE_PRICE_FETCHED_AT: dict[str, float] = {}
 _LIVE_PRICE_MISS_AT: dict[str, float] = {}
+# Background refreshes in flight, keyed by what they refresh. A key present here
+# means a thread is already fetching it, so concurrent lookups share that one
+# request instead of each starting their own.
+_REFRESH_INFLIGHT: dict[str, threading.Thread] = {}
+
+
+def _schedule_refresh(key: str, work: Callable[[], None]) -> bool:
+    """Run ``work`` on a daemon thread unless a refresh for ``key`` is running.
+
+    ``lookup_price`` is called on the gateway event loop (turn finish, router
+    cost checks), so it must never wait on the network itself. It answers from
+    the cache or the static table and hands the fetch to this helper. Returns
+    whether a new refresh was started.
+    """
+    with _PRICE_LOCK:
+        if key in _REFRESH_INFLIGHT:
+            return False
+        thread = threading.Thread(
+            target=_run_refresh,
+            args=(key, work),
+            name=f"agentos-pricing-{key}",
+            daemon=True,
+        )
+        _REFRESH_INFLIGHT[key] = thread
+    try:
+        thread.start()
+    except RuntimeError as exc:
+        with _PRICE_LOCK:
+            _REFRESH_INFLIGHT.pop(key, None)
+        log.debug("pricing.refresh_not_started", key=key, error=str(exc))
+        return False
+    return True
+
+
+def _run_refresh(key: str, work: Callable[[], None]) -> None:
+    try:
+        work()
+    except Exception as exc:
+        log.debug("pricing.refresh_failed", key=key, error=str(exc))
+    finally:
+        with _PRICE_LOCK:
+            _REFRESH_INFLIGHT.pop(key, None)
+
+
+def wait_for_price_refreshes_for_tests(timeout: float = 5.0) -> None:
+    """Block until every background refresh started so far has finished."""
+    deadline = time.monotonic() + timeout
+    while True:
+        with _PRICE_LOCK:
+            threads = list(_REFRESH_INFLIGHT.values())
+        if not threads:
+            return
+        for thread in threads:
+            thread.join(max(0.0, deadline - time.monotonic()))
+        if time.monotonic() >= deadline:
+            return
 
 
 class _GatewayPriceCache:
@@ -185,20 +241,28 @@ class _GatewayPriceCache:
         log.info(f"pricing.{self._provider_id}_refreshed", models=len(prices))
         return len(prices)
 
+    def needs_refresh(self) -> bool:
+        """Whether the cache is empty or past its TTL, and not negative cached."""
+        if not self.live_pricing_enabled():
+            return False
+        now = time.monotonic()
+        with _PRICE_LOCK:
+            if self._prices and now - self._fetched_at <= _CACHE_TTL:
+                return False
+            if self._miss_at and now - self._miss_at <= _LIVE_PRICE_MISS_TTL:
+                return False
+        return True
+
     def refresh_if_needed(self, fetch: Callable[[], dict[str, PriceEntry]]) -> None:
         """Refresh when the cache is empty or past its TTL.
 
         ``fetch`` is only called once both the success TTL and the negative
         cache have been checked, so a cold lookup costs at most one request.
+        This blocks on the network; ``lookup_price`` runs it on a background
+        thread.
         """
-        if not self.live_pricing_enabled():
+        if not self.needs_refresh():
             return
-        now = time.monotonic()
-        with _PRICE_LOCK:
-            if self._prices and now - self._fetched_at <= _CACHE_TTL:
-                return
-            if self._miss_at and now - self._miss_at <= _LIVE_PRICE_MISS_TTL:
-                return
 
         prices = fetch()
         if prices:
@@ -585,6 +649,7 @@ def refresh_live_prices(
 
 
 def reset_live_price_cache_for_tests() -> None:
+    wait_for_price_refreshes_for_tests()
     with _PRICE_LOCK:
         _LIVE_PRICE_CACHE.clear()
         _LIVE_PRICE_FETCHED_AT.clear()
@@ -740,7 +805,42 @@ def lookup_price(model_id: str, provider_id: str = "") -> PriceEntry:
     lookup uses ``prompt``/``completion`` endpoint prices, explicitly not
     cache-read prices. If either service is unreachable, the static table is a
     fail-open fallback so cost estimation keeps working offline.
+
+    Never performs network I/O on the calling thread: callers include the
+    gateway event loop. A missing or expired live price is answered from the
+    last cached price, else the static table, and refreshed on a background
+    thread (one request per model or catalog at a time) for later lookups.
     """
+    return _lookup_price(model_id, provider_id)
+
+
+def preload_prices(
+    models: Iterable[tuple[str, str]],
+    openrouter_base_url: str | None = None,
+) -> None:
+    """Start background refreshes for ``(model_id, provider_id)`` pairs.
+
+    Called at gateway boot with the configured model and every router tier so
+    the first turn's savings estimate finds live prices already cached. Does
+    not block: each pair goes through the same cache checks as
+    ``lookup_price`` and only starts a refresh when one is due.
+    """
+    for model_id, provider_id in models:
+        _lookup_price(model_id, provider_id, openrouter_base_url)
+
+
+def _schedule_openrouter_refresh(model_id: str, base_url: str | None) -> None:
+    _schedule_refresh(
+        f"openrouter:{model_id.lower()}",
+        lambda: refresh_live_prices([model_id], base_url),
+    )
+
+
+def _lookup_price(
+    model_id: str,
+    provider_id: str = "",
+    openrouter_base_url: str | None = None,
+) -> PriceEntry:
     model_id = str(model_id or "").strip()
     normalized_provider = str(provider_id or "").strip().lower()
 
@@ -760,9 +860,13 @@ def lookup_price(model_id: str, provider_id: str = "") -> PriceEntry:
     if gateway is not None:
         # The gateway's public catalog is canonical for this provider. Shared
         # bare IDs intentionally bypass the static override entries below.
-        # Refreshing first is a no-op while the cache is fresh; it only fetches
-        # when the boot seed never landed or has aged past the TTL.
-        _GATEWAY_PRICE_REFRESHERS[normalized_provider]()
+        # A refresh is only started when the boot seed never landed or has
+        # aged past the TTL; until it lands the static table answers.
+        if gateway.needs_refresh():
+            _schedule_refresh(
+                f"gateway:{normalized_provider}",
+                _GATEWAY_PRICE_REFRESHERS[normalized_provider],
+            )
         gateway_price = gateway.lookup(model_id)
         if gateway_price is not None:
             return gateway_price
@@ -783,18 +887,12 @@ def lookup_price(model_id: str, provider_id: str = "") -> PriceEntry:
         if cached is not None and now - fetched_at <= _CACHE_TTL:
             return cached
         miss_at = _LIVE_PRICE_MISS_AT.get(key, 0.0)
-        if miss_at and now - miss_at <= _LIVE_PRICE_MISS_TTL:
-            return _lookup_static_price(model_id)
+        recently_missed = bool(miss_at) and now - miss_at <= _LIVE_PRICE_MISS_TTL
 
-    price = _fetch_live_openrouter_price(model_id)
-    with _PRICE_LOCK:
-        if price is None:
-            _LIVE_PRICE_MISS_AT[key] = time.monotonic()
-            return _lookup_static_price(model_id)
-        _LIVE_PRICE_CACHE[key] = price
-        _LIVE_PRICE_FETCHED_AT[key] = time.monotonic()
-        _LIVE_PRICE_MISS_AT.pop(key, None)
-        return price
+    if not recently_missed:
+        _schedule_openrouter_refresh(model_id, openrouter_base_url)
+    # An expired live price is still closer to the truth than the static table.
+    return cached if cached is not None else _lookup_static_price(model_id)
 
 
 def calculate_cost_usd(

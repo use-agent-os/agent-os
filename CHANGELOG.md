@@ -16,6 +16,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `SHA256SUMS`, so `install.sh`, `install.ps1` and the README's wheel URL fail for
   them; installs from PyPI were not affected. The guard now allows exactly those three
   files per role, and a test checks the real template tree on every pull request.
+- **A turn's first finish no longer freezes the gateway while prices load.** The
+  savings estimate at the end of a turn could fetch OpenRouter (or OpenCAP/Surplus)
+  prices synchronously on the event loop, which held up that turn's `done` and every
+  other client for up to 3 s per uncached model, hourly. Price lookups now answer from
+  the cache or the static table and refresh on a background thread, one request per
+  model or catalog at a time; an expired live price keeps being used until its
+  refresh lands. Gateway boot starts these refreshes for the configured model and
+  every router tier under any provider, instead of only for OpenRouter, and no
+  longer waits for them
+  ([#4158](https://github.com/use-agent-os/agent-os/issues/4158)).
 
 ## [2026.12.2] - 2026-12-02
 
