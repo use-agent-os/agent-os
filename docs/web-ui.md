@@ -292,24 +292,33 @@ Chat is the center of the console; everything else is a page in the rail's
 | Page | Route | Use it for |
 | --- | --- | --- |
 | Chat | `/chat/…` | Run and resume sessions, follow tool activity, read artifacts and cards, compact. |
-| Home | `/home` | A dashboard under a greeting and a readiness pill: readiness (checks passing as a ring; when not ready, the findings that need attention, each leading to Health), provider and route, uptime, usage (all time, plus how many sessions were active today) with a chart of tokens per session, sessions by channel and when they were last active over the past day, a countdown to the next automation run, and a live event feed. Each figure loads on its own and links to its detail. |
+| Home | `/home` | A dashboard under a greeting and a readiness pill: readiness (checks passing as a ring; when not ready, the findings that need attention, each leading to Health), provider and route, uptime, usage (today's tokens and spend, plus how many sessions were active today) with a chart of tokens per session, sessions by channel and when they were last active over the past day, a countdown to the next automation run, and a live event feed. Each figure loads on its own and links to its detail. |
 | Sessions | `/sessions` | Every session in one list: a summary line (the total, an open/completed/failed/aborted breakdown and how many are executing now), search and filter menus for agent, project and status, a lifecycle chip per row, inline rename, a row menu with Open chat and Open in new tab, bulk delete, move to a project, a new-session dialog that can create an agent, orphan flags. |
 | Projects | `/projects` | A gallery of projects; group sessions, edit each project's shared knowledge (injected into every member session), and start a new chat inside a project at once, under the project's agent. A project's page switches to another project from its breadcrumb. |
-| Usage | `/usage` | Spend for the sessions active in a range as the lead figure, with sessions, the average and the token mix (input, output, cache read, cache write) as one stacked bar; the top sessions charted beside spend by model (a ring and a ranked list); the sessions table; CSV export. The sessions table fits its card: a narrower one drops the cache columns, a phone-width one shows each session as a card of labelled values. |
+| Usage | `/usage` | Spend in a range as the lead figure, with sessions, the average and the token mix (input, output, cache read, cache write) as one stacked bar; spend by day for a dated range; the top sessions charted beside spend by model (a ring and a ranked list); the sessions table; CSV export. The sessions table fits its card: a narrower one drops the cache columns, a phone-width one shows each session as a card of labelled values. |
 | Trading | `/trading` | The trading engine's wallets, read-only: an overview (total value, 24h change, unrealized and realized PnL, gas, the allocation across tokens and each wallet with its networks), holdings with a price chart, orders with DCA plans, price triggers and brackets, the ledger history with PnL, the markets a token trades in, and liquidity positions as a list. A **Hide amounts** switch masks balances, values and PnL (market prices stay visible) and is remembered in this browser. It says why nothing shows when trading is off, no vault exists, the vault is locked or there is no wallet, and where to change that. It has no fund-moving or state-changing actions: swaps, sends, approvals, order changes and every wallet or vault action stay in the desktop app and the CLI. |
 | Automations | `/automations` | What runs next and the next 24 hours as lanes, then scheduled jobs and their run health; create (blank or from a template), edit, run now, pause, delete, run history. |
 | Inbox | `/inbox` | Everything waiting on you, grouped into approvals, agent questions and runtime issues, answered in place. |
 
-**Home** sums tokens and estimated spend over every session: the gateway keeps
-per-session lifetime totals only, so there is no per-day spend figure. Next to
-it, Home says how many sessions were active today (since local midnight).
+**Home** shows today's tokens and spend (since local midnight) from the
+gateway's per-call usage records (`usage.daily`, see
+[Usage and Cost](usage-and-cost.md#usage-per-day)), and says how many sessions
+were active today. When the records began part way through today it says
+since when. Before the first record (right after an upgrade), and on a gateway
+without the records, it shows the all-time per-session totals instead and is
+titled "Usage, all time".
 
 **Usage** lists the sessions active in the chosen range (All time, the last 7,
 14 or 30 days) with their lifetime totals, charts the top 20 of them by tokens
-or cost, rolls usage up by model, and exports the rows in range as CSV. A range
-picks sessions; it does not split a session's usage by day. The page leads with
-the spend in range and where its cost comes from; the model rollup shows each
-model's share of spend as a ring and a ranked list.
+or cost, rolls usage up by model, and exports the rows in range as CSV. For a
+dated range the lead figure, the token mix and the model rollup count only the
+usage inside the range, summed from the per-call records per local day, and a
+spend-by-day chart shows each day. Usage from before the first record has no
+time of its own: those days are drawn as "Not recorded" and a note says when
+the records start. Before any record exists, and for All time, the page uses
+the sessions' lifetime totals. The page leads with the spend in range and
+where its cost comes from; the model rollup shows each model's share of spend
+as a ring and a ranked list.
 
 **Sessions**, **Home** and **Projects** load the newest 500 sessions. With more
 than that, they say so ("Showing the newest 500 of N"); counts, search and
@@ -1421,8 +1430,6 @@ The rebuilt console leaves out a few things the previous one had, on purpose:
 - **Home's Disconnect button.** Use **Disconnect** in Settings › Gateway.
 - **Sessions paging.** The rows-per-page selector and previous/next paging
   are replaced by **Show more**.
-- **Per-day usage.** Home and Usage show lifetime totals per session; the
-  gateway keeps no per-day record.
 - **Advanced per-section tabs.** The filter box above the form narrows the
   rows instead.
 - **Capability badge chips** on the Search and Media cards. The one-line

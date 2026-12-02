@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import json
 from collections import defaultdict
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
@@ -222,6 +223,20 @@ def cost(
         )
     console.print(table)
     console.print(f"[dim]total: ${float(payload.get('totalCostUsd') or 0.0):.6f}[/dim]")
+    basis = _basis_line(payload)
+    if basis:
+        console.print(f"[dim]{basis}[/dim]")
+
+
+def _basis_line(payload: dict[Any, Any]) -> str | None:
+    """Which history the figures come from, so a jump in totals is explained."""
+    since = payload.get("recordedSince")
+    if payload.get("source") == "records" and isinstance(since, int):
+        first = datetime.fromtimestamp(since / 1000, UTC).strftime("%Y-%m-%d %H:%M UTC")
+        return f"Recorded per model call since {first}; earlier usage is not included."
+    if payload.get("source") == "session_totals":
+        return "Lifetime session totals; per-call history starts with the next model call."
+    return None
 
 
 @app.command("savings")

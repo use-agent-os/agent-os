@@ -20,6 +20,9 @@ class CallerKind(StrEnum):
     CHANNEL = "channel"
     CLI = "cli"
     WEB = "web"
+    #: A turn the OpenAI-compatible HTTP API started (``gateway.openai_compat``):
+    #: never the operator's console, whoever holds the token.
+    API = "api"
 
 
 class InteractionMode(StrEnum):

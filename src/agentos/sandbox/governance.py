@@ -246,6 +246,18 @@ _REPEAT_INTENT_NEXT_STEP = SuggestedNextStep.NARROWER_APPROVAL
 _POLICY_DENY_NEXT_STEP = SuggestedNextStep.REPLAN
 
 
+def _api_turn() -> bool:
+    """Whether the running tool call belongs to an OpenAI-compatible API turn.
+
+    Or to work one led to: its subagents and a wake on its session after the
+    request ended are as unattended as the turn itself.
+    """
+    from agentos.tools.authority import api_restricted  # noqa: PLC0415
+    from agentos.tools.types import current_tool_context  # noqa: PLC0415
+
+    return api_restricted(current_tool_context.get())
+
+
 class ApprovalGate:
     """Turns policy + approval queue into an :data:`ApprovalDecision`.
 
@@ -294,6 +306,33 @@ class ApprovalGate:
                 session_id=session_id,
             )
             return ALLOW
+
+        if _api_turn():
+            # An OpenAI-compatible API request: nobody in it can answer, so
+            # holding the request on a prompt in the console helps no one.
+            result = DenialResult(
+                reason=DenialReason.POLICY_DENIED,
+                suggested_next_step=_POLICY_DENY_NEXT_STEP,
+                level=policy.level,
+                action_fingerprint=fingerprint,
+                message=(
+                    f"{request.action_kind!r} requires human approval, but this run came "
+                    "through the OpenAI-compatible API, where nobody can approve it. "
+                    "Explain the limitation to the user or choose an operation that "
+                    "needs no approval."
+                ),
+                retryable=False,
+            )
+            _log_decision(
+                request,
+                policy,
+                fingerprint,
+                decision="deny",
+                approval_required=True,
+                session_id=session_id,
+                reason="api_turn",
+            )
+            return result
 
         params = {
             "action_kind": request.action_kind,

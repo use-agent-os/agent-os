@@ -1892,6 +1892,38 @@ adds nothing, and CORS never answers `*`. Environment overrides:
 `AGENTOS_GATEWAY_GATEWAY__BIND`, `AGENTOS_GATEWAY_GATEWAY__PUBLIC_ORIGIN`,
 `AGENTOS_GATEWAY_GATEWAY__CONFIG_RELOAD`.
 
+### OpenAI-compatible endpoints
+
+```toml
+[gateway.http]
+chat_completions = false     # serve GET /v1/models and POST /v1/chat/completions
+max_body_bytes = 20971520    # 20 MiB per request body
+read_timeout_s = 60          # seconds for the request body to arrive
+max_concurrent_completions = 8  # completion requests in flight at once
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `gateway.http.chat_completions` | `false` | Serve the OpenAI-compatible endpoints ([HTTP API → OpenAI-compatible endpoints](http-api.md#openai-compatible-endpoints)). The gateway token then runs any agent's turns through them. The routes are added at startup: if it was off when the gateway started, turning it on needs a restart. Turning it off by reload answers `404` at once, and if it was on at startup, turning it back on by reload works again. |
+| `gateway.http.max_body_bytes` | `20971520` | Largest request body, by `Content-Length` and by the bytes that actually arrive (chunked bodies too); past it `413`. 1 KiB to 100 MiB. |
+| `gateway.http.read_timeout_s` | `60` | How long the body may take to arrive; past it `408`. It does not limit how long the agent's turn runs. |
+| `gateway.http.max_concurrent_completions` | `8` | How many `POST /v1/chat/completions` requests may be in flight at once, across the gateway; one more is `429` (`code: "rate_limit_exceeded"`). The same number also caps how many request bodies may be uploading at once. Each holds a connection for up to 15 minutes while its agent works. 1 to 256; applies on reload. |
+
+The gateway refuses to start (and a config write is refused) when
+`chat_completions = true` and `auth.mode = "none"`, unless the gateway is
+bound to loopback **and** `[gateway] public_origin` is unset: a tunnel or
+reverse proxy on the same host reaches the gateway from loopback, so a
+declared public origin means the endpoints would be open to anyone. Use
+`auth.mode = "token"` for anything but a private loopback gateway.
+
+`gateway.http` is an owner-only setting: an edit of the file is held until
+`agentos config reload`, and no config RPC writer without the owner's proof
+(an agent, or a connection holding only the gateway token) may change it.
+Environment overrides: `AGENTOS_GATEWAY_GATEWAY__HTTP__CHAT_COMPLETIONS`,
+`AGENTOS_GATEWAY_GATEWAY__HTTP__MAX_BODY_BYTES`,
+`AGENTOS_GATEWAY_GATEWAY__HTTP__READ_TIMEOUT_S`,
+`AGENTOS_GATEWAY_GATEWAY__HTTP__MAX_CONCURRENT_COMPLETIONS`.
+
 ## Gateway Control
 
 The gateway can restart itself in place on request (`/restart` in a chat, the
@@ -2096,7 +2128,7 @@ event listing `hot` and `restartRequired` paths. Restart to apply those.
 `skills.install_policy`, `browser.binary_path`, `browser.cdp_port`,
 `browser.attach_confirmed`, `browser.allow_unsafe_evaluate`, `cors`,
 `control_ui.allowed_origins`, `gateway.bind`, `gateway.public_origin`,
-`state_dir` or `observability.otlp_*` is never applied from a file
+`gateway.http`, `state_dir` or `observability.otlp_*` is never applied from a file
 edit alone: the file is one same-user write away for an agent's shell on a
 host without the OS sandbox, and the config RPCs refuse an agent those
 settings. The running values stay, the gateway logs `config.reload_held`,

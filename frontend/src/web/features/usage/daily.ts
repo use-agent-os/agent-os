@@ -1,0 +1,146 @@
+import type { ModelGrid } from '@/views/usage/logic'
+
+// `usage.daily`: usage summed per day from the gateway's per-call records,
+// with days cut at the browser's local midnight. Usage from before the first
+// record (an upgrade from a gateway without them) has no time of its own, so
+// it is reported as not recorded rather than spread over days.
+
+export interface DailySums {
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+  totalTokens: number
+  costUsd: number
+  modelCalls: number
+}
+
+export interface DailyDay extends DailySums {
+  date: string
+}
+
+export interface DailyModel extends DailySums {
+  model: string
+  provider: string
+  sessions: number
+}
+
+export interface DailyUsage {
+  /** False when the gateway keeps no per-call records (in-memory store). */
+  recording: boolean
+  timeZone: string
+  startDate: string
+  endDate: string
+  days: DailyDay[]
+  models: DailyModel[]
+  totals: (DailySums & { sessions: number }) | null
+  /** When the first record was written (epoch ms), or null before any. */
+  recordedSince: number | null
+  /** Local midnight of `startDate`, epoch ms. */
+  rangeStartMs?: number
+}
+
+export interface DailyParams {
+  startDate: string
+  endDate: string
+  timeZone: string
+  /** Now's offset east of UTC, used where the gateway cannot resolve `timeZone`. */
+  utcOffsetMinutes: number
+}
+
+/** The browser's IANA time zone, or UTC when it does not say. */
+export function localTimeZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+  } catch {
+    return 'UTC'
+  }
+}
+
+/** `YYYY-MM-DD` of a moment in the browser's local calendar. */
+export function localIsoDate(ms: number): string {
+  const d = new Date(ms)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+/** The last `days` local days, today included. */
+export function dailyParams(days: number, now: number = Date.now()): DailyParams {
+  const end = new Date(now)
+  const start = new Date(end.getFullYear(), end.getMonth(), end.getDate() - (days - 1))
+  return {
+    startDate: localIsoDate(start.getTime()),
+    endDate: localIsoDate(now),
+    timeZone: localTimeZone(),
+    utcOffsetMinutes: -end.getTimezoneOffset(),
+  }
+}
+
+function isMethodNotFound(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (error as { code?: unknown }).code === 'METHOD_NOT_FOUND'
+  )
+}
+
+/** `usage.daily`, or null from a gateway that predates it. */
+export async function fetchDailyUsage(
+  rpc: { call<T>(method: string, params?: Record<string, unknown>): Promise<T> },
+  params: DailyParams,
+): Promise<DailyUsage | null> {
+  try {
+    return await rpc.call<DailyUsage>('usage.daily', { ...params })
+  } catch (error) {
+    if (isMethodNotFound(error)) return null
+    throw error
+  }
+}
+
+/**
+ * How much of the range the records cover: all of it; only from `since` on
+ * (records began inside the range, so earlier usage in it is not counted);
+ * or none (no records yet, or the gateway keeps none).
+ */
+export type DailyCoverage = { kind: 'full' } | { kind: 'partial'; since: number } | { kind: 'none' }
+
+export function dailyCoverage(daily: DailyUsage): DailyCoverage {
+  if (!daily.recording || daily.recordedSince == null) return { kind: 'none' }
+  const start = daily.rangeStartMs ?? Date.parse(`${daily.startDate}T00:00:00`)
+  if (daily.recordedSince > start) return { kind: 'partial', since: daily.recordedSince }
+  return { kind: 'full' }
+}
+
+/** Whether a day of the range ends before the first record: nothing on it was recorded. */
+export function dayUnrecorded(day: string, coverage: DailyCoverage): boolean {
+  if (coverage.kind === 'none') return true
+  if (coverage.kind === 'full') return false
+  return day < localIsoDate(coverage.since)
+}
+
+/** The Usage page's by-model grid, from the range's per-model sums. */
+export function dailyModelGrid(models: readonly DailyModel[]): ModelGrid {
+  const totalCost = models.reduce((sum, m) => sum + m.costUsd, 0)
+  return {
+    totalCost,
+    models: [...models]
+      .sort((a, b) => b.costUsd - a.costUsd || b.totalTokens - a.totalTokens)
+      .map((m) => {
+        const model = m.model || 'unknown'
+        return {
+          model,
+          // As the per-session grid does: the model id's own prefix.
+          provider: model.split('/')[0] ?? '',
+          name: model.split('/').slice(1).join('/') || model,
+          inputTokens: m.inputTokens,
+          outputTokens: m.outputTokens,
+          cacheReadTokens: m.cacheReadTokens,
+          cacheWriteTokens: m.cacheWriteTokens,
+          costUsd: m.costUsd,
+          sessions: m.sessions,
+          totalTokens: m.inputTokens + m.outputTokens,
+          sharePct: totalCost > 0 ? (m.costUsd / totalCost) * 100 : 0,
+        }
+      }),
+  }
+}

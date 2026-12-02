@@ -1542,6 +1542,38 @@ async def _spawn_sandboxed_background_process(
     raise ToolError(f"Sandbox backend {backend.name!r} does not support background shell")
 
 
+async def _end_bg_session(session: _BgSession) -> None:
+    """Stop *session*'s process if it still runs, and mark the session finished."""
+    if session.process.returncode is None:
+        session.killed = True
+        await _terminate_bg_session(session)
+    if session.collector_task is not None:
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(
+                asyncio.shield(session.collector_task),
+                timeout=_BACKGROUND_KILL_TIMEOUT,
+            )
+    if not session.done:
+        _finalize_bg_session(session)
+
+
+async def end_session_processes(session_key: str) -> int:
+    """End every background process *session_key* started; return how many ran.
+
+    For a session about to be deleted that nothing may outlive (the
+    OpenAI-compatible API's throwaway sessions).
+    """
+    running = [
+        session
+        for session in list(_bg_sessions.values())
+        if session.session_key == session_key and not session.done
+    ]
+    for session in running:
+        await _end_bg_session(session)
+        _bg_sessions.discard(session.session_id)
+    return len(running)
+
+
 def get_bg_session(session_id: str) -> _BgSession | None:
     session = _bg_sessions.get(session_id)
     if session is None or not _current_bg_context_allows(session):
@@ -1639,17 +1671,7 @@ async def process(
                 }
             )
 
-        if session.process.returncode is None:
-            session.killed = True
-            await _terminate_bg_session(session)
-        if session.collector_task is not None:
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(
-                    asyncio.shield(session.collector_task),
-                    timeout=_BACKGROUND_KILL_TIMEOUT,
-                )
-        if not session.done:
-            _finalize_bg_session(session)
+        await _end_bg_session(session)
         status = _bg_status(session)
         return json.dumps(
             {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import time
 from collections.abc import AsyncIterator
@@ -698,6 +699,11 @@ def create_gateway_app(
 
     @contextlib.asynccontextmanager
     async def _lifespan(_app: Starlette) -> AsyncIterator[None]:
+        # Throwaway OpenAI-API sessions a crash or restart left behind
+        # (``openai_compat._Throwaways``), swept in the background.
+        boot_sweep = getattr(_app.state, "openai_compat_boot_sweep", None)
+        if callable(boot_sweep):
+            _app.state.openai_compat_boot_sweep_task = asyncio.ensure_future(boot_sweep())
         yield
         # SIGTERM ends uvicorn without GatewayServer.close(); shutdown hooks
         # still get their turn (once per process, whichever path is first).
@@ -815,5 +821,16 @@ def create_gateway_app(
         },
     )
     register_audio_transcription_routes(app, config=config)
+    # ``GET /v1/models`` / ``POST /v1/chat/completions``, only with
+    # ``[gateway.http] chat_completions`` on.
+    from agentos.gateway.openai_compat import register_openai_compat_routes  # noqa: PLC0415
+
+    register_openai_compat_routes(
+        app,
+        config=config,
+        make_ctx=_make_ctx,
+        rpc_ctx=_rpc_ctx,
+        agent_registry=agent_registry,
+    )
 
     return app
