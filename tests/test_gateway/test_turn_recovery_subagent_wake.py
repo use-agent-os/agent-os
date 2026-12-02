@@ -212,6 +212,8 @@ async def test_a_parent_whose_recovery_is_tombstoned_is_woken_for_its_children(
     await _drain(env)
 
     assert await _recovery_state(env, parent.task_id) == "tombstoned"
+    # Ended, but still this boot's: the boot sweep leaves its holds to it.
+    assert recovery.has_recovery(KEY) and not recovery.is_recovering(KEY)
     turns = [turn for turn in env.runner.turns if turn["session_key"] == KEY]
     resumes = [t for t in turns if t["provenance"].get("source_tool") == "restart_recovery"]
     wakes = [t for t in turns if t["provenance"].get("source_tool") == "subagent_completion"]

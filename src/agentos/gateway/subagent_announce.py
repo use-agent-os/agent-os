@@ -563,14 +563,17 @@ async def report_sessions_left_running(
     then finds the parents' groups complete. Returns how many were reported.
     """
 
+    now = now_ms if now_ms is not None else int(time.time() * 1000)
     await _settle_orphaned_holds(
-        session_manager=session_manager, task_runtime=task_runtime, turn_recovery=turn_recovery
+        session_manager=session_manager,
+        task_runtime=task_runtime,
+        turn_recovery=turn_recovery,
+        held_since_ms=now - max_age_ms,
     )
     storage = get_session_storage(session_manager)
     list_running = getattr(storage, "list_running_spawned_sessions", None)
     if not callable(list_running):
         return 0
-    now = now_ms if now_ms is not None else int(time.time() * 1000)
     reported = 0
     for row in await list_running(updated_since_ms=now - max_age_ms):
         session_key = _session_key(row)
@@ -662,7 +665,11 @@ async def _report_session_left_running(
 
 
 async def _settle_orphaned_holds(
-    *, session_manager: Any, task_runtime: Any, turn_recovery: Any | None
+    *,
+    session_manager: Any,
+    task_runtime: Any,
+    turn_recovery: Any | None,
+    held_since_ms: int,
 ) -> int:
     """Settle the wakes held for a recovery that no longer runs (boot).
 
@@ -670,9 +677,13 @@ async def _settle_orphaned_holds(
     never ends in :func:`settle_wakes_held_for_recovery` (its turn was no
     longer the session's newest, a settle that failed) left the hold for good:
     the parent never woken, a coordinator ``running`` for ever. Run after the
-    recovery scan, a hold whose session has no pending or running recovery in
-    this process is settled as not resumed: its wake is sent. Returns how many
-    sessions were settled.
+    recovery scan, a hold whose session has no recovery in this process (in
+    any state: each one settles its holds as it ends) is settled as not
+    resumed: its wake is sent. A hold from before *held_since_ms* is as old as
+    the other boot sweeps let a run be: its wake would answer something long
+    gone, so it is not sent; the row takes the final reason
+    :data:`PARENT_RECOVERY_EXPIRED_REASON`. Returns how many sessions were
+    settled.
     """
     outbox = get_wake_outbox()
     if outbox is None:
@@ -682,13 +693,35 @@ async def _settle_orphaned_holds(
     except Exception:  # noqa: BLE001 - left as they are: a later boot looks again
         log.warning("subagent_announce.held_wakes_read_failed", exc_info=True)
         return 0
-    sessions = sorted(
-        {key for row in rows if isinstance(key := row.get("parent_session_key"), str) and key}
-    )
-    settled = 0
-    for session_key in sessions:
-        if _parent_recovering(turn_recovery, session_key):
+    sessions: set[str] = set()
+    expired: list[dict[str, Any]] = []
+    for row in rows:
+        key = row.get("parent_session_key")
+        if not isinstance(key, str) or not key or _recovery_registered(turn_recovery, key):
             continue  # that recovery's end settles it
+        held_at = _int_value(row.get("updated_at")) or _int_value(row.get("created_at"))
+        if held_at < held_since_ms:
+            expired.append(row)
+        else:
+            sessions.add(key)
+    for row in expired:
+        try:
+            await outbox.redrop(
+                parent_session_key=str(row["parent_session_key"]),
+                parent_task_id=row.get("parent_task_id"),
+                reason=PARENT_RECOVERING_REASON,
+                new_reason=PARENT_RECOVERY_EXPIRED_REASON,
+            )
+        except Exception:  # noqa: BLE001 - a later boot looks again
+            log.warning(
+                "subagent_announce.expired_hold_failed",
+                parent_session_key=row.get("parent_session_key"),
+                exc_info=True,
+            )
+    if expired:
+        log.info("subagent_announce.expired_holds_dropped", count=len(expired))
+    settled = 0
+    for session_key in sorted(sessions):
         try:
             await settle_wakes_held_for_recovery(
                 session_key,
@@ -728,6 +761,21 @@ async def _wake_held_for_recovery(session_key: str) -> bool:
     return bool(rows)
 
 
+def _recovery_registered(turn_recovery: Any | None, parent_session_key: str) -> bool:
+    """Whether this process has a recovery of the session, in any state.
+
+    Each one settles the session's held wakes as it ends: one that has just
+    ended (``resumed``, its settling still to come) is not yet done with them.
+    """
+    has_recovery = getattr(turn_recovery, "has_recovery", None)
+    if not callable(has_recovery):
+        return _parent_recovering(turn_recovery, parent_session_key)
+    try:
+        return bool(has_recovery(parent_session_key))
+    except Exception:  # noqa: BLE001 - left to that recovery rather than settled twice
+        return True
+
+
 def _parent_recovering(turn_recovery: Any | None, parent_session_key: str) -> bool:
     is_recovering = getattr(turn_recovery, "is_recovering", None)
     if not callable(is_recovering):
@@ -744,6 +792,9 @@ PARENT_RECOVERING_REASON = "parent_recovering"
 #: Outbox ``reason`` a held wake ends with once the resumed turn completed:
 #: that turn carried on with the children, and nothing reopens the row.
 PARENT_RESUMED_REASON = "parent_resumed"
+#: Outbox ``reason`` a held wake ends with when no recovery settled it within
+#: the boot sweeps' age limit: it is never sent.
+PARENT_RECOVERY_EXPIRED_REASON = "parent_recovery_expired"
 
 #: Outbox drop reason for a group under a scheduled run: never woken.
 SCHEDULED_RUN_REASON = "scheduled_run"

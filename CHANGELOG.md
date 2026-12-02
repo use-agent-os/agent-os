@@ -20,7 +20,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   (`Subagent Launch Lead #2 …`). `/abort` replies `Turn aborted. Also stopped 2 subagent
   runs started from this chat.` / `Stopped 6 subagent runs started from this chat.`. A
   scheduled run's failure text names the subagents' agents, not their session keys. A
-  restart-recovery wake hold that no recovery will settle is sent by the next boot, and
+  restart-recovery wake hold that no recovery will settle is sent by the next boot (one
+  older than a day, the limit of the other boot sweeps, is closed without a wake), and
   a stopped subagent's report that arrives after its parent's chat was reset stays out
   of the new conversation.
 

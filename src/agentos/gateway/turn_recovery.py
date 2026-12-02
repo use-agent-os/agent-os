@@ -510,6 +510,15 @@ class TurnRecovery:
         recovery = self._by_session.get(canonicalize_session_key(session_key))
         return recovery is not None and recovery.state in ("pending", "running")
 
+    def has_recovery(self, session_key: str) -> bool:
+        """True when this process took up *session_key*'s interrupted turn, in any state.
+
+        Its end settles the session's held subagent wakes, also once it is
+        ``resumed`` (that state is set before the settling runs).
+        """
+
+        return canonicalize_session_key(session_key) in self._by_session
+
     async def wait_scanned(self) -> None:
         """Wait for the boot scan to finish (never raises)."""
 

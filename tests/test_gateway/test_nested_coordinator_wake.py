@@ -62,6 +62,7 @@ from agentos.gateway.run_abort import abort_session_runs
 from agentos.gateway.subagent_announce import (
     PARENT_FINISHED_REASON,
     PARENT_RECOVERING_REASON,
+    PARENT_RECOVERY_EXPIRED_REASON,
     WAKE_UNDELIVERED_SOURCE,
     _tracker,
     announce_subagent_completion,
@@ -844,13 +845,21 @@ async def test_a_coordinator_whose_turn_fails_after_yielding_is_reported_once(
 
 
 class _Recovering:
-    """Restart recovery, as the boot sees it: the sessions whose turn it resumes."""
+    """Restart recovery, as the boot sees it: the sessions whose turn it resumes.
 
-    def __init__(self, *session_keys: str) -> None:
+    *just_resumed* are sessions whose recovery has just ended ``resumed``: no
+    longer recovering, its settling of the held wakes still to come.
+    """
+
+    def __init__(self, *session_keys: str, just_resumed: tuple[str, ...] = ()) -> None:
         self.session_keys = set(session_keys)
+        self.just_resumed = set(just_resumed)
 
     def is_recovering(self, session_key: str) -> bool:
         return session_key in self.session_keys
+
+    def has_recovery(self, session_key: str) -> bool:
+        return session_key in self.session_keys | self.just_resumed
 
     async def wait_scanned(self) -> None:
         return None
@@ -2735,3 +2744,77 @@ async def test_a_hold_whose_recovery_never_settles_is_settled_by_the_next_boot(
     assert len(chat.sent) == 1
     assert rebooted.announce_errors == []
     await _nothing_left_over(rebooted)
+
+
+async def _orphaned_hold(
+    rigs: Callable[[_Team, _Chat], _Rig], storage: SessionStorage
+) -> tuple[_Rig, str, str]:
+    """A coordinator's wake held for a recovery that the reboot never settles."""
+    team = _team(SessionManager(storage, inject_time_prefix=False), hold_asides=True)
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.ask("plan the launch with the team")
+    coordinator = await _yielded(rig, "coordinator")
+    (yield_task,) = await rig.runtime.list(session_key=coordinator)
+    await _specialists_working(rig)
+    await rig.runtime.send(coordinator, f"{ASIDE} how is it going?")
+    await _until(lambda: len(team.asides) == 1, "the typed turn")
+    rebooted = await _reboot(rig, rigs, storage, _Recovering(coordinator))
+    await _settled(rebooted)
+    team.aside_gate.set()
+    await _settled(rebooted)
+    key = group_key(coordinator, yield_task.task_id)
+    row = await storage.get_subagent_wake(key)
+    assert row is not None
+    assert (row["state"], row["reason"]) == ("dropped", PARENT_RECOVERING_REASON)
+    return rebooted, coordinator, key
+
+
+async def test_an_orphaned_hold_older_than_the_recovery_age_is_dropped_without_a_wake(
+    rigs: Callable[[_Team, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    """A hold from days ago wakes nobody into your chat; it is given a final reason.
+
+    The coordinator was last touched then too: the other boot sweeps leave it.
+    """
+    rebooted, coordinator, key = await _orphaned_hold(rigs, storage)
+    turns = len(rebooted.team.turns)
+    long_ago = int(time.time() * 1000) - 2 * 24 * 60 * 60 * 1000
+    await storage.conn.execute(
+        "UPDATE subagent_wakes SET created_at = ?, updated_at = ? WHERE group_key = ?",
+        (long_ago, long_ago, key),
+    )
+    await storage.conn.execute(
+        "UPDATE sessions SET updated_at = ? WHERE session_key = ?", (long_ago, coordinator)
+    )
+    await storage.conn.commit()
+
+    _forget_spawn_groups()
+    await _recover(rebooted)
+    await _settled(rebooted)
+
+    row = await storage.get_subagent_wake(key)
+    assert row is not None
+    assert (row["state"], row["reason"]) == ("dropped", PARENT_RECOVERY_EXPIRED_REASON)
+    assert len(rebooted.team.turns) == turns
+    assert rebooted.chat.sent == []
+    assert await rebooted.completions_on(MAIN) == []
+    assert rebooted.announce_errors == []
+
+
+async def test_the_boot_sweep_leaves_a_hold_to_a_recovery_that_just_resumed(
+    rigs: Callable[[_Team, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    """The recovery ended ``resumed`` and settles the hold next: the sweep does not wake too."""
+    rebooted, coordinator, key = await _orphaned_hold(rigs, storage)
+    turns = len(rebooted.team.turns)
+
+    _forget_spawn_groups()
+    await _recover(rebooted, _Recovering(just_resumed=(coordinator,)))
+    await _settled(rebooted)
+
+    row = await storage.get_subagent_wake(key)
+    assert row is not None
+    assert (row["state"], row["reason"]) == ("dropped", PARENT_RECOVERING_REASON)
+    assert len(rebooted.team.turns) == turns
+    assert rebooted.chat.sent == []
