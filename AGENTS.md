@@ -224,7 +224,7 @@ shared **engine** loop, which calls the **router** to pick a model and executes
 | `memory/` | Durable persistent memory + on-device embeddings. `memory/models/` holds committed ONNX weights — **do not delete**. |
 | `skills/` | Six-layer skill system; bundled skills in `skills/bundled/`, experimental in `skills/exp/`. |
 | `channels/` | Channel adapters: Terminal, WebSocket, Slack, Discord, Telegram, and others. |
-| `cli/` | Typer CLI. Entry points: `agentos` → `cli.main:app`, `gateway` → `cli.main:gateway_app`. |
+| `cli/` | Typer CLI. Entry points: `agentos` → `cli.main:app`, `gateway` → `cli.main:gateway_app`. A new root command gets a row in `ROOT_COMMANDS` (`cli/lazy_group.py`), not `app.add_typer` in `main.py`; `tests/test_cli/test_cli_lazy_root.py` fails if a command is missing from the table or its summary differs from the command's own help. |
 | `mcp/`, `mcp_server/` | MCP client + AgentOS-as-MCP-server. |
 | `onboarding/` | First-run setup / provider selection. |
 | `scheduler/` | Cron / scheduled agent work. |
