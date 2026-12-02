@@ -18,6 +18,7 @@ from rich.tree import Tree
 
 from agentos.agents import roles as agent_roles
 from agentos.agents.registry import AgentRegistry
+from agentos.cli.gateway_rpc import confirm_or_exit
 from agentos.gateway.bindings import UnknownBindingAgentError, describe_match
 from agentos.gateway.config import BindingMatch
 from agentos.onboarding.config_store import (
@@ -387,8 +388,12 @@ def agents_delete(
 ) -> None:
     """Delete a durable agent entry from config."""
     _refuse_agent_session("Deleting an agent")
-    if not force:
-        typer.confirm(f"Delete agent {agent_id!r} from config?", abort=True)
+    confirm_or_exit(
+        f"Delete agent {agent_id!r} from config?",
+        yes=force,
+        json_output=json_output,
+        flag="--force",
+    )
     # Read after the prompt: a write while it waited is not a change under us.
     target, cfg, registry, base = _load_for_write(config_path)
 
@@ -733,7 +738,7 @@ def team_create(
             typer.echo(f"  {member.agent_id:<24} {member.role:<11} {member.workspace}")
         for line in at_once:
             typer.echo(line)
-        typer.confirm("Create these agents?", abort=True)
+        confirm_or_exit("Create these agents?", yes=False, flag="--non-interactive")
 
     try:
         for member in members:

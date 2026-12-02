@@ -113,16 +113,19 @@ def format_channel_success_reply(*, name: str, method: str, payload: Any) -> str
 def _format_abort(payload: dict[str, Any]) -> str:
     """What ``/abort`` stopped: this chat's own turn and the subagent runs under it.
 
-    A chat that is waiting for its team has no turn of its own running, so the
-    stopped children are what tells whether anything was running.
+    A chat with no turn of its own running can still have subagents at work
+    (it waits for its team, or a turn that ended left helpers in the
+    background), so the stopped children are what tells whether anything was
+    running. They are counted at every depth: "started from this chat", not
+    by its turn alone.
     """
     children = payload.get("children_aborted")
     count = len(children) if isinstance(children, list) else 0
-    runs = f"{count} subagent run{'s' if count != 1 else ''}"
+    runs = f"{count} subagent run{'s' if count != 1 else ''} started from this chat"
     if payload["aborted"]:
-        return f"Turn aborted. Stopped {runs} it started." if count else "Turn aborted."
+        return f"Turn aborted. Also stopped {runs}." if count else "Turn aborted."
     if count:
-        return f"Stopped {runs} this chat was waiting for."
+        return f"Stopped {runs}."
     return "No turn is currently running."
 
 

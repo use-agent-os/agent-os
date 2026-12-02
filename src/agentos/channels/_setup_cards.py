@@ -198,13 +198,9 @@ def created_agents_line(view: dict[str, Any]) -> str | None:
     """
     if view.get("status") != "applied" or view.get("kind") == "revert":
         return None
-    created: list[str] = []
-    for change in view.get("changes") or []:
-        if not isinstance(change, dict) or change.get("before") is not None:
-            continue
-        kind, _, agent = str(change.get("path") or "").partition(".")
-        if kind == "agents" and agent and "." not in agent:
-            created.append(agent)
+    from agentos.gateway.setup_changes import created_agent_ids
+
+    created = created_agent_ids(view.get("changes") or [])
     if not created:
         return None
     shown = [sanitize(agent)[:CREATED_AGENT_ID_CHARS] for agent in created[:CREATED_AGENTS_SHOWN]]

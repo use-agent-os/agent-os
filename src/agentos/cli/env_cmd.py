@@ -18,6 +18,7 @@ from typing import Any
 import typer
 
 from agentos.cli.gateway_rpc import (
+    confirm_or_exit,
     default_gateway_token,
     default_gateway_url,
     rpc_error_exit_code,
@@ -218,8 +219,9 @@ def env_get_cmd(
 ) -> None:
     """Show one variable's state, or its value with --reveal."""
     if reveal:
-        if not yes and not json_output:
-            typer.confirm(f"Print the real value of {name} to this terminal?", abort=True)
+        confirm_or_exit(
+            f"Print the real value of {name} to this terminal?", yes=yes, json_output=json_output
+        )
         payload = _run(_try_gateway("env.reveal", {"name": name}, json_output=json_output))
         if payload is None:
             from agentos import env_store
@@ -379,8 +381,7 @@ def env_unset_cmd(
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON"),
 ) -> None:
     """Remove an environment variable from ~/.agentos/.env."""
-    if not yes and not json_output:
-        typer.confirm(f"Remove {name} from the AgentOS .env?", abort=True)
+    confirm_or_exit(f"Remove {name} from the AgentOS .env?", yes=yes, json_output=json_output)
 
     payload = _run(_try_gateway("env.unset", {"name": name}, json_output=json_output))
     if payload is None:

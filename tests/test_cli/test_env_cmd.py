@@ -16,6 +16,7 @@ import pytest
 from typer.testing import CliRunner
 
 from agentos import credential_sources, env_store
+from agentos.cli import gateway_rpc
 from agentos.cli.main import app
 
 runner = CliRunner()
@@ -125,6 +126,12 @@ class TestList:
         assert "shadowed by the process environment" in result.output
 
 
+@pytest.fixture
+def terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Someone at a terminal answers the prompt (the runner's stdin is a pipe)."""
+    monkeypatch.setattr(gateway_rpc, "_stdin_isatty", lambda: True)
+
+
 class TestGet:
     def test_state_without_reveal_shows_only_a_mask(self) -> None:
         env_store.set_env_var("OPENAI_API_KEY", SECRET)
@@ -132,11 +139,13 @@ class TestGet:
         assert "set" in result.output
         assert SECRET not in result.output
 
+    @pytest.mark.usefixtures("terminal")
     def test_reveal_prints_the_value_after_confirmation(self) -> None:
         env_store.set_env_var("OPENAI_API_KEY", SECRET)
         result = runner.invoke(app, ["env", "get", "OPENAI_API_KEY", "--reveal"], input="y\n")
         assert SECRET in result.output
 
+    @pytest.mark.usefixtures("terminal")
     def test_reveal_aborts_when_declined(self) -> None:
         env_store.set_env_var("OPENAI_API_KEY", SECRET)
         result = runner.invoke(app, ["env", "get", "OPENAI_API_KEY", "--reveal"], input="n\n")
@@ -192,12 +201,37 @@ class TestRevealIsCopyable:
     def test_json_output_is_unchanged(self) -> None:
         key = "sk-proj-" + "A" * 120
         env_store.set_env_var("OPENAI_API_KEY", key)
-        result = runner.invoke(app, ["env", "get", "OPENAI_API_KEY", "--reveal", "--json"])
+        result = runner.invoke(app, ["env", "get", "OPENAI_API_KEY", "--reveal", "--json", "--yes"])
         assert result.exit_code == 0, result.output
         assert json.loads(result.output)["value"] == key
 
 
+class TestNonInteractive:
+    """The one rule for every confirmation prompt: off a terminal, ``--yes`` or exit 2."""
+
+    def test_a_piped_answer_does_not_reveal(self) -> None:
+        env_store.set_env_var("OPENAI_API_KEY", SECRET)
+        result = runner.invoke(app, ["env", "get", "OPENAI_API_KEY", "--reveal"], input="y\n")
+        assert result.exit_code == 2
+        assert "--yes" in result.output
+        assert SECRET not in result.output
+
+    def test_json_without_yes_reveals_nothing(self) -> None:
+        env_store.set_env_var("OPENAI_API_KEY", SECRET)
+        result = runner.invoke(app, ["env", "get", "OPENAI_API_KEY", "--reveal", "--json"])
+        assert result.exit_code == 2
+        assert json.loads(result.output)["error"]["code"] == "CONFIRMATION_REQUIRED"
+        assert SECRET not in result.output
+
+    def test_a_piped_answer_does_not_unset(self) -> None:
+        env_store.set_env_var("MY_OWN_VARIABLE", "v")
+        result = runner.invoke(app, ["env", "unset", "MY_OWN_VARIABLE"], input="y\n")
+        assert result.exit_code == 2
+        assert "MY_OWN_VARIABLE" in env_store.read_env_file()
+
+
 class TestUnset:
+    @pytest.mark.usefixtures("terminal")
     def test_removes_after_confirmation(self) -> None:
         env_store.set_env_var("MY_OWN_VARIABLE", "v")
         result = runner.invoke(app, ["env", "unset", "MY_OWN_VARIABLE"], input="y\n")

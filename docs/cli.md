@@ -56,6 +56,21 @@ available without `uv tool list` or `pip show`.
 | `agentos dist` | Emit a reproducible workspace-state inventory. |
 | `agentos reset` | Reset a session, rotating it to a fresh transcript. |
 
+### Confirmation prompts
+
+Every command that asks before it acts follows one rule. On a terminal it asks;
+the skip flag (`--yes` / `-y`, `--force` / `-f` for `agents delete`,
+`--non-interactive` for `agents team create`) skips the question. When stdin is
+not a terminal (a script, `echo y | ...`) the question is not asked and a piped
+answer is not read: the command exits 2 at once and names the flag. With
+`--json` and no skip flag it exits 2 with `{"error": {"code":
+"CONFIRMATION_REQUIRED", ...}}`, except `agents team create`: with `--json` it
+does not ask and creates the team, as with `--non-interactive`. On Windows, Git Bash and other mintty
+terminals count as a terminal. The commands: `sessions delete`, `agents
+delete`, `agents team create`, `projects delete`, `checkpoints restore`, `env
+get --reveal`, `env unset`, `wallet remove`, `cron run|remove`, `channels
+start|restart|logout`, `trade approve`, `trade dca|trigger|bracket approve`.
+
 ## Run Surfaces
 
 Web UI and gateway:
@@ -873,7 +888,7 @@ agentos env list                       # every variable AgentOS knows about
 agentos env list --missing             # only the ones that are not set
 agentos env list --category skill      # provider | search | image | audio | memory | skill | custom
 agentos env get OPENAI_API_KEY         # state and description, value masked
-agentos env get OPENAI_API_KEY --reveal
+agentos env get OPENAI_API_KEY --reveal          # asks first; --yes skips it (needed with --json)
 agentos env set OPENAI_API_KEY --stdin # value read from stdin
 agentos env import GITHUB_TOKEN         # copy from a tool that already has it
 agentos env unset OPENAI_API_KEY
@@ -1268,20 +1283,20 @@ agentos trade markets <token> [--chain base|robinhood] [--side all|quote|base] [
 agentos trade dca create <token> --usd X --every 30m|2h|1d|1w|<seconds> (--cap X | --runs N | both) [--max-price X] [--quote <token>] [--chain base|robinhood] [--wallet <addr|label>] [--slippage 1] [--name <text>] [--start now|next] [--json] [--no-card]   # DCA mandate: the engine buys on schedule under a hard cap; from an agent it waits for approval
 agentos trade dca list [--all] [--wallet <addr|label>] [--json] [--no-card]   # live mandates (awaiting approval, active, paused); --all adds completed/stopped/rejected/expired
 agentos trade dca show <id> [--json] [--no-card]            # one mandate: schedule, progress, avg buy vs price now, recent runs
-agentos trade dca approve <id> [--yes] / reject <id> [--reason <text>] [--json] [--no-card]   # owner-only; approve shows the mandate (token contracts, wallet, slippage) and asks first; --yes skips it and is required with --json
+agentos trade dca approve <id> [--yes] / reject <id> [--reason <text>] [--json] [--no-card]   # owner-only; approve shows the mandate (token contracts, wallet, slippage) and asks first; --yes skips it and is required with --json or when stdin is not a terminal (exit 2 otherwise)
 agentos trade dca pause <id> / resume <id> / stop <id> [--reason <text>] [--json] [--no-card]   # owner-only; stop is final
 agentos trade dca run <id> [--wait] [--wait-seconds 1..900] [--json] [--no-card]   # buy now (owner-only); the next scheduled buy does not move
 agentos trade dca update <id> [--usd X] [--cap X] [--runs N] [--every 12h] [--max-price X] [--name <text>] [--json] [--no-card]   # owner-only; --runs 0 / --max-price 0 remove the limit
 agentos trade trigger create <token> (--below <price|pct%> | --above <price|pct%> | --trail <pct>) (--sell (--pct 50 | --amount 0.05 | --usd 100) | --buy --usd 50 | --alert) [--quote <token>] [--chain base|robinhood] [--wallet <addr|label>] [--slippage 1] [--name <text>] [--for 30m|2h|1d|1w|<seconds>] [--json] [--no-card]   # price trigger: the engine watches the price and fires once; from an agent it waits for approval; --quote defaults to the chain's USDC (the native coin when the token is USDC)
 agentos trade trigger list [--all] [--wallet <addr|label>] [--json] [--no-card]   # live triggers (awaiting approval, armed, triggered, paused); --all adds done/stopped/rejected/expired
 agentos trade trigger show <id> [--json] [--no-card]            # one trigger: condition, price now and distance, size, checks, recent fires, result
-agentos trade trigger approve <id> [--yes] / reject <id> [--reason <text>] [--json] [--no-card]   # owner-only; approve shows the trigger and asks first (--yes: required with --json)
+agentos trade trigger approve <id> [--yes] / reject <id> [--reason <text>] [--json] [--no-card]   # owner-only; approve shows the trigger and asks first; --yes skips it and is required with --json or when stdin is not a terminal (exit 2 otherwise)
 agentos trade trigger pause <id> / resume <id> / stop <id> [--reason <text>] [--json] [--no-card]   # owner-only; stop is final
 agentos trade trigger fire <id> [--wait] [--wait-seconds 1..900] [--json] [--no-card]   # fire now whatever the price (owner-only)
 agentos trade protect <token> --tp <price|pct%> (--sl <price|pct%> | --trail <pct>) [--pct 100 | --amount 0.05 | --usd 100] [--tp-pct 50] [--alert] [--quote <token>] [--chain base|robinhood] [--wallet <addr|label>] [--slippage 1] [--name <text>] [--for 30m|2h|1d|1w|<seconds>] [--json] [--no-card]   # bracket: a take-profit and a stop-loss on one position, whichever fires first stops the other; default the whole position (--pct 100); from an agent it waits for one approval
 agentos trade bracket list [--all] [--wallet <addr|label>] [--json] [--no-card]   # live brackets (awaiting approval, armed, triggered, paused); --all adds done/stopped/rejected/expired
 agentos trade bracket show <id> [--json] [--no-card]            # one bracket: both lines with the price now between them, upside/downside, reward:risk, size, each leg's checks, fires, result
-agentos trade bracket approve <id> [--yes] / reject <id> [--reason <text>] [--json] [--no-card]   # owner-only; acts on both legs; approve shows the bracket and asks first (--yes: required with --json)
+agentos trade bracket approve <id> [--yes] / reject <id> [--reason <text>] [--json] [--no-card]   # owner-only; acts on both legs; approve shows the bracket and asks first; --yes skips it and is required with --json or when stdin is not a terminal (exit 2 otherwise)
 agentos trade bracket pause <id> / resume <id> / stop <id> [--reason <text>] [--json] [--no-card]   # owner-only; both legs; stop is final
 agentos trade bracket fire <id> [--leg tp|sl] [--wait] [--wait-seconds 1..900] [--json] [--no-card]   # fire one leg now (default the nearer one), the other goes on hold (owner-only)
 agentos trade history [--wallet <addr>] [--chain base|robinhood] [--kind swap|deposit|withdraw|gas|approval|lp_collect|lp_remove|lp_add] [--limit N] [--hidden]
