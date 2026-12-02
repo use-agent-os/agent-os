@@ -11,6 +11,7 @@ import pytest
 from typer.testing import CliRunner
 
 from agentos.checkpoints.store import CheckpointPolicy, CheckpointStore
+from agentos.cli import gateway_rpc
 from agentos.cli.main import app
 from agentos.engine.commands import DEFAULT_REGISTRY, Surface
 from agentos.gateway.access import ConnectionSurface
@@ -106,7 +107,7 @@ async def test_rpc_requires_a_session_key() -> None:
 
 
 @needs_git
-def test_cli_list_diff_restore_prune(workspace: Path) -> None:
+def test_cli_list_diff_restore_prune(workspace: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     runner = CliRunner()
     _seed(workspace, "cli-session")
 
@@ -123,6 +124,14 @@ def test_cli_list_diff_restore_prune(workspace: Path) -> None:
     diff = runner.invoke(app, ["checkpoints", "diff", "1", "--session", "cli-session"])
     assert diff.exit_code == 0 and "-v1" in diff.output and "+v2" in diff.output
 
+    # Off a terminal a piped answer is not read: exit 2, nothing restored.
+    piped = runner.invoke(
+        app, ["checkpoints", "restore", "1", "--session", "cli-session"], input="y\n"
+    )
+    assert piped.exit_code == 2 and "--yes" in piped.output
+    assert (workspace / "a.txt").read_text() == "v2"
+
+    monkeypatch.setattr(gateway_rpc, "_stdin_isatty", lambda: True)  # someone at a terminal
     declined = runner.invoke(
         app, ["checkpoints", "restore", "1", "--session", "cli-session"], input="n\n"
     )

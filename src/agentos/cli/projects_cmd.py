@@ -8,7 +8,7 @@ from typing import Any
 import typer
 from rich.table import Table
 
-from agentos.cli.gateway_rpc import run_gateway_sync
+from agentos.cli.gateway_rpc import confirm_or_exit, run_gateway_sync
 from agentos.cli.output import print_json
 from agentos.cli.ui import ACCENT, ACCENT_HEADER, console, markup_escape
 
@@ -203,12 +203,11 @@ def projects_delete(
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON"),
 ) -> None:
     """Delete a project. Member sessions survive and become project-less."""
-    if not yes:
-        confirmed = typer.confirm(
-            f"Delete project {project_id!r}? Sessions are kept and detached."
-        )
-        if not confirmed:
-            raise typer.Abort()
+    confirm_or_exit(
+        f"Delete project {project_id!r}? Sessions are kept and detached.",
+        yes=yes,
+        json_output=json_output,
+    )
 
     async def _run(client):
         return await client.delete_project(project_id)

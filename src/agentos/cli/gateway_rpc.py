@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -233,25 +234,74 @@ def run_gateway_sync(
 
 
 def _stdin_isatty() -> bool:
-    """Whether someone can answer a prompt (a function so tests can replace it)."""
+    """Whether someone can answer a prompt (a function so tests can replace it).
+
+    A terminal, or the pty Git Bash / MSYS2 / Cygwin terminals (mintty) give a
+    native Windows program: a named pipe that ``isatty()`` reads as no terminal.
+    """
     try:
-        return sys.stdin.isatty()
+        if sys.stdin.isatty():
+            return True
     except (AttributeError, ValueError):
         return False
+    return sys.platform == "win32" and _is_mintty_pty(_stdin_pipe_name())
 
 
-def confirm_or_exit(prompt: str, *, yes: bool, json_output: bool = False) -> None:
-    """Require confirmation unless ``--yes`` was passed.
+#: The pipe name an MSYS2 / Cygwin pty gives the program at its end, e.g.
+#: ``\msys-1888ae32e00d56aa-pty0-from-master`` (Git for Windows' Git Bash).
+_MINTTY_PTY = re.compile(r"^\\(?:cygwin|msys)-[0-9a-f]+-pty\d+-from-master$")
 
-    Without ``--yes`` the question is only asked on a terminal. With ``--json``
-    or with stdin not a terminal it exits 2 at once and names ``--yes``.
+
+def _is_mintty_pty(pipe_name: str | None) -> bool:
+    return bool(pipe_name) and _MINTTY_PTY.match(pipe_name or "") is not None
+
+
+def _stdin_pipe_name() -> str | None:  # pragma: no cover - Windows only
+    """The name of the pipe stdin is, on Windows; ``None`` when it is none."""
+    try:
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+
+        handle = msvcrt.get_osfhandle(sys.stdin.fileno())  # type: ignore[attr-defined]
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        file_type_pipe = 3
+        if kernel32.GetFileType(wintypes.HANDLE(handle)) != file_type_pipe:
+            return None
+
+        class _FileNameInfo(ctypes.Structure):
+            _fields_ = [  # noqa: RUF012 - ctypes layout
+                ("FileNameLength", wintypes.DWORD),
+                ("FileName", wintypes.WCHAR * 512),
+            ]
+
+        info = _FileNameInfo()
+        file_name_info = 2  # FILE_INFO_BY_HANDLE_CLASS.FileNameInfo
+        if not kernel32.GetFileInformationByHandleEx(
+            wintypes.HANDLE(handle), file_name_info, ctypes.byref(info), ctypes.sizeof(info)
+        ):
+            return None
+        return str(info.FileName[: info.FileNameLength // 2])
+    except Exception:  # noqa: BLE001 - unknown: not a terminal
+        return None
+
+
+def confirm_or_exit(
+    prompt: str, *, yes: bool, json_output: bool = False, flag: str = "--yes"
+) -> None:
+    """Require confirmation unless *flag* (``--yes``) was passed.
+
+    The one rule for every confirmation prompt of the CLI. Without the flag
+    the question is only asked on a terminal. With ``--json``, or with stdin
+    not a terminal (a pipe: ``echo y |`` does not answer it), it exits 2 at
+    once and names the flag.
     """
 
     if yes:
         return
     if json_output:
         emit_error(
-            "confirmation required; rerun with --yes to execute",
+            f"confirmation required; rerun with {flag} to execute",
             json_output=True,
             code="CONFIRMATION_REQUIRED",
         )
@@ -260,7 +310,7 @@ def confirm_or_exit(prompt: str, *, yes: bool, json_output: bool = False) -> Non
         # Nobody can answer: a prompt here waits forever on an open pipe.
         emit_error(
             "confirmation required, but stdin is not a terminal; "
-            "rerun with --yes to execute without the prompt",
+            f"rerun with {flag} to execute without the prompt",
             code="CONFIRMATION_REQUIRED",
         )
         raise typer.Exit(2)

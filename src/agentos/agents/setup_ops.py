@@ -43,6 +43,7 @@ from agentos.gateway.config import (
     GatewayConfig,
     SessionAccessConfig,
 )
+from agentos.gateway.setup_changes import created_agent_ids
 from agentos.session.keys import normalize_agent_id
 
 
@@ -867,17 +868,6 @@ def revert_conflicts(config: GatewayConfig, changes: list[dict[str, Any]]) -> li
         else:
             found.append(f"{row['path']} is not something an undo can restore")
     return found
-
-
-def created_agent_ids(changes: list[dict[str, Any]]) -> list[str]:
-    """Agents the diff added (``agents.<id>`` rows with no *before*), in order."""
-    return [
-        str(row["path"]).split(".", 1)[1]
-        for row in changes
-        if str(row["path"]).startswith("agents.")
-        and "." not in str(row["path"]).split(".", 1)[1]
-        and row.get("before") is None
-    ]
 
 
 async def apply_revert(registry: AgentRegistry, changes: list[dict[str, Any]]) -> list[str]:

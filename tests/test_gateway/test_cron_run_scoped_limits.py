@@ -611,9 +611,9 @@ async def test_one_child_that_fails_to_stop_does_not_keep_the_others_running(
 @pytest.mark.parametrize(
     ("rows", "late_ends", "named"),
     [
-        ([_row(_LATE, "running")], ("failed", "I crashed."), f"{_LATE} (failed)"),
-        ([_row(_LATE, "running")], ("killed", ""), f"{_LATE} (cancelled)"),
-        ([_row(_SEEN, "killed")], None, f"{_SEEN} (cancelled)"),
+        ([_row(_LATE, "running")], ("failed", "I crashed."), "reviewer (failed)"),
+        ([_row(_LATE, "running")], ("killed", ""), "reviewer (cancelled)"),
+        ([_row(_SEEN, "killed")], None, "reviewer (cancelled)"),
     ],
     ids=["late-failed", "late-cancelled", "collected-by-the-turn"],
 )
@@ -627,6 +627,8 @@ async def test_a_subagent_that_did_not_succeed_fails_the_run_named(
         await asyncio.wait_for(_handle(manager, runtime), timeout=5)
 
     assert named in str(info.value)
+    # The text can reach the job's chat: no session key in it.
+    assert _LATE not in str(info.value) and _SEEN not in str(info.value)
 
 
 async def test_a_failed_run_still_delivers_what_it_produced(monkeypatch) -> None:
@@ -736,7 +738,7 @@ async def test_the_run_fails_on_a_lost_child_instead_of_holding_to_its_deadline(
     manager = _Manager(_row(_LATE, "running"))
     runtime = _Runtime(manager, live=False)
 
-    with pytest.raises(RuntimeError, match=rf"did not succeed: reviewer {_LATE} \(failed\)"):
+    with pytest.raises(RuntimeError, match=r"did not succeed: reviewer \(failed\)"):
         await asyncio.wait_for(_handle(manager, runtime, _job(timeout_seconds=3600)), 5)
 
     assert clock.now < 60  # the grace, not the job's hour
