@@ -334,12 +334,20 @@ if commands legitimately need to run there.
 
 Under bubblewrap the command starts with only the sandbox allowlist (`PATH`,
 `HOME`, `LANG`, `LC_ALL`, `TERM`, `SHELL`, `USER`, `LOGNAME`, `HOSTNAME`,
-`PWD`); bwrap itself is started with that environment, so provider keys and
-anything else the gateway holds never reach it. Seatbelt (macOS) already
-started the command with the same allowlist. `execute_code` uses its own
-allowlist plus the variables a loaded skill declares (see
-[Credentials](#credentials)). Without the sandbox, `exec_command` runs on the
-host with most of the gateway's environment, provider keys included unless
+`PWD`), the proxy and certificate settings (`HTTP_PROXY`, `HTTPS_PROXY`,
+`NO_PROXY`, `ALL_PROXY` and their lower-case spellings, `SSL_CERT_FILE`,
+`SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`) and the variables
+a skill loaded in the session declares (`metadata.agentos.requires.env`, the
+same passthrough `execute_code` honours; see [Credentials](#credentials)).
+bwrap itself is started with that environment, so provider keys and anything
+else the gateway holds never reach it unless a skill declared them (a hub
+skill is refused AgentOS's own keys). Toolchain variables such as
+`GITHUB_TOKEN`, `GOPATH`, `CARGO_HOME`, `RUSTUP_HOME`, `JAVA_HOME`,
+`NODE_OPTIONS`, `VIRTUAL_ENV`, `TMPDIR` and `XDG_*` do **not** pass; there is
+no setting to add names yet. Seatbelt (macOS) starts the command with the
+plain allowlist only. `execute_code` uses its own allowlist plus the declared
+variables. Without the sandbox, `exec_command` runs on the host with most of
+the gateway's environment, provider keys included unless
 `AGENTOS_STRIP_PROVIDER_ENV=1` (see
 [configuration.md](configuration.md#credentials-and-child-processes)).
 
@@ -350,23 +358,33 @@ cancelled, is stopped together with everything it started: it runs in a
 process group of its own, which gets `SIGTERM` and then `SIGKILL` (on Windows,
 `taskkill /T /F`). The call returns within about half a second of the timeout,
 even when a process outside the group still holds its output open; output
-printed before the timeout is kept.
+printed before the timeout is kept. A script or sandboxed command that
+finishes while something it started still holds its output open returns with
+its own exit status about a quarter of a second later, not as timed out, and
+its stderr ends with `[output may be incomplete: …]`.
 
-What a command leaves running ends with it too: when `exec_command` returns,
-its process group gets `SIGTERM`, then `SIGKILL`. Use `background_process` for
-anything that should keep running. A process that left the group with `setsid`
-(a daemonising server, `setsid cmd &`) depends on the platform and path:
+What a command leaves running in its process group ends with it: when
+`exec_command` returns, the group gets `SIGTERM`, then `SIGKILL` (so do plain
+`cmd &` and `nohup cmd &`). Use `background_process` for a server you need in
+a later call. A process that left the group with `setsid` (a daemonising
+server, `setsid cmd &`) depends on the platform, the path and a setting:
 
 | Where the command runs | `setsid` children at command end |
 | --- | --- |
 | bubblewrap sandbox (Linux) | stopped: the command has its own PID namespace, which ends with it |
-| host, Linux | stopped: the shell runs under a small wrapper (`agentos/sandbox/subreaper.py`, about 10 ms per command) that is the child subreaper, so orphans come back to it and it stops them all |
-| host, macOS and Windows; seatbelt sandbox | **not stopped** |
+| host, Linux, `[sandbox] reap_detached = false` (default) | **kept running**, so build servers and services dev tools daemonise on purpose (Bazel and Gradle servers, `pg_ctl start`, `redis-server --daemonize yes`, `pm2`, `tmux new -d`, `ssh-agent`) survive between calls |
+| host, Linux, `[sandbox] reap_detached = true` | stopped: the shell runs under a small wrapper (`agentos/sandbox/subreaper.py`, about 10 ms per command) that is the child subreaper, so orphans come back to it and it stops them all; the result ends with `[N leftover process(es) stopped at command end …]` |
+| host, macOS and Windows; seatbelt sandbox | **kept running** |
 
-Even on Linux the host wrapper cannot reach a process the command had another,
-unrelated process start (`systemd-run`, `at`, a request to a running daemon),
-or anything left if the wrapper itself is `SIGKILL`ed first. Only the
-bubblewrap sandbox (`agentos sandbox on` on Linux) contains those.
+`reap_detached` is owner-only (an agent's config write is refused; see
+[configuration.md](configuration.md#sandbox-and-permissions)) and takes
+effect after a restart (`AGENTOS_SANDBOX_REAP_DETACHED=1` also sets it). It is
+hygiene against accidental leftovers, not containment: the wrapper cannot
+reach a process the command had another, unrelated process start
+(`systemd-run`, `at`, a request to a running daemon), and the command can kill
+the wrapper itself (`kill -9 $PPID`), after which what it detached is
+re-parented to init. Only the bubblewrap sandbox (`agentos sandbox on` on
+Linux) contains those.
 
 ### Output caps
 
