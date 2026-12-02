@@ -435,7 +435,13 @@ async def test_only_cli_and_web_callers_may_redirect(fake_scheduler, caller_kind
             }
         )
 
-    assert "interactive CLI or Web caller" in str(exc.value)
+    # A subagent whose chain the owner did not start is refused the tool outright.
+    expected = (
+        "cron is unavailable to this subagent"
+        if caller_kind is CallerKind.SUBAGENT
+        else "interactive CLI or Web caller"
+    )
+    assert expected in str(exc.value)
     assert fake_scheduler.add_calls == []
 
 
