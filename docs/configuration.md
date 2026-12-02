@@ -1727,6 +1727,18 @@ agentos sandbox bypass
 agentos sandbox reset
 ```
 
+```toml
+[sandbox]
+reap_detached = false   # Linux, host exec_command: stop what a command detached at its end
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `reap_detached` | `false` | Linux, `exec_command` on the host (sandbox off, or a denial you approved): when the command ends, also stop every process it detached from its process group (`setsid cmd &`, a daemonising server), and say how many in the result. Off so build servers and services dev tools daemonise on purpose (Bazel, Gradle, `pg_ctl start`, `tmux new -d`) survive between calls. Costs about 10 ms per command. See [Timeouts and leftover processes](tools-and-sandbox.md#timeouts-and-leftover-processes). |
+
+`[sandbox]` is owner-only: an agent's config write is refused, and a file edit
+is held until you run `agentos config reload`. Restart the gateway to apply it.
+
 Single-shot automation permissions:
 
 ```sh

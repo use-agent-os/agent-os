@@ -8,10 +8,12 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import Any
 
 from agentos.sandbox.integration import (
     escalate_backend_denial,
@@ -19,6 +21,7 @@ from agentos.sandbox.integration import (
     get_runtime,
     run_under_backend,
 )
+from agentos.sandbox.procio import INCOMPLETE_NOTE, collect, truncation_marker
 from agentos.sandbox.types import DenialResult, SandboxRequest
 from agentos.tools.registry import tool
 from agentos.tools.types import ToolError, current_tool_context
@@ -748,6 +751,10 @@ def _check_code_sensitive_access(code: str) -> tuple[str, str] | None:
 _MAX_TIMEOUT = 120
 _DEFAULT_TIMEOUT = 30
 _MAX_OUTPUT_CHARS = 50_000
+# Bytes read per pipe while the code runs; the rest is counted, not held. Room
+# for _MAX_OUTPUT_CHARS of 4-byte characters plus a margin, so the redaction
+# below still sees a credential that straddles the character cap whole.
+_MAX_OUTPUT_BYTES = _MAX_OUTPUT_CHARS * 4 + 4096
 _SANDBOX_PYTHON_CANDIDATES: tuple[Path, ...] = (
     Path("/usr/bin/python3"),
     Path("/bin/python3"),
@@ -793,6 +800,18 @@ def _build_safe_env() -> dict[str, str]:
     }
 
 
+def _cap_output(text: str, dropped: int) -> str:
+    """Cut *text* to ``_MAX_OUTPUT_CHARS``, marker included, if anything is missing.
+
+    ``dropped`` is what the reader already discarded past ``_MAX_OUTPUT_BYTES``.
+    """
+    if len(text) <= _MAX_OUTPUT_CHARS and not dropped:
+        return text
+    kept = text[: _MAX_OUTPUT_CHARS - 100]
+    more = len(text[len(kept) :].encode("utf-8")) + dropped
+    return kept + truncation_marker(len(kept.encode("utf-8")), more)
+
+
 def _execution_result_json(
     *,
     returncode: int,
@@ -800,6 +819,8 @@ def _execution_result_json(
     stderr: str,
     timed_out: bool,
     elapsed_ms: int,
+    stdout_dropped: int = 0,
+    stderr_dropped: int = 0,
 ) -> str:
     # Redact secrets from captured output before it reaches the model.
     # shell.py does this on every output surface; execute_code must match the
@@ -824,12 +845,12 @@ def _execution_result_json(
     return json.dumps(
         {
             "exit_code": returncode,
-            "stdout": (redacted_stdout if redacted_stdout is not None else stdout)[
-                :_MAX_OUTPUT_CHARS
-            ],
-            "stderr": (redacted_stderr if redacted_stderr is not None else stderr)[
-                :_MAX_OUTPUT_CHARS
-            ],
+            "stdout": _cap_output(
+                redacted_stdout if redacted_stdout is not None else stdout, stdout_dropped
+            ),
+            "stderr": _cap_output(
+                redacted_stderr if redacted_stderr is not None else stderr, stderr_dropped
+            ),
             "timed_out": timed_out,
             "elapsed_ms": elapsed_ms,
         },
@@ -869,6 +890,85 @@ def _resolve_python_bin(*, sandbox_enabled: bool) -> str:
     if python_bin is None:
         raise ToolError("Python interpreter not found on PATH")
     return python_bin
+
+
+async def _run_host_python(
+    python_bin: str,
+    code: str,
+    workdir: Path,
+    env: dict[str, str],
+    timeout: float,
+    start_ns: int,
+) -> str:
+    """Run *code* on the host and return the execution-result JSON.
+
+    The interpreter leads a session of its own (a process group on Windows),
+    so a timeout or a cancelled call stops it and everything it started: the
+    same tree kill ``exec_command`` uses. The pipes are read in tasks of their
+    own and abandoned shortly after the kill, so a grandchild that inherited
+    them and outlived the group (it called ``setsid``) cannot hold the
+    return until it exits.
+    """
+    from agentos.tools.builtin.shell import _terminate_exec_process_tree
+
+    kwargs: dict[str, Any] = {}
+    if os.name == "posix":
+        kwargs["start_new_session"] = True
+    else:
+        creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        if creationflags:
+            kwargs["creationflags"] = creationflags
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            python_bin,
+            "-c",
+            code,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            cwd=str(workdir),
+            env=env,
+            **kwargs,
+        )
+        collected = await collect(
+            proc,
+            timeout=timeout,
+            terminate=_terminate_exec_process_tree,
+            cap=_MAX_OUTPUT_BYTES,
+        )
+    except Exception as exc:
+        return _execution_result_json(
+            returncode=-1,
+            stdout="",
+            stderr=f"Execution error: {exc}",
+            timed_out=False,
+            elapsed_ms=0,
+        )
+    elapsed_ms = (time.monotonic_ns() - start_ns) // 1_000_000
+    stdout = collected.stdout.text()
+    stderr = collected.stderr.text()
+    if collected.incomplete:
+        # Finished on its own; a process it started kept the pipes open.
+        stderr = f"{stderr}\n{INCOMPLETE_NOTE}" if stderr else INCOMPLETE_NOTE
+    if collected.timed_out:
+        notice = f"Execution timed out after {timeout}s"
+        return _execution_result_json(
+            returncode=-1,
+            stdout=stdout,
+            stderr=f"{stderr}\n{notice}" if stderr else notice,
+            timed_out=True,
+            elapsed_ms=elapsed_ms,
+            stdout_dropped=collected.stdout.dropped,
+            stderr_dropped=collected.stderr.dropped,
+        )
+    return _execution_result_json(
+        returncode=proc.returncode if proc.returncode is not None else -1,
+        stdout=stdout,
+        stderr=stderr,
+        timed_out=False,
+        elapsed_ms=elapsed_ms,
+        stdout_dropped=collected.stdout.dropped,
+        stderr_dropped=collected.stderr.dropped,
+    )
 
 
 @tool(
@@ -1048,47 +1148,9 @@ async def execute_code(
                 )
                 if isinstance(escalation, DenialResult):
                     return json.dumps(escalation.to_dict())
-                try:
-                    proc = await asyncio.create_subprocess_exec(
-                        python_bin,
-                        "-c",
-                        code,
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.PIPE,
-                        cwd=str(workdir_path),
-                        env=safe_env,
-                    )
-                    try:
-                        stdout_bytes, stderr_bytes = await asyncio.wait_for(
-                            proc.communicate(), timeout=timeout
-                        )
-                    except TimeoutError:
-                        proc.kill()
-                        await proc.communicate()
-                        elapsed_ms = (time.monotonic_ns() - start_ns) // 1_000_000
-                        return _execution_result_json(
-                            returncode=-1,
-                            stdout="",
-                            stderr=f"Execution timed out after {timeout}s",
-                            timed_out=True,
-                            elapsed_ms=elapsed_ms,
-                        )
-                    elapsed_ms = (time.monotonic_ns() - start_ns) // 1_000_000
-                    return _execution_result_json(
-                        returncode=proc.returncode if proc.returncode is not None else -1,
-                        stdout=stdout_bytes.decode("utf-8", errors="replace"),
-                        stderr=stderr_bytes.decode("utf-8", errors="replace"),
-                        timed_out=False,
-                        elapsed_ms=elapsed_ms,
-                    )
-                except Exception as exc:
-                    return _execution_result_json(
-                        returncode=-1,
-                        stdout="",
-                        stderr=f"Execution error: {exc}",
-                        timed_out=False,
-                        elapsed_ms=0,
-                    )
+                return await _run_host_python(
+                    python_bin, code, workdir_path, safe_env, timeout, start_ns
+                )
             elapsed_ms = (time.monotonic_ns() - start_ns) // 1_000_000
             stdout = sandbox_result.stdout
             stderr = sandbox_result.stderr
@@ -1101,51 +1163,7 @@ async def execute_code(
                 elapsed_ms=elapsed_ms,
             )
 
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                python_bin,
-                "-c",
-                code,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                cwd=str(workdir_path),
-                env=safe_env,
-            )
-            try:
-                stdout_bytes, stderr_bytes = await asyncio.wait_for(
-                    proc.communicate(), timeout=timeout
-                )
-            except TimeoutError:
-                proc.kill()
-                await proc.communicate()
-                elapsed_ms = (time.monotonic_ns() - start_ns) // 1_000_000
-                return _execution_result_json(
-                    returncode=-1,
-                    stdout="",
-                    stderr=f"Execution timed out after {timeout}s",
-                    timed_out=True,
-                    elapsed_ms=elapsed_ms,
-                )
-
-            elapsed_ms = (time.monotonic_ns() - start_ns) // 1_000_000
-            stdout = stdout_bytes.decode("utf-8", errors="replace")
-            stderr = stderr_bytes.decode("utf-8", errors="replace")
-
-            return _execution_result_json(
-                returncode=proc.returncode if proc.returncode is not None else -1,
-                stdout=stdout,
-                stderr=stderr,
-                timed_out=False,
-                elapsed_ms=elapsed_ms,
-            )
-        except Exception as exc:
-            return _execution_result_json(
-                returncode=-1,
-                stdout="",
-                stderr=f"Execution error: {exc}",
-                timed_out=False,
-                elapsed_ms=0,
-            )
+        return await _run_host_python(python_bin, code, workdir_path, safe_env, timeout, start_ns)
     finally:
         get_agent_surface().end_window(window)
         if cleanup_dir:

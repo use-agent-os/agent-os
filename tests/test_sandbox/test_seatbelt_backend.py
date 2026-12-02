@@ -31,6 +31,13 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+def _reader(data: bytes) -> asyncio.StreamReader:
+    reader = asyncio.StreamReader()
+    reader.feed_data(data)
+    reader.feed_eof()
+    return reader
+
+
 def _policy(
     workspace: Path,
     *,
@@ -139,9 +146,7 @@ def test_profile_rejects_proxy_allowlist(tmp_path: Path) -> None:
 
 
 def test_profile_keeps_workspace_ro_when_policy_ro(tmp_path: Path) -> None:
-    profile = render_seatbelt_profile(
-        _request(_policy(tmp_path, workspace_rw=False), tmp_path)
-    )
+    profile = render_seatbelt_profile(_request(_policy(tmp_path, workspace_rw=False), tmp_path))
 
     assert f'(allow file-read* (subpath "{tmp_path}"))' in profile
     assert f'(allow file-write* (subpath "{tmp_path}"))' not in profile
@@ -241,8 +246,12 @@ async def test_run_filters_env_and_returns_nonzero_without_raise(
         pid = 12345
         returncode = 7
 
-        async def communicate(self, input: bytes | None = None) -> tuple[bytes, bytes]:
-            return b"", b"nope"
+        def __init__(self) -> None:
+            self.stdout = _reader(b"")
+            self.stderr = _reader(b"nope")
+
+        async def wait(self) -> int:
+            return self.returncode
 
     async def fake_create_subprocess_exec(*argv: str, **kwargs: object) -> FakeProcess:
         captured["argv"] = argv
@@ -283,19 +292,23 @@ async def test_run_timeout_returns_timed_out_result(
 ) -> None:
     class FakeProcess:
         pid = 12345
-        returncode = -15
+        returncode: int | None = None
         stdout = None
         stderr = None
 
-        async def communicate(self, input: bytes | None = None) -> tuple[bytes, bytes]:
-            await asyncio.sleep(1)
-            return b"", b""
+        async def wait(self) -> int:
+            # Still running when the wall timeout fires; gone after the kill.
+            while self.returncode is None:
+                await asyncio.sleep(0.01)
+            return self.returncode
 
-        async def wait(self) -> None:
-            return None
+    proc = FakeProcess()
 
     async def fake_create_subprocess_exec(*argv: str, **kwargs: object) -> FakeProcess:
-        return FakeProcess()
+        return proc
+
+    def fake_killpg(pid: int, sig: int) -> None:
+        proc.returncode = -sig
 
     monkeypatch.setattr(seatbelt_mod.sys, "platform", "darwin")
     monkeypatch.setattr(
@@ -308,7 +321,7 @@ async def test_run_timeout_returns_timed_out_result(
         "create_subprocess_exec",
         fake_create_subprocess_exec,
     )
-    monkeypatch.setattr(seatbelt_mod.os, "killpg", lambda pid, sig: None)
+    monkeypatch.setattr(seatbelt_mod.os, "killpg", fake_killpg)
 
     result = await SeatbeltBackend().run(_request(_policy(tmp_path), tmp_path))
 
@@ -400,8 +413,7 @@ def test_classify_denial_unrelated_stderr_returns_empty() -> None:
 
 def test_classify_denial_deduplicates_same_path() -> None:
     stderr = (
-        "/etc/ssl/cert.pem: Operation not permitted\n"
-        "/etc/ssl/cert.pem: Operation not permitted\n"
+        "/etc/ssl/cert.pem: Operation not permitted\n/etc/ssl/cert.pem: Operation not permitted\n"
     )
     notes = _classify_denial(("python",), stderr)
     assert len(notes) == 1
@@ -420,8 +432,12 @@ async def test_run_populates_backend_notes_on_denial(
         pid = 12345
         returncode = 1
 
-        async def communicate(self, input: bytes | None = None) -> tuple[bytes, bytes]:
-            return b"", denial_stderr.encode()
+        def __init__(self) -> None:
+            self.stdout = _reader(b"")
+            self.stderr = _reader(denial_stderr.encode())
+
+        async def wait(self) -> int:
+            return self.returncode
 
     async def fake_create(*args: object, **kwargs: object) -> FakeProcess:
         return FakeProcess()
@@ -447,8 +463,12 @@ async def test_run_backend_notes_empty_on_success(
         pid = 12345
         returncode = 0
 
-        async def communicate(self, input: bytes | None = None) -> tuple[bytes, bytes]:
-            return b"ok", b""
+        def __init__(self) -> None:
+            self.stdout = _reader(b"ok")
+            self.stderr = _reader(b"")
+
+        async def wait(self) -> int:
+            return self.returncode
 
     async def fake_create(*args: object, **kwargs: object) -> FakeProcess:
         return FakeProcess()

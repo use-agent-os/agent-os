@@ -16,16 +16,15 @@ import logging
 import os
 import re
 import shutil
-import signal
 import sys
 import tempfile
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
 
 from agentos.sandbox.backend.base import Backend
+from agentos.sandbox.procio import collect, terminate_process_group
 from agentos.sandbox.types import (
     NetworkMode,
     SandboxBackendError,
@@ -367,18 +366,18 @@ class SeatbeltBackend(Backend):
             except OSError as exc:
                 raise SandboxBackendError(f"seatbelt launch failed: {exc}") from exc
 
-            timed_out = False
-            try:
-                stdout_bytes, stderr_bytes = await asyncio.wait_for(
-                    proc.communicate(input=request.stdin), timeout=wall
-                )
-            except TimeoutError:
-                timed_out = True
-                stdout_bytes, stderr_bytes = await _terminate_process_group(proc)
+            collected = await collect(
+                proc,
+                timeout=wall,
+                terminate=_terminate_process_group,
+                cap=_OUTPUT_BYTE_CAP,
+                stdin=request.stdin,
+            )
+            timed_out = collected.timed_out
 
             elapsed = time.monotonic() - started
-            stdout, trunc_out = _decode_capped(stdout_bytes)
-            stderr, trunc_err = _decode_capped(stderr_bytes)
+            stdout = collected.stdout.text_with_marker()
+            stderr = collected.stderr_with_notes()
             returncode = proc.returncode if proc.returncode is not None else -1
             notes: tuple[_SeatbeltNote, ...] = ()
             if not timed_out and returncode != 0:
@@ -398,8 +397,8 @@ class SeatbeltBackend(Backend):
                 wall_time_s=elapsed,
                 backend_used=self.name,
                 policy_used=request.policy.summary(),
-                truncated_stdout=trunc_out,
-                truncated_stderr=trunc_err,
+                truncated_stdout=collected.stdout.truncated,
+                truncated_stderr=collected.stderr.truncated,
                 timed_out=timed_out,
                 backend_notes=tuple(n.to_user_string() for n in notes),
             )
@@ -411,49 +410,8 @@ class SeatbeltBackend(Backend):
                 tmp_ctx.cleanup()
 
 
-def _decode_capped(raw: bytes | None) -> tuple[str, bool]:
-    if not raw:
-        return "", False
-    if len(raw) <= _OUTPUT_BYTE_CAP:
-        return raw.decode("utf-8", errors="replace"), False
-    return raw[:_OUTPUT_BYTE_CAP].decode("utf-8", errors="replace"), True
-
-
-async def _terminate_process_group(
-    proc: asyncio.subprocess.Process,
-) -> tuple[bytes, bytes]:
-    pid = proc.pid
-    os_mod = cast(Any, os)
-    signal_mod = cast(Any, signal)
-    try:
-        os_mod.killpg(pid, signal_mod.SIGTERM)
-    except (ProcessLookupError, PermissionError):
-        pass
-    try:
-        await asyncio.wait_for(proc.wait(), timeout=_TERMINATE_GRACE_S)
-    except TimeoutError:
-        try:
-            os_mod.killpg(pid, signal_mod.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
-        try:
-            await proc.wait()
-        except ProcessLookupError:
-            pass
-
-    stdout = b""
-    stderr = b""
-    if proc.stdout is not None:
-        try:
-            stdout = await proc.stdout.read()
-        except Exception:  # noqa: BLE001
-            stdout = b""
-    if proc.stderr is not None:
-        try:
-            stderr = await proc.stderr.read()
-        except Exception:  # noqa: BLE001
-            stderr = b""
-    return stdout, stderr
+async def _terminate_process_group(proc: asyncio.subprocess.Process) -> None:
+    await terminate_process_group(proc, grace=_TERMINATE_GRACE_S)
 
 
 # ─── Denial classifier ───────────────────────────────────────────────────
