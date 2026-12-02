@@ -171,11 +171,21 @@ async def test_rpc_handle_usage_cost_fallback_decline() -> None:
 
     # Querying without any filter should work fine
     res = await _handle_usage_cost({}, ctx)
-    assert res == {"breakdown": [], "totalCostUsd": 0.0}
+    assert res == {
+        "breakdown": [],
+        "totalCostUsd": 0.0,
+        "source": "session_totals",
+        "recordedSince": None,
+    }
 
     # Querying with agent_id or sessionKey should work fine (even if returning empty)
     res = await _handle_usage_cost({"agentId": "agent-1"}, ctx)
-    assert res == {"breakdown": [], "totalCostUsd": 0.0}
+    assert res == {
+        "breakdown": [],
+        "totalCostUsd": 0.0,
+        "source": "session_totals",
+        "recordedSince": None,
+    }
 
     # Querying with toolName should raise ValueError on fallback path
     with pytest.raises(ValueError, match="The cost ledger returned no records"):
