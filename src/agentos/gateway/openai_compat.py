@@ -30,9 +30,11 @@ endpoint") can then drive an AgentOS agent with the gateway token.
   every other route.
 * ``stream: true`` is refused with ``400`` until streaming lands.
 
-Errors use OpenAI's shape, ``{"error": {"message", "type", "param", "code"}}``,
-with messages passed through :func:`agentos.redact.redact_sensitive_text`
-and absolute paths cut, so no key or local path leaves the gateway.
+Errors use OpenAI's shape, ``{"error": {"message", "type", "param", "code"}}``.
+A failed turn's message (the engine's or provider's own words) goes through
+:func:`agentos.redact.redact_sensitive_text` with absolute paths cut, and an
+unexpected exception is answered generically, so no key or local path leaves
+the gateway.
 """
 
 from __future__ import annotations
@@ -133,7 +135,7 @@ def openai_error_response(
 ) -> JSONResponse:
     body = {
         "error": {
-            "message": public_error_text(message),
+            "message": message,
             "type": type_,
             "param": param,
             "code": code,
@@ -430,7 +432,8 @@ def completion_payload(*, task_id: str, model: str, text: str, done: Any) -> dic
 
 
 def _turn_failure(status: Any, events: _TurnEvents, record: Any) -> OpenAIError:
-    message = events.error_message or getattr(record, "error_message", None)
+    # The engine's or provider's own words: they may quote a key or a path.
+    message = public_error_text(events.error_message or getattr(record, "error_message", None))
     if str(status) == "cancelled":
         message = "The agent's turn was cancelled before it answered"
     return OpenAIError(

@@ -309,6 +309,7 @@ async def test_a_model_that_is_not_an_enabled_agent_is_404(gw: SimpleNamespace, 
     error = resp.json()["error"]
     assert error["code"] == "model_not_found"
     assert error["type"] == "invalid_request_error"
+    assert "GET /v1/models" in error["message"]  # its own text is not redacted
     assert gw.model.calls == []
 
 
