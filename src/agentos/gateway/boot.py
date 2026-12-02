@@ -2380,6 +2380,81 @@ async def _discover_configured_mcp_servers(
             supervisor.schedule_retry(mcp_cfg, error=str(outcome), reason="boot")
 
 
+def _is_private_base_url(base_url: str) -> bool:
+    """Whether ``base_url`` names this machine or a private network host.
+
+    Judged from the URL alone (no DNS): loopback, private, link-local or
+    Tailscale CGNAT (``100.64.0.0/10``) IP literals, a zone-scoped IPv6
+    literal, a single-label name (docker-compose or LAN host), and names under
+    ``.localhost``, ``.local``, ``.internal``, ``.lan``, ``.home.arpa`` or
+    ``.ts.net``.
+    """
+    import ipaddress
+    from urllib.parse import unquote, urlsplit
+
+    try:
+        host = (urlsplit(str(base_url or "").strip()).hostname or "").lower()
+    except ValueError:
+        return False
+    if not host:
+        return False
+    # ``[fe80::1%25eth0]`` keeps the zone percent-encoded; drop it to parse.
+    literal = unquote(host).partition("%")[0]
+    try:
+        addr = ipaddress.ip_address(literal)
+    except ValueError:
+        pass
+    else:
+        return (
+            addr.is_loopback
+            or addr.is_private
+            or addr.is_link_local
+            or addr in ipaddress.ip_network("100.64.0.0/10")
+        )
+    host = host.rstrip(".")
+    return "." not in host or host.endswith(
+        (".localhost", ".local", ".internal", ".lan", ".home.arpa", ".ts.net")
+    )
+
+
+def _pricing_preload_models(config: GatewayConfig) -> list[tuple[str, str]]:
+    """``(model_id, provider_id)`` pairs the gateway will price on a turn.
+
+    Boot sends these ids to the public pricing catalogs before any turn runs,
+    so models served locally are left out: a local provider (ollama, LM Studio,
+    vLLM, ...), or the gateway's provider when its ``llm.base_url`` points at
+    this machine or a private network. ``image_only`` tiers are left out too;
+    the savings estimate never prices them.
+    """
+    from agentos.provider.registry import is_local_provider
+
+    default_provider = str(config.llm.provider or "")
+    default_is_local = is_local_provider(default_provider) or _is_private_base_url(
+        str(getattr(config.llm, "base_url", "") or "")
+    )
+    pairs: dict[tuple[str, str], None] = {}
+    if config.llm.model and not default_is_local:
+        pairs[(str(config.llm.model), default_provider)] = None
+    router_cfg = getattr(config, "agentos_router", None)
+    tiers = getattr(router_cfg, "tiers", None) if router_cfg is not None else None
+    if isinstance(tiers, dict):
+        for tier_cfg in tiers.values():
+            if not isinstance(tier_cfg, dict):
+                continue
+            model_id = str(tier_cfg.get("model") or "").strip()
+            if not model_id or tier_cfg.get("image_only"):
+                continue
+            provider = str(tier_cfg.get("provider") or "").strip()
+            on_default = not provider or provider.lower() == default_provider.lower()
+            if is_local_provider(provider) or (on_default and default_is_local):
+                continue
+            # The savings baseline prices a tier under its own provider
+            # field, empty when unset; the routed price uses the gateway's.
+            pairs[(model_id, provider)] = None
+            pairs[(model_id, provider or default_provider)] = None
+    return list(pairs)
+
+
 async def build_services(
     config: GatewayConfig | None = None,
     session_manager: Any = None,
@@ -2617,25 +2692,6 @@ async def build_services(
             log.info("build_services.model_catalog_ready", count=len(model_catalog))
         except Exception as e:
             log.warning("build_services.model_catalog_failed", error=str(e))
-
-        try:
-            from agentos.engine.pricing import refresh_live_prices
-
-            pricing_models = {str(config.llm.model)} if config.llm.model else set()
-            router_cfg = getattr(config, "agentos_router", None)
-            if router_cfg is not None:
-                for tier_cfg in getattr(router_cfg, "tiers", {}).values():
-                    model_id = tier_cfg.get("model") if isinstance(tier_cfg, dict) else None
-                    if model_id:
-                        pricing_models.add(str(model_id))
-            await asyncio.to_thread(
-                refresh_live_prices,
-                pricing_models,
-                f"{resolved_base.rstrip('/')}/v1",
-            )
-            log.info("build_services.pricing_cache_ready", count=len(pricing_models))
-        except Exception as e:
-            log.warning("build_services.pricing_cache_failed", error=str(e))
     elif config.llm.provider == "bankr":
         # The Bankr gateway serves a live model catalog; fetch it so model
         # metadata (context/output/vision) reflects the current gateway state.
@@ -2691,6 +2747,22 @@ async def build_services(
                 log.info("build_services.pricing_cache_ready", count=price_count)
             except Exception as e:
                 log.warning("build_services.pricing_cache_failed", error=str(e))
+
+    # Warm the price cache for the configured model and every router tier, for
+    # any provider: the turn-finish savings estimate prices all of them. The
+    # fetches run on background threads; boot does not wait for them, and a
+    # turn that finishes first is priced from the static table.
+    try:
+        from agentos.engine.pricing import preload_prices
+
+        pricing_models = _pricing_preload_models(config)
+        preload_prices(
+            pricing_models,
+            f"{resolved_base.rstrip('/')}/v1" if config.llm.provider == "openrouter" else None,
+        )
+        log.info("build_services.pricing_preload_started", count=len(pricing_models))
+    except Exception as e:
+        log.warning("build_services.pricing_cache_failed", error=str(e))
 
     # ── Tool registry ───────────────────────────────────────────────
     if tool_registry is None:

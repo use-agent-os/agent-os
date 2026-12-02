@@ -94,6 +94,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `SHA256SUMS`, so `install.sh`, `install.ps1` and the README's wheel URL fail for
   them; installs from PyPI were not affected. The guard now allows exactly those three
   files per role, and a test checks the real template tree on every pull request.
+- **A turn's first finish no longer freezes the gateway while prices load.** The
+  savings estimate at the end of a turn could fetch OpenRouter (or OpenCAP/Surplus)
+  prices synchronously on the event loop, which held up that turn's `done` and every
+  other client for up to 3 s per uncached model, hourly. Price lookups now answer from
+  the cache or the static table and refresh on a background thread, one request per
+  model or catalog at a time; an expired live price keeps being used, retried every
+  5 minutes for as long as its refresh keeps failing. Until the cache is warm, the
+  first turn(s) are priced from the static table not only in the savings estimate
+  but also in the spend ledger and budget row (when the provider reports no billed
+  cost) and in the router's cheapest-tier choice. Gateway boot now contacts the
+  public pricing catalogs (openrouter.ai, OpenCAP, Surplus) for the configured
+  model and every router tier under any provider, instead of only for OpenRouter,
+  even if no turn ever runs, and no longer waits for them. Locally served models (a
+  local provider, or a `llm.base_url` on this machine or a private network, judged
+  from the URL alone: a loopback, private, link-local or Tailscale `100.64.0.0/10`
+  address, a single-label host, or a `.local`, `.internal`, `.lan`, `.home.arpa` or
+  `.ts.net` name) and `image_only` tiers are left out of the boot fetch; the first
+  turn's price lookup can still send such a model id to openrouter.ai. Set `AGENTOS_OPENROUTER_LIVE_PRICING=0`,
+  `AGENTOS_OPENCAP_LIVE_PRICING=0` or `AGENTOS_SURPLUS_LIVE_PRICING=0` to turn these
+  fetches off ([#4158](https://github.com/use-agent-os/agent-os/issues/4158)).
 - **Copying a plain code block of wrapped prose pastes as flowing paragraphs.** A reply
   that hands over text to paste elsewhere (an email, a message) in an unlabeled, `text`
   or `markdown` block is often hard-wrapped at about 80 columns, and the block's Copy
