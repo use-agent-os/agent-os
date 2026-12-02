@@ -54,7 +54,12 @@ from agentos.tools.authority import (
     operator_root,
 )
 from agentos.tools.builtin.control import cron as cron_tool
-from agentos.tools.job_grants import ACP_RUN_GRANT_KEY, close_run_grant, open_run_grant
+from agentos.tools.job_grants import (
+    ACP_RUN_GRANT_KEY,
+    close_run_grant,
+    installed_harnesses,
+    open_run_grant,
+)
 from agentos.tools.types import CallerKind, ToolContext, ToolError, current_tool_context
 
 GRANT = {"agents": ["codex"], "permission_mode": "approve-all", "worktree": True}
@@ -974,3 +979,47 @@ async def test_a_restart_leaves_the_wake_without_your_standing(sched, two_harnes
     await restarted.runtime.wait(wake.task_id, timeout=2.0)
 
     assert isinstance(restarted.wake_result, ToolError)
+
+
+# ---------------------------------------------------------------------------
+# Which harnesses "dev" counts as launchable
+# ---------------------------------------------------------------------------
+
+
+def _on_path(monkeypatch: pytest.MonkeyPatch, *commands: str) -> None:
+    monkeypatch.setattr(
+        "agentos.acp.inventory.shutil.which",
+        lambda name, *_a, **_k: f"/usr/bin/{name}" if name in commands else None,
+    )
+
+
+def _acp(**fields: Any) -> Any:
+    return SimpleNamespace(acp=SimpleNamespace(enabled=True, allowed_agents=["*"], **fields))
+
+
+def test_dev_counts_a_harness_npx_launches(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Claude Code is installed, its adapter is not: the console launches it through npx.
+    _on_path(monkeypatch, "claude", "npx")
+
+    assert installed_harnesses(_acp()) == ["claude"]
+
+
+def test_dev_counts_an_installed_adapter_and_a_configured_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _on_path(monkeypatch, "codex", "codex-acp", "my-claude")
+    override = SimpleNamespace(command="my-claude", args=["--acp"])
+
+    assert installed_harnesses(_acp(agents={"claude": override})) == ["claude", "codex"]
+
+
+def test_dev_leaves_out_a_harness_nothing_can_launch(monkeypatch: pytest.MonkeyPatch) -> None:
+    _on_path(monkeypatch, "claude")  # no adapter, no npx
+    assert installed_harnesses(_acp()) == []
+
+    _on_path(monkeypatch, "npx")  # the harness CLI itself is missing
+    assert "claude" not in installed_harnesses(_acp())
+
+    _on_path(monkeypatch, "claude", "npx")
+    assert installed_harnesses(_acp(install_missing_adapters=False)) == []
+    assert installed_harnesses(SimpleNamespace(acp=SimpleNamespace(enabled=False))) == []

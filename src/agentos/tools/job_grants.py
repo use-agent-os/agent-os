@@ -169,12 +169,14 @@ def installed_harnesses(gateway_config: Any) -> list[str]:
 
     Allowed by ``[acp].allowed_agents``, with nothing missing from ``PATH`` and
     a launcher that is there: the installed adapter, an ``[acp.agents.<id>]``
-    command that resolves, or ``npx`` for an adapter it fetches on first use
-    (unless ``[acp].install_missing_adapters = false``). This is what
-    ``agentos acp doctor`` reports as launchable. Empty with
+    command that resolves, or ``npx`` fetching the adapter of a harness whose
+    own CLI is installed (Claude Code, Codex), unless
+    ``[acp].install_missing_adapters = false``. A harness ``npx`` would
+    download whole on first use is not counted. Empty with
     ``[acp].enabled = false``.
     """
     from agentos.acp.inventory import harness_rows
+    from agentos.acp.registry import get_harness
 
     acp = getattr(gateway_config, "acp", None)
     if acp is not None and getattr(acp, "enabled", True) is False:
@@ -183,7 +185,20 @@ def installed_harnesses(gateway_config: Any) -> list[str]:
         rows = harness_rows(gateway_config)
     except Exception:  # noqa: BLE001 - an inventory fault grants nothing
         return []
-    return sorted(str(row["agent_id"]) for row in rows if row.get("allowed") and row.get("ok"))
+
+    def launchable(row: dict[str, Any]) -> bool:
+        if not row.get("allowed") or not row.get("ok") or row.get("missing_commands"):
+            return False
+        if row.get("adapter_installed"):
+            return True
+        definition = get_harness(str(row["agent_id"]))
+        return (
+            row.get("source") == "package-exec"
+            and definition is not None
+            and bool(definition.required_commands)
+        )
+
+    return sorted(str(row["agent_id"]) for row in rows if launchable(row))
 
 
 def _live_mode_by_ref(ref: str) -> str | None:
