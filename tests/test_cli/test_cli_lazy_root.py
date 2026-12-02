@@ -7,9 +7,11 @@ be exactly what the eagerly built CLI printed.
 
 from __future__ import annotations
 
+import inspect
 import json
 import subprocess
 import sys
+from typing import Any
 
 import click
 import pytest
@@ -20,6 +22,11 @@ from agentos.cli import main as cli_main
 from agentos.cli.lazy_group import ROOT_COMMANDS, LazyRootGroup
 
 _HEAVY_MODULES = ("agentos.gateway.app", "sqlmodel", "questionary")
+# --help loads 444 modules today (Python 3.14, Linux; ~1700 before the lazy
+# root). 600 leaves room for other Python versions and platforms and for small
+# additions, while one more heavy import still crosses it: the gateway config
+# alone takes the count to ~690, sandbox_cmd to ~710, init_cmd to ~870.
+_MODULE_CEILING = 600
 _ENV = {"COLUMNS": "100", "TERMINAL_WIDTH": "100", "NO_COLOR": "1"}
 
 
@@ -31,8 +38,11 @@ def _modules_after(argv: list[str]) -> dict[str, object]:
         f"    app({argv!r}, prog_name='agentos')\n"
         "except SystemExit as exc:\n"
         "    code = exc.code\n"
-        "print(json.dumps({'code': code, 'heavy': "
-        f"[m for m in {_HEAVY_MODULES!r} if m in sys.modules]}}))\n"
+        "print(json.dumps({'code': code, 'count': len(sys.modules), 'heavy': "
+        f"[m for m in {_HEAVY_MODULES!r} if m in sys.modules], "
+        "'gateway': [m for m in sys.modules if m.split('.')[:2] == ['agentos', 'gateway']], "
+        "'commands': [m for m in sys.modules if m.startswith('agentos.cli.')"
+        " and m.endswith('_cmd') and m != 'agentos.cli.agent_cmd']}))\n"
     )
     proc = subprocess.run(
         [sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=False
@@ -46,6 +56,12 @@ def _modules_after(argv: list[str]) -> dict[str, object]:
 def test_root_help_and_version_import_no_heavy_module(argv: list[str]) -> None:
     payload = _modules_after(argv)
     assert payload["heavy"] == []
+    # Root help needs nothing from the gateway, and no command module but
+    # agent_cmd (main.py defines agent/chat/reset from it).
+    assert payload["gateway"] == []
+    assert payload["commands"] == []
+    count = payload["count"]
+    assert isinstance(count, int) and count < _MODULE_CEILING
 
 
 def test_gateway_config_import_leaves_the_app_and_session_store_unloaded() -> None:
@@ -143,3 +159,33 @@ def test_gateway_console_script_still_builds() -> None:
     )
     assert result.exit_code == 0, result.output
     assert "run" in result.output
+
+
+def test_build_passes_only_arguments_the_installed_typer_accepts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # _build calls private typer.main helpers (suggest_commands needs Typer
+    # >= 0.20). Bind what it passes against the real signatures, so a Typer
+    # that renames or drops one fails here rather than in a user's command.
+    from agentos.cli import lazy_group
+
+    calls: list[tuple[Any, tuple[Any, ...], dict[str, Any]]] = []
+    for name in ("get_group_from_info", "get_command_from_info"):
+        real = getattr(lazy_group, name)
+
+        def record(*args: Any, _real: Any = real, **kwargs: Any) -> Any:
+            calls.append((_real, args, kwargs))
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(lazy_group, name, record)
+
+    group = _root_group()
+    ctx = click.Context(group)
+    assert isinstance(group.get_command(ctx, "sandbox"), click.Group)
+    assert group.get_command(ctx, "init") is not None
+    assert {real.__name__ for real, _, _ in calls} == {
+        "get_group_from_info",
+        "get_command_from_info",
+    }
+    for real, args, kwargs in calls:
+        inspect.signature(real).bind(*args, **kwargs)
