@@ -23,7 +23,7 @@ import builtins
 import functools
 import time
 import weakref
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
@@ -56,9 +56,11 @@ from agentos.session.terminal_reply import (
 from agentos.tools.authority import (
     API_REQUESTER,
     AUTHORITY_METADATA_KEY,
+    CONSOLE_ROOT,
     authority_from_metadata,
     authority_from_stored_metadata,
     authority_to_metadata,
+    ceiling_root,
     narrow_authority,
     stored_metadata,
 )
@@ -144,6 +146,8 @@ WITHDRAWN_TERMINAL_REASON = "withdrawn"
 PENDING_INPUT_TEXT_MAX_CHARS = 4000
 #: Newest ledger rows of a session searched for a send's idempotency key.
 _IDEMPOTENCY_SCAN_LIMIT = 50
+#: Console turns remembered for their wakes (``TaskRuntime._note_owner_spawn``).
+_OWNER_SPAWNS_MAX = 4096
 
 
 @dataclass(frozen=True)
@@ -586,6 +590,9 @@ class TaskRuntime:
         self._pending_by_session: dict[str, list[_RuntimeTask]] = {}
         self._running_by_session: dict[str, _RuntimeTask] = {}
         self._last_envelope_by_session: dict[str, RouteEnvelope] = {}
+        #: task id of a console turn you started -> its route and the ceiling
+        #: the subagents it spawned carry (:meth:`_note_owner_spawn`).
+        self._owner_spawns: OrderedDict[str, tuple[RouteEnvelope, ToolAuthority]] = OrderedDict()
         self._state_lock = asyncio.Lock()
         # In-flight counters track tasks that have actually acquired a slot.
         # They drive the reserved-slot fairness gate for subagent runs.
@@ -784,6 +791,8 @@ class TaskRuntime:
             deferred_input=deferred_input,
             idempotency_key=idempotency_key or None,
         )
+        if run_kind == run_kinds.SUBAGENT:
+            self._note_owner_spawn(envelope)
         async with self._state_lock:
             self._tasks[record.task_id] = runtime_task
             self._pending_by_session.setdefault(envelope.session_key, []).append(runtime_task)
@@ -951,18 +960,26 @@ class TaskRuntime:
         """
         session_key = canonicalize_session_key(session_key)
         child_route: RouteEnvelope | None = None
+        owner_route: RouteEnvelope | None = None
         if authority is None and origin_task_id:
             authority = await self._task_ceiling(origin_task_id)
             child_route = await self._continued_child_route(
                 session_key, origin_task_id, authority=authority
             )
+            if child_route is None:
+                owner_route, authority = self._owner_spawn(session_key, origin_task_id, authority)
         if idempotency_key is None:
             if child_route is not None:
                 return await self._send_as_child(
                     child_route, message, provenance, stream_event_sink
                 )
             return await self._send(
-                session_key, message, provenance, stream_event_sink, authority=authority
+                session_key,
+                message,
+                provenance,
+                stream_event_sink,
+                authority=authority,
+                owner_route=owner_route,
             )
         async with self._idempotent_send_lock:
             existing = await self._task_with_idempotency_key(session_key, idempotency_key)
@@ -983,7 +1000,51 @@ class TaskRuntime:
                 stream_event_sink,
                 idempotency_key=idempotency_key,
                 authority=authority,
+                owner_route=owner_route,
             )
+
+    def _note_owner_spawn(self, child: RouteEnvelope) -> None:
+        """Remember the console turn that spawned subagent route *child*, when it is yours.
+
+        The child carries the ceiling captured from the turn that spawned it. When
+        that turn runs on a console session (Web, desktop or CLI) and the ceiling
+        holds a live console root (``authority.ceiling_root``: the turn was your own,
+        or itself a wake of a chain you started), the wake that later resumes the
+        session is built from the turn's route and that ceiling (:meth:`_owner_spawn`)
+        instead of a bare system route. Work anyone else spawned records nothing.
+        """
+        parent_task_id = child.metadata.get("parent_task_id")
+        parent = self._tasks.get(parent_task_id) if isinstance(parent_task_id, str) else None
+        if parent is None or parent.run_kind == run_kinds.SUBAGENT:
+            return
+        if parent.envelope.source_kind not in (SourceKind.WEB, SourceKind.CLI):
+            return
+        ceiling = authority_from_metadata(child.metadata)
+        if ceiling is None or ceiling.session_key != parent.envelope.session_key:
+            return
+        if ceiling_root(ceiling) != CONSOLE_ROOT:
+            return
+        self._owner_spawns[parent.task_id] = (without_operator_origin(parent.envelope), ceiling)
+        self._owner_spawns.move_to_end(parent.task_id)
+        while len(self._owner_spawns) > _OWNER_SPAWNS_MAX:
+            self._owner_spawns.popitem(last=False)
+
+    def _owner_spawn(
+        self, session_key: str, origin_task_id: str, authority: ToolAuthority | None
+    ) -> tuple[RouteEnvelope | None, ToolAuthority | None]:
+        """The route and ceiling for a wake of *origin_task_id*, a console turn of yours.
+
+        ``(None, authority)`` unchanged for any other turn, and once the root is
+        gone (a restart, an evicted token). The ceiling is the turn's own when it
+        had one, else the one its subagents were given: what the turn itself had.
+        """
+        noted = self._owner_spawns.get(origin_task_id)
+        if noted is None or noted[0].session_key != session_key:
+            return None, authority
+        ceiling = authority or noted[1]
+        if ceiling_root(ceiling) != CONSOLE_ROOT:
+            return None, authority
+        return noted[0], ceiling
 
     async def _continued_child_route(
         self,
@@ -1086,6 +1147,7 @@ class TaskRuntime:
         *,
         idempotency_key: str | None = None,
         authority: ToolAuthority | None = None,
+        owner_route: RouteEnvelope | None = None,
     ) -> TaskHandle:
         cached = self._last_envelope_by_session.get(session_key)
         if cached is not None:
@@ -1095,7 +1157,9 @@ class TaskRuntime:
             # Built from the target's route (reply target, channel admission)
             # but not its authority: the cached envelope's elevation is the
             # target's, and the sender's ceiling narrows any it already had.
-            base = cached or RouteEnvelope(
+            # An idle console session of yours is woken on the route of the
+            # turn that started the work (``_owner_spawn``).
+            base = cached or owner_route or RouteEnvelope(
                 source_kind=SourceKind.SYSTEM,
                 source_name="task_runtime",
                 agent_id=parse_agent_id(session_key),

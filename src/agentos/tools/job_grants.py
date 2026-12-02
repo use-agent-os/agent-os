@@ -168,9 +168,11 @@ def installed_harnesses(gateway_config: Any) -> list[str]:
     """The harness ids this gateway can launch now, for a job's "dev" grant.
 
     Allowed by ``[acp].allowed_agents``, with nothing missing from ``PATH`` and
-    the adapter present (a built-in one installed, or an ``[acp.agents.<id>]``
-    command that resolves). A harness that would be downloaded on first use is
-    not counted. Empty with ``[acp].enabled = false``.
+    a launcher that is there: the installed adapter, an ``[acp.agents.<id>]``
+    command that resolves, or ``npx`` for an adapter it fetches on first use
+    (unless ``[acp].install_missing_adapters = false``). This is what
+    ``agentos acp doctor`` reports as launchable. Empty with
+    ``[acp].enabled = false``.
     """
     from agentos.acp.inventory import harness_rows
 
@@ -181,11 +183,7 @@ def installed_harnesses(gateway_config: Any) -> list[str]:
         rows = harness_rows(gateway_config)
     except Exception:  # noqa: BLE001 - an inventory fault grants nothing
         return []
-    return sorted(
-        str(row["agent_id"])
-        for row in rows
-        if row.get("allowed") and row.get("adapter_installed") and not row.get("missing_commands")
-    )
+    return sorted(str(row["agent_id"]) for row in rows if row.get("allowed") and row.get("ok"))
 
 
 def _live_mode_by_ref(ref: str) -> str | None:
