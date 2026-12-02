@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import subprocess
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -185,6 +187,8 @@ class World:
         self.repo = repo
         self.spawned: list[str] = []
         self.yielded: list[str] = []
+        #: session key -> the route metadata its turn was queued with.
+        self.routes: dict[str, dict[str, Any]] = {}
         self.handler = make_agent_run_handler(
             DeliveryChain(),
             session_manager_ref=lambda: rig.sessions,
@@ -252,6 +256,7 @@ def _fast_inline_wait(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(subagent_announce, "_INLINE_SETTLE_POLL_S", 0.0)
 
 
+@asynccontextmanager
 async def _world(tmp_path: Path, **acp: Any) -> AsyncIterator[World]:
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -263,12 +268,20 @@ async def _world(tmp_path: Path, **acp: Any) -> AsyncIterator[World]:
         rig.turn_runner = model  # type: ignore[assignment]
         model.sessions = rig.sessions
         subagent_announce._tracker.evict(RUN)
-        yield World(rig, harness, model, repo)
+        out = World(rig, harness, model, repo)
+        enqueue = rig.task_runtime.enqueue
+
+        async def _enqueue(envelope: Any, *args: Any, **kwargs: Any) -> Any:
+            out.routes[envelope.session_key] = dict(envelope.metadata)
+            return await enqueue(envelope, *args, **kwargs)
+
+        rig.task_runtime.enqueue = _enqueue  # type: ignore[method-assign]
+        yield out
 
 
 @pytest.fixture
 async def world(tmp_path: Path) -> AsyncIterator[World]:
-    async for item in _world(tmp_path):  # default [acp]: ask + fail
+    async with _world(tmp_path) as item:  # default [acp]: ask + fail
         assert item.rig.config.acp.permission_mode == "ask"
         yield item
 
@@ -294,6 +307,8 @@ async def test_a_granted_job_starts_its_harness_and_gets_the_result_inside_the_r
     assert world.model.turns == [RUN]
     assert await world.run_tasks() == 1
     row = await world.rig.sessions.get_session(spawned["session_key"])
+    # Marked as collected inline on its route and on its row: no path wakes the run.
+    assert world.routes[spawned["session_key"]]["parent_collects"] is True
     assert row.origin["parent_collects"] is True
     assert str(row.status) == "done"
     # The grant was live for the run and is gone with it.
@@ -484,7 +499,7 @@ async def test_approve_reads_allows_a_read(world: World) -> None:
 
 
 async def test_a_gateway_wide_deny_all_wins_over_the_jobs_mode(tmp_path: Path) -> None:
-    async for world in _world(tmp_path, permission_mode="deny-all"):
+    async with _world(tmp_path, permission_mode="deny-all") as world:
         await _run_asking(world, {"acp": grant("approve-all")})
 
         assert json.loads(world.spawned[0])["permission_mode"] == "deny-all"
@@ -492,7 +507,7 @@ async def test_a_gateway_wide_deny_all_wins_over_the_jobs_mode(tmp_path: Path) -
 
 
 async def test_the_agents_stricter_live_mode_wins_over_the_jobs_mode(tmp_path: Path) -> None:
-    async for world in _world(tmp_path, agent_permission_modes={"main": "approve-reads"}):
+    async with _world(tmp_path, agent_permission_modes={"main": "approve-reads"}) as world:
         await _run_asking(world, {"acp": grant("approve-all")})
 
         assert json.loads(world.spawned[0])["permission_mode"] == "approve-reads"
@@ -535,18 +550,24 @@ async def test_a_job_harness_outside_a_worktree_or_allowed_cwd_is_refused(world:
     assert world.harness.calls == []
 
 
-async def test_a_job_harness_starts_in_a_managed_worktree(world: World) -> None:
+async def test_a_job_harness_starts_in_a_managed_worktree(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
     workspace = world.rig.workspace
+    for key, value in {
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.invalid",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.invalid",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }.items():
+        monkeypatch.setenv(key, value)
 
     def _git(*args: str) -> None:
-        subprocess.run(
-            ["git", "-c", "user.email=t@example.com", "-c", "user.name=t", *args],
-            cwd=workspace,
-            check=True,
-            capture_output=True,
-        )
+        subprocess.run(["git", *args], cwd=workspace, check=True, capture_output=True)
 
-    _git("init", "-q")
+    _git("init", "-q", "-b", "main")
     (workspace / "README.md").write_text("hello\n", encoding="utf-8")
     _git("add", "README.md")
     _git("commit", "-q", "-m", "init")
@@ -555,8 +576,8 @@ async def test_a_job_harness_starts_in_a_managed_worktree(world: World) -> None:
     await asyncio.wait_for(world.handler(job({"acp": grant()})), timeout=20)
 
     spawned = json.loads(world.spawned[0])
-    worktrees = Path(world.rig.config.state_dir) / "acp" / "worktrees"
-    assert Path(spawned["worktree"]["path"]).is_relative_to(worktrees.resolve().parent.parent)
+    state_dir = Path(world.rig.config.state_dir).resolve()
+    assert Path(spawned["worktree"]["path"]).resolve().is_relative_to(state_dir)
     assert spawned["cwd"] == spawned["worktree"]["path"] != str(workspace)
     assert "echo: fix it" in world.yielded[0]
 

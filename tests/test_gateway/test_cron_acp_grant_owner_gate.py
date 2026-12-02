@@ -616,3 +616,27 @@ async def test_your_dm_cannot_give_the_grant_to_a_console_job(sched) -> None:
             tool_policy={"acp": {"agents": ["codex"]}},
         )
     assert "acp" not in (await sched.get_job(plain.id)).tool_policy
+
+
+async def test_your_dm_cannot_edit_a_console_job_that_has_the_grant(sched) -> None:
+    granted = await _console_job(sched, {"acp": dict(GRANT), "elevated": "off"})
+
+    with pytest.raises(ToolError, match="updating a cron job with a coding-harness grant"):
+        await _call(_your_dm("on"), action="update", job_id=granted.id, name="renamed")
+
+    assert (await sched.get_job(granted.id)).name == "nightly"
+
+
+async def test_editing_a_dm_job_after_your_dm_stops_running_unasked_drops_its_grant(
+    sched, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(control_mod, "_gateway_config", _config("bypass"))
+    added = await _add(_your_dm("bypass"), {"acp": dict(GRANT)})
+    assert (await sched.get_job(added["job_id"])).tool_policy["acp"] == GRANT
+
+    # Your direct message asks before each command again: the job it made keeps
+    # no approve-all harness when it is next edited there.
+    monkeypatch.setattr(control_mod, "_gateway_config", _config("on"))
+    await _call(_your_dm("on"), action="update", job_id=added["job_id"], task="Fix it again")
+
+    assert "acp" not in (await sched.get_job(added["job_id"])).tool_policy
