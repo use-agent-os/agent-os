@@ -62,6 +62,7 @@ read these records through the `usage.daily` RPC:
 | --- | --- |
 | `startDate`, `endDate` | Inclusive `YYYY-MM-DD` dates. Default: the last 7 days ending today. At most 400 days. |
 | `timeZone` | Where a day starts: an IANA name (`Europe/Berlin`) or a UTC offset (`+07:00`). Default `UTC`. |
+| `utcOffsetMinutes` | The caller's current offset east of UTC, used instead when this host cannot resolve the `timeZone` name (a legacy alias such as `Asia/Saigon` that a slimmed system tz database leaves out). The answer's `timeZone` then names the offset. |
 
 The answer lists every day of the range (`days`, zero where nothing ran), the
 range's totals and its split by model (`models`, with the number of sessions
@@ -71,6 +72,20 @@ per-session totals and is never placed on a day. `recording` is `false` when
 the gateway keeps no history (an in-memory session store). Cost is the
 provider-billed amount where the provider reported one and the pricing-table
 estimate otherwise.
+
+![Usage, last 7 days: spend by day, with the days before the first record drawn as not recorded](assets/usage-per-day/usage-7-days-light.png#gh-light-mode-only)
+![Usage, last 7 days: spend by day, with the days before the first record drawn as not recorded](assets/usage-per-day/usage-7-days-dark.png#gh-dark-mode-only)
+
+![Home: today's tokens and spend](assets/usage-per-day/home-today-light.png#gh-light-mode-only)
+![Home: today's tokens and spend](assets/usage-per-day/home-today-dark.png#gh-dark-mode-only)
+
+Right after an upgrade, before the first record, both pages keep the
+per-session lifetime totals and say that per-day records start with the next
+turn:
+
+![Usage before the first record: lifetime totals and a note](assets/usage-per-day/usage-before-first-record-light.png)
+
+![Home before the first record: "Usage, all time" and a note](assets/usage-per-day/home-before-first-record-light.png)
 
 `usage.daily` is a Control read. Usage across every agent is the user's, so a
 connection the gateway recognizes as an agent's (its token, a process it

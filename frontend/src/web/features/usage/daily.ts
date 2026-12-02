@@ -44,6 +44,8 @@ export interface DailyParams {
   startDate: string
   endDate: string
   timeZone: string
+  /** Now's offset east of UTC, used where the gateway cannot resolve `timeZone`. */
+  utcOffsetMinutes: number
 }
 
 /** The browser's IANA time zone, or UTC when it does not say. */
@@ -70,6 +72,7 @@ export function dailyParams(days: number, now: number = Date.now()): DailyParams
     startDate: localIsoDate(start.getTime()),
     endDate: localIsoDate(now),
     timeZone: localTimeZone(),
+    utcOffsetMinutes: -end.getTimezoneOffset(),
   }
 }
 

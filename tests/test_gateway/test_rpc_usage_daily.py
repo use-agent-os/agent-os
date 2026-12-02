@@ -84,9 +84,29 @@ async def test_the_range_defaults_to_the_last_seven_days_in_the_zone(tmp_path: P
     assert len(result["days"]) == 7
 
 
+async def test_an_unresolvable_zone_name_falls_back_to_the_callers_offset(
+    tmp_path: Path,
+) -> None:
+    """A browser may report a legacy alias this host's tz database lacks."""
+    tracker = _tracker(tmp_path, "2026-12-01T20:00:00+00:00")
+    result = await _handle_usage_daily(
+        {
+            "startDate": "2026-12-01",
+            "endDate": "2026-12-02",
+            "timeZone": "Asia/Nowhere",
+            "utcOffsetMinutes": 420,
+        },
+        _ctx(tracker),
+    )
+    assert result["timeZone"] == "+07:00"
+    assert [d["inputTokens"] for d in result["days"]] == [0, 10]
+
+
 @pytest.mark.parametrize(
     "params",
     [
+        {"timeZone": "Asia/Nowhere", "utcOffsetMinutes": 15 * 60},
+        {"timeZone": "Asia/Nowhere", "utcOffsetMinutes": "420"},
         {"timeZone": "Mars/Olympus"},
         {"timeZone": "+15:00"},
         {"timeZone": 7},

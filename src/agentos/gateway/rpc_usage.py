@@ -884,8 +884,20 @@ async def _handle_usage_cost(params: dict | None, ctx: RpcContext) -> dict[str, 
 _UTC_OFFSET = re.compile(r"^(?:UTC|GMT)?([+-])(\d{1,2})(?::?(\d{2}))?$")
 
 
-def _time_zone(raw: Any) -> tuple[tzinfo, str]:
-    """An IANA zone (``Europe/Berlin``) or a UTC offset (``+07:00``); UTC when absent."""
+def _offset_zone(minutes: int) -> tuple[tzinfo, str]:
+    sign = "-" if minutes < 0 else "+"
+    hours, mins = divmod(abs(minutes), 60)
+    return timezone(timedelta(minutes=minutes)), f"{sign}{hours:02d}:{mins:02d}"
+
+
+def _time_zone(raw: Any, fallback_offset: Any = None) -> tuple[tzinfo, str]:
+    """An IANA zone (``Europe/Berlin``) or a UTC offset (``+07:00``); UTC when absent.
+
+    ``fallback_offset`` (minutes east of UTC) is used when this host cannot
+    resolve the zone name: a browser may name a zone by a legacy alias
+    (``Asia/Saigon``) that a slimmed system tz database leaves out. A fixed
+    offset is exact except across a DST change inside the range.
+    """
     if raw is None or raw == "":
         return UTC, "UTC"
     if not isinstance(raw, str):
@@ -898,12 +910,17 @@ def _time_zone(raw: Any) -> tuple[tzinfo, str]:
         sign, hours, minutes = match.group(1), int(match.group(2)), int(match.group(3) or 0)
         if hours > 14 or minutes >= 60:
             raise ValueError(f"params.timeZone {raw!r} is not a valid UTC offset")
-        delta = timedelta(hours=hours, minutes=minutes)
-        name = f"{sign}{hours:02d}:{minutes:02d}"
-        return timezone(-delta if sign == "-" else delta), name
+        total = hours * 60 + minutes
+        return _offset_zone(-total if sign == "-" else total)
     try:
         return ZoneInfo(text), text
-    except (ZoneInfoNotFoundError, ValueError) as exc:
+    except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
+        if (
+            isinstance(fallback_offset, int)
+            and not isinstance(fallback_offset, bool)
+            and abs(fallback_offset) <= 14 * 60
+        ):
+            return _offset_zone(fallback_offset)
         raise ValueError(
             f"params.timeZone {raw!r} is not an IANA time zone or a UTC offset like +07:00"
         ) from exc
@@ -925,7 +942,8 @@ async def _handle_usage_daily(params: dict | None, ctx: RpcContext) -> dict[str,
     """Usage per day for a date range, from the per-call ``usage_records`` history.
 
     ``startDate``/``endDate`` are inclusive local dates in ``timeZone`` (IANA
-    name or UTC offset, default UTC); the range defaults to the last 7 days
+    name or UTC offset, default UTC; ``utcOffsetMinutes`` stands in for a
+    name this host cannot resolve); the range defaults to the last 7 days
     and is capped at ``MAX_DAILY_RANGE_DAYS``. Usage across every agent is the
     operator's, so a connection the gateway recognizes as an agent's is
     refused. ``recording`` is False when the gateway keeps no history (an
@@ -942,7 +960,7 @@ async def _handle_usage_daily(params: dict | None, ctx: RpcContext) -> dict[str,
             details=binding.to_dict(),
         )
     p = params if isinstance(params, Mapping) else {}
-    tz, tz_name = _time_zone(p.get("timeZone", p.get("time_zone")))
+    tz, tz_name = _time_zone(p.get("timeZone", p.get("time_zone")), p.get("utcOffsetMinutes"))
     end = _iso_date(p.get("endDate", p.get("end_date")), "endDate")
     start = _iso_date(p.get("startDate", p.get("start_date")), "startDate")
     if end is None:
