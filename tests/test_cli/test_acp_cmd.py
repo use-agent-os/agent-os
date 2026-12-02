@@ -25,7 +25,7 @@ from agentos.acp.types import (
     PermissionOptionInfo,
     PermissionRequest,
 )
-from agentos.cli import acp_cmd
+from agentos.cli import acp_cmd, gateway_client
 from agentos.cli.main import app
 
 runner = CliRunner()
@@ -46,6 +46,10 @@ def _offline(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(
         "agentos.cli.gateway_client.GatewayClient", OfflineGatewayClient, raising=True
     )
+    # The owner's own terminal: no agent-session variable, no gateway ancestor.
+    for name in gateway_client.AGENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(gateway_client, "_ancestors", lambda: [])
 
 
 @pytest.fixture
@@ -394,6 +398,61 @@ def test_run_streams_text_and_prints_stats(config_file: Path, fake_runtime, tmp_
     assert rt.decisions == ["allow_once", "reject_once"]
     assert rt.closed == [("rec1", False)]
     assert rt.state_dir == tmp_path / "acp-state"
+
+
+@pytest.mark.parametrize(
+    "marker", ["AGENTOS_AGENT_TOKEN", "AGENTOS_SESSION_KEY", "AGENTOS_AGENT", "AGENTOS_ACP_LEASE"]
+)
+def test_run_is_refused_inside_an_agent_session(
+    config_file: Path, fake_runtime, tmp_path, monkeypatch: pytest.MonkeyPatch, marker: str
+) -> None:
+    # What the gateway puts in the environment of an agent's shell, a cron
+    # script or a harness; present is enough, even empty.
+    monkeypatch.setenv(marker, "")
+
+    result = runner.invoke(
+        app,
+        [
+            "acp",
+            "run",
+            "claude",
+            "say hi",
+            "--permissions",
+            "approve-all",
+            "--cwd",
+            str(tmp_path),
+            "--config",
+            str(config_file),
+            "--json",
+        ],
+    )
+
+    assert result.exit_code == 1
+    error = json.loads(result.stderr)["error"]
+    assert error["code"] == "ACP_AGENT_SESSION"
+    assert error["details"] == {"marker": marker}
+    # It points at the sanctioned routes, the job grant included.
+    assert "agentos cron update <id> --acp" in error["message"]
+    assert fake_runtime == []
+
+
+def test_run_is_refused_under_a_gateway_started_process(
+    config_file: Path, fake_runtime, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # No variable left (env -i), but the gateway is still an ancestor.
+    monkeypatch.setattr(
+        gateway_client, "_ancestors", lambda: [(4242, ["agentos", "gateway", "run"])]
+    )
+    monkeypatch.setattr(gateway_client, "_gateway_pid_candidates", lambda: {4242})
+
+    result = runner.invoke(
+        app,
+        ["acp", "run", "claude", "say hi", "--cwd", str(tmp_path), "--config", str(config_file)],
+    )
+
+    assert result.exit_code == 1
+    assert "does not run inside an agent session" in " ".join(result.output.split())
+    assert fake_runtime == []
 
 
 def test_run_oneshot_json_discards_and_reports(config_file: Path, fake_runtime, tmp_path) -> None:

@@ -516,7 +516,10 @@ def _render_jobs(rows: list[dict[str, Any]], *, title: str = "Cron jobs") -> Non
     table.add_column("Kind")
     table.add_column("Agent")
     table.add_column("Elevated")
-    table.add_column("Harnesses")
+    # Shown only when a job has a coding-harness grant: the table is wide already.
+    with_acp = any(_acp_cell(row) for row in rows)
+    if with_acp:
+        table.add_column("Harnesses")
     table.add_column("Next run")
     table.add_column("Last run")
     table.add_column("Errors", justify="right")
@@ -533,7 +536,7 @@ def _render_jobs(rows: list[dict[str, Any]], *, title: str = "Cron jobs") -> Non
                 or row.get("elevated")
                 or ""
             ),
-            _cell(_acp_cell(row)),
+            *([_cell(_acp_cell(row))] if with_acp else []),
             _cell(row.get("next_run") or ""),
             _cell(row.get("last_run") or ""),
             _cell(row.get("error_count") or row.get("consecutive_errors") or 0),

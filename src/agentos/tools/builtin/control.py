@@ -386,6 +386,24 @@ async def _check_stored_cron_session(ctx: Any, job: Any, job_id: str) -> None:
         raise SafeToolError(f"Job not found: {job_id}")
 
 
+def _refuse_agent_connection_on_acp_job(ctx: Any, job: Any, verb: str) -> None:
+    """Refuse a console turn sent over an agent's connection a harness-granted job.
+
+    Such a turn runs in the console's envelope, but the gateway knows an agent
+    (its token, its process, an exec window) sent it. It may not give the
+    grant (:func:`_check_acp_grant`), so it may not rewrite, fire or delete a
+    job that has it either.
+    """
+    if not getattr(ctx, "agent_connection", False):
+        return
+    if _policy_acp(getattr(job, "tool_policy", None)) is None:
+        return
+    raise SafeToolError(
+        f"{verb} a cron job with a coding-harness grant is the gateway owner's to do; this "
+        "turn was sent over an agent's connection"
+    )
+
+
 def _check_console_only_job(ctx: Any, job: Any, verb: str) -> None:
     """Refuse running or removing a script, elevated or delegating job off the console.
 
@@ -394,6 +412,7 @@ def _check_console_only_job(ctx: Any, job: Any, verb: str) -> None:
     job your own direct message created is the exception there: it never runs above what
     that direct message may do.
     """
+    _refuse_agent_connection_on_acp_job(ctx, job, verb)
     if _operator_caller(ctx):
         return
     from agentos.permissions import cron_tool_policy_delegation, cron_tool_policy_elevated
@@ -2050,6 +2069,7 @@ async def cron(
                 )
         # Same for a job that may start coding harnesses: its prompt decides
         # what they are told to do.
+        _refuse_agent_connection_on_acp_job(ctx, target_job, "updating")
         if _policy_acp(getattr(target_job, "tool_policy", None)) is not None:
             if not _operator_caller(ctx) and not dm_owns_target:
                 raise SafeToolError(
