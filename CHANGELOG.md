@@ -24,6 +24,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   older than a day, the limit of the other boot sweeps, is closed without a wake), and
   a stopped subagent's report that arrives after its parent's chat was reset stays out
   of the new conversation.
+- **GitHub releases carry the wheel and the Windows portable zip again.** Since
+  2026.11.30 the Windows release build refused the wheel it had just built: its release
+  guard did not know the bundled role templates
+  (`agents/role_templates/<role>/AGENTS.md`, `SOUL.md`, `IDENTITY.md`), which a team
+  needs at runtime. The GitHub releases 2026.11.30, 2026.12.1 and 2026.12.2 therefore
+  have no `use_agent_os-<version>-py3-none-any.whl`, no Windows portable zip and no
+  `SHA256SUMS`, so `install.sh`, `install.ps1` and the README's wheel URL fail for
+  them; installs from PyPI were not affected. The guard now allows exactly those three
+  files per role, and a test checks the real template tree on every pull request.
+- **Copying a plain code block of wrapped prose pastes as flowing paragraphs.** A reply
+  that hands over text to paste elsewhere (an email, a message) in an unlabeled, `text`
+  or `markdown` block is often hard-wrapped at about 80 columns, and the block's Copy
+  button used to keep every one of those breaks. Copy now joins the lines a wrap broke
+  and keeps the breaks the author meant (blank lines, list items, headings, quotes,
+  short lines), in the desktop app and the web console. Code, tables, aligned columns
+  and blocks in a programming language still copy exactly as shown.
 
 ### Changed
 - **One rule for every CLI confirmation prompt.** `sessions delete`, `agents delete`,

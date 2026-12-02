@@ -252,4 +252,17 @@ describe('code blocks', () => {
       expect(writeText).toHaveBeenCalledWith(expect.stringContaining('print("hi")')),
     )
   })
+
+  it('copies wrapped prose in a plain block as flowing lines', async () => {
+    const user = userEvent.setup()
+    const writeText = vi.fn(async () => {})
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    const prose =
+      'Thanks for the careful note, and for reading the guardrails docs closely. The\n' +
+      'on-chain angle is interesting, and we see the value for unattended automation\n' +
+      'with larger balances.'
+    render(<Markdown text={'```\n' + prose + '\n```'} />)
+    await user.click(screen.getByRole('button', { name: 'Copy code' }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(prose.replace(/\n/g, ' ')))
+  })
 })
