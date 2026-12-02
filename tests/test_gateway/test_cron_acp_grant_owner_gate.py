@@ -11,10 +11,12 @@ accepted: nobody answers a scheduled run.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -49,9 +51,15 @@ from agentos.tools.authority import (
     AUTHORITY_METADATA_KEY,
     authority_from_context,
     authority_to_metadata,
+    operator_root,
 )
 from agentos.tools.builtin.control import cron as cron_tool
-from agentos.tools.job_grants import ACP_RUN_GRANT_KEY, close_run_grant, open_run_grant
+from agentos.tools.job_grants import (
+    ACP_RUN_GRANT_KEY,
+    close_run_grant,
+    installed_harnesses,
+    open_run_grant,
+)
 from agentos.tools.types import CallerKind, ToolContext, ToolError, current_tool_context
 
 GRANT = {"agents": ["codex"], "permission_mode": "approve-all", "worktree": True}
@@ -819,3 +827,199 @@ async def test_your_dm_that_asks_first_keeps_a_read_only_grant_when_it_names_no_
 
     with pytest.raises(ToolError, match="cannot fix a harness to 'approve-all'"):
         await _add(_your_dm("on"), {"acp": {"agents": ["codex"], "permission_mode": "approve-all"}})
+
+
+# ---------------------------------------------------------------------------
+# The wake after your console turn delegated and yielded
+# ---------------------------------------------------------------------------
+
+
+class _Delegating:
+    """A real ``TaskRuntime`` whose turns delegate, yield, and schedule in the wake.
+
+    The first turn on a session spawns a subagent the way ``sessions_spawn``
+    does (the child's route carries the turn's ceiling) and ends. The wake the
+    completion manager then sends (``send(origin_task_id=<that turn>)``) calls
+    the real ``cron`` tool with ``dev``.
+    """
+
+    def __init__(self) -> None:
+        from agentos.gateway.task_runtime import TaskRuntime
+
+        rows: dict[str, Any] = {}
+
+        async def create(record: Any) -> None:
+            rows[record.task_id] = record
+
+        async def update(task_id: str, **kwargs: Any) -> None:
+            for key, value in kwargs.items():
+                object.__setattr__(rows[task_id], key, value)
+
+        async def get(task_id: str) -> Any:
+            return rows.get(task_id)
+
+        storage = MagicMock()
+        storage.create_agent_task = create
+        storage.update_agent_task = update
+        storage.get_agent_task = get
+        self.runtime = TaskRuntime(storage=storage, turn_handler=self._turn)
+        self.wake_ctx: ToolContext | None = None
+        self.wake_result: Any = None
+
+    async def _turn(self, run: Any) -> None:
+        envelope = run.envelope
+        if envelope.source_kind.value == "subagent":
+            return
+        ctx = tool_context_from_envelope(envelope, default_elevated="bypass", owner_dm_mode="on")
+        if envelope.input_provenance.get("kind") != "wake":
+            child = build_subagent_route_envelope(
+                session_key=f"agent:main:subagent:{run.task_id}",
+                parent_session_key=envelope.session_key,
+                parent_task_id=run.task_id,
+                authority=authority_from_context(ctx),
+            )
+            await self.runtime.enqueue(child, "fix it", mode="followup", run_kind="subagent")
+            return
+        self.wake_ctx = ctx
+        try:
+            self.wake_result = await _add(ctx, {"dev": True})
+        except ToolError as exc:
+            self.wake_result = exc
+
+    async def delegate_then_wake(self, envelope: Any) -> Any:
+        turn = await self.runtime.enqueue(envelope, "fix it, then schedule a nightly --dev job")
+        await self.runtime.wait(turn.task_id, timeout=2.0)
+        wake = await self.runtime.send(
+            envelope.session_key,
+            "the team reported back",
+            provenance={"kind": "wake"},
+            origin_task_id=turn.task_id,
+        )
+        await self.runtime.wait(wake.task_id, timeout=2.0)
+        return self.wake_result
+
+
+async def test_the_wake_after_your_console_turn_delegated_makes_a_dev_job(
+    sched, two_harnesses: None
+) -> None:
+    flow = _Delegating()
+    web = build_web_route_envelope(session_key="agent:main:main", conn_id="c1")
+
+    made = await flow.delegate_then_wake(web)
+
+    assert not isinstance(made, ToolError), made
+    job = await sched.get_job(made["job_id"])
+    assert {k: job.tool_policy[k] for k in _DEV_POLICY} == _DEV_POLICY
+    ctx = flow.wake_ctx
+    assert ctx is not None and ctx.caller_kind is CallerKind.WEB
+    assert operator_root(ctx) == "console"
+    # Nothing beyond the turn that delegated: the wake carries its ceiling.
+    assert ctx.authority_ceiling is not None and ctx.authority_ceiling.caller_kind == "web"
+    assert ctx.operator_origin is None
+
+
+async def test_a_second_wake_of_the_same_chain_keeps_your_standing(
+    sched, two_harnesses: None
+) -> None:
+    flow = _Delegating()
+    web = build_web_route_envelope(session_key="agent:main:main", conn_id="c1")
+    await flow.delegate_then_wake(web)
+    first_wake = flow.wake_ctx
+    assert first_wake is not None
+
+    # The wake delegates again (its child carries the wake's ceiling) and is woken again.
+    again = dataclasses.replace(
+        web,
+        metadata={
+            AUTHORITY_METADATA_KEY: authority_to_metadata(authority_from_context(first_wake))
+        },
+    )
+    made = await flow.delegate_then_wake(again)
+
+    assert not isinstance(made, ToolError), made
+    assert operator_root(flow.wake_ctx) == "console"
+
+
+def _agent_connection_route() -> Any:
+    web = build_web_route_envelope(session_key="agent:main:main", conn_id="c1")
+    web.runtime_state.agent_connection = True
+    return web
+
+
+@pytest.mark.parametrize(
+    "route",
+    [_agent_connection_route, lambda: _route(STRANGER), lambda: _route(is_group=True)],
+    ids=["an-agent-connection", "a-strangers-dm", "you-in-a-group"],
+)
+async def test_the_wake_of_work_anyone_else_delegated_is_refused_as_before(
+    sched, two_harnesses: None, route: Any
+) -> None:
+    flow = _Delegating()
+
+    refused = await flow.delegate_then_wake(route())
+
+    assert isinstance(refused, ToolError)
+    assert await sched.list_jobs() == []
+    ctx = flow.wake_ctx
+    # The same bare system wake as before: no ceiling, no root, an agent caller.
+    assert ctx is not None and ctx.caller_kind is CallerKind.AGENT
+    assert ctx.authority_ceiling is None and operator_root(ctx) is None
+
+
+async def test_a_restart_leaves_the_wake_without_your_standing(sched, two_harnesses: None) -> None:
+    flow = _Delegating()
+    web = build_web_route_envelope(session_key="agent:main:main", conn_id="c1")
+    turn = await flow.runtime.enqueue(web, "fix it")
+    await flow.runtime.wait(turn.task_id, timeout=2.0)
+
+    restarted = _Delegating()  # a new process remembers no spawn
+    wake = await restarted.runtime.send(
+        "agent:main:main", "back", provenance={"kind": "wake"}, origin_task_id=turn.task_id
+    )
+    await restarted.runtime.wait(wake.task_id, timeout=2.0)
+
+    assert isinstance(restarted.wake_result, ToolError)
+
+
+# ---------------------------------------------------------------------------
+# Which harnesses "dev" counts as launchable
+# ---------------------------------------------------------------------------
+
+
+def _on_path(monkeypatch: pytest.MonkeyPatch, *commands: str) -> None:
+    monkeypatch.setattr(
+        "agentos.acp.inventory.shutil.which",
+        lambda name, *_a, **_k: f"/usr/bin/{name}" if name in commands else None,
+    )
+
+
+def _acp(**fields: Any) -> Any:
+    return SimpleNamespace(acp=SimpleNamespace(enabled=True, allowed_agents=["*"], **fields))
+
+
+def test_dev_counts_a_harness_npx_launches(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Claude Code is installed, its adapter is not: the console launches it through npx.
+    _on_path(monkeypatch, "claude", "npx")
+
+    assert installed_harnesses(_acp()) == ["claude"]
+
+
+def test_dev_counts_an_installed_adapter_and_a_configured_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _on_path(monkeypatch, "codex", "codex-acp", "my-claude")
+    override = SimpleNamespace(command="my-claude", args=["--acp"])
+
+    assert installed_harnesses(_acp(agents={"claude": override})) == ["claude", "codex"]
+
+
+def test_dev_leaves_out_a_harness_nothing_can_launch(monkeypatch: pytest.MonkeyPatch) -> None:
+    _on_path(monkeypatch, "claude")  # no adapter, no npx
+    assert installed_harnesses(_acp()) == []
+
+    _on_path(monkeypatch, "npx")  # the harness CLI itself is missing
+    assert "claude" not in installed_harnesses(_acp())
+
+    _on_path(monkeypatch, "claude", "npx")
+    assert installed_harnesses(_acp(install_missing_adapters=False)) == []
+    assert installed_harnesses(SimpleNamespace(acp=SimpleNamespace(enabled=False))) == []

@@ -393,6 +393,15 @@ def _root_of(token: str | None) -> str | None:
         return entry.root
 
 
+def ceiling_root(ceiling: ToolAuthority | None) -> str | None:
+    """The root a ceiling's ``root_token`` stands for while this gateway holds it.
+
+    :data:`CONSOLE_ROOT` or :data:`OWNER_DM_ROOT` for a ceiling captured in a
+    chain you started yourself, ``None`` for every other ceiling.
+    """
+    return _root_of(ceiling.root_token) if ceiling is not None else None
+
+
 def operator_root(ctx: ToolContext | None) -> str | None:
     """How *ctx*'s chain started, when you started it yourself; ``None`` otherwise.
 
@@ -762,6 +771,7 @@ __all__ = [
     "authority_restricted",
     "authority_to_metadata",
     "cap_elevated",
+    "ceiling_root",
     "context_elevated",
     "context_root_ref",
     "inherited_elevation",

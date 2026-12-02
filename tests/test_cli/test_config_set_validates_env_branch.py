@@ -2,8 +2,9 @@
 would refuse with ``--config``, and ``agentos gateway run`` then died with a
 pydantic traceback.
 
-The env-var branch now validates the edited config through ``GatewayConfig``
-exactly as the ``--config`` branch does; ``gateway run`` / ``gateway start``
+Without ``--config`` the command now writes the gateway's own config file
+(#4186); it validates the edited config through ``GatewayConfig`` first,
+exactly as with ``--config``; ``gateway run`` / ``gateway start``
 report an invalid config as one line per error, naming the environment
 variable when one is set for that key.
 """
@@ -16,13 +17,14 @@ import pytest
 from typer.testing import CliRunner
 
 from agentos.cli.main import app
+from agentos.gateway.config import GatewayConfig
 
 runner = CliRunner()
 
 
 @pytest.fixture(autouse=True)
 def _isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """No config file: the env-var branch is the only one on offer."""
+    """No config file named or in the cwd: the default one under the state dir."""
     home = tmp_path / "state"
     monkeypatch.setenv("AGENTOS_STATE_DIR", str(home))
     monkeypatch.delenv("AGENTOS_GATEWAY_CONFIG_PATH", raising=False)
@@ -41,7 +43,7 @@ def _isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         ("task_runtime.turn_hard_deadline_s", '"not-a-number"', "number"),
     ],
 )
-def test_an_invalid_value_is_refused_before_the_export_line(
+def test_an_invalid_value_is_refused_before_anything_is_written(
     key: str, value: str, accepted: str
 ) -> None:
     result = runner.invoke(app, ["config", "set", key, value])
@@ -49,7 +51,7 @@ def test_an_invalid_value_is_refused_before_the_export_line(
     assert result.exit_code == 2, result.output
     assert f"Invalid value for {key}" in result.output
     assert accepted in result.output
-    assert "export " not in result.output.lower()
+    assert not list(Path.cwd().rglob("config.toml"))
 
 
 def test_the_refusal_matches_the_config_branch(tmp_path: Path) -> None:
@@ -68,30 +70,32 @@ def test_the_refusal_matches_the_config_branch(tmp_path: Path) -> None:
     assert "Invalid value for tools.profile" in file_branch.output
 
 
-def test_a_valid_value_still_prints_the_export_line() -> None:
+def test_a_valid_value_is_written_to_the_gateways_file(_isolated_home: Path) -> None:
     result = runner.invoke(app, ["config", "set", "tools.profile", "coding"])
 
     assert result.exit_code == 0, result.output
-    assert "export AGENTOS_GATEWAY_TOOLS__PROFILE=coding" in result.output
+    assert "export " not in result.output
+    assert GatewayConfig.load(_isolated_home / "config.toml").tools.profile == "coding"
 
 
-def test_a_typed_value_is_validated_as_its_type() -> None:
+def test_a_typed_value_is_validated_as_its_type(_isolated_home: Path) -> None:
     ok = runner.invoke(app, ["config", "set", "skills.max_skills_prompt_chars", "32000"])
     bad = runner.invoke(app, ["config", "set", "skills.max_skills_prompt_chars", '"lots"'])
 
     assert ok.exit_code == 0, ok.output
-    assert "export AGENTOS_GATEWAY_SKILLS__MAX_SKILLS_PROMPT_CHARS=32000" in ok.output
     assert bad.exit_code == 2
     assert "Invalid value for skills.max_skills_prompt_chars" in bad.output
+    loaded = GatewayConfig.load(_isolated_home / "config.toml")
+    assert loaded.skills.max_skills_prompt_chars == 32000
 
 
-def test_a_null_defaulted_key_still_reaches_the_export_line() -> None:
+def test_a_null_defaulted_key_is_still_set(_isolated_home: Path) -> None:
     """``auth.token`` is absent from the TOML view (#2031); validation must not
     turn that back into 'Key not found'."""
     result = runner.invoke(app, ["config", "set", "auth.token", "s3cr3t"])
 
     assert result.exit_code == 0, result.output
-    assert "AGENTOS_GATEWAY_AUTH__TOKEN" in result.output
+    assert GatewayConfig.load(_isolated_home / "config.toml").auth.token == "s3cr3t"
 
 
 def test_an_unknown_key_is_still_key_not_found() -> None:

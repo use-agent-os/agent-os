@@ -429,7 +429,9 @@ agentos cron add ... --dev --no-delegation           # withhold one of the three
 
 `--dev` is `--elevated` (`bypass`), `--delegation` and `--acp` for every
 harness installed on the gateway (`agentos acp list`: allowed, on `PATH`,
-adapter present; one that would be downloaded on first use is not counted)
+with its adapter present, an `[acp.agents.<id>]` command that resolves, or
+`npx` on `PATH` to fetch the adapter of a harness whose own CLI is installed;
+a harness `npx` would download whole on first use is not counted)
 with `approve-all`. A grant named beside it is left as you gave it. With no
 harness installed the job gets the first two and the result says the third is
 missing. It is the same three owner-only grants: refused from an agent's

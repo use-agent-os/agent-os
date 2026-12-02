@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shlex
 from pathlib import Path
 
 import pytest
@@ -82,85 +81,85 @@ def test_config_set_unknown_key_still_fails(tmp_path: Path, monkeypatch) -> None
     assert not cfg_path.exists()
 
 
-def test_config_set_env_hint_rejects_unknown_key() -> None:
+@pytest.fixture
+def gateway_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A state dir of its own, no config file named or in the cwd: the default file."""
+    home = tmp_path / "state"
+    monkeypatch.setenv("AGENTOS_STATE_DIR", str(home))
+    monkeypatch.delenv("AGENTOS_GATEWAY_CONFIG_PATH", raising=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("COLUMNS", "200")
+    return home
+
+
+def test_config_set_without_config_rejects_unknown_key(gateway_home: Path) -> None:
     result = runner.invoke(app, ["config", "set", "gateway.port", "18791"])
     assert result.exit_code == 1
     assert "Key not found" in result.output
-    assert "export " not in result.output.lower()
+    assert not (gateway_home / "config.toml").exists()
 
 
-def test_config_set_env_hint_rejects_skills_config_map() -> None:
-    result = runner.invoke(app, ["config", "set", "skills.config.wiki.path", "/srv/wiki"])
-    assert result.exit_code == 1
-    assert "Key not found" in result.output
-    assert "export " not in result.output.lower()
+class TestSetWritesTheGatewaysFile:
+    """Without ``--config`` the setting lands in the file the gateway loads."""
 
+    def test_the_default_file_under_the_state_dir(self, gateway_home: Path) -> None:
+        result = runner.invoke(app, ["config", "set", "acp.allowed_cwds", '["~/Code/my-app"]'])
 
-def test_config_set_env_hint_still_prints_for_existing_field() -> None:
-    result = runner.invoke(app, ["config", "set", "skills.max_skills_prompt_chars", "32000"])
-    assert result.exit_code == 0, result.output
-    assert "export AGENTOS_GATEWAY_SKILLS__MAX_SKILLS_PROMPT_CHARS=32000" in result.output
-
-
-def _exported_assignment(output: str) -> str:
-    """Return the ``NAME=value`` a shell would receive from the printed hint.
-
-    Parsed with ``shlex`` rather than compared as text so the assertion holds
-    for either quoting style ``quote_cli_arg`` produces -- POSIX single quotes
-    on Linux/macOS, double quotes on Windows.
-    """
-    line = next((ln for ln in output.splitlines() if ln.strip().startswith("export ")), "")
-    assert line, f"no export hint in output: {output!r}"
-    return shlex.split(line.strip())[-1]
-
-
-class TestExportHintPastesBack:
-    """Without ``--config`` this command persists nothing.
-
-    Its whole output is one line the operator is told to paste, so the value in
-    that line has to survive both the shell and the renderer.
-    """
-
-    @pytest.fixture(autouse=True)
-    def fixed_width(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        # Pin the width the renderer would use, so the same output is produced
-        # on every machine and in CI.
-        monkeypatch.setenv("COLUMNS", "80")
-
-    def test_a_value_with_spaces_stays_one_token(self) -> None:
-        value = "/srv/team data/My Projects"
-        result = runner.invoke(app, ["config", "set", "workspace_dir", value])
         assert result.exit_code == 0, result.output
-        assert _exported_assignment(result.output) == f"AGENTOS_GATEWAY_WORKSPACE_DIR={value}"
+        target = gateway_home / "config.toml"
+        assert GatewayConfig.load(target).acp.allowed_cwds == ["~/Code/my-app"]
+        assert str(target) in result.output and "default in $HOME" in result.output
+        assert "export " not in result.output
 
-    def test_a_bracketed_span_is_not_read_as_markup(self) -> None:
-        value = "/srv/projects[archive]/ws"
-        result = runner.invoke(app, ["config", "set", "workspace_dir", value])
+    def test_the_file_the_environment_names(self, gateway_home: Path, monkeypatch) -> None:
+        named = gateway_home.parent / "named.toml"
+        monkeypatch.setenv("AGENTOS_GATEWAY_CONFIG_PATH", str(named))
+
+        result = runner.invoke(app, ["config", "set", "skills.config.wiki.path", "/srv/wiki"])
+
         assert result.exit_code == 0, result.output
-        assert _exported_assignment(result.output) == f"AGENTOS_GATEWAY_WORKSPACE_DIR={value}"
+        assert _value_at(load_config(named), "wiki.path") == "/srv/wiki"
+        assert str(named) in result.output and "AGENTOS_GATEWAY_CONFIG_PATH" in result.output
+        assert not (gateway_home / "config.toml").exists()
 
-    def test_a_closing_tag_does_not_abort_the_command(self) -> None:
-        value = "p[/]ss"
-        result = runner.invoke(app, ["config", "set", "auth.password", value])
-        assert result.exit_code == 0, result.output
-        assert result.exception is None
-        assert _exported_assignment(result.output) == f"AGENTOS_GATEWAY_AUTH__PASSWORD={value}"
+    def test_an_agentos_toml_in_the_cwd(self, gateway_home: Path) -> None:
+        local = gateway_home.parent / "agentos.toml"
+        local.write_text("port = 18790\n", encoding="utf-8")
 
-    def test_a_long_value_is_not_folded_mid_token(self) -> None:
-        # 46 chars of value plus the 39-char assignment prefix: past the 80
-        # columns the renderer falls back to when stdout is not a terminal.
-        value = "/srv/shared/projects/agentos-workspace-primary"
-        result = runner.invoke(app, ["config", "set", "workspace_dir", value])
-        assert result.exit_code == 0, result.output
-        assert f"export AGENTOS_GATEWAY_WORKSPACE_DIR={value}" in result.output
-        assert _exported_assignment(result.output) == f"AGENTOS_GATEWAY_WORKSPACE_DIR={value}"
-
-    def test_an_ordinary_value_is_still_printed_bare(self) -> None:
-        # Control: quoting only where it is needed, so the common line reads
-        # exactly as it did before.
         result = runner.invoke(app, ["config", "set", "port", "18800"])
+
         assert result.exit_code == 0, result.output
-        assert "export AGENTOS_GATEWAY_PORT=18800" in result.output
+        assert load_config(local).port == 18800
+        assert "found in cwd" in result.output
+        assert not (gateway_home / "config.toml").exists()
+
+    def test_it_says_whether_a_restart_is_needed(self, gateway_home: Path) -> None:
+        restart = runner.invoke(app, ["config", "set", "port", "18800"])
+        live = runner.invoke(app, ["config", "set", "memory.recall.enabled", "false"])
+
+        assert "Restart the gateway to apply this setting." in restart.output
+        assert "applies this setting without a restart" in live.output
+
+    def test_an_owner_only_key_a_running_gateway_holds_names_config_reload(
+        self, gateway_home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A running gateway: this process may not approve the owner-only key it wrote.
+        monkeypatch.setattr(
+            "agentos.gateway.config_approval.record_write",
+            lambda _before, _after, _path: ["acp.allowed_cwds"],
+        )
+
+        result = runner.invoke(app, ["config", "set", "acp.allowed_cwds", '["~/Code/my-app"]'])
+
+        assert result.exit_code == 0, result.output
+        assert "Not applied until you approve them: acp.allowed_cwds" in result.output
+        assert "agentos config reload" in result.output
+
+    def test_a_value_with_markup_or_spaces_is_written_as_given(self, gateway_home: Path) -> None:
+        for value in ("/srv/team data/My Projects", "/srv/projects[archive]/ws"):
+            result = runner.invoke(app, ["config", "set", "workspace_dir", value])
+            assert result.exit_code == 0, result.output
+            assert load_config(gateway_home / "config.toml").workspace_dir == value
 
 
 def test_config_reload_asks_the_gateway(monkeypatch: pytest.MonkeyPatch) -> None:

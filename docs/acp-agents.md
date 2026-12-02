@@ -258,11 +258,15 @@ workspace and in managed worktrees (`worktree: true`), nowhere else.
 - A refused `cwd` fails the spawn with `ACP_CWD_NOT_ALLOWED`. The error
   tells the agent to check its guess first (a folder named in the task
   usually lives in the agent workspace) and, if the task really targets that
-  directory, gives the exact command that allows it (the list is replaced as
-  a whole, so keep the entries you already have):
+  directory, gives the exact commands that allow it (the list is replaced as
+  a whole, so keep the entries you already have). `config set` writes the
+  gateway's config file and prints its path; `allowed_cwds` is owner-only, so
+  a running gateway applies it once you run `config reload` from your own
+  terminal:
 
 ```sh
 agentos config set acp.allowed_cwds '["~/Code/my-app"]'
+agentos config reload
 ```
 
 ## Permission modes
