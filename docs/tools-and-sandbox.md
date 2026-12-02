@@ -352,6 +352,22 @@ process group of its own, which gets `SIGTERM` and then `SIGKILL` (on Windows,
 even when a process outside the group still holds its output open; output
 printed before the timeout is kept.
 
+What a command leaves running ends with it too: when `exec_command` returns,
+its process group gets `SIGTERM`, then `SIGKILL`. Use `background_process` for
+anything that should keep running. A process that left the group with `setsid`
+(a daemonising server, `setsid cmd &`) depends on the platform and path:
+
+| Where the command runs | `setsid` children at command end |
+| --- | --- |
+| bubblewrap sandbox (Linux) | stopped: the command has its own PID namespace, which ends with it |
+| host, Linux | stopped: the shell runs under a small wrapper (`agentos/sandbox/subreaper.py`, about 10 ms per command) that is the child subreaper, so orphans come back to it and it stops them all |
+| host, macOS and Windows; seatbelt sandbox | **not stopped** |
+
+Even on Linux the host wrapper cannot reach a process the command had another,
+unrelated process start (`systemd-run`, `at`, a request to a running daemon),
+or anything left if the wrapper itself is `SIGKILL`ed first. Only the
+bubblewrap sandbox (`agentos sandbox on` on Linux) contains those.
+
 ### Output caps
 
 Output is capped while it is read, so a command that prints gigabytes does

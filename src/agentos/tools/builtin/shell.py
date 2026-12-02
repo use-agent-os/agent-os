@@ -6,11 +6,14 @@ import asyncio
 import codecs
 import contextlib
 import contextvars
+import functools
+import importlib.util
 import json
 import os
 import re
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -1215,6 +1218,42 @@ async def _run_exec_subprocess(
     return await _run_host_shell(command, cwd, merged_env, effective_timeout, artifact_nonce)
 
 
+@functools.cache
+def _subreaper_script() -> str | None:
+    """Path of ``agentos/sandbox/subreaper.py``, found without importing it."""
+    spec = importlib.util.find_spec("agentos.sandbox.subreaper")
+    origin = spec.origin if spec is not None else None
+    return origin if origin and os.path.isfile(origin) else None
+
+
+def _host_shell_argv(command: str) -> list[str] | None:
+    """Linux: ``/bin/sh -c command`` under the subreaper wrapper, else ``None``.
+
+    The process-group kill at command end reaches only what stayed in the
+    group; ``setsid`` leaves it. Under the wrapper every orphaned descendant is
+    re-parented to the wrapper instead of init, and the wrapper stops them all
+    when the command ends or it is told to stop. It is the same ``/bin/sh -c``
+    ``create_subprocess_shell`` runs, one short-lived interpreter in front
+    (about 10 ms). ``PR_SET_CHILD_SUBREAPER`` is Linux-only; elsewhere, and if
+    the script or interpreter cannot be found, the shell runs bare.
+    """
+    if not sys.platform.startswith("linux") or not sys.executable:
+        return None
+    if getattr(sys, "frozen", False):  # sys.executable is not a Python then
+        return None
+    script = _subreaper_script()
+    if script is None:
+        return None
+    return [sys.executable, "-I", "-S", script, "/bin/sh", "-c", command]
+
+
+async def _spawn_host_shell(command: str, **kwargs: Any) -> asyncio.subprocess.Process:
+    argv = _host_shell_argv(command)
+    if argv is None:
+        return await asyncio.create_subprocess_shell(command, **kwargs)
+    return await asyncio.create_subprocess_exec(*argv, **kwargs)
+
+
 async def _run_host_shell(
     command: str,
     cwd: str | None,
@@ -1226,7 +1265,8 @@ async def _run_host_shell(
 
     Output goes to a temporary file rather than a pipe, so nothing the command
     leaves running can hold the return open, and only the first
-    ``_MAX_EXEC_OUTPUT_BYTES`` of it are read back.
+    ``_MAX_EXEC_OUTPUT_BYTES`` of it are read back. On Linux what the command
+    detached from its process group is stopped too (:func:`_spawn_host_shell`).
     """
     try:
         with tempfile.TemporaryFile() as output_file:
@@ -1243,7 +1283,7 @@ async def _run_host_shell(
                 if creationflags:
                     subprocess_kwargs["creationflags"] = creationflags
 
-            proc = await asyncio.create_subprocess_shell(command, **subprocess_kwargs)
+            proc = await _spawn_host_shell(command, **subprocess_kwargs)
             try:
                 finished = await _wait_exec_process(proc, effective_timeout)
             except asyncio.CancelledError:

@@ -89,6 +89,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   about 1 MB. The host re-run after an approved sandbox denial now goes through the same
   path as host `exec_command`, so it gets the cap, the cancellation cleanup, and no
   longer waits on pipes a leftover process holds.
+- **On Linux, what a host `exec_command` detached with `setsid` ends with the command
+  ([#4160](https://github.com/use-agent-os/agent-os/issues/4160)).** The process-group kill
+  at command end missed anything that left the group: 50 of 50 `(setsid sleep 60 &)`
+  children outlived the command. The host shell now runs under a small wrapper
+  (`agentos/sandbox/subreaper.py`) that makes itself the child subreaper, so orphans are
+  re-parented to it, and stops every descendant (`SIGTERM`, then `SIGKILL`) when the
+  command ends, times out or is cancelled: 0 of 50 survive. The exit code and environment
+  are the command's own; each host command costs about 11 ms more. A command that
+  started a long-running server with `setsid` now stops it at the end; use
+  `background_process` for that. macOS, Windows and seatbelt keep the old limit (see
+  [Tools and sandbox](docs/tools-and-sandbox.md#timeouts-and-leftover-processes)).
 - **Your chat gets a subagent's result once, also when it ends before its parent yields
   ([#4149](https://github.com/use-agent-os/agent-os/issues/4149)).** A subagent that
   ended while the turn that started it was still running (it failed at once, or the
