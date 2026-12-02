@@ -9,7 +9,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from agentos.gateway.agent_surface import recognized_agent
-from agentos.gateway.rpc import RpcContext, RpcHandlerError, get_dispatcher
+from agentos.gateway.rpc.registry import RpcContext, RpcHandlerError, get_dispatcher
 
 # The module, not its names: ``agentos.mcp.discovery`` imports the tool
 # registry, whose package import loads the builtin tools, and two of those

@@ -40,7 +40,7 @@ from starlette.types import Send
 from agentos.gateway.access import CONTROL_ONLY
 from agentos.gateway.config import GatewayConfig
 from agentos.gateway.protocol import ErrorCode, ErrorDetailCode
-from agentos.gateway.rpc import RpcContext, RpcHandlerError, get_dispatcher
+from agentos.gateway.rpc.registry import RpcContext, RpcHandlerError, get_dispatcher
 
 log = structlog.get_logger(__name__)
 

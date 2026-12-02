@@ -24,7 +24,12 @@ from agentos.gateway.restart import (
     get_restarter,
     normalize_mode,
 )
-from agentos.gateway.rpc import RpcContext, RpcHandlerError, RpcUnavailableError, get_dispatcher
+from agentos.gateway.rpc.registry import (
+    RpcContext,
+    RpcHandlerError,
+    RpcUnavailableError,
+    get_dispatcher,
+)
 
 _d = get_dispatcher()
 

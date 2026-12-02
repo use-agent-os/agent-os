@@ -11,8 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 from agentos.gateway.access import CONTROL_AND_CHANNEL, CONTROL_ONLY
-from agentos.gateway.rpc import RpcContext, get_dispatcher
-from agentos.gateway.rpc.registry import RpcHandlerError
+from agentos.gateway.rpc.registry import RpcContext, RpcHandlerError, get_dispatcher
 from agentos.goals import GoalError, get_goal_service
 from agentos.session.keys import canonicalize_session_key
 

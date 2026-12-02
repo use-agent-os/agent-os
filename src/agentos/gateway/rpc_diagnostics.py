@@ -8,7 +8,7 @@ from agentos.gateway.diagnostics import (
     DiagnosticsState,
     diagnostics_status_payload,
 )
-from agentos.gateway.rpc import RpcContext, get_dispatcher
+from agentos.gateway.rpc.registry import RpcContext, get_dispatcher
 
 _d = get_dispatcher()
 

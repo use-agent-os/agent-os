@@ -19,7 +19,7 @@ from decimal import Decimal
 from typing import Any
 
 from agentos.gateway.agent_surface import agent_binding
-from agentos.gateway.rpc import RpcContext, RpcHandlerError, get_dispatcher
+from agentos.gateway.rpc.registry import RpcContext, RpcHandlerError, get_dispatcher
 from agentos.trading import get_trading_service
 from agentos.trading.chains import (
     ChainSpec,

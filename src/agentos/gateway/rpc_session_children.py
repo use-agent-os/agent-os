@@ -13,8 +13,12 @@ from typing import Any
 
 from agentos.gateway.access import CONTROL_ONLY
 from agentos.gateway.protocol import ErrorCode
-from agentos.gateway.rpc import RpcContext, get_dispatcher
-from agentos.gateway.rpc.registry import RpcHandlerError, require_params_dict
+from agentos.gateway.rpc.registry import (
+    RpcContext,
+    RpcHandlerError,
+    get_dispatcher,
+    require_params_dict,
+)
 from agentos.gateway.rpc_sessions import (
     _enum_value,
     _list_task_rows_by_session,

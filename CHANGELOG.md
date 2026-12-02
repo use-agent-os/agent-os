@@ -59,6 +59,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   is refused (`usage.operator_required`), including the user's own terminal while
   an agent's shell command runs
   ([#3868](https://github.com/use-agent-os/agent-os/issues/3868)).
+- **`agentos --help` starts in about 0.1 s.** The CLI imports a subcommand's module
+  only when that subcommand runs, and `agentos.gateway`, `agentos.session` and
+  `agentos.channels` load their public names on first use, so reading the gateway
+  config no longer builds the gateway app. `agentos --help` and `--version` drop from
+  0.96 s / 145 MB to 0.12 s / 38 MB, `agentos sandbox status` from 0.96 s to 0.34 s;
+  every help text is unchanged
+  ([#4159](https://github.com/use-agent-os/agent-os/issues/4159)).
 
 ### Fixed
 - **Your chat gets a subagent's result once, also when it ends before its parent yields

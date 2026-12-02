@@ -33,7 +33,7 @@ from agentos.gateway.input_normalization import (
     normalize_incoming_text,
 )
 from agentos.gateway.protocol import ErrorCode, ErrorDetailCode
-from agentos.gateway.rpc import (
+from agentos.gateway.rpc.registry import (
     RpcContext,
     RpcHandlerError,
     RpcUnavailableError,

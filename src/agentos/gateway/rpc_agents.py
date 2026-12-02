@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from agentos.agents.scope import resolve_agent_workspace_dir
-from agentos.gateway.rpc import (
+from agentos.gateway.rpc.registry import (
     RpcContext,
     RpcHandlerError,
     RpcUnavailableError,

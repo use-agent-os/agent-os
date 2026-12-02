@@ -13,7 +13,7 @@ from agentos.gateway.config_commit import (
     sync_provider_selector,
     update_config_in_place,
 )
-from agentos.gateway.rpc import RpcContext, RpcHandlerError, get_dispatcher
+from agentos.gateway.rpc.registry import RpcContext, RpcHandlerError, get_dispatcher
 
 _d = get_dispatcher()
 

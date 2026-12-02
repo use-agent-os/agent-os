@@ -15,7 +15,7 @@ import structlog
 
 from agentos.gateway.access import ConnectionSurface
 from agentos.gateway.chat_permissions import REFUSAL, apply_command
-from agentos.gateway.rpc import RpcContext, get_dispatcher
+from agentos.gateway.rpc.registry import RpcContext, get_dispatcher
 from agentos.permissions import configured_default_elevated, configured_owner_dm_mode
 
 log = structlog.get_logger(__name__)
