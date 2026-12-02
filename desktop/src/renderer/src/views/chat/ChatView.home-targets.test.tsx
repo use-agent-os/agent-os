@@ -1,13 +1,21 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { createRef } from 'react'
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
+import { createRef, useEffect } from 'react'
+import {
+  MemoryRouter,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+  type NavigateFunction,
+} from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useConnection } from '@/stores/connection'
 import { useGateway } from '~/stores/gateway'
 import { useUi } from '~/stores/ui'
 import type { DeskProps } from '~/views/trading/desk/useDeskInstruments'
 import { ChatView } from './ChatView'
+import { homeProjectState } from './home-targets'
 
 // The home had no way to say which agent answers a new chat or which project
 // it is filed in; the web console's new-session page has both. Two chips under
@@ -82,12 +90,21 @@ vi.mock('~/views/trading/desk/useDeskInstruments', () => ({
   }),
 }))
 
+/** Navigates from outside the chat, as the sidebar does. */
+const nav: { go: NavigateFunction } = { go: () => {} }
 function Where() {
   const { pathname } = useLocation()
+  const navigate = useNavigate()
+  useEffect(() => {
+    nav.go = navigate
+  }, [navigate])
   return <output data-testid="where">{decodeURIComponent(pathname)}</output>
 }
 
-function mount(path = '/sessions', desk: DeskProps | null = null) {
+function mount(
+  path: string | { pathname: string; state: unknown } = '/sessions',
+  desk: DeskProps | null = null,
+) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <MemoryRouter initialEntries={[path]}>
@@ -224,6 +241,65 @@ describe('ChatView · the home’s agent and project', () => {
     await typeAndSend('hello')
     expect(patches()).toEqual([{ key: transcript.key, projectId: 'p2' }])
     expect(transcript.key).toMatch(/^agent:research:webchat:/)
+  })
+
+  // A project's "+" used to create the chat at once under the project's agent,
+  // which could then never be changed. It now lands here with the project and
+  // its agent chosen; both chips still work, and the first send files it.
+  describe('from a project’s New chat', () => {
+    const PAPERS = homeProjectState({ id: 'p1', name: 'Papers' }, 'research')
+
+    it('opens on the project and its agent, and the agent can still change', async () => {
+      mount({ pathname: '/sessions', state: PAPERS })
+      await waitFor(() =>
+        expect(targets().getByRole('button', { name: 'Agent: Research' })).toBeTruthy(),
+      )
+      expect(targets().getByRole('button', { name: 'Project: Papers' })).toBeTruthy()
+      expect(transcript.key).toMatch(/^agent:research:webchat:/)
+      expect(rpc.call).not.toHaveBeenCalledWith('sessions.create', expect.anything())
+
+      await pick(/^Agent: Research$/, 'Main')
+      expect(targets().getByRole('button', { name: 'Project: Papers' })).toBeTruthy()
+      expect(transcript.key).toMatch(/^agent:main:webchat:/)
+
+      await typeAndSend('hello')
+      expect(patches()).toEqual([{ key: transcript.key, projectId: 'p1' }])
+      expect(order).toEqual(['patch', 'send'])
+      expect(transcript.key).toMatch(/^agent:main:webchat:/)
+    })
+
+    it('takes it while the home is already on screen', async () => {
+      mount()
+      await listed()
+      await act(async () => {
+        void nav.go('/sessions', { state: PAPERS })
+      })
+      expect(targets().getByRole('button', { name: 'Agent: Research' })).toBeTruthy()
+      expect(targets().getByRole('button', { name: 'Project: Papers' })).toBeTruthy()
+      expect(transcript.key).toMatch(/^agent:research:webchat:/)
+    })
+
+    it('takes it from an open chat, and the next plain home starts afresh', async () => {
+      mount('/sessions/agent:main:webchat:old')
+      await act(async () => {
+        void nav.go('/sessions', { state: PAPERS })
+      })
+      await waitFor(() =>
+        expect(targets().getByRole('button', { name: 'Project: Papers' })).toBeTruthy(),
+      )
+      expect(targets().getByRole('button', { name: 'Agent: Research' })).toBeTruthy()
+
+      // A plain New chat afterwards: no project, and the agent that only came
+      // with the project goes with it.
+      await act(async () => {
+        void nav.go('/sessions/agent:main:webchat:old')
+      })
+      await act(async () => {
+        void nav.go('/sessions')
+      })
+      expect(targets().getByRole('button', { name: 'Project: No project' })).toBeTruthy()
+      expect(targets().getByRole('button', { name: 'Agent: Main' })).toBeTruthy()
+    })
   })
 
   it('does not offer the Trading desk’s project', async () => {
