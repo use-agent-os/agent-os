@@ -625,6 +625,16 @@ with the directory filled in):
 agentos config set acp.allowed_cwds '["~/Code/my-app"]'
 ```
 
+A subagent or team member you started at the console or in your own DM sends
+its harness's permission prompts to you. To let one agent's harnesses edit and
+run commands without asking (they then need `worktree=true` or an
+`acp.allowed_cwds` directory), give that agent its own mode; the value is a TOML
+table that replaces the whole table, and it applies to the next spawn:
+
+```sh
+agentos config set acp.agent_permission_modes '{ researcher = "approve-all" }'
+```
+
 The in-turn compaction summary is an auxiliary side task (`compaction`, the
 router's cheapest text tier unless `[auxiliary.tasks.compaction]` names a
 model) bounded by `compaction.summary_timeout_seconds` (default 45):
