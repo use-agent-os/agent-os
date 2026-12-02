@@ -738,6 +738,53 @@ async def test_a_turn_anyone_else_sends_to_your_worktree_harness_asks(
     assert bound == ["ask"]
 
 
+async def test_only_a_worktree_the_gateway_recorded_runs_approve_all(ops: Ops) -> None:
+    """Not any directory under the worktrees root: one it created and recorded."""
+    _git_project(ops)
+    with acting(console(ops)):
+        first = ok(await _spawn_harness(worktree=True))
+        recorded = Path(first["cwd"])
+        loose = recorded.parent / "loose"
+        loose.mkdir()
+        (recorded / "src").mkdir()
+
+        for cwd in (_worktrees(ops), recorded.parent, loose):
+            spawned = ok(await _spawn_harness(cwd=str(cwd)))
+            assert spawned["permission_mode"] == "ask", cwd
+            row = await ops.rig.sessions.get_session(spawned["session_key"])
+            assert "managed_worktree" not in row.origin
+            assert await _turn_mode(ops, spawned) == "ask"
+
+        for cwd in (recorded, recorded / "src"):
+            again = ok(await _spawn_harness(cwd=str(cwd)))
+            assert again["permission_mode"] == "approve-all", cwd
+            assert await _turn_mode(ops, again) == "approve-all"
+
+
+@pytest.mark.parametrize("who", ["you", "your-specialist"])
+async def test_a_workspace_inside_a_larger_repository_never_checks_that_one_out(
+    ops: Ops, who: str
+) -> None:
+    """Your project folder is not a repository of its own: its parent is."""
+    _project(ops)
+    outer = ops.rig.tmp
+    (outer / "outside.txt").write_text("not the project\n", encoding="utf-8")
+    _git(outer, "init", "-q", "-b", "main")
+    _git(outer, "add", "outside.txt", f"{ops.rig.workspace.name}/calc.py")
+    _git(outer, "commit", "-q", "-m", "init")
+    caller = console(ops)
+    if who == "your-specialist":
+        (caller,) = await ops.start(console(ops), "researcher")
+
+    with acting(caller):
+        out = await _spawn_harness(worktree=True)
+
+    assert out.startswith("ERROR: ACP_WORKTREE_REPO_OUTSIDE"), out
+    assert "never checked out" in out and "git init" in out
+    assert ops.harness.calls == [] and not _worktrees(ops).exists()
+    assert _git(outer, "branch", "--format=%(refname:short)").split() == ["main"]
+
+
 async def test_a_harness_nobody_of_yours_started_keeps_the_configured_mode(ops: Ops) -> None:
     _git_project(ops)
 

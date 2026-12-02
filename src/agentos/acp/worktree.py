@@ -25,6 +25,7 @@ import shutil
 import time
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
+from collections.abc import Iterable
 from typing import Any
 
 import structlog
@@ -44,6 +45,10 @@ class WorktreeError(RuntimeError):
 
 class WorktreeDirtyError(WorktreeError):
     code = "ACP_WORKTREE_DIRTY"
+
+
+class WorktreeRepoOutsideError(WorktreeError):
+    code = "ACP_WORKTREE_REPO_OUTSIDE"
 
 
 @dataclass(slots=True)
@@ -114,6 +119,14 @@ async def _git(*args: str, cwd: str | os.PathLike[str]) -> tuple[int, str, str]:
     )
 
 
+def _is_within(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
 async def repo_root(path: str | os.PathLike[str]) -> Path:
     p = Path(path)
     if not p.is_dir():
@@ -154,6 +167,31 @@ def list_worktrees(root: str | os.PathLike[str]) -> list[WorktreeInfo]:
             if info is not None:
                 found.append(info)
     return found
+
+
+def registered_worktree(
+    root: str | os.PathLike[str], path: str | os.PathLike[str]
+) -> WorktreeInfo | None:
+    """The managed worktree *path* is, or is inside: one :func:`create_worktree`
+    made under *root* and recorded (its ``<name>.json``).
+
+    ``None`` for every other path under the root: the root itself, a
+    fingerprint directory, a directory nobody recorded.
+    """
+    base = Path(os.path.realpath(root))
+    try:
+        parts = Path(os.path.realpath(path)).relative_to(base).parts
+    except ValueError:
+        return None
+    if len(parts) < 2:
+        return None
+    top = base / parts[0] / parts[1]
+    info = _read_meta(_meta_path(top))
+    if info is None or not top.is_dir():
+        return None
+    if os.path.normcase(os.path.realpath(info.path)) != os.path.normcase(str(top)):
+        return None
+    return info
 
 
 def find_worktree(root: str | os.PathLike[str], name_or_path: str) -> WorktreeInfo | None:
@@ -294,13 +332,32 @@ async def create_worktree(
     root: str | os.PathLike[str],
     base_ref: str | None = None,
     cap: int = DEFAULT_WORKTREE_CAP,
+    allowed_roots: Iterable[str | os.PathLike[str]] | None = None,
 ) -> WorktreeInfo:
-    """``git worktree add -b <name> <path> <base_ref>`` under the managed root."""
+    """``git worktree add -b <name> <path> <base_ref>`` under the managed root.
+
+    *allowed_roots*: the directories the caller may work in. The repository the
+    worktree is cut from is the one whose top is at or under one of them; a
+    *repo* that only sits inside a larger checkout (a workspace in a monorepo,
+    or under a dotfiles repository in the home directory) is refused instead of
+    checking that parent repository out.
+    """
     branch = validate_worktree_name(name)
     if base_ref is not None and (not base_ref.strip() or base_ref.strip().startswith("-")):
         raise WorktreeError(f"Invalid base ref {base_ref!r}")
     ref = (base_ref or "HEAD").strip()
     top = await repo_root(repo)
+    if allowed_roots is not None and not any(
+        _is_within(top, Path(os.path.realpath(allowed))) for allowed in allowed_roots
+    ):
+        raise WorktreeRepoOutsideError(
+            f"{Path(repo)} is not a git repository of its own: it sits inside a larger one "
+            f"({top}), which reaches outside the directories a harness may use here. A managed "
+            "worktree is only cut from a repository whose top is the workspace, the project "
+            "this work was started from or a directory in [acp] allowed_cwds; the parent "
+            "repository is never checked out. Make the directory its own repository "
+            f"(`git init` there), or have the gateway owner add {top} to [acp] allowed_cwds."
+        )
     fingerprint = repo_fingerprint(top)
     base = Path(root)
     path = base / fingerprint / _dir_name(branch)

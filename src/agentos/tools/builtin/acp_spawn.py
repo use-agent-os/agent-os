@@ -553,8 +553,9 @@ async def spawn_acp_session(
 
         workspace_dir = resolve_agent_workspace_dir(owner_agent_id, gateway_config)
     state_dir = acp_state_dir(gateway_config)
-    # A chain you started yourself, working in a managed worktree: its harness
-    # runs under [acp].owner_worktree_mode (approve-all unless you changed it).
+    # A chain you started yourself, working in a managed worktree (a new one, or
+    # one the gateway made and recorded before): its harness runs under
+    # [acp].owner_worktree_mode (approve-all unless you changed it).
     owner_worktree = operator_root(ctx) is not None and (
         bool(worktree) or _targets_managed_worktree(cwd, workspace_dir, state_dir)
     )
@@ -630,11 +631,19 @@ async def spawn_acp_session(
         from agentos.acp.worktree import WorktreeError, create_worktree, worktrees_root
 
         try:
+            project_dir = chain_workspace(ctx, gateway_config)
             info = await create_worktree(
                 resolved_cwd,
                 name=(worktree_name or f"acp-{run_id}").strip(),
                 root=worktrees_root(state_dir),
                 base_ref=worktree_base_ref,
+                # Its own repository, never a larger one the directory sits in.
+                allowed_roots=[
+                    *allowed_cwd_roots(
+                        workspace_dir=workspace_dir, acp_config=acp_cfg, state_dir=state_dir
+                    ),
+                    *([project_dir] if project_dir is not None else []),
+                ],
             )
         except WorktreeError as exc:
             raise ToolError(f"{exc.code}: {exc}") from exc
@@ -675,7 +684,7 @@ async def spawn_acp_session(
             origin["record_id"] = resume_origin.get("record_id")
     if worktree_info is not None:
         origin["worktree"] = worktree_info
-    if _within(resolved_cwd, _real(state_dir / "worktrees")):
+    if _registered_worktree(resolved_cwd, state_dir):
         origin[MANAGED_WORKTREE_ORIGIN_KEY] = True
 
     runtime = sessions_tool._get_task_runtime()
@@ -780,7 +789,7 @@ async def spawn_acp_session(
 
 
 def _targets_managed_worktree(cwd: str | None, workspace_dir: Path | None, state_dir: Path) -> bool:
-    """Whether a spawn's ``cwd`` argument names a directory under the managed worktrees."""
+    """Whether a spawn's ``cwd`` argument names a managed worktree, or a directory in one."""
     if not cwd or not str(cwd).strip():
         return False
     raw = Path(os.path.expanduser(str(cwd).strip()))
@@ -788,7 +797,18 @@ def _targets_managed_worktree(cwd: str | None, workspace_dir: Path | None, state
         if workspace_dir is None:
             return False
         raw = workspace_dir / raw
-    return _within(_real(raw), _real(state_dir / "worktrees"))
+    return _registered_worktree(raw, state_dir)
+
+
+def _registered_worktree(path: Path, state_dir: Path) -> bool:
+    """Whether *path* is in a worktree the gateway created and recorded.
+
+    Not any directory under the worktrees root: the root itself, a repository's
+    directory there and a directory nobody recorded are held to the ordinary mode.
+    """
+    from agentos.acp.worktree import registered_worktree, worktrees_root
+
+    return registered_worktree(worktrees_root(state_dir), path) is not None
 
 
 def harness_binding(ctx: Any, owner_agent: str) -> dict[str, Any]:
