@@ -2471,6 +2471,77 @@ async def test_aborting_a_turn_that_did_not_yield_sends_no_notice_for_its_helper
     assert chat.sent == []
 
 
+async def test_aborting_a_turn_after_its_helper_succeeded_sends_only_the_abort_reply(
+    rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    """The helper is done and its line held; ``/abort`` on main: nothing more arrives."""
+    team = _SlowParent(SessionManager(storage, inject_time_prefix=False), yields=False)
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.ask("look into the numbers")
+    await _helpers_reported(rig)
+    assert chat.sent == []
+
+    outcome = await rig.stop_main()
+    reply = format_channel_success_reply(
+        name="abort",
+        method="sessions.abort",
+        payload={
+            "aborted": outcome.aborted,
+            "children_aborted": outcome.children_aborted,
+            "key": MAIN,
+        },
+    )
+    await _settled(rig)
+
+    assert reply == "Turn aborted."
+    (reported,) = await rig.completions_on(MAIN)
+    assert reported["status"] == "succeeded"
+    assert chat.sent == []
+    assert rig.announce_errors == []
+
+
+async def test_a_reset_after_a_helper_succeeded_sends_nothing_into_the_new_chat(
+    rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    """``/reset`` while main still runs, its helper's line held: the new chat stays empty."""
+    team = _SlowParent(SessionManager(storage, inject_time_prefix=False), yields=False)
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.ask("look into the numbers")
+    await _helpers_reported(rig)
+
+    answer = await _handle_sessions_reset({"key": MAIN}, rig.rpc())
+    assert answer["reset"] is True
+    await _settled(rig)
+
+    assert chat.sent == []
+    assert rig.announce_errors == []
+
+
+async def test_a_held_line_stays_out_of_a_conversation_reset_as_its_turn_ended(
+    rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    """The turn ended on its own while the reset rotated the conversation: the line is dropped.
+
+    (A reset lets a turn that is just finishing end before it stops anything.)
+    """
+    team = _SlowParent(SessionManager(storage, inject_time_prefix=False), yields=False)
+    chat = _Chat()
+    rig = rigs(team, chat)
+    main_task = await rig.ask("look into the numbers")
+    await _helpers_reported(rig)
+    await rig.manager.rotate_session_id_archive_only(MAIN)
+
+    team.go_on.set()
+    record = await rig.runtime.wait(main_task, timeout=5)
+    await _settled(rig)
+
+    assert record.status == "succeeded"
+    assert chat.sent == []
+    assert rig.announce_errors == []
+
+
 async def test_a_yielded_group_sends_no_notice_once_the_in_memory_marks_are_gone(
     rigs: Callable[[_Team, _Chat], _Rig], storage: SessionStorage
 ) -> None:

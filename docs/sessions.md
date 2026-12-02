@@ -336,7 +336,8 @@ started it once:
   never written into chat text. A subagent that ends while that turn still
   runs (spawning and yielding are separate steps) has its line held until the
   turn ends: if the turn yielded meanwhile, the wake turn's answer replaces
-  it. Held lines live in the gateway's memory; a restart in that window drops
+  it; if you stopped the turn (`/abort`) or reset the chat, it is not sent.
+  Held lines live in the gateway's memory; a restart in that window drops
   them (the completion is still recorded on the parent session).
 - A scheduled run sends neither: it collects its subagents inside its turn and
   its output goes to the job's delivery target.

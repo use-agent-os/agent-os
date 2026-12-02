@@ -354,6 +354,7 @@ async def announce_subagent_completion(
             await _notify_parent_chat(
                 payload,
                 cancel_source=event.cancel_source,
+                parent_session_id=event.parent_session_id,
                 parent=parent,
                 channel_manager=channel_manager,
                 session_manager=session_manager,
@@ -993,12 +994,16 @@ async def _is_superseded_acp_turn(
 
 def _conversation_replaced(event: SubagentCompletionEvent, parent: Any) -> bool:
     """Whether *parent*'s chat started over since the child ended (``sessions.reset``)."""
+    return _session_id_changed(event.parent_session_id, parent)
+
+
+def _session_id_changed(session_id: str | None, parent: Any) -> bool:
     current = getattr(parent, "session_id", None)
     return (
-        event.parent_session_id is not None
+        session_id is not None
         and isinstance(current, str)
         and bool(current)
-        and current != event.parent_session_id
+        and current != session_id
     )
 
 
@@ -1065,6 +1070,13 @@ async def _chat_hears_another_way(
 class _HeldNotice:
     payload: dict[str, Any]
     cancel_source: str | None
+    #: The parent's conversation when the child ended: a reset meanwhile drops it.
+    parent_session_id: str | None
+
+
+#: A spawning turn cancelled this way was replaced by your next message, not
+#: stopped: the notices it held still go.
+_REPLACED_TURN_CANCEL_SOURCES = frozenset({"queue_interrupt"})
 
 
 #: Completion notices held while the turn that spawned the child still runs,
@@ -1078,6 +1090,7 @@ async def _notify_parent_chat(
     payload: dict[str, Any],
     *,
     cancel_source: str | None,
+    parent_session_id: str | None,
     parent: Any,
     channel_manager: Any,
     session_manager: Any | None,
@@ -1111,7 +1124,7 @@ async def _notify_parent_chat(
                 )
                 _notice_watchers.add(watcher)
                 watcher.add_done_callback(_notice_watchers.discard)
-            held.append(_HeldNotice(payload, cancel_source))
+            held.append(_HeldNotice(payload, cancel_source, parent_session_id))
             log.info(
                 "subagent_announce.notice_held",
                 parent_session_key=group[0],
@@ -1130,10 +1143,15 @@ async def _send_held_notices(
     channel_manager: Any,
     session_manager: Any | None,
 ) -> None:
-    """Once the spawning turn ended, send the notices it did not yield to."""
+    """Once the spawning turn ended, send the notices it did not yield to.
+
+    None goes when you stopped that turn (``/abort``: the stop was answered),
+    nor into a conversation reset since the child ended.
+    """
     parent_session_key, parent_task_id = group
+    record: Any = None
     try:
-        await task_runtime.wait(parent_task_id)
+        record = await task_runtime.wait(parent_task_id)
     except asyncio.CancelledError:
         _held_notices.pop(group, None)
         raise
@@ -1145,12 +1163,25 @@ async def _send_held_notices(
             exc_info=True,
         )
     held = _held_notices.pop(group, [])
+    if (
+        str(getattr(record, "status", "") or "") == AgentTaskStatus.CANCELLED.value
+        and _task_cancel_source(record) not in _REPLACED_TURN_CANCEL_SOURCES
+    ):
+        log.info(
+            "subagent_announce.held_notices_dropped",
+            parent_session_key=parent_session_key,
+            parent_task_id=parent_task_id,
+            count=len(held),
+        )
+        return
     get_session = getattr(session_manager, "get_session", None)
     try:
         parent = await get_session(parent_session_key) if callable(get_session) else None
         if parent is None:
             return  # deleted meanwhile: there is no chat to tell
         for notice in held:
+            if _session_id_changed(notice.parent_session_id, parent):
+                continue  # the chat was reset since: not into the new conversation
             # The turn yielded to the group (its wake answers), or was stopped.
             if await _chat_hears_another_way(
                 notice.payload, woken=False, cancel_source=notice.cancel_source
