@@ -185,8 +185,8 @@ by an interactive CLI or Web caller: the in-agent `cron` tool refuses
 `job_kind='script'` from a channel, which keeps a chat message from scheduling
 unattended execution. For the same reason an `agent_turn` job the tool creates
 from a channel is stored with `tool_policy.elevated = "off"` and its creator's
-write-deny globs, so `cron_default_mode` never hands it a shell, or a path to
-write, its creator did not have (see
+write-deny globs, so nothing later hands it a shell, or a path to write, its
+creator did not have (see
 [`tools-and-sandbox.md`](tools-and-sandbox.md#delegated-work-and-caller-authority)).
 
 Script jobs never take `--elevated` — elevation only means something for a job
@@ -219,11 +219,10 @@ Per tick:
 
 Same directory rule, same argv handling, and the same operator gate as a script
 job. The script's stdout is untrusted input arriving inside a prompt — the
-header says so to the model, but the turn still runs elevated by default
-(`cron_default_mode="bypass"`), so that output can drive real shell-based skill
-calls with no approval prompt. Pass `--no-elevated` to drop a job back to a
-read-only tool surface, and prefer that whenever a pre-run script reads the
-open internet.
+header says so to the model. A job without `--elevated` has no shell and no
+file writes, so that output can only steer read-only tools. On a job you give
+`--elevated`, it can drive real shell-based skill calls with no approval
+prompt: avoid that whenever a pre-run script reads the open internet.
 
 ## Delegate to Subagents
 
@@ -383,9 +382,9 @@ What stays the console's:
   message, and running, editing, cloning or removing an elevated or delegating
   job created on the console;
 - running a console `agent_turn` job that would run above what your direct
-  message may do unattended: one with no elevation of its own runs at
-  `cron_default_mode` (`bypass` by default), so with `owner_dm_mode = "on"` it is
-  run from the console. A job pinned to `elevated: "off"`, a reminder or a
+  message may do unattended. This check counts a job with no elevation of its
+  own as running at `cron_default_mode` (`bypass` by default), although its run
+  gets no shell, so with `owner_dm_mode = "on"` it is run from the console. A job pinned to `elevated: "off"`, a reminder or a
   system event can be run from your direct message;
 - a turn your direct message only queued, woke or spawned: a `sessions_send`
   to a console session and anything that turn queues in turn keeps the chat
@@ -628,8 +627,9 @@ address. Webhook destinations and failure destinations remain CLI/Web/RPC-only.
 
 Both paths keep the operator gates. A job carrying a script or
 `tool_policy.elevated` can only be cloned or updated by an interactive CLI or
-Web caller, and so can the task of an `agent_turn` job that runs elevated
-through `cron_default_mode`; a chat's edit of its own job keeps it at
+Web caller, and so can the task of an `agent_turn` job that is not pinned to
+`elevated = "off"` (a job with no elevation of its own still gets no shell when
+it runs; this check predates that); a chat's edit of its own job keeps it at
 `elevated = "off"`. So can a job whose delivery points somewhere the calling session
 cannot post — another channel, or a webhook — because rewriting its text or
 cloning it would put the caller's words on somebody else's destination. A

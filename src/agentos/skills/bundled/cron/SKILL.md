@@ -120,7 +120,7 @@ from that rather than assuming it.
 
 ## Elevation and Security
 
-By default, scheduled `agent_turn` jobs run elevated under the `bypass` mode (controlled globally by `permissions.cron_default_mode`), allowing them to execute shell commands. Other job kinds (like reminders and script runs) are never elevated. You can explicitly override this default for any individual job by passing `"elevated": "off"` (or another elevated mode like `"full"`) inside `tool_policy`.
+A scheduled `agent_turn` job gets no shell (`exec_command`) and no file writes unless its `tool_policy` sets `"elevated"` to `"bypass"` or `"full"`; `permissions.cron_default_mode` does not change that. Only the owner can grant elevation (their console, or their own direct message with `owner_dm_mode = "bypass"`); a job you create from any other chat is pinned to `"elevated": "off"`. Other job kinds (like reminders and script runs) are never elevated. When a task needs a shell, say so and ask the owner to run `agentos cron update <id> --elevated` rather than promising it will work.
 
 ## Editing an existing job
 

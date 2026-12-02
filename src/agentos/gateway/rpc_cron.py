@@ -69,7 +69,7 @@ def _require_scheduler(ctx: RpcContext) -> Any:
     return scheduler
 
 
-def _job_to_wire(j: Any, config: Any = None) -> dict[str, Any]:
+def _job_to_wire(j: Any) -> dict[str, Any]:
     """Map internal CronJob (dataclass or dict) to the wire format the Cron UI expects."""
     d = asdict(j) if hasattr(j, "__dataclass_fields__") else dict(j)
     status = d.get("status", "pending")
@@ -102,15 +102,9 @@ def _job_to_wire(j: Any, config: Any = None) -> dict[str, Any]:
         if hasattr(schedule_kind_value, "value")
         else str(schedule_kind_value)
     )
-    tool_policy = d.get("tool_policy")
-    handler_key = d.get("handler_key") or getattr(j, "handler_key", None)
-    has_explicit = isinstance(tool_policy, dict) and "elevated" in tool_policy
-    if has_explicit:
-        effective_elevated = cron_tool_policy_elevated(tool_policy)
-    elif handler_key == "agent_run":
-        effective_elevated = configured_cron_default_elevated(config)
-    else:
-        effective_elevated = None
+    # What a run gets: only the job's own elevation. The gateway's turn path
+    # never applies cron_default_mode, so a job without one runs unelevated.
+    effective_elevated = cron_tool_policy_elevated(d.get("tool_policy"))
 
     return {  # noqa: PIE810 — wire schema favors flat literal dict
         "id": d.get("id"),
@@ -776,8 +770,7 @@ def _build_payload(
 def _job_grants(tool_policy: Any, payload: Any) -> list[str]:
     """The operator-only grants a job with *tool_policy* and *payload* carries.
 
-    Only what the job states: a job with no ``elevated`` key runs at the
-    configured cron default, which is the operator's config, not the job's.
+    Only what the job states: a job with no ``elevated`` key runs unelevated.
     """
     grants: list[str] = []
     if cron_tool_policy_delegation(tool_policy):
@@ -844,7 +837,7 @@ async def _handle_cron_list(params: dict | None, ctx: RpcContext) -> list[dict]:
     if scheduler is None:
         return []
     jobs = await scheduler.list_jobs()
-    result = [_job_to_wire(j, config=ctx.config) for j in jobs]
+    result = [_job_to_wire(j) for j in jobs]
     agent_id = (params or {}).get("agentId")
     if agent_id:
         result = [j for j in result if j.get("agentId") == agent_id]
@@ -859,7 +852,7 @@ async def _handle_cron_status(params: dict | None, ctx: RpcContext) -> dict[str,
     job = await scheduler.get_job(params["id"])
     if job is None:
         raise KeyError(f"Cron job not found: {params['id']}")
-    return _job_to_wire(job, config=ctx.config)
+    return _job_to_wire(job)
 
 
 @_d.method("cron.add")
@@ -901,7 +894,6 @@ async def _cron_add(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
             schedule_kind=schedule_kind,
             schedule_value=schedule_value,
             schedule_tz=schedule_tz,
-            config=ctx.config,
         )
 
     # Infer or parse delivery config
@@ -970,7 +962,6 @@ async def _cron_add(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
         schedule_kind=schedule_kind,
         schedule_value=schedule_value,
         schedule_tz=schedule_tz,
-        config=ctx.config,
     )
 
 
@@ -988,7 +979,6 @@ async def _finalize_cron_add(
     schedule_kind: ScheduleKind,
     schedule_value: str,
     schedule_tz: str,
-    config: Any = None,
 ) -> dict[str, Any]:
     tz_value = (
         schedule_tz
@@ -1031,7 +1021,7 @@ async def _finalize_cron_add(
             await scheduler.update_job(job.id, delivery=job.delivery)
         except Exception:
             pass
-    return _job_to_wire(job, config=config)
+    return _job_to_wire(job)
 
 
 # Alias: cron.js sends cron.create for new jobs
@@ -1288,7 +1278,7 @@ async def _handle_cron_update(params: dict | None, ctx: RpcContext) -> dict[str,
         job = current_job
     if job is None:
         raise KeyError(f"Cron job not found: {params['id']}")
-    return _job_to_wire(job, config=ctx.config)
+    return _job_to_wire(job)
 
 
 def _updated_tool_policy(current: Any, params: dict[str, Any]) -> dict[str, Any] | None:

@@ -129,15 +129,12 @@ async def test_cron_list_wire_surfacing(tmp_path: Path) -> None:
             tool_policy={"elevated": "off"},
         )
 
-        from types import SimpleNamespace
+        # effectiveElevated is what a run gets: the gateway's turn path never
+        # applies cron_default_mode, so a job without its own elevation has none.
+        wire_default = _job_to_wire(job_default)
+        assert wire_default["effectiveElevated"] is None
 
-        fake_config = SimpleNamespace(permissions=SimpleNamespace(cron_default_mode="bypass"))
-
-        # Wire mapping surfaces effectiveElevated properly
-        wire_default = _job_to_wire(job_default, config=fake_config)
-        assert wire_default["effectiveElevated"] == "bypass"
-
-        wire_off = _job_to_wire(job_off, config=fake_config)
+        wire_off = _job_to_wire(job_off)
         assert wire_off["effectiveElevated"] is None
     finally:
         await store.close()

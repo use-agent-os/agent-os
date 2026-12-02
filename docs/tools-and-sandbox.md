@@ -195,9 +195,9 @@ the turn that started it:
   message included, for now), or by any other turn that did not come from
   you, are stored with `tool_policy.elevated = "off"` plus a
   `deny` list of every tool their creator could not use (and the creator's
-  write-deny globs), so `permissions.cron_default_mode` never elevates them. Such a turn may pass a
+  write-deny globs), so they never run elevated. Such a turn may pass a
   `tool_policy` that only denies tools, and may not rewrite the task of an
-  `agent_turn` job that relies on the default elevation. Cron turns never get
+  `agent_turn` job that is not pinned to `elevated = "off"`. Cron turns never get
   `sessions_send`, and get `sessions_spawn` only when you switched
   delegation on for that job (`--delegation`); a tool profile or `alsoAllow`
   list cannot. A delegating job's subagents carry its tool surface as their

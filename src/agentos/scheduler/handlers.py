@@ -269,6 +269,11 @@ def make_agent_run_handler(
     *owner_dm_mode* (``permissions.owner_dm_mode``) caps a job your own direct
     message created; left unset, such a job runs unelevated.
 
+    *cron_default_elevated* reaches only the turn-runner path taken without a
+    *task_runtime*. The gateway always passes one, and its task-runtime turn
+    never applies the default, so a gateway job without its own ``elevated``
+    runs unelevated.
+
     Replaces the old pattern that used monkey-patched _scheduler._turn_runner.
     """
 

@@ -83,6 +83,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   ([#4159](https://github.com/use-agent-os/agent-os/issues/4159)).
 
 ### Fixed
+- **A scheduled agent turn gets no shell unless you elevate the job, and the docs
+  now say so ([#4170](https://github.com/use-agent-os/agent-os/issues/4170)).** The
+  docs, `agentos cron list` and the in-agent `cron` tool said an `agent_turn` job with
+  no elevation of its own ran at `permissions.cron_default_mode` (`bypass` by
+  default). It never did: the gateway runs every scheduled turn through a path that
+  does not apply that setting, so such a job had no `exec_command`, `write_file` or
+  `edit_file`. That stays as it is, so no existing job gains a shell. `cron list`'s
+  Elevated column (`effectiveElevated` in `cron.list`) and the `cron` tool's `list` /
+  `get` now show only the job's own elevation (empty for a plain job). To give a job a
+  shell, run `agentos cron update <id> --elevated`. `cron_default_mode` is still
+  accepted in config; it elevates no run, and the checks on who may run or edit a
+  plain job still count it as that job's elevation, so they are as strict as before.
 - **A bubblewrap-sandboxed command no longer inherits the gateway's environment
   ([#4160](https://github.com/use-agent-os/agent-os/issues/4160)).** bwrap was started
   with the gateway's full environment and passes it on, so provider API keys and every

@@ -1702,14 +1702,14 @@ cannot change it. See [`agents.md`](agents.md#set-up-agents-from-chat).
 ```toml
 [permissions]
 default_mode = "bypass"        # "off" | "on" | "bypass" | "full": your console and CLI
-cron_default_mode = "bypass"   # "off" | "bypass" | "full": agent_turn cron jobs
+cron_default_mode = "bypass"   # "off" | "bypass" | "full": no effect on a run, see below
 owner_dm_mode = "on"           # "off" | "on" | "bypass": your own direct message
 ```
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `default_mode` | `"bypass"` | Elevation of your interactive console and CLI turns (`agentos sandbox on` sets `"off"`). |
-| `cron_default_mode` | `"bypass"` | Elevation of an `agent_turn` cron job that sets none itself; see [`scheduling.md`](scheduling.md). |
+| `cron_default_mode` | `"bypass"` | Does not elevate anything: an `agent_turn` cron job with no elevation of its own runs with no shell and no file writes, whatever this says. Give a job a shell with `agentos cron add/update --elevated` (see [`cli.md`](cli.md#letting-a-cron-job-run-shell-based-skills)). Still accepted so existing configs load, and still read by the checks on who may run or edit a job that sets no elevation, which treat it as running at this mode. |
 | `owner_dm_mode` | `"on"` | Your own direct message on Telegram, Slack or Discord (a sender in that channel entry's `setup_approvers`): `"on"` asks with Approve / Deny buttons in the chat for each warned command, `"bypass"` does not ask, `"off"` treats it like anyone else's chat (unattended, a warned command fails). Never above `default_mode`. See [Your own direct message](approvals-and-permissions.md#your-own-direct-message). |
 
 `[permissions]` is owner-only: an agent's config write is refused, and
