@@ -49,3 +49,22 @@ def test_output_paths_keep_relative_behaviour_and_still_reject_escapes(workspace
     for bad in ("/etc/out.mp3", "/workspace/../../etc/out.mp3"):
         with pytest.raises(ToolError):
             _audio(bad)
+
+
+def test_output_under_a_real_workspace_dir_outside_the_workspace_is_refused(
+    tmp_path: Path,
+) -> None:
+    # A generated file aimed at another, existing ``workspace`` directory used
+    # to land in the active one under the same relative name.
+    parent = (tmp_path / "home" / "workspace").resolve()
+    agent = parent / "agents" / "coder"
+    agent.mkdir(parents=True)
+    token = current_tool_context.set(ToolContext(workspace_dir=str(agent)))
+    try:
+        with pytest.raises(ToolError, match="outside workspace"):
+            _resolve_generated_image_path(str(parent / "out.png"), "png")
+        with pytest.raises(ToolError, match="outside workspace"):
+            _audio(str(parent / "out.mp3"))
+        assert _resolve_generated_image_path("/workspace/out.png", "png") == agent / "out.png"
+    finally:
+        current_tool_context.reset(token)

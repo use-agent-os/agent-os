@@ -103,7 +103,10 @@ def _resolve_path(path: str) -> Path:
     sensitive-path / workspace-strict enforcement runs. Without this,
     model-guessed default-workspace paths are hard-blocked by the
     sensitive_path check even though the same file written under the
-    gateway-configured workspace would be valid.
+    gateway-configured workspace would be valid. A path under a ``workspace``
+    directory that exists on this host is not an alias and is returned as it
+    was written: another agent's workspace is read where it is, or refused,
+    never answered from this one.
     """
     from agentos.tools.path_aliases import resolve_workspace_alias
 

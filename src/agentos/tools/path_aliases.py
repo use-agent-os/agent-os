@@ -35,6 +35,13 @@ Examples (with ``workspace_root = <configured-workspace>``):
 * ``/etc/passwd`` — no ``workspace`` segment, ``None`` returned, the
   caller's pre-existing sensitive-path / workspace-strict checks run
   unchanged.
+* ``<real-dir>/workspace/notes.md`` where ``<real-dir>/workspace`` is a
+  directory on this host outside the configured root (another agent's
+  workspace, a checkout that happens to live under a folder named
+  ``workspace``) — ``None`` returned. The path names a real location, so
+  it is not an alias: rewriting it would list, read or write a different
+  file than the one asked for, without saying so. The caller then treats
+  it as any other absolute path, with its usual checks.
 
 The alias only fires when ``workspace_root`` is configured and the
 input is absolute. Relative paths are left for the caller's existing
@@ -52,6 +59,27 @@ def _is_rooted_path(raw_path: PurePath) -> bool:
     return raw_path.is_absolute() or bool(raw_path.root)
 
 
+def names_real_workspace_dir(raw_path: PurePath) -> bool:
+    """Whether the outermost ``workspace`` segment of *raw_path* is a real directory.
+
+    ``/workspace/a.md`` and ``<someone-else's-home>/.agentos/workspace/a.md``
+    are aliases because nothing is there on this host. When the directory
+    the path claims as its workspace exists, the path points into a real
+    place and must be left alone. Only the outermost ``workspace`` segment
+    is probed: if it is missing, nothing below it exists either. An
+    unreadable or malformed location counts as absent, so a path the host
+    cannot vouch for keeps its alias meaning.
+    """
+    parts = raw_path.parts
+    for i, segment in enumerate(parts):
+        if segment == _WORKSPACE_SEGMENT:
+            try:
+                return Path(*parts[: i + 1]).expanduser().is_dir()
+            except (OSError, RuntimeError, ValueError):
+                return False
+    return False
+
+
 def resolve_workspace_alias(raw_path: PurePath, workspace_root: Path | None) -> Path | None:
     """Translate an LLM-supplied absolute path to the real workspace.
 
@@ -60,6 +88,9 @@ def resolve_workspace_alias(raw_path: PurePath, workspace_root: Path | None) -> 
       * ``raw_path`` is not absolute (caller's relative-path branch
         handles it).
       * ``raw_path`` has no path segment literally named ``workspace``.
+      * ``raw_path`` lies outside ``workspace_root`` under a ``workspace``
+        directory that exists on this host (:func:`names_real_workspace_dir`):
+        a real location is never rewritten.
 
     Otherwise returns ``workspace_root / <tail-after-last-workspace-segment>``
     as a resolved ``strict=False`` Path. Paths already inside
@@ -87,6 +118,8 @@ def resolve_workspace_alias(raw_path: PurePath, workspace_root: Path | None) -> 
         if segment == _WORKSPACE_SEGMENT:
             last_idx = i
     if last_idx < 0:
+        return None
+    if names_real_workspace_dir(raw_path):
         return None
 
     tail_parts = parts[last_idx + 1 :]

@@ -32,6 +32,23 @@ def test_validate_path_still_rejects_traversal_through_the_alias(tmp_path: Path)
         _validate_path("/etc/passwd", tmp_path.resolve())
 
 
+def test_validate_path_refuses_a_real_workspace_dir_outside_the_patch_root(
+    tmp_path: Path,
+) -> None:
+    # ``<parent>/workspace/a.txt`` exists as a place of its own, so it is not
+    # an alias of the patch root: it is outside it, and says so, instead of
+    # quietly patching the root's own ``a.txt``.
+    parent = (tmp_path / "home" / "workspace").resolve()
+    root = parent / "agents" / "coder"
+    root.mkdir(parents=True)
+    (root / "a.txt").write_text("agent", encoding="utf-8")
+    (parent / "a.txt").write_text("parent", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Path traversal"):
+        _validate_path(str(parent / "a.txt"), root)
+    assert _validate_path("/workspace/a.txt", root) == root / "a.txt"
+
+
 def _original_async(fn: Callable[..., Awaitable[str]]) -> Callable[..., Awaitable[str]]:
     return fn.__wrapped__.__wrapped__  # type: ignore[attr-defined, no-any-return]
 
