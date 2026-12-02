@@ -14,23 +14,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `X-AgentOS-Session-Key` header (only a session this API keeps,
   `agent:<agent_id>:openai-<name>`; never the operator's, a channel, subagent or cron
   session), else an HMAC of the OpenAI `user` keyed with a
-  per-gateway secret, else a throwaway session deleted when
+  per-gateway secret (kept on the sandbox's sensitive-path floor), else a throwaway
+  session deleted when
   the request ends on any path (client disconnect and timeout cancel the turn, a failed
   delete is retried, startup sweeps what a restart left; such a turn schedules no cron
   job and writes no memory). A turn started here is never the operator's: it runs unattended under its
   own `api` caller kind, reaches only its own session, its subagents and its own
   background processes, a host command that needs approval is refused instead of
-  waiting, and approvals, setup changes and trades still wait for you. An agent's token,
+  waiting, and approvals, setup changes and trades still wait for you. Its subagents
+  and a turn that reports back to its session after the request ended are held to the
+  same limits. An agent's token,
   its own process (Linux) and any local caller while an agent's shell runs are refused
   with `403`. Bodies are capped at `max_body_bytes` (20 MiB, chunked too) and
   must arrive within `read_timeout_s` (60 s); at most `max_concurrent_completions` (8)
-  requests are in flight at once, then `429`; errors use OpenAI's shape with keys and
+  requests whose body has arrived are in flight at once, then `429`; errors use OpenAI's shape with keys and
   local paths removed. With `auth.mode = "none"` the gateway refuses to start the
   endpoints unless it is loopback-only with no `public_origin`. `stream: true` answers
   `400` until streaming lands, as do `n > 1`, JSON `response_format`, `tools`,
   `tool_choice` and `logprobs`; sampling and length parameters are ignored. See
   [HTTP API → OpenAI-compatible endpoints](docs/http-api.md#openai-compatible-endpoints)
   ([#3700](https://github.com/use-agent-os/agent-os/issues/3700)).
+
 ### Fixed
 - **Your chat gets a subagent's result once, also when it ends before its parent yields
   ([#4149](https://github.com/use-agent-os/agent-os/issues/4149)).** A subagent that

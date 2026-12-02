@@ -25,6 +25,7 @@ from agentos.session.keys import (
 from agentos.session.naming import normalize_session_name
 from agentos.tools import output_schema as output_schema_mod
 from agentos.tools.authority import (
+    api_restricted,
     authority_from_context,
     authority_restricted,
     operator_caller,
@@ -212,14 +213,16 @@ def _access_is_default(access: Any) -> bool:
 
 
 def _api_turn(ctx: ToolContext | None) -> bool:
-    """A turn the OpenAI-compatible HTTP API started (``CallerKind.API``).
+    """A turn the OpenAI-compatible HTTP API started, or work it led to.
 
     Whatever ``[session_access]`` says, it reaches only its own session and
     the sessions it spawned (``tree``, or ``self`` when that is set): a client
     holding the token must not read or drive the operator's chats, an owner
-    DM, or another agent's sessions through the agent.
+    DM, or another agent's sessions through the agent. That holds for its
+    subagents and for a wake on its session after the request ended too
+    (:func:`~agentos.tools.authority.api_restricted`).
     """
-    return ctx is not None and ctx.caller_kind is CallerKind.API
+    return api_restricted(ctx)
 
 
 def _visibility(ctx: ToolContext | None, access: Any) -> str:

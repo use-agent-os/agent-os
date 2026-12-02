@@ -137,6 +137,28 @@ def operator_caller(ctx: ToolContext | None) -> bool:
     return ceiling is None or ceiling.caller_kind in _OPERATOR_CALLER_VALUES
 
 
+#: The requester kind recorded for work an OpenAI-compatible API turn starts.
+API_REQUESTER = CallerKind.API.value
+
+
+def api_restricted(ctx: ToolContext | None) -> bool:
+    """Whether *ctx* is an OpenAI-compatible API turn, or work one started.
+
+    True for the API turn itself (``CallerKind.API``) and for any turn that
+    inherited a ceiling captured from one: its subagents, their children, and
+    a wake the runtime queues on the API session after the request ended.
+    Those are held to the API turn's limits (own session tree, approvals
+    refused rather than parked). A caller without such a ceiling -- the
+    operator, a channel, cron, an ordinary agent wake -- is never affected.
+    """
+    if ctx is None:
+        return False
+    if ctx.caller_kind is CallerKind.API:
+        return True
+    ceiling = ctx.authority_ceiling
+    return ceiling is not None and ceiling.caller_kind == API_REQUESTER
+
+
 def _requester_kind(ctx: ToolContext) -> str | None:
     """The caller kind to record for work *ctx* starts.
 
@@ -146,8 +168,11 @@ def _requester_kind(ctx: ToolContext) -> str | None:
     starts is yours the way console work is, and that kind sticks: a console
     turn your direct message queued records it again, however many hops on,
     so a gate that holds your direct message to the chat rules (cron) still
-    sees it.
+    sees it. :data:`API_REQUESTER` sticks the same way: a subagent's child or
+    a wake several hops from an API turn still records it (:func:`api_restricted`).
     """
+    if api_restricted(ctx):
+        return API_REQUESTER
     if owner_dm(ctx):
         return OWNER_DM_REQUESTER
     if ctx.caller_kind in _OPERATOR_CALLERS:

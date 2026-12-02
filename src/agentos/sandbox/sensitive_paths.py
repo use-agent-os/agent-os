@@ -112,6 +112,30 @@ def reset_protected_config_paths() -> None:
     _protected_config_paths.clear()
 
 
+#: Gateway secrets outside the state root's fixed layout (``protect_secret_path``).
+_protected_secret_paths: set[str] = set()
+
+
+def protect_secret_path(path: str | Path | None) -> None:
+    """Put a gateway secret file on the floor (registered when it comes into use).
+
+    For instance the OpenAI-compatible API's ``user`` key: an agent's shell
+    that read it could reverse ``user`` ids by trying candidates, and one that
+    rewrote it would remap every ``user`` to a new session.
+    """
+    if not path:
+        return
+    try:
+        _protected_secret_paths.add(str(_expanduser(path).resolve(strict=False)))
+    except (OSError, RuntimeError):
+        _protected_secret_paths.add(str(path))
+
+
+def reset_protected_secret_paths() -> None:
+    """Forget :func:`protect_secret_path` registrations. For tests."""
+    _protected_secret_paths.clear()
+
+
 #: The trading ledger (``agentos.trading.ledger.default_ledger_path``) and the
 #: files SQLite keeps beside it. An agent never needs them: it trades, reads
 #: its orders and history through the gateway RPC.
@@ -174,6 +198,7 @@ def runtime_sensitive_prefixes() -> tuple[str, ...]:
         if entry not in entries:
             entries.append(entry)
     entries.extend(sorted(_protected_config_paths - set(entries)))
+    entries.extend(sorted(_protected_secret_paths - set(entries)))
     return tuple(entries)
 
 

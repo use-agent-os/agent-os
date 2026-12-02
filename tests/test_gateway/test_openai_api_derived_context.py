@@ -1,0 +1,305 @@
+"""Work an OpenAI-compatible API turn leads to keeps the API turn's restrictions.
+
+The ``api`` caller kind used to live only on the envelope of the turn the HTTP
+request started. A wake the runtime queued on the API session later (a
+subagent or background command finishing, after the request ended and the
+cached route was dropped) was built from a bare ``SYSTEM`` envelope, so it ran
+as an interactive ``AGENT``. ``TaskRuntime.send`` now rebuilds the API route
+for a turn whose ceiling was captured from an API turn, and the ``api``
+requester kind sticks across hops (:func:`agentos.tools.authority.api_restricted`).
+
+These tests run an in-process ``TaskRuntime`` with a recording turn handler
+and check the context each queued turn would get; no gateway is started.
+Callers with no API ceiling must come out exactly as before.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+
+from agentos.gateway.openai_compat import API_TURN_AUTHORITY
+from agentos.gateway.routing import (
+    RouteEnvelope,
+    SourceKind,
+    build_api_route_envelope,
+    build_subagent_route_envelope,
+    tool_context_from_envelope,
+)
+from agentos.gateway.task_runtime import TaskRuntime
+from agentos.sandbox import governance
+from agentos.session.models import AgentTaskRecord
+from agentos.tools.authority import (
+    API_REQUESTER,
+    AUTHORITY_METADATA_KEY,
+    api_restricted,
+    authority_from_context,
+    authority_from_metadata,
+    authority_to_metadata,
+    operator_caller,
+)
+from agentos.tools.builtin import sessions as sessions_tools
+from agentos.tools.policy_runtime import ToolSurfaceCapabilities, resolve_runtime_tool_surface
+from agentos.tools.types import (
+    CallerKind,
+    InteractionMode,
+    ToolAuthority,
+    ToolContext,
+    current_tool_context,
+)
+
+API_SESSION = "agent:main:openai-user:0123abcd"
+CHANNEL_CEILING = ToolAuthority(restricted=True, caller_kind="channel", agent_id="main")
+#: ``[session_access]`` as shipped: no restriction for an ordinary caller.
+DEFAULT_ACCESS = SimpleNamespace(visibility="all", agent_to_agent=True, allow_pairs=None)
+
+
+def _storage() -> Any:
+    """An in-memory task ledger: all ``TaskRuntime`` needs to record and read back."""
+    storage = MagicMock()
+    rows: dict[str, AgentTaskRecord] = {}
+
+    async def create(record: AgentTaskRecord) -> None:
+        rows[record.task_id] = record
+
+    async def update(task_id: str, **kwargs: Any) -> None:
+        for key, value in kwargs.items():
+            object.__setattr__(rows[task_id], key, value)
+
+    async def get(task_id: str) -> AgentTaskRecord | None:
+        return rows.get(task_id)
+
+    storage.create_agent_task = create
+    storage.update_agent_task = update
+    storage.get_agent_task = get
+    return storage
+
+
+_HOLD = "still running"
+
+
+class _Runtime:
+    """A real ``TaskRuntime`` that records each turn's envelope and can hold one."""
+
+    def __init__(self, storage: Any | None = None) -> None:
+        self.storage = storage if storage is not None else _storage()
+        self.seen: list[RouteEnvelope] = []
+        self.gate = asyncio.Event()
+        self.gate.set()
+        self.runtime = TaskRuntime(storage=self.storage, turn_handler=self._handler)
+
+    async def _handler(self, run: Any) -> None:
+        if run.message == _HOLD:
+            await self.gate.wait()
+        self.seen.append(run.envelope)
+
+    async def finished_turn(self, envelope: RouteEnvelope) -> str:
+        handle = await self.runtime.enqueue(envelope, "turn")
+        await self.runtime.wait(handle.task_id, timeout=2.0)
+        return handle.task_id
+
+    async def hold(self, envelope: RouteEnvelope) -> None:
+        self.gate.clear()
+        await self.runtime.enqueue(envelope, _HOLD)
+
+    async def wake(self, session_key: str, **kwargs: Any) -> RouteEnvelope:
+        handle = await self.runtime.send(session_key, "children done", **kwargs)
+        self.gate.set()
+        await self.runtime.wait(handle.task_id, timeout=2.0)
+        return self.seen[-1]
+
+
+def _api_turn_envelope() -> RouteEnvelope:
+    envelope = build_api_route_envelope(session_key=API_SESSION, agent_id="main")
+    metadata = {AUTHORITY_METADATA_KEY: authority_to_metadata(API_TURN_AUTHORITY)}
+    return dataclasses.replace(envelope, metadata=metadata)
+
+
+def _resolved(ctx: ToolContext) -> ToolContext:
+    return resolve_runtime_tool_surface(
+        ctx,
+        capabilities=ToolSurfaceCapabilities(session_manager=True, task_runtime=True),
+    )
+
+
+def _assert_api_context(envelope: RouteEnvelope) -> None:
+    ctx = tool_context_from_envelope(envelope)
+    assert envelope.source_kind is SourceKind.API
+    assert envelope.reply_target is None
+    assert ctx.caller_kind is CallerKind.API
+    assert ctx.interaction_mode is InteractionMode.UNATTENDED
+    assert ctx.authority_ceiling is not None
+    assert ctx.authority_ceiling.caller_kind == API_REQUESTER
+    assert ctx.authority_ceiling.restricted is True
+    assert not operator_caller(ctx)
+    assert api_restricted(ctx)
+    # Held to its own session tree under the default [session_access].
+    assert sessions_tools._visibility(ctx, DEFAULT_ACCESS) == "tree"
+    # Nobody is there to answer.
+    assert {"ask_user", "exit_plan_mode"} <= _resolved(ctx).denied_tools
+
+
+@pytest.mark.asyncio
+async def test_a_wake_on_an_idle_api_session_runs_as_the_api_turn() -> None:
+    rt = _Runtime()
+    origin = await rt.finished_turn(_api_turn_envelope())
+
+    # The request is over: nothing cached for the session any more.
+    envelope = await rt.wake(API_SESSION, origin_task_id=origin)
+
+    _assert_api_context(envelope)
+    assert envelope.input_provenance == {"kind": "runtime_send"}
+
+
+@pytest.mark.asyncio
+async def test_a_wake_keeps_the_api_context_after_a_restart() -> None:
+    rt = _Runtime()
+    origin = await rt.finished_turn(_api_turn_envelope())
+
+    restarted = _Runtime(rt.storage)  # a new process: only the ledger survives
+    envelope = await restarted.wake(API_SESSION, origin_task_id=origin)
+
+    _assert_api_context(envelope)
+
+
+@pytest.mark.asyncio
+async def test_a_wake_from_an_api_turn_ignores_a_cached_interactive_route() -> None:
+    rt = _Runtime()
+    origin = await rt.finished_turn(_api_turn_envelope())
+    await rt.hold(
+        RouteEnvelope(
+            source_kind=SourceKind.WEB,
+            source_name="console",
+            agent_id="main",
+            session_key=API_SESSION,
+            input_provenance={"kind": "test"},
+        )
+    )
+
+    _assert_api_context(await rt.wake(API_SESSION, origin_task_id=origin))
+
+
+@pytest.mark.asyncio
+async def test_a_wake_behind_another_api_request_is_not_a_client_message() -> None:
+    rt = _Runtime()
+    origin = await rt.finished_turn(_api_turn_envelope())
+    await rt.hold(_api_turn_envelope())  # another request on the session, cached
+
+    envelope = await rt.wake(API_SESSION, origin_task_id=origin)
+
+    _assert_api_context(envelope)
+    assert envelope.input_provenance == {"kind": "runtime_send"}
+
+
+@pytest.mark.asyncio
+async def test_a_turn_on_a_subagent_session_keeps_its_spawn_route() -> None:
+    child_key = "agent:main:subagent:abc"
+    child = build_subagent_route_envelope(
+        session_key=child_key,
+        parent_session_key=API_SESSION,
+        agent_id="main",
+        authority=API_TURN_AUTHORITY,
+    )
+    rt = _Runtime()
+    await rt.hold(child)
+
+    envelope = await rt.wake(child_key, authority=API_TURN_AUTHORITY)
+
+    assert envelope.source_kind is SourceKind.SUBAGENT
+    ctx = tool_context_from_envelope(envelope)
+    assert ctx.interaction_mode is InteractionMode.UNATTENDED
+    assert api_restricted(ctx)
+
+
+@pytest.mark.asyncio
+async def test_a_wake_for_any_other_ceiling_is_unchanged() -> None:
+    rt = _Runtime()
+    origin = await rt.finished_turn(
+        RouteEnvelope(
+            source_kind=SourceKind.CHANNEL,
+            source_name="telegram",
+            agent_id="main",
+            session_key="agent:main:main",
+            input_provenance={"kind": "test"},
+            metadata={AUTHORITY_METADATA_KEY: authority_to_metadata(CHANNEL_CEILING)},
+        )
+    )
+
+    envelope = await rt.wake("agent:main:main", origin_task_id=origin)
+
+    assert envelope.source_kind is SourceKind.SYSTEM
+    ctx = tool_context_from_envelope(envelope)
+    assert ctx.caller_kind is CallerKind.AGENT
+    assert ctx.interaction_mode is InteractionMode.INTERACTIVE
+    assert authority_from_metadata(envelope.metadata) == CHANNEL_CEILING
+    assert not api_restricted(ctx)
+
+
+def _ctx(kind: CallerKind, ceiling: ToolAuthority | None = None) -> ToolContext:
+    return ToolContext(
+        caller_kind=kind,
+        agent_id="main",
+        session_key="agent:main:subagent:abc",
+        authority_ceiling=ceiling,
+    )
+
+
+def test_api_restricted_covers_the_api_turn_and_what_it_led_to_only() -> None:
+    assert api_restricted(_ctx(CallerKind.API))
+    for kind in (CallerKind.SUBAGENT, CallerKind.AGENT, CallerKind.CRON):
+        assert api_restricted(_ctx(kind, API_TURN_AUTHORITY))
+    for kind in CallerKind:
+        if kind is CallerKind.API:
+            continue
+        assert not api_restricted(_ctx(kind))
+        assert not api_restricted(_ctx(kind, CHANNEL_CEILING))
+        assert not api_restricted(_ctx(kind, ToolAuthority(caller_kind="web")))
+    assert not api_restricted(None)
+
+
+def test_the_api_requester_kind_sticks_across_hops() -> None:
+    child = _ctx(CallerKind.SUBAGENT, API_TURN_AUTHORITY)
+    captured = authority_from_context(child)
+    assert captured is not None and captured.caller_kind == API_REQUESTER
+    assert captured.restricted is True
+
+    # An ordinary subagent still records its own kind.
+    plain = authority_from_context(_ctx(CallerKind.SUBAGENT, CHANNEL_CEILING))
+    assert plain is not None and plain.caller_kind == "subagent"
+    assert authority_from_context(_ctx(CallerKind.WEB)).caller_kind == "web"  # type: ignore[union-attr]
+
+
+def test_session_tools_hold_api_derived_work_to_its_tree() -> None:
+    assert (
+        sessions_tools._visibility(_ctx(CallerKind.SUBAGENT, API_TURN_AUTHORITY), DEFAULT_ACCESS)
+        == "tree"
+    )
+    assert sessions_tools._visibility(_ctx(CallerKind.AGENT), DEFAULT_ACCESS) == "all"
+    assert sessions_tools._visibility(_ctx(CallerKind.WEB), DEFAULT_ACCESS) == "all"
+
+
+@pytest.mark.parametrize(
+    ("ctx", "expected"),
+    [
+        (_ctx(CallerKind.API), True),
+        (_ctx(CallerKind.SUBAGENT, API_TURN_AUTHORITY), True),
+        (_ctx(CallerKind.AGENT, API_TURN_AUTHORITY), True),
+        (_ctx(CallerKind.SUBAGENT), False),
+        (_ctx(CallerKind.AGENT, CHANNEL_CEILING), False),
+        (_ctx(CallerKind.WEB), False),
+        (None, False),
+    ],
+)
+def test_the_sandbox_approval_gate_refuses_only_api_derived_work(
+    ctx: ToolContext | None, expected: bool
+) -> None:
+    token = current_tool_context.set(ctx)
+    try:
+        assert governance._api_turn() is expected
+    finally:
+        current_tool_context.reset(token)

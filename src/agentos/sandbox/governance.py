@@ -247,11 +247,15 @@ _POLICY_DENY_NEXT_STEP = SuggestedNextStep.REPLAN
 
 
 def _api_turn() -> bool:
-    """Whether the running tool call belongs to an OpenAI-compatible API turn."""
-    from agentos.tools.types import CallerKind, current_tool_context  # noqa: PLC0415
+    """Whether the running tool call belongs to an OpenAI-compatible API turn.
 
-    ctx = current_tool_context.get()
-    return ctx is not None and ctx.caller_kind is CallerKind.API
+    Or to work one led to: its subagents and a wake on its session after the
+    request ended are as unattended as the turn itself.
+    """
+    from agentos.tools.authority import api_restricted  # noqa: PLC0415
+    from agentos.tools.types import current_tool_context  # noqa: PLC0415
+
+    return api_restricted(current_tool_context.get())
 
 
 class ApprovalGate:

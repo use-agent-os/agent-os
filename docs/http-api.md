@@ -384,7 +384,11 @@ agent's own model and router settings decide which provider model answers.
    gateway creates on first use (`<state_dir>/openai-user-key`, mode 0600).
    The raw value is never part of a key, and without the secret nobody can
    check a guessed email or account id against a key seen in a log or the
-   session list. Every client sending the same `user` shares that session;
+   session list. The file is on the sandbox's sensitive-path floor, so an
+   agent's shell or file tools can neither read nor rewrite it, and a warning
+   is logged when it is read with a mode that lets anyone else read it. A file that is cut
+   short is never silently replaced: requests with `user` get `503` until you
+   fix or delete it. Every client sending the same `user` shares that session;
    deleting the file starts every `user` afresh. Echoed in
    `X-AgentOS-Session-Key`.
 3. Neither — a throwaway session, deleted (with its task records) once the
@@ -392,7 +396,10 @@ agent's own model and router settings decide which provider model answers.
    every path: the answer, an error, the timeout, the client disconnecting
    (its turn is cancelled), the request being cancelled, and a failed
    delete (logged, retried every 30 s). If the gateway stops mid-turn, the
-   turn is not resumed and the next startup removes the session.
+   turn is not resumed and the next startup removes the session. Only keys
+   of the exact throwaway shape (`agent:<agent_id>:openai:<32 hex>`) this API
+   created are ever removed this way: a session you named with the header is
+   never swept, whatever its name contains.
 
    **What outlives it.** A throwaway turn cannot schedule a cron job or write
    long-term memory (the `cron` and `memory` write tools are not offered, and
@@ -415,7 +422,11 @@ other message to that session.
 **What the turn may do.** A turn started here is never the operator's,
 whatever the request presents (the desktop's operator secret included). It
 runs in the API's own route (source and caller kind `api`, never the
-console's `web`), records `api` as who asked, and is restricted:
+console's `web`), records `api` as who asked, and is restricted. The same
+limits hold for everything the turn leads to: its subagents (and theirs),
+and a turn the gateway runs on the session later, after the request has
+ended — a subagent or background command reporting back. Such a turn runs in
+the API's route too, unattended, and also records `api` as who asked.
 
 - **Host commands** run without elevation. One that needs an approval (a
   warned command, one the sandbox level gates, a patch outside the
@@ -474,7 +485,7 @@ with credentials and local paths removed from `message`:
 | `404` | `model_not_found` | `model` names no enabled agent. |
 | `408` | `request_timeout` | The body did not arrive within `read_timeout_s` (60 s). |
 | `413` | `request_too_large` | The body is over `max_body_bytes` (20 MiB), declared or streamed. |
-| `429` | `rate_limit_exceeded` | More than `max_concurrent_completions` (8) completion requests in flight at once. |
+| `429` | `rate_limit_exceeded` | More than `max_concurrent_completions` (8) completion requests in flight at once. A request counts once its body has arrived and parsed, not while it is still uploading. |
 | `429` | `queue_full` | The session's queue is full. The shared rate limit (`[rate_limit]`, by transport peer, never by `X-Forwarded-For` from an untrusted peer) answers `429` too, with the gateway's own body. |
 | `500` | `turn_failed`, … | The agent's turn failed or was cancelled. |
 | `504` | `timeout` | No answer within 15 minutes. |

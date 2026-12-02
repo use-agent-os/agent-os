@@ -62,6 +62,7 @@ import time
 import uuid
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any
 
 import structlog
@@ -247,6 +248,14 @@ def models_payload(agent_ids: list[str], created: int) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+def user_key_path(config: GatewayConfig) -> Path:
+    """Where :func:`user_hash_key` keeps the secret: ``<state_dir>/openai-user-key``."""
+    from agentos.paths import state_dir
+
+    root = Path(config.state_dir).expanduser() if config.state_dir else state_dir()
+    return root / USER_KEY_FILE
+
+
 def user_hash_key(config: GatewayConfig) -> bytes:
     """This gateway's secret for keying ``user`` values, created on first use.
 
@@ -254,29 +263,75 @@ def user_hash_key(config: GatewayConfig) -> bytes:
     often send an email or account id as ``user``; keyed with this secret,
     the session key derived from it cannot be reversed by trying candidates.
     Deleting the file maps every ``user`` to a fresh session.
+
+    The file is on the sandbox's sensitive-path floor, so an agent's shell or
+    file tool can neither read nor rewrite it. It is written whole before it
+    appears (a temporary file linked into place), so a reader never sees half
+    of it. A file that is there but too short is refused with ``503`` and
+    logged, never silently replaced: replacing it would remap every ``user``.
     """
     import os
     import secrets
-    from pathlib import Path
 
-    from agentos.paths import state_dir
+    from agentos.sandbox.sensitive_paths import protect_secret_path
 
-    root = Path(config.state_dir).expanduser() if config.state_dir else state_dir()
-    path = root / USER_KEY_FILE
+    path = user_key_path(config)
+    protect_secret_path(path)
     with contextlib.suppress(FileNotFoundError):
-        data = path.read_bytes()
-        if len(data) >= _USER_KEY_BYTES:
-            return data
-        path.unlink()  # cut short: replaced below
-    root.mkdir(parents=True, exist_ok=True)
-    key = secrets.token_bytes(_USER_KEY_BYTES)
+        return _read_user_key(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{USER_KEY_FILE}.{uuid.uuid4().hex}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        return path.read_bytes()  # another request made it first
-    with os.fdopen(fd, "wb") as handle:
-        handle.write(key)
-    return key
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(secrets.token_bytes(_USER_KEY_BYTES))
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.link(tmp, path)  # never replaces a key another request made first
+        except FileExistsError:
+            pass
+        except OSError:
+            # No hard links on this filesystem: create it in place instead.
+            with contextlib.suppress(FileExistsError):
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(tmp.read_bytes())
+        return _read_user_key(path)
+    finally:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+
+
+def _read_user_key(path: Path) -> bytes:
+    """The key in *path*; ``OpenAIError(503)`` when it is unusable (never rotated)."""
+    import os
+    import stat
+
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        raise
+    except OSError as exc:
+        log.error("openai_compat.user_key_unreadable", error_type=type(exc).__name__)
+        raise _user_key_unavailable() from exc
+    if len(data) < _USER_KEY_BYTES:
+        log.error("openai_compat.user_key_invalid", size=len(data))
+        raise _user_key_unavailable()
+    if os.name == "posix":
+        with contextlib.suppress(OSError):
+            mode = stat.S_IMODE(path.stat().st_mode)
+            if mode & 0o077:
+                log.warning("openai_compat.user_key_mode_too_wide", mode=oct(mode))
+    return data
+
+
+def _user_key_unavailable() -> OpenAIError:
+    return OpenAIError(
+        503,
+        "The gateway's session key for `user` is unusable; the operator must fix or remove it",
+        type_="server_error",
+    )
 
 
 def session_key_for(
@@ -591,6 +646,10 @@ def register_openai_compat_routes(
 
         raise GatewayConfigError(problem)
     timeout_s = TURN_TIMEOUT_S if turn_timeout_s is None else turn_timeout_s
+    from agentos.sandbox.sensitive_paths import protect_secret_path
+
+    # On the floor from the start: a key file a previous run made exists already.
+    protect_secret_path(user_key_path(config))
 
     def internal_ctx() -> Any:
         """An admitted, unbound context for the gateway's own cleanup."""
@@ -663,6 +722,18 @@ def register_openai_compat_routes(
         try:
             ctx = admit(request)
             http = config.gateway.http
+            # The body first: a slot is held only by a request whose body has
+            # arrived, so slow uploads cannot keep every slot without a turn.
+            raw = await read_bounded_body(
+                request, limit=http.max_body_bytes, timeout_s=http.read_timeout_s
+            )
+            try:
+                body = json.loads(raw)
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                raise OpenAIError(400, "Invalid JSON body") from exc
+            if not isinstance(body, dict):
+                raise OpenAIError(400, "body must be a JSON object")
+            # No ``await`` from this check to the increment below.
             if in_flight >= http.max_concurrent_completions:
                 raise OpenAIError(
                     429,
@@ -677,22 +748,12 @@ def register_openai_compat_routes(
             return _internal(exc).response()
         in_flight += 1
         try:
-            return await _completion(ctx, request)
+            return await _completion(ctx, request, body)
         finally:
             in_flight -= 1
 
-    async def _completion(ctx: Any, request: Request) -> JSONResponse:
+    async def _completion(ctx: Any, request: Request, body: dict[str, Any]) -> JSONResponse:
         try:
-            http = config.gateway.http
-            raw = await read_bounded_body(
-                request, limit=http.max_body_bytes, timeout_s=http.read_timeout_s
-            )
-            try:
-                body = json.loads(raw)
-            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-                raise OpenAIError(400, "Invalid JSON body") from exc
-            if not isinstance(body, dict):
-                raise OpenAIError(400, "body must be a JSON object")
             return await _complete(ctx, request, body)
         except OpenAIError as exc:
             return exc.response()
@@ -733,11 +794,21 @@ def register_openai_compat_routes(
         events = _TurnEvents()
         task_id: str | None = None
         record: Any = None
+        # Names this request's turn before its id is known: a request
+        # cancelled after the turn was queued but before ``_start_turn``
+        # returned still finds and cancels it.
+        turn_key = f"openai:{uuid.uuid4().hex}"
         if stateless:
             throwaways.inflight.add(session_key)
         try:
             task_id = await _start_turn(
-                turn_ctx, session_key, agent_id, message, events, stateless=stateless
+                turn_ctx,
+                session_key,
+                agent_id,
+                message,
+                events,
+                stateless=stateless,
+                turn_key=turn_key,
             )
             record = await _wait(turn_ctx, task_id, request)
         finally:
@@ -749,6 +820,7 @@ def register_openai_compat_routes(
                     turn_ctx,
                     task_id=task_id if record is None else None,
                     session_key=session_key if stateless else None,
+                    turn=(session_key, turn_key) if record is None and task_id is None else None,
                 )
         status = getattr(record, "status", None)
         # The ledger decides, not the event stream: an error the engine
@@ -779,6 +851,7 @@ def register_openai_compat_routes(
         events: _TurnEvents,
         *,
         stateless: bool,
+        turn_key: str,
     ) -> str:
         from agentos.chat.conversation import ChatSendRequest, sessions_send_params
         from agentos.chat.source import chat_source_metadata
@@ -810,6 +883,8 @@ def register_openai_compat_routes(
                     source_name="OpenAI API",
                 ),
             )
+            # Recorded on the turn's task (``task_with_idempotency_key``).
+            params["_idempotency"] = {"key": turn_key}
             result = await _sessions_send_impl(
                 params,
                 turn_ctx,
@@ -888,8 +963,14 @@ async def _client_gone(request: Request) -> None:
             return
 
 
-#: ``agent:<agent_id>:openai:<uuid>``: the throwaway sessions (``LIKE`` pattern).
-_THROWAWAY_KEY_PATTERN = "agent:%:openai:%"
+#: Candidates for the throwaway sessions (SQL ``GLOB``, case-sensitive). ``*``
+#: spans colons, so a client-named ``agent:<id>:openai-x:openai:y`` matches
+#: too: :data:`_THROWAWAY_KEY` decides.
+_THROWAWAY_KEY_GLOB = "agent:*:openai:*"
+#: ``agent:<agent_id>:openai:<uuid hex>``, exactly what :func:`session_key_for` makes.
+_THROWAWAY_KEY = re.compile(r"agent:[^:]+:openai:[0-9a-f]{32}")
+#: Rows read per page while sweeping.
+_SWEEP_PAGE = 200
 
 
 class _Throwaways:
@@ -917,12 +998,33 @@ class _Throwaways:
         task.add_done_callback(self._tasks.discard)
         return task
 
-    async def settle(self, ctx: Any, *, task_id: str | None, session_key: str | None) -> None:
-        """Cancel the unfinished turn *task_id* and delete *session_key*, to the end."""
-        await asyncio.shield(self._hold(self._settle(ctx, task_id, session_key)))
+    async def settle(
+        self,
+        ctx: Any,
+        *,
+        task_id: str | None,
+        session_key: str | None,
+        turn: tuple[str, str] | None = None,
+    ) -> None:
+        """Cancel the unfinished turn *task_id* and delete *session_key*, to the end.
 
-    async def _settle(self, ctx: Any, task_id: str | None, session_key: str | None) -> None:
+        *turn* is ``(session key, turn key)`` of a request that ended before
+        it learned its turn's id: that turn, if it was queued, is cancelled too.
+        """
+        await asyncio.shield(self._hold(self._settle(ctx, task_id, session_key, turn)))
+
+    async def _settle(
+        self,
+        ctx: Any,
+        task_id: str | None,
+        session_key: str | None,
+        turn: tuple[str, str] | None = None,
+    ) -> None:
         try:
+            if task_id is None and turn is not None:
+                with contextlib.suppress(Exception):
+                    handle = await ctx.task_runtime.task_with_idempotency_key(*turn)
+                    task_id = getattr(handle, "task_id", None)
             if task_id is not None:
                 with contextlib.suppress(Exception):
                     await ctx.task_runtime.cancel(
@@ -949,27 +1051,45 @@ class _Throwaways:
             self._retrying = False
 
     async def sweep(self) -> int:
-        """Delete every throwaway session no request is using; return how many failed."""
+        """Delete every throwaway session no request is using; return how many failed.
+
+        Only keys of the exact throwaway shape carrying the API's origin mark:
+        a stateful session whose client-chosen name merely contains
+        ``:openai:`` is never touched. Paged, so rows skipped on one page
+        (in use, unmarked, another shape) never hide later ones.
+        """
         try:
             ctx = self._internal_ctx()
             storage = _session_storage(ctx)
-            lister = getattr(storage, "list_sessions_by_key_pattern", None)
+            lister = getattr(storage, "list_sessions_by_key_glob", None)
             if not callable(lister):
                 return 0
-            nodes = await lister(_THROWAWAY_KEY_PATTERN)
         except Exception as exc:  # noqa: BLE001 - retried later, never fatal
             log.warning("openai_compat.sweep_failed", error_type=type(exc).__name__)
             return 1
         failed = 0
-        for node in nodes:
-            key = str(getattr(node, "session_key", ""))
-            if key in self.inflight or getattr(node, "origin", None) != API_SESSION_ORIGIN:
-                continue
-            if await _discard_session(ctx, key):
-                log.info("openai_compat.swept", session_key=key)
-            else:
-                failed += 1
-        return failed
+        after = ""
+        while True:
+            try:
+                nodes = await lister(_THROWAWAY_KEY_GLOB, after=after, limit=_SWEEP_PAGE)
+            except Exception as exc:  # noqa: BLE001 - retried later, never fatal
+                log.warning("openai_compat.sweep_failed", error_type=type(exc).__name__)
+                return failed + 1
+            for node in nodes:
+                key = str(getattr(node, "session_key", ""))
+                after = max(after, key)
+                if (
+                    not _THROWAWAY_KEY.fullmatch(key)
+                    or key in self.inflight
+                    or getattr(node, "origin", None) != API_SESSION_ORIGIN
+                ):
+                    continue
+                if await _discard_session(ctx, key):
+                    log.info("openai_compat.swept", session_key=key)
+                else:
+                    failed += 1
+            if len(nodes) < _SWEEP_PAGE:
+                return failed
 
     async def boot_sweep(self) -> None:
         """At startup: remove the throwaway sessions a crash or restart left."""

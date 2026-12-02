@@ -1103,21 +1103,40 @@ async def test_a_failed_delete_is_logged_and_retried(
     assert any(e["event"] == "openai_compat.swept" for e in logs)
 
 
-async def test_the_boot_sweep_removes_leftover_throwaway_sessions(gw: SimpleNamespace) -> None:
-    # What a gateway that stopped mid-turn leaves: the throwaway session.
-    leftover = "agent:main:openai:0123456789abcdef"
-    await gw.manager.get_or_create(session_key=leftover, agent_id="main", origin={"kind": "openai"})
+async def test_the_boot_sweep_removes_leftover_throwaway_sessions(
+    gw: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentos.gateway import openai_compat
+
+    monkeypatch.setattr(openai_compat, "_SWEEP_PAGE", 2)  # several pages
+    # What a gateway that stopped mid-turn leaves: throwaway sessions.
+    leftovers = [f"agent:main:openai:{n:032x}" for n in range(3)]
+    for leftover in leftovers:
+        await gw.manager.get_or_create(
+            session_key=leftover, agent_id="main", origin={"kind": "openai"}
+        )
     await gw.manager.get_or_create(session_key="agent:main:openai-keep", agent_id="main")
     await gw.manager.get_or_create(session_key="agent:main:main", agent_id="main")
     # Not this API's, though the key looks like it: left alone.
     await gw.manager.get_or_create(session_key="agent:main:openai:made-elsewhere", agent_id="main")
+    # Stateful sessions this API keeps, named by a client: not throwaways.
+    kept = {
+        f"agent:main:openai-chat:openai:{'0' * 32}",
+        f"agent:main:OPENAI:{'1' * 32}",
+        "agent:main:openai-user:" + "a" * 32,
+    }
+    for key in kept:
+        await gw.manager.get_or_create(session_key=key, agent_id="main", origin={"kind": "openai"})
     async with gw.app.router.lifespan_context(gw.app):
         await asyncio.wait_for(gw.app.state.openai_compat_boot_sweep_task, timeout=5)
     keys = await _session_keys(gw.storage)
-    assert leftover not in keys
-    assert {"agent:main:openai-keep", "agent:main:main", "agent:main:openai:made-elsewhere"} <= set(
-        keys
-    )
+    assert not set(leftovers) & set(keys)
+    assert {
+        "agent:main:openai-keep",
+        "agent:main:main",
+        "agent:main:openai:made-elsewhere",
+        *kept,
+    } <= set(keys)
 
 
 def test_an_api_turn_is_never_resumed_after_a_restart() -> None:
@@ -1178,6 +1197,32 @@ async def test_completions_in_flight_are_capped(storage: SessionStorage) -> None
         # The slot is free again.
         third = await gateway.client.post("/v1/chat/completions", json=_body(user="b"))
         assert third.status_code == 200, third.text
+    finally:
+        await gateway.client.aclose()
+        await gateway.runtime.shutdown()
+
+
+async def test_the_body_is_read_and_checked_before_a_slot_is_taken(
+    storage: SessionStorage,
+) -> None:
+    # The slot check comes after the body: with every slot busy, a malformed
+    # body still gets its own 400, so a request whose body has not arrived or
+    # is unusable never held a slot.
+    gateway = await _gateway(storage, _config(max_concurrent_completions=1))
+    gateway.model.block = asyncio.Event()
+    try:
+        first = asyncio.ensure_future(
+            gateway.client.post("/v1/chat/completions", json=_body(user="a"))
+        )
+        await _until(lambda: _async(len(gateway.model.calls) == 1))
+        bad = await gateway.client.post(
+            "/v1/chat/completions",
+            content=b"not json",
+            headers={"content-type": "application/json"},
+        )
+        assert bad.status_code == 400, bad.text
+        gateway.model.block.set()
+        assert (await first).status_code == 200
     finally:
         await gateway.client.aclose()
         await gateway.runtime.shutdown()
@@ -1244,6 +1289,47 @@ def test_the_user_key_is_a_private_per_gateway_secret(tmp_path: Path) -> None:
     path = tmp_path / "one" / USER_KEY_FILE
     if os.name != "nt":
         assert path.stat().st_mode & 0o777 == 0o600
+    # Only the key itself is left behind, no temporary file.
+    assert sorted(p.name for p in path.parent.iterdir()) == [USER_KEY_FILE]
+
+
+def test_the_user_key_file_is_on_the_sensitive_path_floor(tmp_path: Path) -> None:
+    from agentos.sandbox import sensitive_paths
+
+    sensitive_paths.reset_protected_secret_paths()
+    try:
+        config = GatewayConfig(state_dir=str(tmp_path))
+        path = tmp_path / USER_KEY_FILE
+        assert sensitive_paths.is_sensitive_path(str(path)) is None
+        user_hash_key(config)
+        assert sensitive_paths.is_sensitive_path(str(path)) is not None
+    finally:
+        sensitive_paths.reset_protected_secret_paths()
+
+
+def test_a_cut_short_user_key_is_refused_not_rotated(tmp_path: Path) -> None:
+    import structlog
+
+    path = tmp_path / USER_KEY_FILE
+    path.write_bytes(b"short")
+    with structlog.testing.capture_logs() as logs, pytest.raises(OpenAIError) as refused:
+        user_hash_key(GatewayConfig(state_dir=str(tmp_path)))
+    assert refused.value.status == 503
+    assert str(tmp_path) not in refused.value.message
+    assert path.read_bytes() == b"short"  # left for the operator, every user keeps its session
+    assert any(e["event"] == "openai_compat.user_key_invalid" for e in logs)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_a_user_key_readable_by_others_is_logged(tmp_path: Path) -> None:
+    import structlog
+
+    path = tmp_path / USER_KEY_FILE
+    path.write_bytes(b"k" * 32)
+    path.chmod(0o644)
+    with structlog.testing.capture_logs() as logs:
+        assert user_hash_key(GatewayConfig(state_dir=str(tmp_path))) == b"k" * 32
+    assert any(e["event"] == "openai_compat.user_key_mode_too_wide" for e in logs)
 
 
 @pytest.mark.parametrize(
@@ -1290,3 +1376,56 @@ async def test_an_error_the_turn_recovers_from_is_not_a_failure(gw: SimpleNamesp
     resp = await gw.client.post("/v1/chat/completions", json=_body())
     assert resp.status_code == 200, resp.text
     assert resp.json()["choices"][0]["message"]["content"] == REPLY
+
+
+async def test_a_request_ended_before_its_turn_id_still_cancels_the_turn() -> None:
+    # A request cancelled after its turn was queued but before ``_start_turn``
+    # returned has no task id: the settle finds the turn by the request's own
+    # turn key and cancels it, so a stateful turn is never left unwatched.
+    from agentos.gateway.openai_compat import _Throwaways
+
+    calls: list[tuple[str, Any]] = []
+
+    class _Runtime:
+        async def task_with_idempotency_key(self, session_key: str, key: str) -> Any:
+            calls.append(("lookup", (session_key, key)))
+            return SimpleNamespace(task_id="t-1")
+
+        async def cancel(self, **kwargs: Any) -> None:
+            calls.append(("cancel", kwargs["task_id"]))
+
+    ctx = SimpleNamespace(task_runtime=_Runtime())
+    await _Throwaways(lambda: ctx).settle(
+        ctx, task_id=None, session_key=None, turn=("agent:main:openai-x", "openai:k")
+    )
+    assert calls == [("lookup", ("agent:main:openai-x", "openai:k")), ("cancel", "t-1")]
+
+
+async def test_the_runtime_finds_a_turn_by_its_idempotency_key(storage: SessionStorage) -> None:
+    from agentos.gateway.routing import build_api_route_envelope
+
+    async def handler(run: Any) -> None:
+        return None
+
+    runtime = TaskRuntime(storage=storage, turn_handler=handler)
+    try:
+        envelope = build_api_route_envelope(session_key="agent:main:openai-x", agent_id="main")
+        handle = await runtime.enqueue(envelope, "hi", idempotency_key="openai:k")
+        found = await runtime.task_with_idempotency_key("agent:main:openai-x", "openai:k")
+        assert found is not None and found.task_id == handle.task_id
+        assert await runtime.task_with_idempotency_key("agent:main:openai-x", "other") is None
+    finally:
+        await runtime.shutdown()
+
+
+def test_the_user_key_is_made_without_hard_links_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_links(src: Any, dst: Any) -> None:
+        raise PermissionError("no hard links here")
+
+    monkeypatch.setattr(os, "link", no_links)
+    key = user_hash_key(GatewayConfig(state_dir=str(tmp_path)))
+    assert len(key) == 32
+    assert (tmp_path / USER_KEY_FILE).read_bytes() == key
+    assert sorted(p.name for p in tmp_path.iterdir()) == [USER_KEY_FILE]
