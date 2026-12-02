@@ -109,9 +109,15 @@ On the Chat home, two chips sit under the composer until the first message:
   reads the project's brief. If the gateway refuses the filing, the message is
   still sent and a notice says the chat was not filed.
 
-Once the chat has started the chips are gone; the project chip in the chat's
-header moves it to another project. The Trading desk's project is not offered
-here: its chats start from Trade.
+A project's **New chat** (the `+` on its sidebar folder, the folder's
+right-click menu, or the button on its page) opens this home with that project
+and its agent already chosen; either can still be changed. Nothing is created
+until the first message, so a New chat you leave unsent does not stay in the
+folder.
+
+Once the chat has started the chips are gone. The chat's header names its
+agent, and its project chip moves it to another project. The Trading desk's
+project is not offered here: its chats start from Trade.
 
 ### Run modes
 
@@ -158,8 +164,9 @@ with project folders above them.
 
 - **Projects** are folders. Drag a session onto a folder to file it there
   (onto the "Sessions" header to unfile it). The `+` just left of a folder's
-  chat count starts a new chat in that project with its agent; it appears on
-  hover or keyboard focus. Click a folder to open its page, where the title
+  chat count opens a new chat in that project with its agent, both still
+  changeable (see [Agent and project of a new chat](#agent-and-project-of-a-new-chat));
+  it appears on hover or keyboard focus. Click a folder to open its page, where the title
   renames on click and the shared brief saves itself (⌘S saves now). See
   [Projects](sessions.md#projects-group-sessions-and-share-knowledge).
 - **Session names** come from the first message, whether the chat started
