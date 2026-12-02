@@ -31,6 +31,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   an agent's shell command runs
   ([#3868](https://github.com/use-agent-os/agent-os/issues/3868)).
 
+### Fixed
+- **GitHub releases carry the wheel and the Windows portable zip again.** Since
+  2026.11.30 the Windows release build refused the wheel it had just built: its release
+  guard did not know the bundled role templates
+  (`agents/role_templates/<role>/AGENTS.md`, `SOUL.md`, `IDENTITY.md`), which a team
+  needs at runtime. The GitHub releases 2026.11.30, 2026.12.1 and 2026.12.2 therefore
+  have no `use_agent_os-<version>-py3-none-any.whl`, no Windows portable zip and no
+  `SHA256SUMS`, so `install.sh`, `install.ps1` and the README's wheel URL fail for
+  them; installs from PyPI were not affected. The guard now allows exactly those three
+  files per role, and a test checks the real template tree on every pull request.
+
 ## [2026.12.2] - 2026-12-02
 
 ### Security
