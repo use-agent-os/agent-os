@@ -1355,7 +1355,9 @@ async def _announce_to_parent_channel(
     stats = payload.get("stats")
     if isinstance(stats, str) and stats:
         content = f"{content}\nStats: {stats}"
-    refused = blocked_tools_line(payload)
+    # Names only in the chat: a reason can carry a host path, a job id or a
+    # config key, and stays in the parent's own report and the console.
+    refused = blocked_tool_names(payload)
     if refused:
         content = f"{content}\nRefused tool calls: {refused[:500]}"
     metadata: dict[str, Any] = {}
@@ -1807,6 +1809,13 @@ def blocked_tools_line(payload: dict[str, Any]) -> str | None:
         reason = f" ({entry['reason']})" if entry.get("reason") else ""
         parts.append(f"{who}{entry['tool']}{reason}")
     return "; ".join(parts)
+
+
+def blocked_tool_names(payload: dict[str, Any]) -> str | None:
+    """``write_file, exec_command``: the refused tools of a child, without the reasons."""
+    blocked = _blocked_tools_of(payload.get(BLOCKED_TOOLS_KEY))
+    names = list(dict.fromkeys(str(entry["tool"]) for entry in blocked))
+    return ", ".join(names) or None
 
 
 def worktree_lines(payload: dict[str, Any]) -> list[str]:

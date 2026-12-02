@@ -91,7 +91,7 @@ def test_a_row_read_before_the_childs_own_report_still_has_its_refusals() -> Non
     assert _report_fields(row) == {}
 
 
-async def test_the_chat_notice_lists_the_refused_tools() -> None:
+async def test_the_chat_notice_names_the_refused_tools_without_the_reasons() -> None:
     sent: list[Any] = []
 
     class _Adapter:
@@ -101,13 +101,25 @@ async def test_the_chat_notice_lists_the_refused_tools() -> None:
     parent = SimpleNamespace(last_channel="tg", last_to="42", last_thread_id=None)
     manager = SimpleNamespace(get=lambda name: _Adapter() if name == "tg" else None)
 
-    await _announce_to_parent_channel(
-        _payload(blocked_tools=[REFUSED]), parent=parent, channel_manager=manager
-    )
+    # A reason can name a path on the host, a job or a config key.
+    detail = "ACP_CWD_NOT_ALLOWED: /home/you/secret-project is outside [acp] allowed_cwds"
+    blocked = [
+        REFUSED,
+        {"tool": "sessions_spawn", "reason": detail, "agent": "tester"},
+        {"tool": "write_file", "reason": "another reason"},
+    ]
+    payload = _payload(blocked_tools=blocked)
+
+    await _announce_to_parent_channel(payload, parent=parent, channel_manager=manager)
     await _announce_to_parent_channel(_payload(), parent=parent, channel_manager=manager)
 
-    assert "Refused tool calls: write_file (requires human approval" in sent[0].content
+    assert sent[0].content.endswith("Refused tool calls: write_file, sessions_spawn")
+    for reason in (REFUSED["reason"], detail, "secret-project", "allowed_cwds"):
+        assert reason not in sent[0].content
     assert "Refused" not in sent[1].content
+    # The reasons stay where the parent and the console read them.
+    assert REFUSED["reason"] in str(blocked_tools_line(payload))
+    assert "tester: sessions_spawn (ACP_CWD_NOT_ALLOWED" in str(blocked_tools_line(payload))
 
 
 def test_refusals_are_bounded_and_deduplicated() -> None:
