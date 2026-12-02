@@ -44,8 +44,7 @@ that is not that agent's, is refused with `usage.operator_required`. Every
 other connection the gateway counts as an agent's is refused the same way,
 as with `usage.daily`. That includes your own terminal while an agent's shell
 command is still running (an open agent shell outranks your operator secret):
-the error says so; run `agentos cost` again once the command ends, or open
-Usage in the desktop app.
+the error says so; run `agentos cost` again once the command ends.
 
 ## Group by Model
 

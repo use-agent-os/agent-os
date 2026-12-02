@@ -135,6 +135,8 @@ async def test_an_open_agent_shell_tells_the_user_how_to_get_the_report(tmp_path
         await _handle_usage_cost({}, _ctx(_tracker(tmp_path), agent))
     assert "shell command is running" in caught.value.message
     assert "Run it again once the command ends" in caught.value.message
+    # The desktop app has no Usage page to send the user to.
+    assert "desktop" not in caught.value.message
 
 
 @pytest.mark.parametrize("name", ["key", "sessionKey", "session_key"])

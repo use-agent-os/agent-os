@@ -943,8 +943,7 @@ _COST_REFUSED = (
 )
 _COST_REFUSED_WINDOW = (
     "An agent's shell command is running, so this connection counts as that agent's "
-    "and the user's cost report is refused. Run it again once the command ends, or "
-    "open Usage in the desktop app."
+    "and the user's cost report is refused. Run it again once the command ends."
 )
 
 

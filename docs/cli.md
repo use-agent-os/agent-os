@@ -2291,8 +2291,7 @@ cannot be read the command fails (`usage.history_unavailable`) rather than
 show lifetime totals. From an agent's shell (its agent token) it reports that
 agent's own usage only. While an agent's shell command is running, the
 gateway counts your own terminal's connection as that agent's and refuses the
-report (`usage.operator_required`): run it again once the command ends, or
-open Usage in the desktop app.
+report (`usage.operator_required`): run it again once the command ends.
 
 ```sh
 agentos cost [--by-model] [--json] [--csv]
