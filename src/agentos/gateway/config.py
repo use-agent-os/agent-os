@@ -2850,6 +2850,27 @@ GatewayBindMode = Literal["loopback", "lan", "tailnet", "custom"]
 GATEWAY_BIND_MODES: tuple[str, ...] = ("loopback", "lan", "tailnet", "custom")
 
 
+class GatewayHttpConfig(BaseModel):
+    """OpenAI-compatible HTTP endpoints (``[gateway.http]``).
+
+    ``chat_completions`` registers ``GET /v1/models`` and ``POST
+    /v1/chat/completions`` at startup (off by default; ``gateway.openai_compat``).
+    The gateway token then drives every agent through them. ``max_body_bytes``
+    caps a request body, declared or chunked; ``read_timeout_s`` is how long
+    the body may take to arrive (not how long the turn may run);
+    ``max_concurrent_completions`` is how many completion requests may be in
+    flight at once, gateway-wide, and how many bodies may be uploading at
+    once (one more of either is ``429``).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    chat_completions: bool = False
+    max_body_bytes: int = Field(default=20 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024)
+    read_timeout_s: float = Field(default=60.0, gt=0, le=600)
+    max_concurrent_completions: int = Field(default=8, ge=1, le=256)
+
+
 class GatewayServeConfig(BaseModel):
     """Listener posture and config-file watching (``[gateway]``).
 
@@ -2862,6 +2883,7 @@ class GatewayServeConfig(BaseModel):
     ``public_origin`` is the browser origin a public deployment is opened at
     (``https://agent.example.com``); it joins the origin allowlist.
     ``config_reload`` watches the active config file and applies edits.
+    ``http`` holds the OpenAI-compatible endpoints (:class:`GatewayHttpConfig`).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -2869,6 +2891,7 @@ class GatewayServeConfig(BaseModel):
     bind: GatewayBindMode | None = None
     public_origin: str = ""
     config_reload: bool = True
+    http: GatewayHttpConfig = Field(default_factory=GatewayHttpConfig)
 
     @field_validator("public_origin")
     @classmethod
@@ -3840,11 +3863,44 @@ class GatewayConfigError(ValueError):
     """
 
 
+def chat_completions_auth_problem(config: GatewayConfig) -> str | None:
+    """Why ``[gateway.http] chat_completions`` may not run under this config, or ``None``.
+
+    With ``auth.mode = "none"`` the endpoints are only allowed on a loopback
+    bind with no ``[gateway] public_origin``: a tunnel or reverse proxy on the
+    same host hands the gateway loopback peers, so a declared public origin
+    means the unauthenticated endpoints would be reachable from anywhere.
+    """
+    from agentos.gateway.access import is_loopback_bind
+
+    if not config.gateway.http.chat_completions or config.auth.mode != "none":
+        return None
+    if is_loopback_bind(config.host) and not config.gateway.public_origin:
+        return None
+    return (
+        "Refusing to serve: [gateway.http] chat_completions is on while auth.mode='none' "
+        f"and the gateway is reachable beyond this machine (host {config.host!r}, "
+        f"public_origin {config.gateway.public_origin or 'unset'!r}). Anyone reaching "
+        "/v1/chat/completions would drive your agents with your provider credentials. "
+        'Fix one of these: (1) set auth.mode="token" in agentos.toml; '
+        "(2) turn the endpoints off with [gateway.http] chat_completions = false; "
+        "(3) bind loopback with no [gateway] public_origin."
+    )
+
+
 def enforce_public_bind_auth_guard(config: GatewayConfig) -> None:
-    """Refuse every unauthenticated non-loopback listener."""
+    """Refuse every unauthenticated non-loopback listener.
+
+    Also refuses the OpenAI-compatible endpoints without auth anywhere but a
+    private loopback gateway (:func:`chat_completions_auth_problem`), so a
+    config write that would leave them open is refused like a public bind.
+    """
 
     from agentos.gateway.access import is_loopback_bind
 
+    problem = chat_completions_auth_problem(config)
+    if problem is not None:
+        raise GatewayConfigError(problem)
     if _mode_protects_public_bind(config.auth):
         return
     if is_loopback_bind(config.host):
@@ -3957,6 +4013,9 @@ def _drop_default_sections(data: dict[str, Any], config: GatewayConfig) -> None:
     tools = data.get("tools")
     if isinstance(tools, dict) and config.tools.invoke == ToolsInvokeConfig():
         tools.pop("invoke", None)
+    gateway = data.get("gateway")
+    if isinstance(gateway, dict) and config.gateway.http == GatewayHttpConfig():
+        gateway.pop("http", None)
 
 
 def _delete_path(obj: dict[str, Any], path: str) -> None:

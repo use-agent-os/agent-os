@@ -54,6 +54,8 @@ class SourceKind(StrEnum):
     CRON = "cron"
     SUBAGENT = "subagent"
     SYSTEM = "system"
+    #: The OpenAI-compatible HTTP API (:func:`build_api_route_envelope`).
+    API = "api"
 
 
 @dataclass(frozen=True)
@@ -285,6 +287,37 @@ def build_web_route_envelope(
         delivery_context={"sender_id": sender_id, "channel_id": resolved_channel_id},
         metadata=metadata,
         interaction_mode=InteractionMode.INTERACTIVE,
+    )
+
+
+def build_api_route_envelope(
+    *,
+    session_key: str,
+    agent_id: str | None = None,
+    source_name: str = "OpenAI API",
+    session_id: str | None = None,
+) -> RouteEnvelope:
+    """Build a route for a turn the OpenAI-compatible HTTP API started.
+
+    Its own source kind, so no check that trusts the console's (``WEB``) kind
+    applies to it. Unattended: the HTTP client cannot answer an approval, so
+    an approval-gated tool refuses at once instead of holding the request.
+    No reply target: the answer goes back in the HTTP response only.
+    """
+    channel_id = f"openai:{_agent_id(agent_id, session_key)}"
+    return RouteEnvelope(
+        source_kind=SourceKind.API,
+        source_name=source_name,
+        agent_id=_agent_id(agent_id, session_key),
+        session_key=session_key,
+        session_id=session_id,
+        sender_id="openai",
+        channel_type="api",
+        channel_name="openai",
+        channel_id=channel_id,
+        input_provenance={"kind": "api_message", "source": source_name},
+        delivery_context={"sender_id": "openai", "channel_id": channel_id},
+        interaction_mode=InteractionMode.UNATTENDED,
     )
 
 
@@ -676,3 +709,5 @@ def _caller_kind(source_kind: SourceKind) -> CallerKind:
             return CallerKind.SUBAGENT
         case SourceKind.SYSTEM:
             return CallerKind.AGENT
+        case SourceKind.API:
+            return CallerKind.API

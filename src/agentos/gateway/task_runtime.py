@@ -39,6 +39,7 @@ from agentos.gateway.routing import (
     PARENT_COLLECTS_METADATA_KEY,
     RouteEnvelope,
     SourceKind,
+    build_api_route_envelope,
     build_subagent_route_envelope,
     without_operator_origin,
 )
@@ -53,12 +54,13 @@ from agentos.session.terminal_reply import (
     sanitize_agent_error,
 )
 from agentos.tools.authority import (
+    API_REQUESTER,
     AUTHORITY_METADATA_KEY,
     authority_from_metadata,
     authority_to_metadata,
     narrow_authority,
 )
-from agentos.tools.types import ToolAuthority, current_tool_context
+from agentos.tools.types import InteractionMode, ToolAuthority, current_tool_context
 from agentos.util.bounded_registry import BoundedRegistry
 
 log = structlog.get_logger(__name__)
@@ -150,6 +152,31 @@ class TaskHandle:
     #: :meth:`TaskRuntime.send` found a task with the same idempotency key
     #: and returned it instead of queueing another.
     deduplicated: bool = False
+
+
+def _api_derived_route(base: RouteEnvelope) -> RouteEnvelope:
+    """The route for a turn an OpenAI-compatible API turn led to, queued on *base*'s session.
+
+    Usually a subagent's or background command's wake on the API session after
+    the request ended, when the runtime has dropped the cached route and *base*
+    is the bare ``SYSTEM`` fallback (an interactive ``AGENT`` turn). It runs as
+    the API turn did: its own caller kind, unattended, no reply target. An
+    unattended API or subagent route already cached for the session is kept (a
+    subagent's session keeps its spawn route). Never a client message, so the
+    ``api_message`` provenance is not carried over.
+    """
+    if base.interaction_mode != InteractionMode.UNATTENDED or base.source_kind not in (
+        SourceKind.API,
+        SourceKind.SUBAGENT,
+    ):
+        base = build_api_route_envelope(
+            session_key=base.session_key,
+            agent_id=base.agent_id,
+            session_id=base.session_id,
+        )
+    if base.input_provenance.get("kind") == "api_message":
+        base = replace(base, input_provenance={"kind": "runtime_send"})
+    return base
 
 
 @dataclass(frozen=True)
@@ -1071,6 +1098,8 @@ class TaskRuntime:
                 agent_id=parse_agent_id(session_key),
                 session_key=session_key,
             )
+            if authority.caller_kind == API_REQUESTER:
+                base = _api_derived_route(base)
             metadata = {key: value for key, value in base.metadata.items() if key != "elevated"}
             metadata[AUTHORITY_METADATA_KEY] = authority_to_metadata(
                 narrow_authority(authority, authority_from_metadata(base.metadata))
@@ -1125,6 +1154,10 @@ class TaskRuntime:
             update_envelope_cache=False,
             idempotency_key=idempotency_key,
         )
+
+    async def task_with_idempotency_key(self, session_key: str, key: str) -> TaskHandle | None:
+        """The task of *session_key* queued with *key* (live or in the ledger), if any."""
+        return await self._task_with_idempotency_key(canonicalize_session_key(session_key), key)
 
     async def _task_with_idempotency_key(self, session_key: str, key: str) -> TaskHandle | None:
         for task in self._tasks.values():
