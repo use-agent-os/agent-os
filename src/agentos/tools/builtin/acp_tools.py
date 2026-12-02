@@ -86,9 +86,15 @@ async def _authorized_session(session_key: str | None) -> Any:
             raise ToolError("ACP session belongs to another agent")
     # ``[session_access]`` narrows that further (siblings under ``tree`` and
     # ``self``). Harness sessions this one spawned stay controllable in every
-    # mode, like ``subagents`` drives its children.
+    # mode, like ``subagents`` drives its children; one a subagent's own child
+    # spawned does not under ``self``.
+    deeper = (
+        ctx is not None
+        and ctx.caller_kind is CallerKind.SUBAGENT
+        and getattr(row, "spawned_by", None) != ctx.session_key
+    )
     denial = await sessions_tool.session_access_denial(
-        session_key, ctx=ctx, mgr=mgr, child_answer=True
+        session_key, ctx=ctx, mgr=mgr, child_answer=not deeper
     )
     if denial is not None:
         log.info("session_access.acp_denied", target_session_key=session_key, reason=denial)

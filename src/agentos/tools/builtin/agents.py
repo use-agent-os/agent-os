@@ -182,15 +182,32 @@ def _reaches_descendants() -> bool:
     return operator_root(current_tool_context.get()) is not None
 
 
-async def _check_descendant_or_raise(mgr: Any, session_key: str, current_key: str) -> None:
+async def _hidden_below_children(mgr: Any, session_key: str) -> bool:
+    """Whether ``[session_access]`` keeps a deeper descendant from this caller.
+
+    A caller's own children stay reachable in every mode; under ``self`` the
+    sessions they started do not.
+    """
+    from agentos.tools.builtin.sessions import session_access_denial
+
+    return await session_access_denial(session_key, mgr=mgr) is not None
+
+
+async def _check_descendant_or_raise(
+    mgr: Any, session: object, session_key: str, current_key: str
+) -> None:
     """Refuse a session the caller's own session did not start, however deep."""
     from agentos.session.keys import canonicalize_session_key
     from agentos.tools.builtin.sessions import _session_in_caller_scope
 
+    if _spawned_by(session) == current_key:
+        return
     ctx = current_tool_context.get()
     own = canonicalize_session_key(current_key)
-    if canonicalize_session_key(session_key) == own or not await _session_in_caller_scope(
-        mgr, ctx, session_key, legacy_parent=False
+    if (
+        canonicalize_session_key(session_key) == own
+        or not await _session_in_caller_scope(mgr, ctx, session_key, legacy_parent=False)
+        or await _hidden_below_children(mgr, session_key)
     ):
         raise ToolError("Session was not spawned by this session or one it started")
 
@@ -216,6 +233,8 @@ async def _list_descendants(mgr: Any, children: list[dict[str, Any]]) -> list[di
                 if row.get("session_key") in seen:
                     continue
                 seen.add(row.get("session_key"))
+                if await _hidden_below_children(mgr, str(row.get("session_key") or "")):
+                    continue
                 deeper.append(row)
                 if len(rows) + len(deeper) >= _DESCENDANT_LIST_CAP:
                     return rows + deeper
@@ -349,7 +368,7 @@ async def subagents(
             raise ToolError(f"Subagent not found: {session_key}")
 
         if _reaches_descendants():
-            await _check_descendant_or_raise(mgr, str(session_key), current_key)
+            await _check_descendant_or_raise(mgr, session, str(session_key), current_key)
         else:
             _check_spawned_by_or_raise(session, current_key)
 

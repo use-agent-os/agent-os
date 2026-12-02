@@ -36,7 +36,7 @@ import agentos.tools.builtin.control as control_mod
 from agentos.channels.types import DIRECT_1TO1_METADATA_KEY, IncomingMessage
 from agentos.engine.types import DoneEvent, TextDeltaEvent
 from agentos.gateway import channel_dispatch, subagent_announce
-from agentos.gateway.config import AgentEntryConfig
+from agentos.gateway.config import AgentEntryConfig, SessionAccessConfig
 from agentos.gateway.routing import (
     build_api_route_envelope,
     build_channel_route_envelope,
@@ -679,6 +679,7 @@ async def test_a_subagent_manages_the_jobs_it_created(ops: Ops) -> None:
             "job"
         ]
         full = await call("cron", action="update", job_id=mine, tool_policy={"elevated": "full"})
+        moved = await call("cron", action="update", job_id=mine, session_target="current")
         clone = ok(await call("cron", action="add", schedule=SCHEDULE, clone_from=mine))
         ok(await call("cron", action="runs", job_id=mine))
         removed = ok(await call("cron", action="remove", job_id=clone["job_id"]))
@@ -687,6 +688,7 @@ async def test_a_subagent_manages_the_jobs_it_created(ops: Ops) -> None:
     assert updated["task"] == "fix it and open a PR"
     assert updated["acp"] == {**GRANT, "worktree": True} and updated["elevated"] == ""
     assert "'bypass' at most" in full
+    assert "runs in an isolated session" in moved
     assert removed["status"] == "removed"
     assert [job.id for job in await ops.jobs()] == [mine]
 
@@ -838,6 +840,22 @@ async def test_a_caller_with_no_root_still_reaches_only_the_sessions_it_spawned(
     assert out == "ERROR: Session was not spawned by this session"
 
 
+async def test_session_access_self_keeps_a_coordinator_to_its_own_children(ops: Ops) -> None:
+    coordinator, researcher, harness_key = await _team_with_a_running_harness(ops)
+    coordinator.denied_tools.discard("acp")
+    ops.rig.config.session_access = SessionAccessConfig(visibility="self")
+
+    with acting(coordinator):
+        listed = ok(await call("subagents", action="list"))["subagents"]
+        killed = await call("subagents", action="kill", session_key=harness_key)
+        closed = await call("acp", action="close", session_key=harness_key)
+
+    assert [row["session_key"] for row in listed] == [str(researcher.session_key)]
+    assert "was not spawned by this session or one it started" in killed
+    assert closed == f"ERROR: Session not found: {harness_key}"
+    assert ops.rig.manager.is_turn_active(harness_key)
+
+
 # ── acp: the harness sessions its own chain started ──────────────────────────
 
 
@@ -894,3 +912,26 @@ async def test_a_subagent_without_a_shell_cannot_change_a_harness_mode(ops: Ops)
 
     assert "cannot drive an ACP harness session" in out
     assert ("set_mode", "plan") not in ops.harness.calls
+
+
+# ── Docs ─────────────────────────────────────────────────────────────────────
+
+_ROOT = Path(__file__).resolve().parents[2]
+_BUNDLED = _ROOT / "src" / "agentos" / "skills" / "bundled"
+
+
+def test_the_docs_name_what_a_team_you_started_can_manage() -> None:
+    agents_doc = (_ROOT / "docs" / "agents.md").read_text(encoding="utf-8")
+    section = agents_doc.split("### What a team you started can manage", 1)[1].split("\n### ", 1)[0]
+    for name in SUBAGENT_OWNER_ROOTED_ALLOW:
+        assert f"| `{name}` |" in section, name
+    assert "scheduling.md#jobs-a-team-you-started-schedules" in section
+    scheduling = (_ROOT / "docs" / "scheduling.md").read_text(encoding="utf-8")
+    assert "### Jobs a team you started schedules" in scheduling
+    acp_doc = (_ROOT / "docs" / "acp-agents.md").read_text(encoding="utf-8")
+    assert "**Managing its own harnesses.**" in acp_doc
+    for skill in ("agentos", "cron"):
+        text = (_BUNDLED / skill / "SKILL.md").read_text(encoding="utf-8")
+        assert "requested_by_agent" in text, skill
+    changelog = (_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert "#what-a-team-you-started-can-manage" in changelog

@@ -141,7 +141,11 @@ finished, failed, or needs an answer).
 - The user may type into a child session directly. Those turns are theirs:
   they are not announced back to you.
 - List children: `subagents(action="list")` (ACP children carry
-  `runtime: "acp"`).
+  `runtime: "acp"`). In a turn the user started, and in a subagent of a chain
+  the user started, the list also holds the sessions your children started
+  (`started_by` names the parent), and `kill` / `steer` reach them too: a
+  coordinator stops its specialist's harness. A session outside your own tree
+  is refused.
 - To stop a harness when the user asks: `subagents(action="kill",
   session_key="agent:<you>:acp:<id>")` with the full child key. Never run the
   `agentos acp` CLI (or any shell command) to stop or close a harness. If
