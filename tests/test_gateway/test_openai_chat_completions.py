@@ -1075,6 +1075,44 @@ async def test_a_turn_past_the_timeout_is_cancelled_and_its_session_dropped(
         await gateway.runtime.shutdown()
 
 
+async def test_a_throwaway_sessions_background_processes_end_with_it(
+    gw: SimpleNamespace,
+) -> None:
+    import sys
+
+    from agentos.tools.builtin import shell
+
+    gw.model.block = asyncio.Event()
+    request = asyncio.ensure_future(gw.client.post("/v1/chat/completions", json=_body()))
+    await _until(lambda: _async(bool(gw.model.calls)))
+    key = gw.model.calls[0]["session_key"]
+    # What ``background_process`` in that turn leaves: a process still running.
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        "import time; time.sleep(60)",
+        start_new_session=os.name == "posix",
+    )
+    shell._bg_sessions["bg-throwaway"] = shell._BgSession(
+        session_id="bg-throwaway",
+        command="sleep 60",
+        process=proc,
+        session_key=key,
+        agent_id="main",
+    )
+    try:
+        gw.model.block.set()
+        assert (await request).status_code == 200
+        await _until(lambda: _async_not_in(key, gw))
+        assert proc.returncode is not None
+        assert shell._bg_sessions.get("bg-throwaway") is None
+    finally:
+        shell._bg_sessions.pop("bg-throwaway", None)
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+
+
 async def test_a_failed_delete_is_logged_and_retried(
     gw: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1428,12 +1466,15 @@ def test_a_user_key_readable_by_others_is_logged(tmp_path: Path) -> None:
         ("functions", [{"name": "f", "parameters": {}}]),
         ("tool_choice", "required"),
         ("logprobs", True),
+        ("n", True),  # not a count, though ``True == 1``
+        ("function_call", {"name": "f"}),
     ],
 )
 async def test_parameters_that_change_the_answer_are_refused(
     gw: SimpleNamespace, param: str, value: Any
 ) -> None:
-    resp = await gw.client.post("/v1/chat/completions", json=_body(**{param: value}))
+    extra = {"tool_choice": None} if param == "function_call" else {}  # cannot hide it
+    resp = await gw.client.post("/v1/chat/completions", json=_body(**{param: value}, **extra))
     assert resp.status_code == 400, resp.text
     error = resp.json()["error"]
     assert error["code"] == "unsupported_parameter"

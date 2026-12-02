@@ -17,7 +17,7 @@ endpoint") can then drive an AgentOS agent with the gateway token.
   never part of a key, and a guess cannot be checked against it without the
   secret); else a throwaway session deleted once the request ends.
 * Parameters: ``n > 1``, a JSON ``response_format``, ``tools`` / ``functions``
-  / ``tool_choice`` and ``logprobs`` change what the answer is, so they are
+  / ``tool_choice`` / ``function_call`` and ``logprobs`` change what the answer is, so they are
   ``400`` rather than silently not honoured (:func:`check_supported_params`).
   Sampling and length knobs (``temperature``, ``max_tokens``, ``stop``...)
   are ignored: clients send them by default, and the agent's own settings
@@ -393,7 +393,8 @@ def check_supported_params(body: dict[str, Any]) -> None:
     ignored (see the module docstring).
     """
     n = body.get("n")
-    if n is not None and n != 1:
+    # ``True == 1`` in Python: a boolean is not a count.
+    if n is not None and (isinstance(n, bool) or n != 1):
         raise _unsupported("n", "n must be 1: an agent gives one answer per request")
     response_format = body.get("response_format")
     if response_format is not None:
@@ -410,9 +411,10 @@ def check_supported_params(body: dict[str, Any]) -> None:
                 name,
                 f"{name} is not supported: the agent runs its own tools; send messages only",
             )
-    tool_choice = body.get("tool_choice", body.get("function_call"))
-    if tool_choice not in (None, "none", "auto"):
-        raise _unsupported("tool_choice", "tool_choice is not supported: send no tools")
+    # Each on its own: ``tool_choice: null`` must not hide a ``function_call``.
+    for name in ("tool_choice", "function_call"):
+        if body.get(name) not in (None, "none", "auto"):
+            raise _unsupported(name, f"{name} is not supported: send no tools")
     if body.get("logprobs") or body.get("top_logprobs"):
         raise _unsupported("logprobs", "logprobs are not available from an agent")
 
@@ -1132,10 +1134,17 @@ def _session_storage(ctx: Any) -> Any:
 async def _discard_session(turn_ctx: Any, session_key: str) -> bool:
     """Delete a throwaway session (cancelling its turn if it still runs).
 
-    Returns whether it is gone; a failure is logged, never raised.
+    The background processes its turn left running are ended first: nothing a
+    throwaway turn does may outlive its session. Returns whether it is gone; a
+    failure is logged, never raised.
     """
     from agentos.gateway.rpc_sessions import _handle_sessions_delete
+    from agentos.tools.builtin.shell import end_session_processes
 
+    try:
+        await end_session_processes(session_key)
+    except Exception as exc:  # noqa: BLE001 - the delete still goes ahead
+        log.warning("openai_compat.process_end_failed", error_type=type(exc).__name__)
     try:
         result = await _handle_sessions_delete({"key": session_key}, turn_ctx)
     except Exception as exc:  # noqa: BLE001 - the answer is already decided

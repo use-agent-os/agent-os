@@ -407,7 +407,7 @@ agent's own model and router settings decide which provider model answers.
    **What outlives it.** A throwaway turn cannot write long-term memory (the
    `memory` write tools are not offered, and automatic memory capture is
    off), schedules no cron job (no API turn does, see below), and its
-   subagents end with it. What its
+   subagents and the background processes it started end with it. What its
    tools did outside the session stays: files written in the workspace,
    commands run, messages sent, anything changed through another service.
 
@@ -502,10 +502,11 @@ with credentials and local paths removed from `message`:
 
 **Parameters.** Parameters that change what the answer *is* are refused
 with `400` (`code: "unsupported_parameter"`, `param` naming it), so a client
-never takes one free-text answer for what it asked: `n` other than 1, a
+never takes one free-text answer for what it asked: `n` other than the
+number 1 (`true` included), a
 `response_format` other than `{"type": "text"}` (JSON mode and JSON
-schema), non-empty `tools` or `functions`, `tool_choice` other than
-`"none"`/`"auto"`, and `logprobs` / `top_logprobs`. Parameters that only tune
+schema), non-empty `tools` or `functions`, `tool_choice` or the legacy
+`function_call` other than `"none"`/`"auto"` (each checked on its own), and `logprobs` / `top_logprobs`. Parameters that only tune
 sampling or length — `temperature`, `top_p`, `max_tokens`,
 `max_completion_tokens`, `stop`, the penalties, `seed`, `metadata` and the
 like — are accepted and ignored: OpenAI clients send many of them by
