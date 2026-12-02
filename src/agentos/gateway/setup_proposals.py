@@ -40,7 +40,6 @@ from agentos.agents.setup_ops import (
     apply_revert,
     assess_risks,
     config_changes,
-    created_agent_ids,
     parse_operations,
     refuse_secret_text,
     requires_console,
@@ -57,6 +56,7 @@ from agentos.gateway.config_commit import (
     pending_restart_metadata,
 )
 from agentos.gateway.setup_auto_apply import AutoApplyDecision, decide_auto_apply
+from agentos.gateway.setup_changes import created_agent_ids
 from agentos.health.evaluator import agent_binding_findings
 from agentos.health.model import HealthFinding
 

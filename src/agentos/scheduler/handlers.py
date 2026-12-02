@@ -777,9 +777,10 @@ async def _collect_late_children(
     failed = non_success_children(payloads)
     if not failed:
         return text, None, False
+    # Named by agent: this text can be delivered to the job's chat, where a
+    # session key is an internal id.
     named = ", ".join(
-        f"{payload.get('agent_id') or 'agent'} {payload.get('child_session_key') or ''} "
-        f"({payload.get('status') or 'unknown'})"
+        f"{payload.get('agent_id') or 'agent'} ({payload.get('status') or 'unknown'})"
         for payload in failed
     )
     error = (

@@ -249,15 +249,16 @@ async def test_channel_history_handles_empty_and_bounds_long_content() -> None:
         ("/abort", {"aborted": [], "children_aborted": []}, "No turn is currently running."),
         ("/abort", {"aborted": ["t1"], "children_aborted": []}, "Turn aborted."),
         (
-            # The chat was waiting for its team: no turn of its own, six runs stopped.
+            # No turn of its own (it waits for its team, or helpers run in the
+            # background), six runs stopped.
             "/abort",
             {"aborted": [], "children_aborted": [f"agent:a:subagent:{n}" for n in range(6)]},
-            "Stopped 6 subagent runs this chat was waiting for.",
+            "Stopped 6 subagent runs started from this chat.",
         ),
         (
             "/abort",
             {"aborted": ["t1"], "children_aborted": ["agent:a:subagent:1"]},
-            "Turn aborted. Stopped 1 subagent run it started.",
+            "Turn aborted. Also stopped 1 subagent run started from this chat.",
         ),
         ("/auto", {"cleared": True}, "Automatic model routing restored."),
         ("/auto", {"cleared": False}, "Automatic model routing is already active."),
