@@ -311,6 +311,226 @@ agent's cannot touch the setting at all. Tools run sandboxed in an unattended
 context; an agent's connection (an agent token or an open exec window) is
 refused with `403`.
 
+## OpenAI-compatible endpoints
+
+Any OpenAI client — the OpenAI SDKs, Open WebUI, an editor's "custom OpenAI
+endpoint" — can drive an AgentOS agent through `GET /v1/models` and
+`POST /v1/chat/completions`. They are **off by default**; turn them on in
+`agentos.toml` and restart:
+
+```toml
+[gateway.http]
+chat_completions = true
+```
+
+> **The gateway token gives full control of the gateway.** These endpoints
+> take the same token as everything else: whoever holds it can run any
+> agent's turns with that agent's tools (shell, files, memory, wallets as its
+> policy permits), and from another machine it is a remote operator
+> credential for the whole Control API, not just a chat key. Treat it like a
+> root password. Do not paste it into a client or service you do not trust,
+> and keep it out of client config files an agent can read (an editor's
+> settings, `~/.continue/config.yaml`, an Open WebUI data directory): an
+> agent whose shell reads the token can use it like you can. There is no
+> separate chat-only key yet (see *Not covered* below).
+
+Auth is the gateway's own (`Authorization: Bearer <token>`); the OpenAI SDKs
+send their `api_key` that way. With `auth.mode = "none"` the endpoints are
+only allowed on a loopback bind with no `[gateway] public_origin`; any other
+posture is refused at startup
+([Configuration → OpenAI-compatible endpoints](configuration.md#openai-compatible-endpoints)).
+
+```sh
+curl -H "Authorization: Bearer $AGENTOS_TOKEN" http://127.0.0.1:18791/v1/models
+
+curl -X POST -H "Authorization: Bearer $AGENTOS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "agentos", "messages": [{"role": "user", "content": "Hello"}]}' \
+  http://127.0.0.1:18791/v1/chat/completions
+```
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:18791/v1", api_key=AGENTOS_TOKEN)
+reply = client.chat.completions.create(
+    model="agentos/researcher",
+    messages=[{"role": "user", "content": "Summarise today's notes"}],
+    user="alice",  # keeps a conversation per user
+)
+print(reply.choices[0].message.content)
+```
+
+**`model` is an agent, not a provider model.** `agentos` is the default
+agent (`main`); `agentos/<agent_id>` is any other enabled agent.
+`GET /v1/models` lists them. Anything else — a provider model name, an
+unknown or disabled agent — is `404` with `code: "model_not_found"`. The
+agent's own model and router settings decide which provider model answers.
+
+**Which session the turn runs in**, first match wins:
+
+1. `X-AgentOS-Session-Key: agent:<agent_id>:openai-<name>` — a session this
+   API keeps for that agent, created on first use. The header can only name
+   such sessions: the key must start with the requested agent's
+   `agent:<agent_id>:openai-`, and an existing session must be one this API
+   created. Anything else — the operator's own chats, a console chat, an
+   owner DM, a channel, a subagent or a cron session, another agent's
+   session — is `400` (`code: "invalid_session_key"`), so an API request
+   never writes into those transcripts, raises approval cards in them, or
+   replaces their routing. The response echoes the key in
+   `X-AgentOS-Session-Key`.
+2. The OpenAI `user` field — `agent:<agent_id>:openai-user:<hash>`, where
+   `<hash>` is an HMAC-SHA256 prefix of the value keyed with a secret this
+   gateway creates on first use (`<state_dir>/openai-user-key`, mode 0600).
+   The raw value is never part of a key, and without the secret nobody can
+   check a guessed email or account id against a key seen in a log or the
+   session list. The file is on the sandbox's sensitive-path floor whenever it
+   exists, even with these endpoints off. That floor is best-effort: it stops
+   an agent's file tools and plain shell commands that name the file, but not
+   a command that builds the name indirectly, and `/elevated full` (or
+   `AGENTOS_SENSITIVE_PATHS_DISABLED`) turns it off. A warning is logged when
+   the file is read with a mode that lets anyone else read it. A file that is cut
+   short is never silently replaced: requests with `user` get `503` until you
+   fix or delete it. Every client sending the same `user` shares that session;
+   deleting the file starts every `user` afresh. Echoed in
+   `X-AgentOS-Session-Key`.
+3. Neither — a throwaway session, deleted (with its task records) once the
+   request ends, so it does not stay in the session list. That holds on
+   every path: the answer, an error, the timeout, the client disconnecting
+   (its turn is cancelled), the request being cancelled, and a failed
+   delete (logged, retried every 30 s). If the gateway stops mid-turn, the
+   turn is not resumed and the next startup removes the session. Only keys
+   of the exact throwaway shape (`agent:<agent_id>:openai:<32 hex>`) this API
+   created are ever removed this way: a session you named with the header is
+   never swept, whatever its name contains.
+
+   **What outlives it.** A throwaway turn cannot write long-term memory (the
+   `memory` write tools are not offered, and automatic memory capture is
+   off), schedules no cron job (no API turn does, see below), and its
+   subagents and the background processes it started end with it. What its
+   tools did outside the session stays: files written in the workspace,
+   commands run, messages sent, anything changed through another service.
+
+**History.** OpenAI clients resend the whole conversation on every request.
+In a session that keeps its own history (1 and 2 above) only the trailing
+user message(s) after the last assistant message are sent to the agent; the
+earlier ones are already in the session. A throwaway session gets the
+earlier messages folded into one user turn as a transcript block. `system`
+and `developer` messages become an instruction block at the top of this
+turn's user message, for this turn only: they are never written to the
+agent's configuration. Message content is text (a string, or `text` parts);
+other part types (images, audio) and a conversation ending in `tool`
+results are `400`. Requests on one session run one after another, like any
+other message to that session.
+
+**What the turn may do.** A turn started here is never the operator's,
+whatever the request presents (the desktop's operator secret included). It
+runs in the API's own route (source and caller kind `api`, never the
+console's `web`), records `api` as who asked, and is restricted. The same
+limits hold for everything the turn leads to: its subagents (and theirs),
+and a turn the gateway runs on the session later, after the request has
+ended — a subagent or background command reporting back. Such a turn runs in
+the API's route too, unattended, and also records `api` as who asked.
+
+- **Host commands** run without elevation. One that needs an approval (a
+  warned command, one the sandbox level gates, a patch outside the
+  workspace, a flow over its cost limit) is refused at once ("requires human
+  approval"): nobody in the HTTP request can approve it, the turn cannot
+  approve it itself (an `approval_id` it passes is not accepted), and the
+  request never waits on a prompt in the console. The agent answers
+  without running it.
+- **Background processes**: the `process` tool sees only the processes this
+  turn's session started, never the operator's or another session's.
+- **Other sessions**: `sessions_send`, `sessions_history`, `sessions_list`
+  and the other session tools reach only the turn's own session and the
+  sessions it spawned, whatever `[session_access]` says — never the
+  operator's chats, an owner DM, a channel or another agent's sessions.
+- **Subagents** of another agent only where the agent's own
+  `subagents.allow_agents` names it; every subagent keeps the same ceiling.
+- **No cron jobs and no ACP harnesses.** The `cron` and `acp` tools are not
+  offered, and `sessions_spawn(runtime="acp")` is refused, whatever `[acp]`
+  says. A cron job would run later outside these limits (in the operator's
+  main session, delivering to the operator's channels), and a harness runs
+  on the host with its own shell and file tools. Existing jobs cannot be
+  listed, cloned, run or changed from here.
+- **Artifacts** are delivered without local paths in the reply.
+- Approvals, setup and config changes, and trades still wait for you in the
+  console or the desktop app, as they do for an agent. The turn runs
+  unattended, like a cron job: `ask_user`, `exit_plan_mode`, `agents_list`,
+  `subagents` and the channel `message` tool are not offered.
+
+**Agents are refused.** A caller the gateway recognizes as an agent gets
+`403` (`code: "agent_caller"`), as on `POST /tools/invoke` and
+`/api/elevated-mode`: one presenting an agent token, a process the gateway
+spawned (an agent's own shell; Linux only), and any local caller that proves
+nothing stronger **while an agent's shell is running** (the exec window). So
+your own OpenAI client on the same machine can get `403 agent_caller` while
+an agent runs a command; retry with backoff once it finishes. **macOS and
+Windows have no peer-process check**: there, an agent's shell is told apart
+only through the exec window (open while an agent command or background
+process runs), and a process an agent detached so it outlives its command
+(`nohup … &`) is not recognized at all, on Linux too. The gateway
+token is then the only line, which is why it must not sit where an agent can
+read it.
+
+The response is a `chat.completion` object with `usage` (`prompt_tokens`,
+`completion_tokens`, `total_tokens`, plus `cached_tokens` /
+`reasoning_tokens` details when the provider reported them). A request waits
+up to 15 minutes for the agent; past that its turn is cancelled and the
+answer is `504`. A client that disconnects first cancels the turn too, in
+every kind of session. A turn the gateway was running when it stopped is not
+resumed at the next start (nobody is waiting for its answer); a session that
+keeps its history keeps what the turn wrote up to then.
+
+Errors use OpenAI's shape, `{"error": {"message", "type", "param", "code"}}`,
+with credentials and local paths removed from `message`:
+
+| Status | `code` | Meaning |
+| --- | --- | --- |
+| `400` | `stream_not_supported` | `stream: true`; streaming is not available yet. |
+| `400` | `unsupported_parameter` | `n > 1`, JSON `response_format`, `tools`, `tool_choice`, `logprobs` (above). |
+| `400` | `invalid_session_key`, `unsupported_content`, … | A bad body, header or message. |
+| `401` | — | Missing or wrong token (the gateway's own `{"error", "code"}` body). |
+| `403` | `agent_caller` | The caller is an agent (above). |
+| `404` | `model_not_found` | `model` names no enabled agent. |
+| `408` | `request_timeout` | The body did not arrive within `read_timeout_s` (60 s). |
+| `413` | `request_too_large` | The body is over `max_body_bytes` (20 MiB), declared or streamed. |
+| `429` | `rate_limit_exceeded` | More than `max_concurrent_completions` (8) completion requests in flight at once. A request counts once its body has arrived and parsed, not while it is still uploading; bodies being uploaded have a cap of their own of the same size (`429` past it too). |
+| `429` | `queue_full` | The session's queue is full. The shared rate limit (`[rate_limit]`, by transport peer, never by `X-Forwarded-For` from an untrusted peer) answers `429` too, with the gateway's own body. |
+| `500` | `turn_failed`, … | The agent's turn failed or was cancelled. |
+| `504` | `timeout` | No answer within 15 minutes. |
+
+**Parameters.** Parameters that change what the answer *is* are refused
+with `400` (`code: "unsupported_parameter"`, `param` naming it), so a client
+never takes one free-text answer for what it asked: `n` other than the
+number 1 (`true` included), a
+`response_format` other than `{"type": "text"}` (JSON mode and JSON
+schema), non-empty `tools` or `functions`, `tool_choice` or the legacy
+`function_call` other than `"none"`/`"auto"` (each checked on its own), and `logprobs` / `top_logprobs`. Parameters that only tune
+sampling or length — `temperature`, `top_p`, `max_tokens`,
+`max_completion_tokens`, `stop`, the penalties, `seed`, `metadata` and the
+like — are accepted and ignored: OpenAI clients send many of them by
+default, refusing them would break those clients, and the agent's own model
+settings decide. The answer is whatever the agent's turn ended with; a
+provider error the turn recovered from (a fallback model answered) does not
+make it fail.
+
+**Browsers.** CORS follows the gateway's origin policy and is not widened for
+these routes: a browser-based client on another origin is refused until you
+add that origin to `control_ui.allowed_origins` (or `[gateway]
+public_origin`). Server-side clients send no `Origin` and are unaffected.
+
+**Not covered** (yet):
+
+- `stream: true`.
+- Client-side function tools and `tool_choice` (the agent runs its own
+  tools), several choices (`n`), JSON mode, log-probabilities, and choosing
+  the provider model or sampling settings per request.
+- A separate, scoped API key for these endpoints (for example
+  `[gateway.http] api_keys`, stored hashed, good for chat completions only),
+  so a client never needs the full gateway token. Until then the gateway
+  token is the only credential.
+
 ## Inbound webhooks
 
 External automation can reach the agent without a chat channel. These routes

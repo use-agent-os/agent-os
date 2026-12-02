@@ -800,7 +800,9 @@ def _task_runtime_turn_hard_deadline_s(config: GatewayConfig) -> float | None:
     return float(configured)
 
 
-_USER_MESSAGE_PROVENANCE_KINDS = frozenset({"web_message", "channel_message", "cli_message"})
+_USER_MESSAGE_PROVENANCE_KINDS = frozenset(
+    {"web_message", "channel_message", "cli_message", "api_message"}
+)
 
 
 def _end_once_intent_grants_for_user_turn(run: Any) -> None:

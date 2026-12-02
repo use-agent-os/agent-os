@@ -7,6 +7,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- **OpenAI-compatible `GET /v1/models` and `POST /v1/chat/completions` (non-streaming).**
+  Off by default: `[gateway.http] chat_completions = true` (restart to apply) lets any
+  OpenAI client drive an agent with the gateway token. `model` names an agent
+  (`agentos`, `agentos/<agent_id>`), never a provider model; the session is the
+  `X-AgentOS-Session-Key` header (only a session this API keeps,
+  `agent:<agent_id>:openai-<name>`; never the operator's, a channel, subagent or cron
+  session), else an HMAC of the OpenAI `user` keyed with a
+  per-gateway secret (kept on the sandbox's sensitive-path floor), else a throwaway
+  session deleted when
+  the request ends on any path (client disconnect and timeout cancel the turn, a failed
+  delete is retried, startup sweeps what a restart left; such a turn writes no memory,
+  and its background processes end with the session). A turn started here is never the
+  operator's: it runs unattended under its own `api` caller kind, reaches only its own
+  session, its subagents and its own background processes, schedules no cron job and
+  starts no ACP harness, a host command that needs approval is refused instead of
+  waiting, and approvals, setup changes and trades still wait for you. Its subagents
+  and a turn that reports back to its session after the request ended are held to the
+  same limits. An agent's token,
+  its own process (Linux) and any local caller while an agent's shell runs are refused
+  with `403`. Bodies are capped at `max_body_bytes` (20 MiB, chunked too) and
+  must arrive within `read_timeout_s` (60 s); at most `max_concurrent_completions` (8)
+  requests whose body has arrived are in flight at once, and as many bodies may be
+  uploading, then `429`; errors use OpenAI's shape with keys and
+  local paths removed. With `auth.mode = "none"` the gateway refuses to start the
+  endpoints unless it is loopback-only with no `public_origin`. `stream: true` answers
+  `400` until streaming lands, as do `n` other than 1, JSON `response_format`, `tools`,
+  `tool_choice` / `function_call` and `logprobs`; sampling and length parameters are ignored. See
+  [HTTP API → OpenAI-compatible endpoints](docs/http-api.md#openai-compatible-endpoints)
+  ([#3700](https://github.com/use-agent-os/agent-os/issues/3700)).
 - **Usage per day.** The gateway now records every billed model call with its time,
   session, agent, model, tokens and cost in `~/.agentos/state/usage.db` (chat,
   subagent and scheduled turns and CLI-backed providers alike), written on a

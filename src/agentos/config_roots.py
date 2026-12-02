@@ -70,6 +70,9 @@ OPERATOR_ONLY_CONFIG_ROOTS: tuple[str, ...] = (
     "control_ui.allowed_origins",
     "gateway.bind",
     "gateway.public_origin",
+    # The OpenAI-compatible endpoints: a second way in that runs any agent's
+    # turns on the gateway token, and its body and read limits.
+    "gateway.http",
     # Where the wallets' ledger, sessions and the pid lock live.
     "state_dir",
     # Where traces (and their headers) are shipped.
@@ -166,6 +169,9 @@ UNBOUND_REFUSED_CONFIG_ROOTS: tuple[str, ...] = (
     "setup",
     # Whether your own direct message runs host commands, and whether it asks first.
     "permissions.owner_dm_mode",
+    # Whether the OpenAI-compatible endpoints answer: no console control writes it,
+    # and a caller holding only the gateway token (unbound) must not open them.
+    "gateway.http",
 )
 
 #: Roots an agent may only change through a setup proposal, refused to *every*

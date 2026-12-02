@@ -30,7 +30,8 @@ from agentos.gateway.acp_wiring import acp_config_of, acp_state_dir
 from agentos.gateway.approval_custody import note_child_requester
 from agentos.session.keys import build_acp_session_key, is_acp_key, parse_agent_id
 from agentos.tools import output_schema as output_schema_mod
-from agentos.tools.types import SafeToolError, ToolError, current_tool_context
+from agentos.tools.authority import api_restricted
+from agentos.tools.types import SafeToolError, ToolContext, ToolError, current_tool_context
 
 log = structlog.get_logger("agentos.tools.acp_spawn")
 
@@ -90,11 +91,16 @@ def check_spawn_allowed(acp_config: Any, agent_id: str, *, requester_ctx: Any) -
     if refusal is not None:
         # The policy module already refused a requester without host tools
         # ("restricted_requester") or with its own confinement; what is left
-        # here is a turn whose commands run under the sandbox.
+        # here is an OpenAI-compatible API turn (or work it started), or a
+        # turn whose commands run under the sandbox.
         raise AcpAgentNotAllowedError(
             f"ACP harness sessions run on the host with their own file and shell tools: {refusal}",
             agent_id=normalize_agent_id(agent_id),
-            reason="sandboxed_requester",
+            reason=(
+                "api_requester"
+                if isinstance(requester_ctx, ToolContext) and api_restricted(requester_ctx)
+                else "sandboxed_requester"
+            ),
         )
 
 
@@ -102,18 +108,21 @@ def acp_drive_refusal(ctx: Any) -> str | None:
     """Why *ctx* may not start or drive an ACP harness, or ``None`` when it may.
 
     A harness runs on the host with its own shell and file tools, and none of
-    our confinement reaches it. So a turn that is confined itself (its commands
-    run under the sandbox, or it has workspace lockdown or write-deny globs),
-    that inherited such confinement, or whose tool policy withholds a shell or
-    file writes, cannot use one. Every route into a harness session (spawn,
-    ``sessions_send``, ``subagents steer``) checks this.
+    our confinement reaches it. So an OpenAI-compatible API turn and the work
+    it started (:func:`agentos.tools.authority.api_restricted`), a turn that is
+    confined itself (its commands run under the sandbox, or it has workspace
+    lockdown or write-deny globs), that inherited such confinement, or whose
+    tool policy withholds a shell or file writes, cannot use one. Every route
+    into a harness session (spawn, ``sessions_send``, ``subagents steer``)
+    checks this.
     """
     from agentos.acp.policy import requester_confined, requester_lacks_host_tools
     from agentos.tools.authority import turn_sandboxed
-    from agentos.tools.types import ToolContext
 
     if ctx is None:
         return None
+    if isinstance(ctx, ToolContext) and api_restricted(ctx):
+        return "an OpenAI-compatible API turn, and the work it started, cannot use one."
     if requester_lacks_host_tools(ctx):
         return "this context's tool policy withholds a shell or file writes."
     if requester_confined(ctx) or (isinstance(ctx, ToolContext) and turn_sandboxed(ctx)):

@@ -1156,6 +1156,23 @@ class SessionStorage:
             rows = await cur.fetchall()
         return [SessionNode(**_deserialize_row(dict(r))) for r in rows]
 
+    async def list_sessions_by_key_glob(
+        self, pattern: str, *, after: str = "", limit: int = 500
+    ) -> list[SessionNode]:
+        """Sessions whose key matches the SQL ``GLOB`` *pattern* (case-sensitive).
+
+        Ordered by key, starting after *after*: pass the last key of one page
+        to get the next, which stays correct while rows of earlier pages are
+        deleted.
+        """
+        sql = (
+            "SELECT * FROM sessions WHERE session_key GLOB ? AND session_key > ? "
+            "ORDER BY session_key ASC LIMIT ?"
+        )
+        async with self.conn.execute(sql, (pattern, after, limit)) as cur:
+            rows = await cur.fetchall()
+        return [SessionNode(**_deserialize_row(dict(r))) for r in rows]
+
     async def list_running_spawned_sessions(
         self, *, updated_since_ms: int, limit: int = 500
     ) -> list[SessionNode]:
