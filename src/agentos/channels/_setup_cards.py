@@ -198,7 +198,7 @@ def created_agents_line(view: dict[str, Any]) -> str | None:
     """
     if view.get("status") != "applied" or view.get("kind") == "revert":
         return None
-    from agentos.agents.setup_ops import created_agent_ids
+    from agentos.gateway.setup_changes import created_agent_ids
 
     created = created_agent_ids(view.get("changes") or [])
     if not created:

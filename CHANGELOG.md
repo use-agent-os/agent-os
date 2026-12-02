@@ -6,6 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+- **Your chat gets a subagent's result once, also when it ends before its parent yields
+  ([#4149](https://github.com/use-agent-os/agent-os/issues/4149)).** A subagent that
+  ended while the turn that started it was still running (it failed at once, or the
+  parent's model was slow to call `sessions_yield`) sent `Subagent <name> completed …`
+  and then the parent answered too. That line now waits for the turn to end and is sent
+  only when the turn did not yield to it. A wake turn that succeeds with no text, and a
+  wake given up on after 30 minutes, now tell the chat once, in the fixed "could not be
+  written" words, instead of nothing. Two helpers of one agent are numbered in the line
+  (`Subagent Launch Lead #2 …`). `/abort` replies `Turn aborted. Also stopped 2 subagent
+  runs started from this chat.` / `Stopped 6 subagent runs started from this chat.`. A
+  scheduled run's failure text names the subagents' agents, not their session keys. A
+  restart-recovery wake hold that no recovery will settle is sent by the next boot, and
+  a stopped subagent's report that arrives after its parent's chat was reset stays out
+  of the new conversation.
+
+### Changed
+- **One rule for every CLI confirmation prompt.** `sessions delete`, `agents delete`,
+  `agents team create`, `projects delete`, `checkpoints restore`, `env get --reveal`,
+  `env unset` and `wallet remove` now behave like `cron run`: off a terminal (a script,
+  `echo y | ...`) they exit 2 and name the skip flag instead of reading a piped answer,
+  and with `--json` they need that flag (`env get --reveal --json` and `env unset --json`
+  used to skip the question; pass `--yes`). Git Bash and other mintty terminals on
+  Windows count as a terminal.
+
 ## [2026.12.2] - 2026-12-02
 
 ### Security
