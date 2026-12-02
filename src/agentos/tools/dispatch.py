@@ -79,6 +79,7 @@ from agentos.tools.argument_admission import (
 )
 from agentos.tools.envelope import build_tool_failure_envelope
 from agentos.tools.policy import DispatchInput, finalize, run_chain_with_emit
+from agentos.tools.refusals import note_result as note_refused_result
 from agentos.tools.registry import ToolRegistry
 from agentos.tools.tool_name_resolution import resolve_tool_name
 from agentos.tools.types import (
@@ -1005,6 +1006,7 @@ def build_tool_handler(
         if not decision.allowed:
             if decision.envelope is None:
                 raise RuntimeError("PolicyCheck returned a denial without an envelope")
+            note_refused_result(effective_ctx, tool_call.tool_name, decision.envelope)
             return await _settle(decision.envelope)
 
         # 5. Handler dispatch inside the request-scoped contextvar.
@@ -1087,6 +1089,7 @@ def build_tool_handler(
         # Reached only when no exception is propagating (CancelledError
         # re-raises above), so finalize has always run by this point.
         assert settled_result is not None
+        note_refused_result(effective_ctx, tool_call.tool_name, settled_result)
         return settled_result
 
     return _handler

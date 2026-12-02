@@ -78,6 +78,14 @@ describe('subagent status mapping', () => {
       endedAt: 1796014143000,
       durationMs: 133_000,
     })
+    // Tool calls the child was refused ride along; a row without any has no key.
+    expect(
+      childFromWire({
+        key: 'agent:main:subagent:y',
+        status: 'done',
+        blocked_tools: [{ tool: 'write_file', reason: 'unattended' }, { reason: 'no tool' }],
+      }).refused,
+    ).toEqual([{ tool: 'write_file', reason: 'unattended' }])
     expect(childFromWire({ key: 'agent:main:subagent:x', status: 'done' }).label).toBe(
       'subagent · x',
     )

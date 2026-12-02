@@ -27,6 +27,7 @@ export const webSession = defineNamespace('webSession', {
   sessionSubagentsFromList: 'Listed from recent sessions: this gateway can’t list children.',
   sessionSubagentRow: '{label}, {status}, {duration}. Open session',
   sessionSubagentRowQueued: '{label}, {status}. Open session',
+  sessionSubagentRefused: '{count} refused',
   sessionStatusQueued: 'Queued',
   sessionStatusRunning: 'Running',
   sessionStatusDone: 'Done',

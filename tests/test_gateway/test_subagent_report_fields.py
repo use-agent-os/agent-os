@@ -1,0 +1,124 @@
+"""A completion says which tool calls a child was refused and where a harness left its work."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+from agentos.gateway.subagent_announce import (
+    _announce_to_parent_channel,
+    _format_parent_wake_message,
+    _report_fields,
+    blocked_tools_line,
+    format_run_results,
+    worktree_lines,
+)
+from agentos.tools import refusals
+
+REFUSED = {"tool": "write_file", "reason": "requires human approval, but this run is unattended"}
+REPORT = {
+    "path": "/srv/state/acp/worktrees/abc/acp-1",
+    "branch": "acp-1",
+    "base_ref": "HEAD",
+    "repo_root": "/srv/project",
+    "commits": 2,
+    "diff_stat": "3 files changed, 10 insertions(+), 2 deletions(-)",
+    "uncommitted": 1,
+    "merge_command": "git -C /srv/project merge acp-1",
+}
+
+
+def _payload(**extra: Any) -> dict[str, Any]:
+    return {
+        "type": "subagent_completion",
+        "child_session_key": "agent:researcher:subagent:c1",
+        "agent_id": "researcher",
+        "status": "succeeded",
+        "result": {"text": "all done"},
+        **extra,
+    }
+
+
+def test_a_run_result_names_the_refused_tools_and_the_worktree() -> None:
+    plain = format_run_results([_payload()])
+    told = format_run_results(
+        [_payload(blocked_tools=[REFUSED, {"tool": "cron", "agent": "tester"}], worktree=REPORT)]
+    )
+
+    assert plain.startswith("[Subagents: 1/1 succeeded. Subagent outputs")
+    assert "refused" not in plain and "worktree" not in plain
+    assert told.startswith("[Subagents: 1/1 succeeded, 1 of them refused tool calls")
+    assert (
+        "[refused_tools: write_file (requires human approval, but this run is unattended); "
+        "tester: cron]" in told
+    )
+    assert "[worktree=/srv/state/acp/worktrees/abc/acp-1 branch=acp-1 base=HEAD]" in told
+    assert "[changes=3 files changed, 10 insertions(+), 2 deletions(-); 2 commit(s)" in told
+    assert "[merge_with=git -C /srv/project merge acp-1 (nothing is merged for you)]" in told
+
+
+def test_a_wake_without_refusals_reads_as_before() -> None:
+    wake = _format_parent_wake_message("t1", [_payload()])
+
+    assert "Subagents: 1/1 succeeded\n" in wake
+    assert wake.endswith("Mention failed or timed-out children explicitly.")
+    assert blocked_tools_line(_payload()) is None and worktree_lines(_payload()) == []
+
+
+def test_a_clean_worktree_says_no_changes_and_no_uncommitted_line() -> None:
+    lines = worktree_lines(
+        _payload(worktree={**REPORT, "commits": 0, "diff_stat": "", "uncommitted": 0})
+    )
+
+    assert lines[1] == "changes=no changes"
+    assert not any(line.startswith("uncommitted=") for line in lines)
+
+
+def test_a_malformed_record_is_ignored() -> None:
+    odd = _payload(blocked_tools=["write_file", {"reason": "no tool"}, 3], worktree="x")
+
+    assert blocked_tools_line(odd) is None and worktree_lines(odd) == []
+
+
+def test_a_row_read_before_the_childs_own_report_still_has_its_refusals() -> None:
+    key = "agent:researcher:subagent:early"
+    row = SimpleNamespace(session_key=key, origin={"kind": "subagent"})
+    refusals.note_refusal(key, "write_file", REFUSED["reason"])
+    try:
+        assert _report_fields(row) == {"blocked_tools": [REFUSED]}
+    finally:
+        assert refusals.take_refusals(key) == [REFUSED]
+    assert _report_fields(row) == {}
+
+
+async def test_the_chat_notice_lists_the_refused_tools() -> None:
+    sent: list[Any] = []
+
+    class _Adapter:
+        async def send(self, message: Any) -> None:
+            sent.append(message)
+
+    parent = SimpleNamespace(last_channel="tg", last_to="42", last_thread_id=None)
+    manager = SimpleNamespace(get=lambda name: _Adapter() if name == "tg" else None)
+
+    await _announce_to_parent_channel(
+        _payload(blocked_tools=[REFUSED]), parent=parent, channel_manager=manager
+    )
+    await _announce_to_parent_channel(_payload(), parent=parent, channel_manager=manager)
+
+    assert "Refused tool calls: write_file (requires human approval" in sent[0].content
+    assert "Refused" not in sent[1].content
+
+
+def test_refusals_are_bounded_and_deduplicated() -> None:
+    key = "agent:researcher:subagent:many"
+    try:
+        for index in range(refusals.MAX_PER_SESSION + 5):
+            refusals.note_refusal(key, f"tool_{index}", "x" * 1000)
+        refusals.note_refusal(key, "tool_0", "x" * 1000)
+        kept = refusals.peek_refusals(key)
+        assert len(kept) == refusals.MAX_PER_SESSION
+        assert all(len(entry["reason"]) <= 300 for entry in kept)
+    finally:
+        refusals.take_refusals(key)
+    assert refusals.peek_refusals(key) == []

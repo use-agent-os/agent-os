@@ -12,12 +12,14 @@ import pytest
 from agentos.acp.worktree import (
     WorktreeDirtyError,
     WorktreeError,
+    _shell_quote,
     create_worktree,
     find_worktree,
     list_worktrees,
     remove_worktree,
     repo_fingerprint,
     validate_worktree_name,
+    worktree_report,
     worktrees_root,
 )
 
@@ -182,3 +184,62 @@ async def test_failed_spawn_removes_its_worktree(repo: Path, tmp_path: Path) -> 
             sessions_tool._resolve_subagent_policy = original  # type: ignore[assignment]
         assert list_worktrees(worktrees_root(tmp_path / "state" / "acp")) == []
         assert _git(repo, "branch", "--list", "gone") == ""
+
+
+# ── What a harness left behind (worktree_report) ─────────────────────────────
+
+
+async def test_report_counts_commits_edits_and_uncommitted_files(
+    repo: Path, tmp_path: Path
+) -> None:
+    info = await create_worktree(repo, name="acp-1", root=worktrees_root(tmp_path / "state"))
+    path = Path(info.path)
+
+    clean = await worktree_report(info.to_dict())
+    assert clean is not None
+    assert (clean["commits"], clean["diff_stat"], clean["uncommitted"]) == (0, "", 0)
+
+    (path / "a.txt").write_text("a\nb\n")
+    _git(path, "commit", "-q", "-am", "edit")
+    (path / "a.txt").write_text("a\nb\nc\n")
+    (path / "new.txt").write_text("n\n")
+    report = await worktree_report(info.to_dict())
+
+    assert report is not None
+    assert report["path"] == info.path and report["branch"] == "acp-1"
+    assert report["commits"] == 1 and report["uncommitted"] == 2
+    # Committed and uncommitted edits of tracked files, since the branch left main.
+    assert report["diff_stat"] == "1 file changed, 2 insertions(+)"
+    assert report["merge_command"] == f"git -C {_shell_quote(info.repo_root)} merge acp-1"
+    _git(repo, "merge", "-q", "acp-1")  # the command's own arguments work
+    _git(repo, "reset", "-q", "--hard", "HEAD~1")
+    # The main checkout moving on does not change what the branch added.
+    (repo / "main.txt").write_text("m\n")
+    _git(repo, "add", "main.txt")
+    _git(repo, "commit", "-q", "-m", "main moves")
+    later = await worktree_report(info.to_dict())
+    assert later is not None and later["commits"] == 1
+    assert later["diff_stat"] == "1 file changed, 2 insertions(+)"
+
+
+async def test_report_quotes_a_path_with_a_space_and_skips_a_removed_worktree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for key, value in _GIT_ENV.items():
+        monkeypatch.setenv(key, value)
+    spaced = tmp_path / "my repo"
+    spaced.mkdir()
+    _git(spaced, "init", "-q", "-b", "main")
+    (spaced / "a.txt").write_text("a\n")
+    _git(spaced, "add", "a.txt")
+    _git(spaced, "commit", "-q", "-m", "init")
+    info = await create_worktree(spaced, name="acp-2", root=worktrees_root(tmp_path / "state"))
+
+    report = await worktree_report(info.to_dict())
+    assert report is not None
+    quoted = report["merge_command"].removeprefix("git -C ").removesuffix(" merge acp-2")
+    assert quoted != info.repo_root and info.repo_root in quoted  # quoted as one argument
+
+    await remove_worktree(info, force=True, delete_branch=True)
+    assert await worktree_report(info.to_dict()) is None
+    assert await worktree_report({"path": 3}) is None

@@ -288,6 +288,38 @@ describe('subagent completion card', () => {
     )
   })
 
+  it('says which tool calls the child was refused and where a harness left its work', async () => {
+    const completion = JSON.stringify({
+      type: 'subagent_completion',
+      child_session_key: 'agent:researcher:acp:a1b2c3d4',
+      status: 'succeeded',
+      result: 'Fixed.',
+      blocked_tools: [
+        { tool: 'write_file', reason: 'this run is unattended' },
+        { tool: 'cron', agent: 'tester' },
+      ],
+      worktree: {
+        path: '/srv/state/acp/worktrees/abc/acp-a1b2c3d4',
+        branch: 'acp-a1b2c3d4',
+        diff_stat: '1 file changed, 1 insertion(+), 1 deletion(-)',
+      },
+    })
+    await openChat(
+      chatRpc([userRow('u1', 'go'), { ...assistantRow('a1', completion), role: 'system' }]),
+    )
+    expect(
+      await screen.findByText(
+        'Refused tool calls: write_file (this run is unattended); tester: cron',
+      ),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'Worktree /srv/state/acp/worktrees/abc/acp-a1b2c3d4 · branch acp-a1b2c3d4 · ' +
+          '1 file changed, 1 insertion(+), 1 deletion(-)',
+      ),
+    ).toBeInTheDocument()
+  })
+
   it('has no link when the completion does not name the child', async () => {
     const completion = JSON.stringify({ type: 'subagent_completion', status: 'failed' })
     await openChat(

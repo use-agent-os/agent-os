@@ -52,6 +52,7 @@ from agentos.acp.types import (
     AcpTurnResult,
     AcpUsage,
 )
+from agentos.acp.worktree import WORKTREE_REPORT_ORIGIN_KEY, worktree_report
 from agentos.engine import types as engine_types
 
 log = structlog.get_logger("agentos.gateway.acp_dispatch")
@@ -266,6 +267,13 @@ async def _write_turn(
         stop_reason="cancelled" if error_code == CANCELLED_CODE else None,
         stopped_by=stopped_by if error_code == CANCELLED_CODE else None,
     )
+    worktree = origin.get("worktree")
+    if isinstance(worktree, dict):
+        # What the turn left there, for the completion its parent reads.
+        with contextlib.suppress(Exception):
+            report = await worktree_report(worktree)
+            if report is not None:
+                origin[WORKTREE_REPORT_ORIGIN_KEY] = report
     fields: dict[str, Any] = {"origin": origin}
     if result is not None:
         fields.update(usage_update_fields(row, result.usage, turn_cost=turn_cost))

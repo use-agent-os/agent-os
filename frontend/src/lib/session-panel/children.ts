@@ -40,6 +40,8 @@ export interface ChildRowWire {
   ended_at?: number | null
   /** Started to ended (or to the gateway's now while running). */
   duration_ms?: number | null
+  /** Tool calls the child was refused; absent when none. */
+  blocked_tools?: { tool?: string | null; reason?: string | null }[] | null
 }
 
 export interface ChildrenPageWire {
@@ -64,6 +66,20 @@ export interface SubagentChild {
   endedAt: number | null
   /** The gateway's own duration, for a finished child. */
   durationMs: number | null
+  /** Tool calls the child was refused (its status alone reads "done"); absent when none. */
+  refused?: readonly RefusedTool[]
+}
+
+export interface RefusedTool {
+  tool: string
+  reason: string
+}
+
+function refusedTools(raw: ChildRowWire['blocked_tools']): RefusedTool[] {
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter((item) => item && typeof item.tool === 'string' && item.tool)
+    .map((item) => ({ tool: plain(String(item.tool)), reason: plain(String(item.reason ?? '')) }))
 }
 
 /** The gateway's task and session states, folded into the five a row shows. */
@@ -114,7 +130,9 @@ function duration(value: unknown): number | null {
 export function childFromWire(row: ChildRowWire): SubagentChild {
   const status = subagentStatus(row.status ?? row.task_status)
   const task = String(row.task_status ?? '').toLowerCase()
+  const refused = refusedTools(row.blocked_tools)
   return {
+    ...(refused.length ? { refused } : {}),
     key: row.key,
     agentId: String(row.agent_id ?? ''),
     agentName: plain(String(row.agent_name ?? '')).trim() || null,

@@ -19,6 +19,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import re
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -45,14 +49,19 @@ from agentos.application import approval_delivery
 from agentos.application.approval_queue import get_approval_queue, reset_approval_queue
 from agentos.gateway.approval_channel_relay import ChannelApprovalRelay
 from agentos.gateway.routing import build_subagent_route_envelope, tool_context_from_envelope
+from agentos.gateway.rpc_session_children import child_row
 from agentos.sandbox.config import SandboxSettings
 from agentos.sandbox.integration import configure_runtime, reset_runtime
+from agentos.tool_boundary import ToolCall
 from agentos.tools.authority import (
     authority_from_context,
     inherited_elevation,
     stored_metadata,
 )
 from agentos.tools.builtin import filesystem, patch, shell
+from agentos.tools.dispatch import build_tool_handler
+from agentos.tools.refusals import refusal_of
+from agentos.tools.registry import get_default_registry
 from agentos.tools.types import ToolContext
 
 TOOLS.update(
@@ -85,6 +94,9 @@ def _project(ops: Ops, *, elsewhere: bool = False) -> Path:
     subagent of a scheduled run is the job's own agent, here ``main``)."""
     project = ops.rig.tmp / "elsewhere" if elsewhere else ops.rig.workspace
     project.mkdir(exist_ok=True)
+    # Each team member's own folder is beside your project, not inside it.
+    for agent in ("coordinator", "researcher", "tester"):
+        ops.rig.workspace.with_name(f"{ops.rig.workspace.name}-{agent}").mkdir(exist_ok=True)
     (project / "calc.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
     (project / "old.log").write_text("x\n", encoding="utf-8")
     return project
@@ -108,12 +120,22 @@ async def _dev_work(project: Path) -> dict[str, str]:
     }
 
 
-def _done(project: Path) -> dict[str, bool]:
+def _rm_ran(project: Path, out: str) -> bool:
+    """Whether the warned ``rm`` was let through to the shell.
+
+    Where the host shell has ``rm`` the file is gone; elsewhere (Windows) the
+    command still reached the shell, which is what the gate decides."""
+    if sys.platform != "win32":
+        return not (project / "old.log").exists()
+    return not out.startswith("ERROR") and '"status": "approval' not in out
+
+
+def _done(project: Path, results: dict[str, str]) -> dict[str, bool]:
     return {
         "write_file": (project / "test_calc.py").exists(),
         "edit_file": "a + b" in (project / "calc.py").read_text(encoding="utf-8"),
         "apply_patch": (project / "notes.txt").exists(),
-        "rm": not (project / "old.log").exists(),
+        "rm": _rm_ran(project, results["rm"]),
     }
 
 
@@ -132,7 +154,7 @@ async def test_a_specialist_you_started_edits_the_project_and_runs_warned_comman
         results = await _dev_work(project)
 
     assert not any(out.startswith("ERROR") for out in results.values()), results
-    assert _done(project) == dict.fromkeys(results, True)
+    assert _done(project, results) == dict.fromkeys(results, True)
     assert get_approval_queue().list_pending("exec") == []
 
 
@@ -152,7 +174,7 @@ async def test_a_chain_you_did_not_start_is_refused_the_same_work(
     # A scheduled run's surface never had apply_patch; the others are refused the path.
     refused_patch = "not offered" if who == "a-scheduled-run" else "resolves outside patch root"
     assert refused_patch in results["apply_patch"]
-    assert _done(project) == dict.fromkeys(results, False)
+    assert _done(project, results) == dict.fromkeys(results, False)
     assert get_approval_queue().list_pending("exec") == []
 
 
@@ -274,7 +296,7 @@ async def test_a_warned_command_from_your_dms_team_asks_you_there_and_runs_once_
             get_approval_queue().resolve(row["id"], True, resolved_by="operator")
             out = await running
 
-        assert not out.startswith("ERROR") and not (project / "old.log").exists()
+        assert not out.startswith("ERROR") and _rm_ran(project, out)
     finally:
         approval_delivery.unregister_listener(relay)
         approval_delivery.set_lineage_resolver(None)
@@ -309,7 +331,7 @@ async def test_bypass_in_your_dm_runs_its_teams_warned_commands_unasked(
     with acting(researcher):
         results = await _dev_work(project)
 
-    assert _done(project) == dict.fromkeys(results, True)
+    assert _done(project, results) == dict.fromkeys(results, True)
     assert get_approval_queue().list_pending("exec") == []
 
 
@@ -371,9 +393,10 @@ async def test_the_subagent_of_a_job_you_elevated_runs_at_the_jobs_elevation(ops
 
     assert seen["job"].elevated == "bypass" and seen["helper"].elevated == "bypass"
     # An elevated job's surface is a shell and file writes (no apply_patch).
-    results = {k: v for k, v in seen["results"].items() if k != "apply_patch"}
+    results = seen["results"]
+    assert "not offered" in results.pop("apply_patch")
     assert not any(out.startswith("ERROR") for out in results.values()), results
-    assert _done(project) == {**dict.fromkeys(results, True), "apply_patch": False}
+    assert _done(project, results) == {**dict.fromkeys(results, True), "apply_patch": False}
     # Once the run is over its token is dead: a late turn there is not elevated.
     assert inherited_elevation(seen["helper"]) is None
 
@@ -387,4 +410,403 @@ async def test_the_subagent_of_a_job_you_did_not_elevate_is_refused(ops: Ops) ->
     results = seen["results"]
     # A delegating job without elevation has no shell or file tools to hand on.
     assert all(out.startswith("ERROR") for out in results.values()), results
-    assert _done(project) == dict.fromkeys(results, False)
+    assert _done(project, results) == dict.fromkeys(results, False)
+
+
+# ── 2. A managed worktree of your project, for the team and for a granted job ─
+
+
+def _git(path: Path, *args: str) -> str:
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.invalid",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.invalid",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }
+    done = subprocess.run(
+        ["git", *args], cwd=path, env=env, check=True, capture_output=True, text=True
+    )
+    return done.stdout
+
+
+def _git_project(ops: Ops) -> Path:
+    """Your project as a git checkout: the main agent's workspace."""
+    project = _project(ops)
+    _git(project, "init", "-q", "-b", "main")
+    _git(project, "add", "calc.py")
+    _git(project, "commit", "-q", "-m", "init")
+    return project
+
+
+def _worktrees(ops: Ops) -> Path:
+    return Path(os.path.realpath(ops.rig.tmp / "state" / "acp" / "worktrees"))
+
+
+async def _spawn_harness(**kwargs: Any) -> str:
+    return await call(
+        "sessions_spawn", runtime="acp", acp_agent="claude", task="fix the bug", **kwargs
+    )
+
+
+@pytest.mark.parametrize("cwd", ["omitted", "the-project"])
+async def test_a_specialist_starts_a_harness_in_a_worktree_of_your_project(
+    ops: Ops, cwd: str
+) -> None:
+    project = _git_project(ops)
+    _, researcher = await ops.start(console(ops), "coordinator", "researcher")
+    assert not (Path(str(researcher.workspace_dir)) / ".git").exists()
+
+    with acting(researcher):
+        spawned = ok(
+            await _spawn_harness(
+                worktree=True, **({"cwd": str(project)} if cwd == "the-project" else {})
+            )
+        )
+
+    # A checkout of its own under the managed worktrees, on its own branch.
+    assert Path(spawned["cwd"]).is_relative_to(_worktrees(ops))
+    assert spawned["worktree"]["branch"].startswith("acp-")
+    assert (Path(spawned["cwd"]) / "calc.py").is_file()
+    assert _git(project, "status", "--porcelain", "--untracked-files=no") == ""
+
+
+async def test_a_specialists_harness_never_works_in_the_checkout_itself(ops: Ops) -> None:
+    project = _git_project(ops)
+    _, researcher = await ops.start(console(ops), "coordinator", "researcher")
+
+    with acting(researcher):
+        refused = await _spawn_harness(cwd=str(project))
+        elsewhere = await _spawn_harness(cwd=str(ops.rig.tmp), worktree=True)
+
+    assert "ACP_WORKTREE_REQUIRED" in refused and "worktree=true" in refused
+    # Any other directory still needs [acp] allowed_cwds, worktree or not.
+    assert "ACP_CWD_NOT_ALLOWED" in elsewhere
+    assert ops.harness.calls == []
+
+
+@pytest.mark.parametrize("who", ["a-strangers-dm", "an-api-turn", "an-agents-connection"])
+async def test_a_chain_you_did_not_start_gets_no_worktree_of_your_project(
+    ops: Ops, who: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _git_project(ops)
+    # The one way such a chain's harness starts at all: you set its agent to approve-all.
+    ops.rig.config.acp.agent_permission_modes = {"coordinator": "approve-all"}
+    child = await _chain_you_did_not_start(ops, who, monkeypatch)
+
+    with acting(child):
+        named = await _spawn_harness(cwd=str(project), worktree=True)
+        default = await _spawn_harness(worktree=True)
+
+    if who == "an-api-turn":
+        assert "an OpenAI-compatible API turn" in named
+    else:
+        assert "ACP_CWD_NOT_ALLOWED" in named
+        # Its own role folder is no git checkout, and nothing else is offered.
+        assert "ACP_WORKTREE_FAILED" in default and "Not inside a git repository" in default
+    assert ops.harness.calls == [] and not _worktrees(ops).exists()
+
+
+async def _run_team_job(ops: Ops, tool_policy: dict[str, Any]) -> dict[str, Any]:
+    """A job for the coordinator, created at your console and run by the real handler."""
+    seen: dict[str, Any] = {}
+
+    async def _job(ctx: ToolContext) -> str:
+        seen["spawn"] = await _spawn_harness(worktree=True)
+        if seen["spawn"].startswith("ERROR"):
+            return seen["spawn"]
+        return await call("sessions_yield")
+
+    ops.turns.plans["cron"] = _job
+    with acting(console(ops)):
+        added = ok(
+            await call(
+                "cron",
+                action="add",
+                schedule=SCHEDULE,
+                task="nightly fix",
+                job_kind="agent_turn",
+                agent_id="coordinator",
+                tool_policy=tool_policy,
+                delivery={"mode": "none"},
+            )
+        )
+        seen["run"] = await call(
+            "cron", action="run", job_id=added["job_id"], agent_id="coordinator"
+        )
+    assert "spawn" in seen, seen
+    return seen
+
+
+async def test_a_team_job_you_granted_a_harness_works_in_a_worktree_of_your_project(
+    ops: Ops,
+) -> None:
+    _git_project(ops)
+
+    seen = await _run_team_job(ops, {"acp": {"agents": ["claude"]}})
+
+    spawned = ok(seen["spawn"])
+    assert Path(spawned["cwd"]).is_relative_to(_worktrees(ops))
+    # The grant's mode when none is named: the harness may edit and run commands.
+    assert spawned["permission_mode"] == "approve-all"
+    assert "echo: fix the bug" in ok(seen["run"])["summary"]
+
+
+async def test_a_team_job_without_the_grant_starts_no_harness(ops: Ops) -> None:
+    _git_project(ops)
+
+    seen = await _run_team_job(ops, {"elevated": "bypass", "delegation": True})
+
+    assert "runtime='acp' is unavailable in a scheduled run" in seen["spawn"]
+    assert ops.harness.calls == [] and not _worktrees(ops).exists()
+
+
+# ── 3. A harness you started, in a managed worktree, does not ask ────────────
+
+
+async def _turn_mode(ops: Ops, spawned: dict[str, Any]) -> str | None:
+    row = await ops.rig.sessions.get_session(spawned["session_key"])
+    return ops.rig.manager.turn_permission_mode(spawned["session_key"], dict(row.origin))
+
+
+async def test_your_harness_in_a_managed_worktree_runs_approve_all(ops: Ops) -> None:
+    _git_project(ops)
+    assert ops.rig.config.acp.permission_mode == "ask"
+    (researcher,) = await ops.start(console(ops), "researcher")
+
+    with acting(console(ops)):
+        own = ok(await _spawn_harness(worktree=True))
+    with acting(researcher):
+        team = ok(await _spawn_harness(worktree=True))
+
+    for spawned in (own, team):
+        assert spawned["permission_mode"] == "approve-all"
+        assert await _turn_mode(ops, spawned) == "approve-all"
+
+
+async def test_your_harness_in_the_live_workspace_or_an_allowed_cwd_still_asks(ops: Ops) -> None:
+    _git_project(ops)
+
+    with acting(console(ops)):
+        live = ok(await _spawn_harness())
+        allowed = ok(await _spawn_harness(cwd=str(ops.repo)))
+
+    for spawned in (live, allowed):
+        assert spawned["permission_mode"] == "ask"
+        assert await _turn_mode(ops, spawned) == "ask"
+
+
+@pytest.mark.parametrize(
+    ("setting", "mode"),
+    [
+        ({"agent_permission_modes": {"main": "approve-reads"}}, "approve-reads"),
+        ({"agent_permission_modes": {"main": "ask"}}, "ask"),
+        ({"permission_mode": "deny-all"}, "deny-all"),
+        ({"owner_worktree_mode": "ask"}, "ask"),
+    ],
+    ids=["agent-entry", "agent-entry-ask", "gateway-deny-all", "owner-worktree-mode"],
+)
+async def test_your_own_settings_still_win_in_the_worktree(
+    ops: Ops, setting: dict[str, Any], mode: str
+) -> None:
+    _git_project(ops)
+    with acting(console(ops)):
+        spawned = ok(await _spawn_harness(worktree=True))
+    assert await _turn_mode(ops, spawned) == "approve-all"
+
+    # Changed after the session started: its next turn is held to it.
+    for name, value in setting.items():
+        setattr(ops.rig.config.acp, name, value)
+    assert await _turn_mode(ops, spawned) == mode
+
+    with acting(console(ops)):
+        fresh = await _spawn_harness(worktree=True)
+    assert mode == "deny-all" or ok(fresh)["permission_mode"] == mode
+
+
+async def test_a_follow_up_from_anyone_else_is_not_approve_all(
+    ops: Ops, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentos.tools.builtin.acp_spawn import harness_binding
+
+    _git_project(ops)
+    with acting(console(ops)):
+        spawned = ok(await _spawn_harness(worktree=True))
+    row = await ops.rig.sessions.get_session(spawned["session_key"])
+    origin = dict(row.origin)
+    assert origin["managed_worktree"] is True and origin["owner_root"]
+
+    stranger = await direct_message(ops, STRANGER, monkeypatch)
+    # What a follow-up writes on the row: its own sender, and no root of yours.
+    theirs = {**origin, **harness_binding(stranger, "main")}
+    assert theirs["owner_root"] is None
+    assert ops.rig.manager.turn_permission_mode(spawned["session_key"], theirs) == "ask"
+    # A reference nobody issued, and yours after a restart, count for nothing.
+    forged = {**origin, "owner_root": "0" * 64}
+    assert ops.rig.manager.turn_permission_mode(spawned["session_key"], forged) == "ask"
+    monkeypatch.setattr("agentos.tools.authority._ROOT_REFS", {})
+    assert ops.rig.manager.turn_permission_mode(spawned["session_key"], origin) == "ask"
+
+
+async def test_a_harness_nobody_of_yours_started_keeps_the_configured_mode(ops: Ops) -> None:
+    _git_project(ops)
+
+    # An agent turn that is no root of yours (the rig's default caller).
+    with acting(ops.rig.ctx()):
+        spawned = ok(await _spawn_harness(worktree=True))
+
+    assert spawned["permission_mode"] == "ask"
+    assert await _turn_mode(ops, spawned) == "ask"
+
+
+# ── 5. A child's report names the tools it was refused ───────────────────────
+
+
+async def _dispatch(ctx: ToolContext, tool: str, **arguments: Any) -> str:
+    """One tool call through the real dispatcher (policy chain, finalize, hooks)."""
+    handler = build_tool_handler(get_default_registry(), ctx)
+    result = await handler(ToolCall(tool_use_id="c1", tool_name=tool, arguments=arguments))
+    return str(result.content)
+
+
+async def test_a_refused_child_is_reported_up_the_chain(ops: Ops) -> None:
+    _project(ops)
+
+    async def _researcher(ctx: ToolContext) -> str:
+        # Not a subagent's tool, in any chain.
+        await _dispatch(ctx, "message", action="send", channel="tg", target="1", message="hi")
+        return "all done"
+
+    async def _coordinator(_ctx: ToolContext) -> str:
+        ok(await call("sessions_spawn", agent_id="researcher", task="fix it"))
+        return await call("sessions_yield")
+
+    ops.turns.plans["researcher"] = _researcher
+    ops.turns.plans["coordinator"] = _coordinator
+    (coordinator,) = await ops.start(console(ops), "coordinator")
+    await ops.settle(lambda: bool(ops.main_wakes))
+    researcher = next(k for k, p in ops.parents.items() if p == coordinator.session_key)
+
+    # The researcher "succeeded"; its completion says what did not happen.
+    refused = "message (Tool 'message' not available in this context.)"
+    to_coordinator = ops.turns.wakes[str(coordinator.session_key)][0]
+    assert "Subagents: 1/1 succeeded, 1 of them refused tool calls" in to_coordinator
+    assert f"refused_tools={refused}" in to_coordinator
+    # And the coordinator's own report carries it on to you, naming the agent.
+    to_root = ops.main_wakes[0]
+    assert f"refused_tools=researcher: {refused}" in to_root
+    assert "say which work did not happen" in to_root
+    # The Session tab's row for the child has it too.
+    row = await ops.rig.sessions.get_session(researcher)
+    assert row.origin["blocked_tools"] == [
+        {"tool": "message", "reason": "Tool 'message' not available in this context."}
+    ]
+    wire = child_row(SimpleNamespace(agent_registry=None), row, [])
+    assert wire["blocked_tools"] == row.origin["blocked_tools"]
+
+
+async def test_a_scheduled_runs_output_names_what_its_subagent_was_refused(ops: Ops) -> None:
+    project = _project(ops, elsewhere=True)
+
+    async def _job(_ctx: ToolContext) -> str:
+        ok(await call("sessions_spawn", agent_id="main", task="clean up"))
+        return await call("sessions_yield")
+
+    async def _helper(ctx: ToolContext) -> str:
+        return await _dispatch(ctx, "write_file", path=str(project / "fix.py"), content="x")
+
+    ops.turns.plans["cron"] = _job
+    ops.turns.plans["main"] = _helper
+    with acting(console(ops)):
+        added = ok(
+            await call(
+                "cron",
+                action="add",
+                schedule=SCHEDULE,
+                task="nightly",
+                job_kind="agent_turn",
+                tool_policy={"delegation": True},
+                delivery={"mode": "none"},
+            )
+        )
+        ran = ok(await call("cron", action="run", job_id=added["job_id"]))
+
+    assert "1/1 succeeded, 1 of them refused tool calls" in ran["summary"]
+    assert "refused_tools=write_file (" in ran["summary"]
+    assert not (project / "fix.py").exists()
+
+
+async def test_a_child_that_was_refused_nothing_reports_nothing(ops: Ops) -> None:
+    project = _project(ops)
+
+    async def _researcher(ctx: ToolContext) -> str:
+        out = await _dispatch(ctx, "write_file", path=str(project / "fix.py"), content="x")
+        assert "Written" in out, out
+        # A tool that fails for its own reasons is an error, not a refusal.
+        await _dispatch(ctx, "read_file", path=str(project / "missing.py"))
+        return "all done"
+
+    ops.turns.plans["researcher"] = _researcher
+    await ops.start(console(ops), "researcher")
+    await ops.settle(lambda: bool(ops.main_wakes))
+
+    assert "Subagents: 1/1 succeeded\n" in ops.main_wakes[0]
+    assert "refused_tools" not in ops.main_wakes[0]
+
+
+def test_only_refusals_count_as_refused() -> None:
+    def envelope(error_class: str, message: str) -> str:
+        return json.dumps({"status": "error", "error_class": error_class, "user_message": message})
+
+    assert refusal_of(envelope("PolicyDenied", "Tool 'cron' not available in this context."))
+    assert refusal_of(envelope("UnsupportedSurfaceError", "requires human approval"))
+    assert refusal_of(envelope("ToolError", "ACP_CWD_NOT_ALLOWED: cwd /srv/x is outside"))
+    assert refusal_of(envelope("FileNotFoundError", "No such file")) is None
+    assert refusal_of("Written 3 bytes") is None and refusal_of(None) is None
+
+
+# ── 7. A harness's completion says where its work is ─────────────────────────
+
+
+async def test_a_harness_completion_names_its_worktree_branch_changes_and_merge(
+    ops: Ops, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _git_project(ops)
+    start_turn = ops.harness.start_turn
+
+    async def _editing_turn(handle: Any, **kwargs: Any) -> Any:
+        # What a harness does: a committed fix and a file it left uncommitted.
+        cwd = Path(handle.cwd)
+        (cwd / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+        _git(cwd, "commit", "-q", "-am", "fix add")
+        (cwd / "test_calc.py").write_text("assert True\n", encoding="utf-8")
+        return await start_turn(handle, **kwargs)
+
+    monkeypatch.setattr(ops.harness, "start_turn", _editing_turn)
+    with acting(console(ops)):
+        spawned = ok(await _spawn_harness(worktree=True))
+        await call("sessions_yield")
+    await ops.settle(lambda: bool(ops.main_wakes))
+
+    wake = ops.main_wakes[0]
+    path, branch = spawned["worktree"]["path"], spawned["worktree"]["branch"]
+    assert f"worktree={path} branch={branch} base=HEAD" in wake
+    assert "changes=1 file changed, 1 insertion(+), 1 deletion(-); 1 commit(s)" in wake
+    assert "uncommitted=1 file(s): commit them in the worktree before merging" in wake
+    assert re.search(rf"merge_with=git -C \S.* merge {branch} \(nothing is merged for you\)", wake)
+    # Nothing was merged or removed: your checkout is as it was, and the command works.
+    assert "a - b" in (project / "calc.py").read_text(encoding="utf-8")
+    _git(project, "merge", "-q", branch)
+    assert "a + b" in (project / "calc.py").read_text(encoding="utf-8")
+
+
+async def test_a_harness_outside_a_worktree_reports_none(ops: Ops) -> None:
+    _git_project(ops)
+    with acting(console(ops)):
+        ok(await _spawn_harness())
+        await call("sessions_yield")
+    await ops.settle(lambda: bool(ops.main_wakes))
+
+    assert "worktree=" not in ops.main_wakes[0] and "merge_with=" not in ops.main_wakes[0]
