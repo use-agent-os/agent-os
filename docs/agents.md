@@ -335,17 +335,19 @@ main steers the coordinator meanwhile (`subagents steer`), that is a separate
 exchange in the coordinator's session; the team's result still arrives once,
 when the specialists are in.
 
-When the team hands coding work to harnesses over ACP, the default
-`[acp] permission_mode = "ask"` sends you a prompt for every action a harness
-asks permission for, reads included. For your own team, `approve-reads` is the low-noise mode: reads,
-searches, fetches and thinking go through, edits and commands still ask.
+When the team hands coding work to harnesses over ACP and you started the team
+yourself (at the console or in your own direct message), each harness's
+permission prompts come to you under the default `[acp] permission_mode = "ask"`,
+naming the specialist that asked. To let one agent's harnesses work without
+asking, give that agent its own mode; they then need `worktree=true` or a project
+under `[acp] allowed_cwds` (where they start, not a boundary). The mode applies to
+every chain that runs as that agent, including its channel bindings:
 
 ```sh
-agentos config set acp.permission_mode approve-reads
+agentos config set acp.agent_permission_modes '{ researcher = "approve-all" }'
 ```
 
-It applies to every harness on the gateway. See
-[ACP permission modes](acp-agents.md#permission-modes).
+See [Subagents and teams](acp-agents.md#subagents-and-teams).
 
 ### Delegation mode
 

@@ -29,9 +29,16 @@ from agentos.acp.types import AcpAgentNotAllowedError, AcpError
 from agentos.gateway.acp_wiring import acp_config_of, acp_state_dir
 from agentos.gateway.approval_custody import note_child_requester
 from agentos.session.keys import build_acp_session_key, is_acp_key, parse_agent_id
+from agentos.session.keys import normalize_agent_id as normalize_owner_agent_id
 from agentos.tools import output_schema as output_schema_mod
-from agentos.tools.authority import api_restricted
-from agentos.tools.types import SafeToolError, ToolContext, ToolError, current_tool_context
+from agentos.tools.authority import api_restricted, operator_root
+from agentos.tools.types import (
+    CallerKind,
+    SafeToolError,
+    ToolContext,
+    ToolError,
+    current_tool_context,
+)
 
 log = structlog.get_logger("agentos.tools.acp_spawn")
 
@@ -76,17 +83,33 @@ def _check_launch_rules(acp_config: Any, agent_id: str) -> None:
         raise AcpAgentNotAllowedError(f"ACP harness '{agent_id}' is not in [acp] allowed_agents")
 
 
-def check_spawn_allowed(acp_config: Any, agent_id: str, *, requester_ctx: Any) -> None:
+def check_spawn_allowed(
+    acp_config: Any,
+    agent_id: str,
+    *,
+    requester_ctx: Any,
+    permission_mode: str | None = None,
+    owner_agent: str | None = None,
+) -> None:
     """Apply ``agentos.acp.policy.check_spawn_allowed`` plus the gateway-side checks.
 
     The local launch rules run first (an unknown harness id is refused even
     if it is allow-listed), then the policy module, then the sandbox check the
     policy module cannot see (whether the turn's own commands run sandboxed).
+    A subagent in a chain you started yourself (``authority.operator_root``)
+    counts as attended: its harness's prompts come to you.
     """
     from agentos.acp.policy import check_spawn_allowed as policy_check_spawn_allowed
 
     _check_launch_rules(acp_config, agent_id)
-    policy_check_spawn_allowed(acp_config, agent_id, requester_ctx=requester_ctx)
+    policy_check_spawn_allowed(
+        acp_config,
+        agent_id,
+        requester_ctx=requester_ctx,
+        permission_mode=permission_mode,
+        attended=True if operator_root(requester_ctx) is not None else None,
+        owner_agent=owner_agent,
+    )
     refusal = acp_drive_refusal(requester_ctx)
     if refusal is not None:
         # The policy module already refused a requester without host tools
@@ -161,6 +184,37 @@ def allowed_cwd_roots(
             roots.append(_real(Path(os.path.expanduser(str(raw).strip()))))
     roots.append(_real(state_dir / "worktrees"))
     return roots
+
+
+def require_isolated_cwd(
+    *, acp_config: Any, owner_agent: str, permission_mode: str, cwd: Path, worktree: bool
+) -> None:
+    """Refuse an ``approve-all`` agent's spawn into a directory nobody set aside for it.
+
+    An agent whose ``[acp].agent_permission_modes`` entry is ``approve-all``
+    has harnesses that edit and run commands without asking, so they work in
+    a fresh managed worktree (``worktree=true``) or under an ``[acp]
+    allowed_cwds`` directory the owner listed, never the agent workspace.
+    """
+    from agentos.acp.policy import agent_permission_mode
+
+    if permission_mode != "approve-all" or worktree:
+        return
+    if agent_permission_mode(acp_config, owner_agent) != "approve-all":
+        return
+    roots = [
+        _real(Path(os.path.expanduser(str(raw).strip())))
+        for raw in getattr(acp_config, "allowed_cwds", None) or []
+        if raw and str(raw).strip()
+    ]
+    if any(_within(cwd, root) for root in roots):
+        return
+    raise ToolError(
+        f"ACP_WORKTREE_REQUIRED: agent {owner_agent!r}'s harnesses run with permission mode "
+        "'approve-all' ([acp].agent_permission_modes), so they edit files and run commands "
+        f"without asking. Spawn again with worktree=true (a managed git worktree of {cwd}) "
+        "or with a cwd under [acp].allowed_cwds."
+    )
 
 
 def resolve_spawn_cwd(
@@ -363,8 +417,10 @@ async def spawn_acp_session(
     worktree_base_ref: str | None = None,
     model: str | None = None,
     output_schema: dict[str, Any] | None = None,
+    permission_mode: str | None = None,
 ) -> str:
     from agentos.acp.manager import agent_display_name, get_acp_manager
+    from agentos.acp.policy import check_harness_mode, effective_permission_mode
     from agentos.gateway.routing import build_subagent_route_envelope
     from agentos.tools.builtin import sessions as sessions_tool
 
@@ -400,6 +456,7 @@ async def spawn_acp_session(
     owner_agent_id = (ctx.agent_id if ctx is not None else None) or parse_agent_id(
         parent_session_key
     )
+    owner_key = normalize_owner_agent_id(owner_agent_id)
 
     manager = get_acp_manager()
     if manager is None or not manager.available:
@@ -410,9 +467,24 @@ async def spawn_acp_session(
     if not harness:
         raise ToolError("acp_agent is required (no [acp] default_agent configured)")
     try:
-        check_spawn_allowed(acp_cfg, harness, requester_ctx=ctx)
+        # The owner's per-agent mode, or a stricter one the caller asked for; the
+        # spawn gate and the permission bridge both use this one value.
+        session_permission_mode = effective_permission_mode(
+            acp_cfg, permission_mode, owner_agent=owner_key
+        )
+        # A harness mode that may stop the harness asking needs approve-all.
+        check_harness_mode(harness, harness_mode, session_permission_mode)
+        check_spawn_allowed(
+            acp_cfg,
+            harness,
+            requester_ctx=ctx,
+            permission_mode=session_permission_mode,
+            owner_agent=owner_key,
+        )
     except AcpError as exc:
         raise ToolError(f"{exc.code}: {exc}") from exc
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
 
     session_mode = (mode or "oneshot").strip().lower()
     if session_mode not in _VALID_MODES:
@@ -428,6 +500,13 @@ async def spawn_acp_session(
     state_dir = acp_state_dir(gateway_config)
     resolved_cwd = resolve_spawn_cwd(
         cwd, workspace_dir=workspace_dir, acp_config=acp_cfg, state_dir=state_dir
+    )
+    require_isolated_cwd(
+        acp_config=acp_cfg,
+        owner_agent=owner_key,
+        permission_mode=session_permission_mode,
+        cwd=resolved_cwd,
+        worktree=bool(worktree),
     )
 
     resume_origin: dict[str, Any] | None = None
@@ -471,6 +550,10 @@ async def spawn_acp_session(
         "parent_session_key": parent_session_key,
         "parent_task_id": parent_task_id,
         "task": task,
+        # Kept on the row and bound at the start of every harness turn (after a
+        # restart too): the mode fixed now, and who answers the prompts.
+        "permission_mode": session_permission_mode,
+        **harness_binding(ctx, owner_key),
     }
     if harness_mode:
         origin["harness_mode"] = harness_mode
@@ -518,8 +601,9 @@ async def spawn_acp_session(
     # Who may answer the harness's approval prompts relayed to a group chat.
     note_child_requester(session_key, parent_session_key, ctx.requester if ctx else None)
     # The spawning turn's context decides whether an operator can answer the
-    # harness's permission prompts (cron / channel automation cannot).
-    manager.bind_permissions(session_key, requester_ctx=ctx)
+    # harness's permission prompts (cron / channel automation cannot); a subagent
+    # in a chain you started yourself sends them to you.
+    manager.bind_permissions_from_origin(session_key, origin)
     envelope = build_subagent_route_envelope(
         session_key=session_key,
         parent_session_key=parent_session_key,
@@ -550,6 +634,7 @@ async def spawn_acp_session(
         "cwd": str(resolved_cwd),
         "mode": session_mode,
         "harness_mode": harness_mode or None,
+        "permission_mode": session_permission_mode,
         "task_id": handle.task_id,
         "status": "queued",
         "spawn_depth": spawn_depth,
@@ -569,6 +654,32 @@ async def spawn_acp_session(
     payload["stop"] = f'subagents(action="kill", session_key="{session_key}")'
     await _load_subagents_tool()
     return json.dumps(payload)
+
+
+def harness_binding(ctx: Any, owner_agent: str) -> dict[str, Any]:
+    """Who answers a harness turn's permission prompts, as kept in the row's origin.
+
+    ``attended``: the sender is an operator's turn, or a subagent in a chain you
+    started yourself (``authority.operator_root``); ``False`` for automation
+    nobody watches; ``None`` (bridge default) for a caller with no tool context.
+    ``sender_agent``: the AgentOS agent the sender runs as (``owner_agent`` when
+    it has none); its configured mode bounds the turn too
+    (``policy.turn_permission_mode``). ``requested_by``: the subagent that asked,
+    as (its agent, its session), named in the prompts. Written at spawn and again
+    by every follow-up, so a later sender never inherits it.
+    """
+    from agentos.acp.policy import is_unattended_ctx
+
+    if not isinstance(ctx, ToolContext):
+        return {"attended": None, "requested_by": None, "sender_agent": None}
+    attended = operator_root(ctx) is not None or not is_unattended_ctx(ctx)
+    sender = normalize_owner_agent_id(ctx.agent_id) if ctx.agent_id else owner_agent
+    from_subagent = ctx.caller_kind is CallerKind.SUBAGENT and bool(ctx.session_key)
+    return {
+        "attended": attended,
+        "sender_agent": sender,
+        "requested_by": [sender, str(ctx.session_key)] if from_subagent else None,
+    }
 
 
 async def _load_subagents_tool() -> None:
@@ -635,11 +746,32 @@ async def send_to_acp_session(
     runtime = sessions_tool._get_task_runtime()
 
     ctx = current_tool_context.get()
-    changes: dict[str, Any] = {}
+    # This sender decides who answers the follow-up's prompts (bound at turn start).
+    owner = normalize_owner_agent_id(
+        str(_field(session, "agent_id") or parse_agent_id(session_key))
+    )
+    # The keys this follow-up writes, merged into the row as it is when written.
+    own: dict[str, Any] = harness_binding(ctx, owner) if ctx is not None else {}
+    origin.update(own)
+    refused = manager.harness_mode_refusal(
+        session_key, origin, acp_config_of(sessions_tool._gateway_config)
+    )
+    if refused is not None:
+        raise SafeToolError(f"{refused.code}: {refused} Close it and spawn a new session.")
     parent_key = origin.get("parent_session_key") or _field(session, "spawned_by")
     if ctx is not None and ctx.session_key and ctx.session_key == parent_key and ctx.task_id:
         # Join the sender's current spawn group so the reply wakes it.
-        origin["parent_task_id"] = ctx.task_id
+        own["parent_task_id"] = origin["parent_task_id"] = ctx.task_id
+
+    async def _write(**fields: Any) -> None:
+        # Under the row guard every ACP writer of the row holds, on the row as it
+        # is now: the previous turn's end-of-turn write must not drop this
+        # sender's binding, nor this write drop that turn's bookkeeping.
+        async with manager.row_guard(session_key):
+            current = await mgr.get_session(session_key)
+            fresh = _origin(current) if current is not None else dict(origin)
+            fresh.update(own)
+            await mgr.update(session_key, origin=fresh, **fields)
 
     if send_mode == "steer":
         active_ids: list[str] = []
@@ -657,18 +789,16 @@ async def send_to_acp_session(
             manager.note_stop(session_key, "agent")
         if active_ids:
             superseded = list(origin.get("superseded_task_ids") or []) + active_ids
-            origin["superseded_task_ids"] = superseded[-_SUPERSEDED_KEEP:]
-            changes["origin"] = origin
-            await mgr.update(session_key, **changes)
-            changes = {}
+            own["superseded_task_ids"] = superseded[-_SUPERSEDED_KEEP:]
+            await _write()
             await runtime.cancel(session_key=session_key, source="acp_steer", reason="acp_steer")
         elif manager.is_turn_active(session_key):
             await manager.cancel(session_key, reason="acp_steer")
 
-    changes["origin"] = origin
+    reopen: dict[str, Any] = {}
     if status in ("done", "failed", "timeout", "killed"):
-        changes.update({"status": "running", "ended_at": None})
-    await mgr.update(session_key, **changes)
+        reopen = {"status": "running", "ended_at": None}
+    await _write(**reopen)
 
     if parent_key:
         envelope = build_subagent_route_envelope(

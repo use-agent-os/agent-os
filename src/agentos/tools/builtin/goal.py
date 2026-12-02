@@ -20,9 +20,9 @@ from agentos.goals import (
 )
 from agentos.tools.authority import (
     AUTHORITY_METADATA_KEY,
-    authority_from_metadata,
-    authority_to_metadata,
+    authority_from_stored_metadata,
     narrow_authority,
+    stored_authority_metadata,
 )
 from agentos.tools.registry import tool
 from agentos.tools.types import SafeToolError, current_tool_context
@@ -31,12 +31,13 @@ _ACTIONS = ("get", "set", "update", "complete")
 
 
 def _narrow_origin(current: dict[str, Any] | None, new: dict[str, Any]) -> dict[str, Any] | None:
-    """The more restricted of the goal's stored ceiling and a refining turn's."""
-    refined = authority_from_metadata({AUTHORITY_METADATA_KEY: new})
+    """The more restricted of the goal's stored ceiling and a refining turn's
+    (both in stored form: :func:`~agentos.tools.authority.stored_authority_metadata`)."""
+    refined = authority_from_stored_metadata({AUTHORITY_METADATA_KEY: new})
     if refined is None or current is None:
         return new if current is None else current
-    return authority_to_metadata(
-        narrow_authority(refined, authority_from_metadata({AUTHORITY_METADATA_KEY: current}))
+    return stored_authority_metadata(
+        narrow_authority(refined, authority_from_stored_metadata({AUTHORITY_METADATA_KEY: current}))
     )
 
 
@@ -88,7 +89,8 @@ async def goal(
     # Only a turn that runs on someone else's behalf carries a ceiling; the
     # goal's continuation turns then run under it, not the session's envelope.
     ceiling = getattr(ctx, "authority_ceiling", None)
-    origin = authority_to_metadata(ceiling) if ceiling is not None else None
+    # Stored with the goal: the root token stays in memory, the row keeps its hash.
+    origin = stored_authority_metadata(ceiling) if ceiling is not None else None
     if not session_key:
         raise SafeToolError("The goal tool needs a session.")
     action = (action or "").strip().lower()

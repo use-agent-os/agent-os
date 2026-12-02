@@ -25,6 +25,11 @@ class HarnessDefinition:
     package_range: str | None = None
     preferred_bin: str | None = None
     notes: str = ""
+    #: Session modes that keep the harness's own prompts (or are stricter): a
+    #: model may pick one whatever the AgentOS permission mode. Any other mode,
+    #: including one not listed anywhere, may stop the harness asking at all
+    #: (``acp.policy.check_harness_mode``).
+    strict_modes: frozenset[str] = frozenset()
 
 
 _CLAUDE_ACP_RANGE = "^0.91.0"
@@ -52,6 +57,8 @@ BUILTIN_HARNESSES: tuple[HarnessDefinition, ...] = (
         package_range=_CLAUDE_ACP_RANGE,
         preferred_bin="claude-agent-acp",
         notes="Wraps the Claude Agent SDK; reports USD cost in usage_update.",
+        # Not acceptEdits (edits without asking) nor bypassPermissions (nothing asks).
+        strict_modes=frozenset({"default", "plan"}),
     ),
     HarnessDefinition(
         "codex",
@@ -63,8 +70,16 @@ BUILTIN_HARNESSES: tuple[HarnessDefinition, ...] = (
         package_range=_CODEX_ACP_RANGE,
         preferred_bin="codex-acp",
         notes="Built on codex app-server; modes read-only / workspace-write / full-access.",
+        strict_modes=frozenset({"read-only"}),
     ),
-    HarnessDefinition("gemini", "Gemini CLI", ("gemini", "--acp"), required_commands=("gemini",)),
+    HarnessDefinition(
+        "gemini",
+        "Gemini CLI",
+        ("gemini", "--acp"),
+        required_commands=("gemini",),
+        # Not autoEdit nor yolo.
+        strict_modes=frozenset({"default", "plan"}),
+    ),
     HarnessDefinition(
         "cursor", "Cursor", ("cursor-agent", "acp"), required_commands=("cursor-agent",)
     ),
@@ -165,6 +180,16 @@ def list_harnesses() -> list[HarnessDefinition]:
 
 def get_harness(agent_id: str) -> HarnessDefinition | None:
     return _BY_ID.get(normalize_agent_id(agent_id))
+
+
+def is_strict_mode(agent_id: str, mode_id: str) -> bool:
+    """Whether *mode_id* keeps harness *agent_id*'s own prompts (``strict_modes``).
+
+    ``False`` for a harness without a table (a ``[acp.agents]`` override, or
+    one whose modes are not known here) and for any mode not listed.
+    """
+    harness = get_harness(agent_id)
+    return harness is not None and str(mode_id or "").strip() in harness.strict_modes
 
 
 @dataclass(slots=True)
