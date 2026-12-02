@@ -77,6 +77,8 @@ class _ScriptedModel:
         self.tool_script: list[tuple[str, dict[str, Any]]] = []
         self.ctx_patch: dict[str, Any] = {}
         self.tool_results: list[tuple[str, Any]] = []
+        #: Set to hold every turn until the event is set (a turn still running).
+        self.block: asyncio.Event | None = None
 
     async def _run_tools(self, ctx: Any) -> None:
         from dataclasses import replace
@@ -109,6 +111,8 @@ class _ScriptedModel:
         self.calls.append({"message": message, "session_key": session_key, **kwargs})
         if self.tool_script:
             await self._run_tools(kwargs["tool_context"])
+        if self.block is not None:
+            await self.block.wait()
         if self.error is not None:
             yield ErrorEvent(message=self.error, code="provider_error")
             yield DoneEvent(text="")
@@ -172,7 +176,13 @@ async def _gateway(storage: SessionStorage, config: GatewayConfig) -> SimpleName
         headers={"authorization": f"Bearer {TOKEN}"},
     )
     return SimpleNamespace(
-        client=client, runtime=runtime, manager=manager, model=model, storage=storage, config=config
+        client=client,
+        runtime=runtime,
+        manager=manager,
+        model=model,
+        storage=storage,
+        config=config,
+        app=app,
     )
 
 
@@ -903,3 +913,228 @@ async def test_a_host_command_in_an_api_turn_needs_an_approval_it_cannot_give(
         assert result.is_error, result.content
         assert "requires human approval" in result.content
     assert target.exists()
+
+
+# ── Throwaway sessions: cleaned up on every path ─────────────────────────────
+
+
+async def _raw_completion(
+    gw: SimpleNamespace, receive_after_body: Any, *, body: dict[str, Any] | None = None
+) -> list[dict[str, Any]]:
+    """Drive the ASGI app directly, so the test controls when the client goes away."""
+    payload = json.dumps(body or _body()).encode()
+    sent = False
+
+    async def receive() -> dict[str, Any]:
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": payload, "more_body": False}
+        return await receive_after_body()
+
+    messages: list[dict[str, Any]] = []
+
+    async def send(message: dict[str, Any]) -> None:
+        messages.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/v1/chat/completions",
+        "raw_path": b"/v1/chat/completions",
+        "query_string": b"",
+        "root_path": "",
+        "headers": [
+            (b"host", b"127.0.0.1"),
+            (b"authorization", f"Bearer {TOKEN}".encode()),
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(payload)).encode()),
+        ],
+        "client": ("127.0.0.1", 50000),
+        "server": ("127.0.0.1", 18791),
+    }
+    await gw.app(scope, receive, send)
+    return messages
+
+
+async def _until(predicate: Any, timeout: float = 5.0) -> None:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not await predicate():
+        assert asyncio.get_running_loop().time() < deadline, "condition not reached"
+        await asyncio.sleep(0.01)
+
+
+async def _throwaway_keys(storage: SessionStorage) -> list[str]:
+    return [key for key in await _session_keys(storage) if ":openai:" in key]
+
+
+async def _task_status(gw: SimpleNamespace, session_key: str) -> list[str]:
+    return [str(t.status) for t in await gw.storage.list_agent_tasks(session_key=session_key)]
+
+
+async def test_a_client_that_disconnects_cancels_the_turn_and_drops_the_session(
+    gw: SimpleNamespace,
+) -> None:
+    gw.model.block = asyncio.Event()
+    gone = asyncio.Event()
+
+    async def after_body() -> dict[str, Any]:
+        await gone.wait()
+        return {"type": "http.disconnect"}
+
+    request = asyncio.ensure_future(_raw_completion(gw, after_body))
+    await _until(lambda: _async(bool(gw.model.calls)))
+    key = gw.model.calls[0]["session_key"]
+    gone.set()
+    await asyncio.wait_for(request, timeout=5)
+    # The turn was cancelled (it never got to answer) and the session is gone.
+    assert key not in await _session_keys(gw.storage)
+    assert await gw.runtime.list() == []
+    assert not gw.model.block.is_set()
+
+
+async def test_a_stateful_turn_is_cancelled_when_its_client_disconnects(
+    gw: SimpleNamespace,
+) -> None:
+    gw.model.block = asyncio.Event()
+    gone = asyncio.Event()
+
+    async def after_body() -> dict[str, Any]:
+        await gone.wait()
+        return {"type": "http.disconnect"}
+
+    request = asyncio.ensure_future(_raw_completion(gw, after_body, body=_body(user="u1")))
+    await _until(lambda: _async(bool(gw.model.calls)))
+    key = gw.model.calls[0]["session_key"]
+    gone.set()
+    await asyncio.wait_for(request, timeout=5)
+    # The session stays (it keeps its history); its turn does not run on.
+    assert key in await _session_keys(gw.storage)
+    assert await _task_status(gw, key) == ["cancelled"]
+
+
+async def test_a_cancelled_request_drops_its_session_and_cancels_its_turn(
+    gw: SimpleNamespace,
+) -> None:
+    gw.model.block = asyncio.Event()
+    never = asyncio.Event()
+
+    async def after_body() -> dict[str, Any]:
+        await never.wait()
+        return {"type": "http.disconnect"}
+
+    stateless = asyncio.ensure_future(_raw_completion(gw, after_body))
+    await _until(lambda: _async(len(gw.model.calls) == 1))
+    stateful = asyncio.ensure_future(_raw_completion(gw, after_body, body=_body(user="u2")))
+    await _until(lambda: _async(len(gw.model.calls) == 2))
+    throwaway, kept = (call["session_key"] for call in gw.model.calls)
+    for request in (stateless, stateful):
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+
+    async def settled() -> bool:
+        return await _async_not_in(throwaway, gw) and await _task_status(gw, kept) == ["cancelled"]
+
+    await _until(settled)
+
+
+async def test_a_turn_past_the_timeout_is_cancelled_and_its_session_dropped(
+    storage: SessionStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("agentos.gateway.openai_compat.TURN_TIMEOUT_S", 0.2)
+    gateway = await _gateway(storage, _config())
+    gateway.model.block = asyncio.Event()
+    try:
+        resp = await gateway.client.post("/v1/chat/completions", json=_body())
+        assert resp.status_code == 504
+        assert resp.json()["error"]["code"] == "timeout"
+        assert await _throwaway_keys(storage) == []
+        assert await gateway.runtime.list() == []
+    finally:
+        await gateway.client.aclose()
+        await gateway.runtime.shutdown()
+
+
+async def test_a_failed_delete_is_logged_and_retried(
+    gw: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import structlog.testing
+
+    from agentos.gateway import rpc_sessions
+
+    monkeypatch.setattr("agentos.gateway.openai_compat.DISCARD_RETRY_S", 0.05)
+    real_delete = rpc_sessions._handle_sessions_delete
+    failures = {"left": 1}
+
+    async def flaky_delete(params: Any, ctx: Any) -> dict[str, Any]:
+        if failures["left"]:
+            failures["left"] -= 1
+            return {"deleted": [], "errors": [f"{params['key']}: database is locked"]}
+        return await real_delete(params, ctx)
+
+    monkeypatch.setattr(rpc_sessions, "_handle_sessions_delete", flaky_delete)
+    with structlog.testing.capture_logs() as logs:
+        resp = await gw.client.post("/v1/chat/completions", json=_body())
+        assert resp.status_code == 200, resp.text
+        [failed] = [e for e in logs if e["event"] == "openai_compat.discard_failed"]
+        assert "database is locked" in failed["errors"][0]
+        assert len(await _throwaway_keys(gw.storage)) == 1
+        await _until(lambda: _async_empty(gw))
+    assert any(e["event"] == "openai_compat.swept" for e in logs)
+
+
+async def test_the_boot_sweep_removes_leftover_throwaway_sessions(gw: SimpleNamespace) -> None:
+    # What a gateway that stopped mid-turn leaves: the throwaway session.
+    leftover = "agent:main:openai:0123456789abcdef"
+    await gw.manager.get_or_create(session_key=leftover, agent_id="main", origin={"kind": "openai"})
+    await gw.manager.get_or_create(session_key="agent:main:openai-keep", agent_id="main")
+    await gw.manager.get_or_create(session_key="agent:main:main", agent_id="main")
+    # Not this API's, though the key looks like it: left alone.
+    await gw.manager.get_or_create(session_key="agent:main:openai:made-elsewhere", agent_id="main")
+    async with gw.app.router.lifespan_context(gw.app):
+        await asyncio.wait_for(gw.app.state.openai_compat_boot_sweep_task, timeout=5)
+    keys = await _session_keys(gw.storage)
+    assert leftover not in keys
+    assert {"agent:main:openai-keep", "agent:main:main", "agent:main:openai:made-elsewhere"} <= set(
+        keys
+    )
+
+
+def test_an_api_turn_is_never_resumed_after_a_restart() -> None:
+    from agentos.gateway.routing import SourceKind
+    from agentos.gateway.turn_recovery import _USER_FACING_SOURCES
+
+    # Turn recovery resumes only user-facing sources; nobody waits for an API turn's
+    # answer after a restart, and a throwaway session is swept instead.
+    assert SourceKind.API.value not in _USER_FACING_SOURCES
+
+
+async def test_a_throwaway_turn_leaves_no_memory_or_cron_job(tools_wired: SimpleNamespace) -> None:
+    gw = tools_wired
+    [cron] = await _api_turn_with_tools(gw, ("cron", {"action": "list"}))
+    assert cron.is_error, cron.content
+    assert json.loads(cron.content)["error_class"] == "PolicyDenied", cron.content
+    first = gw.model.calls[0]
+    assert first["no_memory_capture"] is True
+    assert {"cron", "memory", "memory_save", "memory_delete"} <= first["tool_context"].denied_tools
+    # A session that keeps its history may.
+    await gw.client.post("/v1/chat/completions", json=_body(user="keeper"))
+    second = gw.model.calls[1]
+    assert second["no_memory_capture"] is False
+    assert "cron" not in second["tool_context"].denied_tools
+
+
+async def _async(value: bool) -> bool:
+    return value
+
+
+async def _async_not_in(key: str, gw: SimpleNamespace) -> bool:
+    return key not in await _session_keys(gw.storage)
+
+
+async def _async_empty(gw: SimpleNamespace) -> bool:
+    return await _throwaway_keys(gw.storage) == []

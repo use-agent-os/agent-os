@@ -1156,6 +1156,15 @@ class SessionStorage:
             rows = await cur.fetchall()
         return [SessionNode(**_deserialize_row(dict(r))) for r in rows]
 
+    async def list_sessions_by_key_pattern(
+        self, pattern: str, *, limit: int = 500
+    ) -> list[SessionNode]:
+        """Sessions whose key matches the SQL ``LIKE`` *pattern*, oldest first."""
+        sql = "SELECT * FROM sessions WHERE session_key LIKE ? ORDER BY created_at ASC LIMIT ?"
+        async with self.conn.execute(sql, (pattern, limit)) as cur:
+            rows = await cur.fetchall()
+        return [SessionNode(**_deserialize_row(dict(r))) for r in rows]
+
     async def list_running_spawned_sessions(
         self, *, updated_since_ms: int, limit: int = 500
     ) -> list[SessionNode]:

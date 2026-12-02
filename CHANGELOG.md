@@ -13,8 +13,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   (`agentos`, `agentos/<agent_id>`), never a provider model; the session is the
   `X-AgentOS-Session-Key` header (only a session this API keeps,
   `agent:<agent_id>:openai-<name>`; never the operator's, a channel, subagent or cron
-  session), else a hash of the OpenAI `user`, else a throwaway session deleted after
-  the answer. A turn started here is never the operator's: it runs unattended under its
+  session), else a hash of the OpenAI `user`, else a throwaway session deleted when
+  the request ends on any path (client disconnect and timeout cancel the turn, a failed
+  delete is retried, startup sweeps what a restart left; such a turn schedules no cron
+  job and writes no memory). A turn started here is never the operator's: it runs unattended under its
   own `api` caller kind, reaches only its own session, its subagents and its own
   background processes, a host command that needs approval is refused instead of
   waiting, and approvals, setup changes and trades still wait for you. An agent's token,

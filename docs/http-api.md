@@ -383,7 +383,17 @@ agent's own model and router settings decide which provider model answers.
    `<hash>` is a SHA-256 prefix of the value (the raw value is never part of
    a key). Echoed in `X-AgentOS-Session-Key`.
 3. Neither — a throwaway session, deleted (with its task records) once the
-   answer is in, so it never shows in the session list.
+   request ends, so it does not stay in the session list. That holds on
+   every path: the answer, an error, the timeout, the client disconnecting
+   (its turn is cancelled), the request being cancelled, and a failed
+   delete (logged, retried every 30 s). If the gateway stops mid-turn, the
+   turn is not resumed and the next startup removes the session.
+
+   **What outlives it.** A throwaway turn cannot schedule a cron job or write
+   long-term memory (the `cron` and `memory` write tools are not offered, and
+   automatic memory capture is off), and its subagents end with it. What its
+   tools did outside the session stays: files written in the workspace,
+   commands run, messages sent, anything changed through another service.
 
 **History.** OpenAI clients resend the whole conversation on every request.
 In a session that keeps its own history (1 and 2 above) only the trailing
@@ -438,7 +448,10 @@ The response is a `chat.completion` object with `usage` (`prompt_tokens`,
 `completion_tokens`, `total_tokens`, plus `cached_tokens` /
 `reasoning_tokens` details when the provider reported them). A request waits
 up to 15 minutes for the agent; past that its turn is cancelled and the
-answer is `504`.
+answer is `504`. A client that disconnects first cancels the turn too, in
+every kind of session. A turn the gateway was running when it stopped is not
+resumed at the next start (nobody is waiting for its answer); a session that
+keeps its history keeps what the turn wrote up to then.
 
 Errors use OpenAI's shape, `{"error": {"message", "type", "param", "code"}}`,
 with credentials and local paths removed from `message`:

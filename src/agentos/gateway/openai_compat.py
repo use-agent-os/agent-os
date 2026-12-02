@@ -51,7 +51,7 @@ import json
 import re
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -73,6 +73,10 @@ MODEL_PREFIX = "agentos"
 SESSION_KEY_HEADER = "x-agentos-session-key"
 #: How long a request waits for its turn before giving up and cancelling it.
 TURN_TIMEOUT_S = 900.0
+#: Between retries of a throwaway session's delete that failed.
+DISCARD_RETRY_S = 30.0
+#: Retries before a failed delete is left to the next boot sweep.
+DISCARD_RETRIES = 5
 #: The requester kind recorded for work a completion's turn starts: the API's
 #: own caller kind (``CallerKind.API``), never one the console's checks trust.
 API_CALLER_KIND = CallerKind.API.value
@@ -88,6 +92,11 @@ API_CALLER_KIND = CallerKind.API.value
 #: only its own session and the sessions it spawned, and the artifacts tool
 #: keeps local paths out of the reply.
 API_TURN_AUTHORITY = ToolAuthority(caller_kind=API_CALLER_KIND, restricted=True)
+#: What a throwaway (stateless) turn may not do on top of that: nothing it
+#: does may outlive its session, so it schedules no cron job and writes no
+#: long-term memory (its automatic memory capture is off as well).
+STATELESS_DENIED_TOOLS = frozenset({"cron", "memory", "memory_save", "memory_delete"})
+STATELESS_TURN_AUTHORITY = replace(API_TURN_AUTHORITY, denied_tools=STATELESS_DENIED_TOOLS)
 
 #: The key segment every session a client keeps here starts with, inside the
 #: agent's namespace: ``agent:<agent_id>:openai-...``. A throwaway session is
@@ -479,7 +488,7 @@ def register_openai_compat_routes(
     make_ctx: Callable[[Request], Any],
     rpc_ctx: Callable[[Any, str], Any],
     agent_registry: Any = None,
-    turn_timeout_s: float = TURN_TIMEOUT_S,
+    turn_timeout_s: float | None = None,
 ) -> bool:
     """Register both routes when ``[gateway.http] chat_completions`` is on.
 
@@ -487,7 +496,8 @@ def register_openai_compat_routes(
     the context the turn runs under; *make_ctx* resolves the caller.
     Raises ``GatewayConfigError`` when the auth posture forbids them
     (``config.chat_completions_auth_problem``); ``gateway run`` refuses that
-    before it gets here.
+    before it gets here. Sets ``app.state.openai_compat_boot_sweep``, which
+    the app's lifespan runs at startup (:class:`_Throwaways`).
     """
     if not config.gateway.http.chat_completions:
         return False
@@ -496,6 +506,24 @@ def register_openai_compat_routes(
         from agentos.gateway.config import GatewayConfigError
 
         raise GatewayConfigError(problem)
+    timeout_s = TURN_TIMEOUT_S if turn_timeout_s is None else turn_timeout_s
+
+    def internal_ctx() -> Any:
+        """An admitted, unbound context for the gateway's own cleanup."""
+        from agentos.gateway.access import ConnectionSurface
+        from agentos.gateway.agent_surface import AgentBinding
+        from agentos.gateway.auth import AccessContext
+
+        access = AccessContext(
+            surface=ConnectionSurface.CONTROL,
+            admitted=True,
+            credential_verified=True,
+            agent=AgentBinding(via="unbound"),
+        )
+        return rpc_ctx(access, "openai")
+
+    throwaways = _Throwaways(internal_ctx)
+    app.state.openai_compat_boot_sweep = throwaways.boot_sweep
 
     def admit(request: Request) -> Any:
         """The caller's context, or ``OpenAIError`` when it may not use the endpoints."""
@@ -584,12 +612,25 @@ def register_openai_compat_routes(
         if turn_ctx.session_manager is None or turn_ctx.task_runtime is None:
             raise OpenAIError(503, "The gateway cannot run turns right now", type_="server_error")
         events = _TurnEvents()
+        task_id: str | None = None
+        record: Any = None
+        if stateless:
+            throwaways.inflight.add(session_key)
         try:
-            task_id = await _start_turn(turn_ctx, session_key, agent_id, message, events)
-            record = await _wait(turn_ctx, task_id)
+            task_id = await _start_turn(
+                turn_ctx, session_key, agent_id, message, events, stateless=stateless
+            )
+            record = await _wait(turn_ctx, task_id, request)
         finally:
-            if stateless:
-                await asyncio.shield(_discard_session(turn_ctx, session_key))
+            # Every exit: the answer, an error, the timeout, the client gone,
+            # or this request cancelled. The cleanup runs as its own task, so
+            # a cancelled request cannot lose it halfway.
+            if record is None or stateless:
+                await throwaways.settle(
+                    turn_ctx,
+                    task_id=task_id if record is None else None,
+                    session_key=session_key if stateless else None,
+                )
         status = getattr(record, "status", None)
         if events.error_message is not None or str(status) != "succeeded":
             raise _turn_failure(status, events, record)
@@ -609,7 +650,13 @@ def register_openai_compat_routes(
         return JSONResponse(payload, headers=headers)
 
     async def _start_turn(
-        turn_ctx: Any, session_key: str, agent_id: str, message: str, events: _TurnEvents
+        turn_ctx: Any,
+        session_key: str,
+        agent_id: str,
+        message: str,
+        events: _TurnEvents,
+        *,
+        stateless: bool,
     ) -> str:
         from agentos.chat.conversation import ChatSendRequest, sessions_send_params
         from agentos.chat.source import chat_source_metadata
@@ -628,8 +675,9 @@ def register_openai_compat_routes(
                 ChatSendRequest(
                     session_key=session_key,
                     message=message,
-                    # Its own turn, after whatever the session is running.
-                    extra={"queueMode": "followup"},
+                    # Its own turn, after whatever the session is running. A
+                    # throwaway turn leaves nothing in long-term memory.
+                    extra={"queueMode": "followup", "noMemoryCapture": stateless},
                 ),
                 chat_source_metadata(
                     caller_kind=API_CALLER_KIND,
@@ -644,7 +692,7 @@ def register_openai_compat_routes(
                 params,
                 turn_ctx,
                 stream_event_sink=events,
-                authority=API_TURN_AUTHORITY,
+                authority=STATELESS_TURN_AUTHORITY if stateless else API_TURN_AUTHORITY,
                 api_turn=True,
             )
         except OpenAIError:
@@ -669,19 +717,29 @@ def register_openai_compat_routes(
             raise OpenAIError(500, "The turn did not start", type_="server_error")
         return task_id
 
-    async def _wait(turn_ctx: Any, task_id: str) -> Any:
-        runtime = turn_ctx.task_runtime
+    async def _wait(turn_ctx: Any, task_id: str, request: Request) -> Any:
+        """The turn's record; ``OpenAIError`` on the timeout or when the client is gone."""
+        waiter = asyncio.ensure_future(turn_ctx.task_runtime.wait(task_id, timeout=timeout_s))
+        gone = asyncio.ensure_future(_client_gone(request))
         try:
-            return await runtime.wait(task_id, timeout=turn_timeout_s)
-        except TimeoutError as exc:
-            with contextlib.suppress(Exception):
-                await runtime.cancel(task_id=task_id, source="openai_compat", reason="timeout")
-            raise OpenAIError(
-                504,
-                f"The agent did not answer within {turn_timeout_s:g}s; its turn was cancelled",
-                type_="server_error",
-                openai_code="timeout",
-            ) from exc
+            await asyncio.wait({waiter, gone}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for pending in (waiter, gone):
+                pending.cancel()
+            await asyncio.gather(waiter, gone, return_exceptions=True)
+        if waiter.done() and not waiter.cancelled():
+            exc = waiter.exception()
+            if isinstance(exc, TimeoutError):
+                raise OpenAIError(
+                    504,
+                    f"The agent did not answer within {timeout_s:g}s; its turn was cancelled",
+                    type_="server_error",
+                    openai_code="timeout",
+                ) from exc
+            return waiter.result()
+        # Nobody is left to read the answer: the caller's ``finally`` cancels the turn.
+        log.info("openai_compat.client_gone", task_id=task_id)
+        raise OpenAIError(499, "Client closed the request", openai_code="client_closed")
 
     app.router.routes.append(Route(MODELS_PATH, models, methods=["GET"]))
     app.router.routes.append(Route(COMPLETIONS_PATH, completions, methods=["POST"]))
@@ -700,14 +758,130 @@ def _internal(exc: BaseException) -> OpenAIError:
     return OpenAIError(500, "The request could not be handled", type_="server_error")
 
 
-async def _discard_session(turn_ctx: Any, session_key: str) -> None:
-    """Delete a throwaway session (cancelling its turn if it still runs); best effort."""
+async def _client_gone(request: Request) -> None:
+    """Return once the client disconnects (the body is already read)."""
+    while True:
+        message = await request.receive()
+        if message.get("type") == "http.disconnect":
+            return
+
+
+#: ``agent:<agent_id>:openai:<uuid>``: the throwaway sessions (``LIKE`` pattern).
+_THROWAWAY_KEY_PATTERN = "agent:%:openai:%"
+
+
+class _Throwaways:
+    """Throwaway sessions, removed on every path.
+
+    A request settles its own (:meth:`settle`) in a task held here, so a
+    cancelled request cannot drop the delete halfway. A delete that fails is
+    logged and retried every :data:`DISCARD_RETRY_S` (up to
+    :data:`DISCARD_RETRIES` times), and :meth:`boot_sweep` removes whatever
+    a crash or restart left, at startup. Turn recovery never resumes an API
+    turn (its source kind is not a user-facing one), so a leftover's turn is
+    not run again either.
+    """
+
+    def __init__(self, internal_ctx: Callable[[], Any]) -> None:
+        self._internal_ctx = internal_ctx
+        #: Throwaway keys of requests still running: never swept from under them.
+        self.inflight: set[str] = set()
+        self._tasks: set[asyncio.Task[Any]] = set()
+        self._retrying = False
+
+    def _hold(self, coro: Coroutine[Any, Any, Any]) -> asyncio.Task[Any]:
+        task: asyncio.Task[Any] = asyncio.ensure_future(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    async def settle(self, ctx: Any, *, task_id: str | None, session_key: str | None) -> None:
+        """Cancel the unfinished turn *task_id* and delete *session_key*, to the end."""
+        await asyncio.shield(self._hold(self._settle(ctx, task_id, session_key)))
+
+    async def _settle(self, ctx: Any, task_id: str | None, session_key: str | None) -> None:
+        try:
+            if task_id is not None:
+                with contextlib.suppress(Exception):
+                    await ctx.task_runtime.cancel(
+                        task_id=task_id, source="openai_compat", reason="request_ended"
+                    )
+            if session_key is not None and not await _discard_session(ctx, session_key):
+                self._retry_later()
+        finally:
+            if session_key is not None:
+                self.inflight.discard(session_key)
+
+    def _retry_later(self) -> None:
+        if not self._retrying:
+            self._retrying = True
+            self._hold(self._retry())
+
+    async def _retry(self) -> None:
+        try:
+            for _ in range(DISCARD_RETRIES):
+                await asyncio.sleep(DISCARD_RETRY_S)
+                if await self.sweep() == 0:
+                    return
+        finally:
+            self._retrying = False
+
+    async def sweep(self) -> int:
+        """Delete every throwaway session no request is using; return how many failed."""
+        try:
+            ctx = self._internal_ctx()
+            storage = _session_storage(ctx)
+            lister = getattr(storage, "list_sessions_by_key_pattern", None)
+            if not callable(lister):
+                return 0
+            nodes = await lister(_THROWAWAY_KEY_PATTERN)
+        except Exception as exc:  # noqa: BLE001 - retried later, never fatal
+            log.warning("openai_compat.sweep_failed", error_type=type(exc).__name__)
+            return 1
+        failed = 0
+        for node in nodes:
+            key = str(getattr(node, "session_key", ""))
+            if key in self.inflight or getattr(node, "origin", None) != API_SESSION_ORIGIN:
+                continue
+            if await _discard_session(ctx, key):
+                log.info("openai_compat.swept", session_key=key)
+            else:
+                failed += 1
+        return failed
+
+    async def boot_sweep(self) -> None:
+        """At startup: remove the throwaway sessions a crash or restart left."""
+        if await self.sweep():
+            self._retry_later()
+
+
+def _session_storage(ctx: Any) -> Any:
+    from agentos.gateway.session_services import get_session_storage
+
+    return get_session_storage(getattr(ctx, "session_manager", None))
+
+
+async def _discard_session(turn_ctx: Any, session_key: str) -> bool:
+    """Delete a throwaway session (cancelling its turn if it still runs).
+
+    Returns whether it is gone; a failure is logged, never raised.
+    """
     from agentos.gateway.rpc_sessions import _handle_sessions_delete
 
     try:
-        await _handle_sessions_delete({"key": session_key}, turn_ctx)
-    except Exception:  # noqa: BLE001 - the answer is already decided
-        log.warning("openai_compat.discard_failed", session_key=session_key)
+        result = await _handle_sessions_delete({"key": session_key}, turn_ctx)
+    except Exception as exc:  # noqa: BLE001 - the answer is already decided
+        errors = [type(exc).__name__]
+    else:
+        errors = list(result.get("errors") or []) if isinstance(result, dict) else []
+    if errors:
+        log.warning(
+            "openai_compat.discard_failed",
+            session_key=session_key,
+            errors=[public_error_text(str(error))[:200] for error in errors[:3]],
+        )
+        return False
+    return True
 
 
 __all__ = [
@@ -718,6 +892,7 @@ __all__ = [
     "COMPLETIONS_PATH",
     "MODELS_PATH",
     "MODEL_PREFIX",
+    "STATELESS_TURN_AUTHORITY",
     "OpenAIError",
     "SESSION_KEY_HEADER",
     "agent_id_for_model",
