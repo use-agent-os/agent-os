@@ -61,6 +61,7 @@ import { useConfigSnapshot } from '~/views/settings/use-snapshot'
 import { AcpSessionBar } from './AcpSessionBar'
 import { DEFAULT_AGENT, freshSessionKey } from './home-targets'
 import { NewChatTargets } from './NewChatTargets'
+import { AgentChip } from './AgentChip'
 import { ProjectChip } from './ProjectChip'
 import { useAcpSession } from './useAcpSession'
 import { useDeskInstruments, type DeskProps } from '~/views/trading/desk/useDeskInstruments'
@@ -993,6 +994,8 @@ function ConnectedChat({
   // asks (see `actionsSlot`), and last the workspace panel's toggle.
   const actions = docked ? (
     <div className="chat-desktop-actions" role="group" aria-label={tw('chat.sessionControls')}>
+      {/* At the desk the agent is always the desk's own (TRADING_AGENT_ID). */}
+      {desk ? null : <AgentChip sessionKey={sessionKey} />}
       <ProjectChip sessionKey={sessionKey} />
       {runState.status !== 'idle' ? (
         <span
