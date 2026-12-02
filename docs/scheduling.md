@@ -368,7 +368,8 @@ agentos cron update <job-id> --no-acp                # remove it
   Without `--delegation` that is all `sessions_spawn` does in the job. With
   `--delegation` the job's subagents may use the grant too. A job without the
   grant is refused as before.
-- **A fixed permission mode.** `--acp-mode` is `approve-all` (the default:
+- **A fixed permission mode.** `--acp-mode` is `approve-all` (the default
+  for a new grant; `cron update --acp <ids>` without it keeps the job's mode:
   edits and commands run with nobody asked, which is what development work
   needs; the harness starts in a worktree or a directory you set aside, see
   below), `approve-reads` (the harness reads freely, every edit and command is

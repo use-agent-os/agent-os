@@ -249,6 +249,12 @@ workspace and in managed worktrees (`worktree: true`), nowhere else.
   a git checkout). Without `worktree: true` that path is refused
   (`ACP_WORKTREE_REQUIRED`): the harness never works in your checkout itself.
   Any other directory still needs `allowed_cwds`.
+- A worktree is cut from the directory's own repository. When the workspace
+  (or the `cwd`) is only a folder inside a larger checkout whose top is outside
+  the workspace, your project and `allowed_cwds` (a monorepo, a dotfiles
+  repository in your home directory), the spawn is refused with
+  `ACP_WORKTREE_REPO_OUTSIDE` and the parent repository is not checked out. Run
+  `git init` in the workspace, or add the repository's top to `allowed_cwds`.
 - A refused `cwd` fails the spawn with `ACP_CWD_NOT_ALLOWED`. The error
   tells the agent to check its guess first (a folder named in the task
   usually lives in the agent workspace) and, if the task really targets that
@@ -277,7 +283,9 @@ permission_mode` decides who answers:
 every agent's entry: it is the stop for all harnesses.
 
 **A managed worktree of work you started.** A harness that runs in a managed
-worktree (`worktree: true`, or a `cwd` under `<state>/acp/worktrees/`) for a
+worktree (`worktree: true`, or a `cwd` in a worktree the gateway created and
+recorded under `<state>/acp/worktrees/`; any other directory there keeps
+`permission_mode`) for a
 chain you started yourself, at the console or in your own direct message, runs
 under `[acp] owner_worktree_mode` instead: `approve-all` by default, so its
 edits and commands do not stop to ask. In order, the mode of such a harness is
@@ -285,7 +293,12 @@ a gateway-wide `deny-all`, else the agent's `agent_permission_modes` entry,
 else `owner_worktree_mode`. Set `owner_worktree_mode = "ask"` to get a prompt
 per edit and command back. A harness in the live workspace or an `allowed_cwds`
 directory keeps `permission_mode`, and so does every harness of a chain you
-did not start. The worktree decides where the harness starts and keeps its
+did not start. The rule is applied to each turn, from that turn's own sender:
+a turn anyone else sends to such a session (an agent's connection or an API
+request through `sessions.send` / `chat.send`, another chain's `sessions_send`,
+a wake, a turn resumed after a restart) runs under `permission_mode`, whoever
+started the session, and your own next follow-up is `approve-all` again. The
+worktree decides where the harness starts and keeps its
 edits off your checkout; it is not a sandbox: an `approve-all` harness has the
 host shell.
 
@@ -456,7 +469,9 @@ or removed for you: the parent (or you) runs that command, and
 call (a path it may not write, a tool a subagent does not have, a harness
 spawn that was refused) reports it too: its completion carries
 `blocked_tools`, the parent reads `refused_tools=...` beside the child's
-status, and the console's Session tab marks the row.
+status, and the console's Session tab marks the row. The notice posted to the
+parent's chat names the refused tools only; the reasons, which can carry a
+path on your host, stay in the parent's report and the console.
 
 **Managing its own harnesses.** In a chain you started, a subagent also has
 `subagents` and `acp` for the sessions its own chain started: its own harness,
@@ -627,6 +642,9 @@ command, missing CLIs, and whether ACP `initialize` succeeds.
 - **`ACP_WORKTREE_REQUIRED`.** The spawning agent is at `approve-all` in
   `acp.agent_permission_modes`: spawn with `worktree=true` or a `cwd` under
   `[acp] allowed_cwds`.
+- **`ACP_WORKTREE_REPO_OUTSIDE`.** `worktree=true` on a directory that is not
+  a git repository of its own but sits inside a larger one. Run `git init`
+  there, or add the larger repository's top to `[acp] allowed_cwds`.
 - **`ACP_PERMISSION_PROMPT_UNAVAILABLE`.** A harness asked for permission in a
   session nobody can answer (`ask` or `approve-reads`). Same fixes as
   `unattended_requester`; `non_interactive_permissions = "deny"` rejects such

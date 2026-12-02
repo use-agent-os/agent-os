@@ -23,7 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - A child that was refused a tool call reports it: its completion carries
     `blocked_tools`, the parent's summary reads `refused_tools=...` (passed on
     up the chain) and counts such children beside "N/M succeeded", the chat
-    notice lists them, and `sessions.children` rows (the console's Session tab)
+    notice names the refused tools (without the reasons), and `sessions.children` rows (the console's Session tab)
     carry `blocked_tools`.
   - A harness that worked in a managed worktree ends with `worktree=`,
     `branch`, `changes=` (diff stat and commits), `uncommitted=` and
@@ -185,12 +185,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
     it now runs under the new `[acp] owner_worktree_mode`, `approve-all` by
     default. A gateway-wide `deny-all` and the agent's `agent_permission_modes`
     entry still win, and a harness in the live workspace or an `allowed_cwds`
-    directory keeps `permission_mode`. Set `owner_worktree_mode = "ask"` for the
-    old behaviour.
+    directory keeps `permission_mode`. Each turn is judged by its own sender:
+    a turn anyone else sends to that session (`sessions.send` from an agent's
+    connection, an API request, another chain, a wake, a resumed turn) runs
+    under `permission_mode`. Only a worktree the gateway created and recorded
+    counts, and it is cut from the directory's own repository: a workspace
+    inside a larger checkout is refused (`ACP_WORKTREE_REPO_OUTSIDE`). Set
+    `owner_worktree_mode = "ask"` for the old behaviour.
   - **`--acp` without `--acp-mode` means `approve-all`** (was `approve-reads`),
     for `agentos cron add|update`, the `cron.add` / `cron.update` RPC and the
     `cron` tool. The harness starts in a managed worktree or an `allowed_cwds`
-    directory either way. Jobs already stored keep the mode they have; a grant
+    directory either way. Jobs already stored keep the mode they have, also
+    when `cron update --acp <ids>` names other harnesses without a mode; a grant
     given from your direct message under `owner_dm_mode = "on"` still defaults
     to `approve-reads`. Pass `--acp-mode approve-reads` for a read-only harness.
   - **Agent files are listed in `.git/info/exclude`** when a workspace is the

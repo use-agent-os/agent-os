@@ -74,7 +74,10 @@ workspace), the agent's own files there (`AGENTS.md`, `SOUL.md`, `TOOLS.md`,
 stays clean and `git add -A` followed by `git reset --hard` or `git clean` does
 not delete them. That file is local to the checkout: nothing in the repository
 changes, a file your repository already tracks under one of those names is
-unaffected, and a line you remove is not put back.
+unaffected, and a line you remove is not put back. Only the checkout's own
+`info/exclude` is written (`.git` as a directory, or a linked worktree of your
+repository): a symlinked `.git`, `info` or `exclude`, a submodule and a
+`gitdir:` pointer that does not lead back to the workspace are left untouched.
 
 Earlier releases put these agents in `<workspace_dir>/agents/<id>`. When the
 gateway starts it moves each one to the new place, in one rename, with

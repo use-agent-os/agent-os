@@ -2145,7 +2145,9 @@ answer inside the run, and stops them at its `--timeout`. `--acp-mode
 {approve-all,approve-reads,deny-all}` fixes their permission mode (default
 `approve-all`: edits and commands run with nobody asked, in that worktree or
 directory; `approve-reads`: reads allowed, edits and commands rejected; `ask`
-is refused because nobody answers a scheduled run) and needs `--acp`.
+is refused because nobody answers a scheduled run) and needs `--acp`. On
+`cron update`, `--acp <ids>` without `--acp-mode` keeps the mode the job
+already has.
 `--no-acp` removes the grant. `cron list` shows a `Harnesses` column when a job
 has one, and `--json` rows carry `acp` (`null` without a grant). See
 [`scheduling.md`](scheduling.md#let-a-job-drive-a-coding-harness).
