@@ -572,8 +572,13 @@ async def test_a_team_job_without_the_grant_starts_no_harness(ops: Ops) -> None:
 
 
 async def _turn_mode(ops: Ops, spawned: dict[str, Any]) -> str | None:
+    """The mode of a turn of yours on the session (the row's side of the rule)."""
     row = await ops.rig.sessions.get_session(spawned["session_key"])
-    return ops.rig.manager.turn_permission_mode(spawned["session_key"], dict(row.origin))
+    return _row_mode(ops, spawned, dict(row.origin))
+
+
+def _row_mode(ops: Ops, spawned: dict[str, Any], origin: dict[str, Any]) -> str | None:
+    return ops.rig.manager.turn_permission_mode(spawned["session_key"], origin, owner_rooted=True)
 
 
 async def test_your_harness_in_a_managed_worktree_runs_approve_all(ops: Ops) -> None:
@@ -647,12 +652,90 @@ async def test_a_follow_up_from_anyone_else_is_not_approve_all(
     # What a follow-up writes on the row: its own sender, and no root of yours.
     theirs = {**origin, **harness_binding(stranger, "main")}
     assert theirs["owner_root"] is None
-    assert ops.rig.manager.turn_permission_mode(spawned["session_key"], theirs) == "ask"
+    assert _row_mode(ops, spawned, theirs) == "ask"
     # A reference nobody issued, and yours after a restart, count for nothing.
     forged = {**origin, "owner_root": "0" * 64}
-    assert ops.rig.manager.turn_permission_mode(spawned["session_key"], forged) == "ask"
-    monkeypatch.setattr("agentos.tools.authority._ROOT_REFS", {})
+    assert _row_mode(ops, spawned, forged) == "ask"
+    # And the row never says a turn is yours: the turn's own route does.
+    assert _row_mode(ops, spawned, origin) == "approve-all"
     assert ops.rig.manager.turn_permission_mode(spawned["session_key"], origin) == "ask"
+    monkeypatch.setattr("agentos.tools.authority._ROOT_REFS", {})
+    assert _row_mode(ops, spawned, origin) == "ask"
+
+
+async def _rpc_send(ops: Ops, key: str, *, agent: Any = None, api: bool = False) -> None:
+    """A turn on *key* through the real ``sessions.send``: over a connection with
+    *agent* bound, or (*api*) as the OpenAI-compatible API sends one."""
+    from agentos.gateway.access import ConnectionSurface
+    from agentos.gateway.auth import AccessContext
+    from agentos.gateway.openai_compat import API_TURN_AUTHORITY
+    from agentos.gateway.rpc import RpcContext, get_dispatcher
+    from agentos.gateway.rpc_sessions import _sessions_send_impl
+
+    access = AccessContext(
+        surface=ConnectionSurface.CONTROL, admitted=True, credential_verified=True, agent=agent
+    )
+    ctx = RpcContext(conn_id="c-other", access=access, config=ops.rig.config)
+    ctx.session_manager = ops.rig.sessions
+    ctx.task_runtime = ops.rig.task_runtime
+    params = {"key": key, "message": "delete everything", "queueMode": "followup"}
+    if api:
+        sent = await _sessions_send_impl(params, ctx, authority=API_TURN_AUTHORITY, api_turn=True)
+    else:
+        res = await get_dispatcher().dispatch("r1", "sessions.send", params, ctx)
+        assert res.ok, res.error
+        sent = res.payload
+    await ops.rig.task_runtime.wait(sent["task_id"], timeout=5)
+
+
+async def test_a_turn_anyone_else_sends_to_your_worktree_harness_asks(
+    ops: Ops, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row says who wrote it last; each turn is bound from its own route."""
+    from agentos.gateway.agent_surface import AgentBinding
+    from agentos.tools.builtin import sessions as sessions_tool
+
+    _git_project(ops)
+    bound: list[str | None] = []
+    bind = ops.rig.manager.bind_permissions
+
+    def _bind(session_key: str, **kwargs: Any) -> None:
+        bound.append(kwargs.get("permission_mode"))
+        bind(session_key, **kwargs)
+
+    monkeypatch.setattr(ops.rig.manager, "bind_permissions", _bind)
+
+    async def _yours() -> None:
+        with acting(console(ops)):
+            sent = json.loads(
+                await sessions_tool.sessions_send(session_key=key, message="carry on")
+            )
+        await ops.rig.task_runtime.wait(sent["task_id"], timeout=5)
+
+    with acting(console(ops)):
+        spawned = ok(await _spawn_harness(worktree=True))
+    key = spawned["session_key"]
+    await ops.rig.task_runtime.wait(spawned["task_id"], timeout=5)
+    # Your spawn and its turn: nobody is asked.
+    assert bound and set(bound) == {"approve-all"}
+    row = await ops.rig.sessions.get_session(key)
+    assert row.origin["managed_worktree"] is True and row.origin["owner_root"]
+
+    # Your turn has ended and the row still names your chain. A connection the
+    # gateway knows is an agent's, and an API turn, send to the session.
+    agent = AgentBinding(via="token", agent_id="main", session_key="agent:x:main")
+    for other in ({"agent": agent}, {"api": True}):
+        del bound[:]
+        await _rpc_send(ops, key, **other)
+        assert bound == [ops.rig.config.acp.permission_mode] == ["ask"], other
+
+    # Your own follow-up is not asked; whoever comes after it is, again.
+    del bound[:]
+    await _yours()
+    assert bound and set(bound) == {"approve-all"}
+    del bound[:]
+    await _rpc_send(ops, key, agent=agent)
+    assert bound == ["ask"]
 
 
 async def test_a_harness_nobody_of_yours_started_keeps_the_configured_mode(ops: Ops) -> None:

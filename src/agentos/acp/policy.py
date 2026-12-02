@@ -292,13 +292,16 @@ def set_owner_root_resolver(resolver: Callable[[str], bool] | None) -> None:
 
 
 def row_owner_worktree(origin: Mapping[str, Any] | None) -> bool:
-    """Whether a session row's turn runs under ``[acp].owner_worktree_mode``.
+    """The row's side of ``[acp].owner_worktree_mode``: necessary, never enough.
 
-    The session's cwd is a managed git worktree and the turn's sender (written
-    at spawn and by each follow-up) is in a chain the gateway owner started,
-    which the gateway still holds in memory. ``False`` for any other row, a
-    follow-up from anyone else, and every row after a restart: its next turn is
-    then held to the ordinary rules.
+    The session's cwd is a managed git worktree and the sender that wrote the
+    row last (at spawn, or a follow-up through the tools) is in a chain the
+    gateway owner started, which the gateway still holds in memory. ``False``
+    for any other row, a follow-up from anyone else, and every row after a
+    restart. A turn that reaches the row without rewriting it (``sessions.send``,
+    a wake, a recovered turn) finds the last sender's keys here, so the caller
+    also requires the turn itself to be the owner's
+    (``AcpSessionManager.turn_permission_mode``'s *owner_rooted*).
     """
     if not isinstance(origin, Mapping) or origin.get(MANAGED_WORKTREE_ORIGIN_KEY) is not True:
         return False

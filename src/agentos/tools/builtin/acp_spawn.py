@@ -37,7 +37,12 @@ from agentos.gateway.routing import PARENT_COLLECTS_METADATA_KEY
 from agentos.session.keys import build_acp_session_key, is_acp_key, parse_agent_id
 from agentos.session.keys import normalize_agent_id as normalize_owner_agent_id
 from agentos.tools import output_schema as output_schema_mod
-from agentos.tools.authority import api_restricted, context_root_ref, operator_root
+from agentos.tools.authority import (
+    api_restricted,
+    authority_from_context,
+    context_root_ref,
+    operator_root,
+)
 from agentos.tools.chain_workspace import chain_workspace
 from agentos.tools.job_grants import context_grant, context_grant_ref
 from agentos.tools.types import (
@@ -706,7 +711,9 @@ async def spawn_acp_session(
     # The spawning turn's context decides whether an operator can answer the
     # harness's permission prompts (cron / channel automation cannot); a subagent
     # in a chain you started yourself sends them to you.
-    manager.bind_permissions_from_origin(session_key, origin)
+    manager.bind_permissions_from_origin(
+        session_key, origin, owner_rooted=operator_root(ctx) is not None
+    )
     envelope = build_subagent_route_envelope(
         session_key=session_key,
         parent_session_key=parent_session_key,
@@ -715,10 +722,18 @@ async def spawn_acp_session(
         parent_task_id=parent_task_id,
         spawn_depth=spawn_depth,
         origin="sessions_spawn_acp",
+        # The turn carries its sender's ceiling: whether it is in a chain you
+        # started is read from the turn itself when it starts, not from the row.
+        authority=authority_from_context(ctx),
         parent_collects=scheduled,
     )
     message_id = getattr(entry, "message_id", None)
-    enqueue_kwargs: dict[str, Any] = {"mode": "followup", "run_kind": run_kinds.ACP}
+    # Never the session's cached route: a later turn must not inherit this sender.
+    enqueue_kwargs: dict[str, Any] = {
+        "mode": "followup",
+        "run_kind": run_kinds.ACP,
+        "update_envelope_cache": False,
+    }
     if isinstance(message_id, str) and message_id:
         enqueue_kwargs["persisted_user_message_id"] = message_id
     handle = await runtime.enqueue(envelope, task, **enqueue_kwargs)
@@ -790,8 +805,9 @@ def harness_binding(ctx: Any, owner_agent: str) -> dict[str, Any]:
     turn's mode while that run lasts (``policy.row_job_mode``). ``owner_root``: a
     reference to the root of the sender's chain when you started it, which lets a
     managed-worktree session run under ``[acp].owner_worktree_mode``
-    (``policy.row_owner_worktree``). Written at spawn and again by every
-    follow-up, so a later sender never inherits it.
+    (``policy.row_owner_worktree``) when the turn itself is yours too. Written
+    at spawn and again by every follow-up through the tools; a turn that reaches
+    the row another way is judged by its own route, so it never inherits it.
     """
     from agentos.acp.policy import is_unattended_ctx
 
@@ -895,10 +911,15 @@ async def send_to_acp_session(
         str(_field(session, "agent_id") or parse_agent_id(session_key))
     )
     # The keys this follow-up writes, merged into the row as it is when written.
-    own: dict[str, Any] = harness_binding(ctx, owner) if ctx is not None else {}
+    # A caller with no tool context writes them too (as nobody's), so it never
+    # inherits the previous sender's.
+    own: dict[str, Any] = harness_binding(ctx, owner)
     origin.update(own)
     refused = manager.harness_mode_refusal(
-        session_key, origin, acp_config_of(sessions_tool._gateway_config)
+        session_key,
+        origin,
+        acp_config_of(sessions_tool._gateway_config),
+        owner_rooted=operator_root(ctx) is not None,
     )
     if refused is not None:
         raise SafeToolError(f"{refused.code}: {refused} Close it and spawn a new session.")
@@ -952,12 +973,22 @@ async def send_to_acp_session(
             parent_task_id=origin.get("parent_task_id"),
             spawn_depth=int(_field(session, "spawn_depth") or 1),
             origin=source_tool,
+            authority=authority_from_context(ctx),
             parent_collects=scheduled,
         )
-        handle = await runtime.enqueue(envelope, message, mode="followup", run_kind=run_kinds.ACP)
+        handle = await runtime.enqueue(
+            envelope,
+            message,
+            mode="followup",
+            run_kind=run_kinds.ACP,
+            update_envelope_cache=False,
+        )
     else:
         handle = await runtime.send(
-            session_key, message, provenance={"kind": "inter_session", "source_tool": source_tool}
+            session_key,
+            message,
+            provenance={"kind": "inter_session", "source_tool": source_tool},
+            authority=authority_from_context(ctx),
         )
     return json.dumps(
         {

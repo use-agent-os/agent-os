@@ -897,9 +897,24 @@ async def dispatch_task_runtime_turn(
         # streamed through the same event path. Silence is not failure, so no
         # idle timeout; heartbeats keep the UI showing a live run.
         from agentos.gateway.acp_dispatch import acp_turn_stream
+        from agentos.gateway.turn_recovery import recovery_marker
+        from agentos.tools.authority import operator_root
 
+        # Whether this very turn is in a chain you started, from its own route:
+        # the row only says who wrote it last. A turn an agent's connection, an
+        # API request, a channel, a scheduled job or a restart queued is not.
+        owner_rooted = (
+            operator_root(tool_context) is not None
+            and recovery_marker(getattr(run.envelope, "metadata", None)) is None
+        )
         await _emit_task_runtime_stream_events(
-            acp_turn_stream(run, session=session, config=config, session_manager=session_manager),
+            acp_turn_stream(
+                run,
+                session=session,
+                config=config,
+                session_manager=session_manager,
+                owner_rooted=owner_rooted,
+            ),
             run.session_key,
             event_emitter,
             idle_timeout=None,
