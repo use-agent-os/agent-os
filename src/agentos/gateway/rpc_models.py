@@ -10,7 +10,7 @@ from typing import Any
 import structlog
 
 from agentos.gateway.access import CONTROL_AND_CHANNEL
-from agentos.gateway.rpc import RpcContext, get_dispatcher
+from agentos.gateway.rpc.registry import RpcContext, get_dispatcher
 from agentos.provider.model_catalog import ModelCatalog
 from agentos.provider.types import ModelInfo
 

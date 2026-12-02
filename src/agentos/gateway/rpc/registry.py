@@ -369,11 +369,9 @@ def get_registry() -> RpcRegistry:
 def get_dispatcher() -> RpcRegistry:
     """Backwards-compatible alias for :func:`get_registry`.
 
-    The historical public name remains supported so every existing
-    ``from agentos.gateway.rpc import get_dispatcher`` caller keeps working
-    without touching sibling submodules. Sub-module imports that trigger
-    handler registration live in ``agentos.gateway.rpc.__init__`` so that
-    this registry module stays free of circular-import hazards.
+    Handler modules register through this one. Callers that dispatch use
+    ``agentos.gateway.rpc.get_dispatcher``, which first imports every handler
+    module and locks the registry.
     """
 
     return _registry

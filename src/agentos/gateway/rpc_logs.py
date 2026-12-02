@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from agentos.gateway.diagnostics import diagnostics_status_payload
-from agentos.gateway.rpc import RpcContext, get_dispatcher
+from agentos.gateway.rpc.registry import RpcContext, get_dispatcher
 from agentos.observability.trace import load_trace_events
 from agentos.observability.turn_call_log import (
     LOG_DIR_ENV,

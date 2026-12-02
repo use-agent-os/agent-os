@@ -11,7 +11,7 @@ from typing import Any
 
 from agentos.engine.commands import DEFAULT_REGISTRY, CommandDef, Surface, parse_surface
 from agentos.gateway.access import CONTROL_AND_CHANNEL
-from agentos.gateway.rpc import RpcContext, get_dispatcher
+from agentos.gateway.rpc.registry import RpcContext, get_dispatcher
 
 _d = get_dispatcher()
 

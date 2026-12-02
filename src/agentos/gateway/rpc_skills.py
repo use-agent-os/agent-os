@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from agentos.gateway.access import CONTROL_AND_CHANNEL, CONTROL_AND_NODE
-from agentos.gateway.rpc import RpcContext, get_dispatcher
+from agentos.gateway.rpc.registry import RpcContext, get_dispatcher
 from agentos.skills.availability import SkillAvailability
 from agentos.skills.eligibility import (
     EligibilityContext,

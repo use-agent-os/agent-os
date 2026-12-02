@@ -44,7 +44,7 @@ import anyio
 
 from agentos.gateway.access import CONTROL_ONLY
 from agentos.gateway.protocol import ErrorCode
-from agentos.gateway.rpc import RpcContext, RpcHandlerError, get_dispatcher
+from agentos.gateway.rpc.registry import RpcContext, RpcHandlerError, get_dispatcher
 from agentos.tools import agent_browser
 from agentos.tools.builtin import browser as browser_tool
 from agentos.tools.types import ToolError

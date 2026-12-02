@@ -23,7 +23,7 @@ from typing import Any
 from agentos import __version__
 from agentos.compat import pypi_client, version_utils
 from agentos.gateway.access import CONTROL_ONLY
-from agentos.gateway.rpc import RpcContext, get_dispatcher
+from agentos.gateway.rpc.registry import RpcContext, get_dispatcher
 from agentos.paths import state_dir
 from agentos.safe_python import launch_env, python_argv
 

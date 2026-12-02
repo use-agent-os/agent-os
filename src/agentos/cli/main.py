@@ -107,73 +107,20 @@ safe_python.capture_launch_env()
 load_env()
 warn_if_proxy_ignored()
 
-from agentos.cli.acp_cmd import app as acp_app  # noqa: E402
 from agentos.cli.agent_cmd import run_agent_command  # noqa: E402
-from agentos.cli.agents_cmd import agents_app  # noqa: E402
-from agentos.cli.auth_cmd import auth_app  # noqa: E402
-from agentos.cli.channels_cmd import channels_app  # noqa: E402
-from agentos.cli.checkpoints_cmd import app as checkpoints_app  # noqa: E402
-from agentos.cli.config_cmd import app as config_app  # noqa: E402
-from agentos.cli.context_cmd import app as context_app  # noqa: E402
-from agentos.cli.cost_cmd import app as cost_app  # noqa: E402
-from agentos.cli.cron_cmd import cron_app  # noqa: E402
-from agentos.cli.diagnostics_cmd import diagnostics_app  # noqa: E402
-from agentos.cli.dist_cmd import app as dist_app  # noqa: E402
-from agentos.cli.doctor_cmd import doctor_command  # noqa: E402
-from agentos.cli.env_cmd import env_app  # noqa: E402
-from agentos.cli.flows_cmd import flows_app  # noqa: E402
-from agentos.cli.init_cmd import init_command  # noqa: E402
-from agentos.cli.mcp_cmd import app as mcp_app  # noqa: E402
-from agentos.cli.mcp_server_cmd import app as mcp_server_app  # noqa: E402
-from agentos.cli.migrate_cmd import migrate_app  # noqa: E402
-from agentos.cli.models_cmd import app as models_app  # noqa: E402
-from agentos.cli.onboard_cmd import configure_command, onboard_app  # noqa: E402
-from agentos.cli.projects_cmd import app as projects_app  # noqa: E402
-from agentos.cli.providers_cmd import providers_app  # noqa: E402
-from agentos.cli.replay import replay_app  # noqa: E402
-from agentos.cli.sandbox_cmd import sandbox_app  # noqa: E402
-from agentos.cli.search_cmd import search_app  # noqa: E402
-from agentos.cli.sessions_cmd import app as sessions_app  # noqa: E402
-from agentos.cli.skills_cmd import skills_app  # noqa: E402
-from agentos.cli.trade_cmd import app as trade_app  # noqa: E402
-from agentos.cli.upgrade_cmd import upgrade_command  # noqa: E402
-from agentos.cli.wallet_cmd import app as wallet_app  # noqa: E402
+from agentos.cli.lazy_group import ROOT_COMMANDS, LazyRootGroup  # noqa: E402
 
 app = typer.Typer(
     name="agentos",
     help="AgentOS - Python agent runtime with multi-channel support.",
     no_args_is_help=True,
     pretty_exceptions_enable=False,
+    cls=LazyRootGroup,
 )
 
 
-# ── Sub-apps ─────────────────────────────────────────────────────────────────
-
-app.add_typer(acp_app, name="acp")
-app.add_typer(auth_app, name="auth")
-app.add_typer(channels_app, name="channels")
-app.add_typer(checkpoints_app, name="checkpoints")
-app.add_typer(agents_app, name="agents")
-app.add_typer(config_app, name="config")
-app.add_typer(context_app, name="context")
-app.add_typer(cost_app, name="cost")
-app.add_typer(diagnostics_app, name="diagnostics")
-app.add_typer(env_app, name="env")
-app.add_typer(cron_app, name="cron")
-app.add_typer(flows_app, name="flows")
-app.add_typer(dist_app, name="dist")
-app.add_typer(mcp_app, name="mcp")
-app.add_typer(mcp_server_app, name="mcp-server")
-app.add_typer(migrate_app, name="migrate")
-app.add_typer(models_app, name="models")
-app.add_typer(projects_app, name="projects")
-app.add_typer(providers_app, name="providers")
-app.add_typer(sandbox_app, name="sandbox")
-app.add_typer(search_app, name="search")
-app.add_typer(sessions_app, name="sessions")
-app.add_typer(skills_app, name="skills")
-app.add_typer(trade_app, name="trade")
-app.add_typer(wallet_app, name="wallet")
+# Sub-apps and commands that live in their own modules are listed in
+# ``agentos.cli.lazy_group.ROOT_COMMANDS`` and imported when they run.
 
 
 def _version_callback(value: bool) -> None:
@@ -209,16 +156,6 @@ def _root(
     from agentos.gateway.approval_queue import claim_local_approval_surface
 
     claim_local_approval_surface()
-
-
-from agentos.cli.console_cmd import console_command  # noqa: E402
-
-app.command("console")(console_command)
-app.command("init")(init_command)
-app.command("doctor")(doctor_command)
-app.command("upgrade")(upgrade_command)
-app.add_typer(onboard_app, name="onboard")
-app.command("configure")(configure_command)
 
 
 # ── memory sub-app ────────────────────────────────────────────────────────────
@@ -1158,11 +1095,6 @@ def gateway_restart(
     )
 
 
-# ── replay sub-app ────────────────────────────────────────────────────────────
-
-app.add_typer(replay_app, name="replay")
-
-
 # ── top-level commands ────────────────────────────────────────────────────────
 
 
@@ -1386,6 +1318,19 @@ def reset_cmd(
     )
     if payload.get("reset_mode") == "archive_only":
         typer.echo(f"  Archived {payload.get('message_count', 0)} message(s) before rotating.")
+
+
+def __getattr__(name: str) -> object:
+    # The sub-apps and commands this module used to import eagerly
+    # (``sandbox_app``, ``init_command``, ``acp_app`` for acp_cmd's ``app``, ...)
+    # still resolve as ``agentos.cli.main.<name>``.
+    for command, spec in ROOT_COMMANDS.items():
+        if spec is None:
+            continue
+        alias = f"{command.replace('-', '_')}_app" if spec.attr == "app" else spec.attr
+        if alias == name:
+            return spec.load()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 if __name__ == "__main__":

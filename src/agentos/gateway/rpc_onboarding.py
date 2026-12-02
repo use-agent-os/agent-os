@@ -24,7 +24,7 @@ from agentos.gateway.config_commit import (
     commit_config,
     expected_revision,
 )
-from agentos.gateway.rpc import RpcContext, get_dispatcher
+from agentos.gateway.rpc.registry import RpcContext, get_dispatcher
 
 _d = get_dispatcher()
 

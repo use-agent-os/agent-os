@@ -17,7 +17,7 @@ from agentos.application.approval_rpc import (
 )
 from agentos.gateway.agent_surface import recognized_agent
 from agentos.gateway.idempotency import run_idempotent
-from agentos.gateway.rpc import RpcContext, RpcHandlerError, get_dispatcher
+from agentos.gateway.rpc.registry import RpcContext, RpcHandlerError, get_dispatcher
 
 _d = get_dispatcher()
 

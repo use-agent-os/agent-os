@@ -20,7 +20,7 @@ from typing import Any
 
 from agentos.flows import FlowError, FlowService
 from agentos.gateway.agent_surface import agent_binding
-from agentos.gateway.rpc import RpcContext, RpcHandlerError, get_dispatcher
+from agentos.gateway.rpc.registry import RpcContext, RpcHandlerError, get_dispatcher
 
 _d = get_dispatcher()
 

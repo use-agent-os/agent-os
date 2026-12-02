@@ -7,7 +7,12 @@ from typing import Any, NoReturn
 
 from agentos.gateway.access import CONTROL_AND_CHANNEL
 from agentos.gateway.config import GatewayConfig
-from agentos.gateway.rpc import RpcContext, RpcHandlerError, RpcUnavailableError, get_dispatcher
+from agentos.gateway.rpc.registry import (
+    RpcContext,
+    RpcHandlerError,
+    RpcUnavailableError,
+    get_dispatcher,
+)
 from agentos.gateway.rpc_memory import memory_health_from_durable_ledger
 from agentos.session.keys import normalize_agent_id
 

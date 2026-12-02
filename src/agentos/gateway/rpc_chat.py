@@ -18,7 +18,12 @@ from agentos.gateway.config import GatewayConfig
 from agentos.gateway.context_overflow import apply_context_overflow_policy
 from agentos.gateway.idempotency import get_idempotency_cache, idempotency_key, request_fingerprint
 from agentos.gateway.protocol import ErrorCode, ErrorDetailCode
-from agentos.gateway.rpc import RpcContext, RpcHandlerError, RpcUnavailableError, get_dispatcher
+from agentos.gateway.rpc.registry import (
+    RpcContext,
+    RpcHandlerError,
+    RpcUnavailableError,
+    get_dispatcher,
+)
 from agentos.gateway.session_events import build_sessions_changed_payload
 from agentos.session.compaction import (
     build_compaction_config_from_provider,

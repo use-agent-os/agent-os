@@ -16,7 +16,7 @@ from agentos.channels.contract import (
     channel_capability_profile,
     channel_platform_manifest,
 )
-from agentos.gateway.rpc import RpcContext, get_dispatcher
+from agentos.gateway.rpc.registry import RpcContext, get_dispatcher
 
 _d = get_dispatcher()
 log = structlog.get_logger(__name__)

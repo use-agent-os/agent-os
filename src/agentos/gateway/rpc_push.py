@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from agentos.gateway.access import CONTROL_ONLY
-from agentos.gateway.rpc import RpcContext, RpcUnavailableError, get_dispatcher
+from agentos.gateway.rpc.registry import RpcContext, RpcUnavailableError, get_dispatcher
 
 _d = get_dispatcher()
 
