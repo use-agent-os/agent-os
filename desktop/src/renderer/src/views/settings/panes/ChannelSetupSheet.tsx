@@ -1,4 +1,4 @@
-import { ExternalLink, LoaderCircle, Lock } from 'lucide-react'
+import { ChevronRight, ExternalLink, LoaderCircle, Lock } from 'lucide-react'
 import { useId, useMemo, useRef, useState } from 'react'
 import { ModalShell } from '@/components/ModalShell'
 import type { MergedChannel } from '@/views/channels/logic'
@@ -392,6 +392,7 @@ export function ChannelSetupSheet({
                   {advanced.length ? (
                     <details className="stg-details chn-advanced">
                       <summary className="stg-details__summary chn-advanced__summary">
+                        <ChevronRight className="size-3.5" strokeWidth={2} aria-hidden />
                         <span>{t('settings.channels.sheet.advanced')}</span>
                       </summary>
                       <div className="chn-fields">

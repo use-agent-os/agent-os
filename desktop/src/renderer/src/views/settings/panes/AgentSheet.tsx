@@ -1,5 +1,5 @@
 import { useMutation } from '@tanstack/react-query'
-import { Bot, LoaderCircle, Lock } from 'lucide-react'
+import { Bot, ChevronRight, LoaderCircle, Lock } from 'lucide-react'
 import { useId, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { useRpc } from '@/app/providers'
@@ -320,6 +320,7 @@ export function AgentSheet({
 
           <details className="stg-details chn-advanced">
             <summary className="stg-details__summary chn-advanced__summary">
+              <ChevronRight className="size-3.5" strokeWidth={2} aria-hidden />
               <span>{t('settings.agents.sheet.advanced')}</span>
             </summary>
             <div className="chn-fields">
