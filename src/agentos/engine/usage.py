@@ -1470,6 +1470,24 @@ class UsageTracker:
         finally:
             conn.close()
 
+    def has_usage_records(self) -> bool:
+        """True once ``usage_records`` holds any row (False without a ``db_path``)."""
+        if not self._db_path:
+            return False
+        self.flush_records(timeout=1.0)
+        try:
+            conn = sqlite3.connect(self._db_path)
+        except Exception as e:
+            log.warning("usage_tracker.query_failed", error=str(e))
+            return False
+        try:
+            return conn.execute("SELECT 1 FROM usage_records LIMIT 1").fetchone() is not None
+        except Exception as e:
+            log.warning("usage_tracker.query_failed", error=str(e))
+            return False
+        finally:
+            conn.close()
+
     def daily_usage(self, *, start: date, end: date, tz: tzinfo) -> dict[str, Any] | None:
         """Usage from ``usage_records`` for ``start``..``end``, days cut at midnight in ``tz``.
 

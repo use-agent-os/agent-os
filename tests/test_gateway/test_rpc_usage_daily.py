@@ -113,6 +113,9 @@ async def test_an_unresolvable_zone_name_falls_back_to_the_callers_offset(
         {"startDate": "2026-13-01"},
         {"startDate": "2026-12-02", "endDate": "2026-12-01"},
         {"startDate": "2020-01-01", "endDate": "2026-12-01"},
+        {"endDate": "0001-01-02"},
+        {"endDate": "9999-12-31"},
+        {"startDate": "20261202"},
     ],
 )
 async def test_bad_params_are_refused(tmp_path: Path, params: dict[str, Any]) -> None:

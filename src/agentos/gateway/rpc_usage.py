@@ -16,6 +16,7 @@ from agentos.gateway.rpc import RpcContext, RpcHandlerError, get_dispatcher
 from agentos.gateway.session_services import get_session_storage
 from agentos.provider.model_catalog import ModelCatalog
 from agentos.session.cost_rollup import rollup_cost_source
+from agentos.session.keys import normalize_agent_id, parse_agent_id
 from agentos.session.tokenizer import estimate_tokens
 
 _d = get_dispatcher()
@@ -692,9 +693,19 @@ async def _handle_usage_status(params: dict | None, ctx: RpcContext) -> dict[str
 
 @_d.method("usage.cost")
 async def _handle_usage_cost(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
+    """Cost per session and model, from the per-call history once it has a row.
+
+    Before the first recorded call the answer falls back to the session
+    store's lifetime totals (which cannot be cut by date, tool or skill).
+    Once anything is recorded, a filter that matches nothing is an empty
+    answer, never the lifetime totals. Dates are UTC days. A connection the
+    gateway recognizes as an agent's reads its own agent's usage only.
+    """
     from collections.abc import Mapping
 
-    query_params = {}
+    from agentos.gateway.agent_surface import recognized_agent
+
+    query_params: dict[str, Any] = {}
     if isinstance(params, Mapping):
         query_params = {
             "start_date": params.get("startDate") or params.get("start_date"),
@@ -710,12 +721,34 @@ async def _handle_usage_cost(params: dict | None, ctx: RpcContext) -> dict[str, 
             or params.get("key"),
         }
 
-    rows = []
-    if ctx.usage_tracker is not None:
-        # A persisted tracker reads SQLite: keep that off the event loop.
-        rows = await asyncio.to_thread(ctx.usage_tracker.query_usage, **query_params)
+    for field, name in (("start_date", "startDate"), ("end_date", "endDate")):
+        parsed = _iso_date(query_params.get(field), name)
+        query_params[field] = parsed.isoformat() if parsed is not None else None
 
-    if not rows and ctx.session_manager is not None:
+    binding = recognized_agent(ctx)
+    if binding is not None:
+        own_agent = binding.agent_id or (
+            parse_agent_id(binding.session_key) if binding.session_key else None
+        )
+        asked = query_params.get("agent_id")
+        if not own_agent or (asked and normalize_agent_id(asked) != normalize_agent_id(own_agent)):
+            raise RpcHandlerError(
+                "usage.operator_required",
+                "Another agent's usage is the user's; an agent reads its own agent's usage only.",
+                details=binding.to_dict(),
+            )
+        query_params["agent_id"] = normalize_agent_id(own_agent)
+
+    rows = []
+    recorded = False
+    tracker = ctx.usage_tracker
+    if tracker is not None:
+        # A persisted tracker reads SQLite: keep that off the event loop.
+        rows = await asyncio.to_thread(tracker.query_usage, **query_params)
+        if not rows and hasattr(tracker, "has_usage_records"):
+            recorded = await asyncio.to_thread(tracker.has_usage_records)
+
+    if not rows and not recorded and ctx.session_manager is not None:
         if (
             query_params.get("tool_name")
             or query_params.get("skill")
@@ -881,6 +914,9 @@ async def _handle_usage_cost(params: dict | None, ctx: RpcContext) -> dict[str, 
     }
 
 
+_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+# Far enough from date.min/max that a range default or a day's end never overflows.
+_MIN_YEAR, _MAX_YEAR = 1970, 9998
 _UTC_OFFSET = re.compile(r"^(?:UTC|GMT)?([+-])(\d{1,2})(?::?(\d{2}))?$")
 
 
@@ -932,9 +968,14 @@ def _iso_date(raw: Any, field: str) -> date | None:
     if not isinstance(raw, str):
         raise ValueError(f"params.{field} must be a YYYY-MM-DD string")
     try:
-        return date.fromisoformat(raw)
-    except ValueError as exc:
-        raise ValueError(f"params.{field} must be a YYYY-MM-DD date") from exc
+        parsed = date.fromisoformat(raw) if _ISO_DATE.match(raw) else None
+    except ValueError:
+        parsed = None
+    if parsed is None:
+        raise ValueError(f"params.{field} must be a YYYY-MM-DD date")
+    if not _MIN_YEAR <= parsed.year <= _MAX_YEAR:
+        raise ValueError(f"params.{field} must be a date between {_MIN_YEAR} and {_MAX_YEAR}")
+    return parsed
 
 
 @_d.method("usage.daily")
