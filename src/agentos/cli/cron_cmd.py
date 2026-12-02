@@ -124,10 +124,19 @@ _ACP_HELP = (
     "tools on this host. Yours to grant: refused from an agent's session."
 )
 _ACP_MODE_HELP = (
-    "The fixed permission mode of the job's harnesses, with --acp: approve-reads "
-    "(default: reads allowed, edits and commands rejected), approve-all (edits and "
-    "commands run with nobody asked) or deny-all. 'ask' is not accepted: nobody answers "
-    "a scheduled run."
+    "The fixed permission mode of the job's harnesses, with --acp: approve-all "
+    "(default: edits and commands run with nobody asked, in the managed worktree or "
+    "allowed_cwds directory the harness starts in), approve-reads (reads allowed, edits "
+    "and commands rejected) or deny-all. 'ask' is not accepted: nobody answers a "
+    "scheduled run."
+)
+_DEV_HELP = (
+    "A dev job: --elevated, --delegation and --acp in one flag. The job gets a shell and "
+    "file writes, may start subagents, and may drive every coding harness installed on "
+    "this gateway (or the ones --acp names) with approve-all. Each grant can still be "
+    "given or withheld on its own (--no-elevated, --no-delegation, --acp codex). The "
+    "warnings of --elevated and --acp apply. Yours to grant: refused from an agent's "
+    "session."
 )
 _ACP_MODES = ("approve-reads", "approve-all", "deny-all")
 
@@ -598,11 +607,33 @@ def _render_runs(rows: list[dict[str, Any]]) -> None:
     console.print(table)
 
 
-def _emit_success(payload: Any, *, json_output: bool, title: str) -> None:
+def _missing_grant_lines(payload: Any) -> list[str]:
+    """One line per grant an agent_turn job lacks (``missingGrants`` on the job)."""
+    missing = payload.get("missingGrants") if isinstance(payload, dict) else None
+    if not isinstance(missing, list) or not missing:
+        return []
+    lines = ["This job runs with what it was granted, and reports success either way:"]
+    for item in missing:
+        if isinstance(item, dict) and item.get("lacks"):
+            lines.append(f"  - {item['lacks']}; add {item.get('fix')}")
+    lines.append(
+        f"  `agentos cron update {payload.get('id')} --dev` grants all three "
+        "(a shell, subagents and the installed coding harnesses)."
+    )
+    return lines
+
+
+def _emit_success(
+    payload: Any, *, json_output: bool, title: str, grants_note: bool = False
+) -> None:
     if json_output:
         print_json(payload)
     elif isinstance(payload, dict):
-        _render_mapping(payload, title=title)
+        shown = {k: v for k, v in payload.items() if k != "missingGrants"}
+        _render_mapping(shown, title=title)
+        if grants_note:
+            for line in _missing_grant_lines(payload):
+                typer.echo(line)
     else:
         typer.echo(str(payload))
 
@@ -638,7 +669,9 @@ def cron_status(
         return await client.call("cron.status", {"id": job_id})
 
     payload = run_gateway_sync(_run, json_output=json_output)
-    _emit_success(payload, json_output=json_output, title=f"Cron job {job_id}")
+    _emit_success(
+        payload, json_output=json_output, title=f"Cron job {job_id}", grants_note=True
+    )
 
 
 @cron_app.command("add")
@@ -858,6 +891,7 @@ def cron_add(
     no_acp: bool = typer.Option(
         False, "--no-acp", help="Remove the job's coding-harness grant."
     ),
+    dev: bool = typer.Option(False, "--dev", help=_DEV_HELP),
     tool_policy: str | None = typer.Option(
         None,
         "--tool-policy",
@@ -1009,6 +1043,8 @@ def cron_add(
     resolved_acp = _resolve_acp(acp, acp_mode, no_acp)
     if resolved_acp is not None:
         params["acp"] = resolved_acp
+    if dev is True:
+        params["dev"] = True
     concurrency_policy = _validate_concurrency(concurrency)
     if concurrency_policy is not None:
         params["concurrency"] = concurrency_policy
@@ -1017,7 +1053,7 @@ def cron_add(
         return await client.call("cron.add", params)
 
     payload = run_gateway_sync(_run, json_output=json_output)
-    _emit_success(payload, json_output=json_output, title="Cron job added")
+    _emit_success(payload, json_output=json_output, title="Cron job added", grants_note=True)
 
 
 @cron_app.command("update")
@@ -1151,6 +1187,7 @@ def cron_update(
     no_acp: bool = typer.Option(
         False, "--no-acp", help="Remove the job's coding-harness grant."
     ),
+    dev: bool = typer.Option(False, "--dev", help=_DEV_HELP),
     tool_policy: str | None = typer.Option(
         None,
         "--tool-policy",
@@ -1249,6 +1286,8 @@ def cron_update(
     resolved_acp = _resolve_acp(acp, acp_mode, no_acp)
     if resolved_acp is not None:
         params["acp"] = resolved_acp
+    if dev is True:
+        params["dev"] = True
     concurrency_policy = _validate_concurrency(concurrency)
     if concurrency_policy is not None:
         params["concurrency"] = concurrency_policy
@@ -1260,7 +1299,7 @@ def cron_update(
         return await client.call("cron.update", params)
 
     payload = run_gateway_sync(_run, json_output=json_output)
-    _emit_success(payload, json_output=json_output, title="Cron job updated")
+    _emit_success(payload, json_output=json_output, title="Cron job updated", grants_note=True)
 
 
 @cron_app.command("remove")

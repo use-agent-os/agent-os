@@ -507,6 +507,34 @@ def _check_acp_grant(ctx: Any, tool_policy: Any) -> None:
         )
 
 
+def _with_dm_acp_default(ctx: Any, tool_policy: Any) -> Any:
+    """*tool_policy* with the harness mode a direct message's job gets when it names none.
+
+    A grant without ``permission_mode`` means ``approve-all``. Your direct message
+    under ``permissions.owner_dm_mode = "on"`` may not give that (it asks you
+    first, and a scheduled run has nobody to ask), so there the unnamed mode is
+    ``approve-reads``, as it was: a grant that worked keeps working. A mode the
+    caller names is checked as given (:func:`_check_acp_grant`).
+    """
+    from agentos.permissions import (
+        configured_default_elevated,
+        configured_owner_dm_mode,
+        owner_dm_acp_modes,
+    )
+
+    acp = _policy_acp(tool_policy)
+    if not isinstance(acp, dict) or "permission_mode" in acp or "permissionMode" in acp:
+        return tool_policy
+    if _operator_caller(ctx) or _console_chain(ctx):
+        return tool_policy
+    allowed = owner_dm_acp_modes(
+        configured_owner_dm_mode(_gateway_config), configured_default_elevated(_gateway_config)
+    )
+    if "approve-all" in allowed or "approve-reads" not in allowed:
+        return tool_policy
+    return {**tool_policy, "acp": {**acp, "permission_mode": "approve-reads"}}
+
+
 def _resolve_job_agent(ctx: Any, agent_id: str | None, caller_agent_id: str) -> str:
     """The profile a call addresses: the caller's own, or one you named.
 
@@ -893,6 +921,20 @@ def _webhook_origin(url: str) -> str:
     return f"{parts.scheme}://{origin}" if parts.scheme else origin
 
 
+def _expand_dev_policy(tool_policy: dict[str, Any]) -> dict[str, Any]:
+    """``tool_policy`` with ``dev: true`` spelled out (``permissions.cron_dev_grants``)."""
+    from agentos.permissions import cron_dev_grants
+    from agentos.tools.job_grants import installed_harnesses
+
+    dev = tool_policy.get("dev")
+    policy = {k: v for k, v in tool_policy.items() if k != "dev"}
+    if dev is True:
+        policy.update(cron_dev_grants(policy, installed_harnesses(_gateway_config)))
+    elif dev not in (False, None):
+        raise SafeToolError("tool_policy.dev must be true or false")
+    return policy
+
+
 def _cron_delivery_view(delivery: Any) -> dict[str, Any]:
     """Shape a job's delivery routing for the model.
 
@@ -972,6 +1014,7 @@ def _cron_job_view(job: Any) -> dict[str, Any]:
     source rather than guessing at defaults.
     """
     from agentos.permissions import (
+        cron_missing_grants,
         cron_tool_policy_acp,
         cron_tool_policy_delegation,
         cron_tool_policy_elevated,
@@ -1017,6 +1060,8 @@ def _cron_job_view(job: Any) -> dict[str, Any]:
         "acp": cron_tool_policy_acp(getattr(job, "tool_policy", None)),
         # Created from your own direct message: capped at what it may do unattended.
         "from_your_dm": cron_tool_policy_owner_dm(getattr(job, "tool_policy", None)),
+        # What an agent_turn job cannot do with its grants (it still reports success).
+        "missing_grants": cron_missing_grants(getattr(job, "tool_policy", None), kind),
     }
 
 
@@ -1557,9 +1602,13 @@ def _session_storage_or_none() -> Any:
                 "acp: {agents: [harness ids], permission_mode: 'approve-reads' | "
                 "'approve-all' | 'deny-all'} lets the job's run start those ACP coding "
                 "harnesses (sessions_spawn runtime='acp', in a managed worktree or an "
-                "[acp] allowed_cwds directory) with that fixed mode; it is the gateway "
-                "owner's grant, set from the console or their own direct message, never "
-                "'ask'."
+                "[acp] allowed_cwds directory) with that fixed mode (approve-all when "
+                "omitted); it is the gateway owner's grant, set from the console or their "
+                "own direct message, never 'ask'. dev: true is the three together "
+                "(elevated 'bypass', delegation, acp for every installed harness with "
+                "approve-all) for a job that codes: runs tests, edits files, hands work "
+                "to subagents or a harness. The add and update results list "
+                "missing_grants: what the job cannot do with the grants it has."
             ),
         },
         "tz": {
@@ -1693,6 +1742,7 @@ async def cron(
     # The creator session remains delivery/display metadata only.
     from agentos.permissions import (
         CRON_REQUESTER_KEY,
+        cron_missing_grants,
         cron_tool_policy_acp,
         cron_tool_policy_delegation,
         cron_tool_policy_elevated,
@@ -1719,6 +1769,11 @@ async def cron(
                 f"tool_policy.{CRON_REQUESTER_KEY} is set by AgentOS, not by the caller"
             )
         tool_policy = {k: v for k, v in tool_policy.items() if k != CRON_REQUESTER_KEY}
+    if isinstance(tool_policy, dict) and "dev" in tool_policy:
+        # A "dev job": the three grants in one key, each still checked below as if
+        # it had been given on its own.
+        tool_policy = _expand_dev_policy(tool_policy)
+    tool_policy = _with_dm_acp_default(ctx, tool_policy)
     # Your own direct message: the one channel caller that may give a job delegation,
     # bounded elevation and another agent. Never a turn derived from it.
     owner_dm_caller = _owner_dm_caller(ctx)
@@ -2301,6 +2356,10 @@ async def cron(
             "agent_id": _cron_job_agent_id(job),
             "delegation": cron_tool_policy_delegation(getattr(job, "tool_policy", None)),
             "acp": cron_tool_policy_acp(getattr(job, "tool_policy", None)),
+            # What the job cannot do with the grants it has; it runs and reports
+            # success either way, so say it now. tool_policy={"dev": true} gives
+            # a shell, subagents and the installed coding harnesses in one key.
+            "missing_grants": cron_missing_grants(getattr(job, "tool_policy", None), job_kind),
             "requested_by_agent": _requested_by_agent(job),
             "session_target": session_target,
             "wake_mode": wake_mode,

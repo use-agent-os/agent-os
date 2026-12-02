@@ -62,9 +62,10 @@ GRANT = {"agents": ["codex"], "permission_mode": "approve-all", "worktree": True
 
 
 def test_the_grant_is_normalized() -> None:
+    # No mode named: the harness may edit and run commands (in its forced worktree).
     assert normalize_cron_acp({"agents": ["Codex", "claude", "codex"]}) == {
         "agents": ["claude", "codex"],
-        "permission_mode": "approve-reads",
+        "permission_mode": "approve-all",
         "worktree": True,
     }
     assert normalize_cron_acp({"agents": "codex", "permissionMode": "deny-all"}) == {
@@ -256,7 +257,7 @@ async def test_setting_the_grant_keeps_the_jobs_other_policy_and_false_removes_i
     assert scheduler.job.tool_policy == {
         "deny": ["web_fetch"],
         "delegation": True,
-        "acp": {"agents": ["codex"], "permission_mode": "approve-reads", "worktree": True},
+        "acp": {"agents": ["codex"], "permission_mode": "approve-all", "worktree": True},
     }
 
     await _handle_cron_update({"id": "job", "acp": False}, owner)
@@ -642,3 +643,155 @@ async def test_editing_a_dm_job_after_your_dm_stops_running_unasked_drops_its_gr
     await _call(_your_dm("on"), action="update", job_id=added["job_id"], task="Fix it again")
 
     assert "acp" not in (await sched.get_job(added["job_id"])).tool_policy
+
+
+# ---------------------------------------------------------------------------
+# A dev job (`dev: true`) and what a job cannot do with the grants it has
+# ---------------------------------------------------------------------------
+
+_DEV_POLICY = {
+    "elevated": "bypass",
+    "delegation": True,
+    "acp": {"agents": ["claude", "codex"], "permission_mode": "approve-all", "worktree": True},
+}
+
+
+@pytest.fixture
+def two_harnesses(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Claude Code and Codex are installed on this gateway."""
+    monkeypatch.setattr(
+        "agentos.tools.job_grants.installed_harnesses", lambda _config: ["codex", "claude"]
+    )
+
+
+async def test_dev_gives_a_job_a_shell_subagents_and_the_installed_harnesses(
+    two_harnesses: None,
+) -> None:
+    scheduler = _Scheduler()
+
+    wire = await _handle_cron_add({**_ADD, "dev": True}, _rpc(scheduler, None))
+
+    assert scheduler.added is not None and scheduler.added["tool_policy"] == _DEV_POLICY
+    assert wire["elevated"] == "bypass" and wire["delegation"] is True
+    assert wire["missingGrants"] == []
+
+
+async def test_dev_leaves_a_grant_you_gave_or_withheld_yourself(two_harnesses: None) -> None:
+    scheduler = _Scheduler()
+
+    await _handle_cron_add(
+        {**_ADD, "dev": True, "delegation": False, "acp": {"agents": ["codex"]}},
+        _rpc(scheduler, None),
+    )
+
+    assert scheduler.added is not None
+    assert scheduler.added["tool_policy"] == {
+        "elevated": "bypass",
+        "acp": {"agents": ["codex"], "permission_mode": "approve-all", "worktree": True},
+    }
+
+
+async def test_dev_on_update_keeps_the_jobs_other_policy(two_harnesses: None) -> None:
+    scheduler = _Scheduler(_stored({"deny": ["web_fetch"]}))
+
+    wire = await _handle_cron_update({"id": "job", "dev": True}, _rpc(scheduler, None))
+
+    assert scheduler.job is not None
+    assert scheduler.job.tool_policy == {"deny": ["web_fetch"], **_DEV_POLICY}
+    assert wire["missingGrants"] == []
+
+
+async def test_dev_without_an_installed_harness_grants_none_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("agentos.tools.job_grants.installed_harnesses", lambda _config: [])
+    scheduler = _Scheduler()
+
+    wire = await _handle_cron_add({**_ADD, "dev": True}, _rpc(scheduler, None))
+
+    assert scheduler.added is not None
+    assert scheduler.added["tool_policy"] == {"elevated": "bypass", "delegation": True}
+    assert [item["grant"] for item in wire["missingGrants"]] == ["acp"]
+
+
+@pytest.mark.parametrize("via", _AGENT_BINDINGS)
+async def test_an_agent_connection_cannot_create_or_make_a_dev_job(
+    via: str, two_harnesses: None
+) -> None:
+    scheduler = _Scheduler(_stored())
+
+    with pytest.raises(RpcHandlerError) as added:
+        await _handle_cron_add({**_ADD, "dev": True}, _rpc(scheduler, via))
+    with pytest.raises(RpcHandlerError) as updated:
+        await _handle_cron_update({"id": "job", "dev": True}, _rpc(scheduler, via))
+
+    assert added.value.code == updated.value.code == "cron.operator_required"
+    assert added.value.details["grants"] == ["acp", "delegation", "elevated"]
+    assert scheduler.added is None and scheduler.updated is None
+
+
+def test_a_job_says_what_it_cannot_do_with_the_grants_it_has() -> None:
+    plain = _job_to_wire(_stored())["missingGrants"]
+    read_only = _job_to_wire(
+        _stored(
+            {
+                "elevated": "bypass",
+                "delegation": True,
+                "acp": {**GRANT, "permission_mode": "approve-reads"},
+            }
+        )
+    )["missingGrants"]
+
+    assert [(item["grant"], item["fix"]) for item in plain] == [
+        ("elevated", "--elevated"),
+        ("delegation", "--delegation"),
+        ("acp", "--acp <harness ids>"),
+    ]
+    assert "no shell and no file writes" in plain[0]["lacks"]
+    assert [(item["grant"], item["fix"]) for item in read_only] == [
+        ("acp", "--acp-mode approve-all")
+    ]
+    assert "edits and commands are rejected" in read_only[0]["lacks"]
+    # A reminder runs no tools: nothing to say.
+    reminder = _stored()
+    reminder.handler_key = "static_message"
+    reminder.payload = {"kind": "reminder", "text": "stand up"}
+    assert _job_to_wire(reminder)["missingGrants"] == []
+
+
+async def test_your_console_makes_a_dev_job_with_the_tool_and_reads_what_is_missing(
+    sched, two_harnesses: None
+) -> None:
+    plain = await _add(_console(), None)
+    dev = await _add(_console(), {"dev": True})
+
+    assert [item["grant"] for item in plain["missing_grants"]] == ["elevated", "delegation", "acp"]
+    assert dev["missing_grants"] == [] and dev["acp"] == _DEV_POLICY["acp"]
+    job = await sched.get_job(dev["job_id"])
+    assert {k: job.tool_policy[k] for k in _DEV_POLICY} == _DEV_POLICY
+    shown = await _call(_console(), action="get", job_id=plain["job_id"])
+    assert len(shown["job"]["missing_grants"]) == 3
+
+
+@pytest.mark.parametrize("who", _NOT_YOU)
+async def test_no_one_else_can_make_a_dev_job(sched, who: str, two_harnesses: None) -> None:
+    token = open_run_grant(GRANT, job_id="job")
+    try:
+        caller = _not_you(token)[who]
+        with pytest.raises(ToolError):
+            await _add(caller, {"dev": True})
+    finally:
+        close_run_grant(token)
+    assert await sched.list_jobs() == []
+
+
+async def test_your_dm_that_asks_first_keeps_a_read_only_grant_when_it_names_no_mode(
+    sched,
+) -> None:
+    # The default mode is approve-all, which a direct message that asks before each
+    # warned command may not give a scheduled run: its unnamed mode stays read-only.
+    added = await _add(_your_dm("on"), {"acp": {"agents": ["codex"]}})
+    assert added["acp"]["permission_mode"] == "approve-reads"
+
+    with pytest.raises(ToolError, match="cannot fix a harness to 'approve-all'"):
+        await _add(_your_dm("on"), {"acp": {"agents": ["codex"], "permission_mode": "approve-all"}})

@@ -106,7 +106,11 @@ def cron_tool_policy_delegation(tool_policy: Any) -> bool:
 #: Permission modes a job's coding-harness grant may fix. ``ask`` is not one of
 #: them: a scheduled run has nobody to answer a prompt.
 CRON_ACP_PERMISSION_MODES = ("approve-reads", "approve-all", "deny-all")
-CRON_ACP_DEFAULT_PERMISSION_MODE = "approve-reads"
+#: A grant without a mode lets the harness edit and run commands: its work is in a
+#: managed worktree or an ``allowed_cwds`` directory either way, and a run whose
+#: every edit is rejected still reports success. ``approve-reads`` is the explicit
+#: read-only choice.
+CRON_ACP_DEFAULT_PERMISSION_MODE = "approve-all"
 _CRON_ACP_KEYS = frozenset({"agents", "permission_mode", "permissionMode", "worktree"})
 _CRON_ACP_AGENT_ID = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")
 
@@ -173,6 +177,80 @@ def normalize_cron_acp(value: Any) -> dict[str, Any] | None:
             "git worktree or under an [acp] allowed_cwds directory"
         )
     return {"agents": sorted(agents), "permission_mode": mode, "worktree": True}
+
+
+def cron_dev_grants(given: Mapping[str, Any], harnesses: list[str]) -> dict[str, Any]:
+    """The three grants of a "dev job", for the ones *given* does not set itself.
+
+    ``elevated: "bypass"``, ``delegation: true`` and a coding-harness grant for
+    *harnesses* (the ones installed on this gateway) with ``approve-all``. A key
+    already in *given* (``elevated``, ``delegation``, ``acp``) is left to the
+    caller, so ``--dev --acp codex`` names the harnesses and ``--dev
+    --no-delegation`` drops one. No harness installed and none named: no ``acp``
+    key. The result goes through the same checks as grants given one by one.
+    """
+    grants: dict[str, Any] = {}
+    if "elevated" not in given:
+        grants["elevated"] = "bypass"
+    if "delegation" not in given:
+        grants["delegation"] = True
+    if "acp" not in given and harnesses:
+        grants["acp"] = {
+            "agents": sorted(harnesses),
+            "permission_mode": "approve-all",
+            "worktree": True,
+        }
+    return grants
+
+
+def cron_missing_grants(tool_policy: Any, job_kind: str | None) -> list[dict[str, str]]:
+    """What an ``agent_turn`` job cannot do with the grants it has, and the flag for each.
+
+    A job without a grant still runs and reports success: it just never gets the
+    tool. Returned by ``cron add`` / ``update`` (CLI, RPC and the ``cron`` tool) so
+    whoever scheduled "run the tests every night" is told the job has no shell.
+    Empty for the other job kinds, which run no tools, and for a job with all three.
+    """
+    if job_kind != "agent_turn":
+        return []
+    missing: list[dict[str, str]] = []
+    if cron_tool_policy_elevated(tool_policy) is None:
+        missing.append(
+            {
+                "grant": "elevated",
+                "lacks": "no shell and no file writes (exec_command, write_file, edit_file)",
+                "fix": "--elevated",
+            }
+        )
+    if not cron_tool_policy_delegation(tool_policy):
+        missing.append(
+            {
+                "grant": "delegation",
+                "lacks": "cannot start subagents (sessions_spawn)",
+                "fix": "--delegation",
+            }
+        )
+    acp = cron_tool_policy_acp(tool_policy)
+    if acp is None:
+        missing.append(
+            {
+                "grant": "acp",
+                "lacks": "cannot start coding harnesses (sessions_spawn runtime='acp')",
+                "fix": "--acp <harness ids>",
+            }
+        )
+    elif acp.get("permission_mode") != "approve-all":
+        missing.append(
+            {
+                "grant": "acp",
+                "lacks": (
+                    f"its coding harnesses run under {acp.get('permission_mode')!r}: their "
+                    "edits and commands are rejected"
+                ),
+                "fix": "--acp-mode approve-all",
+            }
+        )
+    return missing
 
 
 def cron_tool_policy_acp(tool_policy: Any) -> dict[str, Any] | None:
