@@ -36,6 +36,17 @@ AgentOS. It covers:
   from `frontend/package-lock.json` plus the checked-in font licenses into the shipped
   `static/dist/THIRD_PARTY_LICENSES.txt`.
 
+## OpenCode ACP harness logo
+
+The desktop's `assets/providers/opencode.png` is a resized copy of the
+[OpenCode profile artwork](https://pbs.twimg.com/profile_images/1973794620233433088/nBn75BTm_400x400.png).
+OpenCode and its logo are trademarks of Anomaly; AgentOS uses the mark only to
+identify the OpenCode harness, not to imply endorsement. See the
+[OpenCode brand guidelines](https://opencode.ai/brand). The upstream OpenCode
+project publishes its source, including its SVG favicon, under the
+[MIT License](https://github.com/anomalyco/opencode/blob/dev/LICENSE)
+(Copyright (c) 2025 opencode).
+
 ## OpenSquilla-derived core modules
 
 - Component: core runtime modules under `src/agentos/`, and (in releases up

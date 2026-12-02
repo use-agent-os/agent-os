@@ -103,8 +103,7 @@
 }
 
 /* A rounded plate in the harness's tint; the brand mark replaces the
-   monogram for the harnesses we carry a mark for (Lobe Icons, MIT — see
-   assets/providers/LICENSE.txt). */
+   monogram for the harnesses we carry a mark for. */
 .acp-badge {
   position: relative;
   display: inline-grid;
@@ -144,7 +143,15 @@
 .acp-badge[data-acp-agent='gemini'] {
   --acp-mark: url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20d%3D%22M20.616%2010.835a14.147%2014.147%200%2001-4.45-3.001%2014.111%2014.111%200%2001-3.678-6.452.503.503%200%2000-.975%200%2014.134%2014.134%200%2001-3.679%206.452%2014.155%2014.155%200%2001-4.45%203.001c-.65.28-1.318.505-2.002.678a.502.502%200%20000%20.975c.684.172%201.35.397%202.002.677a14.147%2014.147%200%20014.45%203.001%2014.112%2014.112%200%20013.679%206.453.502.502%200%2000.975%200c.172-.685.397-1.351.677-2.003a14.145%2014.145%200%20013.001-4.45%2014.113%2014.113%200%20016.453-3.678.503.503%200%20000-.975%2013.245%2013.245%200%2001-2.003-.678z%22%2F%3E%3C%2Fsvg%3E');
 }
-.acp-badge:is([data-acp-agent='claude'], [data-acp-agent='codex'], [data-acp-agent='gemini'])
+.acp-badge[data-acp-agent='opencode'] {
+  background: url('../../assets/providers/opencode.png') center / contain no-repeat;
+}
+.acp-badge:is(
+    [data-acp-agent='claude'],
+    [data-acp-agent='codex'],
+    [data-acp-agent='gemini'],
+    [data-acp-agent='opencode']
+  )
   .acp-badge__mono {
   display: none;
 }
