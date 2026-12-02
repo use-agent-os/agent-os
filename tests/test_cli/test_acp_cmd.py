@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -451,7 +452,8 @@ def test_run_is_refused_under_a_gateway_started_process(
     )
 
     assert result.exit_code == 1
-    assert "does not run inside an agent session" in " ".join(result.output.split())
+    plain = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", result.output)
+    assert "does not run inside an agent session" in " ".join(plain.split())
     assert fake_runtime == []
 
 

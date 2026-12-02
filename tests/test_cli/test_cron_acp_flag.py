@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
@@ -11,6 +12,12 @@ from agentos.cli import cron_cmd
 from agentos.cli.main import app
 
 runner = CliRunner()
+_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def _plain(output: str) -> str:
+    """Error text as words: no colour codes (CI colours option names), no box."""
+    return " ".join(_ANSI.sub("", output).replace("│", " ").split())
 
 
 @pytest.fixture
@@ -97,7 +104,7 @@ def test_a_grant_that_cannot_work_is_refused_before_the_gateway(
     result = runner.invoke(app, _add(*args))
 
     assert result.exit_code != 0
-    assert message in " ".join(result.output.split())
+    assert message in _plain(result.output)
     assert calls == []
 
 
