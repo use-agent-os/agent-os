@@ -9,12 +9,14 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from agentos.gateway.boot import _pricing_preload_models
 
 
-def _config(*, provider: str, model: str | None, tiers: Any) -> Any:
+def _config(*, provider: str, model: str | None, tiers: Any, base_url: str = "") -> Any:
     return SimpleNamespace(
-        llm=SimpleNamespace(provider=provider, model=model),
+        llm=SimpleNamespace(provider=provider, model=model, base_url=base_url),
         agentos_router=SimpleNamespace(tiers=tiers),
     )
 
@@ -35,8 +37,58 @@ def test_preload_covers_the_model_and_every_tier_for_any_provider() -> None:
         ("deepseek-chat", "deepseek"),
         ("deepseek-chat", ""),
         ("z-ai/glm-5.2", "openrouter"),
-        ("claude-opus-5", "opencap"),
     ]
+
+
+def test_preload_sends_no_locally_served_model_ids() -> None:
+    """Boot must not tell a public pricing catalog which local models exist."""
+    config = _config(
+        provider="ollama",
+        model="qwen3:8b",
+        tiers={
+            "c0": {"model": "meta-llama/Llama-3.1-8B-Instruct"},
+            "c1": {"provider": "vllm", "model": "mistralai/Mistral-7B-Instruct"},
+            "c2": {"provider": "openrouter", "model": "z-ai/glm-5.2"},
+        },
+    )
+
+    assert _pricing_preload_models(config) == [("z-ai/glm-5.2", "openrouter")]
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "http://localhost:8000/v1",
+        "http://127.0.0.1:1234/v1",
+        "http://192.168.1.20:8000/v1",
+        "http://gpu-box.local:8000/v1",
+        "http://[::1]:8000/v1",
+    ],
+)
+def test_preload_skips_the_gateway_provider_behind_a_private_base_url(base_url: str) -> None:
+    config = _config(
+        provider="openai",
+        model="meta-llama/Llama-3.1-8B-Instruct",
+        base_url=base_url,
+        tiers={
+            "c0": {"model": "meta-llama/Llama-3.1-8B-Instruct"},
+            "c1": {"provider": "openai", "model": "qwen/qwen3-32b"},
+            "c2": {"provider": "openrouter", "model": "z-ai/glm-5.2"},
+        },
+    )
+
+    assert _pricing_preload_models(config) == [("z-ai/glm-5.2", "openrouter")]
+
+
+def test_preload_keeps_the_gateway_provider_behind_a_public_base_url() -> None:
+    config = _config(
+        provider="openai",
+        model="gpt-5.5",
+        base_url="https://api.openai.com/v1",
+        tiers={},
+    )
+
+    assert _pricing_preload_models(config) == [("gpt-5.5", "openai")]
 
 
 def test_preload_tolerates_a_missing_router_and_model() -> None:

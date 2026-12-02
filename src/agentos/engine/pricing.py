@@ -164,15 +164,20 @@ def _schedule_refresh(key: str, work: Callable[[], None]) -> bool:
             name=f"agentos-pricing-{key}",
             daemon=True,
         )
+        # Started under the lock so a thread is never visible in
+        # _REFRESH_INFLIGHT before it can be joined.
+        try:
+            thread.start()
+        except RuntimeError as exc:
+            log.debug("pricing.refresh_not_started", key=key, error=str(exc))
+            return False
         _REFRESH_INFLIGHT[key] = thread
-    try:
-        thread.start()
-    except RuntimeError as exc:
-        with _PRICE_LOCK:
-            _REFRESH_INFLIGHT.pop(key, None)
-        log.debug("pricing.refresh_not_started", key=key, error=str(exc))
-        return False
     return True
+
+
+def _refresh_in_flight(key: str) -> bool:
+    with _PRICE_LOCK:
+        return key in _REFRESH_INFLIGHT
 
 
 def _run_refresh(key: str, work: Callable[[], None]) -> None:
@@ -862,15 +867,20 @@ def _lookup_price(
         # bare IDs intentionally bypass the static override entries below.
         # A refresh is only started when the boot seed never landed or has
         # aged past the TTL; until it lands the static table answers.
+        refresh_key = f"gateway:{normalized_provider}"
         if gateway.needs_refresh():
-            _schedule_refresh(
-                f"gateway:{normalized_provider}",
-                _GATEWAY_PRICE_REFRESHERS[normalized_provider],
-            )
+            _schedule_refresh(refresh_key, _GATEWAY_PRICE_REFRESHERS[normalized_provider])
+        # Checked before the cache read: a refresh that lands in between makes
+        # the read a hit, never a premature warning.
+        refreshing = _refresh_in_flight(refresh_key)
         gateway_price = gateway.lookup(model_id)
         if gateway_price is not None:
             return gateway_price
-        gateway.log_static_fallback(model_id)
+        if not refreshing:
+            # Warn only once the catalog has had its chance: a cold lookup
+            # whose refresh is still running would otherwise use up the
+            # once-per-model warning before a real fallback could report.
+            gateway.log_static_fallback(model_id)
         return _lookup_static_price(model_id)
     override = _lookup_price_override(model_id)
     if override is not None:

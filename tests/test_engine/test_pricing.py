@@ -612,6 +612,53 @@ def test_opencap_static_fallback_is_reported_once_per_model(
     assert events == ["minimax-m3", "glm-5.2"]
 
 
+def _record_fallback_warnings(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    models: list[str] = []
+
+    class RecordingLog:
+        def warning(self, event: str, **kwargs: object) -> None:
+            if event == "pricing.opencap_static_fallback":
+                models.append(str(kwargs["model"]))
+
+        def info(self, event: str, **kwargs: object) -> None: ...
+
+        def debug(self, event: str, **kwargs: object) -> None: ...
+
+    monkeypatch.setattr(pricing, "log", RecordingLog())
+    return models
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [_opencap_catalog_payload(), None],
+    ids=["model-missing-from-catalog", "catalog-unreachable"],
+)
+def test_opencap_fallback_warning_waits_for_the_refresh_in_flight(
+    monkeypatch: pytest.MonkeyPatch, payload: object
+) -> None:
+    """A cold lookup must not use up the once-per-model warning.
+
+    While the catalog refresh is still running the static answer is only
+    provisional; the warning is kept for when the catalog has answered and
+    still has no price for the model.
+    """
+    monkeypatch.setenv("AGENTOS_OPENCAP_LIVE_PRICING", "1")
+    warned = _record_fallback_warnings(monkeypatch)
+    release = threading.Event()
+    monkeypatch.setattr(pricing, "_fetch_opencap_catalog_sync", _gated(lambda: payload, release))
+
+    lookup_price("minimax-m3", provider_id="opencap")
+    lookup_price("minimax-m3", provider_id="opencap")
+    assert warned == []
+
+    release.set()
+    wait_for_price_refreshes_for_tests()
+    lookup_price("minimax-m3", provider_id="opencap")
+    lookup_price("minimax-m3", provider_id="opencap")
+
+    assert warned == ["minimax-m3"]
+
+
 def _surplus_catalog_payload() -> dict[str, object]:
     """Surplus publishes OpenRouter-shaped, USD-per-token rates as strings."""
     return {

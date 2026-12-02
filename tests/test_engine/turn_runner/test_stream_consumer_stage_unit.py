@@ -811,13 +811,19 @@ async def test_turn_finish_does_not_wait_on_a_live_price_fetch(
     monkeypatch.setenv("AGENTOS_OPENROUTER_LIVE_PRICING", "1")
     pricing.reset_live_price_cache_for_tests()
     release = threading.Event()
+    fetch_returned = threading.Event()
     loop_thread = threading.get_ident()
     fetched: list[tuple[str, bool]] = []
 
     def blocked_fetch(url: str) -> dict:
         fetched.append((url, threading.get_ident() == loop_thread))
-        release.wait(5)
-        return {"data": {"endpoints": []}}
+        try:
+            # On the loop thread nothing can set ``release`` while this waits,
+            # so a blocking lookup fails here instead of passing late.
+            assert release.wait(5), "price fetch blocked the turn until timeout"
+            return {"data": {"endpoints": []}}
+        finally:
+            fetch_returned.set()
 
     monkeypatch.setattr(pricing, "_fetch_openrouter_json_sync", blocked_fetch)
     tiers = {
@@ -837,7 +843,7 @@ async def test_turn_finish_does_not_wait_on_a_live_price_fetch(
     )
     try:
         yielded = await _drain(stage, inp)
-        done_before_fetch_returned = not release.is_set()
+        done_before_fetch_returned = not fetch_returned.is_set()
     finally:
         release.set()
         pricing.reset_live_price_cache_for_tests()

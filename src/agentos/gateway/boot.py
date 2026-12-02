@@ -2372,11 +2372,47 @@ async def _discover_configured_mcp_servers(
             supervisor.schedule_retry(mcp_cfg, error=str(outcome), reason="boot")
 
 
+def _is_private_base_url(base_url: str) -> bool:
+    """Whether ``base_url`` names this machine or a private network host.
+
+    Judged from the URL alone (no DNS): ``localhost``, ``*.localhost``,
+    ``*.local``, and loopback, private or link-local IP literals.
+    """
+    import ipaddress
+    from urllib.parse import urlsplit
+
+    try:
+        host = (urlsplit(str(base_url or "").strip()).hostname or "").lower()
+    except ValueError:
+        return False
+    if not host:
+        return False
+    if host == "localhost" or host.endswith((".localhost", ".local")):
+        return True
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return addr.is_loopback or addr.is_private or addr.is_link_local
+
+
 def _pricing_preload_models(config: GatewayConfig) -> list[tuple[str, str]]:
-    """``(model_id, provider_id)`` pairs the gateway will price on a turn."""
+    """``(model_id, provider_id)`` pairs the gateway will price on a turn.
+
+    Boot sends these ids to the public pricing catalogs before any turn runs,
+    so models served locally are left out: a local provider (ollama, LM Studio,
+    vLLM, ...), or the gateway's provider when its ``llm.base_url`` points at
+    this machine or a private network. ``image_only`` tiers are left out too;
+    the savings estimate never prices them.
+    """
+    from agentos.provider.registry import is_local_provider
+
     default_provider = str(config.llm.provider or "")
+    default_is_local = is_local_provider(default_provider) or _is_private_base_url(
+        str(getattr(config.llm, "base_url", "") or "")
+    )
     pairs: dict[tuple[str, str], None] = {}
-    if config.llm.model:
+    if config.llm.model and not default_is_local:
         pairs[(str(config.llm.model), default_provider)] = None
     router_cfg = getattr(config, "agentos_router", None)
     tiers = getattr(router_cfg, "tiers", None) if router_cfg is not None else None
@@ -2385,12 +2421,16 @@ def _pricing_preload_models(config: GatewayConfig) -> list[tuple[str, str]]:
             if not isinstance(tier_cfg, dict):
                 continue
             model_id = str(tier_cfg.get("model") or "").strip()
-            if model_id:
-                # The savings baseline prices a tier under its own provider
-                # field, empty when unset; the routed price uses the gateway's.
-                provider = str(tier_cfg.get("provider") or "").strip()
-                pairs[(model_id, provider)] = None
-                pairs[(model_id, provider or default_provider)] = None
+            if not model_id or tier_cfg.get("image_only"):
+                continue
+            provider = str(tier_cfg.get("provider") or "").strip()
+            on_default = not provider or provider.lower() == default_provider.lower()
+            if is_local_provider(provider) or (on_default and default_is_local):
+                continue
+            # The savings baseline prices a tier under its own provider
+            # field, empty when unset; the routed price uses the gateway's.
+            pairs[(model_id, provider)] = None
+            pairs[(model_id, provider or default_provider)] = None
     return list(pairs)
 
 
