@@ -105,20 +105,40 @@ _HANDLER_MODULES: tuple[str, ...] = (
 )
 
 _handlers_loaded = False
+_loading: str | None = None
+_load_error: Exception | None = None
 
 
 def _load_handlers() -> None:
     """Import every RPC handler module, then audit and lock the registry.
 
     Idempotent. Fails fast if any registered handler crosses a
-    connection-surface boundary.
+    connection-surface boundary, if a module imported during the load asks
+    for the dispatcher (it would lock the registry half-filled), or if a
+    handler module fails to import: that error is raised again on every later
+    call, so a caller that caught it cannot go on to serve a partial registry.
     """
-    global _handlers_loaded
+    global _handlers_loaded, _loading, _load_error
     if _handlers_loaded:
         return
-    for module_name in _HANDLER_MODULES:
-        importlib.import_module(module_name)
-    validate_classification()
+    if _load_error is not None:
+        raise RuntimeError("RPC handlers failed to load earlier") from _load_error
+    if _loading is not None:
+        raise RuntimeError(
+            f"get_dispatcher() called while RPC handlers are loading: {_loading}"
+            " (handler modules register through agentos.gateway.rpc.registry)"
+        )
+    try:
+        for module_name in _HANDLER_MODULES:
+            _loading = module_name
+            importlib.import_module(module_name)
+        _loading = "registry audit"
+        validate_classification()
+    except Exception as exc:
+        _load_error = exc
+        raise
+    finally:
+        _loading = None
     _handlers_loaded = True
 
 
