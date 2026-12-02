@@ -17,6 +17,7 @@ import re
 import stat
 import tomllib
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from importlib.resources import files
 from pathlib import Path
@@ -409,30 +410,44 @@ def team_ids(prefix: str | None = None, coordinator: str | None = None) -> dict[
 def plan_team(
     ids: dict[str, str],
     *,
-    workspace_root: str | Path,
+    workspace_root: str | Path | None = None,
+    default_workspace: Callable[[str], Path] | None = None,
 ) -> list[TeamMember]:
-    """Workspace per team member under *workspace_root*, checked to stay inside it."""
-    return _plan(ids, workspace_root=workspace_root)
+    """Workspace per team member.
+
+    Under *workspace_root* when one is given (``<root>/<id>``, checked to stay
+    inside it); otherwise wherever *default_workspace* puts an agent of that
+    id, which is where the agent would live had it been created on its own.
+    """
+    return _plan(ids, workspace_root=workspace_root, default_workspace=default_workspace)
 
 
 def _plan(
     ids: dict[str, str],
     *,
-    workspace_root: str | Path,
+    workspace_root: str | Path | None = None,
+    default_workspace: Callable[[str], Path] | None = None,
     custom: dict[str, CustomRole] | None = None,
     lead: str | None = None,
 ) -> list[TeamMember]:
-    root = Path(workspace_root).expanduser()
-    root_resolved = root.resolve()
+    if workspace_root is None and default_workspace is None:
+        raise ValueError("a team needs a workspace root or a default workspace per agent")
+    root = Path(workspace_root).expanduser() if workspace_root is not None else None
+    root_resolved = root.resolve() if root is not None else None
     members: list[TeamMember] = []
     for role, agent_id in ids.items():
-        workspace = root / agent_id
-        try:
-            workspace.resolve().relative_to(root_resolved)
-        except ValueError as exc:
-            raise UnsafeWorkspaceError(
-                f"Workspace for {agent_id!r} resolves outside {root}"
-            ) from exc
+        if root is None or root_resolved is None:
+            if default_workspace is None:  # unreachable: checked above
+                raise ValueError("a team needs a default workspace per agent")
+            workspace = Path(default_workspace(agent_id)).expanduser()
+        else:
+            workspace = root / agent_id
+            try:
+                workspace.resolve().relative_to(root_resolved)
+            except ValueError as exc:
+                raise UnsafeWorkspaceError(
+                    f"Workspace for {agent_id!r} resolves outside {root}"
+                ) from exc
         members.append(
             TeamMember(
                 role=role,
@@ -470,7 +485,8 @@ def plan_custom_team(
     *,
     prefix: str | None = None,
     coordinator: str | None = None,
-    workspace_root: str | Path,
+    workspace_root: str | Path | None = None,
+    default_workspace: Callable[[str], Path] | None = None,
 ) -> list[TeamMember]:
     """The members of a custom team, coordinator first, each with its own workspace.
 
@@ -482,6 +498,7 @@ def plan_custom_team(
     members = _plan(
         ids,
         workspace_root=workspace_root,
+        default_workspace=default_workspace,
         custom={role.key: role for role in roles},
         lead=next(iter(ids)),
     )

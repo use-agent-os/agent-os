@@ -162,6 +162,23 @@ def test_team_ids_with_prefix_and_coordinator_override() -> None:
         roles.team_ids(coordinator="writer")
 
 
+def test_plan_team_without_a_root_asks_where_each_agent_lives(tmp_path: Path) -> None:
+    members = roles.plan_team(
+        roles.team_ids("t"), default_workspace=lambda agent_id: tmp_path / f"ws-{agent_id}"
+    )
+
+    assert [m.workspace for m in members] == [tmp_path / f"ws-{m.agent_id}" for m in members]
+    # A root still wins, and still means ``<root>/<id>``.
+    rooted = roles.plan_team(
+        roles.team_ids("t"),
+        workspace_root=tmp_path / "root",
+        default_workspace=lambda agent_id: tmp_path / f"ws-{agent_id}",
+    )
+    assert [m.workspace for m in rooted] == [tmp_path / "root" / m.agent_id for m in rooted]
+    with pytest.raises(ValueError, match="workspace"):
+        roles.plan_team(roles.team_ids("t"))
+
+
 def test_team_entries_wire_the_delegation_edges(tmp_path: Path) -> None:
     members = roles.plan_team(roles.team_ids("t"), workspace_root=tmp_path)
     by_id = {e.id: e for e in roles.team_entries(members)}

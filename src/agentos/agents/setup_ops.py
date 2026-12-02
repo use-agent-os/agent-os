@@ -659,17 +659,22 @@ async def _apply_team_create(
     workspace_root: Path | None,
     seeded: list[agent_roles.RoleApplication],
 ) -> dict[str, Any]:
-    root = workspace_root or resolve_agent_workspace_dir("team", registry.config).parent
+    def default_workspace(agent_id: str) -> Path:
+        return resolve_agent_workspace_dir(agent_id, registry.config)
+
     if operation.get("roles"):
         members = agent_roles.plan_custom_team(
             custom_roles(operation),
             prefix=operation.get("prefix"),
             coordinator=operation.get("coordinator"),
-            workspace_root=root,
+            workspace_root=workspace_root,
+            default_workspace=default_workspace,
         )
     else:
         ids = agent_roles.team_ids(operation.get("prefix"), operation.get("coordinator"))
-        members = agent_roles.plan_team(ids, workspace_root=root)
+        members = agent_roles.plan_team(
+            ids, workspace_root=workspace_root, default_workspace=default_workspace
+        )
     taken = [member.agent_id for member in members if registry.agent_entry(member.agent_id)]
     if taken:
         raise ValueError(f"Agent id(s) already exist: {', '.join(taken)}")

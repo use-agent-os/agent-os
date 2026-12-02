@@ -622,6 +622,29 @@ def _warn_temporary_workspace(config: GatewayConfig) -> None:
     )
 
 
+def _migrate_agent_workspace_layout(
+    config: GatewayConfig,
+    *,
+    extra_agent_ids: list[str] | None = None,
+) -> None:
+    """Move agent workspaces of an earlier install out of the main workspace.
+
+    Runs before the workspaces are seeded, so the seeding below lands in the
+    moved directory instead of creating an empty one beside it.
+    """
+    from agentos.agents.workspace_layout import migrate_agent_workspaces
+    from agentos.checkpoints.store import move_store
+
+    def carry_checkpoints(old_root: Path, new_root: Path) -> None:
+        move_store(old_root, new_root)
+
+    migrate_agent_workspaces(
+        config,
+        agent_ids=_configured_agent_ids(config, extra_agent_ids),
+        on_moved=carry_checkpoints,
+    )
+
+
 def _ensure_configured_agent_workspaces(
     config: GatewayConfig,
     *,
@@ -2507,6 +2530,7 @@ async def build_services(
 
     resolve_memory_embedding(config.memory, local_available=lambda *_: False)
     if seed_agent_workspaces:
+        _migrate_agent_workspace_layout(config, extra_agent_ids=extra_agent_ids)
         _ensure_configured_agent_workspaces(config, extra_agent_ids=extra_agent_ids)
 
     # Inject config into the Control tool module (needed by gateway and standalone).

@@ -52,6 +52,44 @@ on the updated agent list:
 agentos gateway restart
 ```
 
+### Where an agent's workspace is
+
+`--workspace` puts it where you say. Without it, an agent gets a folder
+beside the main workspace, named after it:
+
+| Agent | Workspace |
+| --- | --- |
+| `main` | `workspace_dir` (`~/.agentos/workspace` by default) |
+| any other, no `workspace` set | `<workspace_dir>-<id>`, for example `~/.agentos/workspace-research` |
+
+No agent's workspace is inside another's, so the main agent's checkpoints,
+searches, `--workspace-strict` read roots and sandbox mount cover its own
+files only, and writing another agent's files from `main` goes through the
+same approval as any write outside the workspace.
+
+Earlier releases put these agents in `<workspace_dir>/agents/<id>`. When the
+gateway starts it moves each one to the new place, in one rename, with
+everything in it (prompt files, `USER.md`, `MEMORY.md`, `memory/`, your
+files) and its file checkpoints:
+
+- The old path stays as a link to the new one where the platform allows it,
+  so paths already written into chats, memory, scheduled jobs and harness
+  sessions keep working.
+- An agent whose `workspace` is set in the config is not moved, even when
+  that path is under `<workspace_dir>/agents` (teams created earlier name it
+  explicitly). Move one yourself by moving the folder and updating
+  `workspace`.
+- A folder under `<workspace_dir>/agents` that is not an agent's (no
+  `[[agents]]` entry and no agent prompt file in it) is left alone.
+- If the move cannot be done (another filesystem, a file held open), the
+  agent keeps using the old folder and the gateway log says why
+  (`agent_workspace_layout.not_moved`). If something is already at the new
+  path, nothing is moved, the new path is the one in use, and the old folder
+  is left for you to merge.
+- A main workspace that is its own volume (a container volume mounted at
+  `workspace_dir`, an external disk) keeps `<workspace_dir>/agents/<id>`: a
+  folder beside it would be off the volume.
+
 ## Per-Agent Skills
 
 By default every agent is offered every installed skill. Give an agent a
@@ -113,8 +151,10 @@ agentos agents team create --workspace-root ~/teams/news --json
 Every id is checked against the config before anything is written; if one is
 taken the command exits 2 and changes nothing. The four entries go into the
 config in one write, and the workspaces are seeded first and removed again if
-that write fails, so a failed run leaves no partial team behind. Workspaces
-default to the agents workspace directory (one folder per id); a workspace
+that write fails, so a failed run leaves no partial team behind. Without
+`--workspace-root` each member gets its own default workspace
+(`<workspace_dir>-<id>`, see [Where an agent's workspace
+is](#where-an-agents-workspace-is)); with it, `<dir>/<id>`. A workspace
 that already holds files keeps them (see below), and one that holds an
 unfinished `BOOTSTRAP.md` or a symlinked bootstrap file is refused.
 
