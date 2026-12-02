@@ -303,7 +303,7 @@ asking, give that agent its own mode; they then need `worktree=true` or a projec
 under `[acp] allowed_cwds`:
 
 ```sh
-agentos config set acp.agent_permission_modes '{"researcher": "approve-all"}'
+agentos config set acp.agent_permission_modes '{ researcher = "approve-all" }'
 ```
 
 See [Subagents and teams](acp-agents.md#subagents-and-teams).

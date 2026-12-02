@@ -1019,7 +1019,7 @@ agentos agents team create --roles roles.toml --prefix acme --non-interactive
 # default ask: each prompt comes to you, naming the agent. Subagents are unattended
 # otherwise (cron, channel, API: refused). One agent's harnesses without prompts (user's call;
 # then worktree=true or an [acp] allowed_cwds dir):
-# agentos config set acp.agent_permission_modes '{"researcher": "approve-all"}'
+# agentos config set acp.agent_permission_modes '{ researcher = "approve-all" }'
 agentos agents add research --role researcher    # seed one bundled role; never overwrites files
 agentos agents list --tree                        # team members under their coordinator
 # subagents.delegation_mode = "prefer"|"suggest"|"off" (per [[agents]] or agents_defaults) is

@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import subprocess
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -543,3 +545,209 @@ async def test_a_scheduled_runs_subagent_is_refused(team: Team) -> None:
         "use runtime='subagent'"
     )
     assert team.harness.calls == []
+
+
+# ── Per-agent mode ([acp].agent_permission_modes) ───────────────────────────
+
+
+def _git_repo(path: Path) -> None:
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.invalid",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.invalid",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }
+    for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "init"]):
+        subprocess.run(["git", *args], cwd=path, env=env, check=True, capture_output=True)
+
+
+async def _team_spawn(team: Team, **spawn: Any) -> tuple[str, str]:
+    """Console -> coordinator -> researcher, who spawns a harness with *spawn*."""
+    team.turns.plans["coordinator"] = spawn_agent("researcher")
+    team.turns.plans["researcher"] = spawn_harness(**spawn)
+    _ok(await team.start(console_ctx(team.rig), spawn_agent("coordinator")))
+    coordinator = team.child_of(PARENT_KEY)
+    await team.settle(lambda: any(p == coordinator for p in team.parents.values()))
+    researcher = team.child_of(coordinator)
+    await team.settle(lambda: researcher in team.turns.outcomes)
+    return researcher, team.turns.outcomes[researcher]
+
+
+async def test_an_approve_all_agents_specialist_edits_without_a_prompt(
+    team: Team, tmp_path: Path
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    team.rig.config.acp.allowed_cwds = [str(project)]
+    team.rig.config.acp.agent_permission_modes = {"researcher": "approve-all"}
+
+    _, out = await _team_spawn(team, cwd=str(project))
+
+    assert _ok(out)["permission_mode"] == "approve-all"
+    await team.settle(lambda: any("permission: allow_once" in w for w in team.main_wakes))
+    assert team.harness.decisions == ["allow_once"]
+    assert team.queue.list_pending("acp") == [] and team.dm_sent == []
+
+
+async def test_an_approve_all_agent_may_spawn_into_a_fresh_worktree(team: Team) -> None:
+    workspace = team.rig.workspace / "agents" / "researcher"
+    (workspace / "README.md").write_text("x\n")
+    _git_repo(workspace)
+    team.rig.config.acp.agent_permission_modes = {"researcher": "approve-all"}
+
+    _, out = await _team_spawn(team, worktree=True)
+
+    assert _ok(out)["worktree"]["path"] != str(workspace)
+    await team.settle(lambda: team.harness.decisions == ["allow_once"])
+
+
+async def test_an_approve_all_agent_needs_a_worktree_or_an_allowed_cwd(team: Team) -> None:
+    team.rig.config.acp.agent_permission_modes = {"researcher": "approve-all"}
+
+    _, out = await _team_spawn(team)  # into its own workspace
+
+    assert out.startswith("ERROR: ACP_WORKTREE_REQUIRED: agent 'researcher'")
+    assert "worktree=true" in out and "[acp].allowed_cwds" in out
+    assert team.harness.calls == []
+    # Only that agent: another agent's harnesses keep asking.
+    assert team.rig.config.acp.permission_mode == "ask"
+
+
+async def test_a_model_cannot_loosen_the_mode(team: Team) -> None:
+    _, out = await _team_spawn(team, permission_mode="approve-all")
+
+    assert out.startswith("ERROR: ACP_PERMISSION_MODE_NOT_ALLOWED")
+    assert "only the gateway owner can loosen it" in out
+    assert team.harness.calls == []
+
+
+async def test_a_model_cannot_loosen_its_agents_mode(team: Team) -> None:
+    team.rig.config.acp.agent_permission_modes = {"researcher": "deny-all"}
+
+    _, out = await _team_spawn(team, permission_mode="ask")
+
+    assert out.startswith("ERROR: ACP_PERMISSION_MODE_NOT_ALLOWED")
+    assert "agent_permission_modes for agent 'researcher'" in out
+
+
+async def test_a_model_may_make_the_mode_stricter(team: Team) -> None:
+    _, out = await _team_spawn(team, permission_mode="deny-all")
+
+    assert _ok(out)["permission_mode"] == "deny-all"
+    await team.settle(lambda: team.harness.decisions == ["reject_once"])
+    assert team.queue.list_pending("acp") == []
+
+
+# ── The gate agrees with the bridge, and both say what makes it work ─────────
+
+
+FIX = (
+    "To make it work, start the work yourself from the console or your own direct "
+    "message (the harness's prompts then come to you), or ask the gateway owner to let "
+    "the harnesses of agent 'researcher' work without asking: "
+    "`agentos config set acp.agent_permission_modes '{ researcher = \"approve-all\" }'` "
+    "(then spawn with worktree=true or a cwd under [acp].allowed_cwds). That key is held "
+    "for the gateway owner: an agent cannot set it, and an edit of the config file applies "
+    "only after `agentos config reload`."
+)
+
+
+@pytest.mark.parametrize("mode", ["ask", "approve-reads"])
+async def test_an_unattended_spawn_that_would_fail_on_its_first_edit_is_refused(
+    team: Team, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    team.rig.config.acp.permission_mode = mode  # type: ignore[assignment]
+    _install_approvers(monkeypatch)
+
+    out = await _subagent_spawn_result(team, channel_ctx(team.rig, STRANGER))
+
+    assert out == (
+        "ERROR: ACP_AGENT_NOT_ALLOWED: Nobody can answer this harness's permission prompts: "
+        "this run is unattended (you did not start it yourself at the console or in your own "
+        f"direct message), its permission mode is '{mode}' ([acp].permission_mode) and "
+        "[acp].non_interactive_permissions is 'fail', so its first edit or command would "
+        "fail. " + FIX
+    )
+    assert team.harness.calls == []
+
+
+async def test_the_bridge_says_the_same_when_a_prompt_cannot_be_answered(tmp_path: Path) -> None:
+    from agentos.gateway.config import AcpConfig
+
+    bridge = ApprovalQueuePermissionBridge(AcpConfig(), queue=make_queue(tmp_path))
+    key = "agent:researcher:acp:0123abcd"
+    bridge.bind_session(
+        key,
+        permission_mode="approve-reads",
+        interactive=False,
+        requested_by=("researcher", "agent:researcher:subagent:aa"),
+    )
+    request = PermissionRequest(
+        session_key=key,
+        acp_session_id="s",
+        agent_id="claude",
+        tool_call_id="c",
+        title=EDIT_TITLE,
+        tool_kind="edit",
+        raw_input={},
+        options=list(STANDARD_OPTIONS),
+        cwd="/w",
+    )
+
+    with pytest.raises(PermissionPromptUnavailableError) as exc:
+        await bridge.decide(request)
+
+    assert str(exc.value) == (
+        f"Claude Code asked for permission (edit: {EDIT_TITLE}) but the gateway owner cannot "
+        "answer (unattended). This harness session is unattended (you did not start its work "
+        "yourself at the console or in your own direct message) and its permission mode "
+        "'approve-reads' asks for this. " + FIX
+    )
+
+
+# ── Only the gateway's own record says who started the chain ─────────────────
+
+
+async def test_a_turn_another_session_queued_on_your_subagent_is_not_yours(team: Team) -> None:
+    """The record holds only under the ceiling of the session that spawned the child."""
+    from agentos.gateway.approval_custody import operator_root
+    from agentos.tools.authority import authority_from_context
+
+    researcher, _ = await _console_subagent(team)
+    own = team.turns.contexts[researcher]
+    assert operator_root(own) == "console"
+    stranger = ToolContext(
+        caller_kind=CallerKind.CHANNEL,
+        interaction_mode=InteractionMode.UNATTENDED,
+        agent_id="main",
+        session_key=f"agent:main:tg:direct:{STRANGER}",
+    )
+    queued = ToolContext(
+        caller_kind=CallerKind.SUBAGENT,
+        interaction_mode=InteractionMode.UNATTENDED,
+        agent_id="researcher",
+        session_key=researcher,
+        task_id="task-queued",
+        workspace_dir=own.workspace_dir,
+        authority_ceiling=authority_from_context(stranger),
+    )
+
+    assert operator_root(queued) is None
+    token = current_tool_context.set(queued)
+    try:
+        out = await _try_spawn(runtime="acp", acp_agent="claude", task="x")
+    finally:
+        current_tool_context.reset(token)
+    assert out.startswith("ERROR: ACP_AGENT_NOT_ALLOWED") and "unattended" in out
+
+
+async def test_a_console_turn_the_runtime_queued_starts_no_chain_of_yours(team: Team) -> None:
+    """A wake or queued turn on your console session carries no ``operator_origin``."""
+    woken = console_ctx(team.rig, operator_origin=None)
+
+    out = await _subagent_spawn_result(team, woken)
+
+    assert out.startswith("ERROR: ACP_AGENT_NOT_ALLOWED") and "unattended" in out

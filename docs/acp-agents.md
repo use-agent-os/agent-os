@@ -397,7 +397,7 @@ asking anyone, for example a specialist that codes overnight, give that agent it
 own mode in `[acp] agent_permission_modes` (keyed by AgentOS agent id):
 
 ```sh
-agentos config set acp.agent_permission_modes '{"researcher": "approve-all"}'
+agentos config set acp.agent_permission_modes '{ researcher = "approve-all" }'
 ```
 
 `config set` replaces the whole table, so list every agent you keep. An agent at

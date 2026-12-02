@@ -133,3 +133,21 @@ def test_admission_reads_limit_live_from_config() -> None:
     config.max_concurrent = 2
     admission.acquire("b")
     assert AcpAdmission(limit=3).limit == 3
+
+
+def test_the_suggested_command_parses_and_keeps_the_agents_already_listed() -> None:
+    import re
+
+    from agentos.acp.policy import unattended_fix_hint
+    from agentos.cli.config_cmd import _parse_config_value
+    from agentos.gateway.config import GatewayConfig
+
+    config = AcpConfig(agent_permission_modes={"coder": "deny-all"})
+    hint = unattended_fix_hint(config, "researcher")
+    value = re.search(r"agent_permission_modes '([^']*)'", hint)
+
+    assert value is not None
+    parsed = _parse_config_value(value.group(1))
+    assert parsed == {"coder": "deny-all", "researcher": "approve-all"}
+    validated = GatewayConfig.model_validate({"acp": {"agent_permission_modes": parsed}})
+    assert validated.acp.agent_permission_modes == parsed

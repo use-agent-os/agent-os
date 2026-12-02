@@ -220,6 +220,17 @@ def _mode_source(config: AcpConfig, owner_agent: str | None) -> str:
     return "[acp].permission_mode"
 
 
+def _toml_inline_table(values: dict[str, str]) -> str:
+    """``{ a = "x", b = "y" }``: what ``agentos config set`` parses (a TOML value)."""
+    import json
+    import re
+
+    def _key(name: str) -> str:
+        return name if re.fullmatch(r"[A-Za-z0-9_-]+", name) else json.dumps(name)
+
+    return "{ " + ", ".join(f"{_key(k)} = {json.dumps(v)}" for k, v in values.items()) + " }"
+
+
 def unattended_fix_hint(config: AcpConfig, owner_agent: str | None) -> str:
     """What makes a harness work when nobody can answer its prompts.
 
@@ -227,11 +238,9 @@ def unattended_fix_hint(config: AcpConfig, owner_agent: str | None) -> str:
     answered. ``config set`` replaces the whole table, so the suggested value
     keeps the agents already listed.
     """
-    import json
-
     existing = dict(getattr(config, "agent_permission_modes", None) or {})
     agent = owner_agent or "<agent id>"
-    value = json.dumps({**existing, agent: "approve-all"}, ensure_ascii=False)
+    value = _toml_inline_table({**existing, agent: "approve-all"})
     return (
         "To make it work, start the work yourself from the console or your own direct "
         "message (the harness's prompts then come to you), or ask the gateway owner to let "
