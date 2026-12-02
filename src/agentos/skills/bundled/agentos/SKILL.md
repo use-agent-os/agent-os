@@ -235,9 +235,15 @@ that started the gateway exported it and that value wins over the file.
 Shell commands inherit most of that environment, so `gh`, `aws` and friends
 work as they do in your own shell. The gateway token and the sandbox guard
 switches are withheld; `AGENTOS_STRIP_PROVIDER_ENV=1` withholds AgentOS's
-provider keys too. `execute_code` is the opposite — it forwards a small fixed
-allowlist, and a skill reaches its own key there by declaring
-`metadata.agentos.requires.env: [NAME]`, which is added for the session that
+provider keys too. Under the bubblewrap sandbox a command sees only the
+sandbox allowlist (`PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `SHELL`, `USER`,
+`LOGNAME`, `HOSTNAME`, `PWD`). Command output is capped while it is read
+(host `exec_command`: first 1 MiB; a cut result ends with
+`[output truncated: …]`), so send large output to a file. What a command
+leaves running stops when it returns (on Linux also what it detached with
+`setsid`); use `background_process` for servers. `execute_code` is the
+opposite — it forwards a small fixed allowlist, and a skill reaches its own
+key there by declaring `metadata.agentos.requires.env: [NAME]`, which is added for the session that
 loaded the skill. Prefer that, or `$NAME` in a shell command, over pasting a
 key into a payload: outbound tools refuse credential *material* (private keys,
 `sk-ant-…`/`ghp_…`/`AKIA…` provider keys, DSN passwords), and command output is

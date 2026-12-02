@@ -75,7 +75,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   running. On the host (sandbox off, or the re-run after an approved sandbox denial) the
   interpreter now leads a process group of its own; a timeout or a cancelled call kills
   the group (`SIGTERM`, then `SIGKILL`; `taskkill /T /F` on Windows) and stops reading
-  output 0.25 s later. The same case now returns in about 2.3 s with no survivor, and the
+  output 0.25 s later. The same case now returns in about 2.1 s with no survivor, and the
   result keeps what the script printed before the timeout.
 - **Command output is capped while it is read
   ([#4160](https://github.com/use-agent-os/agent-os/issues/4160)).** `exec_command` on the
@@ -85,8 +85,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   rest: 1 MiB for host `exec_command` (new; it had none), 1 MiB per stream for the
   backends, about 200 KB per stream for `execute_code` before its 50,000-character cut. Cut
   output ends with `[output truncated: kept the first N bytes, M more not shown]`, also
-  where `execute_code` used to cut silently. The same flood now grows the gateway by
-  about 1 MB. The host re-run after an approved sandbox denial now goes through the same
+  where `execute_code` used to cut silently. The same flood now grows the gateway by under
+  3 MB. The host re-run after an approved sandbox denial now goes through the same
   path as host `exec_command`, so it gets the cap, the cancellation cleanup, and no
   longer waits on pipes a leftover process holds.
 - **On Linux, what a host `exec_command` detached with `setsid` ends with the command
