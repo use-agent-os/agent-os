@@ -211,6 +211,24 @@ def _access_is_default(access: Any) -> bool:
     )
 
 
+def _api_turn(ctx: ToolContext | None) -> bool:
+    """A turn the OpenAI-compatible HTTP API started (``CallerKind.API``).
+
+    Whatever ``[session_access]`` says, it reaches only its own session and
+    the sessions it spawned (``tree``, or ``self`` when that is set): a client
+    holding the token must not read or drive the operator's chats, an owner
+    DM, or another agent's sessions through the agent.
+    """
+    return ctx is not None and ctx.caller_kind is CallerKind.API
+
+
+def _visibility(ctx: ToolContext | None, access: Any) -> str:
+    visibility = str(getattr(access, "visibility", "all"))
+    if _api_turn(ctx) and visibility != "self":
+        return "tree"
+    return visibility
+
+
 def _pair_denial(access: Any, caller_agent_id: str, target_agent_id: str) -> str | None:
     """Why ``session_access`` refuses *caller* reaching *target*, or None.
 
@@ -306,13 +324,13 @@ async def _session_visibility_denial(
         return None
     if access is None:
         access = _session_access()
-    if _access_is_default(access):
+    if _access_is_default(access) and not _api_turn(ctx):
         return None
     own = canonicalize_session_key(ctx.session_key)
     target = canonicalize_session_key(session_key)
     if own and target == own:
         return None
-    visibility = getattr(access, "visibility", "all")
+    visibility = _visibility(ctx, access)
     # The same ``spawned_by`` link ``sessions_list`` walks, so what a caller can
     # read is what it is listed.
     in_tree = await _session_in_caller_scope(mgr, ctx, target, legacy_parent=legacy_parent)
@@ -323,6 +341,8 @@ async def _session_visibility_denial(
     if in_tree:
         return None
     if visibility == "tree":
+        if _api_turn(ctx):
+            return "an API turn reaches only its own session and the sessions it spawned"
         return "session_access.visibility is 'tree'"
     caller_agent = _caller_agent_id(ctx)
     target_agent = await _session_agent_id(mgr, target)
@@ -360,7 +380,7 @@ async def session_access_denial(
         return None
     if access is None:
         access = _session_access()
-    if _access_is_default(access):
+    if _access_is_default(access) and not _api_turn(ctx):
         return None
     if mgr is None:
         try:
@@ -1219,7 +1239,7 @@ async def _scoped_session_rows(
 
 def _own_session_only(ctx: ToolContext, rows: list[Any]) -> list[Any]:
     """*rows* narrowed to the caller's own session under ``visibility = "self"``."""
-    if _session_access().visibility != "self":
+    if _visibility(ctx, _session_access()) != "self":
         return rows
     own = canonicalize_session_key(ctx.session_key)
     return [
@@ -1233,7 +1253,7 @@ def _session_access_applies(ctx: ToolContext | None) -> bool:
     """Whether ``[session_access]`` narrows what this caller's tools see."""
     if ctx is None or operator_caller(ctx):
         return False
-    return not _access_is_default(_session_access())
+    return _api_turn(ctx) or not _access_is_default(_session_access())
 
 
 async def _visible_session_rows(
@@ -1253,7 +1273,7 @@ async def _visible_session_rows(
     assert ctx is not None
     access = _session_access()
     tree = await _scoped_session_rows(mgr, ctx, agent_id=agent_id, status=status, limit=limit)
-    if access.visibility in ("self", "tree"):
+    if _visibility(ctx, access) in ("self", "tree"):
         return tree
     caller_agent = _caller_agent_id(ctx)
     wanted_agent = normalize_agent_id(agent_id) if agent_id else None

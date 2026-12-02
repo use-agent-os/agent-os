@@ -21,7 +21,9 @@ endpoint") can then drive an AgentOS agent with the gateway token.
 * Standing: a turn started here is never the operator's. The request runs
   as an ``unbound`` connection whatever it presented (the desktop's operator
   secret included), so approvals, config changes and trades still wait for
-  the operator. A caller the gateway recognizes as an agent (its agent token,
+  the operator. Its turn runs in the API's own unattended route (caller kind
+  ``api``, never the console's ``web``) under :data:`API_TURN_AUTHORITY`.
+  A caller the gateway recognizes as an agent (its agent token,
   or on Linux a process the gateway spawned: ``gateway.peer_process``) is
   refused ``403``; macOS and Windows have no peer-process check.
 * Limits: ``max_body_bytes`` on the declared length and on the bytes that
@@ -57,7 +59,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from agentos.gateway.config import GatewayConfig, chat_completions_auth_problem
-from agentos.tools.types import ToolAuthority
+from agentos.tools.types import CallerKind, ToolAuthority
 
 log = structlog.get_logger(__name__)
 
@@ -68,15 +70,21 @@ MODEL_PREFIX = "agentos"
 SESSION_KEY_HEADER = "x-agentos-session-key"
 #: How long a request waits for its turn before giving up and cancelling it.
 TURN_TIMEOUT_S = 900.0
-#: The requester kind recorded for work a completion's turn starts.
-API_CALLER_KIND = "openai_api"
+#: The requester kind recorded for work a completion's turn starts: the API's
+#: own caller kind (``CallerKind.API``), never one the console's checks trust.
+API_CALLER_KIND = CallerKind.API.value
 
 #: The ceiling every turn started here runs under (``tools.authority``): it
 #: records a non-operator requester, so the gates that ask whether the operator
-#: is speaking (``operator_caller``: cron script jobs, cross-session sends,
-#: setup auto-apply) say no, and it caps elevation at none, so host commands
-#: ask the operator for approval as an agent's do. Tools are not narrowed.
-API_TURN_AUTHORITY = ToolAuthority(caller_kind=API_CALLER_KIND, restricted=False)
+#: is speaking (``operator_caller``: cron script jobs, agent and binding changes,
+#: setup auto-apply) say no; it caps elevation at none, so a host command needs
+#: an approval the turn cannot give itself; and it is restricted, so the turn
+#: delegates to another agent only where ``subagents.allow_agents`` names it.
+#: The turn itself runs in its own route (``routing.build_api_route_envelope``):
+#: ``process`` sees only its own session's processes, the session tools reach
+#: only its own session and the sessions it spawned, and the artifacts tool
+#: keeps local paths out of the reply.
+API_TURN_AUTHORITY = ToolAuthority(caller_kind=API_CALLER_KIND, restricted=True)
 
 _AGENT_ID_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
 _MAX_SESSION_KEY_CHARS = 256
@@ -600,7 +608,7 @@ def register_openai_compat_routes(
                     extra={"queueMode": "followup"},
                 ),
                 chat_source_metadata(
-                    caller_kind="web",
+                    caller_kind=API_CALLER_KIND,
                     channel_kind="openai",
                     channel_id=f"openai:{agent_id}",
                     sender_id="openai",
@@ -609,7 +617,11 @@ def register_openai_compat_routes(
                 ),
             )
             result = await _sessions_send_impl(
-                params, turn_ctx, stream_event_sink=events, authority=API_TURN_AUTHORITY
+                params,
+                turn_ctx,
+                stream_event_sink=events,
+                authority=API_TURN_AUTHORITY,
+                api_turn=True,
             )
         except RpcHandlerError as exc:
             if exc.code in ("QUEUE_FULL", "QUEUE_FULL_DIRTY"):

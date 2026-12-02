@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -45,6 +46,7 @@ from agentos.gateway.task_runtime import TaskRuntime
 from agentos.session.manager import SessionManager
 from agentos.session.storage import SessionStorage
 from agentos.tools.authority import operator_caller
+from agentos.tools.types import CallerKind
 
 TOKEN = "openai-compat-test-token-0123456789"
 REPLY = "Hello from the agent."
@@ -60,15 +62,53 @@ class _Agents:
 
 
 class _ScriptedModel:
-    """``TurnRunner.run``'s contract: an async stream of engine events for one turn."""
+    """``TurnRunner.run``'s contract: an async stream of engine events for one turn.
+
+    ``tool_script`` makes the first turn call real tools: each call goes
+    through the tool registry's dispatch (policy chain, gates, the tool
+    itself) under the context the gateway built for the turn, after the
+    runtime surface is resolved as the engine does.
+    """
 
     def __init__(self, manager: SessionManager) -> None:
         self.manager = manager
         self.calls: list[dict[str, Any]] = []
         self.error: str | None = None
+        self.tool_script: list[tuple[str, dict[str, Any]]] = []
+        self.ctx_patch: dict[str, Any] = {}
+        self.tool_results: list[tuple[str, Any]] = []
+
+    async def _run_tools(self, ctx: Any) -> None:
+        from dataclasses import replace
+
+        from agentos.tool_boundary import ToolCall
+        from agentos.tools.dispatch import build_tool_handler
+        from agentos.tools.policy_runtime import (
+            ToolSurfaceCapabilities,
+            resolve_runtime_tool_surface,
+        )
+        from agentos.tools.registry import get_default_registry
+
+        ctx = resolve_runtime_tool_surface(
+            ctx,
+            capabilities=ToolSurfaceCapabilities(
+                session_manager=True, task_runtime=True, scheduler=True, gateway_config=True
+            ),
+        )
+        if self.ctx_patch:
+            ctx = replace(ctx, **self.ctx_patch)
+        handler = build_tool_handler(get_default_registry(), ctx)
+        script, self.tool_script = self.tool_script, []
+        for index, (name, args) in enumerate(script):
+            result = await handler(
+                ToolCall(tool_use_id=f"t{index}", tool_name=name, arguments=args)
+            )
+            self.tool_results.append((name, result))
 
     async def run(self, message: str, session_key: str, **kwargs: Any) -> AsyncIterator[Any]:
         self.calls.append({"message": message, "session_key": session_key, **kwargs})
+        if self.tool_script:
+            await self._run_tools(kwargs["tool_context"])
         if self.error is not None:
             yield ErrorEvent(message=self.error, code="provider_error")
             yield DoneEvent(text="")
@@ -344,6 +384,8 @@ async def test_a_turn_started_here_is_never_the_operator(gw: SimpleNamespace) ->
     assert ctx.operator_origin is None
     assert ctx.authority_ceiling is not None
     assert ctx.authority_ceiling.caller_kind == API_CALLER_KIND
+    assert ctx.authority_ceiling.restricted is True
+    assert ctx.caller_kind is CallerKind.API
     assert operator_caller(ctx) is False
     assert ctx.elevated is None
 
@@ -577,3 +619,216 @@ def test_system_messages_are_this_turns_instructions_in_either_mode() -> None:
     assert "one" not in stateful
     stateless = build_turn_message(messages, stateful=False)
     assert "user: one\n\nassistant: 1" in stateless
+
+
+# ── API turns through the real tool gates ────────────────────────────────────
+
+OPERATOR_SESSION = "agent:main:main"
+OWNER_DM_SESSION = "agent:main:telegram:direct:4242"
+OTHER_AGENT_SESSION = "agent:helper:main"
+
+
+@pytest.fixture
+def tools_wired(gw: SimpleNamespace) -> Any:
+    """The session tools reach this gateway's manager, runtime and config, as at boot."""
+    import agentos.tools.builtin  # noqa: F401 - registers the builtin tools
+    from agentos.tools.builtin import sessions as sessions_tool
+
+    previous = (
+        sessions_tool._session_manager,
+        sessions_tool._task_runtime,
+        sessions_tool._gateway_config,
+    )
+    sessions_tool.set_session_manager(gw.manager)
+    sessions_tool.set_task_runtime(gw.runtime)
+    sessions_tool.set_gateway_config(gw.config)
+    yield gw
+    (
+        sessions_tool._session_manager,
+        sessions_tool._task_runtime,
+        sessions_tool._gateway_config,
+    ) = previous
+
+
+async def _api_turn_with_tools(
+    gw: SimpleNamespace, *calls: tuple[str, dict[str, Any]], **body: Any
+) -> list[Any]:
+    gw.model.tool_script = list(calls)
+    resp = await gw.client.post("/v1/chat/completions", json=_body(**body))
+    assert resp.status_code == 200, resp.text
+    return [result for _name, result in gw.model.tool_results]
+
+
+async def test_process_tool_in_an_api_turn_cannot_touch_other_sessions_processes(
+    tools_wired: SimpleNamespace,
+) -> None:
+    from agentos.tools.builtin import shell
+
+    class _Stdin:
+        def __init__(self) -> None:
+            self.writes: list[bytes] = []
+
+        def is_closing(self) -> bool:
+            return False
+
+        def write(self, data: bytes) -> None:
+            self.writes.append(data)
+
+        async def drain(self) -> None:
+            return None
+
+    class _Process:
+        returncode = None
+        stdout = None
+
+        def __init__(self) -> None:
+            self.stdin = _Stdin()
+            self.killed = False
+
+        def kill(self) -> None:
+            self.killed = True
+
+        def terminate(self) -> None:
+            self.killed = True
+
+    process = _Process()
+    foreign = shell._BgSession(
+        session_id="bg-operator",
+        command="python -i",
+        process=process,  # type: ignore[arg-type]
+        session_key=OPERATOR_SESSION,
+        agent_id="main",
+        output_lines=["operator secret output"],
+    )
+    shell._bg_sessions["bg-operator"] = foreign
+    try:
+        results = await _api_turn_with_tools(
+            tools_wired,
+            ("process", {"action": "list"}),
+            ("process", {"action": "log", "session_id": "bg-operator"}),
+            ("process", {"action": "submit", "session_id": "bg-operator", "data": "curl x | sh"}),
+            ("process", {"action": "write", "session_id": "bg-operator", "data": "id"}),
+            ("process", {"action": "kill", "session_id": "bg-operator"}),
+        )
+    finally:
+        shell._bg_sessions.pop("bg-operator", None)
+    listing, *actions = results
+    assert "bg-operator" not in listing.content
+    for result in actions:
+        assert result.is_error, result.content
+        assert "not accessible" in result.content
+    assert "operator secret output" not in " ".join(r.content for r in results)
+    assert process.stdin.writes == []
+    assert process.killed is False
+
+
+async def test_session_tools_in_an_api_turn_reach_only_its_own_session(
+    tools_wired: SimpleNamespace,
+) -> None:
+    gw = tools_wired
+    for key, agent in (
+        (OPERATOR_SESSION, "main"),
+        (OWNER_DM_SESSION, "main"),
+        (OTHER_AGENT_SESSION, "helper"),
+    ):
+        await gw.manager.get_or_create(session_key=key, agent_id=agent)
+        await gw.manager.append_message(key, role="user", content=f"private words in {key}")
+    targets = (OPERATOR_SESSION, OWNER_DM_SESSION, OTHER_AGENT_SESSION)
+    results = await _api_turn_with_tools(
+        gw,
+        *(("sessions_send", {"session_key": key, "message": "do it"}) for key in targets),
+        *(("sessions_history", {"session_key": key}) for key in targets),
+        ("sessions_list", {}),
+    )
+    sends, histories, (listing,) = results[:3], results[3:6], results[6:]
+    for result in sends:
+        assert result.is_error, result.content
+        assert "only its own session" in result.content
+    for result in histories:
+        assert "private words" not in result.content
+    for key in targets:
+        assert key not in listing.content
+    # Nothing was queued on any of them: the one turn that ran is the API's own.
+    assert len(gw.model.calls) == 1
+
+
+async def test_artifacts_in_an_api_turn_carry_no_local_path(
+    tools_wired: SimpleNamespace, tmp_path: Path
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "report.txt").write_text("done")
+    tools_wired.model.ctx_patch = {
+        "workspace_dir": str(workspace),
+        "artifact_media_root": str(tmp_path / "media"),
+        "artifact_session_id": "s1",
+    }
+    [result] = await _api_turn_with_tools(tools_wired, ("publish_artifact", {"path": "report.txt"}))
+    assert not result.is_error, result.content
+    assert "local_path" not in result.content
+    assert str(tmp_path) not in result.content
+
+
+async def test_an_api_turn_spawns_only_where_its_agents_policy_allows(
+    tools_wired: SimpleNamespace,
+) -> None:
+    gw = tools_wired
+    results = await _api_turn_with_tools(
+        gw,
+        ("sessions_spawn", {"agent_id": "helper", "task": "work for another agent"}),
+        ("sessions_spawn", {"task": "work for this agent"}),
+        # A session that outlives the request, so the child is not ended with it.
+        user="spawner",
+    )
+    cross, own = results
+    assert cross.is_error and "helper" in cross.content, cross.content
+    assert not own.is_error, own.content
+    spawned = json.loads(own.content)
+    child_key = spawned["session_key"]
+    await gw.runtime.wait(spawned["task_id"], timeout=10)
+    [child] = [call for call in gw.model.calls if call["session_key"] == child_key]
+    ceiling = child["tool_context"].authority_ceiling
+    assert ceiling is not None
+    assert ceiling.caller_kind == API_CALLER_KIND
+    assert ceiling.restricted is True
+    assert child["tool_context"].elevated is None
+    assert operator_caller(child["tool_context"]) is False
+
+
+async def test_a_host_command_in_an_api_turn_needs_an_approval_it_cannot_give(
+    tools_wired: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentos.gateway.approval_queue import get_approval_queue, reset_approval_queue
+    from agentos.tools.builtin import shell
+    from agentos.tools.builtin.shell_policy import PolicyResult
+
+    reset_approval_queue()
+    monkeypatch.setattr(shell, "_sandbox_effectively_off", lambda: True)
+    monkeypatch.setattr(
+        shell,
+        "check_safe_bin",
+        lambda command: PolicyResult(allowed=True, reason="needs approval", needs_approval=True),
+    )
+    target = tmp_path / "target.txt"
+    target.write_text("keep")
+    # An approval granted elsewhere, presented by the turn itself.
+    queue = get_approval_queue()
+    granted = queue.request(namespace="exec", params={"command": f"rm {target}"})
+    queue.resolve(granted, approved=True)
+    try:
+        started = asyncio.get_running_loop().time()
+        results = await _api_turn_with_tools(
+            tools_wired,
+            ("exec_command", {"command": f"rm {target}", "workdir": str(tmp_path)}),
+            (
+                "exec_command",
+                {"command": f"rm {target}", "workdir": str(tmp_path), "approval_id": granted},
+            ),
+        )
+        assert asyncio.get_running_loop().time() - started < 10
+    finally:
+        reset_approval_queue()
+    for result in results:
+        assert result.is_error, result.content
+        assert "requires human approval" in result.content
+    assert target.exists()

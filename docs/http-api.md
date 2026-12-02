@@ -386,15 +386,27 @@ results are `400`. Requests on one session run one after another, like any
 other message to that session.
 
 **What the turn may do.** A turn started here is never the operator's,
-whatever the request presents (the desktop's operator secret included): it
-runs as a connection that proved nothing, records `openai_api` as who asked,
-and runs host commands without elevation. Approvals, setup and config
-changes, and trades still wait for you in the console or the desktop app, as
-they do for an agent. A caller the gateway recognizes as an agent — one
-presenting an agent token, or (Linux only) a process the gateway spawned,
-such as an agent's own shell — is refused with `403`; macOS and Windows have
-no peer-process check, so there an agent's shell holding the token is not
-told apart.
+whatever the request presents (the desktop's operator secret included). It
+runs in the API's own route (source and caller kind `api`, never the
+console's `web`), records `api` as who asked, and is restricted:
+
+- **Host commands** run without elevation. One that needs an approval is
+  refused at once ("requires human approval"): nobody in the HTTP request
+  can approve it, the turn cannot approve it itself, and the request never
+  waits on a prompt in the console. The agent answers without running it.
+- **Background processes**: the `process` tool sees only the processes this
+  turn's session started, never the operator's or another session's.
+- **Other sessions**: `sessions_send`, `sessions_history`, `sessions_list`
+  and the other session tools reach only the turn's own session and the
+  sessions it spawned, whatever `[session_access]` says — never the
+  operator's chats, an owner DM, a channel or another agent's sessions.
+- **Subagents** of another agent only where the agent's own
+  `subagents.allow_agents` names it; every subagent keeps the same ceiling.
+- **Artifacts** are delivered without local paths in the reply.
+- Approvals, setup and config changes, and trades still wait for you in the
+  console or the desktop app, as they do for an agent. The turn runs
+  unattended, like a cron job: `ask_user`, `exit_plan_mode`, `agents_list`,
+  `subagents` and the channel `message` tool are not offered.
 
 The response is a `chat.completion` object with `usage` (`prompt_tokens`,
 `completion_tokens`, `total_tokens`, plus `cached_tokens` /
