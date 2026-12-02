@@ -515,7 +515,9 @@ could give:
 - A subagent that could not use a shell itself gives neither `elevated` nor
   `acp`: one whose tool policy withholds `exec_command` or `write_file`, or
   that runs sandboxed, workspace-locked or under write-deny globs. Whatever
-  tool the subagent lacks is denied to its job as well.
+  tool the subagent lacks is denied to its job as well. In a chain your direct
+  message started it does not change a job that keeps either grant (an edit
+  from a console chain drops both from the job instead).
 - The job records who asked: `created_from` is the subagent's session, and
   `list` / `get` / `add` show `requested_by_agent`. A job from a chain your
   direct message started is marked `from_your_dm` and capped at every run, as

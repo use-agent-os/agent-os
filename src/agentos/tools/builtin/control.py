@@ -300,6 +300,26 @@ def _chain_grant_refusal(ctx: Any) -> str | None:
     return acp_drive_refusal(ctx)
 
 
+def _check_chain_may_drive_grant(ctx: Any, tool_policy: Any, verb: str) -> None:
+    """Refuse a subagent *verb* a job with a shell or a harness it could not give.
+
+    Rewriting or firing such a job drives that shell or harness, so a subagent
+    that could not schedule one (:func:`_chain_grant_refusal`) may do neither.
+    """
+    from agentos.permissions import cron_tool_policy_elevated
+
+    if _chain_root(ctx) is None:
+        return
+    if not cron_tool_policy_elevated(tool_policy) and _policy_acp(tool_policy) is None:
+        return
+    refusal = _chain_grant_refusal(ctx)
+    if refusal is not None:
+        raise SafeToolError(
+            f"{verb} a cron job with a shell or a coding-harness grant is unavailable to "
+            f"this subagent: {refusal}"
+        )
+
+
 async def _check_chain_reaches_agent(ctx: Any, caller_agent_id: str, agent_id: str) -> None:
     """A subagent addresses another agent's jobs only if it may delegate to that agent."""
     from agentos.tools.builtin.sessions import _check_cross_agent, _get_session_manager
@@ -2342,6 +2362,12 @@ async def cron(
                     "updating a cron job with a coding-harness grant requires an interactive "
                     "CLI or Web caller"
                 )
+        # A job from a chain your direct message started keeps its shell and its
+        # harness grant through an edit (_owner_dm_job_policy), so a subagent that
+        # could give neither does not edit one that keeps either.
+        if dm_owns_target:
+            stored_policy = dict(getattr(target_job, "tool_policy", None) or {})
+            _check_chain_may_drive_grant(ctx, {**stored_policy, **(tool_policy or {})}, "changing")
         # And your direct message gives delegation, elevation or a harness grant
         # only to a job it created: another job's prompt was not written there.
         if (
