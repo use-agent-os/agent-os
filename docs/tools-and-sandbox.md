@@ -330,6 +330,19 @@ the workspace and the configured extra mounts is refused with a
 mounts (`AGENTOS_SANDBOX_EXTRA_RW_MOUNTS` / `AGENTOS_SANDBOX_EXTRA_RO_MOUNTS`)
 if commands legitimately need to run there.
 
+### Environment of a command
+
+Under bubblewrap the command starts with only the sandbox allowlist (`PATH`,
+`HOME`, `LANG`, `LC_ALL`, `TERM`, `SHELL`, `USER`, `LOGNAME`, `HOSTNAME`,
+`PWD`); bwrap itself is started with that environment, so provider keys and
+anything else the gateway holds never reach it. Seatbelt (macOS) already
+started the command with the same allowlist. `execute_code` uses its own
+allowlist plus the variables a loaded skill declares (see
+[Credentials](#credentials)). Without the sandbox, `exec_command` runs on the
+host with most of the gateway's environment, provider keys included unless
+`AGENTOS_STRIP_PROVIDER_ENV=1` (see
+[configuration.md](configuration.md#credentials-and-child-processes)).
+
 ## Recommended Patterns
 
 | Task | Recommended posture |

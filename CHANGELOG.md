@@ -61,6 +61,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   ([#3868](https://github.com/use-agent-os/agent-os/issues/3868)).
 
 ### Fixed
+- **A bubblewrap-sandboxed command no longer inherits the gateway's environment
+  ([#4160](https://github.com/use-agent-os/agent-os/issues/4160)).** bwrap was started
+  with the gateway's full environment and passes it on, so provider API keys and every
+  other variable reached the sandboxed command; `--setenv` only added the allowlist on
+  top. bwrap now starts with the allowlist only (`PATH`, `HOME`, `LANG`, `LC_ALL`,
+  `TERM`, `SHELL`, `USER`, `LOGNAME`, `HOSTNAME`, `PWD`). A command that relied on
+  another variable under bubblewrap no longer sees it. Seatbelt already did this.
 - **Your chat gets a subagent's result once, also when it ends before its parent yields
   ([#4149](https://github.com/use-agent-os/agent-os/issues/4149)).** A subagent that
   ended while the turn that started it was still running (it failed at once, or the

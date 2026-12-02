@@ -88,8 +88,8 @@ def _mount_args(spec: MountSpec) -> list[str]:
     return [flag, str(spec.host_path), str(spec.sandbox_path)]
 
 
-def _env_args(policy: SandboxPolicy, override_env: dict[str, str]) -> list[str]:
-    """Produce ``--setenv`` pairs for the allowlisted environment.
+def _child_env(policy: SandboxPolicy, override_env: dict[str, str]) -> dict[str, str]:
+    """Return the allowlisted environment the sandboxed child runs with.
 
     Both inherited host values and caller-provided ``override_env`` keys are
     filtered through ``policy.env_allowlist``. Previously overrides bypassed
@@ -112,8 +112,13 @@ def _env_args(policy: SandboxPolicy, override_env: dict[str, str]) -> list[str]:
             )
             continue
         resolved[key] = value
+    return resolved
+
+
+def _env_args(policy: SandboxPolicy, override_env: dict[str, str]) -> list[str]:
+    """Produce ``--setenv`` pairs for the allowlisted environment."""
     args: list[str] = []
-    for key, value in resolved.items():
+    for key, value in _child_env(policy, override_env).items():
         args.extend(["--setenv", key, value])
     return args
 
@@ -219,6 +224,18 @@ class BubblewrapBackend(Backend):
             )
 
         argv = build_bwrap_argv(request, binary=self._binary)
+        # bwrap hands its own environment to the child, and ``--setenv`` only
+        # adds to it, so the gateway's environment (provider keys included)
+        # used to reach the sandboxed command. Start bwrap itself with only
+        # the allowlist. ``env=`` rather than ``--clearenv``: the flag needs
+        # bwrap 0.5 and older LTS distros ship an older bwrap; the AppArmor
+        # profile newer Ubuntu puts on /usr/bin/bwrap attaches by path, so the
+        # environment does not affect it; and this also keeps secrets out of
+        # the unsandboxed bwrap process's own environ. The binary is
+        # resolved here, against the gateway's PATH, so the lookup does not
+        # depend on the reduced environment.
+        env = _child_env(request.policy, request.env)
+        argv[0] = shutil.which(argv[0]) or argv[0]
         log.info(
             "sandbox.bwrap_spawn: action=%s level=%s network=%s argv_len=%d",
             request.action_kind,
@@ -235,6 +252,7 @@ class BubblewrapBackend(Backend):
                 stdin=asyncio.subprocess.PIPE if request.stdin is not None else None,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                env=env,
                 start_new_session=True,
             )
         except FileNotFoundError as exc:
