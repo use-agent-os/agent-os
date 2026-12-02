@@ -69,6 +69,11 @@ class ToolAuthority:
     #: ``root_token``. The one field that is not a bound; it grants nothing unless
     #: the gateway issued it and the run is still live.
     acp_run_grant: str | None = None
+    #: Set when the creator ran under a scheduled job you elevated
+    #: (``agentos.tools.job_grants.open_job_run``): the live run's token, held in
+    #: memory the same way. A subagent under it runs at the job's elevation
+    #: (``authority.inherited_elevation``) while the run lasts.
+    job_run: str | None = None
 
 
 @dataclass(frozen=True)
@@ -170,6 +175,9 @@ class ToolContext:
     # The token of the coding-harness grant this turn's scheduled run carries
     # (``agentos.tools.job_grants``); read through ``job_grants.context_grant``.
     acp_run_grant: str | None = None
+    # The token of the elevated scheduled run this turn belongs to
+    # (``agentos.tools.job_grants``); read through ``job_grants.context_job_run``.
+    job_run: str | None = None
     # Set only for a turn the operator started themself (see ``OperatorOrigin``).
     operator_origin: OperatorOrigin | None = None
     # A console/CLI turn sent over a connection the gateway recognizes as an agent's

@@ -99,6 +99,56 @@ def live_grant_by_ref(ref: object) -> AcpRunGrant | None:
         return _GRANTS.get(token) if token is not None else None
 
 
+#: Route-metadata key of a cron turn that carries its elevated run's token.
+JOB_RUN_KEY = "job_run"
+
+#: token -> job id of a live run of a job you elevated.
+_JOB_RUNS: dict[str, str] = {}
+
+
+def open_job_run(job_id: str) -> str:
+    """Mark a scheduled run live; the token its turn and its subagents carry.
+
+    The token counts for a subagent only when the cron turn itself ran elevated
+    (the route puts it on that turn's context then, and nowhere else), so a
+    job you did not elevate passes nothing on.
+    """
+    token = secrets.token_hex(16)
+    with _LOCK:
+        _JOB_RUNS[token] = job_id
+    return token
+
+
+def close_job_run(token: str | None) -> None:
+    """End a run: its subagents no longer run at the job's elevation."""
+    if not token:
+        return
+    with _LOCK:
+        _JOB_RUNS.pop(token, None)
+
+
+def live_job_run(token: object) -> str | None:
+    """The job id *token* stands for while its run is live, else ``None``."""
+    if not isinstance(token, str) or not token:
+        return None
+    with _LOCK:
+        return _JOB_RUNS.get(token)
+
+
+def context_job_run(ctx: ToolContext | None) -> str | None:
+    """The job id of the elevated scheduled run *ctx* belongs to, or ``None``.
+
+    Only the cron turn of a live run of a job you elevated and the subagents
+    under it have one. A turn someone queued on one of those sessions carries
+    the sender's ceiling, so not this run's token.
+    """
+    if ctx is None or not ctx.scheduled_run or not ctx.job_run:
+        return None
+    if ctx.caller_kind not in (CallerKind.CRON, CallerKind.SUBAGENT):
+        return None
+    return live_job_run(ctx.job_run)
+
+
 def unknown_harnesses(acp_config: Any, agents: Any) -> list[str]:
     """The harness ids in *agents* this gateway cannot launch: neither built in
     nor given a ``[acp.agents.<id>]`` entry."""
@@ -151,13 +201,18 @@ def context_grant_ref(ctx: ToolContext | None) -> str | None:
 
 __all__ = [
     "ACP_RUN_GRANT_KEY",
+    "JOB_RUN_KEY",
     "AcpRunGrant",
+    "close_job_run",
     "close_run_grant",
     "context_grant",
     "context_grant_ref",
+    "context_job_run",
     "grant_ref",
     "live_grant",
     "live_grant_by_ref",
+    "live_job_run",
+    "open_job_run",
     "open_run_grant",
     "unknown_harnesses",
 ]
