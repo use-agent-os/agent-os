@@ -11,8 +11,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   Off by default: `[gateway.http] chat_completions = true` (restart to apply) lets any
   OpenAI client drive an agent with the gateway token. `model` names an agent
   (`agentos`, `agentos/<agent_id>`), never a provider model; the session is the
-  `X-AgentOS-Session-Key` header (inside that agent's own `agent:<agent_id>:`
-  namespace), else a hash of the OpenAI `user`, else a throwaway session deleted after
+  `X-AgentOS-Session-Key` header (only a session this API keeps,
+  `agent:<agent_id>:openai-<name>`; never the operator's, a channel, subagent or cron
+  session), else a hash of the OpenAI `user`, else a throwaway session deleted after
   the answer. A turn started here is never the operator's: it runs unattended under its
   own `api` caller kind, reaches only its own session, its subagents and its own
   background processes, a host command that needs approval is refused instead of

@@ -8,11 +8,13 @@ endpoint") can then drive an AgentOS agent with the gateway token.
 * ``model`` names an **agent**, never a provider model: ``agentos`` is the
   default agent (``main``), ``agentos/<agent_id>`` any other. An unknown or
   disabled agent is ``404 model_not_found``.
-* Session: the ``X-AgentOS-Session-Key`` header, which must lie in that
-  agent's own ``agent:<agent_id>:`` namespace; else the OpenAI ``user`` field,
-  hashed into ``agent:<agent_id>:openai-user:<sha256 prefix>`` (the raw value
-  is never part of a key); else a throwaway session deleted once the answer
-  is in.
+* Session: the ``X-AgentOS-Session-Key`` header, which may name only a
+  session this API keeps (``agent:<agent_id>:openai-...``, and if it exists,
+  one this API created: :data:`API_SESSION_ORIGIN`), never the operator's
+  chats, a channel, a subagent or a cron session; else the OpenAI ``user``
+  field, hashed into ``agent:<agent_id>:openai-user:<sha256 prefix>`` (the
+  raw value is never part of a key); else a throwaway session deleted once
+  the answer is in.
 * History: a session that keeps its own history (header or ``user``) gets
   only the trailing user message(s) after the last assistant message; a
   throwaway one gets the earlier messages folded into one user turn as a
@@ -86,6 +88,15 @@ API_CALLER_KIND = CallerKind.API.value
 #: only its own session and the sessions it spawned, and the artifacts tool
 #: keeps local paths out of the reply.
 API_TURN_AUTHORITY = ToolAuthority(caller_kind=API_CALLER_KIND, restricted=True)
+
+#: The key segment every session a client keeps here starts with, inside the
+#: agent's namespace: ``agent:<agent_id>:openai-...``. A throwaway session is
+#: ``agent:<agent_id>:openai:<uuid>``, which a client never names.
+API_SESSION_PREFIX = "openai-"
+#: ``SessionNode.origin`` of a session this API created. The header may name
+#: an existing session only when it carries this mark, so a key that happens
+#: to match the prefix but was made elsewhere is still refused.
+API_SESSION_ORIGIN = {"kind": "openai"}
 
 _AGENT_ID_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
 _MAX_SESSION_KEY_CHARS = 256
@@ -222,17 +233,14 @@ def session_key_for(agent_id: str, header: str | None, user: Any) -> tuple[str, 
     if header is not None:
         raw = header.strip()
         key = canonicalize_session_key(raw)
+        own = f"{namespace}{API_SESSION_PREFIX}"
         if (
-            not key.startswith(namespace)
-            or len(key) == len(namespace)
+            not key.startswith(own)
+            or len(key) == len(own)
             or len(key) > _MAX_SESSION_KEY_CHARS
             or any(ch.isspace() or not ch.isprintable() for ch in key)
         ):
-            raise OpenAIError(
-                400,
-                f"X-AgentOS-Session-Key must be a session of this agent ({namespace}...)",
-                openai_code="invalid_session_key",
-            )
+            raise _invalid_session_key(own)
         return key, False
     if user is not None:
         if not isinstance(user, str) or not user.strip() or len(user) > _MAX_USER_CHARS:
@@ -244,6 +252,14 @@ def session_key_for(agent_id: str, header: str | None, user: Any) -> tuple[str, 
         digest = hashlib.sha256(user.encode("utf-8")).hexdigest()[:32]
         return f"{namespace}openai-user:{digest}", False
     return f"{namespace}openai:{uuid.uuid4().hex}", True
+
+
+def _invalid_session_key(own: str) -> OpenAIError:
+    return OpenAIError(
+        400,
+        f"X-AgentOS-Session-Key must name a session this API keeps for the agent ({own}...)",
+        openai_code="invalid_session_key",
+    )
 
 
 def _content_text(message: dict[str, Any], index: int) -> str:
@@ -601,7 +617,13 @@ def register_openai_compat_routes(
         from agentos.gateway.rpc_sessions import _sessions_send_impl
 
         try:
-            await turn_ctx.session_manager.get_or_create(session_key=session_key, agent_id=agent_id)
+            session, _created = await turn_ctx.session_manager.get_or_create(
+                session_key=session_key, agent_id=agent_id, origin=dict(API_SESSION_ORIGIN)
+            )
+            if getattr(session, "origin", None) != API_SESSION_ORIGIN:
+                # Made elsewhere (the console, a channel, an agent tool) under a
+                # key that matches the prefix: never this API's to write to.
+                raise _invalid_session_key(f"agent:{agent_id}:{API_SESSION_PREFIX}")
             params = sessions_send_params(
                 ChatSendRequest(
                     session_key=session_key,
@@ -625,6 +647,8 @@ def register_openai_compat_routes(
                 authority=API_TURN_AUTHORITY,
                 api_turn=True,
             )
+        except OpenAIError:
+            raise
         except RpcHandlerError as exc:
             if exc.code in ("QUEUE_FULL", "QUEUE_FULL_DIRTY"):
                 raise OpenAIError(
@@ -688,6 +712,8 @@ async def _discard_session(turn_ctx: Any, session_key: str) -> None:
 
 __all__ = [
     "API_CALLER_KIND",
+    "API_SESSION_ORIGIN",
+    "API_SESSION_PREFIX",
     "API_TURN_AUTHORITY",
     "COMPLETIONS_PATH",
     "MODELS_PATH",

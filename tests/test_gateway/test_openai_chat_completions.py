@@ -307,16 +307,20 @@ async def test_user_maps_to_a_hashed_session_that_gets_only_the_new_message(
     assert gw.model.calls[1]["message"] == "Second question"
 
 
-async def test_session_header_wins_and_must_be_the_agents_own(gw: SimpleNamespace) -> None:
+async def test_session_header_wins_and_names_a_session_this_api_keeps(
+    gw: SimpleNamespace,
+) -> None:
     other = await gw.client.post(
         "/v1/chat/completions",
         json=_body(model="agentos/helper"),
-        headers={"x-agentos-session-key": "agent:main:main"},
+        headers={"x-agentos-session-key": "agent:main:openai-editor"},
     )
     assert other.status_code == 400
     assert other.json()["error"]["code"] == "invalid_session_key"
     bare = await gw.client.post(
-        "/v1/chat/completions", json=_body(), headers={"x-agentos-session-key": "agent:main:"}
+        "/v1/chat/completions",
+        json=_body(),
+        headers={"x-agentos-session-key": "agent:main:openai-"},
     )
     assert bare.status_code == 400
     assert gw.model.calls == []
@@ -324,12 +328,62 @@ async def test_session_header_wins_and_must_be_the_agents_own(gw: SimpleNamespac
     ok = await gw.client.post(
         "/v1/chat/completions",
         json=_body(model="agentos/helper", user="ignored-when-header-set"),
-        headers={"x-agentos-session-key": "agent:helper:editor"},
+        headers={"x-agentos-session-key": "agent:helper:openai-editor"},
     )
     assert ok.status_code == 200, ok.text
-    assert ok.headers["x-agentos-session-key"] == "agent:helper:editor"
-    assert gw.model.calls[0]["session_key"] == "agent:helper:editor"
+    assert ok.headers["x-agentos-session-key"] == "agent:helper:openai-editor"
+    assert gw.model.calls[0]["session_key"] == "agent:helper:openai-editor"
     assert gw.model.calls[0]["agent_id"] == "helper"
+    node = await gw.storage.get_session("agent:helper:openai-editor")
+    assert node is not None and node.origin == {"kind": "openai"}
+    again = await gw.client.post(
+        "/v1/chat/completions",
+        json=_body(model="agentos/helper"),
+        headers={"x-agentos-session-key": "agent:helper:openai-editor"},
+    )
+    assert again.status_code == 200, again.text
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "agent:main:main",  # the operator's main chat
+        "agent:main:webchat:control",  # a console chat
+        "agent:main:telegram:direct:4242",  # an owner DM
+        "agent:main:telegram:group:-1001",  # a channel
+        "agent:main:subagent:abc123",  # a subagent
+        "agent:main:cron:daily",  # a cron session
+        "cron:daily:run:1",
+    ],
+)
+async def test_the_header_cannot_reach_the_agents_other_sessions(
+    gw: SimpleNamespace, key: str
+) -> None:
+    await gw.manager.get_or_create(session_key=key, agent_id="main")
+    before = await gw.manager.get_transcript(key)
+    resp = await gw.client.post(
+        "/v1/chat/completions", json=_body(), headers={"x-agentos-session-key": key}
+    )
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["error"]["code"] == "invalid_session_key"
+    assert gw.model.calls == []
+    # Nothing written to it, and its cached route is not the API's.
+    assert await gw.manager.get_transcript(key) == before
+    assert key not in gw.runtime._last_envelope_by_session
+
+
+async def test_the_header_cannot_reach_a_matching_key_made_elsewhere(gw: SimpleNamespace) -> None:
+    # The prefix alone is not enough: a session the console (or a tool)
+    # created under an ``openai-`` key was not made by this API.
+    await gw.manager.get_or_create(session_key="agent:main:openai-console", agent_id="main")
+    resp = await gw.client.post(
+        "/v1/chat/completions",
+        json=_body(),
+        headers={"x-agentos-session-key": "agent:main:openai-console"},
+    )
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["error"]["code"] == "invalid_session_key"
+    assert gw.model.calls == []
 
 
 async def test_stream_true_is_refused_until_streaming_lands(gw: SimpleNamespace) -> None:

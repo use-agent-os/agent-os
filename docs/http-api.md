@@ -369,10 +369,16 @@ agent's own model and router settings decide which provider model answers.
 
 **Which session the turn runs in**, first match wins:
 
-1. `X-AgentOS-Session-Key: agent:<agent_id>:<anything>` — that session. It
-   must be inside the requested agent's own `agent:<agent_id>:` namespace,
-   otherwise `400` (`code: "invalid_session_key"`). The response echoes the
-   key in `X-AgentOS-Session-Key`.
+1. `X-AgentOS-Session-Key: agent:<agent_id>:openai-<name>` — a session this
+   API keeps for that agent, created on first use. The header can only name
+   such sessions: the key must start with the requested agent's
+   `agent:<agent_id>:openai-`, and an existing session must be one this API
+   created. Anything else — the operator's own chats, a console chat, an
+   owner DM, a channel, a subagent or a cron session, another agent's
+   session — is `400` (`code: "invalid_session_key"`), so an API request
+   never writes into those transcripts, raises approval cards in them, or
+   replaces their routing. The response echoes the key in
+   `X-AgentOS-Session-Key`.
 2. The OpenAI `user` field — `agent:<agent_id>:openai-user:<hash>`, where
    `<hash>` is a SHA-256 prefix of the value (the raw value is never part of
    a key). Echoed in `X-AgentOS-Session-Key`.
