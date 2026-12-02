@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, replace
 from typing import Any, cast
 
@@ -72,7 +73,7 @@ from agentos.session.keys import canonicalize_session_key, normalize_agent_id, p
 from agentos.session.naming import normalize_session_name
 from agentos.session.runtime_state import evict_session_runtime_state
 from agentos.session.terminal_reply import build_terminal_reply, sanitize_agent_error
-from agentos.tools.types import OperatorOrigin
+from agentos.tools.types import OperatorOrigin, ToolAuthority
 
 _d = get_dispatcher()
 log = structlog.get_logger(__name__)
@@ -1213,7 +1214,20 @@ async def _handle_sessions_send(params: dict | None, ctx: RpcContext) -> dict:
     )
 
 
-async def _sessions_send_impl(params: dict | None, ctx: RpcContext) -> dict:
+async def _sessions_send_impl(
+    params: dict | None,
+    ctx: RpcContext,
+    *,
+    stream_event_sink: Callable[[Any], Awaitable[None]] | None = None,
+    authority: ToolAuthority | None = None,
+) -> dict:
+    """Persist the user message and start its turn.
+
+    In-process callers only, never from RPC params: ``stream_event_sink``
+    receives the turn's raw engine events (``engine.start_turn``);
+    ``authority`` caps the turn's tools and elevation and records who asked
+    (``tools.authority``), as for a turn one session queues on another.
+    """
     key = _require_key(params)
     if not isinstance(params, dict) or "message" not in params:
         raise ValueError("params.message is required")
@@ -1350,6 +1364,10 @@ async def _sessions_send_impl(params: dict | None, ctx: RpcContext) -> dict:
     if elevated_hint is not None:
         route_envelope.metadata["elevated"] = elevated_hint
     route_envelope.runtime_state.operator_origin = _operator_origin(ctx, source_hint)
+    if authority is not None:
+        from agentos.tools.authority import AUTHORITY_METADATA_KEY, authority_to_metadata
+
+        route_envelope.metadata[AUTHORITY_METADATA_KEY] = authority_to_metadata(authority)
 
     capture_controls = _normalize_memory_capture_controls(params)
     input_provenance = capture_controls["input_provenance"]
@@ -1513,6 +1531,7 @@ async def _sessions_send_impl(params: dict | None, ctx: RpcContext) -> dict:
                 idempotency_key=_recorded_idempotency(params, "key"),
                 idempotency_fingerprint=_recorded_idempotency(params, "fingerprint"),
                 deferred_input=_deferred_user_message if steer_running_turn else None,
+                stream_event_sink=stream_event_sink,
             )
         except Exception as exc:
             # Ensure the uuid eviction does NOT fire on this

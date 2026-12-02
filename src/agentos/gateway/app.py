@@ -815,5 +815,16 @@ def create_gateway_app(
         },
     )
     register_audio_transcription_routes(app, config=config)
+    # ``GET /v1/models`` / ``POST /v1/chat/completions``, only with
+    # ``[gateway.http] chat_completions`` on.
+    from agentos.gateway.openai_compat import register_openai_compat_routes  # noqa: PLC0415
+
+    register_openai_compat_routes(
+        app,
+        config=config,
+        make_ctx=_make_ctx,
+        rpc_ctx=_rpc_ctx,
+        agent_registry=agent_registry,
+    )
 
     return app

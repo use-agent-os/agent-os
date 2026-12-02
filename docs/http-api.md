@@ -311,6 +311,122 @@ agent's cannot touch the setting at all. Tools run sandboxed in an unattended
 context; an agent's connection (an agent token or an open exec window) is
 refused with `403`.
 
+## OpenAI-compatible endpoints
+
+Any OpenAI client — the OpenAI SDKs, Open WebUI, an editor's "custom OpenAI
+endpoint" — can drive an AgentOS agent through `GET /v1/models` and
+`POST /v1/chat/completions`. They are **off by default**; turn them on in
+`agentos.toml` and restart:
+
+```toml
+[gateway.http]
+chat_completions = true
+```
+
+> **The gateway token gives full control of your agents.** Whoever holds it
+> can run any agent's turns, with that agent's tools — shell, files, memory,
+> wallets as its policy permits. Treat it like a root password, and never
+> paste it into a client or service you do not trust.
+
+Auth is the gateway's own (`Authorization: Bearer <token>`); the OpenAI SDKs
+send their `api_key` that way. With `auth.mode = "none"` the endpoints are
+only allowed on a loopback bind with no `[gateway] public_origin`; any other
+posture is refused at startup
+([Configuration → OpenAI-compatible endpoints](configuration.md#openai-compatible-endpoints)).
+
+```sh
+curl -H "Authorization: Bearer $AGENTOS_TOKEN" http://127.0.0.1:18791/v1/models
+
+curl -X POST -H "Authorization: Bearer $AGENTOS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "agentos", "messages": [{"role": "user", "content": "Hello"}]}' \
+  http://127.0.0.1:18791/v1/chat/completions
+```
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:18791/v1", api_key=AGENTOS_TOKEN)
+reply = client.chat.completions.create(
+    model="agentos/researcher",
+    messages=[{"role": "user", "content": "Summarise today's notes"}],
+    user="alice",  # keeps a conversation per user
+)
+print(reply.choices[0].message.content)
+```
+
+**`model` is an agent, not a provider model.** `agentos` is the default
+agent (`main`); `agentos/<agent_id>` is any other enabled agent.
+`GET /v1/models` lists them. Anything else — a provider model name, an
+unknown or disabled agent — is `404` with `code: "model_not_found"`. The
+agent's own model and router settings decide which provider model answers.
+
+**Which session the turn runs in**, first match wins:
+
+1. `X-AgentOS-Session-Key: agent:<agent_id>:<anything>` — that session. It
+   must be inside the requested agent's own `agent:<agent_id>:` namespace,
+   otherwise `400` (`code: "invalid_session_key"`). The response echoes the
+   key in `X-AgentOS-Session-Key`.
+2. The OpenAI `user` field — `agent:<agent_id>:openai-user:<hash>`, where
+   `<hash>` is a SHA-256 prefix of the value (the raw value is never part of
+   a key). Echoed in `X-AgentOS-Session-Key`.
+3. Neither — a throwaway session, deleted (with its task records) once the
+   answer is in, so it never shows in the session list.
+
+**History.** OpenAI clients resend the whole conversation on every request.
+In a session that keeps its own history (1 and 2 above) only the trailing
+user message(s) after the last assistant message are sent to the agent; the
+earlier ones are already in the session. A throwaway session gets the
+earlier messages folded into one user turn as a transcript block. `system`
+and `developer` messages become an instruction block at the top of this
+turn's user message, for this turn only: they are never written to the
+agent's configuration. Message content is text (a string, or `text` parts);
+other part types (images, audio) and a conversation ending in `tool`
+results are `400`. Requests on one session run one after another, like any
+other message to that session.
+
+**What the turn may do.** A turn started here is never the operator's,
+whatever the request presents (the desktop's operator secret included): it
+runs as a connection that proved nothing, records `openai_api` as who asked,
+and runs host commands without elevation. Approvals, setup and config
+changes, and trades still wait for you in the console or the desktop app, as
+they do for an agent. A caller the gateway recognizes as an agent — one
+presenting an agent token, or (Linux only) a process the gateway spawned,
+such as an agent's own shell — is refused with `403`; macOS and Windows have
+no peer-process check, so there an agent's shell holding the token is not
+told apart.
+
+The response is a `chat.completion` object with `usage` (`prompt_tokens`,
+`completion_tokens`, `total_tokens`, plus `cached_tokens` /
+`reasoning_tokens` details when the provider reported them). A request waits
+up to 15 minutes for the agent; past that its turn is cancelled and the
+answer is `504`.
+
+Errors use OpenAI's shape, `{"error": {"message", "type", "param", "code"}}`,
+with credentials and local paths removed from `message`:
+
+| Status | `code` | Meaning |
+| --- | --- | --- |
+| `400` | `stream_not_supported` | `stream: true`; streaming is not available yet. |
+| `400` | `invalid_session_key`, `unsupported_content`, … | A bad body, header or message. |
+| `401` | — | Missing or wrong token (the gateway's own `{"error", "code"}` body). |
+| `403` | `agent_caller` | The caller is an agent (above). |
+| `404` | `model_not_found` | `model` names no enabled agent. |
+| `408` | `request_timeout` | The body did not arrive within `read_timeout_s` (60 s). |
+| `413` | `request_too_large` | The body is over `max_body_bytes` (20 MiB), declared or streamed. |
+| `429` | `queue_full` | The session's queue is full. The shared rate limit (`[rate_limit]`, by transport peer, never by `X-Forwarded-For` from an untrusted peer) answers `429` too, with the gateway's own body. |
+| `500` | `turn_failed`, … | The agent's turn failed or was cancelled. |
+| `504` | `timeout` | No answer within 15 minutes. |
+
+**Browsers.** CORS follows the gateway's origin policy and is not widened for
+these routes: a browser-based client on another origin is refused until you
+add that origin to `control_ui.allowed_origins` (or `[gateway]
+public_origin`). Server-side clients send no `Origin` and are unaffected.
+
+Not available yet: `stream: true`, client-side function tools and
+`tool_choice` (the agent runs its own tools), and choosing the provider model
+per request.
+
 ## Inbound webhooks
 
 External automation can reach the agent without a chat channel. These routes

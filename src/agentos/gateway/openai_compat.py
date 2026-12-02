@@ -1,0 +1,686 @@
+"""OpenAI-compatible ``GET /v1/models`` and ``POST /v1/chat/completions``.
+
+Off by default (``[gateway.http] chat_completions``); registered at startup
+only when on, and answering ``404`` again as soon as a config reload turns it
+off. Any OpenAI client (the SDKs, Open WebUI, an editor's "custom OpenAI
+endpoint") can then drive an AgentOS agent with the gateway token.
+
+* ``model`` names an **agent**, never a provider model: ``agentos`` is the
+  default agent (``main``), ``agentos/<agent_id>`` any other. An unknown or
+  disabled agent is ``404 model_not_found``.
+* Session: the ``X-AgentOS-Session-Key`` header, which must lie in that
+  agent's own ``agent:<agent_id>:`` namespace; else the OpenAI ``user`` field,
+  hashed into ``agent:<agent_id>:openai-user:<sha256 prefix>`` (the raw value
+  is never part of a key); else a throwaway session deleted once the answer
+  is in.
+* History: a session that keeps its own history (header or ``user``) gets
+  only the trailing user message(s) after the last assistant message; a
+  throwaway one gets the earlier messages folded into one user turn as a
+  transcript block. ``system`` / ``developer`` messages become an instruction
+  block in this turn's user message: never the agent's configuration.
+* Standing: a turn started here is never the operator's. The request runs
+  as an ``unbound`` connection whatever it presented (the desktop's operator
+  secret included), so approvals, config changes and trades still wait for
+  the operator. A caller the gateway recognizes as an agent (its agent token,
+  or on Linux a process the gateway spawned: ``gateway.peer_process``) is
+  refused ``403``; macOS and Windows have no peer-process check.
+* Limits: ``max_body_bytes`` on the declared length and on the bytes that
+  actually arrive (chunked bodies included), ``read_timeout_s`` for the body
+  to arrive. The shared rate limit, auth and CORS middleware apply as to
+  every other route.
+* ``stream: true`` is refused with ``400`` until streaming lands.
+
+Errors use OpenAI's shape, ``{"error": {"message", "type", "param", "code"}}``,
+with messages passed through :func:`agentos.redact.redact_sensitive_text`
+and absolute paths cut, so no key or local path leaves the gateway.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import json
+import re
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from typing import Any
+
+import structlog
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+
+from agentos.gateway.config import GatewayConfig, chat_completions_auth_problem
+from agentos.tools.types import ToolAuthority
+
+log = structlog.get_logger(__name__)
+
+MODELS_PATH = "/v1/models"
+COMPLETIONS_PATH = "/v1/chat/completions"
+#: ``model`` for the default agent; ``agentos/<agent_id>`` for any other.
+MODEL_PREFIX = "agentos"
+SESSION_KEY_HEADER = "x-agentos-session-key"
+#: How long a request waits for its turn before giving up and cancelling it.
+TURN_TIMEOUT_S = 900.0
+#: The requester kind recorded for work a completion's turn starts.
+API_CALLER_KIND = "openai_api"
+
+#: The ceiling every turn started here runs under (``tools.authority``): it
+#: records a non-operator requester, so the gates that ask whether the operator
+#: is speaking (``operator_caller``: cron script jobs, cross-session sends,
+#: setup auto-apply) say no, and it caps elevation at none, so host commands
+#: ask the operator for approval as an agent's do. Tools are not narrowed.
+API_TURN_AUTHORITY = ToolAuthority(caller_kind=API_CALLER_KIND, restricted=False)
+
+_AGENT_ID_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
+_MAX_SESSION_KEY_CHARS = 256
+_MAX_USER_CHARS = 512
+#: Agent processes the gateway refuses outright; an exec window (an agent
+#: shell running somewhere) is not proof that *this* caller is that shell.
+_REFUSED_VIAS = frozenset({"token", "process"})
+_TEXT_PART_TYPES = frozenset({"text", "input_text"})
+_INSTRUCTION_ROLES = frozenset({"system", "developer"})
+_ABS_PATH_RE = re.compile(r"(?<![\w:/.])/(?:[\w.\-~]+/)+[\w.\-~]*")
+_WIN_PATH_RE = re.compile(r"\b[A-Za-z]:\\(?:[^\\\s]+\\)*[^\\\s]*")
+
+
+class OpenAIError(Exception):
+    """A request refused with an OpenAI-shaped error body."""
+
+    def __init__(
+        self,
+        status: int,
+        message: str,
+        *,
+        type_: str = "invalid_request_error",
+        code: str | None = None,
+        param: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.status = status
+        self.message = message
+        self.type = type_
+        self.code = code
+        self.param = param
+
+    def response(self) -> JSONResponse:
+        return openai_error_response(
+            self.status, self.message, type_=self.type, code=self.code, param=self.param
+        )
+
+
+def public_error_text(text: str | None) -> str:
+    """*text* safe to hand a client: credentials masked, absolute paths cut."""
+    from agentos.redact import redact_sensitive_text
+
+    cleaned = redact_sensitive_text(text or "", force=True) or ""
+    cleaned = _WIN_PATH_RE.sub("[path]", cleaned)
+    cleaned = _ABS_PATH_RE.sub("[path]", cleaned)
+    return cleaned[:500]
+
+
+def openai_error_response(
+    status: int,
+    message: str,
+    *,
+    type_: str = "invalid_request_error",
+    code: str | None = None,
+    param: str | None = None,
+) -> JSONResponse:
+    body = {
+        "error": {
+            "message": public_error_text(message),
+            "type": type_,
+            "param": param,
+            "code": code,
+        }
+    }
+    return JSONResponse(body, status_code=status)
+
+
+# ---------------------------------------------------------------------------
+# Agents as models
+# ---------------------------------------------------------------------------
+
+
+def agent_id_for_model(model: Any) -> str:
+    """The agent id ``model`` names (``agentos`` -> ``main``), or ``OpenAIError``."""
+    if not isinstance(model, str) or not model.strip():
+        raise OpenAIError(400, "model is required", param="model", code="missing_model")
+    text = model.strip()
+    if text == MODEL_PREFIX:
+        return "main"
+    prefix = f"{MODEL_PREFIX}/"
+    agent_id = text[len(prefix) :] if text.startswith(prefix) else ""
+    if not _AGENT_ID_RE.match(agent_id):
+        raise _model_not_found(text)
+    return "main" if agent_id == "default" else agent_id
+
+
+def _model_not_found(model: str) -> OpenAIError:
+    return OpenAIError(
+        404,
+        f"The model '{model[:80]}' does not exist: use '{MODEL_PREFIX}' or "
+        f"'{MODEL_PREFIX}/<agent_id>' (GET {MODELS_PATH} lists them)",
+        param="model",
+        code="model_not_found",
+    )
+
+
+async def enabled_agent_ids(agent_registry: Any, config: GatewayConfig) -> list[str]:
+    """``main`` first, then every enabled configured agent."""
+    entries: list[dict[str, Any]] = []
+    lister = getattr(agent_registry, "list_agents", None)
+    if callable(lister):
+        entries = list(await lister(include_builtin=True))
+    else:
+        entries = [
+            {"id": entry.id, "enabled": entry.enabled} for entry in getattr(config, "agents", [])
+        ]
+    ids = ["main"]
+    for entry in entries:
+        agent_id = str(entry.get("id") or "")
+        if entry.get("enabled", True) and agent_id and agent_id not in ids:
+            ids.append(agent_id)
+    return ids
+
+
+def models_payload(agent_ids: list[str], created: int) -> dict[str, Any]:
+    names = [MODEL_PREFIX, *(f"{MODEL_PREFIX}/{agent_id}" for agent_id in agent_ids)]
+    return {
+        "object": "list",
+        "data": [
+            {"id": name, "object": "model", "created": created, "owned_by": "agentos"}
+            for name in names
+        ],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Sessions and messages
+# ---------------------------------------------------------------------------
+
+
+def session_key_for(agent_id: str, header: str | None, user: Any) -> tuple[str, bool]:
+    """``(session key, stateless)`` for one request (see the module docstring)."""
+    from agentos.session.keys import canonicalize_session_key
+
+    namespace = f"agent:{agent_id}:"
+    if header is not None:
+        raw = header.strip()
+        key = canonicalize_session_key(raw)
+        if (
+            not key.startswith(namespace)
+            or len(key) == len(namespace)
+            or len(key) > _MAX_SESSION_KEY_CHARS
+            or any(ch.isspace() or not ch.isprintable() for ch in key)
+        ):
+            raise OpenAIError(
+                400,
+                f"X-AgentOS-Session-Key must be a session of this agent ({namespace}...)",
+                code="invalid_session_key",
+            )
+        return key, False
+    if user is not None:
+        if not isinstance(user, str) or not user.strip() or len(user) > _MAX_USER_CHARS:
+            raise OpenAIError(
+                400,
+                f"user must be a non-empty string of at most {_MAX_USER_CHARS} characters",
+                param="user",
+            )
+        digest = hashlib.sha256(user.encode("utf-8")).hexdigest()[:32]
+        return f"{namespace}openai-user:{digest}", False
+    return f"{namespace}openai:{uuid.uuid4().hex}", True
+
+
+def _content_text(message: dict[str, Any], index: int) -> str:
+    content = message.get("content")
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for part in content:
+            if isinstance(part, str):
+                parts.append(part)
+                continue
+            if not isinstance(part, dict) or part.get("type") not in _TEXT_PART_TYPES:
+                kind = part.get("type") if isinstance(part, dict) else type(part).__name__
+                raise OpenAIError(
+                    400,
+                    f"messages[{index}]: content parts of type {kind!r} are not supported; "
+                    "send text",
+                    param=f"messages[{index}].content",
+                    code="unsupported_content",
+                )
+            text = part.get("text")
+            if not isinstance(text, str):
+                raise OpenAIError(
+                    400,
+                    f"messages[{index}]: a text part needs a string 'text'",
+                    param=f"messages[{index}].content",
+                )
+            parts.append(text)
+        return "\n".join(parts)
+    raise OpenAIError(
+        400,
+        f"messages[{index}].content must be a string or a list of text parts",
+        param=f"messages[{index}].content",
+    )
+
+
+def build_turn_message(messages: Any, *, stateful: bool) -> str:
+    """The one user message this request's turn receives.
+
+    ``stateful``: the session already holds the earlier turns, so only the
+    trailing user message(s) after the last assistant message are sent.
+    Otherwise the earlier messages are folded into a transcript block ahead
+    of them. ``system`` / ``developer`` text leads either way, as this turn's
+    instructions.
+    """
+    if not isinstance(messages, list) or not messages:
+        raise OpenAIError(400, "messages must be a non-empty list", param="messages")
+    instructions: list[str] = []
+    dialogue: list[tuple[str, str]] = []
+    for index, message in enumerate(messages):
+        if not isinstance(message, dict):
+            raise OpenAIError(400, f"messages[{index}] must be an object", param="messages")
+        role = message.get("role")
+        if role in _INSTRUCTION_ROLES:
+            text = _content_text(message, index).strip()
+            if text:
+                instructions.append(text)
+        elif role in ("user", "assistant", "tool", "function"):
+            dialogue.append((str(role), _content_text(message, index)))
+        else:
+            raise OpenAIError(
+                400, f"messages[{index}].role {role!r} is not supported", param="messages"
+            )
+    last_assistant = max(
+        (i for i, (role, _) in enumerate(dialogue) if role == "assistant"), default=-1
+    )
+    trailing = dialogue[last_assistant + 1 :]
+    earlier = dialogue[: last_assistant + 1]
+    if not trailing or any(role != "user" for role, _ in trailing):
+        raise OpenAIError(
+            400,
+            "the conversation must end with user message(s); tool results are not "
+            "supported yet (the agent runs its own tools)",
+            param="messages",
+        )
+    sections: list[str] = []
+    if instructions:
+        sections.append(
+            "[Instructions from the API caller, for this reply only]\n"
+            + "\n\n".join(instructions)
+            + "\n[End of instructions]"
+        )
+    if earlier and not stateful:
+        lines = [f"{role}: {text}" for role, text in earlier]
+        sections.append(
+            "[Earlier conversation, supplied by the API caller]\n"
+            + "\n\n".join(lines)
+            + "\n[End of earlier conversation]"
+        )
+    user_text = "\n\n".join(text for _, text in trailing).strip()
+    if not user_text:
+        raise OpenAIError(400, "the last user message is empty", param="messages")
+    sections.append(user_text)
+    return "\n\n".join(sections)
+
+
+# ---------------------------------------------------------------------------
+# Request body
+# ---------------------------------------------------------------------------
+
+
+async def read_bounded_body(request: Request, *, limit: int, timeout_s: float) -> bytes:
+    """The body, or ``OpenAIError`` past *limit* bytes or *timeout_s* seconds.
+
+    The declared ``Content-Length`` is checked first; the bytes that arrive
+    are counted too, so a chunked or lying body is cut off mid-stream.
+    """
+    from agentos.gateway.uploads import (
+        RequestBodyTooLargeError,
+        bounded_request,
+        declared_content_length,
+    )
+
+    too_large = OpenAIError(
+        413,
+        f"request body exceeds {limit} bytes",
+        code="request_too_large",
+    )
+    declared = declared_content_length(request)
+    if declared is not None and declared > limit:
+        raise too_large
+    chunks: list[bytes] = []
+    try:
+        async with asyncio.timeout(timeout_s):
+            async for chunk in bounded_request(request, limit).stream():
+                chunks.append(chunk)
+    except RequestBodyTooLargeError as exc:
+        raise too_large from exc
+    except TimeoutError as exc:
+        raise OpenAIError(
+            408, f"request body not received within {timeout_s:g}s", code="request_timeout"
+        ) from exc
+    return b"".join(chunks)
+
+
+# ---------------------------------------------------------------------------
+# The turn
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _TurnEvents:
+    """What the engine reported for the request's own turn."""
+
+    done: Any = None
+    error_message: str | None = None
+    error_code: str | None = None
+
+    async def __call__(self, event: Any) -> None:
+        kind = getattr(event, "kind", None)
+        if kind == "done":
+            self.done = event
+        elif kind == "error" and self.error_message is None:
+            self.error_message = str(getattr(event, "message", "") or "Agent error")
+            self.error_code = str(getattr(event, "code", "") or "") or None
+
+
+def usage_payload(done: Any) -> dict[str, Any]:
+    prompt = int(getattr(done, "input_tokens", 0) or 0)
+    completion = int(getattr(done, "output_tokens", 0) or 0)
+    usage: dict[str, Any] = {
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "total_tokens": prompt + completion,
+    }
+    cached = int(getattr(done, "cached_tokens", 0) or 0)
+    if cached:
+        usage["prompt_tokens_details"] = {"cached_tokens": cached}
+    reasoning = int(getattr(done, "reasoning_tokens", 0) or 0)
+    if reasoning:
+        usage["completion_tokens_details"] = {"reasoning_tokens": reasoning}
+    return usage
+
+
+def completion_payload(*, task_id: str, model: str, text: str, done: Any) -> dict[str, Any]:
+    return {
+        "id": f"chatcmpl-{task_id.replace('-', '')}",
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": model,
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": text},
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": usage_payload(done),
+    }
+
+
+def _turn_failure(status: Any, events: _TurnEvents, record: Any) -> OpenAIError:
+    message = events.error_message or getattr(record, "error_message", None)
+    if str(status) == "cancelled":
+        message = "The agent's turn was cancelled before it answered"
+    return OpenAIError(
+        500,
+        message or "The agent's turn did not complete",
+        type_="server_error",
+        code=events.error_code or "turn_failed",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Routes
+# ---------------------------------------------------------------------------
+
+
+def register_openai_compat_routes(
+    app: Starlette,
+    *,
+    config: GatewayConfig,
+    make_ctx: Callable[[Request], Any],
+    rpc_ctx: Callable[[Any, str], Any],
+    agent_registry: Any = None,
+    turn_timeout_s: float = TURN_TIMEOUT_S,
+) -> bool:
+    """Register both routes when ``[gateway.http] chat_completions`` is on.
+
+    Returns whether they were registered. ``rpc_ctx(access, conn_id)`` builds
+    the context the turn runs under; *make_ctx* resolves the caller.
+    Raises ``GatewayConfigError`` when the auth posture forbids them
+    (``config.chat_completions_auth_problem``); ``gateway run`` refuses that
+    before it gets here.
+    """
+    if not config.gateway.http.chat_completions:
+        return False
+    problem = chat_completions_auth_problem(config)
+    if problem is not None:
+        from agentos.gateway.config import GatewayConfigError
+
+        raise GatewayConfigError(problem)
+
+    def admit(request: Request) -> Any:
+        """The caller's context, or ``OpenAIError`` when it may not use the endpoints."""
+        from agentos.gateway.access import ConnectionSurface
+        from agentos.gateway.agent_surface import agent_binding
+
+        if not config.gateway.http.chat_completions:
+            raise OpenAIError(404, "Not found", code="not_found")
+        problem = chat_completions_auth_problem(config)
+        if problem is not None:
+            raise OpenAIError(503, problem, type_="server_error", code="unavailable")
+        ctx = make_ctx(request)
+        access = ctx.access
+        if not access.admitted or access.surface is not ConnectionSurface.CONTROL:
+            raise OpenAIError(401, "Unauthorized", type_="authentication_error")
+        binding = agent_binding(ctx)
+        if binding is not None and binding.via in _REFUSED_VIAS:
+            # An agent driving turns through the API would run them outside
+            # its own turn's policy and budget.
+            raise OpenAIError(
+                403,
+                "Not available to an agent",
+                type_="permission_error",
+                code="agent_caller",
+            )
+        return ctx
+
+    async def models(request: Request) -> JSONResponse:
+        try:
+            ctx = admit(request)
+            ids = await enabled_agent_ids(getattr(ctx, "agent_registry", agent_registry), config)
+        except OpenAIError as exc:
+            return exc.response()
+        except Exception as exc:  # noqa: BLE001 - logged redacted, answered generically
+            return _internal(exc).response()
+        return JSONResponse(models_payload(ids, int(time.time())))
+
+    async def completions(request: Request) -> JSONResponse:
+        try:
+            ctx = admit(request)
+            http = config.gateway.http
+            raw = await read_bounded_body(
+                request, limit=http.max_body_bytes, timeout_s=http.read_timeout_s
+            )
+            try:
+                body = json.loads(raw)
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                raise OpenAIError(400, "Invalid JSON body") from exc
+            if not isinstance(body, dict):
+                raise OpenAIError(400, "body must be a JSON object")
+            return await _complete(ctx, request, body)
+        except OpenAIError as exc:
+            return exc.response()
+        except Exception as exc:  # noqa: BLE001 - logged redacted, answered generically
+            return _internal(exc).response()
+
+    async def _complete(ctx: Any, request: Request, body: dict[str, Any]) -> JSONResponse:
+        if body.get("stream"):
+            raise OpenAIError(
+                400,
+                "stream=true is not available yet on this gateway; send stream=false",
+                param="stream",
+                code="stream_not_supported",
+            )
+        model = body.get("model")
+        agent_id = agent_id_for_model(model)
+        registry = getattr(ctx, "agent_registry", agent_registry)
+        if agent_id not in await enabled_agent_ids(registry, config):
+            raise _model_not_found(str(model))
+        session_key, stateless = session_key_for(
+            agent_id, request.headers.get(SESSION_KEY_HEADER), body.get("user")
+        )
+        message = build_turn_message(body.get("messages"), stateful=not stateless)
+
+        from agentos.gateway.agent_surface import AgentBinding
+
+        # Never the operator's turn, whatever the caller proved.
+        turn_ctx = rpc_ctx(
+            replace(ctx.access, agent=AgentBinding(via="unbound"), operator_via=None),
+            "openai",
+        )
+        if turn_ctx.session_manager is None or turn_ctx.task_runtime is None:
+            raise OpenAIError(503, "The gateway cannot run turns right now", type_="server_error")
+        events = _TurnEvents()
+        try:
+            task_id = await _start_turn(turn_ctx, session_key, agent_id, message, events)
+            record = await _wait(turn_ctx, task_id)
+        finally:
+            if stateless:
+                await asyncio.shield(_discard_session(turn_ctx, session_key))
+        status = getattr(record, "status", None)
+        if events.error_message is not None or str(status) != "succeeded":
+            raise _turn_failure(status, events, record)
+        from agentos.chat.display_text import strip_assistant_text
+
+        text = strip_assistant_text(str(getattr(events.done, "text", "") or ""))
+        payload = completion_payload(
+            task_id=task_id, model=str(model).strip(), text=text, done=events.done
+        )
+        headers = {} if stateless else {"X-AgentOS-Session-Key": session_key}
+        log.info(
+            "openai_compat.completed",
+            agent_id=agent_id,
+            stateless=stateless,
+            task_id=task_id,
+        )
+        return JSONResponse(payload, headers=headers)
+
+    async def _start_turn(
+        turn_ctx: Any, session_key: str, agent_id: str, message: str, events: _TurnEvents
+    ) -> str:
+        from agentos.chat.conversation import ChatSendRequest, sessions_send_params
+        from agentos.chat.source import chat_source_metadata
+        from agentos.gateway.rpc import RpcHandlerError
+        from agentos.gateway.rpc_sessions import _sessions_send_impl
+
+        try:
+            await turn_ctx.session_manager.get_or_create(session_key=session_key, agent_id=agent_id)
+            params = sessions_send_params(
+                ChatSendRequest(
+                    session_key=session_key,
+                    message=message,
+                    # Its own turn, after whatever the session is running.
+                    extra={"queueMode": "followup"},
+                ),
+                chat_source_metadata(
+                    caller_kind="web",
+                    channel_kind="openai",
+                    channel_id=f"openai:{agent_id}",
+                    sender_id="openai",
+                    source_kind="openai",
+                    source_name="OpenAI API",
+                ),
+            )
+            result = await _sessions_send_impl(
+                params, turn_ctx, stream_event_sink=events, authority=API_TURN_AUTHORITY
+            )
+        except RpcHandlerError as exc:
+            if exc.code in ("QUEUE_FULL", "QUEUE_FULL_DIRTY"):
+                raise OpenAIError(
+                    429,
+                    "This session has too many queued turns; retry later",
+                    type_="rate_limit_error",
+                    code="queue_full",
+                ) from exc
+            if exc.code == "GATEWAY_RESTARTING":
+                raise OpenAIError(
+                    503, "The gateway is restarting; retry in a moment", type_="server_error"
+                ) from exc
+            raise _internal(exc) from exc
+        except Exception as exc:  # noqa: BLE001 - logged redacted, answered generically
+            raise _internal(exc) from exc
+        task_id = result.get("task_id") if isinstance(result, dict) else None
+        if not isinstance(task_id, str) or not task_id:
+            raise OpenAIError(500, "The turn did not start", type_="server_error")
+        return task_id
+
+    async def _wait(turn_ctx: Any, task_id: str) -> Any:
+        runtime = turn_ctx.task_runtime
+        try:
+            return await runtime.wait(task_id, timeout=turn_timeout_s)
+        except TimeoutError as exc:
+            with contextlib.suppress(Exception):
+                await runtime.cancel(task_id=task_id, source="openai_compat", reason="timeout")
+            raise OpenAIError(
+                504,
+                f"The agent did not answer within {turn_timeout_s:g}s; its turn was cancelled",
+                type_="server_error",
+                code="timeout",
+            ) from exc
+
+    app.router.routes.append(Route(MODELS_PATH, models, methods=["GET"]))
+    app.router.routes.append(Route(COMPLETIONS_PATH, completions, methods=["POST"]))
+    log.info("openai_compat.enabled", models=MODELS_PATH, completions=COMPLETIONS_PATH)
+    return True
+
+
+def _internal(exc: BaseException) -> OpenAIError:
+    from agentos.redact import redact_sensitive_text
+
+    log.warning(
+        "openai_compat.failed",
+        error_type=type(exc).__name__,
+        error=(redact_sensitive_text(str(exc)) or "")[:300],
+    )
+    return OpenAIError(500, "The request could not be handled", type_="server_error")
+
+
+async def _discard_session(turn_ctx: Any, session_key: str) -> None:
+    """Delete a throwaway session (cancelling its turn if it still runs); best effort."""
+    from agentos.gateway.rpc_sessions import _handle_sessions_delete
+
+    try:
+        await _handle_sessions_delete({"key": session_key}, turn_ctx)
+    except Exception:  # noqa: BLE001 - the answer is already decided
+        log.warning("openai_compat.discard_failed", session_key=session_key)
+
+
+__all__ = [
+    "API_CALLER_KIND",
+    "API_TURN_AUTHORITY",
+    "COMPLETIONS_PATH",
+    "MODELS_PATH",
+    "MODEL_PREFIX",
+    "OpenAIError",
+    "SESSION_KEY_HEADER",
+    "agent_id_for_model",
+    "build_turn_message",
+    "enabled_agent_ids",
+    "public_error_text",
+    "read_bounded_body",
+    "register_openai_compat_routes",
+    "session_key_for",
+]
