@@ -95,8 +95,12 @@ the error and ask; do not silently switch harness or do the work yourself.
   harness conversation. `persistent` keeps the process running between
   turns (iterating on a feature, a conversation the user keeps steering).
 - `harness_mode`: optional session mode the harness offers, for example
-  `read-only` (Codex) or `plan` / `acceptEdits` (Claude Code). Use a
-  read-only mode for reviews and investigations.
+  `read-only` (Codex) or `plan` (Claude Code, Gemini). Use a read-only mode
+  for reviews and investigations. A mode that may stop the harness asking
+  (`acceptEdits`, `bypassPermissions`, `full-access`, `yolo`, or one AgentOS
+  does not know) is refused unless your agent's harnesses run at `approve-all`.
+- `permission_mode`: optional, only to make the harness stricter than the
+  configured mode (`deny-all` for read-only work); a looser one is refused.
 - `worktree: true` (with optional `worktree_name`, `worktree_base_ref`):
   run in a managed git worktree instead of the checkout. Use it for parallel
   workers on one repo and for anything you want isolated from the user's
@@ -178,11 +182,14 @@ finished, failed, or needs an answer).
 | Error code | What to do |
 | --- | --- |
 | `ACP_HARNESS_MISSING` | The harness CLI is not installed. Tell the user which one (`agentos acp doctor <id>` shows the fix). |
-| `ACP_AGENT_NOT_ALLOWED` | Not in `[acp] allowed_agents`, or ACP is disabled. Report it and ask which allowed harness to use. |
+| `ACP_AGENT_NOT_ALLOWED` | Not in `[acp] allowed_agents`, or ACP is disabled: report it and ask which allowed harness to use. With `reason: unattended_requester`, nobody can answer this harness's prompts (you are a subagent the user did not start from the console or their own DM, a scheduled job, or a channel turn): report the error text to the user as is; it names the fix, which is theirs to make. |
+| `ACP_HARNESS_MODE_NOT_ALLOWED` | The `harness_mode` may stop the harness asking. Drop it, or use one the error lists; on a follow-up, close the session and spawn a new one. |
+| `ACP_WORKTREE_REQUIRED` | Your agent's harnesses run without prompts: spawn again with `worktree: true` or a `cwd` under `[acp] allowed_cwds`. |
+| `ACP_PERMISSION_MODE_NOT_ALLOWED` | The `permission_mode` you passed is looser than the configured one. Drop it; only the user can loosen it. |
 | `ACP_CWD_NOT_ALLOWED` | The `cwd` is outside the workspace, the worktrees and `[acp] allowed_cwds`. Check your guess first: a folder the task names usually sits in your agent workspace, so retry with the workspace-relative path. If the task really needs that directory, give the user the exact `agentos config set acp.allowed_cwds '[...]'` command from the error and ask. |
 | `ACP_SESSION_CLOSED` | The child was closed (`acp close` / `subagents kill`). Spawn a new one; pass the `resume_session_id` from the error to keep the harness conversation. |
 | `ACP_SESSION_INIT_FAILED` | The harness started but would not open a session (often not logged in). Ask the user to run the harness CLI once and sign in. |
-| `ACP_PERMISSION_PROMPT_UNAVAILABLE` | It needed approval and nobody can answer here. Report it; suggest a read-only task or a different `[acp] permission_mode`. |
+| `ACP_PERMISSION_PROMPT_UNAVAILABLE` | It needed approval and nobody can answer here. Report the error text (it names the fix); suggest a read-only task. |
 | `ACP_TURN_TIMEOUT` | The turn hit `[acp] turn_timeout_s`. Report partial results; respawn with a smaller task if the user wants. |
 | unknown parameter `runtime` / `ACP_UNAVAILABLE` | This build or host has no ACP runtime. Use the fallback below. |
 

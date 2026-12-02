@@ -7,6 +7,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- **Subagents and teams you started can use coding harnesses.** A subagent, its
+  own subagents and a coordinator's specialists, in a chain you started yourself at
+  the console or in your own direct message, may now start an ACP harness under the
+  default `[acp] permission_mode = "ask"`: the harness's permission prompts go to your
+  approval queue (and to that DM with Approve / Deny buttons), name the agent and
+  sessions that asked, and are rejected after `approval_timeout_s`. Who started the
+  chain is recorded by the gateway at each spawn, never read from model output.
+  Chains a scheduled job, a channel stranger or group, or an OpenAI-compatible API
+  request started are refused as before, as are sandboxed and tool-restricted
+  requesters. New owner-only `[acp] agent_permission_modes` (per agent id) sets the
+  mode of the harnesses one agent spawns; an agent at `approve-all` must spawn with
+  `worktree=true` or into `allowed_cwds`. `sessions_spawn(runtime="acp")` takes a
+  `permission_mode` that may only be stricter. Every harness turn runs under the
+  strictest of its spawn mode and the modes the live config gives its agent and the
+  agent that sent it, so removing an entry or a gateway-wide `deny-all` (which now
+  overrides every entry) reaches existing sessions on their next turn. A console turn
+  sent over a connection the gateway recognizes as an agent's does not count as yours.
+  See [ACP → Subagents and teams](docs/acp-agents.md#subagents-and-teams) (#4169).
+- **A harness mode that stops the harness asking needs `approve-all`.** A
+  `harness_mode` on `sessions_spawn`, `acp set_mode` and `acp set_model
+  option=mode|permissions` may only pick a mode AgentOS knows keeps the harness's own
+  prompts (Claude Code and Gemini `default` / `plan`, Codex `read-only`) unless the
+  session runs under `approve-all`; `bypassPermissions`, `acceptEdits`, `full-access`,
+  `yolo` and unknown modes are refused with `ACP_HARNESS_MODE_NOT_ALLOWED`, and a
+  session left in one stops at its next turn without `approve-all` (#4169).
 - **OpenAI-compatible `GET /v1/models` and `POST /v1/chat/completions` (non-streaming).**
   Off by default: `[gateway.http] chat_completions = true` (restart to apply) lets any
   OpenAI client drive an agent with the gateway token. `model` names an agent
@@ -62,6 +87,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   [Tools and sandbox](docs/tools-and-sandbox.md#timeouts-and-leftover-processes).
 
 ### Changed
+- **An unattended ACP spawn that would fail on its first edit is refused up front.**
+  Under `approve-reads` (as under `ask`) with `non_interactive_permissions = "fail"`, a
+  spawn nobody can answer was accepted and then failed on the harness's first edit; it
+  is now refused at spawn (`reason: unattended_requester`). That refusal, and the
+  harness-side "cannot answer" error, say what makes it work (start it yourself from
+  the console or your DM, or set that agent's `acp.agent_permission_modes` entry), that
+  the key is the owner's and that `agentos config reload` applies a file edit. The docs
+  no longer recommend `approve-reads` for teams (#4169).
 - **`agentos cost` reads the per-call history.** `agentos cost`, the `usage.cost`
   RPC (and the breakdown in `GET /api/usage` and the web chat's `/usage cost`) now
   report usage recorded in the new state file `~/.agentos/state/usage.db` since this

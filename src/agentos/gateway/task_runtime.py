@@ -57,8 +57,10 @@ from agentos.tools.authority import (
     API_REQUESTER,
     AUTHORITY_METADATA_KEY,
     authority_from_metadata,
+    authority_from_stored_metadata,
     authority_to_metadata,
     narrow_authority,
+    stored_metadata,
 )
 from agentos.tools.types import InteractionMode, ToolAuthority, current_tool_context
 from agentos.util.bounded_registry import BoundedRegistry
@@ -742,7 +744,8 @@ class TaskRuntime:
                 "source_name": envelope.source_name,
                 "input_provenance": envelope.input_provenance,
                 "no_memory_capture": no_memory_capture,
-                "metadata": envelope.metadata,
+                # The root token stays in memory (``authority.stored_metadata``).
+                "metadata": stored_metadata(envelope.metadata),
                 "persisted_user_message_id": persisted_user_message_id,
                 "fresh_user_session": fresh_user_session,
                 # Who to answer, so a turn a restart cut short can be resumed.
@@ -1072,7 +1075,7 @@ class TaskRuntime:
         details = getattr(row, "details", None)
         if not isinstance(details, dict):
             return None
-        return authority_from_metadata(details.get("metadata"))
+        return authority_from_stored_metadata(details.get("metadata"))
 
     async def _send(
         self,
@@ -1852,6 +1855,8 @@ class TaskRuntime:
             if (
                 candidate.envelope.runtime_state.operator_origin
                 != envelope.runtime_state.operator_origin
+                or candidate.envelope.runtime_state.agent_connection
+                != envelope.runtime_state.agent_connection
             ):
                 # The same rule for the operator origin: text never joins a pending
                 # turn with a different origin (None included), or it would run as
@@ -1867,7 +1872,7 @@ class TaskRuntime:
             details = {
                 "source_name": candidate.envelope.source_name,
                 "input_provenance": candidate.envelope.input_provenance,
-                "metadata": candidate.envelope.metadata,
+                "metadata": stored_metadata(candidate.envelope.metadata),
                 "collected": True,
                 "message_count": candidate.message.count("\n") + 1,
                 "no_memory_capture": candidate.no_memory_capture,

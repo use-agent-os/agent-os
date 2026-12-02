@@ -85,6 +85,10 @@ class RouteRuntimeState:
     #: The one human whose channel message started this turn, set where a channel turn
     #: is admitted; like ``operator_origin`` never persisted nor carried to a derived turn.
     requester: TurnRequester | None = None
+    #: Set by ``rpc_sessions`` for a ``sessions.send`` / ``chat.send`` over a
+    #: connection the gateway recognizes as an agent's: its turn is no chain of yours
+    #: (``authority.operator_root``). Like ``operator_origin``, never persisted.
+    agent_connection: bool = False
 
     def clear_channel_admission(self) -> None:
         self.channel_admission = None
@@ -611,6 +615,11 @@ def tool_context_from_envelope(
             else None
         ),
         requester=(envelope.runtime_state.requester if caller_kind is CallerKind.CHANNEL else None),
+        agent_connection=(
+            envelope.runtime_state.agent_connection
+            if caller_kind in {CallerKind.WEB, CallerKind.CLI}
+            else False
+        ),
         owner_dm=owner_dm,
         # A child of a scheduled run carries the marker on its route, and
         # passes it on to its own children, however deep.

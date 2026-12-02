@@ -876,13 +876,22 @@ async def _yield_inline(ctx: ToolContext, timeout_seconds: int) -> str:
         },
         "harness_mode": {
             "type": "string",
-            "description": "runtime=acp: harness session mode id (e.g. 'plan', 'acceptEdits', "
-            "'read-only').",
+            "description": "runtime=acp: harness session mode id that keeps its prompts (e.g. "
+            "'plan', 'read-only'). A mode that may stop it asking (acceptEdits, "
+            "bypassPermissions, full-access, yolo, any unknown one) is refused unless the "
+            "session's permission mode is approve-all.",
         },
         "resume_session_id": {
             "type": "string",
             "description": "runtime=acp: continue an earlier harness session recorded for this "
             "session or one of its children.",
+        },
+        "permission_mode": {
+            "type": "string",
+            "enum": ["approve-reads", "ask", "deny-all", "approve-all"],
+            "description": "runtime=acp: who answers the harness's permission prompts, when "
+            "stricter than the configured mode (e.g. deny-all for read-only work). A looser "
+            "mode is refused: only the gateway owner can loosen it.",
         },
         "worktree": {
             "type": "boolean",
@@ -922,6 +931,7 @@ async def sessions_spawn(
     worktree_name: str | None = None,
     worktree_base_ref: str | None = None,
     output_schema: dict[str, Any] | str | None = None,
+    permission_mode: str | None = None,
 ) -> str:
     if not task:
         raise ToolError("Task must not be empty")
@@ -942,6 +952,7 @@ async def sessions_spawn(
             worktree_base_ref=worktree_base_ref,
             model=model,
             output_schema=schema,
+            permission_mode=permission_mode,
         )
     if spawn_runtime != "subagent":
         raise ToolError("runtime must be 'subagent' or 'acp'")

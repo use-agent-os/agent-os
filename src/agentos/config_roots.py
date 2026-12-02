@@ -46,6 +46,8 @@ OPERATOR_ONLY_CONFIG_ROOTS: tuple[str, ...] = (
     "workspace_dir",
     "workspace_strict",
     "acp.permission_mode",
+    # The same, per AgentOS agent: the mode of the harnesses that agent spawns.
+    "acp.agent_permission_modes",
     "acp.non_interactive_permissions",
     # Per-harness launch overrides: a command, its args and its environment
     # the gateway executes, and which harnesses may be launched at all.
@@ -169,6 +171,8 @@ UNBOUND_REFUSED_CONFIG_ROOTS: tuple[str, ...] = (
     "setup",
     # Whether your own direct message runs host commands, and whether it asks first.
     "permissions.owner_dm_mode",
+    # Which agents' coding harnesses edit and run commands without asking anyone.
+    "acp.agent_permission_modes",
     # Whether the OpenAI-compatible endpoints answer: no console control writes it,
     # and a caller holding only the gateway token (unbound) must not open them.
     "gateway.http",
