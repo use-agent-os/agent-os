@@ -78,6 +78,40 @@ describe('ChatView header', () => {
     await waitFor(() => expect(within(slot).queryByRole('group')).toBeNull())
   })
 
+  // Nothing in an open chat said which agent answers it: the home's agent
+  // chip goes away with the first send. It now sits beside the project chip.
+  it('names the chat’s agent beside the project chip', async () => {
+    answers['agents.list'] = { agents: [{ id: 'main', name: 'Main' }] }
+    mount(slot)
+    const group = controls(slot)
+    const project = await within(group).findByRole('button', { name: 'Project' })
+    await waitFor(() =>
+      expect(within(group).getByTestId('chat-agent-chip')).toHaveTextContent('Main'),
+    )
+    const chip = within(group).getByTestId('chat-agent-chip')
+    expect(chip).toHaveAttribute('title', 'Agent: Main')
+    expect(within(chip).getByText('Agent:', { exact: false })).toHaveClass('sr-only')
+    // It only reads: the session key fixes the agent, so there is no menu.
+    expect(chip.tagName).toBe('SPAN')
+    expect(within(chip).queryByRole('button')).toBeNull()
+    // Left of the project chip, so the two read "agent · project".
+    expect(chip.compareDocumentPosition(project) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('falls back to the agent id while the registry has no name for it', async () => {
+    mount(slot)
+    const chip = await within(controls(slot)).findByTestId('chat-agent-chip')
+    expect(chip).toHaveTextContent('main')
+    expect(chip).toHaveAttribute('title', 'Agent: main')
+  })
+
+  it('shows no agent chip for a chat the gateway does not list yet', async () => {
+    answers['sessions.list'] = { sessions: [] }
+    mount(slot)
+    await waitFor(() => expect(rpc.call).toHaveBeenCalledWith('sessions.list', expect.anything()))
+    expect(within(controls(slot)).queryByTestId('chat-agent-chip')).toBeNull()
+  })
+
   it("hangs the project menu from the chip's right edge, into the pane", async () => {
     mount(slot)
     fireEvent.click(await within(controls(slot)).findByRole('button', { name: 'Project' }))
