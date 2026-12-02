@@ -116,6 +116,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   ([#4159](https://github.com/use-agent-os/agent-os/issues/4159)).
 
 ### Fixed
+- **A file tool no longer redirects a real path into the active workspace because it
+  has a `workspace` folder in it
+  ([#4176](https://github.com/use-agent-os/agent-os/issues/4176)).** `read_file`,
+  `list_dir`, the search tools, `write_file`, `edit_file`, `apply_patch`, the media
+  tools and `publish_artifact` accept `/workspace/...` and a default-home workspace
+  path as aliases of the active workspace. The rule only looked at the path's shape,
+  so an agent other than `main` (its workspace is not the default one) that asked for
+  a file in another workspace was answered from its own: a `FileNotFoundError` for a
+  directory that exists, its own listing for the outer workspace, a different file of
+  the same relative name, or a write that landed in its own workspace. `exec_command`
+  never applied the rule, so `ls` on the same path disagreed. A path under a
+  `workspace` directory that exists on the host is now left alone and treated like any
+  other absolute path: readable unless `workspace_strict` is on, approval-gated for a
+  write outside the workspace, and refused as outside by the tools that only take
+  workspace paths. Paths whose `workspace` directory does not exist stay aliases. The
+  file browser's `workspace.files.resolve` follows the same rule.
 - **A scheduled agent turn gets no shell unless you elevate the job, and the docs
   now say so ([#4170](https://github.com/use-agent-os/agent-os/issues/4170)).** The
   docs, `agentos cron list` and the in-agent `cron` tool said an `agent_turn` job with
