@@ -190,7 +190,7 @@ def spawn_agent(agent_id: str) -> Plan:
 
 
 def console_ctx(rig: Any, **overrides: Any) -> ToolContext:
-    """Your own console turn, admitted as the operator's (``operator_origin``)."""
+    """Your own console turn (here a proved connection: ``operator_origin`` is set)."""
     envelope = build_web_route_envelope(session_key=PARENT_KEY, agent_id="main", conn_id="c1")
     envelope.runtime_state.operator_origin = OperatorOrigin(surface="console", via="proof")
     ctx = tool_context_from_envelope(
@@ -744,10 +744,33 @@ async def test_a_turn_another_session_queued_on_your_subagent_is_not_yours(team:
     assert out.startswith("ERROR: ACP_AGENT_NOT_ALLOWED") and "unattended" in out
 
 
-async def test_a_console_turn_the_runtime_queued_starts_no_chain_of_yours(team: Team) -> None:
-    """A wake or queued turn on your console session carries no ``operator_origin``."""
-    woken = console_ctx(team.rig, operator_origin=None)
+async def test_a_turn_a_stranger_queued_on_your_console_session_starts_no_chain_of_yours(
+    team: Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``sessions_send`` onto your console session runs under the sender's ceiling."""
+    from agentos.tools.authority import authority_from_context
 
-    out = await _subagent_spawn_result(team, woken)
+    _install_approvers(monkeypatch)
+    queued = console_ctx(
+        team.rig,
+        operator_origin=None,
+        authority_ceiling=authority_from_context(channel_ctx(team.rig, STRANGER)),
+    )
+
+    out = await _subagent_spawn_result(team, queued)
 
     assert out.startswith("ERROR: ACP_AGENT_NOT_ALLOWED") and "unattended" in out
+
+
+async def test_the_unproved_browser_console_on_loopback_is_still_yours(team: Team) -> None:
+    """The browser console is ``unbound`` (no ``operator_origin``) yet it is yours: it
+    may approve prompts, and its own turn may already start a harness."""
+    team.turns.plans["researcher"] = spawn_harness()
+    _ok(await team.start(console_ctx(team.rig, operator_origin=None), spawn_agent("researcher")))
+    researcher = team.child_of(PARENT_KEY)
+    await team.settle(lambda: researcher in team.turns.outcomes)
+    _ok(team.turns.outcomes[researcher])
+
+    row = await team.pending()
+    team.queue.resolve(row["id"], True, resolved_by="operator")
+    await team.settle(lambda: team.harness.decisions == ["allow_once"])

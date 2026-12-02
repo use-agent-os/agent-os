@@ -133,9 +133,14 @@ OWNER_DM_ROOT = "owner_dm"
 def operator_root(ctx: ToolContext | None) -> str | None:
     """How *ctx*'s chain started, when you started it yourself; ``None`` otherwise.
 
-    :data:`CONSOLE_ROOT` for a console, desktop or CLI turn the gateway admitted as
-    the operator's own (``operator_origin``: never a queued, woken or derived turn),
-    :data:`OWNER_DM_ROOT` for your own direct message (``authority.owner_dm``). A
+    :data:`CONSOLE_ROOT` for an interactive console, desktop or CLI turn that speaks
+    for the operator (``authority.operator_caller``: no ceiling, or one captured from
+    the operator), the same turn whose own harness prompts already go to the approval
+    queue. The browser console on loopback is ``unbound`` and has no
+    ``operator_origin``, yet it is yours (``rpc_approvals.require_human``); a turn a
+    channel, an API request or a subagent queued on a console session carries that
+    caller's ceiling and is not. :data:`OWNER_DM_ROOT` for your own direct message
+    (``authority.owner_dm``). A
     subagent has the root recorded when it was spawned (:func:`note_child_operator_root`),
     and only while it runs under the ceiling of the session that spawned it, so a turn
     another session queued on it does not count. Nothing a model writes is read here.
@@ -151,11 +156,7 @@ def operator_root(ctx: ToolContext | None) -> str | None:
     if owner_dm(ctx):
         return OWNER_DM_ROOT
     if ctx.caller_kind in (CallerKind.WEB, CallerKind.CLI):
-        if (
-            ctx.operator_origin is not None
-            and ctx.interaction_mode is InteractionMode.INTERACTIVE
-            and operator_caller(ctx)
-        ):
+        if ctx.interaction_mode is InteractionMode.INTERACTIVE and operator_caller(ctx):
             return CONSOLE_ROOT
         return None
     if ctx.caller_kind is CallerKind.SUBAGENT and ctx.session_key:
