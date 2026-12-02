@@ -88,6 +88,7 @@ _NETWORK = {
 }
 
 
+@LINUX_ONLY  # Windows folds http_proxy into HTTP_PROXY; bwrap is Linux-only anyway
 def test_proxy_and_certificate_settings_pass(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, passthrough: object
 ) -> None:
