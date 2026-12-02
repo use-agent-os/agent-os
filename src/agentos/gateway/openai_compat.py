@@ -72,6 +72,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from agentos.gateway.config import GatewayConfig, chat_completions_auth_problem
+from agentos.tools.authority import API_DENIED_TOOLS as API_DENIED_TOOLS
 from agentos.tools.types import CallerKind, ToolAuthority
 
 log = structlog.get_logger(__name__)
@@ -107,8 +108,9 @@ API_CALLER_KIND = CallerKind.API.value
 #: an ACP harness runs on the host with its own shell and file tools, and the
 #: ``gateway`` tool can restart the gateway (when
 #: ``[gateway_control] chat_restart`` is on) or read configuration with
-#: ``config_get``.
-API_DENIED_TOOLS = frozenset({"cron", "acp", "gateway"})
+#: ``config_get``. Defined in ``agentos.tools.authority``; re-exported here
+#: for compatibility.
+
 API_TURN_AUTHORITY = ToolAuthority(
     caller_kind=API_CALLER_KIND, restricted=True, denied_tools=API_DENIED_TOOLS
 )

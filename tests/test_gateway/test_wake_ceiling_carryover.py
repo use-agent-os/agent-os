@@ -253,6 +253,51 @@ async def test_unknown_origin_task_adds_no_ceiling() -> None:
 
 
 @pytest.mark.asyncio
+async def test_wake_restores_pre_upgrade_api_authority_denies_gateway() -> None:
+    """A pre-upgrade API-origin task missing gateway deny stays API-restricted."""
+    import agentos.tools.builtin  # noqa: F401
+    from agentos.tool_boundary import ToolCall
+    from agentos.tools.dispatch import build_tool_handler
+    from agentos.tools.policy_runtime import ToolSurfaceCapabilities, resolve_runtime_tool_surface
+    from agentos.tools.registry import get_default_registry
+
+    storage = _storage()
+    console = _Console(storage)
+    old_api = ToolAuthority(
+        caller_kind="api",
+        restricted=True,
+        denied_tools=frozenset({"cron", "acp"}),
+    )
+    origin = await console.origin_turn(old_api)
+    console.gate.set()
+
+    envelope = await console.wake(origin_task_id=origin)
+
+    ceiling = authority_from_metadata(envelope.metadata)
+    assert ceiling is not None
+    assert ceiling.caller_kind == "api"
+    assert "gateway" in ceiling.denied_tools
+
+    ctx = tool_context_from_envelope(envelope)
+    resolved = resolve_runtime_tool_surface(
+        ctx,
+        capabilities=ToolSurfaceCapabilities(gateway_config=True, scheduler=True),
+    )
+    assert "gateway" in resolved.denied_tools
+
+    handler = build_tool_handler(get_default_registry(), resolved)
+    result = await handler(
+        ToolCall(
+            tool_use_id="t1",
+            tool_name="gateway",
+            arguments={"action": "config_get", "key": "gateway.http.chat_completions"},
+        )
+    )
+    assert result.is_error
+    assert json.loads(result.content)["error_class"] == "PolicyDenied"
+
+
+@pytest.mark.asyncio
 async def test_wake_for_an_ordinary_turn_is_identical_to_a_send_without_origin() -> None:
     """No ceiling on the origin: the wake is what it was before the carry-over.
 

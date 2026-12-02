@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+- **The `gateway` tool is not offered to OpenAI-compatible API turns.** An API
+  turn, a throwaway turn, a wake, or a subagent it started cannot restart the
+  gateway or read configuration with `config_get`, even when
+  `[gateway_control] chat_restart = true`. It joins `cron` and `acp` in the API
+  authority ceiling, and restored pre-upgrade API saved work regains the
+  current API deny set ([#4164](https://github.com/use-agent-os/agent-os/issues/4164), #4185).
+
 ## [2026.12.2.post1] - 2026-12-02
 
 ### Added
@@ -228,11 +236,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   unaffected. A scheduled run and its subagents can also no longer send a
   follow-up to a harness session (`sessions_send` to an ACP key) unless the
   job's grant covers it and the run started that session (#4168).
-- **The `gateway` tool is not offered to OpenAI-compatible API turns.** An API
-  turn, a throwaway turn, a wake, or a subagent it started cannot restart the
-  gateway or read configuration with `config_get`, even when
-  `[gateway_control] chat_restart = true`. It joins `cron` and `acp` in the API
-  authority ceiling ([#4164](https://github.com/use-agent-os/agent-os/issues/4164)).
 - **An agent's workspace is beside the main workspace, not inside it
   ([#4178](https://github.com/use-agent-os/agent-os/issues/4178)).** An agent with no
   `workspace` of its own used to get `<workspace_dir>/agents/<id>`, which made its files

@@ -74,6 +74,11 @@ _OPERATOR_CALLERS: frozenset[CallerKind] = frozenset({CallerKind.CLI, CallerKind
 #: The requester kind recorded for work your own direct message starts
 #: (:func:`owner_dm`): it counts as the operator's, like a CLI/Web one.
 OWNER_DM_REQUESTER = "owner_dm"
+
+#: Denied to every API turn and to work derived from it (wakes/subagents).
+#: Keep this in the tools layer so authority restore can enforce current API
+#: restrictions without importing from gateway.
+API_DENIED_TOOLS = frozenset({"cron", "acp", "gateway"})
 _OPERATOR_CALLER_VALUES: frozenset[str] = frozenset(
     {*(kind.value for kind in _OPERATOR_CALLERS), OWNER_DM_REQUESTER}
 )
@@ -658,12 +663,18 @@ def authority_from_metadata(metadata: object) -> ToolAuthority | None:
         value = raw.get(name)
         return value if isinstance(value, str) and value else None
 
+    caller_kind = _opt_str("caller_kind")
+    if caller_kind == API_REQUESTER:
+        denied = frozenset(denied | API_DENIED_TOOLS)
+        if allowed is not None:
+            allowed = frozenset(allowed - denied)
+
     return ToolAuthority(
         allowed_tools=allowed,
         denied_tools=denied,
         elevated=elevated if isinstance(elevated, str) and elevated in _ELEVATION_RANK else None,
         restricted=restricted if isinstance(restricted, bool) else True,
-        caller_kind=_opt_str("caller_kind"),
+        caller_kind=caller_kind,
         agent_id=_opt_str("agent_id"),
         session_key=_opt_str("session_key"),
         root_token=_opt_str("root_token"),
@@ -759,6 +770,7 @@ def apply_authority_ceiling(ctx: ToolContext) -> ToolContext:
 
 
 __all__ = [
+    "API_DENIED_TOOLS",
     "AUTHORITY_METADATA_KEY",
     "CONSOLE_ROOT",
     "OWNER_DM_ROOT",

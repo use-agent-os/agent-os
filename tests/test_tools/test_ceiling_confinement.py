@@ -36,6 +36,7 @@ from agentos.tools.authority import (
     apply_authority_ceiling,
     authority_from_context,
     authority_from_metadata,
+    authority_from_stored_metadata,
     authority_to_metadata,
     narrow_authority,
 )
@@ -272,6 +273,53 @@ def test_a_ceiling_stored_before_the_confinement_fields_carries_none() -> None:
     assert ctx.elevated is None
     assert ctx.workspace_lockdown is False
     assert ctx.workspace_write_deny_globs == []
+
+
+def test_pre_upgrade_api_authority_restore_denies_gateway() -> None:
+    """Pre-upgrade API work saved before gateway was API-denied stays denied."""
+    old_api = {
+        "caller_kind": "api",
+        "restricted": True,
+        "denied_tools": ["cron", "acp"],
+    }
+    ceiling = authority_from_metadata({AUTHORITY_METADATA_KEY: old_api})
+    assert ceiling is not None
+    assert "gateway" in ceiling.denied_tools
+    assert {"cron", "acp", "gateway"} <= ceiling.denied_tools
+
+    stored = authority_from_stored_metadata({AUTHORITY_METADATA_KEY: dict(old_api)})
+    assert stored is not None
+    assert "gateway" in stored.denied_tools
+
+    old_api_allowed = {
+        "caller_kind": "api",
+        "restricted": True,
+        "denied_tools": ["cron", "acp"],
+        "allowed_tools": ["read_file", "gateway"],
+    }
+    allowed_ceiling = authority_from_metadata({AUTHORITY_METADATA_KEY: old_api_allowed})
+    assert allowed_ceiling is not None
+    assert "gateway" in allowed_ceiling.denied_tools
+    assert allowed_ceiling.allowed_tools is not None
+    assert "gateway" not in allowed_ceiling.allowed_tools
+
+
+def test_non_api_restricted_authority_restore_does_not_gain_gateway() -> None:
+    old_channel = {
+        "caller_kind": "channel",
+        "restricted": True,
+        "denied_tools": ["cron", "acp"],
+    }
+    ceiling = authority_from_metadata({AUTHORITY_METADATA_KEY: old_channel})
+    assert ceiling is not None
+    assert "gateway" not in ceiling.denied_tools
+
+
+def test_malformed_api_authority_metadata_still_denies_all() -> None:
+    malformed = {"caller_kind": "api", "restricted": True, "denied_tools": ["cron", 1]}
+    ceiling = authority_from_metadata({AUTHORITY_METADATA_KEY: malformed})
+    assert ceiling is not None
+    assert ceiling.allowed_tools == frozenset()
 
 
 @pytest.mark.parametrize(
