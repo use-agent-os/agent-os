@@ -171,6 +171,23 @@ def store_key(root: Path) -> str:
     return hashlib.sha256(normal.encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
 
+def move_store(old_root: Path, new_root: Path) -> bool:
+    """Re-key a workspace's shadow store after the workspace itself was moved.
+
+    The key is derived from the workspace path, so a renamed workspace would
+    start an empty history. *old_root* no longer exists; it is the path as it
+    resolved before the move. Nothing happens when there is no store for it,
+    or one already exists for *new_root*.
+    """
+    base = checkpoints_base()
+    old = base / store_key(old_root)
+    new = base / store_key(new_root)
+    if not old.is_dir() or os.path.lexists(new):
+        return False
+    os.rename(old, new)
+    return True
+
+
 _locks: dict[str, threading.RLock] = {}
 _locks_guard = threading.Lock()
 _cooldowns: dict[str, tuple[float, str]] = {}
@@ -960,6 +977,7 @@ __all__ = [
     "git_available",
     "iter_stores",
     "list_checkpoints",
+    "move_store",
     "prune_all",
     "store_key",
 ]

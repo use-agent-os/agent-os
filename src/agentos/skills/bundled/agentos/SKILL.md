@@ -1020,6 +1020,10 @@ agentos agents delete research -f   # also drops it from other agents' allow_age
 # each id at most 64). Restart after. User's call:
 # from an agent's session `agents add|delete|bind|unbind` and `team create` exit 2.
 agentos agents team create --non-interactive [--prefix editorial] [--workspace-root DIR] [--json]
+# Workspaces: `main` is workspace_dir; any other agent without --workspace gets
+# <workspace_dir>-<id> beside it (~/.agentos/workspace-<id>), team members too unless
+# --workspace-root DIR (then DIR/<id>). Earlier installs kept them in
+# <workspace_dir>/agents/<id>; the gateway moves those at start and leaves a link.
 # Your own roles: [[roles]] id/name/description/persona/instructions/skills/model/avatar,
 # 2-12 roles, coordinator = first role (or top-level coordinator / --coordinator).
 agentos agents team create --roles roles.toml --prefix acme --non-interactive

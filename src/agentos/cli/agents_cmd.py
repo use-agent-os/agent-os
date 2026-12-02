@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from collections.abc import Callable
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -603,7 +604,8 @@ def _custom_team_members(
     cfg: Any,
     prefix: str | None,
     coordinator: str | None,
-    root: Path,
+    root: Path | None,
+    default_workspace: Callable[[str], Path],
 ) -> list[agent_roles.TeamMember]:
     """The members a ``--roles`` file describes, checked as ``team.create`` from chat is."""
     import tomllib
@@ -638,7 +640,11 @@ def _custom_team_members(
             "(see `agentos skills list`)"
         )
     return agent_roles.plan_custom_team(
-        custom_roles(operation), prefix=prefix, coordinator=lead, workspace_root=root
+        custom_roles(operation),
+        prefix=prefix,
+        coordinator=lead,
+        workspace_root=root,
+        default_workspace=default_workspace,
     )
 
 
@@ -690,7 +696,8 @@ def team_create(
     workspace_root: Path | None = typer.Option(
         None,
         "--workspace-root",
-        help="Directory holding one workspace per agent (default: the agents workspace dir).",
+        help="Directory holding one workspace per agent, as <dir>/<id> (default: each agent's "
+        "own default workspace, <workspace>-<id> beside the main one).",
     ),
     non_interactive: bool = typer.Option(
         False, "--non-interactive", help="Do not ask for confirmation."
@@ -712,12 +719,19 @@ def team_create(
     target, cfg, registry, base = _load_for_write(config_path)
     applications: list[agent_roles.RoleApplication] = []
     try:
-        root = workspace_root or resolve_agent_workspace_dir("team", cfg).parent
+
+        def default_workspace(agent_id: str) -> Path:
+            return resolve_agent_workspace_dir(agent_id, cfg)
+
         if roles_file is not None:
-            members = _custom_team_members(roles_file, cfg, prefix, coordinator, root)
+            members = _custom_team_members(
+                roles_file, cfg, prefix, coordinator, workspace_root, default_workspace
+            )
         else:
             ids = agent_roles.team_ids(prefix, coordinator)
-            members = agent_roles.plan_team(ids, workspace_root=root)
+            members = agent_roles.plan_team(
+                ids, workspace_root=workspace_root, default_workspace=default_workspace
+            )
         taken = [m.agent_id for m in members if any(a.id == m.agent_id for a in cfg.agents)]
         if taken:
             raise ValueError(

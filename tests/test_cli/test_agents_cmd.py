@@ -454,6 +454,25 @@ def test_team_create_writes_four_agents_workspaces_and_wiring(tmp_path, monkeypa
     assert text.count("[[agents]]") == 4
 
 
+def test_team_create_without_a_root_puts_members_beside_the_main_workspace(tmp_path, monkeypatch):
+    # The default used to be ``<workspace>/agents/<id>``: every member's files
+    # inside the main agent's workspace.
+    target = _setenv(monkeypatch, tmp_path)
+    main = tmp_path / "home" / "workspace"
+    target.write_text(f"workspace_dir = {json.dumps(str(main))}\n", encoding="utf-8")
+
+    result = runner.invoke(app, ["agents", "team", "create", "--non-interactive", "--json"])
+
+    assert result.exit_code == 0, result.stdout
+    by_id = {a.id: a for a in load_config(target).agents}
+    assert list(by_id) == ["coordinator", "researcher", "writer", "reviewer"]
+    for agent_id, entry in by_id.items():
+        workspace = main.parent / f"workspace-{agent_id}"
+        assert Path(entry.workspace or "") == workspace
+        assert (workspace / "AGENTS.md").is_file()
+    assert not (main / "agents").exists()
+
+
 def test_team_create_prints_how_to_talk_and_bind(tmp_path, monkeypatch):
     _setenv(monkeypatch, tmp_path)
     result = _team_create(tmp_path)

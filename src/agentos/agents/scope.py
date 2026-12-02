@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -154,11 +155,69 @@ def resolve_agent_workspace_dir(
     configured = _configured_agent_workspace(config, normalized)
     if configured is not None:
         return configured
-    if workspace:
-        root = Path(workspace)
-        return root if normalized == "main" else root / "agents" / normalized
-    root = default_workspace_dir()
-    return root if normalized == "main" else root / "agents" / normalized
+    root = Path(workspace) if workspace else default_workspace_dir()
+    return root if normalized == "main" else default_agent_workspace_dir(root, normalized)
+
+
+def legacy_agent_workspace_dir(root: str | Path, agent_id: str) -> Path:
+    """Where an agent's default workspace used to be: inside ``main``'s.
+
+    ``<workspace>/agents/<id>`` made every other agent's files part of the
+    main agent's workspace: its checkpoints, searches, strict-read roots and
+    sandbox mount all covered them. Still the layout for a workspace that is
+    its own volume (see :func:`default_agent_workspace_dir`).
+    """
+    return Path(root) / "agents" / normalize_agent_id(agent_id)
+
+
+def sibling_agent_workspace_dir(root: str | Path, agent_id: str) -> Path | None:
+    """``<workspace>-<id>`` beside the main workspace, or ``None`` when it has no name."""
+    base = Path(root)
+    if not base.name:
+        return None
+    return base.with_name(f"{base.name}-{normalize_agent_id(agent_id)}")
+
+
+def workspace_is_own_volume(root: str | Path) -> bool:
+    """Whether the main workspace sits on a different filesystem than its parent.
+
+    A workspace mounted as a volume of its own (a container bind mount, an
+    external disk) has nothing durable beside it: a sibling directory would
+    land on the parent's filesystem, off the volume. A workspace that does
+    not exist yet, or cannot be read, is assumed to share its parent's.
+    """
+    base = Path(root).expanduser()
+    try:
+        return base.stat().st_dev != base.parent.stat().st_dev
+    except (OSError, ValueError):
+        return False
+
+
+def default_agent_workspace_dir(root: str | Path, agent_id: str) -> Path:
+    """The workspace of an agent that configures none, given ``main``'s *root*.
+
+    Agents live beside the main workspace (``<workspace>-<id>``), not inside
+    it. Two cases keep the earlier ``<workspace>/agents/<id>``:
+
+    * the main workspace is its own volume, so a sibling would leave it;
+    * that directory already holds the agent and nothing is at the sibling
+      path yet, which is an install the gateway has not migrated
+      (:mod:`agentos.agents.workspace_layout`). Reading it there keeps the
+      agent's files in use until they are moved.
+    """
+    legacy = legacy_agent_workspace_dir(root, agent_id)
+    sibling = sibling_agent_workspace_dir(root, agent_id)
+    if sibling is None or workspace_is_own_volume(root):
+        return legacy
+    try:
+        unmigrated = (
+            legacy.expanduser().is_dir()
+            and not legacy.expanduser().is_symlink()
+            and not os.path.lexists(sibling.expanduser())
+        )
+    except (OSError, ValueError):
+        unmigrated = False
+    return legacy if unmigrated else sibling
 
 
 def resolve_agent_model(
