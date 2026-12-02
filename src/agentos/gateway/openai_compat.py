@@ -99,19 +99,20 @@ class OpenAIError(Exception):
         message: str,
         *,
         type_: str = "invalid_request_error",
-        code: str | None = None,
+        openai_code: str | None = None,
         param: str | None = None,
     ) -> None:
         super().__init__(message)
         self.status = status
         self.message = message
         self.type = type_
-        self.code = code
+        #: OpenAI's ``error.code`` (``model_not_found``...), not a gateway ``ErrorCode``.
+        self.code = openai_code
         self.param = param
 
     def response(self) -> JSONResponse:
         return openai_error_response(
-            self.status, self.message, type_=self.type, code=self.code, param=self.param
+            self.status, self.message, type_=self.type, openai_code=self.code, param=self.param
         )
 
 
@@ -130,7 +131,7 @@ def openai_error_response(
     message: str,
     *,
     type_: str = "invalid_request_error",
-    code: str | None = None,
+    openai_code: str | None = None,
     param: str | None = None,
 ) -> JSONResponse:
     body = {
@@ -138,7 +139,7 @@ def openai_error_response(
             "message": message,
             "type": type_,
             "param": param,
-            "code": code,
+            "code": openai_code,
         }
     }
     return JSONResponse(body, status_code=status)
@@ -152,7 +153,7 @@ def openai_error_response(
 def agent_id_for_model(model: Any) -> str:
     """The agent id ``model`` names (``agentos`` -> ``main``), or ``OpenAIError``."""
     if not isinstance(model, str) or not model.strip():
-        raise OpenAIError(400, "model is required", param="model", code="missing_model")
+        raise OpenAIError(400, "model is required", param="model", openai_code="missing_model")
     text = model.strip()
     if text == MODEL_PREFIX:
         return "main"
@@ -169,7 +170,7 @@ def _model_not_found(model: str) -> OpenAIError:
         f"The model '{model[:80]}' does not exist: use '{MODEL_PREFIX}' or "
         f"'{MODEL_PREFIX}/<agent_id>' (GET {MODELS_PATH} lists them)",
         param="model",
-        code="model_not_found",
+        openai_code="model_not_found",
     )
 
 
@@ -224,7 +225,7 @@ def session_key_for(agent_id: str, header: str | None, user: Any) -> tuple[str, 
             raise OpenAIError(
                 400,
                 f"X-AgentOS-Session-Key must be a session of this agent ({namespace}...)",
-                code="invalid_session_key",
+                openai_code="invalid_session_key",
             )
         return key, False
     if user is not None:
@@ -258,7 +259,7 @@ def _content_text(message: dict[str, Any], index: int) -> str:
                     f"messages[{index}]: content parts of type {kind!r} are not supported; "
                     "send text",
                     param=f"messages[{index}].content",
-                    code="unsupported_content",
+                    openai_code="unsupported_content",
                 )
             text = part.get("text")
             if not isinstance(text, str):
@@ -356,7 +357,7 @@ async def read_bounded_body(request: Request, *, limit: int, timeout_s: float) -
     too_large = OpenAIError(
         413,
         f"request body exceeds {limit} bytes",
-        code="request_too_large",
+        openai_code="request_too_large",
     )
     declared = declared_content_length(request)
     if declared is not None and declared > limit:
@@ -370,7 +371,7 @@ async def read_bounded_body(request: Request, *, limit: int, timeout_s: float) -
         raise too_large from exc
     except TimeoutError as exc:
         raise OpenAIError(
-            408, f"request body not received within {timeout_s:g}s", code="request_timeout"
+            408, f"request body not received within {timeout_s:g}s", openai_code="request_timeout"
         ) from exc
     return b"".join(chunks)
 
@@ -440,7 +441,7 @@ def _turn_failure(status: Any, events: _TurnEvents, record: Any) -> OpenAIError:
         500,
         message or "The agent's turn did not complete",
         type_="server_error",
-        code=events.error_code or "turn_failed",
+        openai_code=events.error_code or "turn_failed",
     )
 
 
@@ -480,10 +481,10 @@ def register_openai_compat_routes(
         from agentos.gateway.agent_surface import agent_binding
 
         if not config.gateway.http.chat_completions:
-            raise OpenAIError(404, "Not found", code="not_found")
+            raise OpenAIError(404, "Not found", openai_code="not_found")
         problem = chat_completions_auth_problem(config)
         if problem is not None:
-            raise OpenAIError(503, problem, type_="server_error", code="unavailable")
+            raise OpenAIError(503, problem, type_="server_error", openai_code="unavailable")
         ctx = make_ctx(request)
         access = ctx.access
         if not access.admitted or access.surface is not ConnectionSurface.CONTROL:
@@ -496,7 +497,7 @@ def register_openai_compat_routes(
                 403,
                 "Not available to an agent",
                 type_="permission_error",
-                code="agent_caller",
+                openai_code="agent_caller",
             )
         return ctx
 
@@ -535,7 +536,7 @@ def register_openai_compat_routes(
                 400,
                 "stream=true is not available yet on this gateway; send stream=false",
                 param="stream",
-                code="stream_not_supported",
+                openai_code="stream_not_supported",
             )
         model = body.get("model")
         agent_id = agent_id_for_model(model)
@@ -616,7 +617,7 @@ def register_openai_compat_routes(
                     429,
                     "This session has too many queued turns; retry later",
                     type_="rate_limit_error",
-                    code="queue_full",
+                    openai_code="queue_full",
                 ) from exc
             if exc.code == "GATEWAY_RESTARTING":
                 raise OpenAIError(
@@ -641,7 +642,7 @@ def register_openai_compat_routes(
                 504,
                 f"The agent did not answer within {turn_timeout_s:g}s; its turn was cancelled",
                 type_="server_error",
-                code="timeout",
+                openai_code="timeout",
             ) from exc
 
     app.router.routes.append(Route(MODELS_PATH, models, methods=["GET"]))

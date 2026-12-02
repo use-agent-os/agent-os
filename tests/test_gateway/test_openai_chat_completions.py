@@ -317,13 +317,13 @@ async def test_a_failed_turn_is_an_openai_error_with_no_key_or_path(
     gw: SimpleNamespace,
 ) -> None:
     key = "sk-or-v1-" + "a1b2c3d4" * 8
-    gw.model.error = f"upstream refused key {key} reading /home/alice/.agentos/state/agent.db"
+    gw.model.error = f"upstream refused key {key} reading /srv/agentos/state/agent.db"
     resp = await gw.client.post("/v1/chat/completions", json=_body())
     assert resp.status_code == 500
     error = resp.json()["error"]
     assert error["type"] == "server_error"
     assert key not in resp.text
-    assert "/home/alice" not in resp.text
+    assert "/srv/agentos" not in resp.text
     assert "upstream refused key" in error["message"]
 
 
