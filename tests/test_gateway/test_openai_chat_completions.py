@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import json
+import os
 from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -41,7 +43,13 @@ from agentos.gateway.config import (
     enforce_public_bind_auth_guard,
 )
 from agentos.gateway.config_commit import refuse_any_agent_binding_change
-from agentos.gateway.openai_compat import API_CALLER_KIND, OpenAIError, build_turn_message
+from agentos.gateway.openai_compat import (
+    API_CALLER_KIND,
+    USER_KEY_FILE,
+    OpenAIError,
+    build_turn_message,
+    user_hash_key,
+)
 from agentos.gateway.task_runtime import TaskRuntime
 from agentos.session.manager import SessionManager
 from agentos.session.storage import SessionStorage
@@ -77,6 +85,8 @@ class _ScriptedModel:
         self.tool_script: list[tuple[str, dict[str, Any]]] = []
         self.ctx_patch: dict[str, Any] = {}
         self.tool_results: list[tuple[str, Any]] = []
+        #: An error event delivered to the request's own sink before the turn runs.
+        self.stray_error: str | None = None
         #: Set to hold every turn until the event is set (a turn still running).
         self.block: asyncio.Event | None = None
 
@@ -156,6 +166,9 @@ async def _gateway(storage: SessionStorage, config: GatewayConfig) -> SimpleName
         emitted.append((session_key, name, payload))
 
     async def handler(run: Any) -> None:
+        if model.stray_error is not None and run.stream_event_sink is not None:
+            # An error the engine reported and recovered from, mid-turn.
+            await run.stream_event_sink(ErrorEvent(message=model.stray_error, code="fallback"))
         await dispatch_task_runtime_turn(
             run,
             config=config,
@@ -300,8 +313,11 @@ async def test_user_maps_to_a_hashed_session_that_gets_only_the_new_message(
     first = await gw.client.post("/v1/chat/completions", json=_body(user=user))
     assert first.status_code == 200, first.text
     key = first.headers["x-agentos-session-key"]
-    digest = hashlib.sha256(user.encode()).hexdigest()[:32]
+    # Keyed with this gateway's own secret, not a bare hash anyone can recompute.
+    secret = user_hash_key(gw.config)
+    digest = hmac.new(secret, user.encode(), hashlib.sha256).hexdigest()[:32]
     assert key == f"agent:main:openai-user:{digest}"
+    assert hashlib.sha256(user.encode()).hexdigest()[:32] not in key
     assert "alice" not in key
     assert key in await _session_keys(gw.storage)
 
@@ -1213,3 +1229,64 @@ async def test_a_sandbox_approval_in_an_api_turn_is_refused_at_once(tmp_path: Pa
     assert isinstance(decision, DenialResult)
     assert "requires human approval" in decision.message
     assert queue.requests == []
+
+
+# ── The user hash, parameters, and the turn's outcome ───────────────────────
+
+
+def test_the_user_key_is_a_private_per_gateway_secret(tmp_path: Path) -> None:
+    one = GatewayConfig(state_dir=str(tmp_path / "one"))
+    two = GatewayConfig(state_dir=str(tmp_path / "two"))
+    key = user_hash_key(one)
+    assert len(key) == 32
+    assert user_hash_key(one) == key  # stable across calls and restarts
+    assert user_hash_key(two) != key  # another gateway maps the same user elsewhere
+    path = tmp_path / "one" / USER_KEY_FILE
+    if os.name != "nt":
+        assert path.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize(
+    ("param", "value"),
+    [
+        ("n", 3),
+        ("response_format", {"type": "json_schema", "json_schema": {"name": "x", "schema": {}}}),
+        ("response_format", {"type": "json_object"}),
+        ("tools", [{"type": "function", "function": {"name": "f", "parameters": {}}}]),
+        ("functions", [{"name": "f", "parameters": {}}]),
+        ("tool_choice", "required"),
+        ("logprobs", True),
+    ],
+)
+async def test_parameters_that_change_the_answer_are_refused(
+    gw: SimpleNamespace, param: str, value: Any
+) -> None:
+    resp = await gw.client.post("/v1/chat/completions", json=_body(**{param: value}))
+    assert resp.status_code == 400, resp.text
+    error = resp.json()["error"]
+    assert error["code"] == "unsupported_parameter"
+    assert error["param"] == param
+    assert gw.model.calls == []
+    # What only tunes sampling or length is ignored: clients send it by default.
+    ignored = {
+        "n": 1,
+        "temperature": 0.2,
+        "top_p": 0.9,
+        "max_tokens": 64,
+        "max_completion_tokens": 64,
+        "stop": ["\n\n"],
+        "presence_penalty": 0,
+        "seed": 7,
+        "response_format": {"type": "text"},
+        "tools": [],
+        "tool_choice": "auto",
+    }
+    resp = await gw.client.post("/v1/chat/completions", json=_body(**ignored))
+    assert resp.status_code == 200, resp.text
+
+
+async def test_an_error_the_turn_recovers_from_is_not_a_failure(gw: SimpleNamespace) -> None:
+    gw.model.stray_error = "primary provider failed; answered by the fallback"
+    resp = await gw.client.post("/v1/chat/completions", json=_body())
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["choices"][0]["message"]["content"] == REPLY

@@ -13,7 +13,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   (`agentos`, `agentos/<agent_id>`), never a provider model; the session is the
   `X-AgentOS-Session-Key` header (only a session this API keeps,
   `agent:<agent_id>:openai-<name>`; never the operator's, a channel, subagent or cron
-  session), else a hash of the OpenAI `user`, else a throwaway session deleted when
+  session), else an HMAC of the OpenAI `user` keyed with a
+  per-gateway secret, else a throwaway session deleted when
   the request ends on any path (client disconnect and timeout cancel the turn, a failed
   delete is retried, startup sweeps what a restart left; such a turn schedules no cron
   job and writes no memory). A turn started here is never the operator's: it runs unattended under its
@@ -26,7 +27,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   requests are in flight at once, then `429`; errors use OpenAI's shape with keys and
   local paths removed. With `auth.mode = "none"` the gateway refuses to start the
   endpoints unless it is loopback-only with no `public_origin`. `stream: true` answers
-  `400` until streaming lands. See
+  `400` until streaming lands, as do `n > 1`, JSON `response_format`, `tools`,
+  `tool_choice` and `logprobs`; sampling and length parameters are ignored. See
   [HTTP API → OpenAI-compatible endpoints](docs/http-api.md#openai-compatible-endpoints)
   ([#3700](https://github.com/use-agent-os/agent-os/issues/3700)).
 

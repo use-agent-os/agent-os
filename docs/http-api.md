@@ -380,8 +380,13 @@ agent's own model and router settings decide which provider model answers.
    replaces their routing. The response echoes the key in
    `X-AgentOS-Session-Key`.
 2. The OpenAI `user` field — `agent:<agent_id>:openai-user:<hash>`, where
-   `<hash>` is a SHA-256 prefix of the value (the raw value is never part of
-   a key). Echoed in `X-AgentOS-Session-Key`.
+   `<hash>` is an HMAC-SHA256 prefix of the value keyed with a secret this
+   gateway creates on first use (`<state_dir>/openai-user-key`, mode 0600).
+   The raw value is never part of a key, and without the secret nobody can
+   check a guessed email or account id against a key seen in a log or the
+   session list. Every client sending the same `user` shares that session;
+   deleting the file starts every `user` afresh. Echoed in
+   `X-AgentOS-Session-Key`.
 3. Neither — a throwaway session, deleted (with its task records) once the
    request ends, so it does not stay in the session list. That holds on
    every path: the answer, an error, the timeout, the client disconnecting
@@ -462,6 +467,7 @@ with credentials and local paths removed from `message`:
 | Status | `code` | Meaning |
 | --- | --- | --- |
 | `400` | `stream_not_supported` | `stream: true`; streaming is not available yet. |
+| `400` | `unsupported_parameter` | `n > 1`, JSON `response_format`, `tools`, `tool_choice`, `logprobs` (above). |
 | `400` | `invalid_session_key`, `unsupported_content`, … | A bad body, header or message. |
 | `401` | — | Missing or wrong token (the gateway's own `{"error", "code"}` body). |
 | `403` | `agent_caller` | The caller is an agent (above). |
@@ -473,6 +479,20 @@ with credentials and local paths removed from `message`:
 | `500` | `turn_failed`, … | The agent's turn failed or was cancelled. |
 | `504` | `timeout` | No answer within 15 minutes. |
 
+**Parameters.** Parameters that change what the answer *is* are refused
+with `400` (`code: "unsupported_parameter"`, `param` naming it), so a client
+never takes one free-text answer for what it asked: `n` other than 1, a
+`response_format` other than `{"type": "text"}` (JSON mode and JSON
+schema), non-empty `tools` or `functions`, `tool_choice` other than
+`"none"`/`"auto"`, and `logprobs` / `top_logprobs`. Parameters that only tune
+sampling or length — `temperature`, `top_p`, `max_tokens`,
+`max_completion_tokens`, `stop`, the penalties, `seed`, `metadata` and the
+like — are accepted and ignored: OpenAI clients send many of them by
+default, refusing them would break those clients, and the agent's own model
+settings decide. The answer is whatever the agent's turn ended with; a
+provider error the turn recovered from (a fallback model answered) does not
+make it fail.
+
 **Browsers.** CORS follows the gateway's origin policy and is not widened for
 these routes: a browser-based client on another origin is refused until you
 add that origin to `control_ui.allowed_origins` (or `[gateway]
@@ -482,7 +502,8 @@ public_origin`). Server-side clients send no `Origin` and are unaffected.
 
 - `stream: true`.
 - Client-side function tools and `tool_choice` (the agent runs its own
-  tools), and choosing the provider model per request.
+  tools), several choices (`n`), JSON mode, log-probabilities, and choosing
+  the provider model or sampling settings per request.
 - A separate, scoped API key for these endpoints (for example
   `[gateway.http] api_keys`, stored hashed, good for chat completions only),
   so a client never needs the full gateway token. Until then the gateway

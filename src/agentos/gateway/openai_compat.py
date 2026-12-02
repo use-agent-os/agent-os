@@ -12,9 +12,16 @@ endpoint") can then drive an AgentOS agent with the gateway token.
   session this API keeps (``agent:<agent_id>:openai-...``, and if it exists,
   one this API created: :data:`API_SESSION_ORIGIN`), never the operator's
   chats, a channel, a subagent or a cron session; else the OpenAI ``user``
-  field, hashed into ``agent:<agent_id>:openai-user:<sha256 prefix>`` (the
-  raw value is never part of a key); else a throwaway session deleted once
-  the answer is in.
+  field, keyed into ``agent:<agent_id>:openai-user:<HMAC-SHA256 prefix>``
+  with this gateway's own secret (:func:`user_hash_key`; the raw value is
+  never part of a key, and a guess cannot be checked against it without the
+  secret); else a throwaway session deleted once the request ends.
+* Parameters: ``n > 1``, a JSON ``response_format``, ``tools`` / ``functions``
+  / ``tool_choice`` and ``logprobs`` change what the answer is, so they are
+  ``400`` rather than silently not honoured (:func:`check_supported_params`).
+  Sampling and length knobs (``temperature``, ``max_tokens``, ``stop``...)
+  are ignored: clients send them by default, and the agent's own settings
+  decide.
 * History: a session that keeps its own history (header or ``user``) gets
   only the trailing user message(s) after the last assistant message; a
   throwaway one gets the earlier messages folded into one user turn as a
@@ -48,6 +55,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import hmac
 import json
 import re
 import time
@@ -107,6 +115,10 @@ API_SESSION_PREFIX = "openai-"
 #: an existing session only when it carries this mark, so a key that happens
 #: to match the prefix but was made elsewhere is still refused.
 API_SESSION_ORIGIN = {"kind": "openai"}
+
+#: The file under the gateway's state directory holding the ``user`` HMAC key.
+USER_KEY_FILE = "openai-user-key"
+_USER_KEY_BYTES = 32
 
 _AGENT_ID_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
 _MAX_SESSION_KEY_CHARS = 256
@@ -235,7 +247,41 @@ def models_payload(agent_ids: list[str], created: int) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def session_key_for(agent_id: str, header: str | None, user: Any) -> tuple[str, bool]:
+def user_hash_key(config: GatewayConfig) -> bytes:
+    """This gateway's secret for keying ``user`` values, created on first use.
+
+    32 random bytes in ``<state_dir>/openai-user-key`` (mode 0600). Clients
+    often send an email or account id as ``user``; keyed with this secret,
+    the session key derived from it cannot be reversed by trying candidates.
+    Deleting the file maps every ``user`` to a fresh session.
+    """
+    import os
+    import secrets
+    from pathlib import Path
+
+    from agentos.paths import state_dir
+
+    root = Path(config.state_dir).expanduser() if config.state_dir else state_dir()
+    path = root / USER_KEY_FILE
+    with contextlib.suppress(FileNotFoundError):
+        data = path.read_bytes()
+        if len(data) >= _USER_KEY_BYTES:
+            return data
+        path.unlink()  # cut short: replaced below
+    root.mkdir(parents=True, exist_ok=True)
+    key = secrets.token_bytes(_USER_KEY_BYTES)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return path.read_bytes()  # another request made it first
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(key)
+    return key
+
+
+def session_key_for(
+    agent_id: str, header: str | None, user: Any, *, user_key: Callable[[], bytes]
+) -> tuple[str, bool]:
     """``(session key, stateless)`` for one request (see the module docstring)."""
     from agentos.session.keys import canonicalize_session_key
 
@@ -259,7 +305,7 @@ def session_key_for(agent_id: str, header: str | None, user: Any) -> tuple[str, 
                 f"user must be a non-empty string of at most {_MAX_USER_CHARS} characters",
                 param="user",
             )
-        digest = hashlib.sha256(user.encode("utf-8")).hexdigest()[:32]
+        digest = hmac.new(user_key(), user.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
         return f"{namespace}openai-user:{digest}", False
     return f"{namespace}openai:{uuid.uuid4().hex}", True
 
@@ -270,6 +316,43 @@ def _invalid_session_key(own: str) -> OpenAIError:
         f"X-AgentOS-Session-Key must name a session this API keeps for the agent ({own}...)",
         openai_code="invalid_session_key",
     )
+
+
+def _unsupported(param: str, message: str) -> OpenAIError:
+    return OpenAIError(400, message, param=param, openai_code="unsupported_parameter")
+
+
+def check_supported_params(body: dict[str, Any]) -> None:
+    """Refuse the parameters that change what the answer is, which this API cannot honour.
+
+    A client asking for three choices, strict JSON, its own function calls or
+    log-probabilities must not get a ``200`` with one free-text answer it
+    then trusts. Everything else that only tunes sampling or length is
+    ignored (see the module docstring).
+    """
+    n = body.get("n")
+    if n is not None and n != 1:
+        raise _unsupported("n", "n must be 1: an agent gives one answer per request")
+    response_format = body.get("response_format")
+    if response_format is not None:
+        kind = response_format.get("type") if isinstance(response_format, dict) else None
+        if kind != "text":
+            raise _unsupported(
+                "response_format",
+                "response_format other than {'type': 'text'} is not supported: the agent "
+                "answers in free text (ask for JSON in the message instead)",
+            )
+    for name in ("tools", "functions"):
+        if body.get(name):
+            raise _unsupported(
+                name,
+                f"{name} is not supported: the agent runs its own tools; send messages only",
+            )
+    tool_choice = body.get("tool_choice", body.get("function_call"))
+    if tool_choice not in (None, "none", "auto"):
+        raise _unsupported("tool_choice", "tool_choice is not supported: send no tools")
+    if body.get("logprobs") or body.get("top_logprobs"):
+        raise _unsupported("logprobs", "logprobs are not available from an agent")
 
 
 def _content_text(message: dict[str, Any], index: int) -> str:
@@ -524,6 +607,13 @@ def register_openai_compat_routes(
         return rpc_ctx(access, "openai")
 
     throwaways = _Throwaways(internal_ctx)
+    user_keys: list[bytes] = []
+
+    def user_key() -> bytes:
+        if not user_keys:
+            user_keys.append(user_hash_key(config))
+        return user_keys[0]
+
     app.state.openai_compat_boot_sweep = throwaways.boot_sweep
 
     def admit(request: Request) -> Any:
@@ -617,13 +707,17 @@ def register_openai_compat_routes(
                 param="stream",
                 openai_code="stream_not_supported",
             )
+        check_supported_params(body)
         model = body.get("model")
         agent_id = agent_id_for_model(model)
         registry = getattr(ctx, "agent_registry", agent_registry)
         if agent_id not in await enabled_agent_ids(registry, config):
             raise _model_not_found(str(model))
         session_key, stateless = session_key_for(
-            agent_id, request.headers.get(SESSION_KEY_HEADER), body.get("user")
+            agent_id,
+            request.headers.get(SESSION_KEY_HEADER),
+            body.get("user"),
+            user_key=user_key,
         )
         message = build_turn_message(body.get("messages"), stateful=not stateless)
 
@@ -657,7 +751,10 @@ def register_openai_compat_routes(
                     session_key=session_key if stateless else None,
                 )
         status = getattr(record, "status", None)
-        if events.error_message is not None or str(status) != "succeeded":
+        # The ledger decides, not the event stream: an error the engine
+        # reported and recovered from (a provider fallback) is not a failure
+        # when the turn still finished and answered.
+        if str(status) != "succeeded" or events.done is None:
             raise _turn_failure(status, events, record)
         from agentos.chat.display_text import strip_assistant_text
 
@@ -922,9 +1019,11 @@ __all__ = [
     "SESSION_KEY_HEADER",
     "agent_id_for_model",
     "build_turn_message",
+    "check_supported_params",
     "enabled_agent_ids",
     "public_error_text",
     "read_bounded_body",
     "register_openai_compat_routes",
     "session_key_for",
+    "user_hash_key",
 ]
