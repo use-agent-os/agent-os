@@ -35,9 +35,12 @@ export const webPagesOverview = defineNamespace('webPagesOverview', {
   homeSessions: 'Sessions',
   homeSessionsLink: 'Details: Sessions',
   homeSessionsHint: 'Stored sessions',
-  // Per-session totals are lifetime figures; the gateway keeps no per-day
-  // record, so the card reports all time and how many sessions ran today.
+  // Today's figures come from the gateway's per-call records (usage.daily);
+  // a gateway without them gets the per-session lifetime totals instead.
   homeUsage: 'Usage, all time',
+  homeUsageToday: 'Usage today',
+  homeUsageSince: 'Recorded since {time}',
+  homeUsageNoRecords: 'Per-day records start with the next turn',
   homeUsageLink: 'Details: Usage',
   homeTokens: '{tokens} tokens',
   homeCost: '{cost} spent',
@@ -115,6 +118,19 @@ export const webPagesOverview = defineNamespace('webPagesOverview', {
   usageRangeDays: 'Last {days} days',
   usageRangeDaysShort: '{days} days',
   usageSpend: 'Spend',
+  usageRangeNoteDaily:
+    'Spend, tokens and the model split count only usage inside the range, from per-call records. The sessions below show each session’s lifetime total.',
+  usageDailyCalls_one: 'From {count} recorded model call',
+  usageDailyCalls_other: 'From {count} recorded model calls',
+  usageDailySince:
+    'Per-call records start {date}. Usage before that has no time of its own, so it is not counted in this range.',
+  usageDailyNone: 'No per-call records yet: they start with the next turn.',
+  usageDailyTitle: 'Spend by day',
+  usageDailyZone: 'Local days ({zone})',
+  usageDailyBar: '{date}: {cost}, {tokens} tokens',
+  usageDailyUnrecordedBar: '{date}: not recorded',
+  usageDailyRecorded: 'Spend',
+  usageDailyUnrecorded: 'Not recorded',
   usageNoCostSource: 'No cost source reported',
   // One part of the Spend card's hint per cost source, e.g. "Estimated for 3
   // sessions"; {label} is the source badge's label.

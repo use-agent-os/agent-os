@@ -8,7 +8,7 @@ import {
   MessageSquarePlus,
   RefreshCw,
 } from 'lucide-react'
-import { Fragment, useId, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, useId, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { useRpc } from '@/app/providers'
 import { formatNumber, t, tPlural } from '@/i18n'
@@ -35,7 +35,9 @@ import {
   visibleSessions,
   type ChartMode,
   type CostSourceBadge,
+  type ModelGrid,
   type SortColumn,
+  type UsageMetrics,
   type UsageRange,
   type UsageRow,
 } from '@/views/usage/logic'
@@ -51,18 +53,31 @@ import { sessionKeyToPath } from '@/web/shell/session-url'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import '@/web/styles/page-usage.css'
 import { Bar, Donut, seriesAt, Swatch } from './charts'
+import {
+  dailyCoverage,
+  dailyModelGrid,
+  dailyParams,
+  dayUnrecorded,
+  fetchDailyUsage,
+  type DailyCoverage,
+  type DailyUsage,
+} from './daily'
 
 // Usage, as an analytics view over `usage.status` for the sessions active in
 // a range (each row is a session's lifetime total, so the range selects
-// sessions, it does not slice usage by day): one lead figure (spend) with the
-// range beside it and the token mix as one stacked bar; the top sessions as
-// bars by tokens or cost beside the spend by model as a ring and a ranked
-// list; then a sortable sessions table whose multi-model rows expand into
-// their per-model breakdown, and CSV export of the rows in range. Polls every
-// 60 s while the tab is visible; a failed refresh keeps the loaded figures
-// under its error notice.
+// sessions): one lead figure (spend) with the range beside it and the token
+// mix as one stacked bar; the top sessions as bars by tokens or cost beside
+// the spend by model as a ring and a ranked list; then a sortable sessions
+// table whose multi-model rows expand into their per-model breakdown, and CSV
+// export of the rows in range. For a dated range the lead, the model split
+// and a spend-by-day chart come from `usage.daily` instead (the gateway's
+// per-call records, summed per local day), so they count only usage inside
+// the range; days before the first record are shown as not recorded. Polls
+// every 60 s while the tab is visible; a failed refresh keeps the loaded
+// figures under its error notice.
 
 const USAGE_QUERY_KEY = ['usage', 'status'] as const
+const DAILY_QUERY_KEY = ['usage', 'daily'] as const
 const USAGE_POLL_MS = 60_000
 const RANGE_KEY = 'agentos-usage-range'
 const RANGES: readonly UsageRange[] = ['all', '7', '14', '30']
@@ -558,9 +573,11 @@ function Counted({ value, format }: { value: number; format: (n: number) => stri
   return <>{format(useCountUp(value))}</>
 }
 
-/** Spend summed per model across the sessions in range: a ring and a ranked list. */
-function ModelsPanel({ rows }: { rows: UsageRow[] }) {
-  const grid = useMemo(() => modelBreakdownGrid(rows), [rows])
+/**
+ * Spend summed per model, as a ring and a ranked list: across the sessions in
+ * range, or (from per-call records) across the usage inside it.
+ */
+function ModelsPanel({ grid }: { grid: ModelGrid }) {
   if (grid.models.length === 0) return null
   const top = grid.models[0]!
   return (
@@ -623,16 +640,27 @@ function ModelsPanel({ rows }: { rows: UsageRow[] }) {
  */
 function Lead({
   rows,
+  daily,
   range,
   onRange,
 }: {
   rows: UsageRow[]
+  daily: DailyUsage | null
   range: UsageRange
   onRange: (range: UsageRange) => void
 }) {
   const titleId = useId()
-  const metrics = useMemo(() => usageMetrics(rows), [rows])
-  const composition = useMemo(() => spendSourceHint(rows), [rows])
+  const metrics = useMemo(
+    () => (daily?.totals ? dailyMetrics(daily.totals) : usageMetrics(rows)),
+    [daily, rows],
+  )
+  const composition = useMemo(
+    () =>
+      daily?.totals
+        ? tPlural('webPagesOverview.usageDailyCalls', daily.totals.modelCalls)
+        : spendSourceHint(rows),
+    [daily, rows],
+  )
   const mix = [
     ['s1', t('webPagesOverview.usageInput'), metrics.input],
     ['s2', t('webPagesOverview.usageOutput'), metrics.output],
@@ -716,27 +744,148 @@ function Lead({
   )
 }
 
+/** The lead's figures from the range's per-call sums. */
+function dailyMetrics(totals: NonNullable<DailyUsage['totals']>): UsageMetrics {
+  return {
+    input: totals.inputTokens,
+    output: totals.outputTokens,
+    totalTokens: totals.totalTokens,
+    cost: totals.costUsd,
+    cacheRead: totals.cacheReadTokens,
+    cacheWrite: totals.cacheWriteTokens,
+    sessions: totals.sessions,
+    avgCost: totals.sessions > 0 ? totals.costUsd / totals.sessions : null,
+  }
+}
+
+function shortDate(iso: string): string {
+  const [y, m, d] = iso.split('-').map(Number)
+  return new Date(y!, m! - 1, d!).toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+  })
+}
+
+/**
+ * Spend per local day of the range, oldest on the left. A day before the
+ * first per-call record is drawn as an outline: it was not recorded, which
+ * is not the same as nothing spent.
+ */
+function DailyChart({ daily, coverage }: { daily: DailyUsage; coverage: DailyCoverage }) {
+  const peak = Math.max(0, ...daily.days.map((d) => d.costUsd))
+  const peakTokens = Math.max(1, ...daily.days.map((d) => d.totalTokens))
+  const anyUnrecorded = daily.days.some((d) => dayUnrecorded(d.date, coverage))
+  const first = daily.days[0]
+  const last = daily.days[daily.days.length - 1]
+  return (
+    <section aria-labelledby="usage-daily-title" className="us-panel">
+      <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <h2 id="usage-daily-title" className="text-section">
+          {t('webPagesOverview.usageDailyTitle')}
+        </h2>
+        <span className="text-small text-text-muted">
+          {t('webPagesOverview.usageDailyZone', { zone: daily.timeZone })}
+        </span>
+      </header>
+      <ol role="list" className="us-days">
+        {daily.days.map((day, i) => {
+          const unrecorded = dayUnrecorded(day.date, coverage)
+          // Height by cost; by tokens when nothing in range was priced.
+          const h = peak > 0 ? (day.costUsd / peak) * 100 : (day.totalTokens / peakTokens) * 100
+          const label = unrecorded
+            ? t('webPagesOverview.usageDailyUnrecordedBar', { date: shortDate(day.date) })
+            : t('webPagesOverview.usageDailyBar', {
+                date: shortDate(day.date),
+                cost: formatCost(day.costUsd),
+                tokens: formatNumber(day.totalTokens),
+              })
+          return (
+            <li
+              key={day.date}
+              aria-label={label}
+              title={label}
+              data-series="s1"
+              data-unrecorded={unrecorded || undefined}
+              className="us-day"
+              style={{ '--h': h, '--bar-i': i } as CSSProperties}
+            />
+          )
+        })}
+      </ol>
+      <div className="us-days-axis" aria-hidden>
+        <span>{first ? shortDate(first.date) : ''}</span>
+        <span>{last ? shortDate(last.date) : ''}</span>
+      </div>
+      <p className="flex items-center gap-4 text-small text-text-muted" aria-hidden>
+        <span className="inline-flex items-center gap-1.5">
+          <Swatch series="s1" />
+          {t('webPagesOverview.usageDailyRecorded')}
+        </span>
+        {anyUnrecorded ? (
+          <span className="inline-flex items-center gap-1.5">
+            <span className="us-day-swatch-unrecorded" />
+            {t('webPagesOverview.usageDailyUnrecorded')}
+          </span>
+        ) : null}
+      </p>
+    </section>
+  )
+}
+
+/** What the per-call records do not cover in this range, as one sentence; null when they cover it all. */
+function coverageNote(coverage: DailyCoverage): string | null {
+  if (coverage.kind === 'partial') {
+    return t('webPagesOverview.usageDailySince', {
+      date: new Date(coverage.since).toLocaleString(undefined, {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+      }),
+    })
+  }
+  if (coverage.kind === 'none') return t('webPagesOverview.usageDailyNone')
+  return null
+}
+
 function UsageBody({
   all,
+  daily,
   range,
   onRange,
 }: {
   all: UsageRow[]
+  daily: DailyUsage | null
   range: UsageRange
   onRange: (range: UsageRange) => void
 }) {
   const visible = useMemo(() => visibleSessions(all, range), [all, range])
   const hidden = rangeHiddenHint(all, range)
+  const coverage = daily ? dailyCoverage(daily) : null
+  // Per-call figures replace the per-session ones once there is a record to
+  // read; before the first one the page keeps the lifetime totals.
+  const exact = daily && coverage && coverage.kind !== 'none' ? daily : null
+  const grid = useMemo(
+    () => (exact ? dailyModelGrid(exact.models) : modelBreakdownGrid(visible)),
+    [exact, visible],
+  )
+  const note = coverage ? coverageNote(coverage) : null
 
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-col gap-2">
-        <Lead rows={visible} range={range} onRange={onRange} />
+        <Lead rows={visible} daily={exact} range={range} onRange={onRange} />
         <p className="flex items-start gap-1.5 px-1 text-small text-text-muted">
           <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-          {t('webPagesOverview.usageRangeNote')}
+          {exact ? t('webPagesOverview.usageRangeNoteDaily') : t('webPagesOverview.usageRangeNote')}
         </p>
+        {note ? (
+          <p role="note" className="flex items-start gap-1.5 px-1 text-small text-warn">
+            <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+            {note}
+          </p>
+        ) : null}
       </div>
+
+      {exact && coverage ? <DailyChart daily={exact} coverage={coverage} /> : null}
 
       {visible.length === 0 ? (
         <div className="us-range-empty anim-enter">
@@ -752,7 +901,7 @@ function UsageBody({
         <>
           <div className="us-grid">
             <TopSessionsChart rows={visible} />
-            <ModelsPanel rows={visible} />
+            <ModelsPanel grid={grid} />
           </div>
 
           <section
@@ -881,6 +1030,21 @@ export function UsagePage() {
   const visibleTab = useDocumentVisible()
   const [range, setRange] = useState<UsageRange>(readRange)
 
+  const dated = range !== 'all'
+  const params = dated ? dailyParams(Number(range)) : null
+  const daily = useQuery({
+    queryKey: [...DAILY_QUERY_KEY, params],
+    queryFn: async () => {
+      await rpc.waitForConnection()
+      return fetchDailyUsage(rpc, params!)
+    },
+    enabled: dated,
+    // A failure falls back to the per-session figures; the next poll tries again.
+    retry: false,
+    refetchInterval: visibleTab ? USAGE_POLL_MS : false,
+    refetchIntervalInBackground: false,
+  })
+
   const query = useQuery({
     queryKey: USAGE_QUERY_KEY,
     queryFn: async () => {
@@ -921,12 +1085,19 @@ export function UsagePage() {
   }
 
   let content: ReactNode
-  if (query.isPending) {
+  if (query.isPending || (dated && daily.isPending)) {
     content = <UsageSkeleton />
   } else if (nothing) {
     content = <UsageZero />
   } else if (all) {
-    content = <UsageBody all={all} range={range} onRange={pickRange} />
+    content = (
+      <UsageBody
+        all={all}
+        daily={dated ? (daily.data ?? null) : null}
+        range={range}
+        onRange={pickRange}
+      />
+    )
   }
 
   return (
@@ -950,7 +1121,10 @@ export function UsagePage() {
               variant="outline"
               disabled={refresh.disabled || query.isFetching}
               title={refresh.reason ?? undefined}
-              onClick={() => void query.refetch()}
+              onClick={() => {
+                void query.refetch()
+                if (dated) void daily.refetch()
+              }}
             >
               <RefreshCw className={query.isFetching ? 'animate-spin' : undefined} aria-hidden />
               {t('webPagesOverview.refresh')}
