@@ -678,12 +678,13 @@ async def _settle_orphaned_holds(
     longer the session's newest, a settle that failed) left the hold for good:
     the parent never woken, a coordinator ``running`` for ever. Run after the
     recovery scan, a hold whose session has no recovery in this process (in
-    any state: each one settles its holds as it ends) is settled as not
-    resumed: its wake is sent. A hold from before *held_since_ms* is as old as
-    the other boot sweeps let a run be: its wake would answer something long
-    gone, so it is not sent; the row takes the final reason
-    :data:`PARENT_RECOVERY_EXPIRED_REASON`. Returns how many sessions were
-    settled.
+    any state: each one settles its holds as it ends), or one whose settling
+    raised, is settled as not resumed: its wake is sent. A hold from before
+    *held_since_ms* is as old as the other boot sweeps let a run be: its wake
+    would answer something long gone, so it is not sent; the row takes the
+    final reason :data:`PARENT_RECOVERY_EXPIRED_REASON`. When that fails, the
+    session is left for a later boot (settling it would send that wake).
+    Returns how many sessions were settled.
     """
     outbox = get_wake_outbox()
     if outbox is None:
@@ -704,22 +705,28 @@ async def _settle_orphaned_holds(
             expired.append(row)
         else:
             sessions.add(key)
+    dropped = 0
     for row in expired:
+        key = str(row["parent_session_key"])
         try:
             await outbox.redrop(
-                parent_session_key=str(row["parent_session_key"]),
+                parent_session_key=key,
                 parent_task_id=row.get("parent_task_id"),
                 reason=PARENT_RECOVERING_REASON,
                 new_reason=PARENT_RECOVERY_EXPIRED_REASON,
             )
         except Exception:  # noqa: BLE001 - a later boot looks again
+            # Still held: settling the session would send this old wake too.
+            sessions.discard(key)
             log.warning(
                 "subagent_announce.expired_hold_failed",
-                parent_session_key=row.get("parent_session_key"),
+                parent_session_key=key,
                 exc_info=True,
             )
-    if expired:
-        log.info("subagent_announce.expired_holds_dropped", count=len(expired))
+            continue
+        dropped += 1
+    if dropped:
+        log.info("subagent_announce.expired_holds_dropped", count=dropped)
     settled = 0
     for session_key in sorted(sessions):
         try:
@@ -766,6 +773,7 @@ def _recovery_registered(turn_recovery: Any | None, parent_session_key: str) -> 
 
     Each one settles the session's held wakes as it ends: one that has just
     ended (``resumed``, its settling still to come) is not yet done with them.
+    One whose settling raised no longer counts.
     """
     has_recovery = getattr(turn_recovery, "has_recovery", None)
     if not callable(has_recovery):

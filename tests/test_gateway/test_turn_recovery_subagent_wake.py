@@ -22,8 +22,11 @@ from typing import Any
 
 import pytest
 
+from agentos.gateway import subagent_announce
 from agentos.gateway.routing import RouteEnvelope, SourceKind
 from agentos.gateway.subagent_announce import (
+    PARENT_RECOVERING_REASON,
+    _settle_orphaned_holds,
     _tracker,
     announce_restart_abandoned_children,
     announce_subagent_completion,
@@ -232,6 +235,57 @@ async def test_a_parent_whose_recovery_is_tombstoned_is_woken_for_its_children(
     await again.wait_idle(timeout=5)
     await _drain(env)
     assert len([turn for turn in env.runner.turns if turn["session_key"] == KEY]) == 4
+
+
+async def test_a_hold_whose_recovery_failed_to_settle_it_is_left_to_the_boot_sweep(
+    failing_env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The recovery is tombstoned, but its settling of the held wake raises:
+    # it no longer claims the hold, so the boot sweep sends that wake.
+    env = failing_env
+    assert env.storage is not None and env.runner is not None
+    parent = await _interrupted_session(env, tail="round_complete")
+    await _abandoned_child(env, parent.task_id)
+    env.runner.release = asyncio.Event()
+    recovery = env.recovery()
+    await recovery.scan()
+    assert await _boot_announce(env, recovery) == 1
+
+    async def _broken(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("the outbox is locked")
+
+    monkeypatch.setattr(subagent_announce, "settle_wakes_held_for_recovery", _broken)
+    env.runner.release.set()
+    await recovery.wait_idle(timeout=10)
+    await _drain(env)
+    monkeypatch.undo()
+
+    assert await _recovery_state(env, parent.task_id) == "tombstoned"
+    row = await env.storage.get_subagent_wake(group_key(KEY, parent.task_id))
+    assert row is not None and (row["state"], row["reason"]) == (
+        "dropped",
+        PARENT_RECOVERING_REASON,
+    )
+    assert not recovery.has_recovery(KEY)
+
+    settled = await _settle_orphaned_holds(
+        session_manager=env.manager,
+        task_runtime=env.runtime,
+        turn_recovery=recovery,
+        held_since_ms=0,
+    )
+    await _drain(env)
+
+    assert settled == 1
+    wakes = [
+        turn
+        for turn in env.runner.turns
+        if turn["session_key"] == KEY
+        and turn["provenance"].get("source_tool") == "subagent_completion"
+    ]
+    assert len(wakes) == 1
+    row = await env.storage.get_subagent_wake(group_key(KEY, parent.task_id))
+    assert row is not None and row["state"] == "delivered"
 
 
 async def test_a_wake_held_by_one_boot_is_sent_when_a_later_boot_settles_it(

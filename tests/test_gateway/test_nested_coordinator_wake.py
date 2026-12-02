@@ -2943,6 +2943,46 @@ async def test_an_orphaned_hold_older_than_the_recovery_age_is_dropped_without_a
     assert rebooted.announce_errors == []
 
 
+async def test_an_expired_hold_that_cannot_be_dropped_is_not_woken_with_a_newer_one(
+    rigs: Callable[[_Team, _Chat], _Rig], storage: SessionStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its final reason fails to stick: the session's newer hold waits for a later boot too.
+
+    Settling the session would send every wake still held on it, the old one included.
+    """
+    rebooted, coordinator, key = await _orphaned_hold(rigs, storage)
+    turns = len(rebooted.team.turns)
+    long_ago = int(time.time() * 1000) - 2 * 24 * 60 * 60 * 1000
+    await storage.conn.execute(
+        "UPDATE subagent_wakes SET created_at = ?, updated_at = ? WHERE group_key = ?",
+        (long_ago, long_ago, key),
+    )
+    now = int(time.time() * 1000)
+    newer = group_key(coordinator, "a-later-turn")
+    await storage.conn.execute(
+        "INSERT INTO subagent_wakes (group_key, parent_session_key, parent_task_id, state,"
+        " reason, created_at, updated_at) VALUES (?, ?, ?, 'dropped', ?, ?, ?)",
+        (newer, coordinator, "a-later-turn", PARENT_RECOVERING_REASON, now, now),
+    )
+    await storage.conn.commit()
+
+    async def _locked(**_kwargs: Any) -> None:
+        raise RuntimeError("the outbox is locked")
+
+    monkeypatch.setattr(rebooted.outbox, "redrop", _locked)
+    _forget_spawn_groups()
+    await _recover(rebooted)
+    await _settled(rebooted)
+
+    for group in (key, newer):
+        row = await storage.get_subagent_wake(group)
+        assert row is not None
+        assert (row["state"], row["reason"]) == ("dropped", PARENT_RECOVERING_REASON), group
+    assert len(rebooted.team.turns) == turns
+    assert rebooted.chat.sent == []
+    assert rebooted.announce_errors == []
+
+
 async def test_the_boot_sweep_leaves_a_hold_to_a_recovery_that_just_resumed(
     rigs: Callable[[_Team, _Chat], _Rig], storage: SessionStorage
 ) -> None:

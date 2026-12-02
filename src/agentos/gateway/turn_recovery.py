@@ -368,6 +368,9 @@ class _Recovery:
     runner: asyncio.Task[None] | None = None
     envelope: Any = None
     origin: Any = None
+    # Its settling of the session's held subagent wakes raised: they are left
+    # to the boot sweep (``has_recovery``).
+    held_wakes_failed: bool = False
 
     def persisted(self) -> dict[str, Any]:
         return {
@@ -514,10 +517,12 @@ class TurnRecovery:
         """True when this process took up *session_key*'s interrupted turn, in any state.
 
         Its end settles the session's held subagent wakes, also once it is
-        ``resumed`` (that state is set before the settling runs).
+        ``resumed`` (that state is set before the settling runs). False again
+        once that settling raised: the held wakes are no longer its to settle.
         """
 
-        return canonicalize_session_key(session_key) in self._by_session
+        recovery = self._by_session.get(canonicalize_session_key(session_key))
+        return recovery is not None and not recovery.held_wakes_failed
 
     async def wait_scanned(self) -> None:
         """Wait for the boot scan to finish (never raises)."""
@@ -1084,6 +1089,7 @@ class TurnRecovery:
                 task_runtime=self._task_runtime,
             )
         except Exception:  # noqa: BLE001 - bookkeeping is best-effort
+            recovery.held_wakes_failed = True
             log.warning(
                 "turn_recovery.held_wakes_failed",
                 session_key=recovery.session_key,
