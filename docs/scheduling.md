@@ -527,8 +527,10 @@ could give:
   removes, clones or reads the run history of the ones its chain created: jobs
   a subagent of the same agent created, and jobs a session it started created
   (a coordinator manages the job its specialist just made). Anything else is
-  refused and says so. A job you later raised to `elevated: "full"` from the
-  console is yours to edit from then on.
+  refused and says so. A job you later changed from the console in a way no
+  subagent could (raised to `elevated: "full"`, or pointed at a channel or a
+  webhook) is yours alone from then on: a subagent still reads it, and its
+  change, run, removal, clone and run history are refused.
 - `agent_id` (another agent's jobs, or a new job for it) is accepted only for
   an agent the subagent may delegate to: `subagents.allow_agents` and
   `[session_access]`, the rule `sessions_spawn` applies.

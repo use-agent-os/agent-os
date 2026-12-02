@@ -276,16 +276,49 @@ async def _chain_owns_job(ctx: Any, job: Any) -> bool:
     )
 
 
+def _console_took_over(job: Any) -> str | None:
+    """What you set on a subagent-created *job* from the console that no subagent
+    could have, or ``None``.
+
+    An elevation above ``bypass``, or a channel or webhook as the destination:
+    no chain can give a job either, so a job that has one was changed by you
+    since, and is yours alone from then on.
+    """
+    from agentos.permissions import cron_tool_policy_elevated
+
+    elevation = cron_tool_policy_elevated(getattr(job, "tool_policy", None))
+    if elevation and elevation != "bypass":
+        return (
+            f"this job was elevated to '{elevation}' from the AgentOS console, above what "
+            "a subagent may give"
+        )
+    mode = _enum_value(getattr(getattr(job, "delivery", None), "mode", ""))
+    if mode in (DeliveryMode.CHANNEL.value, DeliveryMode.WEBHOOK.value):
+        return (
+            "this job was pointed at a destination of your choosing from the AgentOS "
+            "console, one a subagent may not choose"
+        )
+    return None
+
+
 async def _require_chain_job(ctx: Any, job: Any, verb: str) -> None:
-    """Refuse a subagent *verb* a job its agent and its chain did not create."""
-    if _chain_root(ctx) is None or await _chain_owns_job(ctx, job):
+    """Refuse a subagent *verb* a job its agent and its chain did not create,
+    or one you changed from the console since (:func:`_console_took_over`)."""
+    if _chain_root(ctx) is None:
         return
-    raise SafeToolError(
-        f"{verb} this cron job is not this subagent's to do: neither this agent nor an "
-        "agent it started created it. A subagent can read every job (list, get) and "
-        "change, run or remove the ones it or its chain created; the rest are changed "
-        "from the AgentOS console"
-    )
+    if not await _chain_owns_job(ctx, job):
+        raise SafeToolError(
+            f"{verb} this cron job is not this subagent's to do: neither this agent nor an "
+            "agent it started created it. A subagent can read every job (list, get) and "
+            "change, run or remove the ones it or its chain created; the rest are changed "
+            "from the AgentOS console"
+        )
+    taken_over = _console_took_over(job)
+    if taken_over is not None:
+        raise SafeToolError(
+            f"{verb} this cron job is no longer this subagent's to do: {taken_over}. It "
+            "is changed, run and removed from the console"
+        )
 
 
 def _chain_grant_refusal(ctx: Any) -> str | None:
@@ -2342,11 +2375,6 @@ async def cron(
             if not _operator_caller(ctx) and not owns_target:
                 raise SafeToolError(
                     "updating an elevated cron job requires an interactive CLI or Web caller"
-                )
-            if chain_root is not None and stored_elevation != "bypass":
-                raise SafeToolError(
-                    f"this job was elevated to '{stored_elevation}' from the AgentOS console, "
-                    "above what a subagent may give; change it from the console"
                 )
         # Same for a job that may start subagents: its prompt decides what
         # they are told to do.
