@@ -517,7 +517,8 @@ could give:
   that runs sandboxed, workspace-locked or under write-deny globs. Whatever
   tool the subagent lacks is denied to its job as well. In a chain your direct
   message started it does not change a job that keeps either grant (an edit
-  from a console chain drops both from the job instead).
+  from a console chain drops both from the job instead), and in either chain
+  it does not run one.
 - The job records who asked: `created_from` is the subagent's session, and
   `list` / `get` / `add` show `requested_by_agent`. A job from a chain your
   direct message started is marked `from_your_dm` and capped at every run, as

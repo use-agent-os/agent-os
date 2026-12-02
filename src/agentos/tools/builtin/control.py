@@ -576,6 +576,8 @@ def _check_console_only_job(ctx: Any, job: Any, verb: str) -> None:
     elif _dm_owns_job(ctx, job) or _console_chain(ctx):
         # A subagent in a chain your console started reaches this only for a
         # job its chain created (the caller checked: _require_chain_job).
+        if verb == "running":
+            _check_chain_may_drive_grant(ctx, tool_policy, verb)
         return
     elif cron_tool_policy_elevated(tool_policy):
         what = "an elevated cron job"
