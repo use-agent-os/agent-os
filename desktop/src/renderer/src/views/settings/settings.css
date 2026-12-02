@@ -448,27 +448,31 @@
   right: 1px;
 }
 
-/* Disclosure row (Models > Connection): the summary is a row; open reveals more rows. */
+/* <details> disclosure (sheets' Advanced): the same chevron as Disclosure in
+   parts.tsx, leading the title and turning down when open. */
 .stg-details__summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
   cursor: default;
   list-style: none;
   user-select: none;
+  color: var(--muted-foreground);
+  transition: color 90ms ease-out;
+}
+.stg-details__summary:hover,
+.stg-details[open] > .stg-details__summary {
+  color: var(--foreground);
 }
 .stg-details__summary::-webkit-details-marker {
   display: none;
 }
-.stg-details__summary::after {
-  content: '';
-  width: 7px;
-  height: 7px;
-  margin-right: 4px;
-  border-right: 1.5px solid var(--dim);
-  border-bottom: 1.5px solid var(--dim);
-  transform: rotate(-45deg);
+.stg-details__summary svg {
+  flex-shrink: 0;
   transition: transform 120ms ease-out;
 }
-.stg-details[open] > .stg-details__summary::after {
-  transform: rotate(45deg);
+.stg-details[open] > .stg-details__summary svg {
+  transform: rotate(90deg);
 }
 .stg-details__summary:focus-visible {
   outline: 2px solid var(--ring);
