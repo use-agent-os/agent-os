@@ -398,6 +398,52 @@ async def test_channel_delivery_failure_is_reported_without_failing_group() -> N
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("surface", ["web", "cli"])
+@pytest.mark.parametrize("channels", ["none", "up"])
+async def test_a_console_wake_is_not_recorded_as_a_failed_delivery(
+    surface: str, channels: str
+) -> None:
+    """A Web/CLI turn's route names no channel: its wake's answer is shown by the console."""
+    from agentos.gateway.routing import build_cli_route_envelope, build_web_route_envelope
+
+    events: list[tuple[str, dict[str, Any]]] = []
+    runtime = _TaskRuntime()
+    envelope = (
+        build_web_route_envelope(session_key=PARENT, conn_id="c1")
+        if surface == "web"
+        else build_cli_route_envelope(session_key=PARENT)
+    )
+    runtime._tasks[PARENT_TASK] = SimpleNamespace(envelope=envelope)
+    channel_manager = _ChannelManager(None)
+    manager = BackgroundCompletionManager(
+        session_manager=_SessionManager(parent=SimpleNamespace(last_channel=None, last_to=None)),
+        event_emitter=lambda _session, event, payload: _record(events, event, payload),
+        channel_manager_ref=lambda: channel_manager if channels == "up" else None,
+    )
+
+    await manager.send_parent_wake(
+        parent_session_key=PARENT,
+        parent_task_id=PARENT_TASK,
+        payloads=[{"child_session_key": "child"}],
+        task_runtime=runtime,
+        message="wake",
+        provenance={"kind": "internal_system"},
+    )
+    runtime.parent_released.set()
+    await _wait_until(lambda: len(runtime.sent) == 1)
+    assert runtime.stream_event_sink is not None
+    await runtime.stream_event_sink(TextDeltaEvent(text="all done"))
+    await runtime.stream_event_sink(DoneEvent())
+    runtime.synthesis_released.set()
+    await _wait_until(lambda: any(event == "session.event.task_group.done" for event, _ in events))
+
+    done = events[-1][1]
+    assert done["delivery_status"] == "not_applicable"
+    assert "delivery_error_class" not in done
+    assert channel_manager.requested_names == []
+
+
+@pytest.mark.asyncio
 async def test_synthesis_failure_emits_group_failed() -> None:
     events: list[tuple[str, dict[str, Any]]] = []
     runtime = _TaskRuntime()

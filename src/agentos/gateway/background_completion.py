@@ -729,19 +729,30 @@ async def _capture_delivery_target(
     parent_session_key: str,
     parent_task_id: str,
 ) -> _DeliveryTarget | None:
-    return _delivery_target_from_task_runtime(
-        task_runtime,
-        parent_task_id,
-    ) or await _delivery_target_from_session(session_manager, parent_session_key)
+    envelope = _parent_envelope(task_runtime, parent_task_id)
+    if _answers_at_the_console(envelope):
+        # The console shows the wake's answer itself: there is no channel to
+        # send it to, and none to report a failed delivery for.
+        return None
+    return _delivery_target_from_envelope(envelope) or await _delivery_target_from_session(
+        session_manager, parent_session_key
+    )
 
 
-def _delivery_target_from_task_runtime(
-    task_runtime: Any,
-    parent_task_id: str,
-) -> _DeliveryTarget | None:
+def _parent_envelope(task_runtime: Any, parent_task_id: str) -> Any | None:
     tasks = getattr(task_runtime, "_tasks", None)
     runtime_task = tasks.get(parent_task_id) if isinstance(tasks, dict) else None
-    envelope = getattr(runtime_task, "envelope", None)
+    return getattr(runtime_task, "envelope", None)
+
+
+def _answers_at_the_console(envelope: Any | None) -> bool:
+    """Whether *envelope* is a Web, desktop or CLI turn with no channel to reply to."""
+    source_kind = getattr(getattr(envelope, "source_kind", None), "value", None)
+    reply_target = getattr(envelope, "reply_target", None)
+    return source_kind in ("web", "cli") and getattr(reply_target, "kind", None) != "channel"
+
+
+def _delivery_target_from_envelope(envelope: Any | None) -> _DeliveryTarget | None:
     if envelope is None:
         return None
     reply_target = getattr(envelope, "reply_target", None)
