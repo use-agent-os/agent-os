@@ -300,7 +300,8 @@ yourself (at the console or in your own direct message), each harness's
 permission prompts come to you under the default `[acp] permission_mode = "ask"`,
 naming the specialist that asked. To let one agent's harnesses work without
 asking, give that agent its own mode; they then need `worktree=true` or a project
-under `[acp] allowed_cwds`:
+under `[acp] allowed_cwds` (where they start, not a boundary). The mode applies to
+every chain that runs as that agent, including its channel bindings:
 
 ```sh
 agentos config set acp.agent_permission_modes '{ researcher = "approve-all" }'
