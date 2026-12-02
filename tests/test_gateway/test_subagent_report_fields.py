@@ -102,7 +102,7 @@ async def test_the_chat_notice_names_the_refused_tools_without_the_reasons() -> 
     manager = SimpleNamespace(get=lambda name: _Adapter() if name == "tg" else None)
 
     # A reason can name a path on the host, a job or a config key.
-    detail = "ACP_CWD_NOT_ALLOWED: /home/you/secret-project is outside [acp] allowed_cwds"
+    detail = "ACP_CWD_NOT_ALLOWED: /srv/secret-project is outside [acp] allowed_cwds"
     blocked = [
         REFUSED,
         {"tool": "sessions_spawn", "reason": detail, "agent": "tester"},
