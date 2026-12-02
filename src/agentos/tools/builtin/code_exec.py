@@ -21,7 +21,7 @@ from agentos.sandbox.integration import (
     get_runtime,
     run_under_backend,
 )
-from agentos.sandbox.procio import collect, truncation_marker
+from agentos.sandbox.procio import INCOMPLETE_NOTE, collect, truncation_marker
 from agentos.sandbox.types import DenialResult, SandboxRequest
 from agentos.tools.registry import tool
 from agentos.tools.types import ToolError, current_tool_context
@@ -946,6 +946,9 @@ async def _run_host_python(
     elapsed_ms = (time.monotonic_ns() - start_ns) // 1_000_000
     stdout = collected.stdout.text()
     stderr = collected.stderr.text()
+    if collected.incomplete:
+        # Finished on its own; a process it started kept the pipes open.
+        stderr = f"{stderr}\n{INCOMPLETE_NOTE}" if stderr else INCOMPLETE_NOTE
     if collected.timed_out:
         notice = f"Execution timed out after {timeout}s"
         return _execution_result_json(

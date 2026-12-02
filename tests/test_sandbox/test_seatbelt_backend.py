@@ -292,21 +292,23 @@ async def test_run_timeout_returns_timed_out_result(
 ) -> None:
     class FakeProcess:
         pid = 12345
-        returncode = -15
+        returncode: int | None = None
         stdout = None
         stderr = None
 
-        def __init__(self) -> None:
-            self.waits = 0
-
-        async def wait(self) -> None:
+        async def wait(self) -> int:
             # Still running when the wall timeout fires; gone after the kill.
-            self.waits += 1
-            if self.waits == 1:
-                await asyncio.sleep(1)
+            while self.returncode is None:
+                await asyncio.sleep(0.01)
+            return self.returncode
+
+    proc = FakeProcess()
 
     async def fake_create_subprocess_exec(*argv: str, **kwargs: object) -> FakeProcess:
-        return FakeProcess()
+        return proc
+
+    def fake_killpg(pid: int, sig: int) -> None:
+        proc.returncode = -sig
 
     monkeypatch.setattr(seatbelt_mod.sys, "platform", "darwin")
     monkeypatch.setattr(
@@ -319,7 +321,7 @@ async def test_run_timeout_returns_timed_out_result(
         "create_subprocess_exec",
         fake_create_subprocess_exec,
     )
-    monkeypatch.setattr(seatbelt_mod.os, "killpg", lambda pid, sig: None)
+    monkeypatch.setattr(seatbelt_mod.os, "killpg", fake_killpg)
 
     result = await SeatbeltBackend().run(_request(_policy(tmp_path), tmp_path))
 

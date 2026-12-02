@@ -377,7 +377,7 @@ class SeatbeltBackend(Backend):
 
             elapsed = time.monotonic() - started
             stdout = collected.stdout.text_with_marker()
-            stderr = collected.stderr.text_with_marker()
+            stderr = collected.stderr_with_notes()
             returncode = proc.returncode if proc.returncode is not None else -1
             notes: tuple[_SeatbeltNote, ...] = ()
             if not timed_out and returncode != 0:

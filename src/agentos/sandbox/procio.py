@@ -68,13 +68,13 @@ def truncation_marker(kept: int, dropped: int) -> str:
     return f"\n[output truncated: kept the first {kept:,} bytes, {dropped:,} more not shown]"
 
 
-class _OutputFile(Protocol):
+class OutputFile(Protocol):
     def flush(self) -> None: ...
     def seek(self, offset: int, whence: int = ..., /) -> int: ...
     def readinto(self, buffer: bytearray, /) -> int | None: ...
 
 
-def read_file_capped(file: _OutputFile, cap: int) -> CapturedStream:
+def read_file_capped(file: OutputFile, cap: int) -> CapturedStream:
     """Read at most ``cap`` bytes from the start of ``file``; count the rest."""
     file.flush()
     size = file.seek(0, os.SEEK_END)
@@ -93,6 +93,23 @@ class Collected:
     stdout: CapturedStream
     stderr: CapturedStream
     timed_out: bool
+    #: The process exited on its own, but something it started still held its
+    #: output open after :data:`DRAIN_GRACE_S`; reading stopped there.
+    incomplete: bool = False
+
+    def stderr_with_notes(self) -> str:
+        """stderr with its truncation marker, then :data:`INCOMPLETE_NOTE` if set."""
+        text = self.stderr.text_with_marker()
+        if self.incomplete:
+            text += f"\n{INCOMPLETE_NOTE}" if text else INCOMPLETE_NOTE
+        return text
+
+
+#: The line a caller appends when :attr:`Collected.incomplete` is set.
+INCOMPLETE_NOTE = (
+    "[output may be incomplete: the command exited, but a process it started "
+    "still held its output open]"
+)
 
 
 async def terminate_process_group(proc: asyncio.subprocess.Process, *, grace: float = 2.0) -> None:
@@ -137,6 +154,10 @@ async def collect(
 ) -> Collected:
     """Read ``proc``'s stdout and stderr until EOF and exit, or ``timeout``.
 
+    When the process exits first, the readers get :data:`DRAIN_GRACE_S` to
+    reach EOF; if something it left running still holds a pipe, reading stops
+    there and the result is marked ``incomplete``, not timed out.
+
     On timeout, ``terminate(proc)`` stops the process (and whatever group it
     leads), the readers get :data:`DRAIN_GRACE_S` to pick up what is left,
     and are then cancelled. On cancellation the process is terminated too,
@@ -150,17 +171,23 @@ async def collect(
     }
     if stdin is not None:
         readers.add(asyncio.ensure_future(_feed_stdin(proc, stdin)))
-    waiter = asyncio.ensure_future(proc.wait())
+    waiter = asyncio.ensure_future(_exited(proc))
     try:
-        _done, pending = await asyncio.wait({*readers, waiter}, timeout=timeout)
+        await asyncio.wait({waiter}, timeout=timeout)
+        if waiter.done():
+            # Exited on its own. What it printed is in the pipes; anything
+            # still holding them open is a leftover, which must not turn a
+            # finished command into a timed-out one.
+            _done, left = await asyncio.wait(readers, timeout=DRAIN_GRACE_S)
+            if left:
+                await _cancel(left)
+            return Collected(out, err, timed_out=False, incomplete=bool(left))
     except asyncio.CancelledError:
         await _cancel({*readers, waiter})
         cleanup = asyncio.ensure_future(terminate(proc))
         with contextlib.suppress(asyncio.CancelledError):
             await asyncio.shield(cleanup)
         raise
-    if not pending:
-        return Collected(out, err, timed_out=False)
     await terminate(proc)
     still_reading = {task for task in readers if not task.done()}
     if still_reading:
@@ -171,10 +198,25 @@ async def collect(
     return Collected(out, err, timed_out=True)
 
 
+async def _exited(proc: asyncio.subprocess.Process) -> int:
+    """Wait until *proc* exited, whoever still holds its pipes.
+
+    ``proc.wait()`` may not return before the pipes close on every Python
+    version; ``returncode`` is set as soon as the child is reaped.
+    """
+    delay = 0.005
+    while proc.returncode is None:
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, 0.02)
+    return proc.returncode
+
+
 __all__ = [
     "DRAIN_GRACE_S",
+    "INCOMPLETE_NOTE",
     "CapturedStream",
     "Collected",
+    "OutputFile",
     "collect",
     "read_file_capped",
     "terminate_process_group",
