@@ -364,14 +364,14 @@ is denied:
 
 ```mermaid
 flowchart TD
-  Y([You: console or your own DM]) -->|start| C[coordinator]
+  Y(["You: console or your own DM"]) -->|start| C[coordinator]
   C -->|sessions_spawn| S[specialist]
   S -->|"sessions_spawn(runtime='acp')"| H[harness session]
   C -. "cron: add, update, run, remove<br/>its chain's jobs" .-> J[(scheduled jobs)]
   S -. "cron: its own jobs" .-> J
   C -. "subagents: list, steer, kill" .-> S
   C -. "subagents kill / acp close" .-> H
-  X([stranger, scheduled run, API turn,<br/>agent connection]) -->|start| U[subagent]
+  X(["stranger, scheduled run, API turn,<br/>agent connection"]) -->|start| U[subagent]
   U -. "cron, subagents, agents_list, acp" .-> N[not offered]
 ```
 
