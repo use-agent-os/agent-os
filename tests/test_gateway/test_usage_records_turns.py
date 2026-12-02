@@ -193,3 +193,99 @@ async def test_an_in_memory_gateway_keeps_no_history_file(tmp_path) -> None:
     finally:
         await svc.close()
     assert not (tmp_path / "state" / "usage.db").exists()
+
+
+async def test_a_chat_turn_through_the_gateways_turn_handler_is_recorded(tmp_path) -> None:
+    """The gateway's own TurnRunner and turn handler bill ``svc.usage_tracker``.
+
+    ``build_services`` with a state dir, ``build_turn_runner_from_services``
+    and ``dispatch_task_runtime_turn`` on a real ``TaskRuntime``, exactly as
+    the gateway wires a web chat turn; only the model is a stub.
+    """
+    import sqlite3
+    from types import SimpleNamespace
+
+    from agentos.gateway.boot import (
+        build_services,
+        build_turn_runner_from_services,
+        dispatch_task_runtime_turn,
+    )
+    from agentos.gateway.routing import RouteEnvelope
+    from agentos.gateway.session_services import get_session_storage
+    from agentos.session.models import AgentTaskStatus
+
+    model = _Model("chat-model", 70)
+
+    class _Selector:
+        def clone(self) -> Any:
+            class _Clone:
+                current_config = SimpleNamespace(model="chat-model")
+
+                def override_model(self, name: str) -> None:
+                    self.current_config = SimpleNamespace(model=name)
+
+                def resolve(self) -> _Model:
+                    return model
+
+            return _Clone()
+
+    state = tmp_path / "state"
+    (tmp_path / "ws").mkdir()
+    config = GatewayConfig.model_validate(
+        {
+            "state_dir": str(state),
+            "workspace_dir": str(tmp_path / "ws"),
+            "agentos_router": {"enabled": False},
+            "agent_stream_heartbeat_interval_seconds": 0.0,
+        }
+    )
+    svc = await build_services(
+        config=config, session_db_path=str(state / "sessions.db"), start_scheduler=False
+    )
+    key = "agent:main:webchat:usage"
+    try:
+        svc.provider_selector = _Selector()
+        runner = build_turn_runner_from_services(svc)
+
+        async def _emit(*_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        async def _handler(run: Any) -> None:
+            await dispatch_task_runtime_turn(
+                run,
+                config=config,
+                session_manager=svc.session_manager,
+                turn_runner=runner,
+                event_emitter=_emit,
+            )
+
+        runtime = TaskRuntime(
+            storage=get_session_storage(svc.session_manager) or svc.session_manager,
+            turn_handler=_handler,
+            running_heartbeat_interval_s=None,
+        )
+        await svc.session_manager.create(key, agent_id="main")
+        envelope = RouteEnvelope(
+            source_kind=SourceKind.WEB,
+            source_name="test",
+            agent_id="main",
+            session_key=key,
+            input_provenance={"kind": "web_message"},
+        )
+        try:
+            handle = await runtime.enqueue(envelope, "hello")
+            record = await runtime.wait(handle.task_id, timeout=20)
+        finally:
+            await runtime.shutdown(timeout=2.0)
+        assert record.status == AgentTaskStatus.SUCCEEDED, record
+    finally:
+        await svc.close()  # the graceful stop writes what is queued
+
+    conn = sqlite3.connect(state / "usage.db")
+    try:
+        rows = conn.execute(
+            "SELECT session_key, agent_id, model, input_tokens FROM usage_records"
+        ).fetchall()
+    finally:
+        conn.close()
+    assert rows == [(key, "main", "chat-model", 70)]
