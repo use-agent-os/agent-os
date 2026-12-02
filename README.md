@@ -125,6 +125,24 @@ a token, schedule a report, and message you the result.
   <img src="https://raw.githubusercontent.com/use-agent-os/agent-os/main/assets/agentos-architecture.png" alt="AgentOS architecture: the Web UI, CLI, chat channels, and the AgentOS App for macOS connect to the gateway (sessions, approvals, scheduler), which drives the Pilot Router (OpenRouter, Bankr LLM Gateway, OpenAI, Anthropic), the sandboxed tools layer, and the wallet and trading engine (Base, Robinhood Chain)">
 </p>
 
+### Use AgentOS from an MCP client
+
+AgentOS can run as a stdio MCP server bridge, so another local MCP-capable
+client can call into AgentOS session workflows. The gateway must be running.
+In one terminal:
+
+```sh
+agentos gateway run
+```
+
+Then configure your MCP client to launch this command as the server process:
+
+```sh
+agentos mcp-server run
+```
+
+See [`docs/mcp-server.md`](docs/mcp-server.md).
+
 More: [feature overview](docs/features.md) · [documentation index](docs/README.md) ·
 [product guide](README.product.md).
 
