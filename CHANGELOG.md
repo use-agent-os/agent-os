@@ -16,6 +16,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `SHA256SUMS`, so `install.sh`, `install.ps1` and the README's wheel URL fail for
   them; installs from PyPI were not affected. The guard now allows exactly those three
   files per role, and a test checks the real template tree on every pull request.
+- **Copying a plain code block of wrapped prose pastes as flowing paragraphs.** A reply
+  that hands over text to paste elsewhere (an email, a message) in an unlabeled, `text`
+  or `markdown` block is often hard-wrapped at about 80 columns, and the block's Copy
+  button used to keep every one of those breaks. Copy now joins the lines a wrap broke
+  and keeps the breaks the author meant (blank lines, list items, headings, quotes,
+  short lines), in the desktop app and the web console. Code, tables, aligned columns
+  and blocks in a programming language still copy exactly as shown.
 
 ## [2026.12.2] - 2026-12-02
 

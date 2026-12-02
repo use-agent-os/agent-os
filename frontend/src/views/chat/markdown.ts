@@ -13,6 +13,7 @@ import 'highlight.js/styles/github-dark.css'
 import { Marked } from 'marked'
 import { toast } from 'sonner'
 import type { MarkdownDep } from './transcript/stream'
+import { codeCopyText } from '@/lib/code-copy'
 import { qrDataUrl } from '@/lib/qr'
 
 // Import the lightweight core plus the languages used in AgentOS transcripts.
@@ -356,8 +357,10 @@ export function bindCopy(container: HTMLElement): void {
       const target = targetId ? document.getElementById(targetId) : null
       if (!target) return
 
+      // Wrapped prose in a plain block copies as flowing paragraphs.
+      const language = button.closest('.code-block')?.querySelector('.code-lang')?.textContent ?? ''
       button.disabled = true
-      void copyText(target.textContent || '')
+      void copyText(codeCopyText(target.textContent || '', language))
         .then(() => showCopyStatus(button, '✓ Copied'))
         .catch(() => {
           showCopyStatus(button, '! Failed', 1800)
