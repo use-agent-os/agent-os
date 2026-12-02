@@ -228,16 +228,31 @@ def agent_permission_mode(config: AcpConfig, owner_agent: str | None) -> Permiss
     return cast(PermissionMode, value) if value in _STRICTNESS else None
 
 
-def configured_permission_mode(config: AcpConfig, owner_agent: str | None) -> PermissionMode:
+def owner_worktree_mode(config: AcpConfig) -> PermissionMode | None:
+    """``[acp].owner_worktree_mode``, or ``None`` for a config without the field."""
+    value = getattr(config, "owner_worktree_mode", None)
+    return cast(PermissionMode, value) if value in _STRICTNESS else None
+
+
+def configured_permission_mode(
+    config: AcpConfig, owner_agent: str | None, *, owner_worktree: bool = False
+) -> PermissionMode:
     """The mode the owner set for ``owner_agent``'s harnesses, read from *config* now.
 
     Its ``[acp].agent_permission_modes`` entry, else ``[acp].permission_mode``. A
     gateway-wide ``deny-all`` is the stop for every agent: it wins over any entry.
+    *owner_worktree*: the harness works in a managed git worktree for a chain the
+    gateway owner started themself; without an entry for the agent its mode is
+    ``[acp].owner_worktree_mode`` (default ``approve-all``) instead of the
+    gateway-wide one.
     """
     gateway = config.permission_mode
     if gateway == "deny-all":
         return gateway
-    return agent_permission_mode(config, owner_agent) or gateway
+    entry = agent_permission_mode(config, owner_agent)
+    if entry is None and owner_worktree:
+        return owner_worktree_mode(config) or gateway
+    return entry or gateway
 
 
 #: Origin key of a harness session a scheduled job's granted run started: a
@@ -255,6 +270,42 @@ def set_job_mode_resolver(resolver: Callable[[str], str | None] | None) -> None:
     """
     global _job_mode_resolver
     _job_mode_resolver = resolver
+
+
+#: Origin key of a harness turn whose sender is in a chain the gateway owner
+#: started: a reference to that chain's root (``tools.authority.root_ref``).
+OWNER_ROOT_ORIGIN_KEY = "owner_root"
+#: Origin key of a harness session whose cwd is a managed git worktree.
+MANAGED_WORKTREE_ORIGIN_KEY = "managed_worktree"
+
+_owner_root_resolver: Callable[[str], bool] | None = None
+
+
+def set_owner_root_resolver(resolver: Callable[[str], bool] | None) -> None:
+    """Install the check that a row's root reference is still live.
+
+    ``agentos.tools.authority`` holds the roots in memory (this package imports
+    nothing above it); ``agentos.tools.job_grants`` installs the check here.
+    """
+    global _owner_root_resolver
+    _owner_root_resolver = resolver
+
+
+def row_owner_worktree(origin: Mapping[str, Any] | None) -> bool:
+    """Whether a session row's turn runs under ``[acp].owner_worktree_mode``.
+
+    The session's cwd is a managed git worktree and the turn's sender (written
+    at spawn and by each follow-up) is in a chain the gateway owner started,
+    which the gateway still holds in memory. ``False`` for any other row, a
+    follow-up from anyone else, and every row after a restart: its next turn is
+    then held to the ordinary rules.
+    """
+    if not isinstance(origin, Mapping) or origin.get(MANAGED_WORKTREE_ORIGIN_KEY) is not True:
+        return False
+    ref = origin.get(OWNER_ROOT_ORIGIN_KEY)
+    if not isinstance(ref, str) or not ref or _owner_root_resolver is None:
+        return False
+    return _owner_root_resolver(ref) is True
 
 
 def row_job_mode(origin: Mapping[str, Any] | None) -> str | None:
@@ -301,6 +352,7 @@ def turn_permission_mode(
     owner_agent: str | None,
     sender_agent: str | None = None,
     job_mode: str | None = None,
+    owner_worktree: bool = False,
 ) -> PermissionMode:
     """The mode one harness turn runs under: never looser than the owner allows now.
 
@@ -310,13 +362,15 @@ def turn_permission_mode(
     gateway-wide ``deny-all`` reaches a session on its next turn; a row can only
     make it stricter. *job_mode* is set for a turn that runs under a scheduled
     job's live grant (:func:`job_permission_mode` then gives the owner's side).
+    *owner_worktree* (:func:`row_owner_worktree`) reads both agents' side as
+    :func:`configured_permission_mode` does for it.
     """
     if job_mode:
         owner = job_permission_mode(config, job_mode, owner_agent)
         return stricter_mode(saved, owner) or owner
-    owner = configured_permission_mode(config, owner_agent)
+    owner = configured_permission_mode(config, owner_agent, owner_worktree=owner_worktree)
     sender = (
-        configured_permission_mode(config, sender_agent)
+        configured_permission_mode(config, sender_agent, owner_worktree=owner_worktree)
         if sender_agent and sender_agent != owner_agent
         else None
     )
@@ -353,11 +407,15 @@ def check_harness_mode(agent_id: str, harness_mode: str | None, permission_mode:
     )
 
 
-def _mode_source(config: AcpConfig, owner_agent: str | None) -> str:
+def _mode_source(
+    config: AcpConfig, owner_agent: str | None, *, owner_worktree: bool = False
+) -> str:
     if config.permission_mode == "deny-all":
         return "[acp].permission_mode"
     if agent_permission_mode(config, owner_agent) is not None:
         return f"[acp].agent_permission_modes for agent {owner_agent!r}"
+    if owner_worktree and owner_worktree_mode(config) is not None:
+        return "[acp].owner_worktree_mode"
     return "[acp].permission_mode"
 
 
@@ -400,6 +458,7 @@ def effective_permission_mode(
     allow_loosen: bool = False,
     owner_agent: str | None = None,
     job_mode: str | None = None,
+    owner_worktree: bool = False,
 ) -> PermissionMode:
     """The permission mode a new session runs under.
 
@@ -409,12 +468,13 @@ def effective_permission_mode(
     example ``ask`` -> ``approve-all``) is only honoured with
     ``allow_loosen=True`` -- an operator choice, never one the agent makes for
     itself. With *job_mode* (a scheduled job's granted harness) the configured
-    mode is :func:`job_permission_mode`.
+    mode is :func:`job_permission_mode`. *owner_worktree*: see
+    :func:`configured_permission_mode`.
     """
     base = (
         job_permission_mode(config, job_mode, owner_agent)
         if job_mode
-        else configured_permission_mode(config, owner_agent)
+        else configured_permission_mode(config, owner_agent, owner_worktree=owner_worktree)
     )
     if override is None or not str(override).strip():
         return base
@@ -427,7 +487,7 @@ def effective_permission_mode(
         source = (
             "this scheduled job's coding-harness grant"
             if job_mode
-            else _mode_source(config, owner_agent)
+            else _mode_source(config, owner_agent, owner_worktree=owner_worktree)
         )
         raise AcpPermissionModeNotAllowedError(
             f"permission_mode {value!r} is looser than the configured {base!r} "
@@ -504,9 +564,14 @@ __all__ = [
     "effective_permission_mode",
     "is_unattended_ctx",
     "JOB_GRANT_ORIGIN_KEY",
+    "MANAGED_WORKTREE_ORIGIN_KEY",
+    "OWNER_ROOT_ORIGIN_KEY",
     "job_permission_mode",
+    "owner_worktree_mode",
     "row_job_mode",
+    "row_owner_worktree",
     "set_job_mode_resolver",
+    "set_owner_root_resolver",
     "stricter_mode",
     "turn_permission_mode",
     "unattended_fix_hint",

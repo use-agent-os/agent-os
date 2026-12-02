@@ -164,15 +164,42 @@ def unknown_harnesses(acp_config: Any, agents: Any) -> list[str]:
     ]
 
 
+def installed_harnesses(gateway_config: Any) -> list[str]:
+    """The harness ids this gateway can launch now, for a job's "dev" grant.
+
+    Allowed by ``[acp].allowed_agents``, with nothing missing from ``PATH`` and
+    the adapter present (a built-in one installed, or an ``[acp.agents.<id>]``
+    command that resolves). A harness that would be downloaded on first use is
+    not counted. Empty with ``[acp].enabled = false``.
+    """
+    from agentos.acp.inventory import harness_rows
+
+    acp = getattr(gateway_config, "acp", None)
+    if acp is not None and getattr(acp, "enabled", True) is False:
+        return []
+    try:
+        rows = harness_rows(gateway_config)
+    except Exception:  # noqa: BLE001 - an inventory fault grants nothing
+        return []
+    return sorted(
+        str(row["agent_id"])
+        for row in rows
+        if row.get("allowed") and row.get("adapter_installed") and not row.get("missing_commands")
+    )
+
+
 def _live_mode_by_ref(ref: str) -> str | None:
     grant = live_grant_by_ref(ref)
     return grant.permission_mode if grant is not None else None
 
 
 def _install_resolver() -> None:
-    from agentos.acp.policy import set_job_mode_resolver
+    from agentos.acp.policy import set_job_mode_resolver, set_owner_root_resolver
+    from agentos.tools.authority import live_root_ref
 
     set_job_mode_resolver(_live_mode_by_ref)
+    # The other claim a harness row keeps by reference: its sender's root.
+    set_owner_root_resolver(live_root_ref)
 
 
 _install_resolver()
@@ -209,6 +236,7 @@ __all__ = [
     "context_grant_ref",
     "context_job_run",
     "grant_ref",
+    "installed_harnesses",
     "live_grant",
     "live_grant_by_ref",
     "live_job_run",

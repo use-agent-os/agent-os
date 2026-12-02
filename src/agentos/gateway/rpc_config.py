@@ -453,6 +453,7 @@ def _has_unproven_live_change(changed_paths: set[str]) -> bool:
         "gateway.config_reload",
         # Read from the live config by every ACP spawn (``tools.builtin.acp_spawn``).
         "acp.agent_permission_modes",
+        "acp.owner_worktree_mode",
     )
     search_paths = {
         "search_provider",

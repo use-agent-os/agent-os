@@ -304,9 +304,11 @@ class AcpSessionManager:
         ``[acp]``; the manager's own when omitted) gives the session's owning
         agent and the agent that sent the follow-up. ``None`` without a config.
         A row a scheduled job's run started is held to that job's fixed mode
-        while the run is live (``policy.row_job_mode``).
+        while the run is live (``policy.row_job_mode``), and a managed-worktree
+        row whose sender is in a chain you started reads the config as
+        ``policy.row_owner_worktree`` says.
         """
-        from agentos.acp.policy import row_job_mode, turn_permission_mode
+        from agentos.acp.policy import row_job_mode, row_owner_worktree, turn_permission_mode
 
         config = acp_config if acp_config is not None else self._config
         if config is None or not hasattr(config, "permission_mode"):
@@ -320,6 +322,7 @@ class AcpSessionManager:
             owner_agent=owner_agent_of(session_key),
             sender_agent=sender if isinstance(sender, str) and sender else None,
             job_mode=row_job_mode(origin),
+            owner_worktree=row_owner_worktree(origin),
         )
 
     def harness_mode_refusal(

@@ -530,6 +530,27 @@ def _root_token_for(ctx: ToolContext) -> str | None:
     return token
 
 
+def context_root_ref(ctx: ToolContext | None) -> str | None:
+    """:func:`root_ref` of the root *ctx*'s chain started from, or ``None`` without one.
+
+    What a harness session row keeps to say its turn was sent from a chain you
+    started (:func:`live_root_ref` reads it back).
+    """
+    if ctx is None:
+        return None
+    token = _root_token_for(ctx)
+    return root_ref(token) if token else None
+
+
+def live_root_ref(ref: object) -> bool:
+    """Whether *ref* stands for a root this gateway issued and still holds."""
+    if not isinstance(ref, str) or not ref:
+        return False
+    with _ROOT_TOKENS_LOCK:
+        token = _ROOT_REFS.get(ref)
+        return token is not None and token in _ROOT_TOKENS
+
+
 def _run_grant_for(ctx: ToolContext) -> str | None:
     """The token of the scheduled-run harness grant *ctx* holds, for work it starts."""
     from agentos.tools.job_grants import context_grant
@@ -742,7 +763,9 @@ __all__ = [
     "authority_to_metadata",
     "cap_elevated",
     "context_elevated",
+    "context_root_ref",
     "inherited_elevation",
+    "live_root_ref",
     "narrow_authority",
     "operator_caller",
     "operator_root",
