@@ -750,18 +750,28 @@ async def send_to_acp_session(
     owner = normalize_owner_agent_id(
         str(_field(session, "agent_id") or parse_agent_id(session_key))
     )
-    if ctx is not None:
-        origin.update(harness_binding(ctx, owner))
+    # The keys this follow-up writes, merged into the row as it is when written.
+    own: dict[str, Any] = harness_binding(ctx, owner) if ctx is not None else {}
+    origin.update(own)
     refused = manager.harness_mode_refusal(
         session_key, origin, acp_config_of(sessions_tool._gateway_config)
     )
     if refused is not None:
         raise SafeToolError(f"{refused.code}: {refused} Close it and spawn a new session.")
-    changes: dict[str, Any] = {}
     parent_key = origin.get("parent_session_key") or _field(session, "spawned_by")
     if ctx is not None and ctx.session_key and ctx.session_key == parent_key and ctx.task_id:
         # Join the sender's current spawn group so the reply wakes it.
-        origin["parent_task_id"] = ctx.task_id
+        own["parent_task_id"] = origin["parent_task_id"] = ctx.task_id
+
+    async def _write(**fields: Any) -> None:
+        # Under the row guard every ACP writer of the row holds, on the row as it
+        # is now: the previous turn's end-of-turn write must not drop this
+        # sender's binding, nor this write drop that turn's bookkeeping.
+        async with manager.row_guard(session_key):
+            current = await mgr.get_session(session_key)
+            fresh = _origin(current) if current is not None else dict(origin)
+            fresh.update(own)
+            await mgr.update(session_key, origin=fresh, **fields)
 
     if send_mode == "steer":
         active_ids: list[str] = []
@@ -779,18 +789,16 @@ async def send_to_acp_session(
             manager.note_stop(session_key, "agent")
         if active_ids:
             superseded = list(origin.get("superseded_task_ids") or []) + active_ids
-            origin["superseded_task_ids"] = superseded[-_SUPERSEDED_KEEP:]
-            changes["origin"] = origin
-            await mgr.update(session_key, **changes)
-            changes = {}
+            own["superseded_task_ids"] = superseded[-_SUPERSEDED_KEEP:]
+            await _write()
             await runtime.cancel(session_key=session_key, source="acp_steer", reason="acp_steer")
         elif manager.is_turn_active(session_key):
             await manager.cancel(session_key, reason="acp_steer")
 
-    changes["origin"] = origin
+    reopen: dict[str, Any] = {}
     if status in ("done", "failed", "timeout", "killed"):
-        changes.update({"status": "running", "ended_at": None})
-    await mgr.update(session_key, **changes)
+        reopen = {"status": "running", "ended_at": None}
+    await _write(**reopen)
 
     if parent_key:
         envelope = build_subagent_route_envelope(

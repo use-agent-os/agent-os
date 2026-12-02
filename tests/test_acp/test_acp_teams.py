@@ -1116,6 +1116,36 @@ async def test_a_follow_up_from_another_agent_names_that_agent(team: Team) -> No
     await team.rig.task_runtime.wait(json.loads(sent)["task_id"], timeout=5)
 
 
+async def test_a_follow_ups_sender_survives_the_previous_turns_end_of_turn_write(
+    team: Team,
+) -> None:
+    """The previous turn's bookkeeping rewrites the whole row from what it read; a
+    follow-up written in between must not lose its sender (who then names the
+    prompt, and whose agent's mode bounds the turn)."""
+    researcher, out = await _team_spawn(team)
+    harness_key = _ok(out)["session_key"]
+    row = await team.pending()
+    team.queue.resolve(row["id"], True, resolved_by="operator")
+    await team.settle(lambda: team.harness.decisions == ["allow_once"])
+    coordinator = team.parents[researcher]
+
+    async with team.rig.manager.row_guard(harness_key):
+        # What the dispatcher's end-of-turn write holds: the row as it read it.
+        stale = dict((await team.rig.sessions.get_session(harness_key)).origin)
+        sending = asyncio.create_task(_send_as(team.turns.contexts[coordinator], harness_key, "go"))
+        await asyncio.sleep(0.2)
+        await team.rig.sessions.update(harness_key, origin=stale)
+    sent = await sending
+
+    assert not sent.startswith("ERROR"), sent
+    origin = (await team.rig.sessions.get_session(harness_key)).origin
+    assert origin["sender_agent"] == "coordinator"
+    row = await team.pending()
+    assert row["params"]["requested_by_agent"] == "coordinator"
+    team.queue.resolve(row["id"], True, resolved_by="operator")
+    await team.rig.task_runtime.wait(json.loads(sent)["task_id"], timeout=5)
+
+
 # ── An agent's own connection is not you ─────────────────────────────────────
 
 
