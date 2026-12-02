@@ -197,6 +197,14 @@ def _trusted_elevated_hint(ctx: RpcContext, source_hint: dict[str, Any]) -> str 
     return None
 
 
+def _recognized_agent(ctx: RpcContext) -> bool:
+    """Whether the gateway recognizes this connection as an agent's (token, process,
+    window; not ``unbound``)."""
+    from agentos.gateway.agent_surface import recognized_agent
+
+    return recognized_agent(ctx) is not None
+
+
 def _operator_origin(ctx: RpcContext, source_hint: dict[str, Any]) -> OperatorOrigin | None:
     """The proved operator behind this ``sessions.send``, or ``None``.
 
@@ -1376,6 +1384,9 @@ async def _sessions_send_impl(
         if elevated_hint is not None:
             route_envelope.metadata["elevated"] = elevated_hint
         route_envelope.runtime_state.operator_origin = _operator_origin(ctx, source_hint)
+        # An agent's own connection may still run a console turn, but the chain it
+        # starts is not yours (``authority.operator_root``).
+        route_envelope.runtime_state.agent_connection = _recognized_agent(ctx)
     if authority is not None:
         from agentos.tools.authority import AUTHORITY_METADATA_KEY, authority_to_metadata
 

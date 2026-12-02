@@ -1114,3 +1114,138 @@ async def test_a_follow_up_from_another_agent_names_that_agent(team: Team) -> No
     )
     team.queue.resolve(row["id"], True, resolved_by="operator")
     await team.rig.task_runtime.wait(json.loads(sent)["task_id"], timeout=5)
+
+
+# ── An agent's own connection is not you ─────────────────────────────────────
+
+
+async def _rpc_send(team: Team, agent: Any) -> None:
+    """``sessions.send`` onto the console session over a connection with *agent* bound."""
+    from agentos.gateway.access import ConnectionSurface
+    from agentos.gateway.auth import AccessContext
+    from agentos.gateway.rpc import RpcContext, get_dispatcher
+
+    access = AccessContext(
+        surface=ConnectionSurface.CONTROL, admitted=True, credential_verified=True, agent=agent
+    )
+    ctx = RpcContext(conn_id="c-agent", access=access, config=team.rig.config)
+    ctx.session_manager = team.rig.sessions
+    ctx.task_runtime = team.rig.task_runtime
+    ctx.turn_runner = team.turns
+    res = await get_dispatcher().dispatch(
+        "r1", "sessions.send", {"key": PARENT_KEY, "message": "have researcher build it"}, ctx
+    )
+    assert res.ok, res.error
+
+
+@pytest.mark.parametrize("via", ["token", "process", "window"])
+async def test_a_sessions_send_from_an_agents_connection_starts_no_chain_of_yours(
+    team: Team, via: str
+) -> None:
+    from agentos.gateway.agent_surface import AgentBinding
+
+    team.turns.plans["main"] = spawn_agent("researcher")
+    team.turns.plans["researcher"] = spawn_harness()
+
+    await _rpc_send(team, AgentBinding(via=via, agent_id="main", session_key="agent:x:main"))
+
+    await team.settle(lambda: any(k.startswith("agent:researcher:") for k in team.turns.outcomes))
+    researcher = next(k for k in team.turns.outcomes if k.startswith("agent:researcher:"))
+    out = team.turns.outcomes[researcher]
+    assert out.startswith("ERROR: ACP_AGENT_NOT_ALLOWED") and "unattended" in out
+    assert team.harness.calls == []
+
+
+async def test_a_sessions_send_from_the_unbound_console_still_starts_your_chain(
+    team: Team,
+) -> None:
+    from agentos.gateway.agent_surface import AgentBinding
+
+    team.turns.plans["main"] = spawn_agent("researcher")
+    team.turns.plans["researcher"] = spawn_harness()
+
+    await _rpc_send(team, AgentBinding(via="unbound"))
+
+    row = await team.pending()
+    team.queue.resolve(row["id"], True, resolved_by="operator")
+    await team.settle(lambda: team.harness.decisions == ["allow_once"])
+
+
+# ── The root token stays in memory ───────────────────────────────────────────
+
+
+def test_one_turn_hands_the_same_ceiling_to_everything_it_starts() -> None:
+    """Two sends from one turn carry equal ceilings, so queued sends still merge."""
+    from agentos.tools.authority import authority_from_context, operator_root
+
+    ctx = ToolContext(
+        caller_kind=CallerKind.WEB,
+        interaction_mode=InteractionMode.INTERACTIVE,
+        agent_id="main",
+        session_key=PARENT_KEY,
+    )
+    assert operator_root(ctx) == "console"
+
+    first, second = authority_from_context(ctx), authority_from_context(ctx)
+    assert first is not None and first.root_token
+    assert first == second
+
+
+async def test_the_root_token_never_reaches_storage(team: Team) -> None:
+    from agentos.goals import GoalService, set_goal_service
+    from agentos.tools.authority import (
+        _ROOT_TOKENS,
+        AUTHORITY_METADATA_KEY,
+        authority_from_stored_metadata,
+        operator_root,
+        root_ref,
+    )
+    from agentos.tools.builtin.goal import goal
+
+    store = team.rig.task_runtime._storage
+
+    async def _never(*_a: Any, **_k: Any) -> Any:
+        return None
+
+    service = GoalService(store, judge=_never, send=_never, notify=_never, read_transcript=_never)
+    set_goal_service(service)
+    try:
+        researcher, _ = await _console_subagent(team)
+        row = await team.pending()
+        team.queue.resolve(row["id"], True, resolved_by="operator")
+        await team.settle(lambda: any("permission: allow_once" in w for w in team.main_wakes))
+        own = team.turns.contexts[researcher]
+        assert own.authority_ceiling is not None
+        token = own.authority_ceiling.root_token
+        assert token and token in _ROOT_TOKENS and operator_root(own) == "console"
+
+        token_ctx = current_tool_context.set(own)
+        try:
+            await goal(action="set", objective="ship it")
+        finally:
+            current_tool_context.reset(token_ctx)
+
+        dump = "\n".join([line async for line in store._conn.iterdump()])
+        assert token not in dump
+        assert root_ref(token) in dump  # what storage keeps instead
+        # The gateway reads its own stored ceiling back with the root while it runs.
+        saved = await service.get(researcher)
+        assert saved is not None and saved.origin_authority is not None
+        assert "root_token" not in saved.origin_authority
+        restored = authority_from_stored_metadata({AUTHORITY_METADATA_KEY: saved.origin_authority})
+        assert restored is not None and restored.root_token == token
+        # ...but the stored value means nothing as a token.
+        from agentos.tools.authority import authority_from_metadata
+
+        replayed = authority_from_metadata(
+            {AUTHORITY_METADATA_KEY: {"denied_tools": [], "root_token": root_ref(token)}}
+        )
+        forged = ToolContext(
+            caller_kind=CallerKind.SUBAGENT,
+            interaction_mode=InteractionMode.UNATTENDED,
+            session_key=researcher,
+            authority_ceiling=replayed,
+        )
+        assert operator_root(forged) is None
+    finally:
+        set_goal_service(None)

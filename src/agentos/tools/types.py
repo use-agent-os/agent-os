@@ -164,6 +164,10 @@ class ToolContext:
     scheduled_run: bool = False
     # Set only for a turn the operator started themself (see ``OperatorOrigin``).
     operator_origin: OperatorOrigin | None = None
+    # A console/CLI turn sent over a connection the gateway recognizes as an agent's
+    # (agent token, gateway-spawned process, open exec window): never a root of
+    # yours (``authority.operator_root``). Set only by the route.
+    agent_connection: bool = False
     # Your own direct message, with ``permissions.owner_dm_mode`` not "off": set only
     # by the route (``gateway.routing``); read through ``authority.owner_dm``.
     owner_dm: bool = False

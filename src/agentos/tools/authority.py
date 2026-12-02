@@ -31,11 +31,12 @@ elevation bounds and are not refused for the missing fields.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import secrets
 import threading
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any
 
 import structlog
@@ -331,54 +332,105 @@ CONSOLE_ROOT = "console"
 OWNER_DM_ROOT = "owner_dm"
 
 _ROOT_TOKENS_MAX = 16384
-#: root token -> the root of the turn whose ceiling carries it. In memory only: a
-#: token is unguessable, so one written into route metadata by anyone else matches
-#: nothing, and after a restart no derived work has a root.
-_ROOT_TOKENS: OrderedDict[str, str] = OrderedDict()
+
+
+@dataclass(frozen=True, slots=True)
+class _RootEntry:
+    root: str
+    ref: str
+    turn: tuple[str, str]
+
+
+#: root token -> the root of the turn whose ceiling carries it. The map is in memory
+#: and a token only ever travels inside in-memory route metadata: what the task ledger
+#: and the goal store keep is :func:`root_ref` (a hash), which the route reader
+#: ignores, so a value read from storage counts for nothing there. A token nobody
+#: issued matches nothing, and after a restart no derived work has a root.
+_ROOT_TOKENS: OrderedDict[str, _RootEntry] = OrderedDict()
+#: root_ref(token) -> token, for a stored ceiling read back by the gateway itself.
+_ROOT_REFS: dict[str, str] = {}
+#: (root, session) -> its token: one token per session and root, so two sends from
+#: the same chain carry equal ceilings (queued sends still merge).
+_TURN_TOKENS: dict[tuple[str, str], str] = {}
 _ROOT_TOKENS_LOCK = threading.Lock()
+
+
+def root_ref(token: str) -> str:
+    """The stored stand-in for root *token*: a hash, never usable as a token."""
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _root_of(token: str | None) -> str | None:
+    if not token:
+        return None
+    with _ROOT_TOKENS_LOCK:
+        entry = _ROOT_TOKENS.get(token)
+        if entry is None:
+            return None
+        _ROOT_TOKENS.move_to_end(token)
+        return entry.root
 
 
 def operator_root(ctx: ToolContext | None) -> str | None:
     """How *ctx*'s chain started, when you started it yourself; ``None`` otherwise.
 
-    :data:`CONSOLE_ROOT` for an interactive console, desktop or CLI turn that speaks
-    for the operator (:func:`operator_caller`), the same turn whose own harness prompts
-    already go to the approval queue. The browser console on loopback is ``unbound``
-    and has no ``operator_origin``, yet it is yours (``rpc_approvals.require_human``).
+    :data:`CONSOLE_ROOT` for an interactive console, desktop or CLI turn with no
+    ceiling, the same turn whose own harness prompts already go to the approval
+    queue. The browser console on loopback is ``unbound`` and has no
+    ``operator_origin``, yet it is yours (``rpc_approvals.require_human``). A
+    connection the gateway recognizes as an agent's (agent token, gateway-spawned
+    process, open exec window: ``ToolContext.agent_connection``) is not.
     :data:`OWNER_DM_ROOT` for your own direct message (:func:`owner_dm`). Work such a
-    turn starts (a subagent, its wakes, its own children) inherits the root through
-    the ceiling's ``root_token``, captured from that very turn: a turn a cron job, a
-    channel, an API request or any other caller queued on a subagent or a console
-    session carries that caller's ceiling, and no root. Nothing a model writes is read.
+    turn starts (a subagent, its wakes, its own children, a ``sessions_send``)
+    inherits the root through the ceiling's ``root_token``, captured from that very
+    turn: a turn a cron job, a channel, an API request, an agent's connection or any
+    other caller queued on a subagent or a console session carries that caller's
+    ceiling, and no root. Nothing a model writes is read.
     """
     if ctx is None or api_restricted(ctx) or ctx.scheduled_run:
         return None
     if owner_dm(ctx):
         return OWNER_DM_ROOT
-    if ctx.caller_kind in _OPERATOR_CALLERS:
-        if ctx.interaction_mode is InteractionMode.INTERACTIVE and operator_caller(ctx):
-            return CONSOLE_ROOT
-        return None
     ceiling = ctx.authority_ceiling
-    if ctx.caller_kind is CallerKind.SUBAGENT and ceiling is not None and ceiling.root_token:
-        with _ROOT_TOKENS_LOCK:
-            root = _ROOT_TOKENS.get(ceiling.root_token)
-            if root is not None:
-                _ROOT_TOKENS.move_to_end(ceiling.root_token)
-        return root
+    if ctx.caller_kind in _OPERATOR_CALLERS:
+        if ctx.interaction_mode is not InteractionMode.INTERACTIVE or ctx.agent_connection:
+            return None
+        if ceiling is None:
+            return CONSOLE_ROOT
+        return _root_of(ceiling.root_token)
+    if ctx.caller_kind is CallerKind.SUBAGENT and ceiling is not None:
+        return _root_of(ceiling.root_token)
     return None
 
 
 def _root_token_for(ctx: ToolContext) -> str | None:
-    """A fresh token standing for *ctx*'s root, or ``None`` when it has none."""
+    """The token standing for *ctx*'s root, or ``None`` when it has none.
+
+    Work under a ceiling passes the ceiling's own token on; a turn that is the root
+    itself gets one token per session (:data:`_TURN_TOKENS`).
+    """
     root = operator_root(ctx)
     if root is None:
         return None
-    token = secrets.token_hex(16)
+    ceiling = ctx.authority_ceiling
+    if ceiling is not None and ceiling.root_token:
+        return ceiling.root_token
+    turn = (root, ctx.session_key or "")
     with _ROOT_TOKENS_LOCK:
-        _ROOT_TOKENS[token] = root
+        token = _TURN_TOKENS.get(turn)
+        if token is not None and token in _ROOT_TOKENS:
+            _ROOT_TOKENS.move_to_end(token)
+            return token
+        token = secrets.token_hex(16)
+        entry = _RootEntry(root=root, ref=root_ref(token), turn=turn)
+        _ROOT_TOKENS[token] = entry
+        _ROOT_REFS[entry.ref] = token
+        _TURN_TOKENS[turn] = token
         while len(_ROOT_TOKENS) > _ROOT_TOKENS_MAX:
-            _ROOT_TOKENS.popitem(last=False)
+            old_token, old = _ROOT_TOKENS.popitem(last=False)
+            _ROOT_REFS.pop(old.ref, None)
+            if _TURN_TOKENS.get(old.turn) == old_token:
+                del _TURN_TOKENS[old.turn]
     return token
 
 
@@ -477,6 +529,56 @@ def authority_from_metadata(metadata: object) -> ToolAuthority | None:
     )
 
 
+def stored_authority_metadata(authority: ToolAuthority) -> dict[str, Any]:
+    """:func:`authority_to_metadata` as storage keeps it: the root token as its
+    :func:`root_ref`, never the token itself."""
+    data = authority_to_metadata(authority)
+    token = data.pop("root_token", None)
+    if isinstance(token, str) and token:
+        data["root_ref"] = root_ref(token)
+    return data
+
+
+def stored_metadata(metadata: Mapping[str, Any]) -> dict[str, Any]:
+    """Route *metadata* as the task ledger keeps it (:func:`stored_authority_metadata`).
+
+    A ``root_ref`` already in the route metadata is dropped: only a token this
+    gateway issued becomes one.
+    """
+    data = dict(metadata)
+    raw = data.get(AUTHORITY_METADATA_KEY)
+    if isinstance(raw, Mapping):
+        ceiling = {k: v for k, v in raw.items() if k not in ("root_token", "root_ref")}
+        token = raw.get("root_token")
+        if isinstance(token, str) and token:
+            ceiling["root_ref"] = root_ref(token)
+        data[AUTHORITY_METADATA_KEY] = ceiling
+    return data
+
+
+def authority_from_stored_metadata(metadata: object) -> ToolAuthority | None:
+    """:func:`authority_from_metadata` for a ceiling the gateway stored itself.
+
+    The task ledger and the goal store keep a ``root_ref``: while the token it
+    stands for is in memory, the ceiling gets it back; else (a restart, an
+    evicted token) it has no root. A raw ``root_token`` in storage counts for
+    nothing.
+    """
+    if not isinstance(metadata, Mapping):
+        return authority_from_metadata(metadata)
+    raw = metadata.get(AUTHORITY_METADATA_KEY)
+    if not isinstance(raw, Mapping):
+        return authority_from_metadata(metadata)
+    ceiling = {k: v for k, v in raw.items() if k not in ("root_token", "root_ref")}
+    ref = raw.get("root_ref")
+    if isinstance(ref, str) and ref:
+        with _ROOT_TOKENS_LOCK:
+            token = _ROOT_REFS.get(ref)
+        if token is not None:
+            ceiling["root_token"] = token
+    return authority_from_metadata({**metadata, AUTHORITY_METADATA_KEY: ceiling})
+
+
 def apply_authority_ceiling(ctx: ToolContext) -> ToolContext:
     """Clip *ctx*'s tool surface, elevation and confinement to its inherited ceiling.
 
@@ -512,6 +614,7 @@ __all__ = [
     "OWNER_DM_REQUESTER",
     "apply_authority_ceiling",
     "authority_from_context",
+    "authority_from_stored_metadata",
     "authority_from_metadata",
     "authority_restricted",
     "authority_to_metadata",
@@ -520,8 +623,11 @@ __all__ = [
     "narrow_authority",
     "operator_caller",
     "operator_root",
+    "root_ref",
     "owner_dm",
     "sandbox_required",
+    "stored_authority_metadata",
+    "stored_metadata",
     "sandbox_requirement_unmet",
     "turn_sandboxed",
 ]
