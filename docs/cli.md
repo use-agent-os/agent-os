@@ -2098,24 +2098,24 @@ delivery and failure destinations stay CLI/Web/RPC-only. See
 
 ### Letting a cron job run shell-based skills
 
-By default, cron jobs of kind `agent_turn` run elevated under the `bypass` mode
-(controlled globally by `permissions.cron_default_mode`). This allows them to
-run shell-based commands (like those in skills) without interactive approval prompts.
-That default applies to jobs you create. A job the in-agent `cron` tool creates
-from a chat channel (or any turn other than your own CLI/Web session) is stored
-with `elevated = "off"` and a `deny` list of the tools its creator lacked; see
+A cron job of kind `agent_turn` gets no shell (`exec_command`) and no file
+writes (`write_file`, `edit_file`) unless you give it elevation with
+`--elevated` (or `--elevated-mode`). `permissions.cron_default_mode` does not
+change that; see [`configuration.md`](configuration.md#permissions). An elevated
+job runs shell-based commands (like those in skills) with no approval prompt.
+A job the in-agent `cron` tool creates from a chat channel (or any turn other
+than your own CLI/Web session) is stored with `elevated = "off"` and a `deny`
+list of the tools its creator lacked; see
 [`tools-and-sandbox.md`](tools-and-sandbox.md#delegated-work-and-caller-authority).
 
-If you wish to opt out a job from elevated execution, pass `--no-elevated`:
-
 ```sh
-agentos cron add --every 6h --agent main --no-elevated \
+agentos cron add --every 6h --agent main --elevated \
   --name "LP check" --text "Use the senior-unilp-manager skill to review my LP positions"
-agentos cron list                       # the Elevated column shows the mode
-agentos cron update <job-id> --elevated-mode bypass
+agentos cron list                       # the Elevated column shows the mode; empty = none
+agentos cron update <job-id> --no-elevated
 ```
 
-Related flags: `--elevated` (which sets the job to explicitly run elevated), `--elevated-mode {bypass,full}`, and
+Related flags: `--no-elevated` (pins the job to `elevated = "off"`), `--elevated-mode {bypass,full}`, and
 `--tool-policy '<json>'` (`profile`, `allow`, `alsoAllow`, `deny` — can only
 narrow the cron baseline). `profile` must be one of `coding`, `full`,
 `memory_only`, `messaging`, `minimal`; omit the key to inherit rather than
@@ -2136,8 +2136,8 @@ secret) `cron add` and `cron update` fail with `cron.operator_required`, and so
 does any `cron update` of a job that already has one of them, except pausing it
 (`--disabled`), and any `cron update` that clears a job's explicit elevation (a job
 pinned to `--no-elevated`, sent `"elevated": null` or a `--tool-policy` without
-`elevated`), since the job would then run at `cron_default_mode`. Other edits of
-plain jobs are unaffected.
+`elevated`), since that check still counts such a job as running at
+`cron_default_mode`. Other edits of plain jobs are unaffected.
 
 In chat, the in-agent `cron` tool takes delegation and an `agent_id` (another
 configured agent, the chat equivalent of `--agent`) from your own direct message

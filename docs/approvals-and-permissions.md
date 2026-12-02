@@ -37,12 +37,11 @@ Practical meaning:
 
 For automation, prefer the narrowest profile that can complete the task.
 
-These profiles apply to interactive CLI and Web turns. For cron turns (unattended automation),
-the default elevated execution posture is controlled by `permissions.cron_default_mode` (which
-defaults to `bypass`). By default, cron jobs of kind `agent_turn` run elevated (under `bypass`),
-whereas other job kinds (like reminders and script runs) are never elevated. You can explicitly
-override this default for any individual job by passing `--no-elevated` (to opt out of elevation)
-or `--elevated-mode {bypass,full}` (to pick a specific mode) during job creation or update.
+These profiles apply to interactive CLI and Web turns. A cron job of kind `agent_turn`
+(unattended automation) gets no shell and no file writes unless you give that job elevation with
+`--elevated` or `--elevated-mode {bypass,full}` when you create or update it;
+`permissions.cron_default_mode` does not change that. Other job kinds (like reminders and script
+runs) are never elevated.
 See [`cli.md`](cli.md#letting-a-cron-job-run-shell-based-skills) for details and security
 implications. Starting subagents from a cron job is a separate, per-job opt-in (`--delegation`,
 off by default) that never raises the tools or elevation the job or its subagents get; see
@@ -190,8 +189,8 @@ recorded as started from your direct message and keeps the chat rules (not
 elevated, no scripts, no delegation, no other agent), however many hops on. For
 the same reason the chat cannot run, edit or remove a script, elevated or
 delegating job created on the console, nor run a console job that would run above
-its own reach (a plain console job runs at `cron_default_mode`); do that from the
-console.
+its own reach (that check counts a plain console job as running at
+`cron_default_mode`, although its run gets no shell); do that from the console.
 
 **Who can change it.** `setup_approvers` and `permissions.owner_dm_mode` are
 yours alone: an agent's config write, or a console that has not proved it is

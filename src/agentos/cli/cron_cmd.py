@@ -42,7 +42,9 @@ def _validate_concurrency(value: Any) -> str | None:
 
 
 _ELEVATED_HELP = (
-    "Let this job run shell-based skills unattended. Every time it fires, with "
+    "Let this job run shell-based skills unattended. Without it an agent_turn job "
+    "gets no shell and no file writes (permissions.cron_default_mode does not change "
+    "that); --no-elevated pins it so. Every time an elevated job fires, with "
     "nobody watching, the agent's shell commands run on this host as you, with "
     "no approval prompt and no sandbox. Anything the job reads from the network "
     "is one reasoning step away from that shell. Only use it for a job scoped to "

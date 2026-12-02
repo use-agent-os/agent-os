@@ -17,8 +17,9 @@ Design notes:
   action).
 * Capabilities are dropped via ``--cap-drop ALL`` and ``--new-session``
   detaches the controlling terminal to prevent ``TIOCSTI`` style escapes.
-* Output is captured in memory with an upper bound; excess bytes are
-  truncated and the ``truncated_*`` flags are set on the result.
+* Output is read while the command runs and at most 1 MiB per stream is
+  kept; the rest is counted, not held, the text ends with a truncation
+  marker and the ``truncated_*`` flags are set on the result.
 * Wall timeouts are enforced with :func:`asyncio.wait_for`; on expiry we
   terminate the process group so dangling grandchildren do not outlive the
   sandbox. If SIGTERM isn't observed within a small grace window we follow
@@ -35,13 +36,12 @@ import asyncio
 import logging
 import os
 import shutil
-import signal
 import sys
 import time
 from pathlib import Path
-from typing import Any, cast
 
 from agentos.sandbox.backend.base import Backend
+from agentos.sandbox.procio import collect, terminate_process_group
 from agentos.sandbox.types import (
     MountSpec,
     NetworkMode,
@@ -88,32 +88,70 @@ def _mount_args(spec: MountSpec) -> list[str]:
     return [flag, str(spec.host_path), str(spec.sandbox_path)]
 
 
-def _env_args(policy: SandboxPolicy, override_env: dict[str, str]) -> list[str]:
-    """Produce ``--setenv`` pairs for the allowlisted environment.
+#: Network settings a command needs to reach anything through a corporate
+#: proxy or with a private CA, passed under bubblewrap besides the policy
+#: allowlist. Upper- and lower-case spellings, as tools read either.
+NETWORK_ENV_NAMES: frozenset[str] = frozenset(
+    {
+        *(
+            spelling
+            for name in ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY")
+            for spelling in (name, name.lower())
+        ),
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "REQUESTS_CA_BUNDLE",
+        "NODE_EXTRA_CA_CERTS",
+    }
+)
 
-    Both inherited host values and caller-provided ``override_env`` keys are
-    filtered through ``policy.env_allowlist``. Previously overrides bypassed
-    the allowlist, which let callers reintroduce disallowed variables such as
-    ``SSH_AUTH_SOCK`` / ``AWS_SECRET_ACCESS_KEY`` / proxy settings — the
-    stated env-scrubbing guarantee depends on the override path being gated
-    too.
+
+def _passthrough(name: str) -> bool:
+    """Whether a skill declared *name* for passthrough in this session.
+
+    The same registry ``execute_code`` honours
+    (:func:`agentos.tools.env_passthrough.register_env_passthrough`): a hub
+    skill is refused AgentOS's own credentials there, so this cannot widen
+    past them.
     """
-    allowlist = set(policy.env_allowlist)
-    resolved: dict[str, str] = {}
-    for key in policy.env_allowlist:
-        value = os.environ.get(key)
-        if value is not None:
-            resolved[key] = value
+    from agentos.tools.env_passthrough import is_env_passthrough
+
+    return is_env_passthrough(name)
+
+
+def _child_env(policy: SandboxPolicy, override_env: dict[str, str]) -> dict[str, str]:
+    """Return the allowlisted environment the sandboxed child runs with.
+
+    A name gets through if it is on ``policy.env_allowlist``, is a proxy or
+    certificate setting (:data:`NETWORK_ENV_NAMES`), or a skill loaded in
+    this session declared it for passthrough. Everything else the gateway
+    holds -- provider API keys, ``SSH_AUTH_SOCK``, ``AWS_SECRET_ACCESS_KEY`` --
+    stays out. Both inherited host values and caller-provided
+    ``override_env`` keys are filtered the same way: previously overrides
+    bypassed the allowlist, and the env-scrubbing guarantee depends on the
+    override path being gated too.
+    """
+    allowlist = set(policy.env_allowlist) | NETWORK_ENV_NAMES
+
+    def allowed(key: str) -> bool:
+        return key in allowlist or _passthrough(key)
+
+    resolved = {key: value for key, value in os.environ.items() if allowed(key)}
     for key, value in override_env.items():
-        if key not in allowlist:
+        if not allowed(key):
             log.debug(
                 "sandbox.env_override_rejected: key=%s (not in allowlist)",
                 key,
             )
             continue
         resolved[key] = value
+    return resolved
+
+
+def _env_args(policy: SandboxPolicy, override_env: dict[str, str]) -> list[str]:
+    """Produce ``--setenv`` pairs for the allowlisted environment."""
     args: list[str] = []
-    for key, value in resolved.items():
+    for key, value in _child_env(policy, override_env).items():
         args.extend(["--setenv", key, value])
     return args
 
@@ -219,6 +257,18 @@ class BubblewrapBackend(Backend):
             )
 
         argv = build_bwrap_argv(request, binary=self._binary)
+        # bwrap hands its own environment to the child, and ``--setenv`` only
+        # adds to it, so the gateway's environment (provider keys included)
+        # used to reach the sandboxed command. Start bwrap itself with only
+        # the allowlist. ``env=`` rather than ``--clearenv``: the flag needs
+        # bwrap 0.5 and older LTS distros ship an older bwrap; the AppArmor
+        # profile newer Ubuntu puts on /usr/bin/bwrap attaches by path, so the
+        # environment does not affect it; and this also keeps secrets out of
+        # the unsandboxed bwrap process's own environ. The binary is
+        # resolved here, against the gateway's PATH, so the lookup does not
+        # depend on the reduced environment.
+        env = _child_env(request.policy, request.env)
+        argv[0] = shutil.which(argv[0]) or argv[0]
         log.info(
             "sandbox.bwrap_spawn: action=%s level=%s network=%s argv_len=%d",
             request.action_kind,
@@ -235,6 +285,7 @@ class BubblewrapBackend(Backend):
                 stdin=asyncio.subprocess.PIPE if request.stdin is not None else None,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                env=env,
                 start_new_session=True,
             )
         except FileNotFoundError as exc:
@@ -242,19 +293,19 @@ class BubblewrapBackend(Backend):
         except OSError as exc:
             raise SandboxBackendError(f"bwrap launch failed: {exc}") from exc
 
-        timed_out = False
-        try:
-            stdout_bytes, stderr_bytes = await asyncio.wait_for(
-                proc.communicate(input=request.stdin), timeout=wall
-            )
-        except TimeoutError:
-            timed_out = True
-            stdout_bytes, stderr_bytes = await _terminate_process_group(proc)
+        collected = await collect(
+            proc,
+            timeout=wall,
+            terminate=_terminate_process_group,
+            cap=_OUTPUT_BYTE_CAP,
+            stdin=request.stdin,
+        )
+        timed_out = collected.timed_out
 
         elapsed = time.monotonic() - started
 
-        stdout, trunc_out = _decode_capped(stdout_bytes)
-        stderr, trunc_err = _decode_capped(stderr_bytes)
+        stdout = collected.stdout.text_with_marker()
+        stderr = collected.stderr_with_notes()
 
         returncode = proc.returncode if proc.returncode is not None else -1
         return SandboxResult(
@@ -264,61 +315,14 @@ class BubblewrapBackend(Backend):
             wall_time_s=elapsed,
             backend_used=self.name,
             policy_used=request.policy.summary(),
-            truncated_stdout=trunc_out,
-            truncated_stderr=trunc_err,
+            truncated_stdout=collected.stdout.truncated,
+            truncated_stderr=collected.stderr.truncated,
             timed_out=timed_out,
         )
 
 
-def _decode_capped(raw: bytes | None) -> tuple[str, bool]:
-    if not raw:
-        return "", False
-    if len(raw) <= _OUTPUT_BYTE_CAP:
-        return raw.decode("utf-8", errors="replace"), False
-    return raw[:_OUTPUT_BYTE_CAP].decode("utf-8", errors="replace"), True
-
-
-async def _terminate_process_group(
-    proc: asyncio.subprocess.Process,
-) -> tuple[bytes, bytes]:
-    """Best-effort process-group cleanup after a wall-timeout.
-
-    We can't ``communicate`` a second time once the outer ``wait_for`` was
-    cancelled, so we signal the group and then gather whatever the transport
-    buffered. If SIGTERM doesn't clear the group we escalate to SIGKILL.
-    """
-    pid = proc.pid
-    os_mod = cast(Any, os)
-    signal_mod = cast(Any, signal)
-    try:
-        os_mod.killpg(pid, signal_mod.SIGTERM)
-    except (ProcessLookupError, PermissionError):
-        pass
-    try:
-        await asyncio.wait_for(proc.wait(), timeout=_TERMINATE_GRACE_S)
-    except TimeoutError:
-        try:
-            os_mod.killpg(pid, signal_mod.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
-        try:
-            await proc.wait()
-        except ProcessLookupError:
-            pass
-
-    stdout = b""
-    stderr = b""
-    if proc.stdout is not None:
-        try:
-            stdout = await proc.stdout.read()
-        except Exception:  # noqa: BLE001 — best effort after kill
-            stdout = b""
-    if proc.stderr is not None:
-        try:
-            stderr = await proc.stderr.read()
-        except Exception:  # noqa: BLE001 — best effort after kill
-            stderr = b""
-    return stdout, stderr
+async def _terminate_process_group(proc: asyncio.subprocess.Process) -> None:
+    await terminate_process_group(proc, grace=_TERMINATE_GRACE_S)
 
 
 __all__ = ["BubblewrapBackend", "build_bwrap_argv"]

@@ -8,6 +8,10 @@ describe('hasProviderMark', () => {
     }
   })
 
+  it('bundles a brand mark for the OpenCode ACP harness', () => {
+    expect(hasProviderMark('opencode')).toBe(true)
+  })
+
   it('leaves unknown ids to the monogram', () => {
     expect(hasProviderMark('acme-llm')).toBe(false)
   })

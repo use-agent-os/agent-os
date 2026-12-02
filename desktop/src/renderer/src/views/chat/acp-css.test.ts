@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { buildHarnessBadge } from '@/views/chat/transcript/acp'
 
 const css = readFileSync('src/renderer/src/views/chat/acp.css', 'utf8')
 const chatView = readFileSync('src/renderer/src/views/chat/ChatView.tsx', 'utf8')
@@ -36,6 +37,21 @@ describe('desktop ACP skin', () => {
     for (const source of [chatView, bar]) {
       expect(source).not.toMatch(/frontend\/src\/views\/chat\/[\w-]+\.css/)
       expect(source).not.toMatch(/@\/views\/chat\/[\w-]+\.css/)
+    }
+  })
+
+  it('shows the OpenCode logo instead of the transcript badge monogram', () => {
+    const style = document.createElement('style')
+    style.textContent = css
+    const badge = buildHarnessBadge('opencode', 'OpenCode')
+    document.head.append(style)
+    document.body.append(badge)
+    try {
+      expect(getComputedStyle(badge).backgroundImage).toContain('opencode.png')
+      expect(badge.firstElementChild).not.toBeVisible()
+    } finally {
+      badge.remove()
+      style.remove()
     }
   })
 

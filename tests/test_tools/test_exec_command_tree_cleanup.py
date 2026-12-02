@@ -462,7 +462,9 @@ async def test_an_ordinary_exception_still_returns_an_error_string(
     async def boom(*args: Any, **kwargs: Any) -> Any:
         raise RuntimeError("no shell today")
 
-    monkeypatch.setattr(asyncio, "create_subprocess_shell", boom)
+    # The host shell starts through _spawn_host_shell (create_subprocess_shell,
+    # or create_subprocess_exec under the Linux subreaper wrapper).
+    monkeypatch.setattr(shell, "_spawn_host_shell", boom)
 
     result = await shell.exec_command("echo hi", timeout=5)
 

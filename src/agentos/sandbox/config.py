@@ -86,6 +86,14 @@ class SandboxSettings(BaseSettings):
     memory_mb: int = 1024
     wall_seconds: int = 60
 
+    #: Linux, host ``exec_command`` (sandbox off or overridden): stop every
+    #: process the command left running at command end, including what it
+    #: detached with ``setsid`` (``agentos/sandbox/subreaper.py``). Off by
+    #: default: build servers and services dev tools daemonise on purpose (a
+    #: Bazel or Gradle server, ``pg_ctl start``, ``tmux new -d``) are exactly
+    #: what it stops.
+    reap_detached: bool = False
+
     @model_validator(mode="after")
     def _check_legacy_level(self) -> SandboxSettings:
         """Prevent the DISABLED level from leaking in through default config.

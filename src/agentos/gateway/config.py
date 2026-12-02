@@ -323,6 +323,11 @@ class PermissionsConfig(BaseModel):
     ``"on"`` runs host commands and asks with Approve / Deny buttons in the chat for each
     warned one, ``"bypass"`` runs warned commands without asking, ``"off"`` treats that
     direct message like any other sender's (unattended, no elevation).
+
+    ``cron_default_mode`` elevates no scheduled run: the gateway's task-runtime turn
+    path never applies it, so an ``agent_turn`` job without its own ``elevated`` gets
+    no shell. It stays accepted so existing configs load, and the cron authority
+    checks still count such a job as running at this mode.
     """
 
     model_config = ConfigDict(extra="forbid")

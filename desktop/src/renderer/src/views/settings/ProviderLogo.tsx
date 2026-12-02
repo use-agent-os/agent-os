@@ -10,6 +10,7 @@ import qianfan from '~/assets/providers/qianfan.svg?raw'
 import volcengine from '~/assets/providers/volcengine.svg?raw'
 import zhipu from '~/assets/providers/zhipu.svg?raw'
 import opencap from '~/assets/providers/opencap.jpg'
+import opencode from '~/assets/providers/opencode.png'
 import surplus from '~/assets/providers/surplus.png'
 import bankr from '@/assets/bankr-symbol.svg'
 import { Plug } from 'lucide-react'
@@ -44,6 +45,7 @@ const MARKS: Record<string, string> = {
 const RASTER: Record<string, { src: string; bleed?: boolean }> = {
   bankr: { src: bankr, bleed: true },
   opencap: { src: opencap, bleed: true },
+  opencode: { src: opencode, bleed: true },
   surplus: { src: surplus },
 }
 

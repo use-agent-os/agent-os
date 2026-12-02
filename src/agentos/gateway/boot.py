@@ -3810,7 +3810,7 @@ async def start_gateway_server(
             channel_manager_ref=lambda: _cm_holder[0],
             ws_emitter=_cron_ws_emitter,
             session_forwarder=_session_forwarder,
-            job_serializer=lambda job: _job_to_wire(job, config),
+            job_serializer=_job_to_wire,
             on_chat_delivered=_activation_ping_hook(config),
         )
         # cron.run.finished goes out once the run and the job's health are on

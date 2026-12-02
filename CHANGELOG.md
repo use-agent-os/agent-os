@@ -70,6 +70,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   7, 14 and 30 day ranges show exact figures and a spend-by-day chart. Usage from
   before the upgrade has no per-call times and is labelled as such, not spread over
   days ([#3868](https://github.com/use-agent-os/agent-os/issues/3868)).
+- **`[sandbox] reap_detached` (default `false`): on Linux, stop what a host
+  `exec_command` detached with `setsid` when the command ends
+  ([#4160](https://github.com/use-agent-os/agent-os/issues/4160)).** The process-group
+  kill at command end misses anything that left the group: 50 of 50
+  `(setsid sleep 60 &)` children outlive the command. With the setting on, the host
+  shell runs under a small wrapper (`agentos/sandbox/subreaper.py`) that makes itself
+  the child subreaper, so orphans are re-parented to it, and stops every descendant
+  (`SIGTERM`, then `SIGKILL`) when the command ends, times out or is cancelled: 0 of 50
+  survive, and the result ends with `[N leftover process(es) stopped at command end …]`.
+  The exit code, environment and signal dispositions are the command's own; each host
+  command costs about 11 ms more. Off by default, and with it off the host shell runs
+  exactly as before, because build servers and services dev tools daemonise on purpose
+  (Bazel and Gradle servers, `pg_ctl start`, `redis-server --daemonize yes`, `pm2`,
+  `tmux new -d`, `ssh-agent`) are what it stops. Owner-only; see
+  [Tools and sandbox](docs/tools-and-sandbox.md#timeouts-and-leftover-processes).
 
 ### Changed
 - **An unattended ACP spawn that would fail on its first edit is refused up front.**
@@ -101,6 +116,53 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   ([#4159](https://github.com/use-agent-os/agent-os/issues/4159)).
 
 ### Fixed
+- **A scheduled agent turn gets no shell unless you elevate the job, and the docs
+  now say so ([#4170](https://github.com/use-agent-os/agent-os/issues/4170)).** The
+  docs, `agentos cron list` and the in-agent `cron` tool said an `agent_turn` job with
+  no elevation of its own ran at `permissions.cron_default_mode` (`bypass` by
+  default). It never did: the gateway runs every scheduled turn through a path that
+  does not apply that setting, so such a job had no `exec_command`, `write_file` or
+  `edit_file`. That stays as it is, so no existing job gains a shell. `cron list`'s
+  Elevated column (`effectiveElevated` in `cron.list`) and the `cron` tool's `list` /
+  `get` now show only the job's own elevation (empty for a plain job). To give a job a
+  shell, run `agentos cron update <id> --elevated`. `cron_default_mode` is still
+  accepted in config; it elevates no run, and the checks on who may run or edit a
+  plain job still count it as that job's elevation, so they are as strict as before.
+- **A bubblewrap-sandboxed command no longer inherits the gateway's environment
+  ([#4160](https://github.com/use-agent-os/agent-os/issues/4160)).** bwrap was started
+  with the gateway's full environment and passes it on, so provider API keys and every
+  other variable reached the sandboxed command; `--setenv` only added the allowlist on
+  top. bwrap now starts with the allowlist only (`PATH`, `HOME`, `LANG`, `LC_ALL`,
+  `TERM`, `SHELL`, `USER`, `LOGNAME`, `HOSTNAME`, `PWD`), plus the proxy and certificate
+  settings (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY`, lower-case too,
+  `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`) and the
+  names a skill loaded in the session declared for passthrough. A command that relied on
+  another variable under bubblewrap (`GITHUB_TOKEN`, `GOPATH`, `CARGO_HOME`,
+  `RUSTUP_HOME`, `JAVA_HOME`, `NODE_OPTIONS`, `VIRTUAL_ENV`, `TMPDIR`, `XDG_*`, …) no
+  longer sees it. Seatbelt already started the command with the plain allowlist.
+- **An `execute_code` timeout returns on time and stops what the script started
+  ([#4160](https://github.com/use-agent-os/agent-os/issues/4160)).** A timeout killed
+  only the interpreter, then waited for its output pipes, which a grandchild still held:
+  a 2 s timeout with a 60 s grandchild returned after 60 s, and the grandchild kept
+  running. On the host (sandbox off, or the re-run after an approved sandbox denial) the
+  interpreter now leads a process group of its own; a timeout or a cancelled call kills
+  the group (`SIGTERM`, then `SIGKILL`; `taskkill /T /F` on Windows) and stops reading
+  output 0.25 s later. The same case now returns in about 2.1 s with no survivor, and the
+  result keeps what the script printed before the timeout. A script that finishes while
+  a child it started still holds its output returns with its own exit status about 0.25 s
+  after it exits (it used to wait for the child) and says its output may be incomplete.
+- **Command output is capped while it is read
+  ([#4160](https://github.com/use-agent-os/agent-os/issues/4160)).** `exec_command` on the
+  host read the command's whole output back (28 MiB of output came back whole and grew
+  the gateway by about 56 MB); `execute_code` and the bubblewrap and seatbelt backends
+  read whole pipes and cut afterwards. Each now keeps at most its cap and only counts the
+  rest: 1 MiB for host `exec_command` (new; it had none), 1 MiB per stream for the
+  backends, about 200 KB per stream for `execute_code` before its 50,000-character cut. Cut
+  output ends with `[output truncated: kept the first N bytes, M more not shown]`, also
+  where `execute_code` used to cut silently. The same flood now grows the gateway by under
+  3 MB. Secrets are masked before the cut, so one that straddles it is masked whole. The host re-run after an approved sandbox denial now goes through the same
+  path as host `exec_command`, so it gets the cap, the cancellation cleanup, and no
+  longer waits on pipes a leftover process holds.
 - **Your chat gets a subagent's result once, also when it ends before its parent yields
   ([#4149](https://github.com/use-agent-os/agent-os/issues/4149)).** A subagent that
   ended while the turn that started it was still running (it failed at once, or the

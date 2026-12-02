@@ -235,9 +235,18 @@ that started the gateway exported it and that value wins over the file.
 Shell commands inherit most of that environment, so `gh`, `aws` and friends
 work as they do in your own shell. The gateway token and the sandbox guard
 switches are withheld; `AGENTOS_STRIP_PROVIDER_ENV=1` withholds AgentOS's
-provider keys too. `execute_code` is the opposite — it forwards a small fixed
-allowlist, and a skill reaches its own key there by declaring
-`metadata.agentos.requires.env: [NAME]`, which is added for the session that
+provider keys too. Under the bubblewrap sandbox a command sees only the
+sandbox allowlist (`PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `SHELL`, `USER`,
+`LOGNAME`, `HOSTNAME`, `PWD`), proxy and CA settings (`HTTP(S)_PROXY`,
+`NO_PROXY`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, …) and the names a loaded
+skill declared. Command output is capped while it is read (host
+`exec_command`: first 1 MiB; a cut result ends with `[output truncated: …]`),
+so send large output to a file. What a command leaves running in its process
+group stops when it returns; use `background_process` for servers. A process
+it detached with `setsid` keeps running unless `[sandbox] reap_detached` is
+on (Linux). `execute_code` is the
+opposite — it forwards a small fixed allowlist, and a skill reaches its own
+key there by declaring `metadata.agentos.requires.env: [NAME]`, which is added for the session that
 loaded the skill. Prefer that, or `$NAME` in a shell command, over pasting a
 key into a payload: outbound tools refuse credential *material* (private keys,
 `sk-ant-…`/`ghp_…`/`AKIA…` provider keys, DSN passwords), and command output is
@@ -260,8 +269,8 @@ Main `agentos.toml` sections (full commented reference:
 | `[memory]` | memory source and embedding model, `[memory.nudge]` (memory review every `interval` user turns, and with `before_compaction` (default true) once more before a proactive or manual compaction of a private chat, bounded by `timeout_seconds`; skipped when the compaction would summarise nothing and for compactions forced by a full context); `recall_timeout_seconds` (default 1.5) is the hard deadline for an external `[memory.provider]` recall and for the proactive-recall trigger search: a late recall does not hold the turn, it finishes in the background and stands in on the next turn if that one is late too; `[memory.recall]` proactive recall before each interactive turn (`enabled` true, `mode` `escalate` \| `always` \| `off`, `trigger_min_score` 0.65, `trigger_max_hits` 3, `max_injected_chars` 1800, `deep_timeout_seconds` 8, `deep_max_summary_chars` 400, `deep_max_results` 6, `provider`/`model` for the deep-recall call; empty inherits the session's chat model (pinned session model > agent model > router hold > `[llm]`) with thinking off; `AGENTOS_MEMORY_RECALL_MODEL` / `[auxiliary.tasks.memory_recall]` override); inspect or pause per session with `agentos memory recall status\|pause\|resume --session <key>` |
 | `[acp]` | external coding harnesses over ACP: `enabled` (default true), `default_agent` (`claude`), `allowed_agents` (`["*"]`), `permission_mode` (`ask` approval queue \| `approve-reads` \| `approve-all` \| `deny-all`), `agent_permission_modes` (per agent id, the mode of the harnesses that agent spawns, for every chain running as it; owner-only; each harness turn runs under the strictest of its spawn mode and the live modes of its agent and the sending agent, so removing an entry reaches existing sessions; gateway-wide `deny-all` overrides every entry; an `approve-all` agent must spawn with `worktree=true` or into `allowed_cwds`, which sets where the harness starts, not a boundary); a `harness_mode` that may stop the harness asking (`acceptEdits`, `bypassPermissions`, `full-access`, `yolo`, unknown ones) needs `approve-all` (`ACP_HARNESS_MODE_NOT_ALLOWED`), `non_interactive_permissions` (`fail` \| `deny`), `approval_timeout_s` (900), `turn_timeout_s` (0 = none), `max_concurrent` (8), `state_dir` (default `<state>/acp`), `isolate_codex_home` (true), `install_missing_adapters` (true; allows the `npx -y`/`uvx` adapter download), `stream_delivery` (`live` default, text streams into the child session \| `final_only`), `[acp.agents.<id>]` `command`/`args`/`env` (launch override or a new harness id). Restart the gateway after changes. See docs/acp-agents.md |
 | `[[bindings]]` | route inbound channel messages to agents: `agent_id`, optional `comment`, `[bindings.match]` `channel` (entry type, required), `account` (entry name; unset = every entry of the type), `peer_kind` (`group`\|`direct`) + `peer_id`, `guild_id` (Discord), `team_id` (Slack). Most specific wins, then config order; unmatched = entry `agent_id`. An unknown/disabled agent is a doctor warning, not an error. A chat moved to another agent starts a new session. Restart the gateway after changes. See docs/agents.md#routing |
-| `[sandbox]` | `sandbox`, `default_level` (DISABLED/STANDARD/STRICT/LOCKED), `backend`, network/mounts |
-| `[permissions]` | `default_mode` = `off` \| `on` \| `bypass` \| `full` (pair with `agentos sandbox …`); `cron_default_mode` = `off` \| `bypass` \| `full` (default `bypass`); `owner_dm_mode` = `off` \| `on` \| `bypass` (default `on`): the owner's own Telegram/Slack/Discord DM (a sender in that channel entry's `setup_approvers`) runs interactive at that elevation (never above `default_mode`), so a warned command asks with Approve / Deny buttons in the chat (plus "Allow for this session", which sets that chat session to `bypass`; `/permissions` in that DM sets the session's mode too); `off` = unattended like any other chat. Owner-only: agent and unproved-console config writes are refused |
+| `[sandbox]` | `sandbox`, `default_level` (DISABLED/STANDARD/STRICT/LOCKED), `backend`, network/mounts; `reap_detached` (default `false`, Linux host `exec_command`): stop everything a command left running, including what it detached with `setsid`, at command end — off so build daemons and `pg_ctl start`-style services survive. Owner-only, restart to apply |
+| `[permissions]` | `default_mode` = `off` \| `on` \| `bypass` \| `full` (pair with `agentos sandbox …`); `cron_default_mode` = `off` \| `bypass` \| `full` (default `bypass`; elevates no run: an `agent_turn` job gets a shell only with `cron add/update --elevated`); `owner_dm_mode` = `off` \| `on` \| `bypass` (default `on`): the owner's own Telegram/Slack/Discord DM (a sender in that channel entry's `setup_approvers`) runs interactive at that elevation (never above `default_mode`), so a warned command asks with Approve / Deny buttons in the chat (plus "Allow for this session", which sets that chat session to `bypass`; `/permissions` in that DM sets the session's mode too); `off` = unattended like any other chat. Owner-only: agent and unproved-console config writes are refused |
 | `[scheduler]` | `startup_agent_delay_seconds` (default 120; 0 = none): agent jobs missed while the gateway was down wait this long after boot; reminders and script jobs catch up at once (at most 5, staggered over 10 s). Restart the gateway after changes |
 | `[auth]` | gateway admission: `mode` (`none` on loopback, `token`, or `trusted-proxy` behind an authenticating reverse proxy), `token`, `trusted_proxy` (proxy IPs or CIDR blocks; `X-Forwarded-For` is read only from them, right to left); `[auth.rate_limit]` throttles wrong tokens per client address, whatever its `Origin` (`enabled`, `max_failures` 10, `window_seconds` 60, `lockout_seconds` 300, `exempt_loopback` true — loopback is only slowed down, except browser attempts, which have their own lockable budget): a locked-out client gets HTTP 429 + `Retry-After`, or `UNAUTHORIZED` with `details.code = "AUTH_RATE_LIMITED"` on the WebSocket |
 | `[gateway]` | `bind` (`loopback` \| `lan` = 0.0.0.0, token required \| `tailnet` = `tailscale ip -4` address + 127.0.0.1, never a wildcard \| `custom` = `host`; unset = `host` decides), `public_origin` (the https origin a public console is opened at; required before the Control UI starts on a public address), `config_reload` (default true: edits to the active config file apply live, restart-only keys are reported as pending; changes to the owner-only settings — `trading`, `hooks`, `tools`, `permissions`, `sandbox`, `auth`, `safety`, `workspace_dir`, `workspace_strict`, `acp.permission_mode`, `acp.agent_permission_modes`, `acp.non_interactive_permissions`, plus `gateway_control`, `mcp`, the ACP launch settings, `skills.install_policy`, the browser binary/CDP settings, `cors`, `control_ui.allowed_origins`, `gateway.bind`/`public_origin`/`http`, `state_dir`, `observability.otlp_*`, `observability.activation_ping` — are *held*, never applied from a file edit alone and not by a restart either (boot runs on the values approved in `~/.agentos/config-approval.toml`), until the user runs `agentos config reload`; `agentos doctor` lists them); `[gateway.http]` `chat_completions` (default false; restart to turn on if it was off at startup) serves OpenAI-compatible `GET /v1/models` and non-streaming `POST /v1/chat/completions`, where `model` is `agentos` or `agentos/<agent_id>` and the gateway token runs any agent's turns — refused with `auth.mode = "none"` unless loopback with no `public_origin`; `max_body_bytes` (20 MiB), `read_timeout_s` (60), `max_concurrent_completions` (8 in flight and 8 bodies uploading, then 429); the OpenAI `user` field maps to a session keyed with the secret in `<state_dir>/openai-user-key`; owner-only, see docs/http-api.md#openai-compatible-endpoints |
@@ -952,7 +961,7 @@ the `add` result names `agent_id` and `delegation`); elevation only
 has no shell and a warned command is refused; a session's `/permissions` grant never raises it);
 scripts stay console-only, `tool_policy.requester`
 is never accepted from a chat, and that DM runs a console job only if it would not run above the
-DM's own reach (a plain one runs at `cron_default_mode`). A turn that DM only
+DM's own reach (this check counts a plain one as running at `cron_default_mode`). A turn that DM only
 queued, woke or spawned keeps the chat rules, and nobody else may pass `agent_id`.
 It is the owner's setting: an agent's config write cannot change it. `agentos doctor` flags an
 approver the channel does not admit. Apps decide with `setup.proposals.list|get|approve|deny`
@@ -1113,16 +1122,16 @@ agentos cron output <id> [--run <run-id>] [--json]
 agentos cron add --every 10m --job-kind agent_turn --script watch_rss.py \
   --script-arg --url --script-arg https://example.com/feed.xml \
   --text "Summarize anything urgent."
-# Cron turns run elevated by default (cron_default_mode="bypass"): an agent-turn
-# job CAN run shell-based skills unattended, with no approval prompt, no sandbox,
-# host shell as the user. --no-elevated opts one job out of that, running it
-# read-only instead. See docs/cli.md before suggesting either. Jobs the in-agent
+# An agent-turn job gets no shell and no file writes unless it has --elevated
+# (cron_default_mode does not change that). With --elevated it CAN run shell-based
+# skills unattended, with no approval prompt, no sandbox, host shell as the user;
+# --no-elevated pins a job off. See docs/cli.md before suggesting either. Jobs the in-agent
 # cron tool creates from a chat are stored elevated=off and are never elevated,
 # except from the owner's own DM with owner_dm_mode="bypass" (capped at bypass).
 # The owner's own DM may also give the cron tool tool_policy.delegation and
 # agent_id (e.g. agent_id="cmo" for "every morning the CMO plans content"); scripts
 # stay console-only. See docs/scheduling.md#schedule-a-team-job-from-your-own-direct-message.
-agentos cron add --every 6h --agent main --no-elevated --name "LP check" --text "..."
+agentos cron add --every 6h --agent main --elevated --name "LP check" --text "..."
 # A cron turn cannot start subagents unless the job has --delegation (agent_turn
 # only, off by default, owner-only: not settable from a chat other than the
 # owner's own DM, and refused from an agent's shell with cron.operator_required). The turn then gets
