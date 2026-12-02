@@ -719,11 +719,10 @@ security_grading = false
 # with the sandbox section.
 default_mode = "bypass"                 # off | on | bypass | full
 
-# Default elevation posture for unattended cron turns (agent_turn jobs only;
-# reminders, script jobs, and system events are never elevated). Separate
-# from default_mode above, which only governs interactive Control turns.
-# "bypass" lets a scheduled job run shell-based skills with no approval
-# prompt; override per-job with `--no-elevated` or `--elevated-mode`.
+# Elevates no scheduled run: an agent_turn job gets no shell and no file
+# writes unless you give that job `--elevated` (or `--elevated-mode`).
+# Still accepted; the checks on who may run or edit a job with no elevation
+# of its own count it as running at this mode.
 # See docs/cli.md#letting-a-cron-job-run-shell-based-skills.
 cron_default_mode = "bypass"            # off | bypass | full
 

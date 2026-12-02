@@ -446,11 +446,12 @@ def _policy_globs(tool_policy: dict[str, Any]) -> list[str]:
 def _creator_authority_policy(tool_policy: Any, ctx: Any) -> dict[str, Any]:
     """The policy an agent_turn job created or edited by a non-operator carries.
 
-    A job runs unattended later, resolved against ``cron_default_mode`` --
-    ``bypass`` by default, which offers exec_command with no approval and no
-    sandbox. Work a chat (or any non-operator turn) schedules must not run
-    with more than that turn had, so elevation is pinned off and every tool
-    the creator could not use is denied to the job as well.
+    A job runs unattended later. Without its own elevation its run gets no
+    shell (the gateway's turn path never applies ``cron_default_mode``), but
+    the pin keeps it that way: work a chat (or any non-operator turn)
+    schedules must not run with more than that turn had, so elevation is
+    pinned off and every tool the creator could not use is denied to the job
+    as well.
     """
     from agentos.tools.authority import authority_from_context
     from agentos.tools.types import CRON_ELEVATED_ALLOW
@@ -656,7 +657,6 @@ def _cron_job_view(job: Any) -> dict[str, Any]:
     source rather than guessing at defaults.
     """
     from agentos.permissions import (
-        configured_cron_default_elevated,
         cron_tool_policy_delegation,
         cron_tool_policy_elevated,
         cron_tool_policy_owner_dm,
@@ -692,16 +692,8 @@ def _cron_job_view(job: Any) -> dict[str, Any]:
         "created_from": str(getattr(job, "creator_session_key", "") or ""),
         "next_run_at": next_run_at.isoformat() if next_run_at is not None else "",
         "last_run_at": last_run_at.isoformat() if last_run_at is not None else "",
-        "elevated": (
-            cron_tool_policy_elevated(job.tool_policy)
-            if isinstance(getattr(job, "tool_policy", None), dict) and "elevated" in job.tool_policy
-            else (
-                configured_cron_default_elevated(_gateway_config)
-                if getattr(job, "handler_key", None) == "agent_run"
-                else None
-            )
-        )
-        or "",
+        # Only the job's own elevation: cron_default_mode never reaches a run.
+        "elevated": cron_tool_policy_elevated(getattr(job, "tool_policy", None)) or "",
         "delegation": cron_tool_policy_delegation(getattr(job, "tool_policy", None)),
         # Created from your own direct message: capped at what it may do unattended.
         "from_your_dm": cron_tool_policy_owner_dm(getattr(job, "tool_policy", None)),
@@ -1382,8 +1374,8 @@ async def cron(
     # Your own direct message may ask for it only up to what it may do itself
     # with nobody there to approve (_check_owner_dm_elevation).
     # Note: This gate only blocks explicit per-job tool_policy.elevated requests.
-    # cron_default_mode would elevate an agent_turn job by default, so add and
-    # update pin non-operator jobs to elevated=off (_creator_authority_policy).
+    # A job without one runs unelevated; add and update still pin non-operator
+    # jobs to elevated=off (_creator_authority_policy) so that stays explicit.
     if cron_tool_policy_elevated(tool_policy):
         if not _operator_caller(ctx):
             _check_owner_dm_elevation(ctx, tool_policy)
@@ -1416,8 +1408,6 @@ async def cron(
         raise SafeToolError("scheduling a script requires an interactive CLI or Web caller")
 
     if action == "list":
-        from agentos.permissions import configured_cron_default_elevated
-
         jobs = [
             job for job in await sched.list_jobs() if _cron_job_agent_id(job) == current_agent_id
         ]
@@ -1434,17 +1424,7 @@ async def cron(
                 "status": j.status.value if hasattr(j.status, "value") else str(j.status),
                 "agent_id": _cron_job_agent_id(j),
                 "created_from": getattr(j, "creator_session_key", "") or "",
-                "elevated": (
-                    cron_tool_policy_elevated(j.tool_policy)
-                    if isinstance(getattr(j, "tool_policy", None), dict)
-                    and "elevated" in j.tool_policy
-                    else (
-                        configured_cron_default_elevated(_gateway_config)
-                        if getattr(j, "handler_key", None) == "agent_run"
-                        else None
-                    )
-                )
-                or "",
+                "elevated": cron_tool_policy_elevated(getattr(j, "tool_policy", None)) or "",
             }
             for j in jobs
         ]
