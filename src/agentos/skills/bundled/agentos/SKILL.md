@@ -966,6 +966,11 @@ several). A proposal's `requiresConsole` is true when only the console may decid
 agentos sessions list / show <id>
 agentos sessions export <id> --format md --output notes.md   # --format json|md; no --output writes <id>.md
 agentos sessions delete <id> -y
+# Every command that asks first (sessions/projects/agents delete, agents team create,
+# env get --reveal / unset, wallet remove, checkpoints restore, cron run|remove,
+# channels start|restart|logout, trade ... approve) never reads a piped answer: from a
+# script or your shell it exits 2 (CONFIRMATION_REQUIRED) unless you pass -y/--yes
+# (agents delete: -f; agents team create: --non-interactive), also with --json.
 # Label a session so it is findable later; --search matches the name.
 agentos sessions rename <id> "api-refactor"   # --clear drops the name
 agentos sessions list --search api-refactor

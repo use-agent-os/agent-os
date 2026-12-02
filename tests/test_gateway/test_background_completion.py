@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from agentos.engine.types import DoneEvent, TextDeltaEvent
-from agentos.gateway.background_completion import BackgroundCompletionManager
+from agentos.gateway.background_completion import WAKE_FAILED_NOTICE, BackgroundCompletionManager
 from agentos.gateway.boot import GatewayServer
 from agentos.gateway.routing import ReplyTarget, RouteEnvelope, SourceKind
 from agentos.session.models import AgentTaskStatus
@@ -331,7 +331,8 @@ async def test_parent_wake_uses_target_captured_before_parent_task_eviction() ->
 
 
 @pytest.mark.asyncio
-async def test_unrelated_post_watermark_assistant_text_is_not_applicable() -> None:
+async def test_unrelated_post_watermark_assistant_text_is_not_delivered() -> None:
+    """The wake turn streamed nothing: the chat gets the fixed notice, never other text."""
     events: list[tuple[str, dict[str, Any]]] = []
     runtime = _TaskRuntime()
     adapter = _Adapter()
@@ -359,8 +360,8 @@ async def test_unrelated_post_watermark_assistant_text_is_not_applicable() -> No
     runtime.synthesis_released.set()
     await _wait_until(lambda: any(event == "session.event.task_group.done" for event, _ in events))
 
-    assert adapter.sent == []
-    assert events[-1][1]["delivery_status"] == "not_applicable"
+    assert [message.content for message in adapter.sent] == [WAKE_FAILED_NOTICE]
+    assert events[-1][1]["delivery_status"] == "sent"
 
 
 @pytest.mark.asyncio

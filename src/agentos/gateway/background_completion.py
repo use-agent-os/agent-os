@@ -235,10 +235,30 @@ class BackgroundCompletionManager:
     async def emit_wake_dropped(
         self, parent_session_key: str, parent_task_id: str | None, reason: str
     ) -> None:
-        """The durable outbox gave up on this group's wake: report it failed."""
+        """The durable outbox gave up on this group's wake: report it failed.
+
+        The chat the parent answers in got no completion notice (the wake turn
+        was to answer it), so it is told, in fixed words, that no answer comes.
+        """
 
         if not parent_task_id:
             return
+        group_id = self.group_id(parent_session_key, parent_task_id)
+        parent = await _get_session(self._session_manager, parent_session_key)
+        # A subagent parent answers nobody's chat: it is reported to its own
+        # parent instead, whose answer is the one the chat gets.
+        if parent is not None and not getattr(parent, "spawned_by", None):
+            await self._deliver_channel_final(
+                group_id=group_id,
+                parent_session_key=parent_session_key,
+                content=WAKE_FAILED_NOTICE,
+                delivery_target=self._delivery_targets.get(group_id)
+                or _delivery_target_from_fields(
+                    channel_name=getattr(parent, "last_channel", None),
+                    channel_id=getattr(parent, "last_to", None),
+                    thread_id=getattr(parent, "last_thread_id", None),
+                ),
+            )
         await self._emit_terminal_failure(
             parent_session_key=parent_session_key,
             parent_task_id=parent_task_id,
@@ -483,10 +503,20 @@ class BackgroundCompletionManager:
             )
             return
 
+        answer = final_text()
+        if not answer:
+            # Succeeded with nothing to say: the chat got no completion notice
+            # either, so it would hear nothing at all.
+            log.info(
+                "background_completion.parent_wake_answered_nothing",
+                parent_session_key=parent_session_key,
+                parent_task_id=parent_task_id,
+                synthesis_task_id=synthesis_task_id,
+            )
         delivery = await self._deliver_channel_final(
             group_id=self.group_id(parent_session_key, parent_task_id),
             parent_session_key=parent_session_key,
-            content=final_text(),
+            content=answer or WAKE_FAILED_NOTICE,
             delivery_target=delivery_target,
         )
         payload = self._base_payload(

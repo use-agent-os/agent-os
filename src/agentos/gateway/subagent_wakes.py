@@ -249,8 +249,8 @@ class SubagentWakeOutbox:
                 updated_at=self._clock(),
             )
 
-    async def dropped(self, *, parent_session_key: str, reason: str) -> list[dict[str, Any]]:
-        """The parent's groups dropped for *reason*, oldest first."""
+    async def dropped(self, *, parent_session_key: str | None, reason: str) -> list[dict[str, Any]]:
+        """The parent's groups dropped for *reason*, oldest first (any parent's: ``None``)."""
 
         return list(
             await self._storage.list_subagent_wakes(

@@ -218,6 +218,10 @@ class SubagentCompletionEvent:
     #: The parent takes this child's result inside its own turn (a scheduled
     #: run): record the completion, never wake the parent's session for it.
     parent_collects: bool = False
+    #: The parent's conversation (``session_id``) when the child ended: a
+    #: report that lands after the parent's chat was reset is not written into
+    #: the new one. Not part of the payload.
+    parent_session_id: str | None = None
 
     def to_payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -1401,6 +1405,10 @@ class TaskRuntime:
             )
         if self._terminal_listener is None:
             return
+        if event.parent_session_id is None:
+            event = replace(
+                event, parent_session_id=await self._session_id_of(event.parent_session_key)
+            )
         try:
             await self._terminal_listener(event)
         except Exception:
@@ -2798,6 +2806,18 @@ class TaskRuntime:
                 exc_info=True,
             )
 
+    async def _session_id_of(self, session_key: str) -> str | None:
+        """The current conversation id of *session_key* (``None`` when unknown)."""
+        get_session = getattr(self._storage, "get_session", None)
+        if not callable(get_session):
+            return None
+        try:
+            row = await get_session(session_key)
+        except Exception:  # noqa: BLE001 - unknown: the report is written as before
+            return None
+        session_id = getattr(row, "session_id", None)
+        return session_id if isinstance(session_id, str) and session_id else None
+
     async def _notify_subagent_terminal(
         self,
         task: _RuntimeTask,
@@ -2824,6 +2844,7 @@ class TaskRuntime:
             error_message=error_message,
             cancel_source=task.cancel_source if status == AgentTaskStatus.CANCELLED else None,
             parent_collects=task.envelope.metadata.get(PARENT_COLLECTS_METADATA_KEY) is True,
+            parent_session_id=await self._session_id_of(parent_session_key),
         )
         try:
             await self._terminal_listener(event)
