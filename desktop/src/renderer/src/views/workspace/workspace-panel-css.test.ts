@@ -58,3 +58,26 @@ describe('workspace-panel.css: the header in the narrowest panel', () => {
     expect(rule('.wsp-scope__what', container('width < 520px'))).toMatch(/display:\s*none/)
   })
 })
+
+describe('the chat beside the panel while the gateway is not running', () => {
+  // In Chat mode the frame is a row: chat | separator | panel column. The
+  // offline block stands in for .chat-desktop there; without a flex basis it
+  // shrank to its text, "Waiting for the gateway" sat at the left edge, and the
+  // panel was pulled into the middle of the window with the right side empty.
+  const chat = readFileSync('src/renderer/src/views/chat/chat.css', 'utf8').replace(
+    /\/\*[\s\S]*?\*\//g,
+    '',
+  )
+
+  it('is a row, so the chat column must claim the width itself', () => {
+    expect(rule('.mode-body.wsp-frame', css)).toMatch(/flex-direction:\s*row/)
+  })
+
+  it('lets the offline block fill the row the way the connected chat does', () => {
+    const offline = rule('.chat-desktop-offline', chat)
+    expect(offline).toMatch(/flex:\s*1 1 auto/)
+    expect(offline).toMatch(/min-width:\s*0/)
+    expect(offline).toMatch(/align-items:\s*center/)
+    expect(offline).toMatch(/justify-content:\s*center/)
+  })
+})
