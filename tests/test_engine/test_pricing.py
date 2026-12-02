@@ -983,6 +983,47 @@ def test_concurrent_cold_lookups_share_one_fetch(monkeypatch: pytest.MonkeyPatch
     assert len(urls) == 1
 
 
+def _unparseable(*_args: object) -> object:
+    raise KeyError("pricing")
+
+
+def test_openrouter_refresh_that_raises_is_backed_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A payload the parser chokes on must not cost a request per lookup."""
+    monkeypatch.setenv("AGENTOS_OPENROUTER_LIVE_PRICING", "1")
+    urls: list[str] = []
+
+    def fetch(url: str) -> dict:
+        urls.append(url)
+        return _OPENROUTER_ENDPOINTS
+
+    monkeypatch.setattr(pricing, "_fetch_openrouter_json_sync", fetch)
+    monkeypatch.setattr(pricing, "_select_official_endpoint_price", _unparseable)
+
+    for _ in range(3):
+        lookup_price("vendor/cold-model")
+        wait_for_price_refreshes_for_tests()
+
+    assert len(urls) == 1
+
+
+def test_gateway_refresh_that_raises_is_backed_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGENTOS_OPENCAP_LIVE_PRICING", "1")
+    calls: list[str] = []
+
+    def fetch() -> dict[str, object]:
+        calls.append("opencap")
+        return _opencap_catalog_payload()
+
+    monkeypatch.setattr(pricing, "_fetch_opencap_catalog_sync", fetch)
+    monkeypatch.setattr(pricing, "_parse_opencap_prices", _unparseable)
+
+    for _ in range(3):
+        lookup_price("claude-opus-5", provider_id="opencap")
+        wait_for_price_refreshes_for_tests()
+
+    assert calls == ["opencap"]
+
+
 def test_refreshed_price_is_served_from_cache_afterwards(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

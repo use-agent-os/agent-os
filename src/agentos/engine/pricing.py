@@ -147,20 +147,25 @@ _LIVE_PRICE_MISS_AT: dict[str, float] = {}
 _REFRESH_INFLIGHT: dict[str, threading.Thread] = {}
 
 
-def _schedule_refresh(key: str, work: Callable[[], None]) -> bool:
+def _schedule_refresh(
+    key: str,
+    work: Callable[[], None],
+    on_error: Callable[[], None] | None = None,
+) -> bool:
     """Run ``work`` on a daemon thread unless a refresh for ``key`` is running.
 
     ``lookup_price`` is called on the gateway event loop (turn finish, router
     cost checks), so it must never wait on the network itself. It answers from
     the cache or the static table and hands the fetch to this helper. Returns
-    whether a new refresh was started.
+    whether a new refresh was started. ``on_error`` runs when ``work`` raises,
+    so the caller can record a miss and keep its retry backoff.
     """
     with _PRICE_LOCK:
         if key in _REFRESH_INFLIGHT:
             return False
         thread = threading.Thread(
             target=_run_refresh,
-            args=(key, work),
+            args=(key, work, on_error),
             name=f"agentos-pricing-{key}",
             daemon=True,
         )
@@ -180,11 +185,19 @@ def _refresh_in_flight(key: str) -> bool:
         return key in _REFRESH_INFLIGHT
 
 
-def _run_refresh(key: str, work: Callable[[], None]) -> None:
+def _run_refresh(
+    key: str,
+    work: Callable[[], None],
+    on_error: Callable[[], None] | None = None,
+) -> None:
     try:
         work()
     except Exception as exc:
         log.debug("pricing.refresh_failed", key=key, error=str(exc))
+        if on_error is not None:
+            # An unexpected payload that breaks parsing would otherwise leave
+            # no miss behind, and every lookup would start another request.
+            on_error()
     finally:
         with _PRICE_LOCK:
             _REFRESH_INFLIGHT.pop(key, None)
@@ -273,6 +286,10 @@ class _GatewayPriceCache:
         if prices:
             self.store(prices)
             return
+        self.record_miss()
+
+    def record_miss(self) -> None:
+        """Hold off further refreshes for the negative-cache TTL."""
         with _PRICE_LOCK:
             self._miss_at = time.monotonic()
 
@@ -835,9 +852,14 @@ def preload_prices(
 
 
 def _schedule_openrouter_refresh(model_id: str, base_url: str | None) -> None:
+    def record_miss() -> None:
+        with _PRICE_LOCK:
+            _LIVE_PRICE_MISS_AT[model_id.lower()] = time.monotonic()
+
     _schedule_refresh(
         f"openrouter:{model_id.lower()}",
         lambda: refresh_live_prices([model_id], base_url),
+        on_error=record_miss,
     )
 
 
@@ -869,7 +891,11 @@ def _lookup_price(
         # aged past the TTL; until it lands the static table answers.
         refresh_key = f"gateway:{normalized_provider}"
         if gateway.needs_refresh():
-            _schedule_refresh(refresh_key, _GATEWAY_PRICE_REFRESHERS[normalized_provider])
+            _schedule_refresh(
+                refresh_key,
+                _GATEWAY_PRICE_REFRESHERS[normalized_provider],
+                on_error=gateway.record_miss,
+            )
         # Checked before the cache read: a refresh that lands in between makes
         # the read a hit, never a premature warning.
         refreshing = _refresh_in_flight(refresh_key)
