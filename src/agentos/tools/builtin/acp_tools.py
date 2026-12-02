@@ -15,8 +15,9 @@ from typing import Any
 
 import structlog
 
+from agentos.tools.authority import unrooted_subagent
 from agentos.tools.registry import tool
-from agentos.tools.types import ToolError, current_tool_context
+from agentos.tools.types import CallerKind, ToolError, current_tool_context
 
 log = structlog.get_logger("agentos.tools.acp")
 
@@ -55,7 +56,9 @@ async def _authorized_session(session_key: str | None) -> Any:
 
     An agent may control ACP sessions it spawned or that belong to its own
     agent id; a caller without tool context (operator surfaces) may control
-    any.
+    any. A subagent (in a chain you started; no other has this tool) may
+    control only the harness sessions its own session or one it started
+    spawned, not every session of its agent.
     """
     if not session_key:
         raise ToolError("'session_key' is required for this action")
@@ -70,7 +73,13 @@ async def _authorized_session(session_key: str | None) -> Any:
     if origin.get("kind") != "acp":
         raise ToolError(f"Session '{session_key}' is not an ACP session")
     ctx = current_tool_context.get()
-    if ctx is not None and ctx.session_key:
+    if ctx is not None and ctx.caller_kind is CallerKind.SUBAGENT:
+        if not await _in_own_chain(mgr, ctx, session_key):
+            raise ToolError(
+                "ACP session was not started by this subagent or one it started; a "
+                "subagent controls only its own chain's harness sessions"
+            )
+    elif ctx is not None and ctx.session_key:
         spawned_by = getattr(row, "spawned_by", None)
         owner = parse_agent_id(session_key)
         if spawned_by != ctx.session_key and owner != (ctx.agent_id or ""):
@@ -85,6 +94,18 @@ async def _authorized_session(session_key: str | None) -> Any:
         log.info("session_access.acp_denied", target_session_key=session_key, reason=denial)
         raise ToolError(f"Session not found: {session_key}")
     return row
+
+
+async def _in_own_chain(mgr: Any, ctx: Any, session_key: str) -> bool:
+    """Whether *ctx*'s own session, or one it started, spawned *session_key*."""
+    from agentos.session.keys import canonicalize_session_key
+    from agentos.tools.builtin import sessions as sessions_tool
+
+    if not ctx.session_key:
+        return False
+    if canonicalize_session_key(session_key) == canonicalize_session_key(ctx.session_key):
+        return False
+    return await sessions_tool._session_in_caller_scope(mgr, ctx, session_key, legacy_parent=False)
 
 
 def _agents_payload() -> dict[str, Any]:
@@ -175,6 +196,18 @@ async def _sessions_payload() -> dict[str, Any]:
             )
         owner = ctx.agent_id or ""
         live = [s for s in live if str(s.get("session_key", "")).startswith(f"agent:{owner}:")]
+        if ctx.caller_kind is CallerKind.SUBAGENT:
+            # Its own chain's harnesses, not every live session of its agent.
+            try:
+                chain_mgr = sessions_tool._get_session_manager()
+            except ToolError:
+                chain_mgr = None
+            live = [
+                s
+                for s in live
+                if chain_mgr is not None
+                and await _in_own_chain(chain_mgr, ctx, str(s.get("session_key", "")))
+            ]
     live_count = manager.live_count
     if sessions_tool.session_access_applies(ctx):
         try:
@@ -240,6 +273,25 @@ async def acp(
 
     if action not in _ACTIONS:
         raise ToolError(f"Invalid action: {action}. Must be one of {'|'.join(_ACTIONS)}")
+    caller = current_tool_context.get()
+    from_subagent = caller is not None and caller.caller_kind is CallerKind.SUBAGENT
+    if unrooted_subagent(caller):
+        raise ToolError(
+            "acp is unavailable to this subagent: its chain was not started by the "
+            "gateway owner at the console or in their own direct message"
+        )
+    if from_subagent and action == "doctor":
+        # The probe launches a harness process outside the spawn gates.
+        raise ToolError(
+            "acp doctor is run from the AgentOS console or `agentos acp doctor`, not by a subagent"
+        )
+    if from_subagent and action in ("set_mode", "set_model"):
+        # Changing a harness's mode or options drives it: the spawn's own rule.
+        from agentos.tools.builtin.acp_spawn import acp_drive_refusal
+
+        refusal = acp_drive_refusal(caller)
+        if refusal is not None:
+            raise ToolError(f"This context cannot drive an ACP harness session: {refusal}")
     try:
         if action == "agents":
             return json.dumps(_agents_payload())
@@ -316,7 +368,6 @@ async def acp(
         from agentos.tools.builtin.acp_spawn import acp_config_of
 
         live_config = acp_config_of(_gateway_config())
-        caller = current_tool_context.get()
         sender_agent = (
             _agent_key(caller.agent_id) if caller is not None and caller.agent_id else None
         )

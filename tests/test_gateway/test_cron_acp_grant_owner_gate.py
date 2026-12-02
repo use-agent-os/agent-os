@@ -513,7 +513,9 @@ async def test_no_one_else_can_give_a_job_the_grant(sched, who: str) -> None:
     token = open_run_grant(GRANT, job_id="job")
     try:
         caller = _not_you(token)[who]
-        with pytest.raises(ToolError, match="tool_policy|coding-harness grant"):
+        with pytest.raises(
+            ToolError, match="tool_policy|coding-harness grant|unavailable to this subagent"
+        ):
             await _add(caller, {"acp": {"agents": ["codex"]}})
     finally:
         close_run_grant(token)

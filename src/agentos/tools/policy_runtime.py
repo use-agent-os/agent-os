@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from agentos.tools.authority import apply_authority_ceiling
+from agentos.tools.authority import apply_authority_ceiling, rooted_subagent
 from agentos.tools.types import CallerKind, InteractionMode, ToolContext
 
 _PRIVATE_MEMORY_READ_TOOL_NAMES: frozenset[str] = frozenset(
@@ -194,7 +194,10 @@ def resolve_runtime_tool_surface(
         if not caps.channel_backing:
             denied_tools |= set(_CHANNEL_RUNTIME_TOOL_NAMES)
             denied_tools |= set(_HUMAN_REPLY_TOOL_NAMES)
-        denied_tools |= set(_INTERACTIVE_RUNTIME_TOOL_NAMES)
+        if rooted_subagent(ctx) is None:
+            # A subagent in a chain you started yourself manages its own
+            # helpers (``types.SUBAGENT_OWNER_ROOTED_ALLOW``).
+            denied_tools |= set(_INTERACTIVE_RUNTIME_TOOL_NAMES)
     if private_memory_read_tools_blocked(ctx):
         denied_tools |= set(_PRIVATE_MEMORY_SCOPED_TOOL_NAMES)
 
