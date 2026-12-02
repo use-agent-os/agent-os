@@ -384,9 +384,12 @@ agent's own model and router settings decide which provider model answers.
    gateway creates on first use (`<state_dir>/openai-user-key`, mode 0600).
    The raw value is never part of a key, and without the secret nobody can
    check a guessed email or account id against a key seen in a log or the
-   session list. The file is on the sandbox's sensitive-path floor, so an
-   agent's shell or file tools can neither read nor rewrite it, and a warning
-   is logged when it is read with a mode that lets anyone else read it. A file that is cut
+   session list. The file is on the sandbox's sensitive-path floor whenever it
+   exists, even with these endpoints off. That floor is best-effort: it stops
+   an agent's file tools and plain shell commands that name the file, but not
+   a command that builds the name indirectly, and `/elevated full` (or
+   `AGENTOS_SENSITIVE_PATHS_DISABLED`) turns it off. A warning is logged when
+   the file is read with a mode that lets anyone else read it. A file that is cut
    short is never silently replaced: requests with `user` get `503` until you
    fix or delete it. Every client sending the same `user` shares that session;
    deleting the file starts every `user` afresh. Echoed in
@@ -492,7 +495,7 @@ with credentials and local paths removed from `message`:
 | `404` | `model_not_found` | `model` names no enabled agent. |
 | `408` | `request_timeout` | The body did not arrive within `read_timeout_s` (60 s). |
 | `413` | `request_too_large` | The body is over `max_body_bytes` (20 MiB), declared or streamed. |
-| `429` | `rate_limit_exceeded` | More than `max_concurrent_completions` (8) completion requests in flight at once. A request counts once its body has arrived and parsed, not while it is still uploading. |
+| `429` | `rate_limit_exceeded` | More than `max_concurrent_completions` (8) completion requests in flight at once. A request counts once its body has arrived and parsed, not while it is still uploading; bodies being uploaded have a cap of their own of the same size (`429` past it too). |
 | `429` | `queue_full` | The session's queue is full. The shared rate limit (`[rate_limit]`, by transport peer, never by `X-Forwarded-For` from an untrusted peer) answers `429` too, with the gateway's own body. |
 | `500` | `turn_failed`, … | The agent's turn failed or was cancelled. |
 | `504` | `timeout` | No answer within 15 minutes. |

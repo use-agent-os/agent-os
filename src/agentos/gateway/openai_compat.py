@@ -39,8 +39,8 @@ endpoint") can then drive an AgentOS agent with the gateway token.
 * Limits: ``max_body_bytes`` on the declared length and on the bytes that
   actually arrive (chunked bodies included), ``read_timeout_s`` for the body
   to arrive, ``max_concurrent_completions`` requests in flight gateway-wide
-  (``429`` past it). The shared rate limit, auth and CORS middleware apply as to
-  every other route.
+  and as many bodies being read at once (``429`` past either). The shared
+  rate limit, auth and CORS middleware apply as to every other route.
 * ``stream: true`` is refused with ``400`` until streaming lands.
 
 Errors use OpenAI's shape, ``{"error": {"message", "type", "param", "code"}}``.
@@ -645,6 +645,13 @@ def register_openai_compat_routes(
     before it gets here. Sets ``app.state.openai_compat_boot_sweep``, which
     the app's lifespan runs at startup (:class:`_Throwaways`).
     """
+    from agentos.sandbox.sensitive_paths import protect_secret_path
+
+    # On the floor from the start, and with the endpoints off too: a key file
+    # an earlier run made still maps every ``user`` to its session.
+    key_path = user_key_path(config)
+    if config.gateway.http.chat_completions or key_path.exists():
+        protect_secret_path(key_path)
     if not config.gateway.http.chat_completions:
         return False
     problem = chat_completions_auth_problem(config)
@@ -653,10 +660,6 @@ def register_openai_compat_routes(
 
         raise GatewayConfigError(problem)
     timeout_s = TURN_TIMEOUT_S if turn_timeout_s is None else turn_timeout_s
-    from agentos.sandbox.sensitive_paths import protect_secret_path
-
-    # On the floor from the start: a key file a previous run made exists already.
-    protect_secret_path(user_key_path(config))
 
     def internal_ctx() -> Any:
         """An admitted, unbound context for the gateway's own cleanup."""
@@ -723,17 +726,33 @@ def register_openai_compat_routes(
         return JSONResponse(models_payload(ids, int(time.time())))
 
     in_flight = 0
+    reading = 0
 
     async def completions(request: Request) -> JSONResponse:
-        nonlocal in_flight
+        nonlocal in_flight, reading
         try:
             ctx = admit(request)
             http = config.gateway.http
             # The body first: a slot is held only by a request whose body has
             # arrived, so slow uploads cannot keep every slot without a turn.
-            raw = await read_bounded_body(
-                request, limit=http.max_body_bytes, timeout_s=http.read_timeout_s
-            )
+            # Bodies being read have a cap of their own (the same number), so
+            # at most that many are buffered at once whatever the turns do.
+            # No ``await`` from this check to the increment below.
+            if reading >= http.max_concurrent_completions:
+                raise OpenAIError(
+                    429,
+                    f"Too many request bodies being read (max {http.max_concurrent_completions}); "
+                    "retry later",
+                    type_="rate_limit_error",
+                    openai_code="rate_limit_exceeded",
+                )
+            reading += 1
+            try:
+                raw = await read_bounded_body(
+                    request, limit=http.max_body_bytes, timeout_s=http.read_timeout_s
+                )
+            finally:
+                reading -= 1
             try:
                 body = json.loads(raw)
             except (json.JSONDecodeError, UnicodeDecodeError) as exc:

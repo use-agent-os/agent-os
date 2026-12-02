@@ -1231,6 +1231,66 @@ async def test_the_body_is_read_and_checked_before_a_slot_is_taken(
         await gateway.runtime.shutdown()
 
 
+async def test_bodies_being_read_are_capped_too(storage: SessionStorage) -> None:
+    # A slot is taken only once the body is in, so uploads have a cap of their
+    # own: token holders cannot have the gateway buffer unbounded bodies at once.
+    gateway = await _gateway(storage, _config(max_concurrent_completions=1))
+    payload = json.dumps(_body(user="slow")).encode()
+    started, rest = asyncio.Event(), asyncio.Event()
+    parts = [payload[:5], payload[5:]]
+
+    async def receive() -> dict[str, Any]:
+        if len(parts) == 2:
+            started.set()
+            return {"type": "http.request", "body": parts.pop(0), "more_body": True}
+        if parts:
+            await rest.wait()
+            return {"type": "http.request", "body": parts.pop(0), "more_body": False}
+        await asyncio.Event().wait()
+        return {"type": "http.disconnect"}
+
+    sent: list[dict[str, Any]] = []
+
+    async def send(message: dict[str, Any]) -> None:
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/v1/chat/completions",
+        "raw_path": b"/v1/chat/completions",
+        "query_string": b"",
+        "root_path": "",
+        "headers": [
+            (b"host", b"127.0.0.1"),
+            (b"authorization", f"Bearer {TOKEN}".encode()),
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(payload)).encode()),
+        ],
+        "client": ("127.0.0.1", 50000),
+        "server": ("127.0.0.1", 18791),
+    }
+    try:
+        slow = asyncio.ensure_future(gateway.app(scope, receive, send))
+        await asyncio.wait_for(started.wait(), 5)
+        busy = await gateway.client.post("/v1/chat/completions", json=_body(user="b"))
+        assert busy.status_code == 429, busy.text
+        assert "being read" in busy.json()["error"]["message"]
+        assert gateway.model.calls == []
+        rest.set()
+        await asyncio.wait_for(slow, 5)
+        assert sent[0]["status"] == 200
+        # Both counters are free again.
+        again = await gateway.client.post("/v1/chat/completions", json=_body(user="b"))
+        assert again.status_code == 200, again.text
+    finally:
+        await gateway.client.aclose()
+        await gateway.runtime.shutdown()
+
+
 async def test_a_sandbox_approval_in_an_api_turn_is_refused_at_once(tmp_path: Path) -> None:
     # With the sandbox on, a command whose level needs approval waits inline on the
     # approval queue (``sandbox.governance.ApprovalGate``). Nobody in an API
@@ -1305,6 +1365,29 @@ def test_the_user_key_file_is_on_the_sensitive_path_floor(tmp_path: Path) -> Non
         path = tmp_path / USER_KEY_FILE
         assert sensitive_paths.is_sensitive_path(str(path)) is None
         user_hash_key(config)
+        assert sensitive_paths.is_sensitive_path(str(path)) is not None
+    finally:
+        sensitive_paths.reset_protected_secret_paths()
+
+
+def test_a_key_file_is_on_the_floor_with_the_endpoints_off(tmp_path: Path) -> None:
+    from starlette.applications import Starlette
+
+    from agentos.gateway.openai_compat import register_openai_compat_routes
+    from agentos.sandbox import sensitive_paths
+
+    sensitive_paths.reset_protected_secret_paths()
+    try:
+        config = GatewayConfig(state_dir=str(tmp_path))  # chat_completions off
+        path = tmp_path / USER_KEY_FILE
+        path.write_bytes(b"k" * 32)  # made by an earlier run with the API on
+
+        def unused(*_args: Any) -> Any:
+            raise AssertionError("no route is served")
+
+        assert not register_openai_compat_routes(
+            Starlette(), config=config, make_ctx=unused, rpc_ctx=unused
+        )
         assert sensitive_paths.is_sensitive_path(str(path)) is not None
     finally:
         sensitive_paths.reset_protected_secret_paths()

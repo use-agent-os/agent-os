@@ -2859,7 +2859,8 @@ class GatewayHttpConfig(BaseModel):
     caps a request body, declared or chunked; ``read_timeout_s`` is how long
     the body may take to arrive (not how long the turn may run);
     ``max_concurrent_completions`` is how many completion requests may be in
-    flight at once, gateway-wide (one more is ``429``).
+    flight at once, gateway-wide, and how many bodies may be uploading at
+    once (one more of either is ``429``).
     """
 
     model_config = ConfigDict(extra="forbid")
