@@ -876,8 +876,10 @@ async def _yield_inline(ctx: ToolContext, timeout_seconds: int) -> str:
         },
         "harness_mode": {
             "type": "string",
-            "description": "runtime=acp: harness session mode id (e.g. 'plan', 'acceptEdits', "
-            "'read-only').",
+            "description": "runtime=acp: harness session mode id that keeps its prompts (e.g. "
+            "'plan', 'read-only'). A mode that may stop it asking (acceptEdits, "
+            "bypassPermissions, full-access, yolo, any unknown one) is refused unless the "
+            "session's permission mode is approve-all.",
         },
         "resume_session_id": {
             "type": "string",

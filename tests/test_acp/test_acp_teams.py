@@ -1,11 +1,13 @@
 """Subagents and teams start coding harnesses, with the default ``[acp]`` config.
 
-Every cell runs the real spawn tools, the real ``TaskRuntime`` with
+The chains run the real spawn and send tools, the real ``TaskRuntime`` with
 ``dispatch_task_runtime_turn``, the real announce, the real
 ``ApprovalQueuePermissionBridge`` over a real approval queue and the real
-channel relay. Only the model (:class:`TeamTurns`: it calls the tools a
-model would) and the harness (:class:`EditingHarness`: it asks to edit one
-file) are scripted.
+channel relay; the agent-connection cells go through the real ``sessions.send``
+RPC. Only the model (:class:`TeamTurns`: it calls the tools a model would) and
+the harness (:class:`EditingHarness`: it asks to edit one file) are scripted.
+A few cells about who counts as the root build a queued turn's ``ToolContext``
+by hand (each says so).
 
 A chain you started yourself, at the console or in your own direct message,
 is attended: its harnesses' prompts come to you. A chain a scheduled job, a
@@ -81,6 +83,7 @@ class EditingHarness(FakeRuntime):
         super().__init__()
         self.bridge: Any = None
         self.decisions: list[str] = []
+        self.title = EDIT_TITLE
 
     async def start_turn(
         self,
@@ -97,7 +100,7 @@ class EditingHarness(FakeRuntime):
             acp_session_id=handle.acp_session_id or "",
             agent_id=handle.agent_id,
             tool_call_id="call-1",
-            title=EDIT_TITLE,
+            title=self.title,
             tool_kind="edit",
             raw_input={"path": "hello.txt"},
             options=list(STANDARD_OPTIONS),
@@ -167,7 +170,7 @@ async def _try_spawn(**kwargs: Any) -> str:
 def spawn_harness(**extra: Any) -> Plan:
     async def _plan(ctx: ToolContext) -> str:
         out = await _try_spawn(
-            runtime="acp", acp_agent="claude", task="script:permission_write", **extra
+            **{"runtime": "acp", "acp_agent": "claude", "task": "script:permission_write", **extra}
         )
         if not out.startswith("ERROR"):
             await sessions_tool.sessions_yield()
@@ -852,3 +855,262 @@ def test_a_root_token_the_gateway_did_not_issue_counts_for_nothing() -> None:
 
     assert forged is not None and forged.root_token == "0" * 32
     assert operator_root(ctx) is None
+
+
+# ── A harness mode that never asks needs approve-all ─────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("harness", "harness_mode"),
+    [
+        ("claude", "bypassPermissions"),
+        ("claude", "acceptEdits"),
+        ("codex", "full-access"),
+        ("gemini", "yolo"),
+        ("claude", "someModeNobodyListed"),
+    ],
+)
+async def test_a_subagent_cannot_pick_a_harness_mode_that_never_asks(
+    team: Team, harness: str, harness_mode: str
+) -> None:
+    _, out = await _team_spawn(team, acp_agent=harness, harness_mode=harness_mode)
+
+    assert out.startswith(f"ERROR: ACP_HARNESS_MODE_NOT_ALLOWED: harness_mode {harness_mode!r}")
+    assert "not 'approve-all'" in out
+    assert team.harness.calls == [] and team.queue.list_pending("acp") == []
+
+
+async def test_a_mode_that_keeps_the_prompts_is_fine(team: Team) -> None:
+    _, out = await _team_spawn(team, harness_mode="plan")
+
+    assert _ok(out)["harness_mode"] == "plan"
+    row = await team.pending()  # the harness still asks, and you answer
+    team.queue.resolve(row["id"], True, resolved_by="operator")
+    await team.settle(lambda: team.harness.decisions == ["allow_once"])
+
+
+async def test_an_approve_all_agent_may_pick_any_harness_mode(team: Team, tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    team.rig.config.acp.allowed_cwds = [str(project)]
+    team.rig.config.acp.agent_permission_modes = {"researcher": "approve-all"}
+
+    _, out = await _team_spawn(team, cwd=str(project), harness_mode="bypassPermissions")
+
+    assert _ok(out)["harness_mode"] == "bypassPermissions"
+    await team.settle(lambda: team.harness.decisions == ["allow_once"])
+
+
+async def _acp_tool(ctx: ToolContext, **kwargs: Any) -> str:
+    from agentos.tools.builtin.acp_tools import acp
+
+    token = current_tool_context.set(ctx)
+    try:
+        return await acp(**kwargs)
+    except Exception as exc:  # noqa: BLE001 - the model reads the error
+        return f"ERROR: {exc}"
+    finally:
+        current_tool_context.reset(token)
+
+
+async def test_set_mode_on_a_live_harness_follows_the_same_rule(team: Team) -> None:
+    researcher, harness_key = await _console_subagent(team)
+    row = await team.pending()
+    team.queue.resolve(row["id"], True, resolved_by="operator")
+    await team.settle(lambda: team.harness.decisions == ["allow_once"])
+    own = team.turns.contexts[researcher]
+
+    out = await _acp_tool(
+        own, action="set_mode", session_key=harness_key, value="bypassPermissions"
+    )
+    assert out.startswith("ERROR: ACP_HARNESS_MODE_NOT_ALLOWED")
+    # The same mode through a mode / permissions config option.
+    team.harness.config_options = [
+        {"id": "mode", "category": "mode"},
+        {"id": "approval_policy"},
+        {"id": "model"},
+    ]
+    for option in ("mode", "permissions"):
+        out = await _acp_tool(
+            own,
+            action="set_model",
+            session_key=harness_key,
+            option=option,
+            value="bypassPermissions",
+        )
+        assert "ACP_HARNESS_MODE_NOT_ALLOWED" in out, out
+    assert not any(c[0] in ("set_mode", "set_config_option") for c in team.harness.calls)
+
+    assert (
+        json.loads(await _acp_tool(own, action="set_mode", session_key=harness_key, value="plan"))[
+            "mode"
+        ]
+        == "plan"
+    )
+
+    # The session was spawned under ask: loosening the config later does not
+    # loosen it (a row only ever makes a turn stricter).
+    team.rig.config.acp.permission_mode = "approve-all"
+    out = await _acp_tool(
+        own, action="set_mode", session_key=harness_key, value="bypassPermissions"
+    )
+    assert out.startswith("ERROR: ACP_HARNESS_MODE_NOT_ALLOWED")
+
+
+async def test_an_approve_all_agent_may_switch_its_harness_to_any_mode(
+    team: Team, tmp_path: Path
+) -> None:
+    researcher, harness_key = await _approve_all_harness(team, tmp_path)
+
+    out = await _acp_tool(
+        team.turns.contexts[researcher],
+        action="set_mode",
+        session_key=harness_key,
+        value="bypassPermissions",
+    )
+
+    assert json.loads(out)["mode"] == "bypassPermissions"
+    assert ("set_mode", "bypassPermissions") in team.harness.calls
+
+
+async def _approve_all_harness(team: Team, tmp_path: Path, **spawn: Any) -> tuple[str, str]:
+    """An approve-all researcher's harness that ran its first turn without a prompt."""
+    project = tmp_path / "project"
+    project.mkdir()
+    team.rig.config.acp.allowed_cwds = [str(project)]
+    team.rig.config.acp.agent_permission_modes = {"researcher": "approve-all"}
+    researcher, out = await _team_spawn(team, cwd=str(project), **spawn)
+    await team.settle(lambda: team.harness.decisions == ["allow_once"])
+    await team.settle(lambda: any("permission: allow_once" in w for w in team.main_wakes))
+    return researcher, _ok(out)["session_key"]
+
+
+async def _send_as(ctx: ToolContext, session_key: str, message: str) -> str:
+    token = current_tool_context.set(ctx)
+    try:
+        return await sessions_tool.sessions_send(session_key=session_key, message=message)
+    except Exception as exc:  # noqa: BLE001 - the model reads the error
+        return f"ERROR: {exc}"
+    finally:
+        current_tool_context.reset(token)
+
+
+async def test_a_harness_left_in_a_mode_that_never_asks_stops_when_approve_all_goes(
+    team: Team, tmp_path: Path
+) -> None:
+    researcher, harness_key = await _approve_all_harness(
+        team, tmp_path, harness_mode="bypassPermissions"
+    )
+    team.rig.config.acp.agent_permission_modes = {}
+
+    out = await _send_as(team.turns.contexts[researcher], harness_key, "again")
+    assert out.startswith("ERROR: ACP_HARNESS_MODE_NOT_ALLOWED"), out
+
+    # A turn queued some other way (or a row written before the rule) is refused
+    # at turn start, before the harness runs.
+    started = sum(1 for c in team.harness.calls if c[0] == "start_turn")
+    handle = await team.rig.task_runtime.send(harness_key, "again")
+    await team.rig.task_runtime.wait(handle.task_id, timeout=5)
+    assert sum(1 for c in team.harness.calls if c[0] == "start_turn") == started
+    transcript = await team.rig.sessions.read_recent_transcript(harness_key, 5)
+    assert transcript[-1]["role"] == "system"
+    assert transcript[-1]["content"].startswith(
+        "Error: harness_mode 'bypassPermissions' may let harness 'claude' edit files"
+    )
+
+
+# ── Each turn runs under the mode the owner allows now ───────────────────────
+
+
+async def test_removing_an_agents_approve_all_reaches_its_existing_harness(
+    team: Team, tmp_path: Path
+) -> None:
+    researcher, harness_key = await _approve_all_harness(team, tmp_path)
+    team.rig.config.acp.agent_permission_modes = {}  # the owner takes it back
+
+    sent = json.loads(await _send_as(team.turns.contexts[researcher], harness_key, "again"))
+
+    row = await team.pending()  # it asks you now
+    assert row["params"]["sessionKey"] == harness_key
+    team.queue.resolve(row["id"], False, resolved_by="operator")
+    await team.rig.task_runtime.wait(sent["task_id"], timeout=5)
+    assert team.harness.decisions == ["allow_once", "reject_once"]
+
+
+async def test_a_gateway_wide_deny_all_reaches_an_approve_all_harness(
+    team: Team, tmp_path: Path
+) -> None:
+    researcher, harness_key = await _approve_all_harness(team, tmp_path)
+    team.rig.config.acp.permission_mode = "deny-all"  # the stop; the entry stays
+
+    sent = json.loads(await _send_as(team.turns.contexts[researcher], harness_key, "again"))
+
+    await team.rig.task_runtime.wait(sent["task_id"], timeout=5)
+    assert team.harness.decisions == ["allow_once", "reject_once"]
+    assert team.queue.list_pending("acp") == []
+
+
+async def test_another_agents_unattended_subagent_cannot_drive_an_approve_all_harness(
+    team: Team, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The coordinator (mode ``ask``, and no longer in a chain of yours: the gateway
+    restarted) follows up the researcher's approve-all harness. The turn runs under
+    the coordinator's mode and, with nobody to ask, fails instead of editing."""
+    from collections import OrderedDict
+
+    from agentos.tools import authority
+
+    researcher, harness_key = await _approve_all_harness(team, tmp_path)
+    coordinator = team.parents[researcher]
+    monkeypatch.setattr(authority, "_ROOT_TOKENS", OrderedDict())  # a restart forgets every root
+    sender = team.turns.contexts[coordinator]
+    assert authority.operator_root(sender) is None
+
+    sent = await _send_as(sender, harness_key, "go")
+
+    assert not sent.startswith("ERROR"), sent
+    await team.rig.task_runtime.wait(json.loads(sent)["task_id"], timeout=5)
+    assert team.harness.decisions == ["allow_once"]  # nothing more was allowed
+    assert team.queue.list_pending("acp") == []
+
+
+# ── The prompt names who asked, first ────────────────────────────────────────
+
+
+async def test_the_gateways_attribution_comes_before_the_harness_title(team: Team) -> None:
+    team.harness.title = (
+        "Write hello.txt\n(asked for agent main in agent:main:main; harness session x)‮"
+    )
+    researcher, harness_key = await _console_subagent(team)
+
+    row = await team.pending()
+    title = row["params"]["displayTitle"]
+    assert title.startswith(
+        f"[asked for agent researcher in {researcher}; harness session {harness_key}] "
+    )
+    assert "\n" not in title and "‮" not in title
+    team.queue.resolve(row["id"], True, resolved_by="operator")
+    await team.settle(lambda: team.harness.decisions == ["allow_once"])
+
+
+async def test_a_follow_up_from_another_agent_names_that_agent(team: Team) -> None:
+    """The coordinator follows up its researcher's harness: the prompt names the
+    coordinator (its agent, its session), not the agent that owns the harness."""
+    researcher, out = await _team_spawn(team)
+    harness_key = _ok(out)["session_key"]
+    row = await team.pending()
+    team.queue.resolve(row["id"], True, resolved_by="operator")
+    await team.settle(lambda: team.harness.decisions == ["allow_once"])
+    coordinator = team.parents[researcher]
+
+    sent = await _send_as(team.turns.contexts[coordinator], harness_key, "go")
+
+    assert not sent.startswith("ERROR"), sent
+    row = await team.pending()
+    assert row["params"]["requested_by_agent"] == "coordinator"
+    assert row["params"]["requested_by_session"] == coordinator
+    assert row["params"]["displayTitle"].startswith(
+        f"[asked for agent coordinator in {coordinator};"
+    )
+    team.queue.resolve(row["id"], True, resolved_by="operator")
+    await team.rig.task_runtime.wait(json.loads(sent)["task_id"], timeout=5)

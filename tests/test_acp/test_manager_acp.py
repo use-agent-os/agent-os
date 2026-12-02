@@ -384,10 +384,10 @@ async def test_set_option_resolves_aliases(sessions) -> None:
     ]
     manager = _manager(runtime, sessions)
     await manager.set_option(key, "thinking", "high")
-    await manager.set_option(key, "permissions", "read-only")
+    await manager.set_option(key, "permissions", "plan")
     await manager.set_model(key, "opus")
     sets = [c[1] for c in runtime.calls if c[0] == "set_config_option"]
-    assert sets == [("reasoning_effort", "high"), ("sandbox", "read-only"), ("model", "opus")]
+    assert sets == [("reasoning_effort", "high"), ("sandbox", "plan"), ("model", "opus")]
     origin = (await sessions.get_session(key)).origin
     assert origin["model"] == "opus"
     assert origin["config_options"]["reasoning_effort"] == "high"

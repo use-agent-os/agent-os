@@ -395,9 +395,21 @@ async def _projected_turn_stream(
         return
     spec = admitted
     assert manager is not None  # _admit_turn refuses without a usable manager
-    # Who answers this turn's permission prompts, and in which mode: from the row,
-    # since the bridge's own binding ends with every turn and with a restart.
-    manager.bind_permissions_from_origin(session_key, origin)
+    refused = manager.harness_mode_refusal(session_key, origin, acp_config)
+    if refused is not None:
+        yield await _refuse(
+            session_manager,
+            session_key,
+            ProjectedError(
+                message=f"{refused} Close this session and spawn a new one.", code=refused.code
+            ),
+            manager=manager,
+        )
+        return
+    # Who answers this turn's permission prompts, and in which mode: from the row
+    # and the live config (never looser than the owner allows now), since the
+    # bridge's own binding ends with every turn and with a restart.
+    manager.bind_permissions_from_origin(session_key, origin, acp_config=acp_config)
 
     delivery = (
         getattr(acp_config, "stream_delivery", DEFAULT_STREAM_DELIVERY)

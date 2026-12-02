@@ -15,7 +15,7 @@ from typing import Any, Literal, Protocol, cast
 
 import structlog
 
-from agentos.acp.registry import get_harness, normalize_agent_id
+from agentos.acp.registry import get_harness, is_strict_mode, normalize_agent_id
 from agentos.acp.types import AcpAgentNotAllowedError, AcpError
 
 log = structlog.get_logger(__name__)
@@ -57,6 +57,12 @@ class AcpPermissionModeNotAllowedError(AcpAgentNotAllowedError):
     """A per-spawn permission mode would loosen the configured one."""
 
     code = "ACP_PERMISSION_MODE_NOT_ALLOWED"
+
+
+class AcpHarnessModeNotAllowedError(AcpError):
+    """A harness session mode that may stop the harness asking, without ``approve-all``."""
+
+    code = "ACP_HARNESS_MODE_NOT_ALLOWED"
 
 
 def _ctx_attr(ctx: Any, name: str, default: Any = None) -> Any:
@@ -214,7 +220,83 @@ def agent_permission_mode(config: AcpConfig, owner_agent: str | None) -> Permiss
     return cast(PermissionMode, value) if value in _STRICTNESS else None
 
 
+def configured_permission_mode(config: AcpConfig, owner_agent: str | None) -> PermissionMode:
+    """The mode the owner set for ``owner_agent``'s harnesses, read from *config* now.
+
+    Its ``[acp].agent_permission_modes`` entry, else ``[acp].permission_mode``. A
+    gateway-wide ``deny-all`` is the stop for every agent: it wins over any entry.
+    """
+    gateway = config.permission_mode
+    if gateway == "deny-all":
+        return gateway
+    return agent_permission_mode(config, owner_agent) or gateway
+
+
+def stricter_mode(*modes: str | None) -> PermissionMode | None:
+    """The strictest of *modes* (``None`` and unknown values skipped)."""
+    known = [m for m in modes if m in _STRICTNESS]
+    if not known:
+        return None
+    return cast(PermissionMode, max(known, key=lambda m: _STRICTNESS[str(m)]))
+
+
+def turn_permission_mode(
+    config: AcpConfig,
+    *,
+    saved: str | None,
+    owner_agent: str | None,
+    sender_agent: str | None = None,
+) -> PermissionMode:
+    """The mode one harness turn runs under: never looser than the owner allows now.
+
+    The stricter of the mode *saved* on the session row at spawn, the mode the
+    live config gives the session's owning agent, and (for a follow-up another
+    agent sent) the mode it gives *sender_agent*. Removing an agent's entry or a
+    gateway-wide ``deny-all`` reaches a session on its next turn; a row can only
+    make it stricter.
+    """
+    owner = configured_permission_mode(config, owner_agent)
+    sender = (
+        configured_permission_mode(config, sender_agent)
+        if sender_agent and sender_agent != owner_agent
+        else None
+    )
+    return stricter_mode(saved, owner, sender) or owner
+
+
+def check_harness_mode(agent_id: str, harness_mode: str | None, permission_mode: str) -> None:
+    """Raise :class:`AcpHarnessModeNotAllowedError` unless *harness_mode* may be used.
+
+    A harness's own session mode can stop it asking at all (Claude Code
+    ``bypassPermissions``, Codex ``full-access``, Gemini ``yolo``): its edits and
+    commands then never reach the AgentOS permission bridge. Only a mode the
+    registry lists as keeping the harness's prompts (``strict_modes``) is allowed
+    whatever *permission_mode*; any other, unknown ones included, needs
+    ``approve-all``, under which nothing asks anyway.
+    """
+    mode = str(harness_mode or "").strip()
+    if not mode or permission_mode == "approve-all" or is_strict_mode(agent_id, mode):
+        return
+    harness = get_harness(agent_id)
+    strict = sorted(harness.strict_modes) if harness is not None else []
+    allowed = (
+        f" Modes that keep its prompts: {', '.join(strict)}."
+        if strict
+        else " No mode of this harness is known to keep its prompts."
+    )
+    raise AcpHarnessModeNotAllowedError(
+        f"harness_mode {mode!r} may let harness {normalize_agent_id(agent_id)!r} edit files "
+        f"and run commands without asking, and this session's permission mode is "
+        f"{permission_mode!r}, not 'approve-all'.{allowed} Leave harness_mode unset to keep "
+        "the harness's default.",
+        harness_mode=mode,
+        permission_mode=permission_mode,
+    )
+
+
 def _mode_source(config: AcpConfig, owner_agent: str | None) -> str:
+    if config.permission_mode == "deny-all":
+        return "[acp].permission_mode"
     if agent_permission_mode(config, owner_agent) is not None:
         return f"[acp].agent_permission_modes for agent {owner_agent!r}"
     return "[acp].permission_mode"
@@ -261,14 +343,14 @@ def effective_permission_mode(
 ) -> PermissionMode:
     """The permission mode a new session runs under.
 
-    The configured mode is ``owner_agent``'s ``[acp].agent_permission_modes``
-    entry when there is one, else ``[acp].permission_mode``. ``override``
+    The configured mode is :func:`configured_permission_mode` for
+    ``owner_agent``. ``override``
     (per-spawn) wins when it is at least as strict as that. Loosening (for
     example ``ask`` -> ``approve-all``) is only honoured with
     ``allow_loosen=True`` -- an operator choice, never one the agent makes for
     itself.
     """
-    base = agent_permission_mode(config, owner_agent) or config.permission_mode
+    base = configured_permission_mode(config, owner_agent)
     if override is None or not str(override).strip():
         return base
     value = str(override).strip().lower()
@@ -341,12 +423,17 @@ __all__ = [
     "AcpAdmission",
     "AcpConcurrencyLimitError",
     "AcpConfig",
+    "AcpHarnessModeNotAllowedError",
     "AcpPermissionModeNotAllowedError",
     "PermissionMode",
     "agent_allowed",
     "agent_permission_mode",
+    "check_harness_mode",
     "check_spawn_allowed",
+    "configured_permission_mode",
     "effective_permission_mode",
     "is_unattended_ctx",
+    "stricter_mode",
+    "turn_permission_mode",
     "unattended_fix_hint",
 ]

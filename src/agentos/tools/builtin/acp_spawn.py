@@ -420,7 +420,7 @@ async def spawn_acp_session(
     permission_mode: str | None = None,
 ) -> str:
     from agentos.acp.manager import agent_display_name, get_acp_manager
-    from agentos.acp.policy import effective_permission_mode
+    from agentos.acp.policy import check_harness_mode, effective_permission_mode
     from agentos.gateway.routing import build_subagent_route_envelope
     from agentos.tools.builtin import sessions as sessions_tool
 
@@ -472,6 +472,8 @@ async def spawn_acp_session(
         session_permission_mode = effective_permission_mode(
             acp_cfg, permission_mode, owner_agent=owner_key
         )
+        # A harness mode that may stop the harness asking needs approve-all.
+        check_harness_mode(harness, harness_mode, session_permission_mode)
         check_spawn_allowed(
             acp_cfg,
             harness,
@@ -660,18 +662,23 @@ def harness_binding(ctx: Any, owner_agent: str) -> dict[str, Any]:
     ``attended``: the sender is an operator's turn, or a subagent in a chain you
     started yourself (``authority.operator_root``); ``False`` for automation
     nobody watches; ``None`` (bridge default) for a caller with no tool context.
-    ``requested_by``: the subagent that asked, named in the prompts. Written at
-    spawn and again by every follow-up, so a later sender never inherits it.
+    ``sender_agent``: the AgentOS agent the sender runs as (``owner_agent`` when
+    it has none); its configured mode bounds the turn too
+    (``policy.turn_permission_mode``). ``requested_by``: the subagent that asked,
+    as (its agent, its session), named in the prompts. Written at spawn and again
+    by every follow-up, so a later sender never inherits it.
     """
     from agentos.acp.policy import is_unattended_ctx
 
     if not isinstance(ctx, ToolContext):
-        return {"attended": None, "requested_by": None}
+        return {"attended": None, "requested_by": None, "sender_agent": None}
     attended = operator_root(ctx) is not None or not is_unattended_ctx(ctx)
+    sender = normalize_owner_agent_id(ctx.agent_id) if ctx.agent_id else owner_agent
     from_subagent = ctx.caller_kind is CallerKind.SUBAGENT and bool(ctx.session_key)
     return {
         "attended": attended,
-        "requested_by": [owner_agent, str(ctx.session_key)] if from_subagent else None,
+        "sender_agent": sender,
+        "requested_by": [sender, str(ctx.session_key)] if from_subagent else None,
     }
 
 
@@ -745,6 +752,11 @@ async def send_to_acp_session(
     )
     if ctx is not None:
         origin.update(harness_binding(ctx, owner))
+    refused = manager.harness_mode_refusal(
+        session_key, origin, acp_config_of(sessions_tool._gateway_config)
+    )
+    if refused is not None:
+        raise SafeToolError(f"{refused.code}: {refused} Close it and spawn a new session.")
     changes: dict[str, Any] = {}
     parent_key = origin.get("parent_session_key") or _field(session, "spawned_by")
     if ctx is not None and ctx.session_key and ctx.session_key == parent_key and ctx.task_id:

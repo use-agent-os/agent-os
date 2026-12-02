@@ -213,6 +213,22 @@ def spec_from_origin(
     )
 
 
+def owner_agent_of(session_key: str) -> str | None:
+    """The AgentOS agent that owns ``agent:<agent>:acp:<id>``."""
+    parts = str(session_key or "").split(":")
+    return parts[1] if len(parts) >= 3 and parts[0] == "agent" and parts[1] else None
+
+
+def _is_mode_option(handle: AcpSessionHandle, key: str, option_id: str) -> bool:
+    """Whether config option ``option_id`` sets the harness's mode or permissions."""
+    if key in ("mode", "permissions") or option_id in OPTION_ALIASES["permissions"]:
+        return True
+    for option in handle.config_options or []:
+        if isinstance(option, Mapping) and str(option.get("id") or "") == option_id:
+            return str(option.get("category") or "") in ("mode", "permissions")
+    return option_id == "mode"
+
+
 async def _maybe_await(value: Any) -> Any:
     if inspect.isawaitable(value):
         return await value
@@ -274,16 +290,65 @@ class AcpSessionManager:
                 **extra,
             )
 
-    def bind_permissions_from_origin(self, session_key: str, origin: dict[str, Any]) -> None:
+    def turn_permission_mode(
+        self, session_key: str, origin: Mapping[str, Any], acp_config: Any = None
+    ) -> str | None:
+        """The mode a turn of ``session_key`` runs under (``policy.turn_permission_mode``).
+
+        The stricter of the row's saved mode and what *acp_config* (the live
+        ``[acp]``; the manager's own when omitted) gives the session's owning
+        agent and the agent that sent the follow-up. ``None`` without a config.
+        """
+        from agentos.acp.policy import turn_permission_mode
+
+        config = acp_config if acp_config is not None else self._config
+        if config is None or not hasattr(config, "permission_mode"):
+            saved = origin.get("permission_mode")
+            return saved if isinstance(saved, str) and saved else None
+        saved = origin.get("permission_mode")
+        sender = origin.get("sender_agent")
+        return turn_permission_mode(
+            config,
+            saved=saved if isinstance(saved, str) and saved else None,
+            owner_agent=owner_agent_of(session_key),
+            sender_agent=sender if isinstance(sender, str) and sender else None,
+        )
+
+    def harness_mode_refusal(
+        self, session_key: str, origin: Mapping[str, Any], acp_config: Any = None
+    ) -> AcpError | None:
+        """Why the row's ``harness_mode`` may not run this turn, or ``None``.
+
+        A mode that may stop the harness asking needs the turn to run under
+        ``approve-all`` (:meth:`turn_permission_mode`): an owner who revoked it,
+        a follow-up from an agent whose own mode asks, or a row written before
+        this rule stops the turn instead of running a harness nobody is asked about.
+        """
+        from agentos.acp.policy import check_harness_mode
+
+        harness_mode = origin.get("harness_mode")
+        if not harness_mode:
+            return None
+        mode = self.turn_permission_mode(session_key, origin, acp_config) or "ask"
+        try:
+            check_harness_mode(str(origin.get("agent_id") or ""), str(harness_mode), mode)
+        except AcpError as exc:
+            return exc
+        return None
+
+    def bind_permissions_from_origin(
+        self, session_key: str, origin: dict[str, Any], *, acp_config: Any = None
+    ) -> None:
         """Bind ``session_key`` from what its row keeps (``permission_mode``,
-        ``attended``, ``requested_by``, written at spawn and by each follow-up).
+        ``attended``, ``requested_by``, written at spawn and by each follow-up)
+        and the live config (:meth:`turn_permission_mode`).
 
         Called at the start of every harness turn: the bridge's in-memory
         binding ends with each turn (``SessionManager.finish`` drops a session's
         registry entries) and with a restart. A row without these keys leaves
         the bridge's defaults.
         """
-        mode = origin.get("permission_mode")
+        mode = self.turn_permission_mode(session_key, origin, acp_config)
         attended = origin.get("attended")
         requested = origin.get("requested_by")
         requested_by: tuple[str, str] | None = None
@@ -969,7 +1034,31 @@ class AcpSessionManager:
             handle, _resume_lost = await self._ensure_handle(state, spec)
             return handle
 
-    async def set_mode(self, session_key: str, mode_id: str) -> dict[str, Any]:
+    async def _check_mode_change(
+        self, session_key: str, mode_id: str, *, acp_config: Any, sender_agent: str | None
+    ) -> None:
+        """Refuse a harness mode that may stop it asking, unless this session's
+        turns run under ``approve-all`` (``policy.check_harness_mode``)."""
+        from agentos.acp.policy import check_harness_mode
+
+        row = await self._get_session_row(session_key)
+        origin = dict(getattr(row, "origin", None) or {}) if row is not None else {}
+        if sender_agent:
+            origin["sender_agent"] = sender_agent
+        mode = self.turn_permission_mode(session_key, origin, acp_config) or "ask"
+        check_harness_mode(str(origin.get("agent_id") or ""), mode_id, mode)
+
+    async def set_mode(
+        self,
+        session_key: str,
+        mode_id: str,
+        *,
+        acp_config: Any = None,
+        sender_agent: str | None = None,
+    ) -> dict[str, Any]:
+        await self._check_mode_change(
+            session_key, mode_id, acp_config=acp_config, sender_agent=sender_agent
+        )
         runtime = self._require_runtime()
         handle = await self._live_handle(session_key)
         await runtime.set_mode(handle, mode_id)
@@ -993,10 +1082,23 @@ class AcpSessionManager:
                     return str(option["id"])
         return None
 
-    async def set_option(self, session_key: str, key: str, value: Any) -> dict[str, Any]:
+    async def set_option(
+        self,
+        session_key: str,
+        key: str,
+        value: Any,
+        *,
+        acp_config: Any = None,
+        sender_agent: str | None = None,
+    ) -> dict[str, Any]:
         runtime = self._require_runtime()
         handle = await self._live_handle(session_key)
         option_id = self.resolve_option_id(handle, key)
+        if option_id is not None and _is_mode_option(handle, key, option_id):
+            # A mode or permissions option is a mode change: the same rule as set_mode.
+            await self._check_mode_change(
+                session_key, str(value), acp_config=acp_config, sender_agent=sender_agent
+            )
         if option_id is None:
             advertised = sorted(
                 str(o.get("id"))

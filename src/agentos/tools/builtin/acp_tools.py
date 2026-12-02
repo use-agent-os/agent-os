@@ -30,6 +30,12 @@ def _gateway_config() -> Any:
     return sessions_tool._gateway_config
 
 
+def _agent_key(agent_id: str) -> str:
+    from agentos.session.keys import normalize_agent_id
+
+    return normalize_agent_id(agent_id)
+
+
 def _manager() -> Any:
     from agentos.acp.manager import get_acp_manager
 
@@ -304,14 +310,33 @@ async def acp(
                     "was_live": had_live,
                 }
             )
+        # A mode change is checked against the live [acp] config and the caller's
+        # agent (``AcpSessionManager.set_mode``): one that may stop the harness
+        # asking needs approve-all.
+        from agentos.tools.builtin.acp_spawn import acp_config_of
+
+        live_config = acp_config_of(_gateway_config())
+        caller = current_tool_context.get()
+        sender_agent = (
+            _agent_key(caller.agent_id) if caller is not None and caller.agent_id else None
+        )
         if action == "set_mode":
             if not value:
                 raise ToolError("'value' (mode id) is required for set_mode")
-            return json.dumps({"action": "set_mode", **await manager.set_mode(session_key, value)})
+            changed = await manager.set_mode(
+                session_key, value, acp_config=live_config, sender_agent=sender_agent
+            )
+            return json.dumps({"action": "set_mode", **changed})
         # set_model
         if not value:
             raise ToolError("'value' is required for set_model")
-        result = await manager.set_option(session_key, (option or "model").strip(), value)
+        result = await manager.set_option(
+            session_key,
+            (option or "model").strip(),
+            value,
+            acp_config=live_config,
+            sender_agent=sender_agent,
+        )
         return json.dumps({"action": "set_model", **result}, default=str)
     except AcpError as exc:
         raise ToolError(f"{exc.code}: {exc}") from exc

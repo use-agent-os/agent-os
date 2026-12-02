@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shlex
+import unicodedata
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -76,9 +77,17 @@ def agent_display_name(agent_id: str) -> str:
 
 
 def acp_approval_title(agent_id: str, tool_kind: str | None, title: str) -> str:
-    """``"<agent> wants to <kind>: <title>"`` -- the line the operator sees."""
+    """``"<agent> wants to <kind>: <title>"`` -- the line the operator sees.
+
+    *title* is the harness's, shaped by whoever wrote its task: it is kept to one
+    line, without control or format characters (no line breaks, no bidi overrides).
+    """
     verb = _VERBS.get(str(tool_kind or "").lower(), "use a tool")
-    detail = " ".join(str(title or "").split())
+    printable = "".join(
+        " " if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp") else ch
+        for ch in str(title or "")
+    )
+    detail = " ".join(printable.split())
     if len(detail) > 200:
         detail = detail[:199] + "…"
     head = f"{agent_display_name(agent_id)} wants to {verb}"
@@ -724,9 +733,11 @@ class ApprovalQueuePermissionBridge:
         extra: dict[str, Any] = {}
         if requested is not None:
             agent, requester_key = requested
+            # The gateway's own attribution first: the harness's title after it is
+            # text a model shaped and could dress up as an attribution.
             title = (
-                f"{title} (asked for agent {agent} in {requester_key}; "
-                f"harness session {request.session_key})"
+                f"[asked for agent {agent} in {requester_key}; "
+                f"harness session {request.session_key}] {title}"
             )
             extra = {"requested_by_agent": agent, "requested_by_session": requester_key}
         return {
