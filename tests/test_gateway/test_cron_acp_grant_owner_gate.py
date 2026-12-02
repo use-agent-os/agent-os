@@ -284,6 +284,30 @@ async def test_even_you_cannot_store_a_grant_that_cannot_work(
     assert scheduler.added is None and scheduler.updated is None
 
 
+async def test_naming_other_harnesses_without_a_mode_keeps_the_jobs_mode() -> None:
+    """``cron update <id> --acp <ids>`` with no ``--acp-mode`` never loosens the job."""
+    from agentos.cli.cron_cmd import _resolve_acp
+
+    read_only = {"agents": ["codex"], "permission_mode": "approve-reads", "worktree": True}
+    scheduler = _Scheduler(_stored({"acp": dict(read_only)}))
+    owner = _rpc(scheduler, None)
+    sent = _resolve_acp("codex,claude", None, None)
+    assert sent == {"agents": ["codex", "claude"], "worktree": True}
+
+    wire = await _handle_cron_update({"id": "job", "acp": sent}, owner)
+    assert scheduler.job is not None
+    assert scheduler.job.tool_policy["acp"] == {**read_only, "agents": ["claude", "codex"]}
+    assert wire["acp"]["permission_mode"] == "approve-reads"
+
+    # A mode you name is still taken, and a job without a grant gets the default.
+    named = _resolve_acp("codex", "approve-all", None)
+    await _handle_cron_update({"id": "job", "acp": named}, owner)
+    assert scheduler.job.tool_policy["acp"]["permission_mode"] == "approve-all"
+    await _handle_cron_update({"id": "job", "acp": False}, owner)
+    await _handle_cron_update({"id": "job", "acp": _resolve_acp("codex", None, None)}, owner)
+    assert scheduler.job.tool_policy["acp"]["permission_mode"] == "approve-all"
+
+
 async def test_your_console_widening_a_dm_jobs_grant_makes_it_a_console_job() -> None:
     dm_policy = {
         "acp": {"agents": ["codex"], "permission_mode": "approve-reads", "worktree": True},

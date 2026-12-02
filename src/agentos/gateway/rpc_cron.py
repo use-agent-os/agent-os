@@ -1360,7 +1360,10 @@ def _updated_tool_policy(current: Any, params: dict[str, Any]) -> dict[str, Any]
 
     ``toolPolicy`` replaces the stored policy. Toggling elevation, delegation or
     the coding-harness grant alone must not drop the allow/deny lists already on
-    the job, so it merges into the stored policy instead.
+    the job, so it merges into the stored policy instead. A grant sent without a
+    mode (``cron update --acp <ids>`` with no ``--acp-mode``) keeps the mode the
+    job already has: changing which harnesses a read-only job may start never
+    makes it ``approve-all``.
     """
     if "toolPolicy" in params or "tool_policy" in params:
         return _tool_policy_from_params(params)
@@ -1379,7 +1382,16 @@ def _updated_tool_policy(current: Any, params: dict[str, Any]) -> dict[str, Any]
         else:
             merged.pop("delegation", None)
     if "acp" in params:
-        grant = normalize_cron_acp(params["acp"])
+        sent = params["acp"]
+        stored = cron_tool_policy_acp(current)
+        if (
+            stored is not None
+            and isinstance(sent, dict)
+            and sent
+            and sent.get("permission_mode", sent.get("permissionMode")) is None
+        ):
+            sent = {**sent, "permission_mode": stored["permission_mode"]}
+        grant = normalize_cron_acp(sent)
         if grant is None:
             merged.pop("acp", None)
         else:
