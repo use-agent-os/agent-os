@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import queue
 import sqlite3
 import threading
 import time
 import uuid
+from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -435,79 +435,93 @@ class _UsageRecordWriter:
     A row is queued from the turn hot path and written later, so a turn never
     waits on SQLite: a slow disk, a locked file or a full disk costs the
     history a row (logged), never the turn its time. Rows queued close
-    together are written in one transaction.
+    together are written in one transaction. The queue holds at most
+    ``_MAX_QUEUED`` rows; past that the oldest is dropped (logged at most once
+    a minute) so a stuck disk cannot grow memory without limit.
     """
 
     _BATCH = 500
     _IDLE_EXIT_S = 30.0
+    _MAX_QUEUED = 10_000
+    _DROP_LOG_INTERVAL_S = 60.0
 
     def __init__(self, path: str) -> None:
         self._path = path
-        self._queue: queue.SimpleQueue[tuple[Any, ...] | None] = queue.SimpleQueue()
         self._lock = threading.Lock()
-        self._idle = threading.Condition(self._lock)
-        self._pending = 0
+        self._changed = threading.Condition(self._lock)
+        self._rows: deque[tuple[Any, ...]] = deque()
+        self._writing = 0
         self._thread: threading.Thread | None = None
         self._closed = False
+        self._dropped = 0
+        self._drop_logged_at = 0.0
 
     def submit(self, row: tuple[Any, ...]) -> None:
         with self._lock:
             if self._closed:
                 return
-            self._pending += 1
+            if len(self._rows) >= self._MAX_QUEUED:
+                self._rows.popleft()
+                self._dropped += 1
+                now = time.monotonic()
+                if now - self._drop_logged_at >= self._DROP_LOG_INTERVAL_S:
+                    self._drop_logged_at = now
+                    log.warning("usage_tracker.usage_record_queue_full", dropped=self._dropped)
+            self._rows.append(row)
             if self._thread is None:
-                self._thread = threading.Thread(
+                thread = threading.Thread(
                     target=self._run, name="usage-records-writer", daemon=True
                 )
-                self._thread.start()
-        self._queue.put(row)
+                try:
+                    thread.start()
+                except BaseException:
+                    # Nothing will write this row: take it back so the next
+                    # call starts a thread again and ``flush`` is not stuck.
+                    self._rows.pop()
+                    raise
+                self._thread = thread
+            self._changed.notify_all()
 
     def flush(self, timeout: float = 5.0) -> bool:
         """Wait until every queued row is written (or dropped). True when idle."""
-        with self._idle:
-            return self._idle.wait_for(lambda: self._pending == 0, timeout)
+        with self._changed:
+            return self._changed.wait_for(lambda: not self._rows and not self._writing, timeout)
 
-    def close(self, timeout: float = 5.0) -> None:
-        """Write what is queued, then stop the thread. Later rows are dropped."""
+    def close(self, timeout: float = 5.0) -> bool:
+        """Write what is queued, then stop the thread. Later rows are dropped.
+
+        Waits at most ``timeout`` seconds; rows still unwritten then are
+        logged and lost with the daemon thread. True when everything was
+        written.
+        """
         with self._lock:
-            if self._closed:
-                return
             self._closed = True
             thread = self._thread
+            self._changed.notify_all()
         if thread is not None:
-            self._queue.put(None)
             thread.join(timeout)
+        with self._lock:
+            left = len(self._rows) + self._writing
+        if left:
+            log.warning("usage_tracker.close_left_rows_unwritten", rows=left)
+        return left == 0
 
     def _run(self) -> None:
-        stop = False
-        while not stop:
-            try:
-                first = self._queue.get(timeout=self._IDLE_EXIT_S)
-            except queue.Empty:
-                with self._lock:
-                    # ``submit`` counts a row under this lock before queuing
-                    # it, so nothing is on its way: the next row starts a
-                    # fresh thread.
-                    if self._pending == 0:
-                        self._thread = None
-                        return
-                continue
-            if first is None:
-                return
-            batch = [first]
-            while len(batch) < self._BATCH:
-                try:
-                    row = self._queue.get_nowait()
-                except queue.Empty:
-                    break
-                if row is None:
-                    stop = True
-                    break
-                batch.append(row)
+        while True:
+            with self._changed:
+                if not self._rows and not self._closed:
+                    self._changed.wait(self._IDLE_EXIT_S)
+                if not self._rows:
+                    # ``submit`` queues under this lock, so nothing is on
+                    # its way: the next row starts a fresh thread.
+                    self._thread = None
+                    return
+                batch = [self._rows.popleft() for _ in range(min(self._BATCH, len(self._rows)))]
+                self._writing = len(batch)
             self._write(batch)
-            with self._idle:
-                self._pending -= len(batch)
-                self._idle.notify_all()
+            with self._changed:
+                self._writing = 0
+                self._changed.notify_all()
 
     def _write(self, batch: list[tuple[Any, ...]]) -> None:
         try:
@@ -1180,10 +1194,15 @@ class UsageTracker:
             return True
         return self._records.flush(timeout)
 
-    def close(self, timeout: float = 5.0) -> None:
-        """Write queued ``usage_records`` rows and stop the writer thread."""
-        if self._records is not None:
-            self._records.close(timeout)
+    def close(self, timeout: float = 5.0) -> bool:
+        """Write queued ``usage_records`` rows and stop the writer thread.
+
+        True when every queued row reached the writer's transaction within
+        ``timeout``; rows left after that are logged and lost.
+        """
+        if self._records is None:
+            return True
+        return self._records.close(timeout)
 
     def _persist_ledger(
         self,

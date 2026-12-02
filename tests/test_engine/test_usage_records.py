@@ -311,3 +311,83 @@ def test_an_idle_writer_thread_exits_and_the_next_row_restarts_it(tmp_path: Path
     _add(tracker)
     assert tracker.flush_records()
     assert _count(db) == 2
+
+
+def test_a_failed_thread_start_is_retried_by_the_next_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    writer = tracker._records
+    assert writer is not None
+    real_start = threading.Thread.start
+    calls = 0
+
+    def start_once_fails(self: threading.Thread) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("can't start new thread")
+        real_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", start_once_fails)
+    _add(tracker)  # logged, never raised
+    assert writer._thread is None
+    assert tracker.flush_records(timeout=0.05)  # nothing left waiting
+
+    _add(tracker)
+    assert tracker.flush_records()
+    assert _count(db) == 1
+
+
+def test_a_full_queue_drops_its_oldest_rows(tmp_path: Path) -> None:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    writer = tracker._records
+    assert writer is not None
+    writer._MAX_QUEUED = 3  # type: ignore[misc]
+    release = threading.Event()
+    real_write = _UsageRecordWriter._write
+
+    def stalled_write(self: _UsageRecordWriter, batch: list[tuple[Any, ...]]) -> None:
+        release.wait(5)
+        real_write(self, batch)
+
+    writer._write = stalled_write.__get__(writer)  # type: ignore[method-assign]
+    _add(tracker, input_tokens=1)  # taken by the stalled writer
+    assert not tracker.flush_records(timeout=0.05)
+    for n in range(2, 7):
+        _add(tracker, input_tokens=n)
+    assert len(writer._rows) == 3 and writer._dropped == 2
+    release.set()
+    assert tracker.flush_records()
+
+    conn = sqlite3.connect(db)
+    kept = [r[0] for r in conn.execute("SELECT input_tokens FROM usage_records ORDER BY id")]
+    conn.close()
+    assert kept == [1, 4, 5, 6]
+
+
+def test_close_reports_rows_it_could_not_write_in_time(tmp_path: Path) -> None:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    writer = tracker._records
+    assert writer is not None
+    release = threading.Event()
+    real_write = _UsageRecordWriter._write
+
+    def stalled_write(self: _UsageRecordWriter, batch: list[tuple[Any, ...]]) -> None:
+        release.wait(5)
+        real_write(self, batch)
+
+    writer._write = stalled_write.__get__(writer)  # type: ignore[method-assign]
+    _add(tracker)
+    assert not tracker.flush_records(timeout=0.05)
+    _add(tracker)  # queued behind the stalled batch
+    assert tracker.close(timeout=0.05) is False
+    release.set()
+    thread = writer._thread
+    if thread is not None:
+        thread.join(5)
+    # The writer drains what was queued before close, then stops.
+    assert _count(db) == 2
