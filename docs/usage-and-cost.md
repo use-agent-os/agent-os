@@ -46,6 +46,36 @@ agentos cost --by-model --json
 JSON output is useful for local dashboards, regression checks, and automated
 reports.
 
+## Usage per Day
+
+The gateway records every billed model call with its time (UTC), session,
+agent, model, tokens and cost in `~/.agentos/state/usage.db`. That covers chat
+turns, subagent turns, scheduled jobs and CLI-backed providers alike, and a
+turn that is stopped mid-reply still keeps the calls it already made. Rows are
+written on a background thread, so recording never slows a turn; a write that
+fails is logged and dropped.
+
+The web console's Home ("today") and Usage pages (the 7, 14 and 30 day ranges)
+read these records through the `usage.daily` RPC:
+
+| Param | Meaning |
+| --- | --- |
+| `startDate`, `endDate` | Inclusive `YYYY-MM-DD` dates. Default: the last 7 days ending today. At most 400 days. |
+| `timeZone` | Where a day starts: an IANA name (`Europe/Berlin`) or a UTC offset (`+07:00`). Default `UTC`. |
+
+The answer lists every day of the range (`days`, zero where nothing ran), the
+range's totals and its split by model (`models`, with the number of sessions
+each served), and `recordedSince`: the time of the first record. Usage from
+before that (an upgrade from a version without this record) exists only as
+per-session totals and is never placed on a day. `recording` is `false` when
+the gateway keeps no history (an in-memory session store). Cost is the
+provider-billed amount where the provider reported one and the pricing-table
+estimate otherwise.
+
+`usage.daily` is a Control read. Usage across every agent is the user's, so a
+connection the gateway recognizes as an agent's (its token, a process it
+spawned, an open agent shell) is refused with `usage.operator_required`.
+
 ## Report What Routing Saved
 
 ```sh

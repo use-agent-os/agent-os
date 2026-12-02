@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- **Usage per day.** The gateway now records every billed model call with its time,
+  session, agent, model, tokens and cost in `~/.agentos/state/usage.db` (chat,
+  subagent and scheduled turns and CLI-backed providers alike), written on a
+  background thread so a turn never waits on it. The new `usage.daily` RPC sums the
+  records per day for a date range in the caller's time zone, with a split by model.
+  The web console's Home shows today's tokens and spend from it, and the Usage page's
+  7, 14 and 30 day ranges show exact figures and a spend-by-day chart. Usage from
+  before the upgrade has no per-call times and is labelled as such, not spread over
+  days ([#3868](https://github.com/use-agent-os/agent-os/issues/3868)).
+
 ## [2026.12.2] - 2026-12-02
 
 ### Security

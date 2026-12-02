@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
+import re
 import time
 from collections.abc import Mapping
+from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from agentos.engine.usage import MAX_DAILY_RANGE_DAYS
 from agentos.gateway.access import CONTROL_AND_CHANNEL
-from agentos.gateway.rpc import RpcContext, get_dispatcher
+from agentos.gateway.rpc import RpcContext, RpcHandlerError, get_dispatcher
 from agentos.gateway.session_services import get_session_storage
 from agentos.provider.model_catalog import ModelCatalog
 from agentos.session.cost_rollup import rollup_cost_source
@@ -707,7 +712,8 @@ async def _handle_usage_cost(params: dict | None, ctx: RpcContext) -> dict[str, 
 
     rows = []
     if ctx.usage_tracker is not None:
-        rows = ctx.usage_tracker.query_usage(**query_params)
+        # A persisted tracker reads SQLite: keep that off the event loop.
+        rows = await asyncio.to_thread(ctx.usage_tracker.query_usage, **query_params)
 
     if not rows and ctx.session_manager is not None:
         if (
@@ -873,3 +879,93 @@ async def _handle_usage_cost(params: dict | None, ctx: RpcContext) -> dict[str, 
         "breakdown": [],
         "totalCostUsd": 0.0,
     }
+
+
+_UTC_OFFSET = re.compile(r"^(?:UTC|GMT)?([+-])(\d{1,2})(?::?(\d{2}))?$")
+
+
+def _time_zone(raw: Any) -> tuple[tzinfo, str]:
+    """An IANA zone (``Europe/Berlin``) or a UTC offset (``+07:00``); UTC when absent."""
+    if raw is None or raw == "":
+        return UTC, "UTC"
+    if not isinstance(raw, str):
+        raise ValueError("params.timeZone must be a string")
+    text = raw.strip()
+    if text.upper() in {"UTC", "GMT", "Z"}:
+        return UTC, "UTC"
+    match = _UTC_OFFSET.match(text.upper())
+    if match:
+        sign, hours, minutes = match.group(1), int(match.group(2)), int(match.group(3) or 0)
+        if hours > 14 or minutes >= 60:
+            raise ValueError(f"params.timeZone {raw!r} is not a valid UTC offset")
+        delta = timedelta(hours=hours, minutes=minutes)
+        name = f"{sign}{hours:02d}:{minutes:02d}"
+        return timezone(-delta if sign == "-" else delta), name
+    try:
+        return ZoneInfo(text), text
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ValueError(
+            f"params.timeZone {raw!r} is not an IANA time zone or a UTC offset like +07:00"
+        ) from exc
+
+
+def _iso_date(raw: Any, field: str) -> date | None:
+    if raw is None or raw == "":
+        return None
+    if not isinstance(raw, str):
+        raise ValueError(f"params.{field} must be a YYYY-MM-DD string")
+    try:
+        return date.fromisoformat(raw)
+    except ValueError as exc:
+        raise ValueError(f"params.{field} must be a YYYY-MM-DD date") from exc
+
+
+@_d.method("usage.daily")
+async def _handle_usage_daily(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
+    """Usage per day for a date range, from the per-call ``usage_records`` history.
+
+    ``startDate``/``endDate`` are inclusive local dates in ``timeZone`` (IANA
+    name or UTC offset, default UTC); the range defaults to the last 7 days
+    and is capped at ``MAX_DAILY_RANGE_DAYS``. Usage across every agent is the
+    operator's, so a connection the gateway recognizes as an agent's is
+    refused. ``recording`` is False when the gateway keeps no history (an
+    in-memory tracker); the figures are then empty, not invented.
+    """
+    from agentos.gateway.agent_surface import recognized_agent
+
+    binding = recognized_agent(ctx)
+    if binding is not None:
+        raise RpcHandlerError(
+            "usage.operator_required",
+            "Usage across all agents is the user's; an agent reads its own session's "
+            "usage with usage.status.",
+            details=binding.to_dict(),
+        )
+    p = params if isinstance(params, Mapping) else {}
+    tz, tz_name = _time_zone(p.get("timeZone", p.get("time_zone")))
+    end = _iso_date(p.get("endDate", p.get("end_date")), "endDate")
+    start = _iso_date(p.get("startDate", p.get("start_date")), "startDate")
+    if end is None:
+        end = datetime.now(tz).date()
+    if start is None:
+        start = end - timedelta(days=6)
+    if start > end:
+        raise ValueError("params.startDate must not be after params.endDate")
+    if (end - start).days + 1 > MAX_DAILY_RANGE_DAYS:
+        raise ValueError(f"the date range is limited to {MAX_DAILY_RANGE_DAYS} days")
+
+    tracker = ctx.usage_tracker
+    result = None
+    if tracker is not None and hasattr(tracker, "daily_usage"):
+        result = await asyncio.to_thread(tracker.daily_usage, start=start, end=end, tz=tz)
+    head = {"timeZone": tz_name, "startDate": start.isoformat(), "endDate": end.isoformat()}
+    if result is None:
+        return {
+            **head,
+            "recording": False,
+            "days": [],
+            "models": [],
+            "totals": None,
+            "recordedSince": None,
+        }
+    return {**head, "recording": True, **result}
