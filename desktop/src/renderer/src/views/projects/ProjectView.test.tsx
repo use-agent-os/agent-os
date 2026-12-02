@@ -21,7 +21,13 @@ const PROJECT: RawProject = {
 }
 
 function Where() {
-  return <output data-testid="where">{useLocation().pathname}</output>
+  const { pathname, state } = useLocation()
+  return (
+    <>
+      <output data-testid="where">{pathname}</output>
+      <output data-testid="state">{JSON.stringify(state ?? null)}</output>
+    </>
+  )
 }
 
 function mount() {
@@ -79,15 +85,15 @@ describe('ProjectView', () => {
     )
   })
 
-  it('starts a chat filed here and opens it', async () => {
+  it('opens the home on this project and its agent, without creating the chat yet', async () => {
     mount()
     fireEvent.click(await screen.findByRole('button', { name: 'New chat' }))
-    await waitFor(() =>
-      expect(screen.getByTestId('where').textContent).toBe(
-        `/sessions/${encodeURIComponent('agent:main:webchat:new')}`,
-      ),
-    )
-    expect(rpcCall).toHaveBeenCalledWith('sessions.create', { agentId: 'main', projectId: 'p1' })
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/sessions'))
+    expect(JSON.parse(screen.getByTestId('state').textContent ?? 'null')).toEqual({
+      homeProject: { id: 'p1', name: String(PROJECT.name) },
+      homeAgent: 'main',
+    })
+    expect(rpcCall).not.toHaveBeenCalledWith('sessions.create', expect.anything())
   })
 
   it('deletes behind its alert and leaves the page', async () => {

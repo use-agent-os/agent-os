@@ -20,12 +20,27 @@ const PROJECT: RawProject = {
   updated_at: 1_700_000_100_000,
 }
 
-/** The route, as text, so a test can see where an action landed. */
+const DESK: RawProject = { ...PROJECT, project_id: 'desk', agent_id: 'trading', name: 'Desk' }
+
+/** The route, as text, so a test can see where an action landed (and what it carried). */
 function Where() {
-  return <output data-testid="where">{useLocation().pathname}</output>
+  const { pathname, state } = useLocation()
+  return (
+    <>
+      <output data-testid="where">{pathname}</output>
+      <output data-testid="state">{JSON.stringify(state ?? null)}</output>
+    </>
+  )
 }
 
-function mount({ path = '/sessions', rows = [] }: { path?: string; rows?: SessionRow[] } = {}) {
+const carried = () => JSON.parse(screen.getByTestId('state').textContent ?? 'null') as unknown
+const HOME_IN_ROADMAP = { homeProject: { id: 'p1', name: 'Roadmap' }, homeAgent: 'main' }
+
+function mount({
+  path = '/sessions',
+  rows = [],
+  project = PROJECT,
+}: { path?: string; rows?: SessionRow[]; project?: RawProject } = {}) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } },
   })
@@ -33,8 +48,8 @@ function mount({ path = '/sessions', rows = [] }: { path?: string; rows?: Sessio
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={client}>
         <ProjectFolders
-          projects={[PROJECT]}
-          filed={{ byProject: new Map([['p1', rows]]), unfiled: [] }}
+          projects={[project]}
+          filed={{ byProject: new Map([[String(project.project_id), rows]]), unfiled: [] }}
           loading={false}
         />
         <Where />
@@ -42,7 +57,7 @@ function mount({ path = '/sessions', rows = [] }: { path?: string; rows?: Sessio
     </MemoryRouter>,
   )
   // The count sits beside the link, with the "+", so the link is the name alone.
-  return screen.getByRole('link', { name: 'Roadmap' })
+  return screen.getByRole('link', { name: String(project.name) })
 }
 
 function openMenu(link: HTMLElement) {
@@ -206,24 +221,18 @@ describe('ProjectFolders: the folder context menu', () => {
     expect(screen.getByTestId('where').textContent).toBe('/projects/p1')
   })
 
-  it('New chat starts a chat filed in the project with its agent and opens it', async () => {
-    // The folder's opening animation measures its height, then restores the
-    // page scroll through window.scrollTo, which jsdom does not implement.
-    vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
-    rpcCall.mockResolvedValue({ key: 'agent:main:webchat:new' })
+  // New chat used to create the session at once, under the project's agent,
+  // so its agent could no longer be changed and an unsent chat stayed in the
+  // folder. It now opens the home on the project and its agent instead.
+  it('New chat opens the home on the project and its agent, creating nothing yet', () => {
     // From a chat on screen: its composer stays mounted, so it does not take focus again.
     const link = mount({ path: '/sessions/agent%3Amain%3As1' })
     fireEvent.click(within(openMenu(link)).getByRole('menuitem', { name: 'New chat' }))
-    await waitFor(() =>
-      expect(rpcCall).toHaveBeenCalledWith('sessions.create', { agentId: 'main', projectId: 'p1' }),
-    )
-    await waitFor(() =>
-      expect(screen.getByTestId('where').textContent).toBe(
-        `/sessions/${encodeURIComponent('agent:main:webchat:new')}`,
-      ),
-    )
-    // The folder opens so the new chat shows under it.
-    expect(useUi.getState().openFolders.has('p1')).toBe(true)
+    expect(screen.getByTestId('where').textContent).toBe('/sessions')
+    expect(carried()).toEqual(HOME_IN_ROADMAP)
+    expect(rpcCall).not.toHaveBeenCalledWith('sessions.create', expect.anything())
+    // Nothing to show under the folder until the first send files the chat.
+    expect(useUi.getState().openFolders.has('p1')).toBe(false)
     // The keys are for the new chat: left on the row, Return would open the project page.
     expect(link).not.toHaveFocus()
   })
@@ -253,8 +262,8 @@ describe('ProjectFolders: the "+" on a folder row', () => {
     raw: { key: 'agent:main:webchat:s1', project_id: 'p1' },
   }
 
-  function plus() {
-    return screen.getByRole('button', { name: 'New chat in Roadmap' })
+  function plus(name = 'Roadmap') {
+    return screen.getByRole('button', { name: `New chat in ${name}` })
   }
 
   it('sits beside the link, not inside it, just left of the count', () => {
@@ -270,24 +279,35 @@ describe('ProjectFolders: the "+" on a folder row', () => {
     expect(count).toHaveTextContent('1')
   })
 
-  it("starts a chat in the project with its agent, opens it, and lets go of the row's focus", async () => {
-    vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
-    rpcCall.mockResolvedValue({ key: 'agent:main:webchat:new' })
+  it("opens the home on the project and its agent, and lets go of the row's focus", () => {
     mount({ path: '/sessions/agent%3Amain%3As1' })
     const button = plus()
     button.focus()
     fireEvent.click(button)
+    expect(screen.getByTestId('where').textContent).toBe('/sessions')
+    expect(carried()).toEqual(HOME_IN_ROADMAP)
+    expect(rpcCall).not.toHaveBeenCalledWith('sessions.create', expect.anything())
+    // Left on the "+", Return in the new chat would start yet another one.
+    expect(button).not.toHaveFocus()
+  })
+
+  it("still creates the desk project's chat up front: it opens as the desk", async () => {
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    rpcCall.mockResolvedValue({ key: 'agent:trading:new' })
+    mount({ project: DESK })
+    fireEvent.click(plus('Desk'))
     await waitFor(() =>
-      expect(rpcCall).toHaveBeenCalledWith('sessions.create', { agentId: 'main', projectId: 'p1' }),
+      expect(rpcCall).toHaveBeenCalledWith('sessions.create', {
+        agentId: 'trading',
+        projectId: 'desk',
+      }),
     )
     await waitFor(() =>
       expect(screen.getByTestId('where').textContent).toBe(
-        `/sessions/${encodeURIComponent('agent:main:webchat:new')}`,
+        `/sessions/${encodeURIComponent('agent:trading:new')}`,
       ),
     )
-    expect(useUi.getState().openFolders.has('p1')).toBe(true)
-    // Left on the "+", Return in the new chat would start yet another one.
-    expect(button).not.toHaveFocus()
+    expect(useUi.getState().openFolders.has('desk')).toBe(true)
   })
 
   it('neither opens the project page nor toggles the folder on the click itself', () => {
@@ -298,10 +318,10 @@ describe('ProjectFolders: the "+" on a folder row', () => {
     expect(useUi.getState().openFolders.has('p1')).toBe(false)
   })
 
-  it('creates one session for a quick double click', async () => {
+  it('creates one desk session for a quick double click', async () => {
     rpcCall.mockImplementation(() => new Promise(() => {}))
-    mount()
-    const button = plus()
+    mount({ project: DESK })
+    const button = plus('Desk')
     fireEvent.click(button)
     await waitFor(() => expect(button).toBeDisabled())
     fireEvent.click(button)
