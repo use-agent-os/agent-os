@@ -208,6 +208,36 @@ describe('Session tab: subagents', () => {
     ).not.toBeNull()
   })
 
+  it('marks a child that was refused tool calls, though it ended done', async () => {
+    renderTab(
+      sessionRpc({
+        children: [
+          child('d'),
+          child('w', {
+            blocked_tools: [
+              { tool: 'write_file', reason: 'requires human approval, but this run is unattended' },
+              { tool: 'cron', reason: '' },
+            ],
+          }),
+        ],
+      }),
+    )
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    const [done, refused] = rows()
+    expect(done).not.toHaveAttribute('data-refused')
+    expect(done!.querySelector('.ws-subagent-time')).toHaveTextContent('2m 13s')
+    expect(refused).toHaveAttribute('data-status', 'done')
+    expect(refused).toHaveAttribute('data-refused', 'true')
+    expect(refused).toHaveAccessibleName('Child w, Done, 2 refused, 2m 13s. Open session')
+    expect(refused!.querySelector('.ws-subagent-time')).toHaveTextContent('2m 13s · 2 refused')
+    expect(refused).toHaveAttribute(
+      'title',
+      expect.stringContaining(
+        'write_file: requires human approval, but this run is unattended\ncron',
+      ),
+    )
+  })
+
   it('says so when the session has no subagents', async () => {
     renderTab(sessionRpc({ children: [] }))
     expect(await screen.findByRole('heading', { name: 'No subagents yet' })).toBeInTheDocument()

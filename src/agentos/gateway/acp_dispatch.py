@@ -52,6 +52,7 @@ from agentos.acp.types import (
     AcpTurnResult,
     AcpUsage,
 )
+from agentos.acp.worktree import WORKTREE_REPORT_ORIGIN_KEY, worktree_report
 from agentos.engine import types as engine_types
 
 log = structlog.get_logger("agentos.gateway.acp_dispatch")
@@ -266,6 +267,13 @@ async def _write_turn(
         stop_reason="cancelled" if error_code == CANCELLED_CODE else None,
         stopped_by=stopped_by if error_code == CANCELLED_CODE else None,
     )
+    worktree = origin.get("worktree")
+    if isinstance(worktree, dict):
+        # What the turn left there, for the completion its parent reads.
+        with contextlib.suppress(Exception):
+            report = await worktree_report(worktree)
+            if report is not None:
+                origin[WORKTREE_REPORT_ORIGIN_KEY] = report
     fields: dict[str, Any] = {"origin": origin}
     if result is not None:
         fields.update(usage_update_fields(row, result.usage, turn_cost=turn_cost))
@@ -349,10 +357,21 @@ async def acp_turn_stream(
     config: Any,
     session_manager: Any,
     manager: AcpSessionManager | None = None,
+    owner_rooted: bool = False,
 ) -> AsyncIterator[Any]:
-    """Run one harness turn for ``run`` and yield engine events."""
+    """Run one harness turn for ``run`` and yield engine events.
+
+    *owner_rooted*: this turn's own context is in a chain you started
+    (``boot.dispatch_task_runtime_turn`` reads it from the turn's route); the
+    row alone never says so (``AcpSessionManager.turn_permission_mode``).
+    """
     stream = _projected_turn_stream(
-        run, session=session, config=config, session_manager=session_manager, manager=manager
+        run,
+        session=session,
+        config=config,
+        session_manager=session_manager,
+        manager=manager,
+        owner_rooted=owner_rooted,
     )
     try:
         async for event in stream:
@@ -368,6 +387,7 @@ async def _projected_turn_stream(
     config: Any,
     session_manager: Any,
     manager: AcpSessionManager | None = None,
+    owner_rooted: bool = False,
 ) -> AsyncGenerator[_projected.EngineEvent, None]:
     session_key = run.session_key
     acp_config = getattr(config, "acp", None)
@@ -395,7 +415,9 @@ async def _projected_turn_stream(
         return
     spec = admitted
     assert manager is not None  # _admit_turn refuses without a usable manager
-    refused = manager.harness_mode_refusal(session_key, origin, acp_config)
+    refused = manager.harness_mode_refusal(
+        session_key, origin, acp_config, owner_rooted=owner_rooted
+    )
     if refused is not None:
         yield await _refuse(
             session_manager,
@@ -408,8 +430,11 @@ async def _projected_turn_stream(
         return
     # Who answers this turn's permission prompts, and in which mode: from the row
     # and the live config (never looser than the owner allows now), since the
-    # bridge's own binding ends with every turn and with a restart.
-    manager.bind_permissions_from_origin(session_key, origin, acp_config=acp_config)
+    # bridge's own binding ends with every turn and with a restart. Whether the
+    # turn is yours comes from its own route, whoever wrote the row last.
+    manager.bind_permissions_from_origin(
+        session_key, origin, acp_config=acp_config, owner_rooted=owner_rooted
+    )
 
     delivery = (
         getattr(acp_config, "stream_delivery", DEFAULT_STREAM_DELIVERY)

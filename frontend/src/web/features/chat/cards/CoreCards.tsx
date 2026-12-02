@@ -319,6 +319,36 @@ export function AcpCard({ args, result }: { args: unknown; result: unknown }) {
 }
 
 /** Renders any non-text, non-tool item of a turn. */
+/** `write_file (reason); researcher: exec_command` from a completion's `blocked_tools`. */
+function refusedToolsLine(raw: unknown): string {
+  if (!Array.isArray(raw)) return ''
+  return raw
+    .filter(
+      (entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object',
+    )
+    .filter((entry) => typeof entry.tool === 'string' && entry.tool)
+    .map((entry) => {
+      const who = typeof entry.agent === 'string' && entry.agent ? `${entry.agent}: ` : ''
+      const why = typeof entry.reason === 'string' && entry.reason ? ` (${entry.reason})` : ''
+      return `${who}${String(entry.tool)}${why}`
+    })
+    .join('; ')
+}
+
+/** Where a harness's work is: its managed worktree, branch and what changed. */
+function worktreeLine(raw: unknown): string {
+  if (!raw || typeof raw !== 'object') return ''
+  const report = raw as Record<string, unknown>
+  if (typeof report.path !== 'string' || !report.path) return ''
+  return t('webChat.subagentWorktree', {
+    path: report.path,
+    branch: String(report.branch ?? ''),
+    changes:
+      (typeof report.diff_stat === 'string' && report.diff_stat.trim()) ||
+      t('webChat.subagentWorktreeNoChanges'),
+  })
+}
+
 export function CardItem({ item, answered }: { item: Item; answered: boolean }) {
   switch (item.kind) {
     case 'plan':
@@ -388,6 +418,8 @@ export function CardItem({ item, answered }: { item: Item; answered: boolean }) 
       const status = String(item.payload.status ?? '')
       const summary = String(item.payload.result ?? item.payload.terminal_reason ?? '')
       const child = item.payload.child_session_key
+      const refused = refusedToolsLine(item.payload.blocked_tools)
+      const worktree = worktreeLine(item.payload.worktree)
       return (
         <CardShell
           icon={<Bot />}
@@ -407,6 +439,12 @@ export function CardItem({ item, answered }: { item: Item; answered: boolean }) 
           title={t('webChat.subagentTitle', { status })}
         >
           {summary ? <Markdown text={summary} /> : null}
+          {refused ? (
+            <p data-role="notice" className="chat-notice">
+              {t('webChat.subagentRefused', { tools: refused })}
+            </p>
+          ) : null}
+          {worktree ? <p className="chat-notice">{worktree}</p> : null}
           {typeof child === 'string' && child ? (
             <div className="chat-card-footer">
               <Button asChild size="sm" variant="outline">

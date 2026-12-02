@@ -463,7 +463,9 @@ def test_a_child_of_your_dm_keeps_the_ceiling_and_is_no_owner_dm(monkeypatch) ->
 
     assert ctx.caller_kind is CallerKind.SUBAGENT
     assert not owner_dm(ctx)
-    assert ctx.elevated is None
+    # It runs at what your DM had when it started the child ("on": it asks you),
+    # never at the mode configured now.
+    assert ctx.elevated == "on"
 
 
 def test_a_strangers_work_is_not_laundered_into_yours(monkeypatch) -> None:

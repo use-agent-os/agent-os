@@ -27,12 +27,18 @@ reads as carrying none (no sandbox requirement, no lockdown, no globs), which
 is what it enforced when it was written: those rows keep their tool and
 elevation bounds and are not refused for the missing fields.
 
-Two fields are not bounds but claims, and neither is believed on its own:
-``root_token`` (the chain started with you) and ``acp_run_grant`` (the chain
+Three fields are not bounds but claims, and none is believed on its own:
+``root_token`` (the chain started with you), ``acp_run_grant`` (the chain
 runs under a scheduled job's coding-harness grant,
-:mod:`agentos.tools.job_grants`). Each is a random id the gateway issued and
+:mod:`agentos.tools.job_grants`) and ``job_run`` (the chain runs under a
+scheduled job you elevated). Each is a random id the gateway issued and
 holds in memory, so a value nobody issued, one read back from storage, or one
 whose run has ended counts for nothing.
+
+A subagent has no elevation of its own. In a chain you started yourself, or
+under a scheduled job you elevated, it runs at the elevation its ceiling
+carries (:func:`inherited_elevation`): what the turn that started the chain
+had, never ``full``. Every other subagent stays unelevated.
 """
 
 from __future__ import annotations
@@ -57,8 +63,11 @@ AUTHORITY_METADATA_KEY = "caller_authority"
 #: The ceiling field (and the cron route-metadata key) of a scheduled run's
 #: harness grant token (``agentos.tools.job_grants.ACP_RUN_GRANT_KEY``).
 ACP_RUN_GRANT_FIELD = "acp_run_grant"
+#: The ceiling field (and the cron route-metadata key) of an elevated scheduled
+#: run's token (``agentos.tools.job_grants.JOB_RUN_KEY``).
+JOB_RUN_FIELD = "job_run"
 #: Ceiling fields the task ledger and the goal store never keep or give back.
-_MEMORY_ONLY_FIELDS = ("root_token", "root_ref", ACP_RUN_GRANT_FIELD)
+_MEMORY_ONLY_FIELDS = ("root_token", "root_ref", ACP_RUN_GRANT_FIELD, JOB_RUN_FIELD)
 
 _ELEVATION_RANK: dict[str, int] = {"on": 1, "bypass": 2, "full": 3}
 _OPERATOR_CALLERS: frozenset[CallerKind] = frozenset({CallerKind.CLI, CallerKind.WEB})
@@ -429,6 +438,46 @@ def rooted_subagent(ctx: ToolContext | None) -> str | None:
     return operator_root(ctx)
 
 
+def inherited_elevation(ctx: ToolContext | None) -> str | None:
+    """The elevation a subagent turn runs with: its chain's, or ``None``.
+
+    A subagent in a chain you started yourself (:func:`rooted_subagent`), or
+    under a live run of a scheduled job you elevated
+    (``job_grants.context_job_run``), runs at the elevation its ceiling carries:
+    what the turn that started the chain had, lowered by every turn in between.
+    ``full`` is passed on as ``bypass``, so the sensitive-path block always
+    applies to a subagent, and a ceiling from a sandboxed turn gives none
+    (:func:`cap_elevated`). Workspace lockdown and write-deny globs are separate
+    and unchanged. Every other subagent (a channel's, an API turn's, an agent
+    connection's, an unelevated or ended scheduled run's, anything after a
+    restart) gets ``None``, as before.
+    """
+    if ctx is None or ctx.caller_kind is not CallerKind.SUBAGENT:
+        return None
+    ceiling = ctx.authority_ceiling
+    if ceiling is None:
+        return None
+    if rooted_subagent(ctx) is None:
+        from agentos.tools.job_grants import context_job_run
+
+        if context_job_run(ctx) is None:
+            return None
+    mode = "bypass" if ceiling.elevated == "full" else ceiling.elevated
+    return cap_elevated(mode if mode in _ELEVATION_RANK else None, ceiling)
+
+
+def approval_reaches_owner(ctx: ToolContext | None) -> bool:
+    """Whether a warned command of unattended *ctx* is asked of you, not refused.
+
+    A subagent in a chain you started yourself whose inherited elevation is
+    ``on`` (your direct message's default): the request goes to the approval
+    queue, which shows it at the console and relays it to the chat the chain
+    started in, where only you may answer. Under ``bypass`` nothing asks; with
+    no elevation, and for every other unattended turn, the command is refused.
+    """
+    return ctx is not None and rooted_subagent(ctx) is not None and context_elevated(ctx) == "on"
+
+
 def unrooted_subagent(ctx: ToolContext | None) -> bool:
     """Whether *ctx* is a subagent turn in a chain you did not start."""
     return ctx is not None and ctx.caller_kind is CallerKind.SUBAGENT and operator_root(ctx) is None
@@ -481,11 +530,39 @@ def _root_token_for(ctx: ToolContext) -> str | None:
     return token
 
 
+def context_root_ref(ctx: ToolContext | None) -> str | None:
+    """:func:`root_ref` of the root *ctx*'s chain started from, or ``None`` without one.
+
+    What a harness session row keeps to say its turn was sent from a chain you
+    started (:func:`live_root_ref` reads it back).
+    """
+    if ctx is None:
+        return None
+    token = _root_token_for(ctx)
+    return root_ref(token) if token else None
+
+
+def live_root_ref(ref: object) -> bool:
+    """Whether *ref* stands for a root this gateway issued and still holds."""
+    if not isinstance(ref, str) or not ref:
+        return False
+    with _ROOT_TOKENS_LOCK:
+        token = _ROOT_REFS.get(ref)
+        return token is not None and token in _ROOT_TOKENS
+
+
 def _run_grant_for(ctx: ToolContext) -> str | None:
     """The token of the scheduled-run harness grant *ctx* holds, for work it starts."""
     from agentos.tools.job_grants import context_grant
 
     return ctx.acp_run_grant if context_grant(ctx) is not None else None
+
+
+def _job_run_for(ctx: ToolContext) -> str | None:
+    """The token of the elevated scheduled run *ctx* belongs to, for work it starts."""
+    from agentos.tools.job_grants import context_job_run
+
+    return ctx.job_run if context_job_run(ctx) is not None else None
 
 
 def authority_from_context(ctx: ToolContext | None) -> ToolAuthority | None:
@@ -503,6 +580,7 @@ def authority_from_context(ctx: ToolContext | None) -> ToolAuthority | None:
         sandboxed=turn_sandboxed(ctx),
         root_token=_root_token_for(ctx),
         acp_run_grant=_run_grant_for(ctx),
+        job_run=_job_run_for(ctx),
         workspace_lockdown=ctx.workspace_lockdown,
         write_deny_globs=_union_globs(ctx.workspace_write_deny_globs),
     )
@@ -525,6 +603,7 @@ def authority_to_metadata(authority: ToolAuthority) -> dict[str, Any]:
         "session_key": authority.session_key,
         "root_token": authority.root_token,
         ACP_RUN_GRANT_FIELD: authority.acp_run_grant,
+        JOB_RUN_FIELD: authority.job_run,
         "sandboxed": authority.sandboxed,
         "workspace_lockdown": authority.workspace_lockdown,
         "write_deny_globs": list(authority.write_deny_globs),
@@ -580,6 +659,7 @@ def authority_from_metadata(metadata: object) -> ToolAuthority | None:
         session_key=_opt_str("session_key"),
         root_token=_opt_str("root_token"),
         acp_run_grant=_opt_str(ACP_RUN_GRANT_FIELD),
+        job_run=_opt_str(JOB_RUN_FIELD),
         sandboxed=sandboxed if isinstance(sandboxed, bool) else True,
         workspace_lockdown=lockdown if isinstance(lockdown, bool) else True,
         write_deny_globs=_union_globs(globs_raw),
@@ -591,6 +671,7 @@ def stored_authority_metadata(authority: ToolAuthority) -> dict[str, Any]:
     :func:`root_ref`, never the token itself."""
     data = authority_to_metadata(authority)
     data.pop(ACP_RUN_GRANT_FIELD, None)
+    data.pop(JOB_RUN_FIELD, None)
     token = data.pop("root_token", None)
     if isinstance(token, str) and token:
         data["root_ref"] = root_ref(token)
@@ -604,8 +685,9 @@ def stored_metadata(metadata: Mapping[str, Any]) -> dict[str, Any]:
     gateway issued becomes one.
     """
     data = dict(metadata)
-    # A run's harness grant token lives only as long as the run does.
+    # A run's tokens live only as long as the run does.
     data.pop(ACP_RUN_GRANT_FIELD, None)
+    data.pop(JOB_RUN_FIELD, None)
     raw = data.get(AUTHORITY_METADATA_KEY)
     if isinstance(raw, Mapping):
         ceiling = {k: v for k, v in raw.items() if k not in _MEMORY_ONLY_FIELDS}
@@ -673,6 +755,7 @@ __all__ = [
     "OWNER_DM_ROOT",
     "OWNER_DM_REQUESTER",
     "apply_authority_ceiling",
+    "approval_reaches_owner",
     "authority_from_context",
     "authority_from_stored_metadata",
     "authority_from_metadata",
@@ -680,6 +763,9 @@ __all__ = [
     "authority_to_metadata",
     "cap_elevated",
     "context_elevated",
+    "context_root_ref",
+    "inherited_elevation",
+    "live_root_ref",
     "narrow_authority",
     "operator_caller",
     "operator_root",

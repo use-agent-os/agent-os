@@ -193,6 +193,15 @@ def child_row(
     }
     if runtime == "acp":
         row["acp_agent"] = origin.get("agent_id")
+    # Tool calls the child was refused (``tools.refusals``): its status alone
+    # reads "done" for work that did not happen.
+    blocked = origin.get("blocked_tools")
+    if isinstance(blocked, list) and blocked:
+        row["blocked_tools"] = [
+            {"tool": str(item.get("tool")), "reason": str(item.get("reason") or "")}
+            for item in blocked
+            if isinstance(item, dict) and item.get("tool")
+        ]
     state = _child_state(session, tasks, first_start)
     row.update(state)
     row["duration_ms"] = _duration_ms(state, int(time.time() * 1000) if now_ms is None else now_ms)

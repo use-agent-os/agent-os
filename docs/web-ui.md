@@ -1169,6 +1169,17 @@ rows load as you reach the end of a long one: one page by itself, then
 
 ![Running, failed, cancelled and queued subagents](assets/session-panel/session-panel-states-dark.png)
 
+A run that was refused tool calls still ends **done**, so its row says so
+beside the duration: `0s · 3 refused` (`blocked_tools` on the
+`sessions.children` row). The tooltip and the row's name for screen readers
+list each refused tool with the reason it was given, and the completion card
+in the transcript reads **Refused tool calls: …**. A harness that worked in a
+managed worktree adds its worktree path, branch and diff stat to that card.
+
+![A done subagent whose row reads "0s · 3 refused"](assets/refused-tools/session-row-refused-light.png)
+
+![The same, dark](assets/refused-tools/session-row-refused-dark.png)
+
 Each subagent has its own avatar: a small robot face on a coloured tile
 (twelve tile colours, five heads, five tops, six kinds of eyes and four
 mouths: 7,200 avatars). There is one rule: the avatar is drawn from the

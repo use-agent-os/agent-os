@@ -1279,3 +1279,120 @@ async def test_the_root_token_never_reaches_storage(team: Team) -> None:
         assert operator_root(forged) is None
     finally:
         set_goal_service(None)
+
+
+# ── A managed worktree of a chain you started: no prompt ([acp].owner_worktree_mode) ──
+
+
+def _project_repo(team: Team) -> Path:
+    """Your project: the main agent's workspace, a git checkout."""
+    (team.rig.workspace / "calc.py").write_text("def add(a, b):\n    return a - b\n")
+    _git_repo(team.rig.workspace)
+    return team.rig.workspace
+
+
+async def test_your_teams_harness_in_a_managed_worktree_edits_without_a_prompt(
+    team: Team,
+) -> None:
+    project = _project_repo(team)
+    assert team.rig.config.acp.owner_worktree_mode == "approve-all"
+
+    _, out = await _team_spawn(team, worktree=True)
+
+    spawned = _ok(out)
+    assert spawned["permission_mode"] == "approve-all"
+    assert spawned["worktree"]["path"] != str(project)
+    await team.settle(lambda: any("permission: allow_once" in w for w in team.main_wakes))
+    assert team.harness.decisions == ["allow_once"]
+    # Nobody was asked: nothing in the queue, nothing sent to a chat.
+    assert team.queue.list_pending("acp") == [] and team.dm_sent == []
+
+
+async def test_a_team_started_in_your_dm_edits_in_a_worktree_without_asking_you(
+    team: Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_approvers(monkeypatch)
+    _project_repo(team)
+    await team.rig.sessions.create(DM_KEY, agent_id="main")
+    team.turns.plans["researcher"] = spawn_harness(worktree=True)
+
+    _ok(await team.start(channel_ctx(team.rig, OWNER), spawn_agent("researcher")))
+
+    await team.settle(lambda: team.harness.decisions == ["allow_once"])
+    assert team.queue.list_pending("acp") == [] and team.dm_sent == []
+
+
+async def test_the_same_team_in_the_live_checkout_still_asks_you(team: Team) -> None:
+    _project_repo(team)
+
+    _, out = await _team_spawn(team)  # no worktree: its own folder, in your checkout
+
+    assert _ok(out)["permission_mode"] == "ask"
+    row = await team.pending()
+    assert row["params"]["requested_by_agent"] == "researcher"
+    team.queue.resolve(row["id"], False, resolved_by="operator")
+    await team.settle(lambda: team.harness.decisions == ["reject_once"])
+
+
+async def test_owner_worktree_mode_ask_brings_the_prompt_back(team: Team) -> None:
+    _project_repo(team)
+    team.rig.config.acp.owner_worktree_mode = "ask"
+
+    _, out = await _team_spawn(team, worktree=True)
+
+    assert _ok(out)["permission_mode"] == "ask"
+    row = await team.pending()
+    team.queue.resolve(row["id"], True, resolved_by="operator")
+    await team.settle(lambda: team.harness.decisions == ["allow_once"])
+
+
+@pytest.mark.parametrize(
+    ("setting", "decision"),
+    [
+        ({"agent_permission_modes": {"researcher": "approve-reads"}}, None),
+        ({"agent_permission_modes": {"researcher": "deny-all"}}, "reject_once"),
+        ({"permission_mode": "deny-all"}, "reject_once"),
+    ],
+    ids=["agent-entry-asks-for-edits", "agent-entry-deny-all", "gateway-deny-all"],
+)
+async def test_an_agents_entry_and_a_gateway_wide_stop_win_in_the_worktree(
+    team: Team, setting: dict[str, Any], decision: str | None
+) -> None:
+    _project_repo(team)
+    for name, value in setting.items():
+        setattr(team.rig.config.acp, name, value)
+
+    _, out = await _team_spawn(team, worktree=True)
+
+    if decision is None:
+        # approve-reads: the edit comes to you, as that agent's entry says.
+        assert _ok(out)["permission_mode"] == "approve-reads"
+        row = await team.pending()
+        team.queue.resolve(row["id"], False, resolved_by="operator")
+        await team.settle(lambda: team.harness.decisions == ["reject_once"])
+    else:
+        await team.settle(lambda: team.harness.decisions == [decision])
+        assert team.queue.list_pending("acp") == []
+
+
+@pytest.mark.parametrize("who", ["stranger", "api", "cron"])
+async def test_a_worktree_changes_nothing_for_a_chain_you_did_not_start(
+    team: Team, who: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_approvers(monkeypatch)
+    _project_repo(team)
+    ctx = {"stranger": channel_ctx, "api": api_ctx, "cron": cron_ctx}[who](
+        team.rig, *([STRANGER] if who == "stranger" else [])
+    )
+    agent = "main" if who == "cron" else "researcher"
+    team.turns.plans[agent] = spawn_harness(worktree=True)
+    _ok(await team.start(ctx, spawn_agent(agent)))
+    child = team.child_of(ctx.session_key or "")
+    await team.settle(lambda: child in team.turns.outcomes)
+
+    out = team.turns.outcomes[child]
+    if who == "cron":
+        assert "runtime='acp' is unavailable in a scheduled run" in out
+    else:
+        assert out.startswith("ERROR: ACP_AGENT_NOT_ALLOWED") and "unattended" in out
+    assert team.harness.calls == [] and team.queue.list_pending("acp") == []

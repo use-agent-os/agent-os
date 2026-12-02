@@ -19,6 +19,8 @@ from agentos.permissions import (
     CRON_REQUESTER_KEY,
     configured_cron_default_elevated,
     cron_acp_grants_more,
+    cron_dev_grants,
+    cron_missing_grants,
     cron_tool_policy_acp,
     cron_tool_policy_delegation,
     cron_tool_policy_elevated,
@@ -170,6 +172,9 @@ def _job_to_wire(j: Any) -> dict[str, Any]:
         # The coding harnesses the job's run may start, and their fixed
         # permission mode; null when the job has no such grant.
         "acp": cron_tool_policy_acp(d.get("tool_policy")),
+        # What an agent_turn job cannot do with the grants it has (it still runs
+        # and reports success); empty for the other kinds.
+        "missingGrants": cron_missing_grants(d.get("tool_policy"), kind),
     }
 
 
@@ -289,6 +294,28 @@ def _normalize_tool_policy(raw: Any, *, strict: bool = False) -> dict[str, Any]:
         if grant is not None:
             result["acp"] = grant
     return result
+
+
+def _expand_dev(params: dict[str, Any], ctx: RpcContext) -> dict[str, Any]:
+    """*params* with ``dev: true`` spelled out as the three grants it stands for.
+
+    ``elevated``, ``delegation`` and ``acp`` (every harness installed here,
+    ``approve-all``), each only where the caller did not send that key itself. The
+    expanded grants then pass the same owner-only gate as grants sent one by one.
+    """
+    if "dev" not in params:
+        return params
+    expanded = {k: v for k, v in params.items() if k != "dev"}
+    if params.get("dev") is not True:
+        if params.get("dev") in (False, None):
+            return expanded
+        raise ValueError("dev must be true or false")
+    from agentos.tools.job_grants import installed_harnesses
+
+    raw_policy = params.get("toolPolicy", params.get("tool_policy"))
+    given = {**(raw_policy if isinstance(raw_policy, dict) else {}), **expanded}
+    expanded.update(cron_dev_grants(given, installed_harnesses(ctx.config)))
+    return expanded
 
 
 def _tool_policy_from_params(params: dict[str, Any]) -> dict[str, Any]:
@@ -906,6 +933,7 @@ async def _handle_cron_add(params: dict | None, ctx: RpcContext) -> dict[str, An
 async def _cron_add(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     if not isinstance(params, dict):
         raise ValueError("params required: schedule (object) or expression (string)")
+    params = _expand_dev(params, ctx)
     schedule_kind, schedule_value, schedule_tz = _schedule_from_params(params)
     if "concurrency" in params:
         _concurrency_from_params(params)
@@ -1076,6 +1104,7 @@ _d.method("cron.create")(_handle_cron_add)
 async def _handle_cron_update(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     if not isinstance(params, dict) or "id" not in params:
         raise ValueError("params.id is required")
+    params = _expand_dev(params, ctx)
     # Before anything is written (pause/resume below is): an agent may not
     # grant a job elevation, delegation or a script, nor rewrite a job that
     # already has one. Pausing one is still its to do.
@@ -1331,7 +1360,10 @@ def _updated_tool_policy(current: Any, params: dict[str, Any]) -> dict[str, Any]
 
     ``toolPolicy`` replaces the stored policy. Toggling elevation, delegation or
     the coding-harness grant alone must not drop the allow/deny lists already on
-    the job, so it merges into the stored policy instead.
+    the job, so it merges into the stored policy instead. A grant sent without a
+    mode (``cron update --acp <ids>`` with no ``--acp-mode``) keeps the mode the
+    job already has: changing which harnesses a read-only job may start never
+    makes it ``approve-all``.
     """
     if "toolPolicy" in params or "tool_policy" in params:
         return _tool_policy_from_params(params)
@@ -1350,7 +1382,16 @@ def _updated_tool_policy(current: Any, params: dict[str, Any]) -> dict[str, Any]
         else:
             merged.pop("delegation", None)
     if "acp" in params:
-        grant = normalize_cron_acp(params["acp"])
+        sent = params["acp"]
+        stored = cron_tool_policy_acp(current)
+        if (
+            stored is not None
+            and isinstance(sent, dict)
+            and sent
+            and sent.get("permission_mode", sent.get("permissionMode")) is None
+        ):
+            sent = {**sent, "permission_mode": stored["permission_mode"]}
+        grant = normalize_cron_acp(sent)
         if grant is None:
             merged.pop("acp", None)
         else:

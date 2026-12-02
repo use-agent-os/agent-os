@@ -49,7 +49,12 @@ from agentos.sandbox.policy import build_policy, select_level
 from agentos.sandbox.procio import OutputFile, read_file_capped, truncation_marker
 from agentos.sandbox.types import DenialReason, DenialResult, SandboxPolicy, SandboxRequest
 from agentos.skill_stdio import INLINE_ARTIFACT_NONCE_ENV
-from agentos.tools.authority import cap_elevated, sandbox_required, sandbox_requirement_unmet
+from agentos.tools.authority import (
+    approval_reaches_owner,
+    cap_elevated,
+    sandbox_required,
+    sandbox_requirement_unmet,
+)
 from agentos.tools.batch_slot import wait_for_batch_turn, wait_outside_tool_slot
 from agentos.tools.builtin.artifacts import new_inline_artifact_nonce, publish_inline_artifacts
 from agentos.tools.builtin.shell_policy import check_safe_bin
@@ -1930,6 +1935,10 @@ def _wait_for_inline_browser_approval(background: bool) -> bool:
     if background:
         return False
     ctx = current_tool_context.get()
+    if approval_reaches_owner(ctx):
+        # A subagent in a chain you started: nobody reads its tool result, so it
+        # waits here for your answer at the console or in your direct message.
+        return True
     return ctx is not None and ctx.caller_kind is CallerKind.WEB
 
 
@@ -2079,7 +2088,13 @@ async def _check_exec_approval(
         _elevate_current_call.set(True)
         return None
 
-    if ctx is not None and ctx.interaction_mode is InteractionMode.UNATTENDED:
+    if (
+        ctx is not None
+        and ctx.interaction_mode is InteractionMode.UNATTENDED
+        # A subagent in a chain you started asks you instead; never for a
+        # command that signs (``human_only``), which stays yours to run.
+        and (human_only or not approval_reaches_owner(ctx))
+    ):
         raise UnsupportedSurfaceError(
             f"Tool '{tool_name}' requires human approval, but this run is unattended. "
             "Use an interactive surface for approval-gated operations, or choose an "

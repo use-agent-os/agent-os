@@ -2760,6 +2760,12 @@ class AcpConfig(BaseModel):
     agent spawns, in place of ``permission_mode``. Owner-held like it. An agent
     at ``approve-all`` must spawn with ``worktree = true`` or into an
     ``allowed_cwds`` directory."""
+    owner_worktree_mode: AcpPermissionMode = "approve-all"
+    """The mode of a harness that works in a managed git worktree
+    (``worktree = true``) for a chain you started yourself, at the console or in
+    your own direct message, when the agent has no ``agent_permission_modes``
+    entry. Owner-held. ``ask`` brings back a prompt per edit and command; the
+    live workspace and ``allowed_cwds`` directories always use ``permission_mode``."""
     non_interactive_permissions: Literal["fail", "deny"] = "fail"
     """What ``ask`` does when no operator surface can answer (unattended run)."""
     approval_timeout_s: int = Field(default=900, ge=1)

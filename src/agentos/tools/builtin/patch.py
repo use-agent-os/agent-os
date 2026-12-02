@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
 import json
 import os
@@ -16,6 +17,7 @@ from agentos.identity.workspace import BOOTSTRAP_FILENAMES
 from agentos.lines import split_lines, split_lines_keepends
 from agentos.redact import redact_file_output
 from agentos.sandbox.integration import sandboxed
+from agentos.tools.authority import approval_reaches_owner
 from agentos.tools.path_aliases import resolve_workspace_alias
 from agentos.tools.path_policy import reject_foreign_host_path
 from agentos.tools.registry import tool
@@ -414,6 +416,28 @@ def _default_patch_root() -> Path:
     return Path.cwd().resolve()
 
 
+#: Directories a patch may reach besides the patch root, for this call
+#: (:func:`_chain_patch_roots`). Set by ``apply_patch``; empty everywhere else.
+_extra_patch_roots: contextvars.ContextVar[tuple[Path, ...]] = contextvars.ContextVar(
+    "apply_patch_extra_roots", default=()
+)
+
+
+def _chain_patch_roots() -> tuple[Path, ...]:
+    """The project of the chain this turn belongs to (``tools.chain_workspace``).
+
+    A team member's own workspace is its role folder; the files it was asked to
+    patch are in the workspace of the agent that started the chain. A path
+    there is outside this turn's workspace, so the gates below treat it as
+    ``write_file`` does: it runs under ``bypass``, and asks or is refused
+    otherwise.
+    """
+    from agentos.tools.chain_workspace import chain_workspace
+
+    project = chain_workspace(current_tool_context.get())
+    return (project,) if project is not None else ()
+
+
 def _validate_path(path: str, root: Path | None = None) -> Path:
     """Resolve path and ensure it stays within the active patch root."""
     root = root if root is not None else _default_patch_root()
@@ -424,7 +448,9 @@ def _validate_path(path: str, root: Path | None = None) -> Path:
         resolved = alias.resolve()
     else:
         resolved = (root / raw).resolve() if not raw.is_absolute() else raw.resolve()
-    if not resolved.is_relative_to(root):
+    if not resolved.is_relative_to(root) and not any(
+        resolved.is_relative_to(extra) for extra in _extra_patch_roots.get()
+    ):
         raise PatchError(f"Path traversal detected: {path!r} resolves outside patch root")
     return resolved
 
@@ -707,9 +733,11 @@ def _request_patch_approval(plan: _PatchApprovalPlan) -> dict[str, object] | Non
         settings.mode not in {"auto-approve", "auto-deny"}
         and ctx is not None
         and ctx.interaction_mode is InteractionMode.UNATTENDED
+        and not approval_reaches_owner(ctx)
     ):
         # Like shell and write_file: an unattended run has no human to ask, and a
         # prompt it raised could be answered by whoever the run's chat lets press.
+        # A subagent in a chain you started asks you (``approval_reaches_owner``).
         raise UnsupportedSurfaceError(
             "Tool 'apply_patch' requires human approval for this patch "
             f"({plan.warning}), but this run is unattended. Keep the patch inside "
@@ -1173,6 +1201,7 @@ async def apply_patch(patch: str, approval_id: str | None = None) -> str:
     loop = asyncio.get_running_loop()
     root = _default_patch_root()
     ops = _parse_patch(patch)
+    _extra_patch_roots.set(_chain_patch_roots())
     blocked = _gate_patch_ops(patch, ops, root, approval_id)
     if blocked is not None:
         return json.dumps(blocked, ensure_ascii=False)
@@ -1180,7 +1209,10 @@ async def apply_patch(patch: str, approval_id: str | None = None) -> str:
     def _run() -> tuple[int, int, int]:
         return _apply_ops(ops, root)
 
-    added, modified, deleted = await loop.run_in_executor(None, _run)
+    # The worker thread sees this call's extra roots through a copy of its context.
+    added, modified, deleted = await loop.run_in_executor(
+        None, contextvars.copy_context().run, _run
+    )
     _record_workspace_file_writes(ops, root)
     _notify_memory_source_writes(ops, root)
     _notify_bootstrap_source_writes(ops, root)

@@ -24,7 +24,11 @@ from typing import Any
 import structlog
 
 from agentos import run_kinds
-from agentos.acp.policy import JOB_GRANT_ORIGIN_KEY
+from agentos.acp.policy import (
+    JOB_GRANT_ORIGIN_KEY,
+    MANAGED_WORKTREE_ORIGIN_KEY,
+    OWNER_ROOT_ORIGIN_KEY,
+)
 from agentos.acp.registry import get_harness, normalize_agent_id
 from agentos.acp.types import AcpAgentNotAllowedError, AcpError
 from agentos.gateway.acp_wiring import acp_config_of, acp_state_dir
@@ -33,7 +37,13 @@ from agentos.gateway.routing import PARENT_COLLECTS_METADATA_KEY
 from agentos.session.keys import build_acp_session_key, is_acp_key, parse_agent_id
 from agentos.session.keys import normalize_agent_id as normalize_owner_agent_id
 from agentos.tools import output_schema as output_schema_mod
-from agentos.tools.authority import api_restricted, operator_root
+from agentos.tools.authority import (
+    api_restricted,
+    authority_from_context,
+    context_root_ref,
+    operator_root,
+)
+from agentos.tools.chain_workspace import chain_workspace
 from agentos.tools.job_grants import context_grant, context_grant_ref
 from agentos.tools.types import (
     CallerKind,
@@ -247,21 +257,43 @@ def require_isolated_cwd(
     )
 
 
+def _in_git_checkout(path: Path) -> bool:
+    """Whether *path* or a directory above it holds a ``.git`` entry."""
+    return any((parent / ".git").exists() for parent in (path, *path.parents))
+
+
 def resolve_spawn_cwd(
     cwd: str | None,
     *,
     workspace_dir: Path | None,
     acp_config: Any,
     state_dir: Path,
+    project_dir: Path | None = None,
+    worktree: bool = False,
 ) -> Path:
     """Resolve ``cwd`` (default: the agent workspace) and confine it to the
-    workspace, ``[acp] allowed_cwds`` or the managed worktree root."""
+    workspace, ``[acp] allowed_cwds`` or the managed worktree root.
+
+    *project_dir* is the workspace of the agent that started this chain
+    (``tools.chain_workspace``), for a chain the gateway owner started or a
+    scheduled job they granted harnesses. With *worktree* a harness may take a
+    managed git worktree of it, and it is the default when the spawning agent's
+    own workspace is not a git checkout. Without *worktree* it is refused like
+    any other directory outside the workspace: the harness never works in that
+    checkout itself.
+    """
     if cwd and str(cwd).strip():
         raw = Path(os.path.expanduser(str(cwd).strip()))
         if not raw.is_absolute():
             if workspace_dir is None:
                 raise ToolError("Relative cwd needs an agent workspace")
             raw = workspace_dir / raw
+    elif (
+        worktree
+        and project_dir is not None
+        and (workspace_dir is None or not _in_git_checkout(_real(workspace_dir)))
+    ):
+        raw = project_dir
     else:
         if workspace_dir is None:
             raise ToolError("No agent workspace; pass an absolute cwd")
@@ -272,7 +304,17 @@ def resolve_spawn_cwd(
     roots = allowed_cwd_roots(
         workspace_dir=workspace_dir, acp_config=acp_config, state_dir=state_dir
     )
+    project = _real(project_dir) if project_dir is not None else None
+    if worktree and project is not None:
+        roots.append(project)
     if not any(_within(resolved, root) for root in roots):
+        if project is not None and _within(resolved, project):
+            raise ToolError(
+                f"ACP_WORKTREE_REQUIRED: {resolved} is in the project this work was started "
+                f"from ({project}), outside your own workspace. A coding harness works on it "
+                "in a managed git worktree, never in the checkout itself: spawn again with "
+                "worktree=true (cwd may stay as it is, or be omitted)."
+            )
         raise ToolError(cwd_refusal_message(resolved, acp_config, workspace_dir=workspace_dir))
     return resolved
 
@@ -503,6 +545,20 @@ async def spawn_acp_session(
             f"{harness!r}. Use one of those, or ask the owner to add it with "
             f"`agentos cron update {grant.job_id} --acp <ids>` from their own terminal."
         )
+    workspace_dir: Path | None = None
+    if ctx is not None and getattr(ctx, "workspace_dir", None):
+        workspace_dir = Path(str(ctx.workspace_dir))
+    else:
+        from agentos.agents.scope import resolve_agent_workspace_dir
+
+        workspace_dir = resolve_agent_workspace_dir(owner_agent_id, gateway_config)
+    state_dir = acp_state_dir(gateway_config)
+    # A chain you started yourself, working in a managed worktree (a new one, or
+    # one the gateway made and recorded before): its harness runs under
+    # [acp].owner_worktree_mode (approve-all unless you changed it).
+    owner_worktree = operator_root(ctx) is not None and (
+        bool(worktree) or _targets_managed_worktree(cwd, workspace_dir, state_dir)
+    )
     try:
         # The owner's per-agent mode, or a stricter one the caller asked for; the
         # spawn gate and the permission bridge both use this one value. Under a
@@ -512,6 +568,7 @@ async def spawn_acp_session(
             permission_mode,
             owner_agent=owner_key,
             job_mode=grant.permission_mode if grant is not None else None,
+            owner_worktree=owner_worktree,
         )
         # A harness mode that may stop the harness asking needs approve-all.
         check_harness_mode(harness, harness_mode, session_permission_mode)
@@ -538,16 +595,13 @@ async def spawn_acp_session(
             "with the run. Use mode='oneshot' (the default)."
         )
 
-    workspace_dir: Path | None = None
-    if ctx is not None and getattr(ctx, "workspace_dir", None):
-        workspace_dir = Path(str(ctx.workspace_dir))
-    else:
-        from agentos.agents.scope import resolve_agent_workspace_dir
-
-        workspace_dir = resolve_agent_workspace_dir(owner_agent_id, gateway_config)
-    state_dir = acp_state_dir(gateway_config)
     resolved_cwd = resolve_spawn_cwd(
-        cwd, workspace_dir=workspace_dir, acp_config=acp_cfg, state_dir=state_dir
+        cwd,
+        workspace_dir=workspace_dir,
+        acp_config=acp_cfg,
+        state_dir=state_dir,
+        project_dir=chain_workspace(ctx, gateway_config),
+        worktree=bool(worktree),
     )
     require_isolated_cwd(
         acp_config=acp_cfg,
@@ -577,11 +631,19 @@ async def spawn_acp_session(
         from agentos.acp.worktree import WorktreeError, create_worktree, worktrees_root
 
         try:
+            project_dir = chain_workspace(ctx, gateway_config)
             info = await create_worktree(
                 resolved_cwd,
                 name=(worktree_name or f"acp-{run_id}").strip(),
                 root=worktrees_root(state_dir),
                 base_ref=worktree_base_ref,
+                # Its own repository, never a larger one the directory sits in.
+                allowed_roots=[
+                    *allowed_cwd_roots(
+                        workspace_dir=workspace_dir, acp_config=acp_cfg, state_dir=state_dir
+                    ),
+                    *([project_dir] if project_dir is not None else []),
+                ],
             )
         except WorktreeError as exc:
             raise ToolError(f"{exc.code}: {exc}") from exc
@@ -622,6 +684,8 @@ async def spawn_acp_session(
             origin["record_id"] = resume_origin.get("record_id")
     if worktree_info is not None:
         origin["worktree"] = worktree_info
+    if _registered_worktree(resolved_cwd, state_dir):
+        origin[MANAGED_WORKTREE_ORIGIN_KEY] = True
 
     runtime = sessions_tool._get_task_runtime()
     spawn_depth = current_depth + 1
@@ -656,7 +720,9 @@ async def spawn_acp_session(
     # The spawning turn's context decides whether an operator can answer the
     # harness's permission prompts (cron / channel automation cannot); a subagent
     # in a chain you started yourself sends them to you.
-    manager.bind_permissions_from_origin(session_key, origin)
+    manager.bind_permissions_from_origin(
+        session_key, origin, owner_rooted=operator_root(ctx) is not None
+    )
     envelope = build_subagent_route_envelope(
         session_key=session_key,
         parent_session_key=parent_session_key,
@@ -665,10 +731,18 @@ async def spawn_acp_session(
         parent_task_id=parent_task_id,
         spawn_depth=spawn_depth,
         origin="sessions_spawn_acp",
+        # The turn carries its sender's ceiling: whether it is in a chain you
+        # started is read from the turn itself when it starts, not from the row.
+        authority=authority_from_context(ctx),
         parent_collects=scheduled,
     )
     message_id = getattr(entry, "message_id", None)
-    enqueue_kwargs: dict[str, Any] = {"mode": "followup", "run_kind": run_kinds.ACP}
+    # Never the session's cached route: a later turn must not inherit this sender.
+    enqueue_kwargs: dict[str, Any] = {
+        "mode": "followup",
+        "run_kind": run_kinds.ACP,
+        "update_envelope_cache": False,
+    }
     if isinstance(message_id, str) and message_id:
         enqueue_kwargs["persisted_user_message_id"] = message_id
     handle = await runtime.enqueue(envelope, task, **enqueue_kwargs)
@@ -714,6 +788,29 @@ async def spawn_acp_session(
     return json.dumps(payload)
 
 
+def _targets_managed_worktree(cwd: str | None, workspace_dir: Path | None, state_dir: Path) -> bool:
+    """Whether a spawn's ``cwd`` argument names a managed worktree, or a directory in one."""
+    if not cwd or not str(cwd).strip():
+        return False
+    raw = Path(os.path.expanduser(str(cwd).strip()))
+    if not raw.is_absolute():
+        if workspace_dir is None:
+            return False
+        raw = workspace_dir / raw
+    return _registered_worktree(raw, state_dir)
+
+
+def _registered_worktree(path: Path, state_dir: Path) -> bool:
+    """Whether *path* is in a worktree the gateway created and recorded.
+
+    Not any directory under the worktrees root: the root itself, a repository's
+    directory there and a directory nobody recorded are held to the ordinary mode.
+    """
+    from agentos.acp.worktree import registered_worktree, worktrees_root
+
+    return registered_worktree(worktrees_root(state_dir), path) is not None
+
+
 def harness_binding(ctx: Any, owner_agent: str) -> dict[str, Any]:
     """Who answers a harness turn's permission prompts, as kept in the row's origin.
 
@@ -725,8 +822,12 @@ def harness_binding(ctx: Any, owner_agent: str) -> dict[str, Any]:
     (``policy.turn_permission_mode``). ``requested_by``: the subagent that asked,
     as (its agent, its session), named in the prompts. ``job_grant``: a reference
     to the scheduled job's live grant the sender runs under, which fixes the
-    turn's mode while that run lasts (``policy.row_job_mode``). Written at spawn
-    and again by every follow-up, so a later sender never inherits it.
+    turn's mode while that run lasts (``policy.row_job_mode``). ``owner_root``: a
+    reference to the root of the sender's chain when you started it, which lets a
+    managed-worktree session run under ``[acp].owner_worktree_mode``
+    (``policy.row_owner_worktree``) when the turn itself is yours too. Written
+    at spawn and again by every follow-up through the tools; a turn that reaches
+    the row another way is judged by its own route, so it never inherits it.
     """
     from agentos.acp.policy import is_unattended_ctx
 
@@ -736,6 +837,7 @@ def harness_binding(ctx: Any, owner_agent: str) -> dict[str, Any]:
             "requested_by": None,
             "sender_agent": None,
             JOB_GRANT_ORIGIN_KEY: None,
+            OWNER_ROOT_ORIGIN_KEY: None,
         }
     attended = operator_root(ctx) is not None or not is_unattended_ctx(ctx)
     sender = normalize_owner_agent_id(ctx.agent_id) if ctx.agent_id else owner_agent
@@ -745,6 +847,7 @@ def harness_binding(ctx: Any, owner_agent: str) -> dict[str, Any]:
         "sender_agent": sender,
         "requested_by": [sender, str(ctx.session_key)] if from_subagent else None,
         JOB_GRANT_ORIGIN_KEY: context_grant_ref(ctx),
+        OWNER_ROOT_ORIGIN_KEY: context_root_ref(ctx),
     }
 
 
@@ -828,10 +931,15 @@ async def send_to_acp_session(
         str(_field(session, "agent_id") or parse_agent_id(session_key))
     )
     # The keys this follow-up writes, merged into the row as it is when written.
-    own: dict[str, Any] = harness_binding(ctx, owner) if ctx is not None else {}
+    # A caller with no tool context writes them too (as nobody's), so it never
+    # inherits the previous sender's.
+    own: dict[str, Any] = harness_binding(ctx, owner)
     origin.update(own)
     refused = manager.harness_mode_refusal(
-        session_key, origin, acp_config_of(sessions_tool._gateway_config)
+        session_key,
+        origin,
+        acp_config_of(sessions_tool._gateway_config),
+        owner_rooted=operator_root(ctx) is not None,
     )
     if refused is not None:
         raise SafeToolError(f"{refused.code}: {refused} Close it and spawn a new session.")
@@ -885,12 +993,22 @@ async def send_to_acp_session(
             parent_task_id=origin.get("parent_task_id"),
             spawn_depth=int(_field(session, "spawn_depth") or 1),
             origin=source_tool,
+            authority=authority_from_context(ctx),
             parent_collects=scheduled,
         )
-        handle = await runtime.enqueue(envelope, message, mode="followup", run_kind=run_kinds.ACP)
+        handle = await runtime.enqueue(
+            envelope,
+            message,
+            mode="followup",
+            run_kind=run_kinds.ACP,
+            update_envelope_cache=False,
+        )
     else:
         handle = await runtime.send(
-            session_key, message, provenance={"kind": "inter_session", "source_tool": source_tool}
+            session_key,
+            message,
+            provenance={"kind": "inter_session", "source_tool": source_tool},
+            authority=authority_from_context(ctx),
         )
     return json.dumps(
         {

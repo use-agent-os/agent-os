@@ -52,16 +52,24 @@ export function SubagentRow({ child, now }: { child: SubagentChild; now: number 
   const agent = child.agentName ?? child.agentId
   // The avatar is decorative; the agent's name rides on the row's own name.
   const named = child.agentName ? `${child.label} (${child.agentName})` : child.label
+  // A child that was refused tool calls still ends "done": say so beside its state.
+  const refused = child.refused ?? []
+  const refusedNote = refused.length
+    ? t('webSession.sessionSubagentRefused', { count: refused.length })
+    : null
+  const said = refusedNote ? `${status}, ${refusedNote}` : status
   const name =
     duration === null
-      ? t('webSession.sessionSubagentRowQueued', { label: named, status })
-      : t('webSession.sessionSubagentRow', { label: named, status, duration })
+      ? t('webSession.sessionSubagentRowQueued', { label: named, status: said })
+      : t('webSession.sessionSubagentRow', { label: named, status: said, duration })
+  const refusedLines = refused.map((r) => (r.reason ? `${r.tool}: ${r.reason}` : r.tool))
   return (
     <Link
       to={sessionKeyToPath(child.key)}
       aria-label={name}
-      title={`${child.label}\n${status}${agent ? ` · ${agent}` : ''}`}
+      title={[`${child.label}`, `${said}${agent ? ` · ${agent}` : ''}`, ...refusedLines].join('\n')}
       data-status={child.status}
+      data-refused={refused.length ? 'true' : undefined}
       className="ws-subagent target"
     >
       <span className="ws-subagent-avatar" aria-hidden>
@@ -76,7 +84,7 @@ export function SubagentRow({ child, now }: { child: SubagentChild; now: number 
       </span>
       <span className="ws-subagent-label">{child.label}</span>
       <span className="ws-subagent-time" data-status={child.status} aria-hidden>
-        {duration ?? status}
+        {refusedNote ? `${duration ?? status} · ${refusedNote}` : (duration ?? status)}
       </span>
     </Link>
   )

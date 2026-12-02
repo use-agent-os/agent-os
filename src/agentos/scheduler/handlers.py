@@ -44,7 +44,14 @@ from agentos.session.terminal_reply import (
     is_context_payload_too_large,
     sanitize_agent_error,
 )
-from agentos.tools.job_grants import ACP_RUN_GRANT_KEY, close_run_grant, open_run_grant
+from agentos.tools.job_grants import (
+    ACP_RUN_GRANT_KEY,
+    JOB_RUN_KEY,
+    close_job_run,
+    close_run_grant,
+    open_job_run,
+    open_run_grant,
+)
 from agentos.tools.types import ToolContext
 
 log = structlog.get_logger(__name__)
@@ -367,6 +374,7 @@ def make_agent_run_handler(
         result_text = ""
         summary: str | None = None
         grant_token: str | None = None
+        run_token: str | None = None
         try:
             if task_runtime is not None:
                 from agentos.scheduler.routing import build_cron_route_envelope
@@ -388,6 +396,11 @@ def make_agent_run_handler(
                     grant_token = open_run_grant(acp_policy, job_id=job.id, job_name=job.name)
                     route_envelope.metadata[ACP_RUN_GRANT_KEY] = grant_token
                 delegating = cron_tool_policy_delegation(job.tool_policy) or acp_policy is not None
+                if delegating:
+                    # Live for this run only, like the grant: a subagent under a job
+                    # you elevated runs at the job's elevation while the run lasts.
+                    run_token = open_job_run(job.id)
+                    route_envelope.metadata[JOB_RUN_KEY] = run_token
                 run_started = time.monotonic()
                 handle = await task_runtime.enqueue(
                     route_envelope,
@@ -401,6 +414,7 @@ def make_agent_run_handler(
                     # The scheduler's outer timeout cancels this waiter, not
                     # the independently enqueued turn that it owns.
                     close_run_grant(grant_token)
+                    close_job_run(run_token)
                     await _cancel_runtime_task(task_runtime, handle.task_id)
                     if delegating:
                         await _cancel_spawned_children(
@@ -409,6 +423,7 @@ def make_agent_run_handler(
                     raise
                 except TimeoutError:
                     close_run_grant(grant_token)
+                    close_job_run(run_token)
                     await _cancel_runtime_task(task_runtime, handle.task_id)
                     if delegating:
                         await _cancel_spawned_children(
@@ -468,6 +483,7 @@ def make_agent_run_handler(
                         result_text = error_message or ""
                     # No harness starts once the output is settled.
                     close_run_grant(grant_token)
+                    close_job_run(run_token)
                     if delegating:
                         # The run's output is settled: whatever is still running
                         # under its subagents (a child that delegated further,
@@ -543,6 +559,7 @@ def make_agent_run_handler(
             success = False
         finally:
             close_run_grant(grant_token)
+            close_job_run(run_token)
 
         result_text = strip_reply_directives(result_text) or ""
         summary = strip_reply_directives(summary)

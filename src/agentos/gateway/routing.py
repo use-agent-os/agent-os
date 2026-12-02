@@ -26,9 +26,10 @@ from agentos.tools.authority import (
     apply_authority_ceiling,
     authority_from_metadata,
     authority_to_metadata,
+    inherited_elevation,
     rooted_subagent,
 )
-from agentos.tools.job_grants import ACP_RUN_GRANT_KEY, live_grant
+from agentos.tools.job_grants import ACP_RUN_GRANT_KEY, JOB_RUN_KEY, live_grant, live_job_run
 from agentos.tools.policy import apply_tool_policy_layer
 from agentos.tools.types import (
     CRON_ACP_EXTRA_ALLOW,
@@ -488,6 +489,7 @@ def tool_context_from_envelope(
         interaction_mode = InteractionMode.INTERACTIVE
     cron_elevated: str | None = None
     acp_run_grant: str | None = None
+    job_run: str | None = None
     cron_baseline_allow = CRON_AGENT_ALLOW
     cron_baseline_deny = CRON_AGENT_DENY
     if caller_kind is CallerKind.CRON:
@@ -530,6 +532,11 @@ def tool_context_from_envelope(
                 mode=cron_elevated,
                 source=cron_source,
             )
+            # The subagents this elevated turn starts run at its elevation while
+            # the run is live (``authority.inherited_elevation``).
+            run_token = envelope.metadata.get(JOB_RUN_KEY)
+            if live_job_run(run_token) is not None:
+                job_run = str(run_token)
         if cron_tool_policy_delegation(tool_policy):
             # The operator let this job hand work to subagents. Each child is
             # clipped to this turn's surface (the spawn carries it as a
@@ -565,6 +572,8 @@ def tool_context_from_envelope(
         ceiling = authority_from_metadata(envelope.metadata)
         if ceiling is not None and live_grant(ceiling.acp_run_grant) is not None:
             acp_run_grant = ceiling.acp_run_grant
+        if ceiling is not None and live_job_run(ceiling.job_run) is not None:
+            job_run = ceiling.job_run
     if caller_kind not in {CallerKind.CRON, CallerKind.SUBAGENT}:
         # Plan mode: the session is research-only until the plan is approved.
         # Applied as an ALLOWLIST intersection so a tool added later is never
@@ -652,7 +661,12 @@ def tool_context_from_envelope(
             or envelope.metadata.get(PARENT_COLLECTS_METADATA_KEY) is True
         ),
         acp_run_grant=acp_run_grant,
+        job_run=job_run,
     )
+    if caller_kind is CallerKind.SUBAGENT:
+        # A subagent has no elevation of its own: it runs at its chain's, when you
+        # started the chain or elevated the scheduled job it runs under.
+        ctx.elevated = inherited_elevation(ctx)
     if rooted_subagent(ctx) is not None:
         # A chain you started yourself: its subagents keep scheduled jobs, their
         # own helpers and their own harness sessions. The ceiling below takes

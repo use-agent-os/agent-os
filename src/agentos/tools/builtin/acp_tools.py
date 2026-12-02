@@ -15,7 +15,7 @@ from typing import Any
 
 import structlog
 
-from agentos.tools.authority import unrooted_subagent
+from agentos.tools.authority import operator_root, unrooted_subagent
 from agentos.tools.registry import tool
 from agentos.tools.types import CallerKind, ToolError, current_tool_context
 
@@ -377,11 +377,17 @@ async def acp(
         sender_agent = (
             _agent_key(caller.agent_id) if caller is not None and caller.agent_id else None
         )
+        # Only your own chain reads a managed worktree's row as approve-all.
+        owner_rooted = operator_root(caller) is not None
         if action == "set_mode":
             if not value:
                 raise ToolError("'value' (mode id) is required for set_mode")
             changed = await manager.set_mode(
-                session_key, value, acp_config=live_config, sender_agent=sender_agent
+                session_key,
+                value,
+                acp_config=live_config,
+                sender_agent=sender_agent,
+                owner_rooted=owner_rooted,
             )
             return json.dumps({"action": "set_mode", **changed})
         # set_model
@@ -393,6 +399,7 @@ async def acp(
             value,
             acp_config=live_config,
             sender_agent=sender_agent,
+            owner_rooted=owner_rooted,
         )
         return json.dumps({"action": "set_model", **result}, default=str)
     except AcpError as exc:
