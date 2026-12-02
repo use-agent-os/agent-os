@@ -23,9 +23,10 @@ endpoint") can then drive an AgentOS agent with the gateway token.
   secret included), so approvals, config changes and trades still wait for
   the operator. Its turn runs in the API's own unattended route (caller kind
   ``api``, never the console's ``web``) under :data:`API_TURN_AUTHORITY`.
-  A caller the gateway recognizes as an agent (its agent token,
-  or on Linux a process the gateway spawned: ``gateway.peer_process``) is
-  refused ``403``; macOS and Windows have no peer-process check.
+  A caller the gateway recognizes as an agent (its agent token, on Linux a
+  process the gateway spawned: ``gateway.peer_process``, or a local caller
+  while an agent's shell runs: the exec window) is refused ``403``; macOS and
+  Windows have no peer-process check.
 * Limits: ``max_body_bytes`` on the declared length and on the bytes that
   actually arrive (chunked bodies included), ``read_timeout_s`` for the body
   to arrive. The shared rate limit, auth and CORS middleware apply as to
@@ -89,9 +90,6 @@ API_TURN_AUTHORITY = ToolAuthority(caller_kind=API_CALLER_KIND, restricted=True)
 _AGENT_ID_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
 _MAX_SESSION_KEY_CHARS = 256
 _MAX_USER_CHARS = 512
-#: Agent processes the gateway refuses outright; an exec window (an agent
-#: shell running somewhere) is not proof that *this* caller is that shell.
-_REFUSED_VIAS = frozenset({"token", "process"})
 _TEXT_PART_TYPES = frozenset({"text", "input_text"})
 _INSTRUCTION_ROLES = frozenset({"system", "developer"})
 _ABS_PATH_RE = re.compile(r"(?<![\w:/.])/(?:[\w.\-~]+/)+[\w.\-~]*")
@@ -498,9 +496,13 @@ def register_openai_compat_routes(
         if not access.admitted or access.surface is not ConnectionSurface.CONTROL:
             raise OpenAIError(401, "Unauthorized", type_="authentication_error")
         binding = agent_binding(ctx)
-        if binding is not None and binding.via in _REFUSED_VIAS:
-            # An agent driving turns through the API would run them outside
-            # its own turn's policy and budget.
+        if binding is not None and binding.recognized:
+            # Any binding but ``unbound``, as ``tools.invoke`` and
+            # ``/api/elevated-mode`` refuse: an agent's token, a process the
+            # gateway spawned, or a local caller while an agent's shell runs
+            # (the exec window). An agent driving turns through the API would
+            # run them outside its own turn's policy, budget and
+            # ``allow_agents``; a person's client caught by the window retries.
             raise OpenAIError(
                 403,
                 "Not available to an agent",

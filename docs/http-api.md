@@ -323,10 +323,16 @@ endpoint" — can drive an AgentOS agent through `GET /v1/models` and
 chat_completions = true
 ```
 
-> **The gateway token gives full control of your agents.** Whoever holds it
-> can run any agent's turns, with that agent's tools — shell, files, memory,
-> wallets as its policy permits. Treat it like a root password, and never
-> paste it into a client or service you do not trust.
+> **The gateway token gives full control of the gateway.** These endpoints
+> take the same token as everything else: whoever holds it can run any
+> agent's turns with that agent's tools (shell, files, memory, wallets as its
+> policy permits), and from another machine it is a remote operator
+> credential for the whole Control API, not just a chat key. Treat it like a
+> root password. Do not paste it into a client or service you do not trust,
+> and keep it out of client config files an agent can read (an editor's
+> settings, `~/.continue/config.yaml`, an Open WebUI data directory): an
+> agent whose shell reads the token can use it like you can. There is no
+> separate chat-only key yet (see *Not covered* below).
 
 Auth is the gateway's own (`Authorization: Bearer <token>`); the OpenAI SDKs
 send their `api_key` that way. With `auth.mode = "none"` the endpoints are
@@ -408,6 +414,20 @@ console's `web`), records `api` as who asked, and is restricted:
   unattended, like a cron job: `ask_user`, `exit_plan_mode`, `agents_list`,
   `subagents` and the channel `message` tool are not offered.
 
+**Agents are refused.** A caller the gateway recognizes as an agent gets
+`403` (`code: "agent_caller"`), as on `POST /tools/invoke` and
+`/api/elevated-mode`: one presenting an agent token, a process the gateway
+spawned (an agent's own shell; Linux only), and any local caller that proves
+nothing stronger **while an agent's shell is running** (the exec window). So
+your own OpenAI client on the same machine can get `403 agent_caller` while
+an agent runs a command; retry with backoff once it finishes. **macOS and
+Windows have no peer-process check**: there, an agent's shell is told apart
+only through the exec window (open while an agent command or background
+process runs), and a process an agent detached so it outlives its command
+(`nohup … &`) is not recognized at all, on Linux too. The gateway
+token is then the only line, which is why it must not sit where an agent can
+read it.
+
 The response is a `chat.completion` object with `usage` (`prompt_tokens`,
 `completion_tokens`, `total_tokens`, plus `cached_tokens` /
 `reasoning_tokens` details when the provider reported them). A request waits
@@ -435,9 +455,15 @@ these routes: a browser-based client on another origin is refused until you
 add that origin to `control_ui.allowed_origins` (or `[gateway]
 public_origin`). Server-side clients send no `Origin` and are unaffected.
 
-Not available yet: `stream: true`, client-side function tools and
-`tool_choice` (the agent runs its own tools), and choosing the provider model
-per request.
+**Not covered** (yet):
+
+- `stream: true`.
+- Client-side function tools and `tool_choice` (the agent runs its own
+  tools), and choosing the provider model per request.
+- A separate, scoped API key for these endpoints (for example
+  `[gateway.http] api_keys`, stored hashed, good for chat completions only),
+  so a client never needs the full gateway token. Until then the gateway
+  token is the only credential.
 
 ## Inbound webhooks
 

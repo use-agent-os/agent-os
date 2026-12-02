@@ -420,6 +420,23 @@ async def test_an_agent_process_is_refused(
     assert gw.model.calls == []
 
 
+async def test_a_caller_while_an_agent_shell_runs_is_refused(gw: SimpleNamespace) -> None:
+    # The exec window: the peer check proves nothing (macOS/Windows, or a
+    # process the agent detached), the caller holds the token, and an agent's
+    # shell is running. ``tools.invoke`` and ``/api/elevated-mode`` refuse it too.
+    with get_agent_surface().exec_window("agent:main:main"):
+        for call in (
+            lambda: gw.client.get("/v1/models"),
+            lambda: gw.client.post("/v1/chat/completions", json=_body(model="agentos/helper")),
+        ):
+            resp = await call()
+            assert resp.status_code == 403, resp.text
+            assert resp.json()["error"]["code"] == "agent_caller"
+    assert gw.model.calls == []
+    # Once the shell is gone, the same client gets in again.
+    assert (await gw.client.get("/v1/models")).status_code == 200
+
+
 async def test_an_agent_token_is_refused(gw: SimpleNamespace) -> None:
     resp = await gw.client.post(
         "/v1/chat/completions", json=_body(), headers={"x-agentos-agent-token": "agt-anything"}

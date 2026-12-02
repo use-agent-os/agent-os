@@ -16,8 +16,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   the answer. A turn started here is never the operator's: it runs unattended under its
   own `api` caller kind, reaches only its own session, its subagents and its own
   background processes, a host command that needs approval is refused instead of
-  waiting, approvals, setup changes and trades still wait for you, and an agent's own process (Linux) or agent token is
-  refused with `403`. Bodies are capped at `max_body_bytes` (20 MiB, chunked too) and
+  waiting, and approvals, setup changes and trades still wait for you. An agent's token,
+  its own process (Linux) and any local caller while an agent's shell runs are refused
+  with `403`. Bodies are capped at `max_body_bytes` (20 MiB, chunked too) and
   must arrive within `read_timeout_s` (60 s); errors use OpenAI's shape with keys and
   local paths removed. With `auth.mode = "none"` the gateway refuses to start the
   endpoints unless it is loopback-only with no `public_origin`. `stream: true` answers
