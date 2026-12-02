@@ -7,6 +7,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- **Work you start runs without stopping to ask.** A team you start from the
+  console (or your own direct message) can now finish "fix a bug and add a test"
+  in your project with the default configuration; chains a channel stranger or
+  group, an OpenAI-compatible API request, an agent's connection or a scheduled
+  job you did not grant started behave exactly as before (#4183):
+  - `agentos cron add|update --dev` (RPC `dev: true`, `cron` tool
+    `tool_policy: {"dev": true}`): `--elevated`, `--delegation` and `--acp` for
+    every installed coding harness (or the ones `--acp` names) in one flag,
+    owner-only like each of the three.
+  - `cron add`, `cron update` and `cron status` say what an `agent_turn` job
+    cannot do with the grants it has (`missingGrants` in `--json` and the RPC
+    row, `missing_grants` in the `cron` tool): a job without a shell or with a
+    read-only harness still runs and reports success.
+  - A child that was refused a tool call reports it: its completion carries
+    `blocked_tools`, the parent's summary reads `refused_tools=...` (passed on
+    up the chain) and counts such children beside "N/M succeeded", the chat
+    notice lists them, and `sessions.children` rows (the console's Session tab)
+    carry `blocked_tools`.
+  - A harness that worked in a managed worktree ends with `worktree=`,
+    `branch`, `changes=` (diff stat and commits), `uncommitted=` and
+    `merge_with=git -C <repo> merge <branch>` in its completion (`worktree` in
+    the payload). Nothing is merged or removed for you.
+  - `[acp] owner_worktree_mode` (default `"approve-all"`, owner-only): see
+    Changed.
 - **A team you started manages its jobs, its helpers and its harness sessions.**
   A subagent in a chain you started yourself (console, desktop, CLI or your own
   direct message; the root recorded by the gateway at each spawn, as for ACP
@@ -129,6 +153,53 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   [Tools and sandbox](docs/tools-and-sandbox.md#timeouts-and-leftover-processes).
 
 ### Changed
+- **Defaults that changed for work you start yourself** (#4183). Each applies
+  only to a chain the gateway recorded as started by you at the console, the
+  desktop app, the CLI or your own direct message, or to a scheduled job you
+  granted; nothing changes for other callers:
+  - **A subagent runs at its chain's elevation.** Before, every subagent was
+    unelevated: its writes outside its own workspace and its warned commands
+    (`rm`, `pip install`) failed with "requires human approval, but this run is
+    unattended", although the agent you were talking to ran the same commands.
+    Now it runs at the elevation of the turn that started the chain, never
+    `full` (the sensitive-path block always applies to a subagent), and still
+    under any sandbox, workspace lockdown or write-deny globs that turn had.
+    With the console's default `bypass` those calls run; with
+    `permissions.owner_dm_mode = "on"` a warned command asks you in the
+    approval queue and in that DM and waits. The subagent of a job you gave
+    `--elevated` runs at the job's elevation while the run lasts. To keep
+    subagents unelevated, lower the elevation of the turn that starts them
+    (`permissions.default_mode`, `/elevated`).
+  - **`apply_patch` reaches your project from a team member.** It accepted
+    paths under the caller's own workspace only; in such a chain it also accepts
+    the workspace of the agent that started the chain, under the same
+    outside-workspace rules as `write_file`.
+  - **A team member's harness may take a worktree of your project.**
+    `sessions_spawn(runtime="acp", worktree=true)` from a subagent (and from a
+    granted job that runs as a team member) may name the workspace of the agent
+    that started the chain, or omit `cwd` when its own folder is not a git
+    checkout. Without `worktree=true` that path is refused
+    (`ACP_WORKTREE_REQUIRED`); other directories still need `[acp] allowed_cwds`.
+  - **A harness you started in a managed worktree no longer asks.** It ran
+    under `[acp] permission_mode` (`ask`: one approval per edit, 15 minutes each);
+    it now runs under the new `[acp] owner_worktree_mode`, `approve-all` by
+    default. A gateway-wide `deny-all` and the agent's `agent_permission_modes`
+    entry still win, and a harness in the live workspace or an `allowed_cwds`
+    directory keeps `permission_mode`. Set `owner_worktree_mode = "ask"` for the
+    old behaviour.
+  - **`--acp` without `--acp-mode` means `approve-all`** (was `approve-reads`),
+    for `agentos cron add|update`, the `cron.add` / `cron.update` RPC and the
+    `cron` tool. The harness starts in a managed worktree or an `allowed_cwds`
+    directory either way. Jobs already stored keep the mode they have; a grant
+    given from your direct message under `owner_dm_mode = "on"` still defaults
+    to `approve-reads`. Pass `--acp-mode approve-reads` for a read-only harness.
+  - **Agent files are listed in `.git/info/exclude`** when a workspace is the
+    top of a git checkout (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `IDENTITY.md`,
+    `USER.md`, `MEMORY.md`, `HEARTBEAT.md`, `BOOTSTRAP.md`, `memory/`,
+    `.agentos/`), written once at workspace setup and at the next gateway start
+    for an existing workspace. `git add -A` no longer stages them and `git
+    reset --hard` / `git clean` no longer delete them. Tracked files are
+    unaffected; delete a line to track that file.
 - **`agentos acp run` refuses to run inside an agent session.** From an agent's
   shell, a scheduled job or its script, or another harness (any of
   `AGENTOS_AGENT_TOKEN`, `AGENTOS_SESSION_KEY`, `AGENTOS_AGENT`,

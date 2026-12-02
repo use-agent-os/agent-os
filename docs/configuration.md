@@ -1628,6 +1628,7 @@ default_agent = "claude"
 allowed_agents = ["*"]
 permission_mode = "ask"
 agent_permission_modes = {}
+owner_worktree_mode = "approve-all"
 non_interactive_permissions = "fail"
 approval_timeout_s = 900
 turn_timeout_s = 0
@@ -1651,6 +1652,7 @@ env = {}
 | `allowed_agents` | `["*"]` | Harness ids the agent may launch; `*` = any. |
 | `permission_mode` | `"ask"` | Who answers harness permission prompts: `ask` (approval queue), `approve-reads`, `approve-all`, `deny-all`. |
 | `agent_permission_modes` | `{}` | Per AgentOS agent id, the `permission_mode` of the harnesses that agent spawns, in place of `permission_mode` (`agentos config set acp.agent_permission_modes '{ researcher = "approve-all" }'`, which replaces the whole table). Every harness turn runs under the strictest of the mode it was spawned with and the modes this table (or `permission_mode`) gives its agent and the agent that sent it now, so removing an entry reaches existing sessions on their next turn; a gateway-wide `deny-all` overrides every entry. An entry applies to every chain that runs as that agent, not only those you start. An agent at `approve-all` must spawn with `worktree = true` or into `allowed_cwds` (where the harness starts; it is not contained there). Owner-only like `permission_mode`, and refused to an `unbound` connection too. |
+| `owner_worktree_mode` | `"approve-all"` | The mode of a harness that works in a managed git worktree (`worktree = true`) for a chain you started yourself (console, desktop, CLI or your own DM) when its agent has no `agent_permission_modes` entry: by default it edits and runs commands without asking. `"ask"` brings back a prompt per edit and command. The live workspace, `allowed_cwds` directories and every chain you did not start keep `permission_mode`; a gateway-wide `deny-all` wins over this too. Owner-only, refused to an `unbound` connection, read by the next spawn and turn. |
 | `non_interactive_permissions` | `"fail"` | `ask` with nobody to answer: `fail` the turn or `deny` the request. A subagent in a chain you started yourself (console or your own DM) is answered by you; see [Subagents and teams](acp-agents.md#subagents-and-teams). |
 | `approval_timeout_s` | `900` | Seconds an `ask` prompt waits before it is rejected. |
 | `turn_timeout_s` | `0` | Wall-clock limit per harness turn; `0` = none. |
@@ -2137,7 +2139,8 @@ event listing `hot` and `restartRequired` paths. Restart to apply those.
 **Owner-only settings are held.** A change to `trading`, `hooks`,
 `tools` (including `tools.invoke`), `permissions`, `sandbox`, `auth`,
 `safety`, `workspace_dir`, `workspace_strict`, `acp.permission_mode`,
-`acp.agent_permission_modes`, `acp.non_interactive_permissions`, `acp.agents`, `acp.allowed_agents`,
+`acp.agent_permission_modes`, `acp.owner_worktree_mode`, `acp.non_interactive_permissions`,
+`acp.agents`, `acp.allowed_agents`,
 `acp.allowed_cwds`, `acp.install_missing_adapters`, `gateway_control`, `mcp`,
 `skills.install_policy`, `browser.binary_path`, `browser.cdp_port`,
 `browser.attach_confirmed`, `browser.allow_unsafe_evaluate`, `cors`,

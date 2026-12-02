@@ -2142,14 +2142,27 @@ harnesses: a comma-separated list such as `codex,claude`. The job's run may
 start those, and only those, with `sessions_spawn(runtime="acp")`, in a managed
 git worktree (`worktree=true`) or an `[acp] allowed_cwds` directory, gets the
 answer inside the run, and stops them at its `--timeout`. `--acp-mode
-{approve-reads,approve-all,deny-all}` fixes their permission mode (default
-`approve-reads`: reads allowed, edits and commands rejected; `ask` is refused
-because nobody answers a scheduled run) and needs `--acp`. `--no-acp` removes
-the grant. `cron list` shows a `Harnesses` column when a job has one, and
-`--json` rows carry `acp` (`null` without a grant). See
+{approve-all,approve-reads,deny-all}` fixes their permission mode (default
+`approve-all`: edits and commands run with nobody asked, in that worktree or
+directory; `approve-reads`: reads allowed, edits and commands rejected; `ask`
+is refused because nobody answers a scheduled run) and needs `--acp`.
+`--no-acp` removes the grant. `cron list` shows a `Harnesses` column when a job
+has one, and `--json` rows carry `acp` (`null` without a grant). See
 [`scheduling.md`](scheduling.md#let-a-job-drive-a-coding-harness).
 
-`--delegation`, `--acp`, `--elevated` / `--elevated-mode` and `--script` are the
+`--dev` (agent-turn jobs only) is a dev job in one flag: `--elevated`,
+`--delegation` and `--acp` for every coding harness installed on the gateway
+(or the ones `--acp` names) with `approve-all`. A grant given or withheld beside
+it (`--acp codex`, `--no-delegation`, `--no-elevated`) is kept as given. On
+`cron update` it adds the three to the job's stored policy.
+
+`cron add`, `cron update` and `cron status` print what an agent-turn job cannot
+do with the grants it has (no shell, no subagents, no harness, or a harness
+whose edits are rejected) and the flag that adds each, because such a job still
+runs and reports success. `--json` carries the list as `missingGrants`. See
+[`scheduling.md`](scheduling.md#a-dev-job-and-what-a-job-cannot-do).
+
+`--delegation`, `--acp`, `--dev`, `--elevated` / `--elevated-mode` and `--script` are the
 gateway owner's: from an agent's shell (or any connection that proves no owner
 secret) `cron add` and `cron update` fail with `cron.operator_required`, and so
 does any `cron update` of a job that already has one of them, except pausing it

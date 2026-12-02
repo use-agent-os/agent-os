@@ -67,6 +67,15 @@ searches, `--workspace-strict` read roots and sandbox mount cover its own
 files only, and writing another agent's files from `main` goes through the
 same approval as any write outside the workspace.
 
+When a workspace is the top of a git checkout (your project is the main agent's
+workspace), the agent's own files there (`AGENTS.md`, `SOUL.md`, `TOOLS.md`,
+`IDENTITY.md`, `USER.md`, `MEMORY.md`, `HEARTBEAT.md`, `BOOTSTRAP.md`,
+`memory/`, `.agentos/`) are listed once in `.git/info/exclude`, so `git status`
+stays clean and `git add -A` followed by `git reset --hard` or `git clean` does
+not delete them. That file is local to the checkout: nothing in the repository
+changes, a file your repository already tracks under one of those names is
+unaffected, and a line you remove is not put back.
+
 Earlier releases put these agents in `<workspace_dir>/agents/<id>`. When the
 gateway starts it moves each one to the new place, in one rename, with
 everything in it (prompt files, `USER.md`, `MEMORY.md`, `memory/`, your
@@ -335,13 +344,30 @@ main steers the coordinator meanwhile (`subagents steer`), that is a separate
 exchange in the coordinator's session; the team's result still arrives once,
 when the specialists are in.
 
-When the team hands coding work to harnesses over ACP and you started the team
-yourself (at the console or in your own direct message), each harness's
-permission prompts come to you under the default `[acp] permission_mode = "ask"`,
-naming the specialist that asked. To let one agent's harnesses work without
-asking, give that agent its own mode; they then need `worktree=true` or a project
-under `[acp] allowed_cwds` (where they start, not a boundary). The mode applies to
-every chain that runs as that agent, including its channel bindings:
+A team you started yourself (at the console or in your own direct message)
+works on your project without stopping to ask. Each member's own workspace is
+its role folder, but it runs at your turn's elevation, so with the console's
+default `bypass` a specialist edits files in the main agent's workspace
+(`write_file`, `edit_file`, `apply_patch`) and runs warned commands (`rm`, `pip
+install`) as main does; under `owner_dm_mode = "on"` those ask you in the DM
+first. A member that was refused a tool call says so in its report
+(`refused_tools`), which the coordinator passes on to you. See
+[Subagents and teams](approvals-and-permissions.md#subagents-and-teams). A team
+anyone else started (a channel stranger, an API request, an agent's connection,
+a job you did not elevate) is refused the same calls, as before.
+
+When the team hands coding work to harnesses over ACP, a member starts the
+harness with `worktree=true`: it gets a managed git worktree of your project
+(the workspace of the agent the team was started from) and runs under `[acp]
+owner_worktree_mode` (`approve-all` by default), so nobody is asked, and its
+completion names the worktree, the branch, what changed and the `git merge`
+command; nothing is merged for you. A harness in the live workspace or an
+`allowed_cwds` directory keeps the default `[acp] permission_mode = "ask"`: each
+prompt comes to you, naming the specialist that asked. To let one agent's
+harnesses work without asking everywhere, give that agent its own mode; they
+then need `worktree=true` or a project under `[acp] allowed_cwds` (where they
+start, not a boundary). The mode applies to every chain that runs as that agent,
+including its channel bindings:
 
 ```sh
 agentos config set acp.agent_permission_modes '{ researcher = "approve-all" }'

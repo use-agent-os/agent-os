@@ -298,9 +298,11 @@ What the job gains is `sessions_spawn` and `sessions_yield`, nothing else:
   subagents are closed out as abandoned.
 - **A subagent never gets more than the job.** Each child is clipped to the
   cron turn's own tool surface and elevation. A job without elevation gives
-  its children no shell or file writes; an elevated job lets them use those
-  tools, but a child is not elevated itself, so a command that needs approval
-  is refused in the child as in any unattended run. The child also keeps the
+  its children no shell or file writes. A job you elevated (`--elevated`)
+  passes its elevation on while the run lasts: a child runs warned commands
+  (`rm`, `pip install`) and writes outside its own workspace as the job's
+  own turn does, never above `bypass`, and loses that when the run ends. The
+  child also keeps the
   run's sandbox, workspace lockdown and write-deny globs (the job's
   `workspace_write_deny_globs` included), on top of its own agent's: a child
   of another agent never runs unsandboxed or writes a path the job may not,
@@ -355,7 +357,7 @@ test triage), grant it the harnesses it may use:
 agentos cron add --cron "0 3 * * *" --job-kind agent_turn --name nightly-fix \
   --acp codex --acp-mode approve-all --timeout 3600 \
   --text "Have Codex fix the failing test in ~/Code/my-app and report what it changed."
-agentos cron update <job-id> --acp codex,claude      # replace the grant (mode: approve-reads)
+agentos cron update <job-id> --acp codex,claude      # replace the grant (mode: approve-all)
 agentos cron update <job-id> --no-acp                # remove it
 ```
 
@@ -366,10 +368,14 @@ agentos cron update <job-id> --no-acp                # remove it
   Without `--delegation` that is all `sessions_spawn` does in the job. With
   `--delegation` the job's subagents may use the grant too. A job without the
   grant is refused as before.
-- **A fixed permission mode.** `--acp-mode` is `approve-reads` (the default:
-  the harness reads freely, every edit and command is rejected), `approve-all`
-  (edits and commands run with nobody asked; what development work needs) or
-  `deny-all`. `ask` is not accepted, because nobody answers a scheduled run:
+- **A fixed permission mode.** `--acp-mode` is `approve-all` (the default:
+  edits and commands run with nobody asked, which is what development work
+  needs; the harness starts in a worktree or a directory you set aside, see
+  below), `approve-reads` (the harness reads freely, every edit and command is
+  rejected; a run whose edits were all rejected still reports success) or
+  `deny-all`. A grant given from your own direct message while it asks first
+  (`owner_dm_mode = "on"`) defaults to `approve-reads` instead, the most that
+  direct message may give. `ask` is not accepted, because nobody answers a scheduled run:
   what the mode does not approve is rejected and the harness carries on. The
   mode is the job's own, so the gateway-wide default `[acp] permission_mode`
   does not apply to it, but your stops do: a gateway-wide `deny-all` wins, and
@@ -381,7 +387,10 @@ agentos cron update <job-id> --no-acp                # remove it
 - **A worktree, or a directory you set aside.** The harness must be started
   with `worktree=true` (a fresh managed git worktree of the repository at
   `cwd`) or with a `cwd` under `[acp] allowed_cwds`; anything else is refused
-  (`ACP_WORKTREE_REQUIRED`). This sets where the harness starts. It does not
+  (`ACP_WORKTREE_REQUIRED`). A job that runs as a team member
+  (`--agent coordinator`), whose own workspace is a role folder and no git
+  checkout, may take a worktree of the main agent's workspace: `worktree=true`
+  with `cwd` omitted or naming it. This sets where the harness starts. It does not
   contain it: an `approve-all` harness has your shell and can reach any path
   your user can. A worktree a run created stays under
   `<state>/acp/worktrees/` on its own branch (`acp-<id>`) for you to review
@@ -403,6 +412,44 @@ agentos cron update <job-id> --no-acp                # remove it
   the sandbox (pass `--elevated` too when the sandbox is on), workspace
   lockdown or write-deny globs cannot start a harness. The grant stands in
   only for the shell and file tools a job without `--elevated` lacks.
+
+### A dev job, and what a job cannot do
+
+A job that codes needs all three grants: a shell (`--elevated`), subagents
+(`--delegation`) and a harness (`--acp`). `--dev` gives them in one flag:
+
+```sh
+agentos cron add --cron "0 3 * * *" --job-kind agent_turn --name nightly-dev --dev \
+  --timeout 3600 --text "Run the tests in the project; have a harness fix what fails."
+agentos cron update <job-id> --dev                   # the same, on an existing job
+agentos cron add ... --dev --acp codex               # name the harnesses yourself
+agentos cron add ... --dev --no-delegation           # withhold one of the three
+```
+
+`--dev` is `--elevated` (`bypass`), `--delegation` and `--acp` for every
+harness installed on the gateway (`agentos acp list`: allowed, on `PATH`,
+adapter present; one that would be downloaded on first use is not counted)
+with `approve-all`. A grant named beside it is left as you gave it. With no
+harness installed the job gets the first two and the result says the third is
+missing. It is the same three owner-only grants: refused from an agent's
+shell, and each is checked as if given alone. In chat the `cron` tool takes
+`tool_policy: {"dev": true}`.
+
+A job without a grant still runs and reports success; it just never has the
+tool. So `cron add`, `cron update` and `cron status` say what an `agent_turn`
+job cannot do with the grants it has, and how to add it:
+
+```text
+This job runs with what it was granted, and reports success either way:
+  - no shell and no file writes (exec_command, write_file, edit_file); add --elevated
+  - cannot start subagents (sessions_spawn); add --delegation
+  - cannot start coding harnesses (sessions_spawn runtime='acp'); add --acp <harness ids>
+  `agentos cron update <id> --dev` grants all three (a shell, subagents and the installed coding harnesses).
+```
+
+`--json` carries the same as `missingGrants` (`[{grant, lacks, fix}]`, empty
+for a job with all three and for the other job kinds); the `cron` tool's add
+result and `get` carry `missing_grants`.
 
 **What you are accepting.** With `approve-all`, every time the job fires an
 LLM decides what a coding agent with your shell does, with nobody asked.

@@ -241,6 +241,14 @@ workspace and in managed worktrees (`worktree: true`), nowhere else.
 - Work that writes files belongs in the project's own checkout: add it to
   `allowed_cwds`, or spawn with `worktree: true` from a repository that is
   already allowed.
+- A team member's own workspace is its role folder, not your project. In a
+  chain you started (and in a scheduled job you granted harnesses), a subagent
+  may spawn with `worktree: true` on the workspace of the agent that started
+  the chain: the harness gets a managed worktree of that repository. `cwd` may
+  name it or be omitted (it is the default when the member's own folder is not
+  a git checkout). Without `worktree: true` that path is refused
+  (`ACP_WORKTREE_REQUIRED`): the harness never works in your checkout itself.
+  Any other directory still needs `allowed_cwds`.
 - A refused `cwd` fails the spawn with `ACP_CWD_NOT_ALLOWED`. The error
   tells the agent to check its guess first (a folder named in the task
   usually lives in the agent workspace) and, if the task really targets that
@@ -267,6 +275,19 @@ permission_mode` decides who answers:
 `[acp] agent_permission_modes`, used for every harness that agent spawns (see
 [Subagents and teams](#subagents-and-teams)). A gateway-wide `deny-all` overrides
 every agent's entry: it is the stop for all harnesses.
+
+**A managed worktree of work you started.** A harness that runs in a managed
+worktree (`worktree: true`, or a `cwd` under `<state>/acp/worktrees/`) for a
+chain you started yourself, at the console or in your own direct message, runs
+under `[acp] owner_worktree_mode` instead: `approve-all` by default, so its
+edits and commands do not stop to ask. In order, the mode of such a harness is
+a gateway-wide `deny-all`, else the agent's `agent_permission_modes` entry,
+else `owner_worktree_mode`. Set `owner_worktree_mode = "ask"` to get a prompt
+per edit and command back. A harness in the live workspace or an `allowed_cwds`
+directory keeps `permission_mode`, and so does every harness of a chain you
+did not start. The worktree decides where the harness starts and keeps its
+edits off your checkout; it is not a sandbox: an `approve-all` harness has the
+host shell.
 
 **Harness modes.** A harness has session modes of its own, and some stop it
 asking at all: Claude Code `bypassPermissions` (and `acceptEdits` for edits),
@@ -396,12 +417,12 @@ A subagent, or a team member (a coordinator and its specialists, see
 its session. Who can answer its harness's permission prompts depends on who
 started the chain:
 
-| Chain started by | Under `ask` (the default) |
-| --- | --- |
-| You, at the console, the desktop app or the CLI | Allowed. The prompts come to your approval queue. |
-| You, in your own direct message (`permissions.owner_dm_mode`) | Allowed. The prompts come to your approval queue and to that DM with Approve / Deny buttons. |
-| A channel stranger or group, an OpenAI-compatible API request | Refused at spawn (`reason: unattended_requester`). |
-| A scheduled job | Refused in the run and its subagents whatever the mode, unless you gave the job a [coding-harness grant](#scheduled-jobs). |
+| Chain started by | In the live workspace or an `allowed_cwds` directory (`ask`, the default) | With `worktree: true` |
+| --- | --- | --- |
+| You, at the console, the desktop app or the CLI | Allowed. The prompts come to your approval queue. | Allowed, nobody is asked (`owner_worktree_mode`, default `approve-all`). A team member may take a worktree of your project. |
+| You, in your own direct message (`permissions.owner_dm_mode`) | Allowed. The prompts come to your approval queue and to that DM with Approve / Deny buttons. | The same as at the console. |
+| A channel stranger or group, an OpenAI-compatible API request, a connection the gateway knows is an agent's | Refused at spawn (`reason: unattended_requester`, or the API refusal). | Refused the same way. |
+| A scheduled job | Refused in the run and its subagents whatever the mode, unless you gave the job a [coding-harness grant](#scheduled-jobs). | With the grant: the job's fixed mode, in a worktree of the job agent's workspace or of the main agent's. |
 
 This holds at any depth (your subagent's own subagent, coordinator → specialist).
 Each prompt names the agent that asked and its harness session first, before
@@ -424,6 +445,18 @@ harness sessions on their next turn, and a session spawned under `ask` stays at
 `ask` if you loosen the config later. Who answers the prompts depends on who
 sends the follow-up. Sandboxed, workspace-locked and tool-restricted requesters stay
 refused as before (`sandboxed_requester`, `restricted_requester`).
+
+**What comes back.** A harness that worked in a managed worktree ends with a
+completion that says where the work is: `worktree=<path> branch=<branch>
+base=<ref>`, `changes=` (`git diff --shortstat` since the branch left your
+history, plus the number of commits on it), `uncommitted=` when it left files
+uncommitted, and `merge_with=git -C <repo> merge <branch>`. Nothing is merged
+or removed for you: the parent (or you) runs that command, and
+`agentos acp sessions` still lists the session. A child that was refused a tool
+call (a path it may not write, a tool a subagent does not have, a harness
+spawn that was refused) reports it too: its completion carries
+`blocked_tools`, the parent reads `refused_tools=...` beside the child's
+status, and the console's Session tab marks the row.
 
 **Managing its own harnesses.** In a chain you started, a subagent also has
 `subagents` and `acp` for the sessions its own chain started: its own harness,
@@ -484,11 +517,13 @@ agentos cron add --cron "0 3 * * *" --job-kind agent_turn --name nightly-fix \
 
 The job's run, and its subagents when it also has `--delegation`, may then
 start the named harnesses with `sessions_spawn(runtime="acp")`. The grant fixes
-the permission mode (`approve-reads`, `approve-all` or `deny-all`; never `ask`,
-and what the mode does not approve is rejected rather than asked): a
+the permission mode (`approve-all` when `--acp-mode` is omitted, `approve-reads`
+or `deny-all`; never `ask`, and what the mode does not approve is rejected
+rather than asked): a
 gateway-wide `deny-all` and a stricter `agent_permission_modes` entry for the
 job's agent still win, the gateway-wide default mode does not apply. The
-harness must start with `worktree=true` or under `allowed_cwds`, is `oneshot`,
+harness must start with `worktree=true` or under `allowed_cwds` (a job that
+runs as a team member may take a worktree of the main agent's workspace), is `oneshot`,
 returns its answer inside the run, and is stopped by the job's timeout, a
 cancel or the end of the run. Only you can give, change or remove the grant.
 Details: [`scheduling.md`](scheduling.md#let-a-job-drive-a-coding-harness).
@@ -505,6 +540,7 @@ default_agent = "claude"
 allowed_agents = ["*"]              # ids sessions_spawn(runtime="acp") may launch
 permission_mode = "ask"             # ask | approve-all | approve-reads | deny-all
 agent_permission_modes = {}         # per AgentOS agent id, e.g. { researcher = "approve-all" }
+owner_worktree_mode = "approve-all" # a harness in a managed worktree, for a chain you started
 non_interactive_permissions = "fail"  # fail | deny (ask mode with nobody to answer)
 approval_timeout_s = 900
 turn_timeout_s = 0                  # 0 = no wall-clock limit

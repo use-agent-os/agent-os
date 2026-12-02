@@ -47,6 +47,32 @@ implications. Starting subagents from a cron job is a separate, per-job opt-in (
 off by default) that never raises the tools or elevation the job or its subagents get; see
 [`scheduling.md`](scheduling.md#delegate-to-subagents).
 
+### Subagents and teams
+
+A subagent has no elevation of its own. It runs at the elevation of the turn
+that started its chain, when that turn was yours:
+
+| Chain started by | A subagent's warned command (`rm`, `pip install`) or write outside its own workspace |
+| --- | --- |
+| You at the console, the desktop app or the CLI (default `bypass`) | Runs, as it does for the agent you are talking to. `apply_patch` also accepts files in that agent's workspace (your project). |
+| You in your own direct message, `owner_dm_mode = "on"` | Asks you: the request is in the approval queue and in that DM with **Approve** / **Deny**, naming the subagent's session, and the subagent waits for the answer. |
+| You in your own direct message, `owner_dm_mode = "bypass"` | Runs. |
+| A scheduled job you gave `--elevated` | Runs, while that run lasts. |
+| A channel stranger or group, an OpenAI-compatible API request, a connection the gateway knows is an agent's, a scheduled job without `--elevated`, anything after a gateway restart | Refused: "requires human approval, but this run is unattended", as before. |
+
+This holds at any depth (coordinator → specialist), and a subagent never gets
+more than the turn above it had: `full` is passed on as `bypass`, so the
+sensitive-path block always applies to a subagent, and a turn that ran under
+the sandbox, workspace lockdown or write-deny globs passes those on unchanged.
+Who started the chain is recorded by the gateway at each spawn, never read from
+what a model writes; a turn someone else queues on one of your subagents does
+not count as yours. A command that signs with a wallet key is never asked on a
+subagent's behalf.
+
+A child that was refused a tool call still ends its turn, so its completion
+says so: the parent reads `refused_tools=<tool> (<reason>)` beside the child's
+status and passes it up, and the Session tab marks the row.
+
 ## Your Own Direct Message
 
 A direct message you send the bot on Telegram, Slack or Discord counts as you,
@@ -169,7 +195,9 @@ another session) is never your own message: it runs as before, unattended.
 message starts records you as the requester, the same as console work: a turn it
 sends to your console session is still yours. The ceiling of the turn that
 started it still applies (tools, elevation, sandbox, workspace lockdown and
-write-deny globs).
+write-deny globs). A subagent runs at your direct message's elevation: under
+`"on"` its warned commands ask you here with buttons, under `"bypass"` they run
+(see [Subagents and teams](#subagents-and-teams)).
 
 **Scheduled jobs.** From your direct message you can schedule a team job: one
 that delegates to subagents and runs as another configured agent, delivered back
