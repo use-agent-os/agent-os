@@ -557,6 +557,12 @@ class ApprovalQueuePermissionBridge:
             name="ApprovalQueuePermissionBridge._remembered",
             session_of=lambda key, _value: key,
         )
+        #: harness sessions whose unanswerable prompts are rejected, whatever
+        #: ``non_interactive_permissions`` says (a scheduled job's harness).
+        self._reject_unanswered: BoundedRegistry[str, bool] = BoundedRegistry(
+            name="ApprovalQueuePermissionBridge._reject_unanswered",
+            session_of=lambda key, _value: key,
+        )
         #: harness session -> (the AgentOS agent that spawned it, its session).
         self._requesters: BoundedRegistry[str, tuple[str, str]] = BoundedRegistry(
             name="ApprovalQueuePermissionBridge._requesters",
@@ -575,6 +581,7 @@ class ApprovalQueuePermissionBridge:
         interactive: bool | None = None,
         requester_ctx: Any = None,
         requested_by: tuple[str, str] | None = None,
+        reject_unanswered: bool = False,
     ) -> None:
         """Record a session's effective mode and whether a human can answer.
 
@@ -584,7 +591,15 @@ class ApprovalQueuePermissionBridge:
         decides it for exec approvals. ``interactive`` overrides that (a
         subagent in a chain you started yourself). ``requested_by`` is the
         ``(agent id, session key)`` that spawned it, named in its prompts.
+        ``reject_unanswered`` is for a scheduled job's harness: a prompt its
+        fixed mode does not approve is rejected (the harness goes on without
+        that edit or command) instead of failing the turn. Each bind sets it
+        anew, so a later turn outside the job's run does not keep it.
         """
+        if reject_unanswered:
+            self._reject_unanswered[session_key] = True
+        else:
+            self._reject_unanswered.pop(session_key, None)
         if permission_mode:
             self._session_modes[session_key] = permission_mode
         if requested_by is not None:
@@ -600,6 +615,7 @@ class ApprovalQueuePermissionBridge:
         self._session_surfaces.pop(session_key, None)
         self._remembered.pop(session_key, None)
         self._requesters.pop(session_key, None)
+        self._reject_unanswered.pop(session_key, None)
 
     def remembered(self, session_key: str) -> set[tuple[str, str]]:
         return set(self._remembered.get(session_key) or ())
@@ -678,6 +694,8 @@ class ApprovalQueuePermissionBridge:
         *,
         reason: str,
     ) -> PermissionDecision:
+        if self._reject_unanswered.get(request.session_key):
+            return self._log(request, mode, reject_decision(options), source="no_surface:job")
         if self._config.non_interactive_permissions == "deny":
             return self._log(request, mode, reject_decision(options), source=f"no_surface:{reason}")
         log.warning(

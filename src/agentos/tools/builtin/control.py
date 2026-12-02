@@ -267,6 +267,65 @@ def _check_owner_dm_elevation(ctx: Any, tool_policy: Any) -> None:
         )
 
 
+_ACP_GRANT_OWNER_ONLY = (
+    "tool_policy.acp (a coding-harness grant) is the gateway owner's decision: set it from "
+    "the AgentOS console, with `agentos cron add|update --acp` in your own terminal, or in "
+    "your own direct message"
+)
+
+
+def _policy_acp(tool_policy: Any) -> Any:
+    """The raw ``acp`` value of a policy when it asks for a grant, else ``None``."""
+    value = tool_policy.get("acp") if isinstance(tool_policy, dict) else None
+    return value or None
+
+
+def _check_acp_grant(ctx: Any, tool_policy: Any) -> None:
+    """Refuse a requested coding-harness grant the caller may not give, or a bad one.
+
+    Yours alone: your console (never a connection the gateway knows is an
+    agent's) or your own direct message, and from there only a mode that
+    direct message could run unattended itself (``owner_dm_acp_modes``).
+    """
+    from agentos.permissions import (
+        configured_default_elevated,
+        configured_owner_dm_mode,
+        normalize_cron_acp,
+        owner_dm_acp_modes,
+    )
+    from agentos.tools.job_grants import unknown_harnesses
+
+    if _policy_acp(tool_policy) is None:
+        return
+    if not _owner_caller(ctx) or getattr(ctx, "agent_connection", False):
+        raise SafeToolError(_ACP_GRANT_OWNER_ONLY)
+    try:
+        grant = normalize_cron_acp(tool_policy["acp"])
+    except ValueError as exc:
+        raise SafeToolError(str(exc)) from exc
+    if grant is None:
+        return
+    unknown = unknown_harnesses(getattr(_gateway_config, "acp", None), grant["agents"])
+    if unknown:
+        raise SafeToolError(
+            f"tool_policy.acp: unknown coding harness {', '.join(unknown)}: not a built-in "
+            "harness and no [acp.agents.<id>] entry"
+        )
+    if _operator_caller(ctx):
+        return
+    allowed = owner_dm_acp_modes(
+        configured_owner_dm_mode(_gateway_config), configured_default_elevated(_gateway_config)
+    )
+    if grant["permission_mode"] not in allowed:
+        offered = ", ".join(sorted(allowed)) or "none"
+        raise SafeToolError(
+            f"a job from your own direct message cannot fix a harness to "
+            f"'{grant['permission_mode']}' here: nobody answers a scheduled run, so it gets "
+            f"only what your direct message does without asking (available here: {offered}). "
+            "Set it from the AgentOS console, or set permissions.owner_dm_mode = 'bypass'"
+        )
+
+
 def _resolve_job_agent(ctx: Any, agent_id: str | None, caller_agent_id: str) -> str:
     """The profile a call addresses: the caller's own, or one you named.
 
@@ -327,6 +386,24 @@ async def _check_stored_cron_session(ctx: Any, job: Any, job_id: str) -> None:
         raise SafeToolError(f"Job not found: {job_id}")
 
 
+def _refuse_agent_connection_on_acp_job(ctx: Any, job: Any, verb: str) -> None:
+    """Refuse a console turn sent over an agent's connection a harness-granted job.
+
+    Such a turn runs in the console's envelope, but the gateway knows an agent
+    (its token, its process, an exec window) sent it. It may not give the
+    grant (:func:`_check_acp_grant`), so it may not rewrite, fire or delete a
+    job that has it either.
+    """
+    if not getattr(ctx, "agent_connection", False):
+        return
+    if _policy_acp(getattr(job, "tool_policy", None)) is None:
+        return
+    raise SafeToolError(
+        f"{verb} a cron job with a coding-harness grant is the gateway owner's to do; this "
+        "turn was sent over an agent's connection"
+    )
+
+
 def _check_console_only_job(ctx: Any, job: Any, verb: str) -> None:
     """Refuse running or removing a script, elevated or delegating job off the console.
 
@@ -335,6 +412,7 @@ def _check_console_only_job(ctx: Any, job: Any, verb: str) -> None:
     job your own direct message created is the exception there: it never runs above what
     that direct message may do.
     """
+    _refuse_agent_connection_on_acp_job(ctx, job, verb)
     if _operator_caller(ctx):
         return
     from agentos.permissions import cron_tool_policy_delegation, cron_tool_policy_elevated
@@ -351,6 +429,8 @@ def _check_console_only_job(ctx: Any, job: Any, verb: str) -> None:
         what = "an elevated cron job"
     elif cron_tool_policy_delegation(tool_policy):
         what = "a delegating cron job"
+    elif isinstance(tool_policy, dict) and tool_policy.get("acp"):
+        what = "a cron job with a coding-harness grant"
     elif (
         verb == "running"
         and kind == AGENT_TURN_KIND
@@ -461,6 +541,8 @@ def _creator_authority_policy(tool_policy: Any, ctx: Any) -> dict[str, Any]:
     # Delegation is the operator's grant too: a job a chat created or edited
     # does not start subagents, whatever the job it was derived from carried.
     policy.pop("delegation", None)
+    # So is a coding-harness grant.
+    policy.pop("acp", None)
     deny = _policy_deny(policy)
     authority = authority_from_context(ctx)
     if authority is not None:
@@ -489,7 +571,7 @@ def _creator_authority_policy(tool_policy: Any, ctx: Any) -> dict[str, Any]:
 #: tool_policy keys your own direct message may set beyond the narrowing ones.
 #: Never ``requester``: the mark is proof the job was created there, so only
 #: :func:`_owner_dm_job_policy` writes it.
-_OWNER_DM_GRANT_KEYS = frozenset({"delegation", "elevated"})
+_OWNER_DM_GRANT_KEYS = frozenset({"delegation", "elevated", "acp"})
 
 
 def _owner_dm_policy_only_narrows(tool_policy: Any) -> bool:
@@ -506,24 +588,35 @@ def _owner_dm_job_policy(tool_policy: Any, ctx: Any) -> dict[str, Any]:
 
     The chat floor first (:func:`_creator_authority_policy`: elevation off, every
     tool your direct message could not use denied, its write-deny globs kept), then
-    what your direct message may give an unattended job: delegation, and elevation
-    up to :func:`_owner_dm_elevation_cap`. The job is marked as yours from your
+    what your direct message may give an unattended job: delegation, elevation
+    up to :func:`_owner_dm_elevation_cap`, and a coding-harness grant in a mode
+    it could run unattended itself. The job is marked as yours from your
     direct message, so every run is capped again by the mode in force then.
     """
     from agentos.permissions import (
         CRON_OWNER_DM_REQUESTER,
         CRON_REQUESTER_KEY,
+        configured_default_elevated,
+        configured_owner_dm_mode,
+        cron_tool_policy_acp,
         cron_tool_policy_delegation,
         cron_tool_policy_elevated,
+        owner_dm_acp_modes,
     )
     from agentos.tools.authority import authority_from_context
     from agentos.tools.types import CRON_DELEGATION_EXTRA_ALLOW
 
     requested = cron_tool_policy_elevated(tool_policy)
     delegation = cron_tool_policy_delegation(tool_policy)
+    acp_grant = cron_tool_policy_acp(tool_policy)
     policy = _creator_authority_policy(tool_policy, ctx)
     if requested is not None and requested == _owner_dm_elevation_cap():
         policy["elevated"] = requested
+    if acp_grant is not None and acp_grant["permission_mode"] in owner_dm_acp_modes(
+        configured_owner_dm_mode(_gateway_config), configured_default_elevated(_gateway_config)
+    ):
+        # Checked again at every run against the mode in force then (the route).
+        policy["acp"] = acp_grant
     if delegation:
         policy["delegation"] = True
         # Nor does it start subagents if your direct message could not.
@@ -657,6 +750,7 @@ def _cron_job_view(job: Any) -> dict[str, Any]:
     source rather than guessing at defaults.
     """
     from agentos.permissions import (
+        cron_tool_policy_acp,
         cron_tool_policy_delegation,
         cron_tool_policy_elevated,
         cron_tool_policy_owner_dm,
@@ -695,6 +789,8 @@ def _cron_job_view(job: Any) -> dict[str, Any]:
         # Only the job's own elevation: cron_default_mode never reaches a run.
         "elevated": cron_tool_policy_elevated(getattr(job, "tool_policy", None)) or "",
         "delegation": cron_tool_policy_delegation(getattr(job, "tool_policy", None)),
+        # The coding harnesses its run may start and their fixed mode, or null.
+        "acp": cron_tool_policy_acp(getattr(job, "tool_policy", None)),
         # Created from your own direct message: capped at what it may do unattended.
         "from_your_dm": cron_tool_policy_owner_dm(getattr(job, "tool_policy", None)),
     }
@@ -1186,7 +1282,13 @@ def _session_storage_or_none() -> Any:
                 "(sessions_spawn) and wait for them inside its run; only an interactive CLI "
                 "or Web caller may set either, except that your own direct message may set "
                 "delegation, and elevated: 'bypass' only when permissions.owner_dm_mode is "
-                "'bypass' (a scheduled run has nobody to approve a warned command)."
+                "'bypass' (a scheduled run has nobody to approve a warned command). "
+                "acp: {agents: [harness ids], permission_mode: 'approve-reads' | "
+                "'approve-all' | 'deny-all'} lets the job's run start those ACP coding "
+                "harnesses (sessions_spawn runtime='acp', in a managed worktree or an "
+                "[acp] allowed_cwds directory) with that fixed mode; it is the gateway "
+                "owner's grant, set from the console or their own direct message, never "
+                "'ask'."
             ),
         },
         "tz": {
@@ -1320,6 +1422,7 @@ async def cron(
     # The creator session remains delivery/display metadata only.
     from agentos.permissions import (
         CRON_REQUESTER_KEY,
+        cron_tool_policy_acp,
         cron_tool_policy_delegation,
         cron_tool_policy_elevated,
     )
@@ -1385,6 +1488,9 @@ async def cron(
     if isinstance(tool_policy, dict) and tool_policy.get("delegation"):
         if not _owner_caller(ctx):
             raise SafeToolError("tool_policy.delegation requires an interactive CLI or Web caller")
+    # A coding-harness grant puts a harness with its own shell under an
+    # unattended job: yours to give too, and never an agent's connection's.
+    _check_acp_grant(ctx, tool_policy)
     if (
         action in ("add", "update")
         and _delegating_caller(ctx)
@@ -1425,6 +1531,7 @@ async def cron(
                 "agent_id": _cron_job_agent_id(j),
                 "created_from": getattr(j, "creator_session_key", "") or "",
                 "elevated": cron_tool_policy_elevated(getattr(j, "tool_policy", None)) or "",
+                "acp": cron_tool_policy_acp(getattr(j, "tool_policy", None)),
             }
             for j in jobs
         ]
@@ -1560,6 +1667,8 @@ async def cron(
                 raise SafeToolError(
                     "tool_policy.delegation requires an interactive CLI or Web caller"
                 )
+            # An inherited grant is still a grant.
+            _check_acp_grant(ctx, tool_policy)
             if (job_kind == SCRIPT_KIND or script) and not _operator_caller(ctx):
                 raise SafeToolError("scheduling a script requires an interactive CLI or Web caller")
 
@@ -1882,6 +1991,7 @@ async def cron(
             # from the reply rather than assumed.
             "agent_id": _cron_job_agent_id(job),
             "delegation": cron_tool_policy_delegation(getattr(job, "tool_policy", None)),
+            "acp": cron_tool_policy_acp(getattr(job, "tool_policy", None)),
             "session_target": session_target,
             "wake_mode": wake_mode,
             "tz": effective_tz,
@@ -1957,16 +2067,30 @@ async def cron(
                 raise SafeToolError(
                     "updating a delegating cron job requires an interactive CLI or Web caller"
                 )
-        # And your direct message gives delegation or elevation only to a job it
-        # created: another job's prompt was not written there.
+        # Same for a job that may start coding harnesses: its prompt decides
+        # what they are told to do.
+        _refuse_agent_connection_on_acp_job(ctx, target_job, "updating")
+        if _policy_acp(getattr(target_job, "tool_policy", None)) is not None:
+            if not _operator_caller(ctx) and not dm_owns_target:
+                raise SafeToolError(
+                    "updating a cron job with a coding-harness grant requires an interactive "
+                    "CLI or Web caller"
+                )
+        # And your direct message gives delegation, elevation or a harness grant
+        # only to a job it created: another job's prompt was not written there.
         if (
             owner_dm_caller
             and not dm_owns_target
-            and (cron_tool_policy_delegation(tool_policy) or cron_tool_policy_elevated(tool_policy))
+            and (
+                cron_tool_policy_delegation(tool_policy)
+                or cron_tool_policy_elevated(tool_policy)
+                or _policy_acp(tool_policy) is not None
+            )
         ):
             raise SafeToolError(
-                "from your own direct message, delegation and elevation can only be "
-                "given to a job created there; change this one from the AgentOS console"
+                "from your own direct message, delegation, elevation and a coding-harness "
+                "grant can only be given to a job created there; change this one from the "
+                "AgentOS console"
             )
         # Rewriting what a job says is a routing grant when the job announces
         # somewhere the caller cannot post: the edit is refused rather than

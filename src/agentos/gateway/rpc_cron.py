@@ -18,8 +18,11 @@ from agentos.gateway.rpc.registry import (
 from agentos.permissions import (
     CRON_REQUESTER_KEY,
     configured_cron_default_elevated,
+    cron_acp_grants_more,
+    cron_tool_policy_acp,
     cron_tool_policy_delegation,
     cron_tool_policy_elevated,
+    normalize_cron_acp,
     normalize_cron_delegation,
     normalize_cron_elevated,
 )
@@ -164,6 +167,9 @@ def _job_to_wire(j: Any) -> dict[str, Any]:
         "effectiveElevated": effective_elevated,
         # Whether the job's turn may start subagents and wait for them.
         "delegation": cron_tool_policy_delegation(d.get("tool_policy")),
+        # The coding harnesses the job's run may start, and their fixed
+        # permission mode; null when the job has no such grant.
+        "acp": cron_tool_policy_acp(d.get("tool_policy")),
     }
 
 
@@ -278,6 +284,10 @@ def _normalize_tool_policy(raw: Any, *, strict: bool = False) -> dict[str, Any]:
         enabled = normalize_cron_delegation(delegation) if strict else delegation is True
         if enabled:
             result["delegation"] = True
+    if "acp" in raw:
+        grant = normalize_cron_acp(raw.get("acp")) if strict else cron_tool_policy_acp(raw)
+        if grant is not None:
+            result["acp"] = grant
     return result
 
 
@@ -287,8 +297,8 @@ def _tool_policy_from_params(params: dict[str, Any]) -> dict[str, Any]:
     ``elevated`` is offered top-level as well as inside ``toolPolicy`` because
     it is toggled on its own; a ``--elevated`` flag that had to send a whole
     ``toolPolicy`` object would wipe any allow/deny list already on the job.
-    The top-level value wins when both are present. ``delegation`` is offered
-    the same two ways, for the same reason.
+    The top-level value wins when both are present. ``delegation`` and ``acp``
+    (the coding-harness grant) are offered the same two ways, for the same reason.
     """
 
     policy: dict[str, Any] = {}
@@ -307,6 +317,12 @@ def _tool_policy_from_params(params: dict[str, Any]) -> dict[str, Any]:
             policy["delegation"] = True
         else:
             policy.pop("delegation", None)
+    if "acp" in params:
+        grant = normalize_cron_acp(params.get("acp"))
+        if grant is None:
+            policy.pop("acp", None)
+        else:
+            policy["acp"] = grant
     return policy
 
 
@@ -324,6 +340,8 @@ def _tool_policy_to_wire(policy: Any) -> dict[str, Any]:
         wire["elevated"] = normalized["elevated"]
     if normalized.get("delegation"):
         wire["delegation"] = True
+    if normalized.get("acp"):
+        wire["acp"] = normalized["acp"]
     return wire
 
 
@@ -777,6 +795,9 @@ def _job_grants(tool_policy: Any, payload: Any) -> list[str]:
         grants.append("delegation")
     if cron_tool_policy_elevated(tool_policy):
         grants.append("elevated")
+    if isinstance(tool_policy, dict) and tool_policy.get("acp"):
+        # Whatever is stored there, readable or not: it is the owner's to touch.
+        grants.append("acp")
     if payload_script(payload if isinstance(payload, dict) else None):
         grants.append("script")
     return grants
@@ -794,24 +815,30 @@ def _update_grants(params: dict[str, Any]) -> list[str]:
         elevated.append(policy["elevated"])
     if any(cron_tool_policy_elevated({"elevated": value}) for value in elevated):
         grants.append("elevated")
+    if params.get("acp") or policy.get("acp"):
+        grants.append("acp")
     script = params.get("script")
     if (isinstance(script, str) and script.strip()) or params.get("payloadKind") == SCRIPT_KIND:
         grants.append("script")
     return grants
 
 
+#: How a grant is named in the refusal, where its key alone would not say what it is.
+_GRANT_NAMES = {"acp": "a coding-harness grant (acp)"}
+
+
 def _refuse_agent_grant(ctx: RpcContext, grants: list[str], action: str) -> None:
     """Refuse an agent's connection, recognized or unbound, a job grant.
 
-    Elevation, delegation and scripts let an unattended job act with more
-    than the agent that asked for it, so they are the operator's decision,
+    Elevation, delegation, scripts and a coding-harness grant let an unattended
+    job act with more than the agent that asked for it, so they are the operator's decision,
     like ``rpc_setup.require_operator``: an agent's shell running
     ``agentos cron add --delegation`` is refused here.
     """
     binding = agent_binding(ctx)
     if binding is None or not grants:
         return
-    named = ", ".join(sorted(set(grants)))
+    named = ", ".join(_GRANT_NAMES.get(grant, grant) for grant in sorted(set(grants)))
     raise RpcHandlerError(
         "cron.operator_required",
         f"{action} a cron job with {named} is the user's decision; an agent cannot make it, "
@@ -819,6 +846,21 @@ def _refuse_agent_grant(ctx: RpcContext, grants: list[str], action: str) -> None
         "user to do it in the app or with `agentos cron` from their own terminal.",
         details={**binding.to_dict(), "grants": sorted(set(grants))},
     )
+
+
+def _check_acp_harnesses(ctx: RpcContext, tool_policy: dict[str, Any]) -> None:
+    """Refuse a coding-harness grant that names a harness this gateway does not know."""
+    from agentos.tools.job_grants import unknown_harnesses
+
+    grant = cron_tool_policy_acp(tool_policy)
+    if grant is None:
+        return
+    unknown = unknown_harnesses(getattr(ctx.config, "acp", None), grant["agents"])
+    if unknown:
+        raise ValueError(
+            f"acp: unknown coding harness {', '.join(unknown)}: not a built-in harness and no "
+            "[acp.agents.<id>] entry. `agentos acp list` shows the ones this gateway knows."
+        )
 
 
 def _handler_key_for_payload_kind(kind: str) -> str:
@@ -869,7 +911,9 @@ async def _cron_add(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
         _concurrency_from_params(params)
     session_target = _resolve_session_target(params)
     payload_kind_name, payload = _build_payload(params, session_target, require_text=True)
-    _refuse_agent_grant(ctx, _job_grants(_tool_policy_from_params(params), payload), "Creating")
+    add_policy = _tool_policy_from_params(params)
+    _refuse_agent_grant(ctx, _job_grants(add_policy, payload), "Creating")
+    _check_acp_harnesses(ctx, add_policy)
     text = payload_text(payload, session_target)
     target_session_key = _resolve_target_session_key(params, session_target)
     origin_session_key = _resolve_origin_session_key(params, session_target)
@@ -1258,6 +1302,7 @@ async def _handle_cron_update(params: dict | None, ctx: RpcContext) -> dict[str,
 
     new_policy = _updated_tool_policy(current_job.tool_policy, params)
     if new_policy is not None:
+        _check_acp_harnesses(ctx, new_policy)
         current_policy = dict(current_job.tool_policy or {})
         if CRON_REQUESTER_KEY in current_policy and (
             agent_caller or not _policy_grants_more(new_policy, current_policy, ctx.config)
@@ -1284,13 +1329,13 @@ async def _handle_cron_update(params: dict | None, ctx: RpcContext) -> dict[str,
 def _updated_tool_policy(current: Any, params: dict[str, Any]) -> dict[str, Any] | None:
     """The policy a ``cron.update`` leaves on a job, or ``None`` when it leaves it alone.
 
-    ``toolPolicy`` replaces the stored policy. Toggling elevation or delegation
-    alone must not drop the allow/deny lists already on the job, so it merges
-    into the stored policy instead.
+    ``toolPolicy`` replaces the stored policy. Toggling elevation, delegation or
+    the coding-harness grant alone must not drop the allow/deny lists already on
+    the job, so it merges into the stored policy instead.
     """
     if "toolPolicy" in params or "tool_policy" in params:
         return _tool_policy_from_params(params)
-    if "elevated" not in params and "delegation" not in params:
+    if "elevated" not in params and "delegation" not in params and "acp" not in params:
         return None
     merged = dict(current or {})
     if "elevated" in params:
@@ -1304,14 +1349,25 @@ def _updated_tool_policy(current: Any, params: dict[str, Any]) -> dict[str, Any]
             merged["delegation"] = True
         else:
             merged.pop("delegation", None)
+    if "acp" in params:
+        grant = normalize_cron_acp(params["acp"])
+        if grant is None:
+            merged.pop("acp", None)
+        else:
+            merged["acp"] = grant
     return merged
 
 
 def _policy_grants_more(new: dict[str, Any], current: dict[str, Any], config: Any) -> bool:
-    """Whether *new* raises a grant over *current*: more elevation, or delegation turned on."""
+    """Whether *new* raises a grant over *current*.
+
+    More elevation, delegation turned on, or a wider coding-harness grant.
+    """
     if _elevation_rank(new, config) > _elevation_rank(current, config):
         return True
-    return cron_tool_policy_delegation(new) and not cron_tool_policy_delegation(current)
+    if cron_tool_policy_delegation(new) and not cron_tool_policy_delegation(current):
+        return True
+    return cron_acp_grants_more(cron_tool_policy_acp(new), cron_tool_policy_acp(current))
 
 
 def _refuse_agent_unpin(ctx: RpcContext, current: Any, params: dict[str, Any]) -> None:

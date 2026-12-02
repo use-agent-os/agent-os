@@ -42,6 +42,12 @@ sends one prompt, streams the reply and prints a stats line. From a chat,
 ask the agent to delegate instead ("have Claude Code fix the failing test in
 ~/code/app"); it calls `sessions_spawn` with `runtime="acp"`.
 
+`agentos acp run` is for your own terminal. Inside an agent session (an
+agent's shell, a scheduled job or its script, another harness) it exits 1 with
+`ACP_AGENT_SESSION`: the harness would run with none of the limits the gateway
+puts on that agent. There, use `sessions_spawn(runtime="acp")`; a scheduled job
+needs your [grant](#scheduled-jobs).
+
 ## Supported harnesses
 
 `id` is what you pass to `--agent` / `acp_agent`. Aliases such as
@@ -392,7 +398,8 @@ started the chain:
 | --- | --- |
 | You, at the console, the desktop app or the CLI | Allowed. The prompts come to your approval queue. |
 | You, in your own direct message (`permissions.owner_dm_mode`) | Allowed. The prompts come to your approval queue and to that DM with Approve / Deny buttons. |
-| A scheduled job, a channel stranger or group, an OpenAI-compatible API request | Refused at spawn (`reason: unattended_requester`); a scheduled run and its subagents are refused whatever the mode. |
+| A channel stranger or group, an OpenAI-compatible API request | Refused at spawn (`reason: unattended_requester`). |
+| A scheduled job | Refused in the run and its subagents whatever the mode, unless you gave the job a [coding-harness grant](#scheduled-jobs). |
 
 This holds at any depth (your subagent's own subagent, coordinator → specialist).
 Each prompt names the agent that asked and its harness session first, before
@@ -427,9 +434,10 @@ agentos config set acp.agent_permission_modes '{ researcher = "approve-all" }'
 `config set` replaces the whole table, so list every agent you keep. The entry
 applies to every chain that runs as that agent, not only chains you start: its
 channel bindings, and any agent allowed to spawn it as a subagent, a chain a
-channel stranger started included (scheduled runs stay refused whatever the
-mode, until #4168). An agent at `approve-all` must spawn with `worktree=true` or
-into an `[acp] allowed_cwds` directory; anything else is refused with
+channel stranger started included (a scheduled run is refused whatever the
+entry says, unless the job has its own [grant](#scheduled-jobs)). An agent
+at `approve-all` must spawn with `worktree=true` or into an `[acp]
+allowed_cwds` directory; anything else is refused with
 `ACP_WORKTREE_REQUIRED`. That rule sets where the harness starts; it does not
 contain it: an `approve-all` harness has the host shell and can reach any path
 your user can. The key is
@@ -444,6 +452,29 @@ command, so an unattended spawn under either (with `non_interactive_permissions 
 says what makes it work: start the work yourself from the console or your DM, or
 set that agent's mode as above. `non_interactive_permissions = "deny"` lets such a
 harness start but rejects every edit and command it asks for.
+
+### Scheduled jobs
+
+A scheduled run and every subagent under it are refused a harness
+(`runtime='acp' is unavailable in a scheduled run and its subagents`) whatever
+`[acp]` says, because a harness has its own shell outside the job's tool
+surface. You lift that for one job by granting it the harnesses it may use:
+
+```sh
+agentos cron add --cron "0 3 * * *" --job-kind agent_turn --name nightly-fix \
+  --acp codex --acp-mode approve-all --text "Have Codex fix the failing test in ~/Code/my-app."
+```
+
+The job's run, and its subagents when it also has `--delegation`, may then
+start the named harnesses with `sessions_spawn(runtime="acp")`. The grant fixes
+the permission mode (`approve-reads`, `approve-all` or `deny-all`; never `ask`,
+and what the mode does not approve is rejected rather than asked): a
+gateway-wide `deny-all` and a stricter `agent_permission_modes` entry for the
+job's agent still win, the gateway-wide default mode does not apply. The
+harness must start with `worktree=true` or under `allowed_cwds`, is `oneshot`,
+returns its answer inside the run, and is stopped by the job's timeout, a
+cancel or the end of the run. Only you can give, change or remove the grant.
+Details: [`scheduling.md`](scheduling.md#let-a-job-drive-a-coding-harness).
 
 ## Configuration
 
@@ -522,6 +553,14 @@ command, missing CLIs, and whether ACP `initialize` succeeds.
 - **`ACP_UNAVAILABLE` from `agentos acp sessions/cancel/close`.** The
   running gateway has no ACP session manager (older build, or ACP disabled).
   `agentos acp list` / `doctor` still work locally.
+- **`runtime='acp' is unavailable in a scheduled run and its subagents`.** The
+  job has no coding-harness grant, or its run has ended. Grant it from your own
+  terminal: `agentos cron update <id> --acp <harness ids>` (see
+  [Scheduled jobs](#scheduled-jobs)).
+- **`ACP_AGENT_NOT_GRANTED`.** A scheduled job asked for a harness its grant
+  does not name; the error lists the ones it does.
+- **`ACP_AGENT_SESSION` from `agentos acp run`.** It was run inside an agent
+  session. Run it from your own terminal, or use `sessions_spawn(runtime="acp")`.
 - **`ACP_AGENT_NOT_ALLOWED` with `reason: unattended_requester`.** A subagent,
   scheduled job, channel or API turn you did not start yourself spawned a harness
   under `ask` or `approve-reads`. Start the work from the console or your own DM,

@@ -14,7 +14,7 @@ import structlog
 
 from agentos import run_kinds
 from agentos.engine.stream_wrappers import wrap_stream
-from agentos.permissions import cron_tool_policy_delegation
+from agentos.permissions import cron_tool_policy_acp, cron_tool_policy_delegation
 from agentos.scheduler.delivery import (
     DeliveryChain,
     build_reply_rendezvous_envelope,
@@ -44,6 +44,7 @@ from agentos.session.terminal_reply import (
     is_context_payload_too_large,
     sanitize_agent_error,
 )
+from agentos.tools.job_grants import ACP_RUN_GRANT_KEY, close_run_grant, open_run_grant
 from agentos.tools.types import ToolContext
 
 log = structlog.get_logger(__name__)
@@ -365,6 +366,7 @@ def make_agent_run_handler(
         error_message: str | None = None
         result_text = ""
         summary: str | None = None
+        grant_token: str | None = None
         try:
             if task_runtime is not None:
                 from agentos.scheduler.routing import build_cron_route_envelope
@@ -378,7 +380,14 @@ def make_agent_run_handler(
                 )
                 # A delegating job owns the subagents its turn starts: they
                 # are part of the run, and end with it.
-                delegating = cron_tool_policy_delegation(job.tool_policy)
+                # A job you granted coding harnesses owns the harness sessions
+                # the same way. The grant is live only for this run: opened
+                # here, closed when the run is over, however it ends.
+                acp_policy = cron_tool_policy_acp(job.tool_policy)
+                if acp_policy is not None:
+                    grant_token = open_run_grant(acp_policy, job_id=job.id, job_name=job.name)
+                    route_envelope.metadata[ACP_RUN_GRANT_KEY] = grant_token
+                delegating = cron_tool_policy_delegation(job.tool_policy) or acp_policy is not None
                 run_started = time.monotonic()
                 handle = await task_runtime.enqueue(
                     route_envelope,
@@ -391,6 +400,7 @@ def make_agent_run_handler(
                 except asyncio.CancelledError:
                     # The scheduler's outer timeout cancels this waiter, not
                     # the independently enqueued turn that it owns.
+                    close_run_grant(grant_token)
                     await _cancel_runtime_task(task_runtime, handle.task_id)
                     if delegating:
                         await _cancel_spawned_children(
@@ -398,6 +408,7 @@ def make_agent_run_handler(
                         )
                     raise
                 except TimeoutError:
+                    close_run_grant(grant_token)
                     await _cancel_runtime_task(task_runtime, handle.task_id)
                     if delegating:
                         await _cancel_spawned_children(
@@ -455,6 +466,8 @@ def make_agent_run_handler(
                         if is_context_payload_too_large(record):
                             error_message = build_terminal_reply(record)
                         result_text = error_message or ""
+                    # No harness starts once the output is settled.
+                    close_run_grant(grant_token)
                     if delegating:
                         # The run's output is settled: whatever is still running
                         # under its subagents (a child that delegated further,
@@ -528,6 +541,8 @@ def make_agent_run_handler(
             result_text = f"Cron job '{job.name}' failed: {error_message}"
             summary = clamp_run_output(result_text)
             success = False
+        finally:
+            close_run_grant(grant_token)
 
         result_text = strip_reply_directives(result_text) or ""
         summary = strip_reply_directives(summary)

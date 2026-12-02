@@ -11,6 +11,7 @@ session whose every permission prompt would fail.
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable, Mapping
 from typing import Any, Literal, Protocol, cast
 
 import structlog
@@ -136,6 +137,7 @@ def check_spawn_allowed(
     permission_mode: str | None = None,
     attended: bool | None = None,
     owner_agent: str | None = None,
+    job_grant: bool = False,
 ) -> str:
     """Raise :class:`AcpAgentNotAllowedError` unless this spawn may proceed.
 
@@ -147,7 +149,11 @@ def check_spawn_allowed(
     can answer the session's prompts (the caller works it out from who started
     the chain); unset, ``requester_ctx``'s interaction mode decides.
     ``owner_agent`` is the AgentOS agent that owns the spawn, named in the
-    refusal.
+    refusal. ``job_grant``: the requester is a scheduled run the gateway owner
+    granted this harness (the caller checked the grant). The grant stands in for
+    the run's own shell and file tools, and what the session's fixed mode does
+    not approve is rejected rather than asked, so neither the host-tools check
+    nor the unattended one applies; confinement still does.
     """
     aid = normalize_agent_id(agent_id)
     if not config.enabled:
@@ -179,6 +185,8 @@ def check_spawn_allowed(
             agent_id=aid,
             reason="sandboxed_requester",
         )
+    if job_grant:
+        return aid
     if requester_lacks_host_tools(requester_ctx):
         raise AcpAgentNotAllowedError(
             "ACP harness sessions run on the host with their own file and shell tools, so a "
@@ -232,6 +240,52 @@ def configured_permission_mode(config: AcpConfig, owner_agent: str | None) -> Pe
     return agent_permission_mode(config, owner_agent) or gateway
 
 
+#: Origin key of a harness session a scheduled job's granted run started: a
+#: reference to the run's grant (``agentos.tools.job_grants.grant_ref``).
+JOB_GRANT_ORIGIN_KEY = "job_grant"
+
+_job_mode_resolver: Callable[[str], str | None] | None = None
+
+
+def set_job_mode_resolver(resolver: Callable[[str], str | None] | None) -> None:
+    """Install the lookup from a row's grant reference to the live job's mode.
+
+    ``agentos.tools.job_grants`` owns the grants (this package imports nothing
+    above it) and installs itself here.
+    """
+    global _job_mode_resolver
+    _job_mode_resolver = resolver
+
+
+def row_job_mode(origin: Mapping[str, Any] | None) -> str | None:
+    """The fixed mode of the live scheduled-job grant a session row runs under.
+
+    ``None`` for any other row, and for a granted row once its run has ended
+    (or after a restart): its next turn is then held to the ordinary rules.
+    """
+    ref = origin.get(JOB_GRANT_ORIGIN_KEY) if isinstance(origin, Mapping) else None
+    if not isinstance(ref, str) or not ref or _job_mode_resolver is None:
+        return None
+    mode = _job_mode_resolver(ref)
+    return mode if mode in _STRICTNESS else None
+
+
+def job_permission_mode(
+    config: AcpConfig, job_mode: str, owner_agent: str | None
+) -> PermissionMode:
+    """The mode a scheduled job's granted harness runs under, read from *config* now.
+
+    The job's own fixed mode (the gateway owner chose it for this job, so the
+    gateway-wide default does not apply), made stricter by the owning agent's
+    ``[acp].agent_permission_modes`` entry when it has one. A gateway-wide
+    ``deny-all`` is the stop for every harness and wins here too.
+    """
+    if config.permission_mode == "deny-all":
+        return "deny-all"
+    mode = stricter_mode(job_mode, agent_permission_mode(config, owner_agent))
+    return mode if mode is not None else "deny-all"
+
+
 def stricter_mode(*modes: str | None) -> PermissionMode | None:
     """The strictest of *modes* (``None`` and unknown values skipped)."""
     known = [m for m in modes if m in _STRICTNESS]
@@ -246,6 +300,7 @@ def turn_permission_mode(
     saved: str | None,
     owner_agent: str | None,
     sender_agent: str | None = None,
+    job_mode: str | None = None,
 ) -> PermissionMode:
     """The mode one harness turn runs under: never looser than the owner allows now.
 
@@ -253,8 +308,12 @@ def turn_permission_mode(
     live config gives the session's owning agent, and (for a follow-up another
     agent sent) the mode it gives *sender_agent*. Removing an agent's entry or a
     gateway-wide ``deny-all`` reaches a session on its next turn; a row can only
-    make it stricter.
+    make it stricter. *job_mode* is set for a turn that runs under a scheduled
+    job's live grant (:func:`job_permission_mode` then gives the owner's side).
     """
+    if job_mode:
+        owner = job_permission_mode(config, job_mode, owner_agent)
+        return stricter_mode(saved, owner) or owner
     owner = configured_permission_mode(config, owner_agent)
     sender = (
         configured_permission_mode(config, sender_agent)
@@ -340,6 +399,7 @@ def effective_permission_mode(
     *,
     allow_loosen: bool = False,
     owner_agent: str | None = None,
+    job_mode: str | None = None,
 ) -> PermissionMode:
     """The permission mode a new session runs under.
 
@@ -348,9 +408,14 @@ def effective_permission_mode(
     (per-spawn) wins when it is at least as strict as that. Loosening (for
     example ``ask`` -> ``approve-all``) is only honoured with
     ``allow_loosen=True`` -- an operator choice, never one the agent makes for
-    itself.
+    itself. With *job_mode* (a scheduled job's granted harness) the configured
+    mode is :func:`job_permission_mode`.
     """
-    base = configured_permission_mode(config, owner_agent)
+    base = (
+        job_permission_mode(config, job_mode, owner_agent)
+        if job_mode
+        else configured_permission_mode(config, owner_agent)
+    )
     if override is None or not str(override).strip():
         return base
     value = str(override).strip().lower()
@@ -359,9 +424,14 @@ def effective_permission_mode(
             f"permission_mode must be one of: {', '.join(PERMISSION_MODES)} (got {override!r})"
         )
     if _STRICTNESS[value] < _STRICTNESS[base] and not allow_loosen:
+        source = (
+            "this scheduled job's coding-harness grant"
+            if job_mode
+            else _mode_source(config, owner_agent)
+        )
         raise AcpPermissionModeNotAllowedError(
             f"permission_mode {value!r} is looser than the configured {base!r} "
-            f"({_mode_source(config, owner_agent)}); only the gateway owner can loosen it.",
+            f"({source}); only the gateway owner can loosen it.",
             requested=value,
             configured=base,
         )
@@ -433,6 +503,10 @@ __all__ = [
     "configured_permission_mode",
     "effective_permission_mode",
     "is_unattended_ctx",
+    "JOB_GRANT_ORIGIN_KEY",
+    "job_permission_mode",
+    "row_job_mode",
+    "set_job_mode_resolver",
     "stricter_mode",
     "turn_permission_mode",
     "unattended_fix_hint",

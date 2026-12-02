@@ -314,11 +314,13 @@ What the job gains is `sessions_spawn` and `sessions_yield`, nothing else:
 - **Still withheld:** `sessions_send`, `subagents`, `acp`, `cron`, `message`
   and private memory, exactly as for any cron turn. No coding harness either:
   `sessions_spawn(runtime="acp")` is refused in the run and in every subagent
-  under it.
+  under it, unless you gave the job a
+  [coding-harness grant](#let-a-job-drive-a-coding-harness).
 
 Only you, the gateway owner, may switch delegation on, and only for
-`agent_turn` jobs. Elevation (`--elevated`, `--elevated-mode`) and scripts
-(`--script`, or a `script` job) follow the same rule:
+`agent_turn` jobs. Elevation (`--elevated`, `--elevated-mode`), scripts
+(`--script`, or a `script` job) and the coding-harness grant (`--acp`) follow
+the same rule:
 
 - the in-agent `cron` tool takes them only from the owner's own CLI or Web
   session, and delegation (plus capped elevation, never a script) from
@@ -340,6 +342,91 @@ because you authorised the job when you gave it the grant.
 
 An `alsoAllow` list cannot stand in for the flag. In the in-agent tool and the
 RPC API the same switch is `tool_policy.delegation` / `delegation`.
+
+### Let a job drive a coding harness
+
+A scheduled run cannot start an ACP coding harness (Claude Code, Codex, Gemini
+CLI, ...; see [`acp-agents.md`](acp-agents.md)): a harness is an agent CLI with
+its own shell and file tools on your machine, outside the job's tool surface.
+To have a job do periodic development work (a nightly fix, a dependency bump,
+test triage), grant it the harnesses it may use:
+
+```sh
+agentos cron add --cron "0 3 * * *" --job-kind agent_turn --name nightly-fix \
+  --acp codex --acp-mode approve-all --timeout 3600 \
+  --text "Have Codex fix the failing test in ~/Code/my-app and report what it changed."
+agentos cron update <job-id> --acp codex,claude      # replace the grant (mode: approve-reads)
+agentos cron update <job-id> --no-acp                # remove it
+```
+
+- **Only the harnesses you name.** `--acp` takes harness ids (`agentos acp
+  list`), comma-separated; `*` is not accepted. The job's turn gets
+  `sessions_spawn` and `sessions_yield`, and `sessions_spawn(runtime="acp")`
+  starts a named harness; any other id is refused (`ACP_AGENT_NOT_GRANTED`).
+  Without `--delegation` that is all `sessions_spawn` does in the job. With
+  `--delegation` the job's subagents may use the grant too. A job without the
+  grant is refused as before.
+- **A fixed permission mode.** `--acp-mode` is `approve-reads` (the default:
+  the harness reads freely, every edit and command is rejected), `approve-all`
+  (edits and commands run with nobody asked; what development work needs) or
+  `deny-all`. `ask` is not accepted, because nobody answers a scheduled run:
+  what the mode does not approve is rejected and the harness carries on. The
+  mode is the job's own, so the gateway-wide default `[acp] permission_mode`
+  does not apply to it, but your stops do: a gateway-wide `deny-all` wins, and
+  so does a stricter `[acp] agent_permission_modes` entry for the job's agent,
+  read again at every harness turn. The turn may ask for a stricter mode,
+  never a looser one, and a `harness_mode` that stops the harness asking
+  (`bypassPermissions`, `full-access`, `yolo`) is accepted only when the
+  effective mode is `approve-all`.
+- **A worktree, or a directory you set aside.** The harness must be started
+  with `worktree=true` (a fresh managed git worktree of the repository at
+  `cwd`) or with a `cwd` under `[acp] allowed_cwds`; anything else is refused
+  (`ACP_WORKTREE_REQUIRED`). This sets where the harness starts. It does not
+  contain it: an `approve-all` harness has your shell and can reach any path
+  your user can. A worktree a run created stays under
+  `<state>/acp/worktrees/` on its own branch (`acp-<id>`) for you to review
+  or merge; nothing removes it for you.
+- **Part of the run.** The harness's answer comes back inside the run
+  (`sessions_yield` waits for it), marked untrusted and clamped like a
+  subagent's. A harness the turn did not wait for is collected before the run
+  is recorded; one that failed fails the run. The job's `--timeout`, a cancel
+  and the end of the run stop every harness session the run started, and
+  nothing wakes a session afterwards. A harness session is `oneshot`
+  (`mode="persistent"` is refused) and cannot be continued by a later run. Size
+  `--timeout` for the whole job (the default is 600 seconds).
+- **Live only while the run is.** The grant is opened when the run starts and
+  closed when it ends. After that nothing can start or continue a harness
+  under it, and a turn someone later sends to one of its harness sessions runs
+  under the gateway's ordinary rules.
+- **Still checked.** `[acp] enabled` and `allowed_agents`, `max_concurrent`,
+  the `cwd` rules, and the confinement refusals: a job whose turn runs under
+  the sandbox (pass `--elevated` too when the sandbox is on), workspace
+  lockdown or write-deny globs cannot start a harness. The grant stands in
+  only for the shell and file tools a job without `--elevated` lacks.
+
+**What you are accepting.** With `approve-all`, every time the job fires an
+LLM decides what a coding agent with your shell does, with nobody asked.
+Anything the job or the harness reads (a web page, an issue, a README) is
+untrusted input one step away from that shell. Use it for a job scoped to one
+repository and one narrow task, and prefer `approve-reads` for jobs that only
+review or report.
+
+The grant is yours alone, like `--delegation`: your console, the CLI from your
+own terminal, or your own direct message (below) may set, change or remove
+it; `cron list` shows it in a `Harnesses` column, `cron status` and
+`cron list --json` as `acp`. In the RPC API it is `acp` (or `toolPolicy.acp`):
+`{"agents": ["codex"], "permission_mode": "approve-all", "worktree": true}`;
+`"acp": false` removes it. An agent's connection, an unbound connection, a
+channel stranger or group, an OpenAI-compatible API turn and the job's own run
+cannot set or widen it, and cannot edit, clone, run from chat or remove a job
+that has it. From your own direct message the in-agent `cron` tool takes
+`tool_policy.acp` for a job created there, in a mode that direct message could
+run unattended itself: `approve-reads` or `deny-all` while it asks before each
+command (`permissions.owner_dm_mode = "on"`), `approve-all` only under
+`"bypass"`; the grant is checked against that mode again at every run.
+
+`agentos acp run` is not a way around this: it refuses to run inside an agent
+session (an agent's shell, a job's script, another harness).
 
 ### Schedule a team job from your own direct message
 

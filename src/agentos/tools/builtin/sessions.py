@@ -14,6 +14,7 @@ from agentos import run_kinds
 from agentos.agents.limits import MAX_SPAWN_DEPTH
 from agentos.gateway.approval_custody import note_child_requester
 from agentos.gateway.routing import PARENT_COLLECTS_METADATA_KEY, build_subagent_route_envelope
+from agentos.permissions import cron_tool_policy_delegation
 from agentos.result_budget import register_persisted_result_budget
 from agentos.session.keys import (
     build_subagent_session_key,
@@ -961,6 +962,18 @@ async def sessions_spawn(
         mgr = _get_session_manager()
 
         ctx = current_tool_context.get()
+        if (
+            ctx is not None
+            and ctx.caller_kind is CallerKind.CRON
+            and ctx.acp_run_grant
+            and not cron_tool_policy_delegation(ctx.tool_policy)
+        ):
+            # The job has sessions_spawn for its coding-harness grant alone.
+            raise ToolError(
+                "This scheduled job may start the coding harnesses it was granted "
+                "(runtime='acp'), not subagents: delegation is a separate grant the gateway "
+                "owner gives with `agentos cron update <id> --delegation`."
+            )
         resolved_agent_id = (agent_id or "").strip()
         if not resolved_agent_id and ctx is not None:
             resolved_agent_id = ctx.agent_id

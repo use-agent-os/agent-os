@@ -116,6 +116,64 @@ _DELEGATION_HELP = (
 )
 
 
+_ACP_HELP = (
+    "Let this agent_turn job drive ACP coding harnesses: a comma-separated list of "
+    "harness ids (e.g. codex,claude). Its run may start those, and only those, with "
+    "sessions_spawn(runtime=\"acp\"), in a managed git worktree or an [acp] allowed_cwds "
+    "directory, and gets the result inside the run. A harness has its own shell and file "
+    "tools on this host. Yours to grant: refused from an agent's session."
+)
+_ACP_MODE_HELP = (
+    "The fixed permission mode of the job's harnesses, with --acp: approve-reads "
+    "(default: reads allowed, edits and commands rejected), approve-all (edits and "
+    "commands run with nobody asked) or deny-all. 'ask' is not accepted: nobody answers "
+    "a scheduled run."
+)
+_ACP_MODES = ("approve-reads", "approve-all", "deny-all")
+
+
+def _resolve_acp(acp: Any, acp_mode: Any, no_acp: Any) -> dict[str, Any] | bool | None:
+    """Turn --acp / --acp-mode / --no-acp into the ``acp`` wire value.
+
+    ``None`` when none was given (a direct call passes typer's OptionInfo
+    defaults through, which also means "not given"); ``False`` clears the grant.
+    """
+    ids = acp if isinstance(acp, str) else None
+    mode = acp_mode if isinstance(acp_mode, str) else None
+    if no_acp is True:
+        if ids is not None or mode is not None:
+            raise typer.BadParameter("--no-acp cannot be combined with --acp or --acp-mode")
+        return False
+    if ids is None:
+        if mode is not None:
+            raise typer.BadParameter("--acp-mode needs --acp <harness ids>")
+        return None
+    agents = [part.strip().lower() for part in ids.split(",") if part.strip()]
+    if not agents:
+        raise typer.BadParameter("--acp needs at least one harness id, e.g. --acp codex")
+    grant: dict[str, Any] = {"agents": agents, "worktree": True}
+    if mode is not None:
+        normalized = mode.strip().lower()
+        if normalized == "ask":
+            raise typer.BadParameter(
+                "--acp-mode cannot be ask: a scheduled run has nobody to answer a harness's "
+                "prompts. Use approve-reads, approve-all or deny-all."
+            )
+        if normalized not in _ACP_MODES:
+            raise typer.BadParameter(f"--acp-mode must be one of {', '.join(_ACP_MODES)}")
+        grant["permission_mode"] = normalized
+    return grant
+
+
+def _acp_cell(row: dict[str, Any]) -> str:
+    """``codex, claude (approve-all)`` for a job with a coding-harness grant."""
+    grant = row.get("acp")
+    if not isinstance(grant, dict) or not grant.get("agents"):
+        return ""
+    agents = ", ".join(str(agent) for agent in grant["agents"])
+    return f"{agents} ({grant.get('permission_mode') or ''})"
+
+
 def _resolve_elevated(
     elevated: bool | None,
     elevated_mode: str | None,
@@ -458,6 +516,10 @@ def _render_jobs(rows: list[dict[str, Any]], *, title: str = "Cron jobs") -> Non
     table.add_column("Kind")
     table.add_column("Agent")
     table.add_column("Elevated")
+    # Shown only when a job has a coding-harness grant: the table is wide already.
+    with_acp = any(_acp_cell(row) for row in rows)
+    if with_acp:
+        table.add_column("Harnesses")
     table.add_column("Next run")
     table.add_column("Last run")
     table.add_column("Errors", justify="right")
@@ -474,6 +536,7 @@ def _render_jobs(rows: list[dict[str, Any]], *, title: str = "Cron jobs") -> Non
                 or row.get("elevated")
                 or ""
             ),
+            *([_cell(_acp_cell(row))] if with_acp else []),
             _cell(row.get("next_run") or ""),
             _cell(row.get("last_run") or ""),
             _cell(row.get("error_count") or row.get("consecutive_errors") or 0),
@@ -790,6 +853,11 @@ def cron_add(
         "--delegation/--no-delegation",
         help=_DELEGATION_HELP,
     ),
+    acp: str | None = typer.Option(None, "--acp", help=_ACP_HELP),
+    acp_mode: str | None = typer.Option(None, "--acp-mode", help=_ACP_MODE_HELP),
+    no_acp: bool = typer.Option(
+        False, "--no-acp", help="Remove the job's coding-harness grant."
+    ),
     tool_policy: str | None = typer.Option(
         None,
         "--tool-policy",
@@ -938,6 +1006,9 @@ def cron_add(
     # OptionInfo default through, which means "not given".
     if isinstance(delegation, bool):
         params["delegation"] = delegation
+    resolved_acp = _resolve_acp(acp, acp_mode, no_acp)
+    if resolved_acp is not None:
+        params["acp"] = resolved_acp
     concurrency_policy = _validate_concurrency(concurrency)
     if concurrency_policy is not None:
         params["concurrency"] = concurrency_policy
@@ -1075,6 +1146,11 @@ def cron_update(
         "--delegation/--no-delegation",
         help=_DELEGATION_HELP,
     ),
+    acp: str | None = typer.Option(None, "--acp", help=_ACP_HELP),
+    acp_mode: str | None = typer.Option(None, "--acp-mode", help=_ACP_MODE_HELP),
+    no_acp: bool = typer.Option(
+        False, "--no-acp", help="Remove the job's coding-harness grant."
+    ),
     tool_policy: str | None = typer.Option(
         None,
         "--tool-policy",
@@ -1170,6 +1246,9 @@ def cron_update(
     # OptionInfo default through, which means "not given".
     if isinstance(delegation, bool):
         params["delegation"] = delegation
+    resolved_acp = _resolve_acp(acp, acp_mode, no_acp)
+    if resolved_acp is not None:
+        params["acp"] = resolved_acp
     concurrency_policy = _validate_concurrency(concurrency)
     if concurrency_policy is not None:
         params["concurrency"] = concurrency_policy

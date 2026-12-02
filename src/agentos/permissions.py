@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -102,6 +103,114 @@ def cron_tool_policy_delegation(tool_policy: Any) -> bool:
     return isinstance(tool_policy, Mapping) and tool_policy.get("delegation") is True
 
 
+#: Permission modes a job's coding-harness grant may fix. ``ask`` is not one of
+#: them: a scheduled run has nobody to answer a prompt.
+CRON_ACP_PERMISSION_MODES = ("approve-reads", "approve-all", "deny-all")
+CRON_ACP_DEFAULT_PERMISSION_MODE = "approve-reads"
+_CRON_ACP_KEYS = frozenset({"agents", "permission_mode", "permissionMode", "worktree"})
+_CRON_ACP_AGENT_ID = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")
+
+
+def normalize_cron_acp(value: Any) -> dict[str, Any] | None:
+    """Validate a cron job's coding-harness grant. Write-side, strict.
+
+    ``{"agents": [<harness ids>], "permission_mode": ..., "worktree": true}``
+    lets the job's run start those ACP harnesses, and only those, with that
+    fixed permission mode, in a managed git worktree or an ``[acp]
+    allowed_cwds`` directory. ``None`` / ``False`` / an empty mapping mean no
+    grant. Harness ids are named one by one (no ``*``); ``ask`` is refused
+    because nobody answers a scheduled run's prompts; ``worktree`` cannot be
+    turned off.
+    """
+
+    if value is None or value is False:
+        return None
+    if not isinstance(value, Mapping):
+        raise ValueError(
+            "cron acp must be an object: {agents: [<harness ids>], permission_mode, worktree}"
+        )
+    if not value:
+        return None
+    unknown = sorted(str(key) for key in value if key not in _CRON_ACP_KEYS)
+    if unknown:
+        raise ValueError(f"cron acp has unknown keys: {', '.join(unknown)}")
+    raw_agents = value.get("agents")
+    if isinstance(raw_agents, str):
+        raw_agents = [part for part in raw_agents.split(",")]
+    if not isinstance(raw_agents, list | tuple) or not raw_agents:
+        raise ValueError("cron acp.agents must list at least one harness id (for example codex)")
+    agents: list[str] = []
+    for raw in raw_agents:
+        agent = raw.strip().lower() if isinstance(raw, str) else ""
+        if not _CRON_ACP_AGENT_ID.fullmatch(agent):
+            raise ValueError(
+                f"cron acp.agents: {raw!r} is not a harness id; name each harness the job may "
+                "start (for example codex, claude), '*' is not accepted"
+            )
+        if agent not in agents:
+            agents.append(agent)
+    raw_mode = value.get("permission_mode", value.get("permissionMode"))
+    mode = (
+        CRON_ACP_DEFAULT_PERMISSION_MODE
+        if raw_mode is None
+        else str(raw_mode).strip().lower()
+        if isinstance(raw_mode, str)
+        else ""
+    )
+    if mode == "ask":
+        raise ValueError(
+            "cron acp.permission_mode cannot be 'ask': a scheduled run has nobody to answer "
+            "a harness's prompts. Use approve-reads, approve-all or deny-all."
+        )
+    if mode not in CRON_ACP_PERMISSION_MODES:
+        raise ValueError(
+            "cron acp.permission_mode must be one of: " + ", ".join(CRON_ACP_PERMISSION_MODES)
+        )
+    worktree = value.get("worktree", True)
+    if worktree is not True:
+        raise ValueError(
+            "cron acp.worktree must be true: a scheduled job's harness starts in a managed "
+            "git worktree or under an [acp] allowed_cwds directory"
+        )
+    return {"agents": sorted(agents), "permission_mode": mode, "worktree": True}
+
+
+def cron_tool_policy_acp(tool_policy: Any) -> dict[str, Any] | None:
+    """Read the coding-harness grant out of a persisted cron tool policy. Never raises.
+
+    Lenient like :func:`cron_tool_policy_delegation`, and fails closed: a row
+    the strict normalizer would refuse reads as no grant.
+    """
+
+    if not isinstance(tool_policy, Mapping):
+        return None
+    try:
+        return normalize_cron_acp(tool_policy.get("acp"))
+    except ValueError:
+        return None
+
+
+_CRON_ACP_MODE_RANK = {"deny-all": 0, "approve-reads": 1, "approve-all": 2}
+
+
+def cron_acp_grants_more(new: Mapping[str, Any] | None, current: Mapping[str, Any] | None) -> bool:
+    """Whether coding-harness grant *new* allows something *current* does not.
+
+    Both are normalized grants (:func:`cron_tool_policy_acp`) or ``None``: a
+    harness id *current* does not name, or a looser permission mode.
+    """
+
+    if new is None:
+        return False
+    if current is None:
+        return True
+    if not set(new.get("agents") or []) <= set(current.get("agents") or []):
+        return True
+    return _CRON_ACP_MODE_RANK.get(str(new.get("permission_mode")), 0) > _CRON_ACP_MODE_RANK.get(
+        str(current.get("permission_mode")), 0
+    )
+
+
 #: The cron ``tool_policy`` key that records who created the job, and the one value it
 #: takes: ``"owner_dm"`` for a job your own direct message created
 #: (``agentos.tools.authority.OWNER_DM_REQUESTER``). It only ever narrows: a job that
@@ -134,6 +243,23 @@ def owner_dm_cron_elevation(owner_dm_mode: str | None, default_elevated: str | N
     if owner_dm_mode != "bypass" or default_elevated not in CRON_ELEVATED_MODES:
         return None
     return "bypass"
+
+
+def owner_dm_acp_modes(owner_dm_mode: str | None, default_elevated: str | None) -> frozenset[str]:
+    """The harness permission modes a cron job from your own direct message may fix.
+
+    The job's harness runs unattended on the host, so it gets no more than your
+    direct message has with nobody there to approve: every mode where your direct
+    message runs commands without asking (:func:`owner_dm_cron_elevation` is
+    ``"bypass"``), the read-only ones (``approve-reads``, ``deny-all``) where it
+    asks first (``"on"``), and none where it is off or runs sandboxed.
+    """
+
+    if owner_dm_cron_elevation(owner_dm_mode, default_elevated) == "bypass":
+        return frozenset(CRON_ACP_PERMISSION_MODES)
+    if owner_dm_mode in OWNER_DM_ELEVATED_MODES and default_elevated in ELEVATED_PERMISSION_MODES:
+        return frozenset(CRON_ACP_PERMISSION_MODES) - {"approve-all"}
+    return frozenset()
 
 
 def configured_default_elevated(config: Any) -> str | None:

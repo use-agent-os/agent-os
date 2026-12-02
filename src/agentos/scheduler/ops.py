@@ -8,6 +8,7 @@ from typing import Any
 
 from agentos.permissions import (
     CRON_ELEVATED_MODES,
+    normalize_cron_acp,
     normalize_cron_delegation,
     normalize_cron_elevated,
 )
@@ -66,7 +67,8 @@ def _normalized_tool_policy(
     handler_key: str,
 ) -> dict[str, Any]:
     """Canonicalise ``tool_policy["profile"]``, ``["elevated"]`` and
-    ``["delegation"]``, and gate elevation and delegation to agent turns.
+    ``["delegation"]`` and ``["acp"]``, and gate elevation, delegation and the
+    coding-harness grant to agent turns.
 
     This runs here, not only at the RPC boundary, because the ``cron`` builtin
     tool hands its ``tool_policy`` argument straight to ``add`` — validating
@@ -99,6 +101,18 @@ def _normalized_tool_policy(
                     "tool policy"
                 )
             policy["delegation"] = True
+    if "acp" in policy:
+        # Stored only when set, normalized. Same handler rule again: the grant
+        # is read by the job's own agent turn and nothing else.
+        grant = normalize_cron_acp(policy.pop("acp"))
+        if grant is not None:
+            if handler_key != "agent_run":
+                raise ValueError(
+                    "a cron coding-harness grant (acp) is only supported for agent_turn jobs; "
+                    "reminder, system_event and script jobs never run an agent turn with the "
+                    "job's tool policy"
+                )
+            policy["acp"] = grant
     if "elevated" not in policy:
         return policy
     mode = normalize_cron_elevated(policy["elevated"])
@@ -476,7 +490,9 @@ class SchedulerOps:
                 handler_key=job.handler_key,
             )
         elif (
-            job.tool_policy.get("elevated") or job.tool_policy.get("delegation")
+            job.tool_policy.get("elevated")
+            or job.tool_policy.get("delegation")
+            or job.tool_policy.get("acp")
         ) and job.handler_key != "agent_run":
             # A kind conversion can strand elevation or delegation on a handler
             # that never runs an agent turn — a shape `add` refuses to create.
@@ -484,7 +500,9 @@ class SchedulerOps:
             # keeping them would leave a job elevated on paper and read-only in
             # practice.
             job.tool_policy = {
-                k: v for k, v in job.tool_policy.items() if k not in ("elevated", "delegation")
+                k: v
+                for k, v in job.tool_policy.items()
+                if k not in ("elevated", "delegation", "acp")
             }
         job.delivery = _normalize_delivery_for_target(
             session_target=job.session_target,

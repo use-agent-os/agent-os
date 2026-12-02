@@ -64,6 +64,11 @@ class ToolAuthority:
     #: Set when the creator was a turn you started yourself (``authority.operator_root``):
     #: a random id the gateway holds in memory, never a claim read on its own.
     root_token: str | None = None
+    #: Set when the creator ran under a scheduled job's coding-harness grant
+    #: (``agentos.tools.job_grants``): the live run's token, held in memory like
+    #: ``root_token``. The one field that is not a bound; it grants nothing unless
+    #: the gateway issued it and the run is still live.
+    acp_run_grant: str | None = None
 
 
 @dataclass(frozen=True)
@@ -162,6 +167,9 @@ class ToolContext:
     # anywhere under it. Its children are collected inside its turn and never
     # wake it (``sessions.waits_for_children_inline``).
     scheduled_run: bool = False
+    # The token of the coding-harness grant this turn's scheduled run carries
+    # (``agentos.tools.job_grants``); read through ``job_grants.context_grant``.
+    acp_run_grant: str | None = None
     # Set only for a turn the operator started themself (see ``OperatorOrigin``).
     operator_origin: OperatorOrigin | None = None
     # A console/CLI turn sent over a connection the gateway recognizes as an agent's
@@ -289,6 +297,12 @@ CRON_ELEVATED_DENY: frozenset[str] = CRON_AGENT_DENY - CRON_ELEVATED_EXTRA_ALLOW
 # carries the turn's authority as a ceiling, and reaching another agent still
 # needs that agent named in ``subagents.allow_agents``.
 CRON_DELEGATION_EXTRA_ALLOW: frozenset[str] = frozenset({"sessions_spawn", "sessions_yield"})
+
+# What a cron job gains when its owner grants it coding harnesses
+# (``tool_policy["acp"]``): the same two tools, but without delegation
+# ``sessions_spawn`` only takes ``runtime="acp"`` and only a granted harness
+# (``tools/builtin/sessions.py``, ``acp_spawn.py``).
+CRON_ACP_EXTRA_ALLOW: frozenset[str] = CRON_DELEGATION_EXTRA_ALLOW
 
 
 # How calls to one tool may overlap with other calls in the same model turn.
