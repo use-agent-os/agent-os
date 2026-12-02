@@ -61,6 +61,9 @@ class _SynthesisStreamCollector:
     def __init__(self) -> None:
         self._text_deltas: list[str] = []
         self._done_text = ""
+        #: The turn ran a tool that answers on its own: ``message`` sent to a
+        #: chat, or ``sessions_spawn`` started children whose results come later.
+        self.handed_on = False
 
     async def __call__(self, event: Any) -> None:
         event_kind = _event_kind(event)
@@ -72,11 +75,26 @@ class _SynthesisStreamCollector:
             text = _optional_str(_event_value(event, "text"))
             if text:
                 self._done_text = text
+        elif event_kind == "tool_result" and _event_value(event, "is_error") is not True:
+            tool_name = _event_value(event, "tool_name")
+            arguments = _event_value(event, "arguments")
+            action = arguments.get("action") if isinstance(arguments, dict) else None
+            if tool_name == "sessions_spawn" or (
+                tool_name == "message" and action in (None, "", "send")
+            ):
+                self.handed_on = True
 
     def text(self) -> str:
         if self._text_deltas:
             return "".join(self._text_deltas)
         return self._done_text
+
+    def silent(self) -> bool:
+        """The turn answered with a silent sentinel (``NO_REPLY``): it chose to say nothing."""
+        from agentos.engine.runtime import _SENTINELS, _unwrap_sentinel
+
+        text = self.text()
+        return bool(text) and _unwrap_sentinel(text) in _SENTINELS
 
 
 #: Sent to the chat when the turn that was to answer with the subagents'
@@ -427,7 +445,7 @@ class BackgroundCompletionManager:
             parent_session_key=parent_session_key,
             parent_task_id=parent_task_id,
             synthesis_task_id=synthesis_task_id,
-            final_text=stream_collector.text,
+            stream_collector=stream_collector,
             delivery_target=delivery_target,
             task_runtime=task_runtime,
         )
@@ -450,13 +468,43 @@ class BackgroundCompletionManager:
                 parent_task_id=parent_task_id,
             )
 
+    async def _wake_turn_handed_on(
+        self,
+        stream_collector: _SynthesisStreamCollector,
+        parent_session_key: str,
+        synthesis_task_id: str,
+        task_runtime: Any,
+    ) -> bool:
+        """Whether a wake turn with no text answers some other way.
+
+        It sent its answer with the ``message`` tool, or delegated again:
+        spawned children (and possibly yielded to them), whose results come
+        in a later wake or notice.
+        """
+        if stream_collector.handed_on:
+            return True
+        from agentos.gateway.subagent_announce import spawned_more_work
+
+        try:
+            return await spawned_more_work(
+                parent_session_key, synthesis_task_id, task_runtime=task_runtime
+            )
+        except Exception:  # noqa: BLE001 - unknown: the chat is told, as with no work
+            log.warning(
+                "background_completion.handed_on_check_failed",
+                parent_session_key=parent_session_key,
+                synthesis_task_id=synthesis_task_id,
+                exc_info=True,
+            )
+            return False
+
     async def _watch_parent_synthesis(
         self,
         *,
         parent_session_key: str,
         parent_task_id: str,
         synthesis_task_id: str,
-        final_text: Callable[[], str],
+        stream_collector: _SynthesisStreamCollector,
         delivery_target: _DeliveryTarget | None,
         task_runtime: Any,
     ) -> None:
@@ -503,20 +551,25 @@ class BackgroundCompletionManager:
             )
             return
 
-        answer = final_text()
-        if not answer:
-            # Succeeded with nothing to say: the chat got no completion notice
-            # either, so it would hear nothing at all.
+        answer = stream_collector.text()
+        if stream_collector.silent():
+            answer = ""  # it chose to say nothing (``NO_REPLY``): not sent, not a failure
+        elif not answer and not await self._wake_turn_handed_on(
+            stream_collector, parent_session_key, synthesis_task_id, task_runtime
+        ):
+            # Succeeded with nothing to say and nothing left to say it: the
+            # chat got no completion notice either, so it would hear nothing.
             log.info(
                 "background_completion.parent_wake_answered_nothing",
                 parent_session_key=parent_session_key,
                 parent_task_id=parent_task_id,
                 synthesis_task_id=synthesis_task_id,
             )
+            answer = WAKE_FAILED_NOTICE
         delivery = await self._deliver_channel_final(
             group_id=self.group_id(parent_session_key, parent_task_id),
             parent_session_key=parent_session_key,
-            content=answer or WAKE_FAILED_NOTICE,
+            content=answer,
             delivery_target=delivery_target,
         )
         payload = self._base_payload(

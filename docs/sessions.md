@@ -350,7 +350,10 @@ started it once:
   wake is given up on (not delivered within 30 minutes), the chat is told
   once, in fixed words, that the answer could not be written; ask again to get
   the results, which are in the parent session's transcript. The notice never
-  quotes a subagent's or an error's words.
+  quotes a subagent's or an error's words. A wake turn with no text is not a
+  failure when it delegated again (started more subagents, whose results come
+  later), sent its answer with the `message` tool, or answered `NO_REPLY`:
+  then no notice is sent.
 - A stopped subagent's report that arrives after its parent's chat was reset
   (`/reset`, `/new`) is not written into the new conversation.
 

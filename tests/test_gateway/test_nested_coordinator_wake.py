@@ -42,6 +42,7 @@ import pytest
 from agentos import run_kinds
 from agentos.agents.limits import MAX_SPAWN_DEPTH
 from agentos.channels.command_replies import format_channel_success_reply
+from agentos.engine.types import TextDeltaEvent, ToolResultEvent
 from agentos.gateway import run_abort, subagent_announce
 from agentos.gateway.background_completion import (
     WAKE_FAILED_NOTICE,
@@ -2288,7 +2289,10 @@ class _SlowParent:
 
     Spawning and yielding are separate model steps: the helpers can end in
     between. With *yields* main closes the group, and its wake turn answers
-    with *wake_answer* (nothing at all when empty). A helper answers at once,
+    with *wake_answer* (nothing at all when empty), unless *wake_does*
+    ``delegates`` (spawns one more helper and yields, with no text; the next
+    wake answers), ``messages`` (answers with the message tool, no text) or
+    is ``silent`` (``NO_REPLY``). A helper answers at once,
     fails at once (*helper_fails*), or works until ``gate`` opens
     (*helper_waits*).
     """
@@ -2304,8 +2308,10 @@ class _SlowParent:
         helper_fails: bool = False,
         helper_waits: bool = False,
         wake_answer: str = "MAIN-ANSWER: the helper says 42",
+        wake_does: str = "answers",
     ) -> None:
         self.manager = manager
+        self.wake_does = wake_does
         self.yields = yields
         self.helpers = helpers
         self.helper_fails = helper_fails
@@ -2338,7 +2344,31 @@ class _SlowParent:
                     reply = "Waiting for the helper."
                 else:
                     reply = "Started it; I will not wait."
-            else:  # the wake turn
+            elif self.turns.count(MAIN) == 2 and self.wake_does == "delegates":
+                # Another round: one more helper, yielded to, with no text.
+                spawned = json.loads(await sessions_tool.sessions_spawn(task="dig deeper"))
+                self.roles[spawned["session_key"]] = "helper"
+                await sessions_tool.sessions_yield()
+                reply = ""
+            elif self.turns.count(MAIN) == 2 and self.wake_does == "messages":
+                # The answer goes out through the message tool; the turn's text is empty.
+                assert run.stream_event_sink is not None
+                await run.stream_event_sink(
+                    ToolResultEvent(
+                        tool_use_id="m1",
+                        tool_name="message",
+                        result='{"ok": true}',
+                        arguments={"channel": "tg", "target": CHAT, "text": self.wake_answer},
+                    )
+                )
+                reply = ""
+            elif self.turns.count(MAIN) == 2 and self.wake_does == "silent":
+                # NO_REPLY as the model streamed it (the transcript never keeps it).
+                assert run.stream_event_sink is not None
+                await run.stream_event_sink(TextDeltaEvent(text="`NO_REPLY`"))
+                await run.stream_event_sink({"kind": "done", "text": ""})
+                reply = ""
+            else:  # the (last) wake turn
                 reply = self.wake_answer
             if reply:
                 await self.manager.append_message(run.session_key, role="assistant", content=reply)
@@ -2482,6 +2512,52 @@ async def test_a_wake_turn_that_answers_nothing_tells_your_chat_in_fixed_words(
 
     assert chat.texts() == [WAKE_FAILED_NOTICE]
     assert team.turns.count(MAIN) == 2
+    (wake,) = [t for t in await rig.runtime.list(session_key=MAIN) if t.task_id != main_task]
+    assert wake.status == "succeeded"
+
+
+async def test_a_wake_turn_that_delegates_again_sends_only_the_later_answer(
+    rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    """The wake turn spawns one more helper and yields, no text: the next wake answers alone."""
+    team = _SlowParent(
+        SessionManager(storage, inject_time_prefix=False),
+        yields=True,
+        wake_does="delegates",
+        wake_answer="MAIN-ANSWER: round two",
+    )
+    team.go_on.set()
+    chat = _Chat()
+    rig = rigs(team, chat)
+    main_task = await rig.ask("look into the numbers")
+    await rig.runtime.wait(main_task, timeout=5)
+    await _until(lambda: team.turns.count(MAIN) == 3, "the second wake turn")
+    await _until(lambda: bool(chat.sent), "your chat")
+    await _settled(rig)
+
+    assert chat.texts() == ["MAIN-ANSWER: round two"]
+    assert [role for role in team.roles.values()].count("helper") == 2
+    assert rig.announce_errors == []
+
+
+@pytest.mark.parametrize("wake_does", ["messages", "silent"])
+async def test_a_wake_turn_that_answered_another_way_gets_no_notice(
+    rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage, wake_does: str
+) -> None:
+    """Answered with the message tool, or chose ``NO_REPLY``: the chat is not told it failed."""
+    team = _SlowParent(
+        SessionManager(storage, inject_time_prefix=False), yields=True, wake_does=wake_does
+    )
+    team.go_on.set()
+    chat = _Chat()
+    rig = rigs(team, chat)
+    main_task = await rig.ask("look into the numbers")
+    await rig.runtime.wait(main_task, timeout=5)
+    await _until(lambda: team.turns.count(MAIN) == 2, "the wake turn")
+    await _settled(rig)
+
+    # Neither the fixed notice nor the raw sentinel reaches the chat.
+    assert chat.sent == []
     (wake,) = [t for t in await rig.runtime.list(session_key=MAIN) if t.task_id != main_task]
     assert wake.status == "succeeded"
 

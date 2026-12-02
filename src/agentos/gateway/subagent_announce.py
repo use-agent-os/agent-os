@@ -2543,6 +2543,22 @@ def _group_closed(parent_session_key: str, parent_task_id: str) -> bool:
     return _tracker.is_closed(parent_session_key, parent_task_id)
 
 
+async def spawned_more_work(parent_session_key: str, task_id: str, *, task_runtime: Any) -> bool:
+    """Whether turn *task_id* left children whose results reach the chat later.
+
+    It yielded to a group of its own (a wake follows), a child of it still
+    runs (its notice or wake follows), or a notice for one is held until the
+    turn ended.
+    """
+    has_active_child = getattr(task_runtime, "has_active_child_of_task", None)
+    return (
+        _group_closed(parent_session_key, task_id)
+        or (callable(has_active_child) and has_active_child(task_id) is True)
+        or (parent_session_key, task_id) in _held_notices
+        or await _wake_row(parent_session_key, task_id) is not None
+    )
+
+
 async def _group_closed_or_awaiting(
     parent_session_key: str, parent_task_id: str, *, session_manager: Any
 ) -> bool:

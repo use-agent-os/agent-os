@@ -12,9 +12,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   ended while the turn that started it was still running (it failed at once, or the
   parent's model was slow to call `sessions_yield`) sent `Subagent <name> completed …`
   and then the parent answered too. That line now waits for the turn to end and is sent
-  only when the turn did not yield to it. A wake turn that succeeds with no text, and a
-  wake given up on after 30 minutes, now tell the chat once, in the fixed "could not be
-  written" words, instead of nothing. Two helpers of one agent are numbered in the line
+  only when the turn did not yield to it. A wake turn that succeeds with no text (and did
+  not delegate again, answer with the `message` tool or answer `NO_REPLY`), and a wake
+  given up on after 30 minutes, now tell the chat once, in the fixed "could not be
+  written" words, instead of nothing. A wake turn's `NO_REPLY` is no longer sent to the
+  chat verbatim. Two helpers of one agent are numbered in the line
   (`Subagent Launch Lead #2 …`). `/abort` replies `Turn aborted. Also stopped 2 subagent
   runs started from this chat.` / `Stopped 6 subagent runs started from this chat.`. A
   scheduled run's failure text names the subagents' agents, not their session keys. A

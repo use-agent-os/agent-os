@@ -1371,6 +1371,15 @@ class TaskRuntime:
                 keys.append(task.envelope.session_key)
         return keys
 
+    def has_active_child_of_task(self, parent_task_id: str) -> bool:
+        """Whether a child run (subagent / ACP) spawned by turn *parent_task_id* still runs."""
+        return any(
+            task.status not in TERMINAL_STATUSES
+            and task.run_kind in _CHILD_RUN_KINDS
+            and task.envelope.metadata.get("parent_task_id") == parent_task_id
+            for task in self._tasks.values()
+        )
+
     async def announce_child_end(self, event: SubagentCompletionEvent) -> None:
         """Report a child's end that no task of this runtime will report.
 
