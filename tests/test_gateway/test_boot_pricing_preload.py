@@ -80,11 +80,45 @@ def test_preload_skips_the_gateway_provider_behind_a_private_base_url(base_url: 
     assert _pricing_preload_models(config) == [("z-ai/glm-5.2", "openrouter")]
 
 
-def test_preload_keeps_the_gateway_provider_behind_a_public_base_url() -> None:
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "http://vllm:8000/v1",
+        "http://host.docker.internal:11434/v1",
+        "http://llm.corp.internal/v1",
+        "http://gpu-box.lan:8000/v1",
+        "http://gpu-box.home.arpa:8000/v1",
+        "http://gpu-box.tail1234.ts.net:8000/v1",
+        "http://100.101.102.103:8000/v1",
+        "http://[fe80::1%25eth0]:8000/v1",
+    ],
+)
+def test_preload_skips_self_hosted_names_and_tailnet_addresses(base_url: str) -> None:
+    """Docker, LAN and Tailscale hosts are private too, judged without DNS."""
+    config = _config(
+        provider="openai",
+        model="meta-llama/Llama-3.1-8B-Instruct",
+        base_url=base_url,
+        tiers={"c0": {"provider": "openrouter", "model": "z-ai/glm-5.2"}},
+    )
+
+    assert _pricing_preload_models(config) == [("z-ai/glm-5.2", "openrouter")]
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "https://api.openai.com/v1",
+        "http://[2001:4860:4860::8888]/v1",
+        "http://8.8.8.8/v1",
+        "http://100.128.0.1/v1",
+    ],
+)
+def test_preload_keeps_the_gateway_provider_behind_a_public_base_url(base_url: str) -> None:
     config = _config(
         provider="openai",
         model="gpt-5.5",
-        base_url="https://api.openai.com/v1",
+        base_url=base_url,
         tiers={},
     )
 

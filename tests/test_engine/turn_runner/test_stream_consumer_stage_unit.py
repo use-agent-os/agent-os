@@ -818,8 +818,9 @@ async def test_turn_finish_does_not_wait_on_a_live_price_fetch(
     def blocked_fetch(url: str) -> dict:
         fetched.append((url, threading.get_ident() == loop_thread))
         try:
-            # On the loop thread nothing can set ``release`` while this waits,
-            # so a blocking lookup fails here instead of passing late.
+            # Bounds the wait: on the loop thread nothing can set ``release``.
+            # The lookup's ``except Exception`` swallows this assert, so a
+            # blocking lookup fails below on ``done_before_fetch_returned``.
             assert release.wait(5), "price fetch blocked the turn until timeout"
             return {"data": {"endpoints": []}}
         finally:

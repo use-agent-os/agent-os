@@ -2383,11 +2383,14 @@ async def _discover_configured_mcp_servers(
 def _is_private_base_url(base_url: str) -> bool:
     """Whether ``base_url`` names this machine or a private network host.
 
-    Judged from the URL alone (no DNS): ``localhost``, ``*.localhost``,
-    ``*.local``, and loopback, private or link-local IP literals.
+    Judged from the URL alone (no DNS): loopback, private, link-local or
+    Tailscale CGNAT (``100.64.0.0/10``) IP literals, a zone-scoped IPv6
+    literal, a single-label name (docker-compose or LAN host), and names under
+    ``.localhost``, ``.local``, ``.internal``, ``.lan``, ``.home.arpa`` or
+    ``.ts.net``.
     """
     import ipaddress
-    from urllib.parse import urlsplit
+    from urllib.parse import unquote, urlsplit
 
     try:
         host = (urlsplit(str(base_url or "").strip()).hostname or "").lower()
@@ -2395,13 +2398,23 @@ def _is_private_base_url(base_url: str) -> bool:
         return False
     if not host:
         return False
-    if host == "localhost" or host.endswith((".localhost", ".local")):
-        return True
+    # ``[fe80::1%25eth0]`` keeps the zone percent-encoded; drop it to parse.
+    literal = unquote(host).partition("%")[0]
     try:
-        addr = ipaddress.ip_address(host)
+        addr = ipaddress.ip_address(literal)
     except ValueError:
-        return False
-    return addr.is_loopback or addr.is_private or addr.is_link_local
+        pass
+    else:
+        return (
+            addr.is_loopback
+            or addr.is_private
+            or addr.is_link_local
+            or addr in ipaddress.ip_network("100.64.0.0/10")
+        )
+    host = host.rstrip(".")
+    return "." not in host or host.endswith(
+        (".localhost", ".local", ".internal", ".lan", ".home.arpa", ".ts.net")
+    )
 
 
 def _pricing_preload_models(config: GatewayConfig) -> list[tuple[str, str]]:

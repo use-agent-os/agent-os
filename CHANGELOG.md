@@ -100,8 +100,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   public pricing catalogs (openrouter.ai, OpenCAP, Surplus) for the configured
   model and every router tier under any provider, instead of only for OpenRouter,
   even if no turn ever runs, and no longer waits for them. Locally served models (a
-  local provider, or a `llm.base_url` on this machine or a private network) and
-  `image_only` tiers are left out. Set `AGENTOS_OPENROUTER_LIVE_PRICING=0`,
+  local provider, or a `llm.base_url` on this machine or a private network, judged
+  from the URL alone: a loopback, private, link-local or Tailscale `100.64.0.0/10`
+  address, a single-label host, or a `.local`, `.internal`, `.lan`, `.home.arpa` or
+  `.ts.net` name) and `image_only` tiers are left out of the boot fetch; the first
+  turn's price lookup can still send such a model id to openrouter.ai. Set `AGENTOS_OPENROUTER_LIVE_PRICING=0`,
   `AGENTOS_OPENCAP_LIVE_PRICING=0` or `AGENTOS_SURPLUS_LIVE_PRICING=0` to turn these
   fetches off ([#4158](https://github.com/use-agent-os/agent-os/issues/4158)).
 - **Copying a plain code block of wrapped prose pastes as flowing paragraphs.** A reply
