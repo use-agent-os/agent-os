@@ -211,7 +211,7 @@ async def test_exec_command_small_output_is_unchanged() -> None:
 async def test_execute_code_small_output_is_unchanged(host_runtime: None) -> None:
     result = json.loads(await code_exec.execute_code("print('hi')", timeout=30))
 
-    assert result["stdout"] == "hi\n"
+    assert result["stdout"].splitlines() == ["hi"]  # "\r\n" on Windows
 
 
 def test_execute_code_char_cap_still_applies_with_marker() -> None:
