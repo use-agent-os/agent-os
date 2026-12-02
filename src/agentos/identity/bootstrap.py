@@ -102,6 +102,80 @@ def _has_workspace_user_indicators(workspace_dir: Path) -> bool:
     return any(path.exists() for path in indicators)
 
 
+#: Root-level names the agent keeps in its workspace, as ``.git/info/exclude`` patterns.
+GIT_EXCLUDE_PATTERNS = (
+    *(f"/{name}" for name in CORE_BOOTSTRAP_TEMPLATE_FILENAMES),
+    f"/{ONE_SHOT_BOOTSTRAP_FILENAME}",
+    "/memory/",
+    f"/{WORKSPACE_STATE_DIRNAME}/",
+)
+_GIT_EXCLUDE_HEADER = (
+    "# AgentOS agent files: kept out of `git status`, `git add -A` and `git clean`.\n"
+    "# A file your repository already tracks is not affected by its line.\n"
+)
+
+
+def _git_info_dir(workspace: Path) -> Path | None:
+    """``<git dir>/info`` when *workspace* is the top of a git checkout, else ``None``.
+
+    A linked worktree or submodule has a ``.git`` file naming its git dir; its
+    ``info/exclude`` lives in the common dir.
+    """
+    dot_git = workspace / ".git"
+    try:
+        if dot_git.is_dir():
+            return dot_git / "info"
+        if not dot_git.is_file():
+            return None
+        first = dot_git.read_text(encoding="utf-8").splitlines()[0]
+        if not first.startswith("gitdir:"):
+            return None
+        git_dir = Path(first[len("gitdir:") :].strip())
+        if not git_dir.is_absolute():
+            git_dir = workspace / git_dir
+        common = git_dir / "commondir"
+        if common.is_file():
+            target = Path(common.read_text(encoding="utf-8").strip())
+            git_dir = target if target.is_absolute() else git_dir / target
+        return git_dir / "info" if git_dir.is_dir() else None
+    except (OSError, IndexError, UnicodeDecodeError):
+        return None
+
+
+def exclude_agent_files_from_git(workspace_dir: str | Path) -> tuple[str, ...]:
+    """List the agent's own files in ``.git/info/exclude``; the patterns added.
+
+    Only when the workspace is the top of a git checkout (your project is the
+    agent's workspace). The agent's files are untracked there, so ``git add -A``
+    would commit them and a later ``git reset --hard`` or ``git clean`` delete
+    them. ``info/exclude`` is local to the checkout: nothing in the repository
+    changes, and a file the repository tracks under one of these names is
+    unaffected. Lines already present are left alone, so removing nothing here
+    is how you opt a file back in: delete its line after tracking the file.
+    """
+    info = _git_info_dir(Path(workspace_dir).expanduser())
+    if info is None:
+        return ()
+    exclude = info / "exclude"
+    try:
+        existing = exclude.read_text(encoding="utf-8") if exclude.is_file() else ""
+        if _GIT_EXCLUDE_HEADER.splitlines()[0] in existing:
+            # Written before: what is missing now was removed on purpose.
+            return ()
+        present = {line.strip() for line in existing.splitlines()}
+        missing = tuple(p for p in GIT_EXCLUDE_PATTERNS if p not in present)
+        if not missing:
+            return ()
+        info.mkdir(parents=True, exist_ok=True)
+        prefix = existing if not existing or existing.endswith("\n") else existing + "\n"
+        exclude.write_text(
+            prefix + _GIT_EXCLUDE_HEADER + "\n".join(missing) + "\n", encoding="utf-8"
+        )
+    except (OSError, UnicodeDecodeError):
+        return ()
+    return missing
+
+
 def ensure_agent_workspace(
     workspace_dir: str | Path,
     *,
@@ -140,6 +214,7 @@ def ensure_agent_workspace(
     if not memory_dir.exists():
         memory_dir.mkdir(parents=True)
         created.append("memory/")
+    exclude_agent_files_from_git(workspace)
 
     state = _read_state(state_path)
     state["workspace_dir"] = str(workspace)
