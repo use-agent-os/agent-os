@@ -98,7 +98,7 @@
   display: none;
 }
 
-/* The session's actions: its project, its run state, new chat, reset and
+/* The session's actions: its agent and its project, its run state, new chat, reset and
    export, then the workspace panel's toggle. No title beside them — the sidebar already names the chat. In Chat
    mode they sit on the mode strip, right of the pill (ChatView renders them
    into StatusStrip's slot), so the conversation starts right under the
@@ -123,12 +123,25 @@
   flex-shrink: 0;
 }
 .chat-desktop-actions > .proj-chip__anchor,
+.chat-desktop-actions > .agent-chip,
 .chat-desktop-actions > .chat-desktop-actions__state {
   min-width: 0;
   flex-shrink: 1;
 }
 .chat-desktop-actions .proj-chip {
   max-width: min(220px, 100%);
+}
+/* Who answers the chat (AgentChip): the project chip's look, but it only
+   reads, so it neither lights up under the pointer nor offers a menu. Agent
+   names are short; it gives up its room before the project's. */
+.chat-desktop-actions .proj-chip.agent-chip {
+  max-width: min(160px, 100%);
+  flex-shrink: 2;
+  cursor: default;
+}
+.proj-chip.agent-chip:hover {
+  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--foreground) 6%, transparent);
 }
 /* The buttons keep the toolbar's rhythm (28 px on a 30 px pitch): on the
    strip they sit right under the toolbar's own, flush right with them, and
@@ -195,7 +208,8 @@
             ellipsis below 1051, and its approval prompt is up anyway
      < 955  the run state keeps its dot; the word stays in its tooltip and
             for screen readers
-     < 821  the chip keeps its folder and chevron; the name is its tooltip
+     < 821  the chips keep their glyphs (the agent's bot, the project's
+            folder and chevron); the names are their tooltips
      < 652  not even that fits beside the pill: the actions take a row of
             their own under it, words back on. With none to show (a fresh
             chat, the gateway down) the strip keeps its one row
