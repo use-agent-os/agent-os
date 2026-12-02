@@ -383,7 +383,9 @@ agentos cron update <job-id> --no-acp                # remove it
   `cwd`) or with a `cwd` under `[acp] allowed_cwds`; anything else is refused
   (`ACP_WORKTREE_REQUIRED`). This sets where the harness starts. It does not
   contain it: an `approve-all` harness has your shell and can reach any path
-  your user can.
+  your user can. A worktree a run created stays under
+  `<state>/acp/worktrees/` on its own branch (`acp-<id>`) for you to review
+  or merge; nothing removes it for you.
 - **Part of the run.** The harness's answer comes back inside the run
   (`sessions_yield` waits for it), marked untrusted and clamped like a
   subagent's. A harness the turn did not wait for is collected before the run

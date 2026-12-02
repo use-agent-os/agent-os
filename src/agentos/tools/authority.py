@@ -26,6 +26,13 @@ entry fails closed. A ceiling stored before the confinement fields existed
 reads as carrying none (no sandbox requirement, no lockdown, no globs), which
 is what it enforced when it was written: those rows keep their tool and
 elevation bounds and are not refused for the missing fields.
+
+Two fields are not bounds but claims, and neither is believed on its own:
+``root_token`` (the chain started with you) and ``acp_run_grant`` (the chain
+runs under a scheduled job's coding-harness grant,
+:mod:`agentos.tools.job_grants`). Each is a random id the gateway issued and
+holds in memory, so a value nobody issued, one read back from storage, or one
+whose run has ended counts for nothing.
 """
 
 from __future__ import annotations

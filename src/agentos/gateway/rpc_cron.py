@@ -823,6 +823,10 @@ def _update_grants(params: dict[str, Any]) -> list[str]:
     return grants
 
 
+#: How a grant is named in the refusal, where its key alone would not say what it is.
+_GRANT_NAMES = {"acp": "a coding-harness grant (acp)"}
+
+
 def _refuse_agent_grant(ctx: RpcContext, grants: list[str], action: str) -> None:
     """Refuse an agent's connection, recognized or unbound, a job grant.
 
@@ -834,7 +838,7 @@ def _refuse_agent_grant(ctx: RpcContext, grants: list[str], action: str) -> None
     binding = agent_binding(ctx)
     if binding is None or not grants:
         return
-    named = ", ".join(sorted(set(grants)))
+    named = ", ".join(_GRANT_NAMES.get(grant, grant) for grant in sorted(set(grants)))
     raise RpcHandlerError(
         "cron.operator_required",
         f"{action} a cron job with {named} is the user's decision; an agent cannot make it, "

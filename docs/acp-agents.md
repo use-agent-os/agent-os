@@ -435,8 +435,9 @@ agentos config set acp.agent_permission_modes '{ researcher = "approve-all" }'
 applies to every chain that runs as that agent, not only chains you start: its
 channel bindings, and any agent allowed to spawn it as a subagent, a chain a
 channel stranger started included (a scheduled run is refused whatever the
-entry says, unless the job has its own [grant](#scheduled-jobs)). An agent at `approve-all` must spawn with `worktree=true` or
-into an `[acp] allowed_cwds` directory; anything else is refused with
+entry says, unless the job has its own [grant](#scheduled-jobs)). An agent
+at `approve-all` must spawn with `worktree=true` or into an `[acp]
+allowed_cwds` directory; anything else is refused with
 `ACP_WORKTREE_REQUIRED`. That rule sets where the harness starts; it does not
 contain it: an `approve-all` harness has the host shell and can reach any path
 your user can. The key is
