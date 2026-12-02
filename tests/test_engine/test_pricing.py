@@ -1,4 +1,5 @@
-from collections.abc import Iterator
+import threading
+from collections.abc import Callable, Iterator
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -15,6 +16,7 @@ from agentos.engine.pricing import (
     seed_live_price_cache_for_tests,
     seed_opencap_price_cache,
     seed_surplus_price_cache,
+    wait_for_price_refreshes_for_tests,
 )
 
 
@@ -489,6 +491,16 @@ def _opencap_catalog_payload() -> dict[str, object]:
     }
 
 
+def _gated(fetch: Callable[[], object], release: threading.Event) -> Callable[[], object]:
+    """Wrap a fetch stub so it blocks until the test releases it."""
+
+    def gated() -> object:
+        assert release.wait(5), "the test never released the fetch"
+        return fetch()
+
+    return gated
+
+
 def test_opencap_cold_cache_refreshes_instead_of_using_another_gateways_table(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -500,10 +512,16 @@ def test_opencap_cold_cache_refreshes_instead_of_using_another_gateways_table(
         calls.append(1)
         return _opencap_catalog_payload()
 
-    monkeypatch.setattr(pricing, "_fetch_opencap_catalog_sync", fake_fetch)
+    release = threading.Event()
+    monkeypatch.setattr(pricing, "_fetch_opencap_catalog_sync", _gated(fake_fetch, release))
 
+    # The cold lookup answers from the static table while the catalog loads.
+    cold = lookup_price("claude-opus-5", provider_id="opencap")
+    release.set()
+    wait_for_price_refreshes_for_tests()
     price = lookup_price("claude-opus-5", provider_id="opencap")
 
+    assert cold.input_per_m == pytest.approx(1.375)
     assert len(calls) == 1
     assert price.input_per_m == pytest.approx(4.305)
     assert price.output_per_m == pytest.approx(21.525)
@@ -524,8 +542,10 @@ def test_opencap_cache_is_not_refetched_while_still_within_its_ttl(
     monkeypatch.setattr(pricing, "_fetch_opencap_catalog_sync", fake_fetch)
 
     lookup_price("claude-opus-5", provider_id="opencap")
+    wait_for_price_refreshes_for_tests()
     lookup_price("claude-opus-5", provider_id="opencap")
     lookup_price("claude-opus-5", provider_id="opencap")
+    wait_for_price_refreshes_for_tests()
 
     assert len(calls) == 1
 
@@ -559,7 +579,9 @@ def test_opencap_unreachable_catalog_is_negative_cached_and_falls_back(
     monkeypatch.setattr(pricing, "_fetch_opencap_catalog_sync", failing_fetch)
 
     first = lookup_price("claude-opus-5", provider_id="opencap")
+    wait_for_price_refreshes_for_tests()
     second = lookup_price("claude-opus-5", provider_id="opencap")
+    wait_for_price_refreshes_for_tests()
 
     assert len(calls) == 1, "a failed fetch must be negative cached, not retried per lookup"
     assert first == second == PriceEntry(1.375, 6.875)
@@ -588,6 +610,53 @@ def test_opencap_static_fallback_is_reported_once_per_model(
         kwargs["model"] for event, kwargs in warnings if event == "pricing.opencap_static_fallback"
     ]
     assert events == ["minimax-m3", "glm-5.2"]
+
+
+def _record_fallback_warnings(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    models: list[str] = []
+
+    class RecordingLog:
+        def warning(self, event: str, **kwargs: object) -> None:
+            if event == "pricing.opencap_static_fallback":
+                models.append(str(kwargs["model"]))
+
+        def info(self, event: str, **kwargs: object) -> None: ...
+
+        def debug(self, event: str, **kwargs: object) -> None: ...
+
+    monkeypatch.setattr(pricing, "log", RecordingLog())
+    return models
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [_opencap_catalog_payload(), None],
+    ids=["model-missing-from-catalog", "catalog-unreachable"],
+)
+def test_opencap_fallback_warning_waits_for_the_refresh_in_flight(
+    monkeypatch: pytest.MonkeyPatch, payload: object
+) -> None:
+    """A cold lookup must not use up the once-per-model warning.
+
+    While the catalog refresh is still running the static answer is only
+    provisional; the warning is kept for when the catalog has answered and
+    still has no price for the model.
+    """
+    monkeypatch.setenv("AGENTOS_OPENCAP_LIVE_PRICING", "1")
+    warned = _record_fallback_warnings(monkeypatch)
+    release = threading.Event()
+    monkeypatch.setattr(pricing, "_fetch_opencap_catalog_sync", _gated(lambda: payload, release))
+
+    lookup_price("minimax-m3", provider_id="opencap")
+    lookup_price("minimax-m3", provider_id="opencap")
+    assert warned == []
+
+    release.set()
+    wait_for_price_refreshes_for_tests()
+    lookup_price("minimax-m3", provider_id="opencap")
+    lookup_price("minimax-m3", provider_id="opencap")
+
+    assert warned == ["minimax-m3"]
 
 
 def _surplus_catalog_payload() -> dict[str, object]:
@@ -679,8 +748,10 @@ def test_surplus_cold_cache_refreshes_instead_of_using_another_gateways_table(
 
     monkeypatch.setattr(pricing, "_fetch_surplus_catalog_sync", fake_fetch)
 
-    price = lookup_price("claude-opus-5", provider_id="surplus")
     lookup_price("claude-opus-5", provider_id="surplus")
+    wait_for_price_refreshes_for_tests()
+    price = lookup_price("claude-opus-5", provider_id="surplus")
+    wait_for_price_refreshes_for_tests()
 
     assert len(calls) == 1, "the cache must not refetch while still within its TTL"
     assert price.output_per_m == pytest.approx(25.0)
@@ -699,7 +770,9 @@ def test_surplus_unreachable_catalog_is_negative_cached_and_falls_back(
     monkeypatch.setattr(pricing, "_fetch_surplus_catalog_sync", failing_fetch)
 
     first = lookup_price("claude-opus-5", provider_id="surplus")
+    wait_for_price_refreshes_for_tests()
     second = lookup_price("claude-opus-5", provider_id="surplus")
+    wait_for_price_refreshes_for_tests()
 
     assert len(calls) == 1, "a failed fetch must be negative cached, not retried per lookup"
     assert first == second == PriceEntry(1.375, 6.875)
@@ -818,3 +891,213 @@ def test_calculate_cost_usd_with_anthropic_prompt_cache_hit() -> None:
 
     expected = (10_000 * 3.0 + 40_000 * 0.30 + 5_000 * 15.0) / 1_000_000
     assert cost == pytest.approx(expected)
+
+
+# ── Lookups never wait on the network (#4158) ────────────────────────────
+
+
+_OPENROUTER_ENDPOINTS = {
+    "data": {
+        "endpoints": [
+            {"provider_name": "Vendor", "pricing": {"prompt": "0.000002", "completion": "0.000008"}}
+        ]
+    }
+}
+
+
+def test_lookup_price_does_no_network_io_on_the_calling_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The turn-finish savings estimate calls this on the gateway event loop."""
+    monkeypatch.setenv("AGENTOS_OPENROUTER_LIVE_PRICING", "1")
+    monkeypatch.setenv("AGENTOS_OPENCAP_LIVE_PRICING", "1")
+    monkeypatch.setenv("AGENTOS_SURPLUS_LIVE_PRICING", "1")
+    caller = threading.get_ident()
+    fetch_threads: list[int] = []
+
+    def openrouter_fetch(_url: str) -> dict:
+        fetch_threads.append(threading.get_ident())
+        return _OPENROUTER_ENDPOINTS
+
+    def catalog_fetch() -> dict[str, object]:
+        fetch_threads.append(threading.get_ident())
+        return {"data": []}
+
+    monkeypatch.setattr(pricing, "_fetch_openrouter_json_sync", openrouter_fetch)
+    monkeypatch.setattr(pricing, "_fetch_opencap_catalog_sync", catalog_fetch)
+    monkeypatch.setattr(pricing, "_fetch_surplus_catalog_sync", catalog_fetch)
+
+    lookup_price("vendor/cold-model")
+    lookup_price("vendor/cold-model", provider_id="openrouter")
+    lookup_price("claude-opus-5", provider_id="opencap")
+    lookup_price("claude-opus-5", provider_id="surplus")
+    wait_for_price_refreshes_for_tests()
+
+    assert len(fetch_threads) == 3, "one fetch per OpenRouter model and per gateway catalog"
+    assert caller not in fetch_threads
+
+
+def test_cold_openrouter_lookup_returns_static_price_without_waiting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AGENTOS_OPENROUTER_LIVE_PRICING", "1")
+    release = threading.Event()
+    started = threading.Event()
+
+    def slow_fetch(_url: str) -> dict:
+        started.set()
+        assert release.wait(5), "the test never released the fetch"
+        return _OPENROUTER_ENDPOINTS
+
+    monkeypatch.setattr(pricing, "_fetch_openrouter_json_sync", slow_fetch)
+
+    # The fetch is still blocked, so this can only return if it did not wait.
+    price = lookup_price("anthropic/claude-sonnet-4")
+
+    assert price == PriceEntry(3.0, 15.0)
+    assert started.wait(5), "a background refresh should have started"
+    release.set()
+
+
+def test_concurrent_cold_lookups_share_one_fetch(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGENTOS_OPENROUTER_LIVE_PRICING", "1")
+    release = threading.Event()
+    urls: list[str] = []
+
+    def slow_fetch(url: str) -> dict:
+        urls.append(url)
+        assert release.wait(5), "the test never released the fetch"
+        return _OPENROUTER_ENDPOINTS
+
+    monkeypatch.setattr(pricing, "_fetch_openrouter_json_sync", slow_fetch)
+
+    lookups = [threading.Thread(target=lookup_price, args=("vendor/cold-model",)) for _ in range(8)]
+    for thread in lookups:
+        thread.start()
+    for thread in lookups:
+        thread.join(5)
+    lookup_price("vendor/cold-model")
+    release.set()
+    wait_for_price_refreshes_for_tests()
+
+    assert len(urls) == 1
+
+
+def _unparseable(*_args: object) -> object:
+    raise KeyError("pricing")
+
+
+def test_openrouter_refresh_that_raises_is_backed_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A payload the parser chokes on must not cost a request per lookup."""
+    monkeypatch.setenv("AGENTOS_OPENROUTER_LIVE_PRICING", "1")
+    urls: list[str] = []
+
+    def fetch(url: str) -> dict:
+        urls.append(url)
+        return _OPENROUTER_ENDPOINTS
+
+    monkeypatch.setattr(pricing, "_fetch_openrouter_json_sync", fetch)
+    monkeypatch.setattr(pricing, "_select_official_endpoint_price", _unparseable)
+
+    for _ in range(3):
+        lookup_price("vendor/cold-model")
+        wait_for_price_refreshes_for_tests()
+
+    assert len(urls) == 1
+
+
+def test_gateway_refresh_that_raises_is_backed_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGENTOS_OPENCAP_LIVE_PRICING", "1")
+    calls: list[str] = []
+
+    def fetch() -> dict[str, object]:
+        calls.append("opencap")
+        return _opencap_catalog_payload()
+
+    monkeypatch.setattr(pricing, "_fetch_opencap_catalog_sync", fetch)
+    monkeypatch.setattr(pricing, "_parse_opencap_prices", _unparseable)
+
+    for _ in range(3):
+        lookup_price("claude-opus-5", provider_id="opencap")
+        wait_for_price_refreshes_for_tests()
+
+    assert calls == ["opencap"]
+
+
+def test_refreshed_price_is_served_from_cache_afterwards(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AGENTOS_OPENROUTER_LIVE_PRICING", "1")
+    calls: list[str] = []
+
+    def fetch(url: str) -> dict:
+        calls.append(url)
+        return _OPENROUTER_ENDPOINTS
+
+    monkeypatch.setattr(pricing, "_fetch_openrouter_json_sync", fetch)
+
+    lookup_price("vendor/cold-model")
+    wait_for_price_refreshes_for_tests()
+    first = lookup_price("vendor/cold-model")
+    second = lookup_price("vendor/cold-model")
+    wait_for_price_refreshes_for_tests()
+
+    assert first == second == PriceEntry(2.0, 8.0)
+    assert len(calls) == 1, "a fresh cached price must not be fetched again"
+
+
+def test_expired_live_price_is_served_while_it_refreshes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AGENTOS_OPENROUTER_LIVE_PRICING", "1")
+    seed_live_price_cache_for_tests("vendor/cold-model", PriceEntry(1.0, 2.0))
+    monkeypatch.setitem(pricing._LIVE_PRICE_FETCHED_AT, "vendor/cold-model", -1e9)
+    release = threading.Event()
+
+    def slow_fetch(_url: str) -> dict:
+        assert release.wait(5), "the test never released the fetch"
+        return _OPENROUTER_ENDPOINTS
+
+    monkeypatch.setattr(pricing, "_fetch_openrouter_json_sync", slow_fetch)
+
+    stale = lookup_price("vendor/cold-model")
+    release.set()
+    wait_for_price_refreshes_for_tests()
+
+    assert stale == PriceEntry(1.0, 2.0)
+    assert lookup_price("vendor/cold-model") == PriceEntry(2.0, 8.0)
+
+
+def test_preload_prices_warms_every_provider_without_blocking(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AGENTOS_OPENROUTER_LIVE_PRICING", "1")
+    monkeypatch.setenv("AGENTOS_OPENCAP_LIVE_PRICING", "1")
+    release = threading.Event()
+    urls: list[str] = []
+
+    def openrouter_fetch(url: str) -> dict:
+        urls.append(url)
+        assert release.wait(5), "the test never released the fetch"
+        return _OPENROUTER_ENDPOINTS
+
+    def opencap_fetch() -> dict[str, object]:
+        urls.append("opencap")
+        return {"data": [{"id": "minimax-m3", "pricing": {"input": 0.5, "output": 1.5}}]}
+
+    monkeypatch.setattr(pricing, "_fetch_openrouter_json_sync", openrouter_fetch)
+    monkeypatch.setattr(pricing, "_fetch_opencap_catalog_sync", opencap_fetch)
+
+    pricing.preload_prices(
+        [("vendor/cold-model", "openrouter"), ("minimax-m3", "opencap"), ("gpt-5.5", "openai")],
+        "https://pricing.invalid/api/v1",
+    )
+    release.set()
+    wait_for_price_refreshes_for_tests()
+
+    assert sorted(urls) == [
+        "https://pricing.invalid/api/v1/models/vendor/cold-model/endpoints",
+        "opencap",
+    ]
+    assert lookup_price("vendor/cold-model") == PriceEntry(2.0, 8.0)
+    assert lookup_price("minimax-m3", provider_id="opencap") == PriceEntry(0.5, 1.5, None)
