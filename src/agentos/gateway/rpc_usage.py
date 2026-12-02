@@ -698,18 +698,21 @@ async def _handle_usage_cost(params: dict | None, ctx: RpcContext) -> dict[str, 
     Before the first recorded call the answer falls back to the session
     store's lifetime totals (which cannot be cut by date, tool or skill).
     Once anything is recorded, a filter that matches nothing is an empty
-    answer, never the lifetime totals. Dates are UTC days. A connection the
-    gateway recognizes as an agent's reads its own agent's usage only.
+    answer, never the lifetime totals. ``source`` says which (``records`` or
+    ``session_totals``) and ``recordedSince`` is the first recorded call
+    (epoch ms, None before it). Dates are UTC days. A caller holding an
+    agent token reads its own agent's usage only; any other connection the
+    gateway recognizes as an agent's (an open agent shell, an agent process)
+    is refused, as in ``usage.daily``.
     """
-    from collections.abc import Mapping
-
     from agentos.gateway.agent_surface import recognized_agent
 
     query_params: dict[str, Any] = {}
     if isinstance(params, Mapping):
         query_params = {
-            "start_date": params.get("startDate") or params.get("start_date"),
-            "end_date": params.get("endDate") or params.get("end_date"),
+            # Not ``or``: a present but empty or falsy date is invalid, not "no filter".
+            "start_date": _first_given(params, "startDate", "start_date"),
+            "end_date": _first_given(params, "endDate", "end_date"),
             "agent_id": params.get("agentId") or params.get("agent_id"),
             "channel_type": params.get("channelType")
             or params.get("channel_type")
@@ -727,26 +730,42 @@ async def _handle_usage_cost(params: dict | None, ctx: RpcContext) -> dict[str, 
 
     binding = recognized_agent(ctx)
     if binding is not None:
-        own_agent = binding.agent_id or (
-            parse_agent_id(binding.session_key) if binding.session_key else None
-        )
+        # Only a token names its agent; a shell window or process binding
+        # holds a session key at most, and the user's own CLI is bound to an
+        # open window too, so narrowing those would mislabel the user's report.
+        own_agent = binding.agent_id if binding.via == "token" else None
         asked = query_params.get("agent_id")
-        if not own_agent or (asked and normalize_agent_id(asked) != normalize_agent_id(own_agent)):
+        key = query_params.get("session_key")
+        if (
+            not own_agent
+            or (asked and normalize_agent_id(asked) != normalize_agent_id(own_agent))
+            or (key and _session_agent(key) != normalize_agent_id(own_agent))
+        ):
             raise RpcHandlerError(
                 "usage.operator_required",
-                "Another agent's usage is the user's; an agent reads its own agent's usage only.",
+                _COST_REFUSED_WINDOW if binding.via == "window" else _COST_REFUSED,
                 details=binding.to_dict(),
             )
         query_params["agent_id"] = normalize_agent_id(own_agent)
 
     rows = []
-    recorded = False
+    recorded_since: int | None = None
     tracker = ctx.usage_tracker
     if tracker is not None:
         # A persisted tracker reads SQLite: keep that off the event loop.
         rows = await asyncio.to_thread(tracker.query_usage, **query_params)
-        if not rows and hasattr(tracker, "has_usage_records"):
-            recorded = await asyncio.to_thread(tracker.has_usage_records)
+        if hasattr(tracker, "recorded_since"):
+            try:
+                recorded_since = await asyncio.to_thread(tracker.recorded_since)
+            except Exception as exc:
+                # Not "no history": lifetime totals would pass for a filtered answer.
+                raise RpcHandlerError(
+                    "usage.history_unavailable",
+                    f"The usage history could not be read ({exc}); try again.",
+                    retryable=True,
+                ) from exc
+    recorded = recorded_since is not None
+    source = "records" if rows or recorded else "session_totals"
 
     if not rows and not recorded and ctx.session_manager is not None:
         if (
@@ -906,15 +925,48 @@ async def _handle_usage_cost(params: dict | None, ctx: RpcContext) -> dict[str, 
         return {
             "breakdown": formatted_rows,
             "totalCostUsd": round(total_cost, 6),
+            "source": source,
+            "recordedSince": recorded_since,
         }
 
     return {
         "breakdown": [],
         "totalCostUsd": 0.0,
+        "source": source,
+        "recordedSince": recorded_since,
     }
 
 
-_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_COST_REFUSED = (
+    "Another agent's usage is the user's; an agent reads its own agent's usage "
+    "only, with its agent token."
+)
+_COST_REFUSED_WINDOW = (
+    "An agent's shell command is running, so this connection counts as that agent's "
+    "and the user's cost report is refused. Run it again once the command ends, or "
+    "open Usage in the desktop app."
+)
+
+
+def _first_given(params: Mapping[str, Any], *names: str) -> Any:
+    """The first of ``names`` present with a value other than None."""
+    for name in names:
+        if params.get(name) is not None:
+            return params[name]
+    return None
+
+
+def _session_agent(key: Any) -> str | None:
+    """The agent an ``agent:<id>:…`` session key belongs to; None for any other key."""
+    if not isinstance(key, str):
+        return None
+    text = key.strip()
+    if not (text.startswith("agent:") or text.startswith("subagent:agent:")):
+        return None
+    return parse_agent_id(text)
+
+
+_ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
 # Far enough from date.min/max that a range default or a day's end never overflows.
 _MIN_YEAR, _MAX_YEAR = 1970, 9998
 _UTC_OFFSET = re.compile(r"^(?:UTC|GMT)?([+-])(\d{1,2})(?::?(\d{2}))?$")
@@ -963,12 +1015,12 @@ def _time_zone(raw: Any, fallback_offset: Any = None) -> tuple[tzinfo, str]:
 
 
 def _iso_date(raw: Any, field: str) -> date | None:
-    if raw is None or raw == "":
+    if raw is None:
         return None
     if not isinstance(raw, str):
         raise ValueError(f"params.{field} must be a YYYY-MM-DD string")
     try:
-        parsed = date.fromisoformat(raw) if _ISO_DATE.match(raw) else None
+        parsed = date.fromisoformat(raw) if _ISO_DATE.fullmatch(raw) else None
     except ValueError:
         parsed = None
     if parsed is None:

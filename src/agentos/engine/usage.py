@@ -454,33 +454,43 @@ class _UsageRecordWriter:
         self._thread: threading.Thread | None = None
         self._closed = False
         self._dropped = 0
-        self._drop_logged_at = 0.0
+        self._drop_logged_at: float | None = None
 
     def submit(self, row: tuple[Any, ...]) -> None:
-        with self._lock:
-            if self._closed:
-                return
-            if len(self._rows) >= self._MAX_QUEUED:
-                self._rows.popleft()
-                self._dropped += 1
-                now = time.monotonic()
-                if now - self._drop_logged_at >= self._DROP_LOG_INTERVAL_S:
-                    self._drop_logged_at = now
-                    log.warning("usage_tracker.usage_record_queue_full", dropped=self._dropped)
-            self._rows.append(row)
-            if self._thread is None:
-                thread = threading.Thread(
-                    target=self._run, name="usage-records-writer", daemon=True
-                )
-                try:
-                    thread.start()
-                except BaseException:
-                    # Nothing will write this row: take it back so the next
-                    # call starts a thread again and ``flush`` is not stuck.
-                    self._rows.pop()
-                    raise
-                self._thread = thread
-            self._changed.notify_all()
+        dropped = 0
+        try:
+            with self._lock:
+                if self._closed:
+                    return
+                if len(self._rows) >= self._MAX_QUEUED:
+                    self._rows.popleft()
+                    self._dropped += 1
+                    now = time.monotonic()
+                    if (
+                        self._drop_logged_at is None
+                        or now - self._drop_logged_at >= self._DROP_LOG_INTERVAL_S
+                    ):
+                        self._drop_logged_at = now
+                        dropped = self._dropped
+                self._rows.append(row)
+                if self._thread is None:
+                    thread = threading.Thread(
+                        target=self._run, name="usage-records-writer", daemon=True
+                    )
+                    try:
+                        thread.start()
+                    except BaseException:
+                        # Nothing will write this row: take it back so the next
+                        # call starts a thread again and ``flush`` is not stuck.
+                        self._rows.pop()
+                        raise
+                    self._thread = thread
+                self._changed.notify_all()
+        finally:
+            # Logged after the lock is released: a slow log handler must not
+            # stall the turns queueing rows or the writer taking them.
+            if dropped:
+                log.warning("usage_tracker.usage_record_queue_full", dropped=dropped)
 
     def flush(self, timeout: float = 5.0) -> bool:
         """Wait until every queued row is written (or dropped). True when idle."""
@@ -518,10 +528,18 @@ class _UsageRecordWriter:
                     return
                 batch = [self._rows.popleft() for _ in range(min(self._BATCH, len(self._rows)))]
                 self._writing = len(batch)
-            self._write(batch)
-            with self._changed:
-                self._writing = 0
-                self._changed.notify_all()
+            try:
+                self._write(batch)
+            except BaseException:
+                # ``_write`` catches ``Exception``; anything past that ends the
+                # thread, so let the next row start a new one.
+                with self._changed:
+                    self._thread = None
+                raise
+            finally:
+                with self._changed:
+                    self._writing = 0
+                    self._changed.notify_all()
 
     def _write(self, batch: list[tuple[Any, ...]]) -> None:
         try:
@@ -1470,23 +1488,21 @@ class UsageTracker:
         finally:
             conn.close()
 
-    def has_usage_records(self) -> bool:
-        """True once ``usage_records`` holds any row (False without a ``db_path``)."""
+    def recorded_since(self) -> int | None:
+        """When the first ``usage_records`` row was written (epoch ms); None while empty.
+
+        None without a ``db_path`` too. A database error is raised, not read
+        as an empty history: callers fall back to lifetime totals on None.
+        """
         if not self._db_path:
-            return False
+            return None
         self.flush_records(timeout=1.0)
+        conn = sqlite3.connect(self._db_path)
         try:
-            conn = sqlite3.connect(self._db_path)
-        except Exception as e:
-            log.warning("usage_tracker.query_failed", error=str(e))
-            return False
-        try:
-            return conn.execute("SELECT 1 FROM usage_records LIMIT 1").fetchone() is not None
-        except Exception as e:
-            log.warning("usage_tracker.query_failed", error=str(e))
-            return False
+            (first,) = conn.execute("SELECT MIN(created_at) FROM usage_records").fetchone()
         finally:
             conn.close()
+        return int(first) if first is not None else None
 
     def daily_usage(self, *, start: date, end: date, tz: tzinfo) -> dict[str, Any] | None:
         """Usage from ``usage_records`` for ``start``..``end``, days cut at midnight in ``tz``.

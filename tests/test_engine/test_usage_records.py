@@ -6,6 +6,7 @@ import sqlite3
 import threading
 from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -391,3 +392,73 @@ def test_close_reports_rows_it_could_not_write_in_time(tmp_path: Path) -> None:
         thread.join(5)
     # The writer drains what was queued before close, then stops.
     assert _count(db) == 2
+
+
+def test_the_first_dropped_row_is_logged_outside_the_lock_even_just_after_boot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import agentos.engine.usage as usage_module
+
+    writer = _UsageRecordWriter(str(tmp_path / "usage.db"))
+    writer._MAX_QUEUED = 1  # type: ignore[misc]
+    writer._thread = threading.current_thread()  # a busy writer: nothing new is started
+    # A host up for five seconds: the monotonic clock is still under a minute.
+    monkeypatch.setattr(usage_module, "time", SimpleNamespace(monotonic=lambda: 5.0))
+    warned: list[tuple[str, bool]] = []
+    monkeypatch.setattr(
+        usage_module,
+        "log",
+        SimpleNamespace(warning=lambda event, **kw: warned.append((event, writer._lock.locked()))),
+    )
+
+    writer.submit(("a",))
+    writer.submit(("b",))  # drops "a"
+
+    assert list(writer._rows) == [("b",)]
+    assert warned == [("usage_tracker.usage_record_queue_full", False)]
+
+
+# The writer thread is meant to die here; pytest reports that as a warning.
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_a_writer_killed_mid_batch_leaves_flush_idle_and_the_next_row_restarts_it(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    writer = tracker._records
+    assert writer is not None
+    real_write = _UsageRecordWriter._write
+    calls = 0
+
+    def dies_once(self: _UsageRecordWriter, batch: list[tuple[Any, ...]]) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise SystemExit  # past ``_write``'s ``except Exception``
+        real_write(self, batch)
+
+    writer._write = dies_once.__get__(writer)  # type: ignore[method-assign]
+    _add(tracker)
+    assert tracker.flush_records(timeout=2)
+    first = writer._thread
+    if first is not None:
+        first.join(5)
+    assert writer._thread is None
+
+    _add(tracker)
+    assert tracker.flush_records()
+    assert _count(db) == 1
+
+
+def test_recorded_since_is_the_first_row_and_raises_on_an_unreadable_file(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    assert tracker.recorded_since() is None
+    _insert(db, (SESSION, "m", 1, 1, 0.0, 2_000), (SESSION, "m", 1, 1, 0.0, 1_000))
+    assert tracker.recorded_since() == 1_000
+
+    db.write_bytes(b"not a database" * 100)
+    with pytest.raises(sqlite3.DatabaseError):
+        tracker.recorded_since()
