@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
+import shutil
+import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib.resources import files
@@ -115,16 +119,36 @@ _GIT_EXCLUDE_HEADER = (
 )
 
 
-def _git_info_dir(workspace: Path) -> Path | None:
-    """``<git dir>/info`` when *workspace* is the top of a git checkout, else ``None``.
+def _same_path(first: Path, second: Path) -> bool:
+    return os.path.normcase(os.path.realpath(first)) == os.path.normcase(os.path.realpath(second))
 
-    A linked worktree or submodule has a ``.git`` file naming its git dir; its
-    ``info/exclude`` lives in the common dir.
+
+def _inside(path: Path, root: Path) -> bool:
+    real, base = os.path.realpath(path), os.path.realpath(root)
+    try:
+        return os.path.normcase(os.path.commonpath([real, base])) == os.path.normcase(base)
+    except ValueError:
+        return False
+
+
+def _git_common_dir(workspace: Path) -> Path | None:
+    """The git dir holding ``info/exclude`` when *workspace* is the top of a checkout.
+
+    Everything inside the workspace may have been written by a confined turn,
+    so nothing there is followed on its word. ``.git`` is a real directory, or
+    the ``gitdir:`` file of a linked worktree whose admin dir names this
+    workspace back (``<git dir>/gitdir``, which only ``git worktree add`` in the
+    repository itself writes); its ``info/exclude`` lives in the common dir. A
+    symlinked ``.git``, a pointer with no back-reference (a submodule's
+    included) and a git dir inside the workspace that points out of it give
+    ``None``.
     """
     dot_git = workspace / ".git"
     try:
+        if dot_git.is_symlink():
+            return None
         if dot_git.is_dir():
-            return dot_git / "info"
+            return dot_git
         if not dot_git.is_file():
             return None
         first = dot_git.read_text(encoding="utf-8").splitlines()[0]
@@ -133,13 +157,41 @@ def _git_info_dir(workspace: Path) -> Path | None:
         git_dir = Path(first[len("gitdir:") :].strip())
         if not git_dir.is_absolute():
             git_dir = workspace / git_dir
+        back = git_dir / "gitdir"
+        if back.is_symlink() or not back.is_file():
+            return None
+        named = Path(back.read_text(encoding="utf-8").strip())
+        if not named.is_absolute() or not _same_path(named, dot_git):
+            return None
         common = git_dir / "commondir"
         if common.is_file():
             target = Path(common.read_text(encoding="utf-8").strip())
-            git_dir = target if target.is_absolute() else git_dir / target
-        return git_dir / "info" if git_dir.is_dir() else None
+            common_dir = target if target.is_absolute() else git_dir / target
+        else:
+            common_dir = git_dir
+        if _inside(git_dir, workspace) and not _inside(common_dir, workspace):
+            # A git dir inside the workspace proves nothing about a path outside it.
+            return None
+        return common_dir if common_dir.is_dir() else None
     except (OSError, IndexError, UnicodeDecodeError):
         return None
+
+
+def _write_exclude(exclude: Path, content: bytes, *, existed: bool) -> None:
+    """Replace *exclude* with *content* in one step (a link there is replaced, not followed)."""
+    fd, temp = tempfile.mkstemp(dir=exclude.parent, prefix="exclude.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content)
+        if existed:
+            shutil.copymode(exclude, temp)
+        else:
+            os.chmod(temp, 0o644)
+        os.replace(temp, exclude)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temp)
+        raise
 
 
 def exclude_agent_files_from_git(workspace_dir: str | Path) -> tuple[str, ...]:
@@ -152,13 +204,27 @@ def exclude_agent_files_from_git(workspace_dir: str | Path) -> tuple[str, ...]:
     changes, and a file the repository tracks under one of these names is
     unaffected. Lines already present are left alone, so removing nothing here
     is how you opt a file back in: delete its line after tracking the file.
+
+    The file written is ``info/exclude`` of the checkout's own git dir and no
+    other: a symlinked ``info`` or ``exclude``, or a path that resolves outside
+    that git dir, is left untouched (:func:`_git_common_dir`). The write is a
+    temp file moved into place, with your lines kept byte for byte.
     """
-    info = _git_info_dir(Path(workspace_dir).expanduser())
-    if info is None:
+    git_dir = _git_common_dir(Path(workspace_dir).expanduser())
+    if git_dir is None:
         return ()
+    info = git_dir / "info"
     exclude = info / "exclude"
     try:
-        existing = exclude.read_text(encoding="utf-8") if exclude.is_file() else ""
+        if info.is_symlink() or exclude.is_symlink():
+            return ()
+        if not _same_path(exclude, Path(os.path.realpath(git_dir)) / "info" / "exclude"):
+            return ()
+        existed = exclude.is_file()
+        if exclude.exists() and not existed:
+            return ()
+        raw = exclude.read_bytes() if existed else b""
+        existing = raw.decode("utf-8")
         if _GIT_EXCLUDE_HEADER.splitlines()[0] in existing:
             # Written before: what is missing now was removed on purpose.
             return ()
@@ -166,11 +232,12 @@ def exclude_agent_files_from_git(workspace_dir: str | Path) -> tuple[str, ...]:
         missing = tuple(p for p in GIT_EXCLUDE_PATTERNS if p not in present)
         if not missing:
             return ()
-        info.mkdir(parents=True, exist_ok=True)
-        prefix = existing if not existing or existing.endswith("\n") else existing + "\n"
-        exclude.write_text(
-            prefix + _GIT_EXCLUDE_HEADER + "\n".join(missing) + "\n", encoding="utf-8"
-        )
+        info.mkdir(exist_ok=True)
+        if info.is_symlink():
+            return ()
+        prefix = raw if not raw or raw.endswith(b"\n") else raw + b"\n"
+        added = (_GIT_EXCLUDE_HEADER + "\n".join(missing) + "\n").encode("utf-8")
+        _write_exclude(exclude, prefix + added, existed=existed)
     except (OSError, UnicodeDecodeError):
         return ()
     return missing
