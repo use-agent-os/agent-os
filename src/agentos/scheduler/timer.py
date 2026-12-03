@@ -186,6 +186,10 @@ class SchedulerTimer:
         # Earlier runs (task -> job id) still executing after a newer run took
         # the job over; tracked so stop() and cancel_running() reach them.
         self._superseded: dict[asyncio.Task[None], str] = {}
+        # Manual runs ("Run now", task -> job id): started by the engine in the
+        # background so the RPC returns at once, tracked here so stop() and
+        # cancel_running() reach them like any run this timer launched.
+        self._manual: dict[asyncio.Task[Any], str] = {}
         # Every run this timer launched, by reservation token, so ``replace``
         # can cancel the exact run it supersedes.
         self._task_by_token: dict[str, asyncio.Task[None]] = {}
@@ -401,6 +405,19 @@ class SchedulerTimer:
                 del self._task_by_token[token]
 
         task.add_done_callback(_forget)
+
+    def track_manual_run(self, job_id: str, task: asyncio.Task[Any]) -> None:
+        """Own a manual run's task until it finishes (see ``_manual``)."""
+        self._manual[task] = job_id
+
+        def _done(done: asyncio.Task[Any]) -> None:
+            self._manual.pop(done, None)
+            # Nobody may await a run started without waiting: log its failure
+            # here instead of "Task exception was never retrieved".
+            if not done.cancelled() and (exc := done.exception()) is not None:
+                logger.error("manual_run_failed id=%s", job_id, exc_info=exc)
+
+        task.add_done_callback(_done)
 
     def _launch(self, reservation: JobReservation) -> asyncio.Task[None]:
         task = asyncio.create_task(self._run_single(reservation))
@@ -746,7 +763,7 @@ class SchedulerTimer:
         task = self._running.pop(job_id, None)
         if task is not None and not task.done():
             task.cancel()
-        for other, other_job_id in list(self._superseded.items()):
+        for other, other_job_id in [*self._superseded.items(), *self._manual.items()]:
             if other_job_id == job_id and not other.done():
                 other.cancel()
 
@@ -772,7 +789,12 @@ class SchedulerTimer:
                 await self._loop_task
             except asyncio.CancelledError:
                 pass
-        job_tasks = {*self._running.values(), *self._catchup_tasks, *self._superseded}
+        job_tasks = {
+            *self._running.values(),
+            *self._catchup_tasks,
+            *self._superseded,
+            *self._manual,
+        }
         for task in job_tasks:
             if not task.done():
                 task.cancel()
@@ -781,5 +803,6 @@ class SchedulerTimer:
         self._running.clear()
         self._catchup_tasks.clear()
         self._superseded.clear()
+        self._manual.clear()
         self._task_by_token.clear()
         logger.info("scheduler_timer_stopped")

@@ -388,6 +388,15 @@ def _manual_run_to_wire(result: Any) -> dict[str, Any]:
                 else None
             ),
         }
+    if status_str == "accepted":
+        # Started without waiting (#4204): the outcome arrives later as
+        # ``cron.run.finished`` and in ``cron.runs``.
+        return {
+            "success": True,
+            "status": status_str,
+            "started": True,
+            "startedAt": _iso(getattr(result, "started_at", None)),
+        }
 
     body = {
         "success": False,
@@ -1468,8 +1477,15 @@ async def _handle_cron_run(params: dict | None, ctx: RpcContext) -> dict[str, An
     if not isinstance(params, dict) or "id" not in params:
         raise ValueError("params.id is required")
     scheduler = _require_scheduler(ctx)
-    result = await scheduler.run_job_now(params["id"])
-    return _manual_run_to_wire(result)
+    # Return once the run is reserved and started: awaiting the whole run held
+    # this request -- a barrier in the connection's start queue -- open for as
+    # long as the job ran, so every later request on the connection timed out
+    # (#4204). The scheduler owns the run from here.
+    result = await scheduler.run_job_now(params["id"], wait=False)
+    wire = _manual_run_to_wire(result)
+    if wire.get("started"):
+        wire["jobId"] = params["id"]
+    return wire
 
 
 async def _live_session_keys(ctx: RpcContext, keys: list[str]) -> set[str]:

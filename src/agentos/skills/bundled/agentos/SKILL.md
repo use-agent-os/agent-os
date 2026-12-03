@@ -1147,6 +1147,9 @@ agentos cron add --every 5m --script watch-memory.sh --session-key "$KEY"
 # a job in chat is action="update" (action="get" reads its settings, clone_from
 # on add derives a second one) — never add-a-replacement + remove, which resets
 # kind, tz, tool policy, and delivery to defaults.
+# cron run returns once the run has started (status accepted, started: true);
+# it keeps going on the gateway, so check cron runs / cron output for the result.
+agentos cron run <id> -y [--json]
 agentos cron runs <id> [--json]
 agentos cron output <id> [--run <run-id>] [--json]
 # --script on an agent_turn is a pre-run collector instead: its stdout becomes

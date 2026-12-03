@@ -140,3 +140,22 @@ def test_cron_run_without_yes_off_a_terminal_fails_fast_before_any_gateway_call(
     assert result.exit_code == 2
     assert "--yes" in result.output
     assert "Run cron job" not in result.output
+
+
+def test_started_run_exits_0_and_says_how_to_follow_it(run_payload, capsys) -> None:
+    # cron.run answers once the run is under way, not when it ends (#4204).
+    run_payload(
+        {
+            "success": True,
+            "status": "accepted",
+            "started": True,
+            "jobId": "job-1",
+            "startedAt": "2026-12-03T22:16:13+00:00",
+        }
+    )
+
+    assert _invoke("job-1", json_output=False) == 0
+
+    out = capsys.readouterr().out
+    assert "agentos cron runs job-1" in out
+    assert "agentos cron output job-1" in out
