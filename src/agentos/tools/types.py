@@ -247,6 +247,9 @@ CRON_AGENT_ALLOW: frozenset[str] = frozenset(
         "list_dir",
         "pdf",
         "read_file",
+        # Read-only like read_file and pdf: CSV/TSV/xlsx as text tables, for
+        # data-watcher jobs.
+        "read_spreadsheet",
         "session_status",
         "sessions_history",
         "sessions_list",

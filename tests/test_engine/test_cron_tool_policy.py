@@ -117,3 +117,10 @@ def test_elevated_cron_context_keeps_exec_command_through_build_tools() -> None:
     assert {"exec_command", "write_file", "read_file"} <= names
     assert "cron" not in names
     assert "message" not in names
+
+
+def test_read_spreadsheet_is_on_the_cron_surface_and_inherited_by_elevation() -> None:
+    assert "read_spreadsheet" in CRON_AGENT_ALLOW
+    assert "read_spreadsheet" in CRON_ELEVATED_ALLOW
+    assert "read_spreadsheet" not in CRON_AGENT_DENY
+    assert "read_spreadsheet" not in CRON_ELEVATED_DENY
