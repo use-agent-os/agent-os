@@ -2,6 +2,7 @@
 
 | Version | Tag | Date | Notes |
 |---|---|---|---|
+| 2026.12.4 | v2026.12.4 | 2026-12-04 | Cron: a stopped **Run now** no longer locks a job for good — a cancelled manual run is recorded as `cancelled` and releases the job, and startup clears any reservation left behind (#4202, #4203); **Run now** and `agentos cron run` answer as soon as the run has started instead of tying up the app or CLI until `REQUEST_START_TIMEOUT` (#4204, #4205). Desktop: the sidebar empties as soon as the gateway stops (#4201). Docs: AgentOS vs OpenClaw vs Hermes comparison and an OpenClaw migration guide (#4206); see CHANGELOG. |
 | 2026.12.3.post1 | v2026.12.3.post1 | 2026-12-03 | Same-day follow-up to 2026.12.3, desktop only: search the default model list in Settings > Providers (#4198); the setup card stops offering **Restart now** once the gateway has restarted (#4197); the Files tab's state screens are centred in a wide panel (#4196). |
 | 2026.12.3 | v2026.12.3 | 2026-12-03 | API turns no longer get the `gateway` tool (#4185); cron jobs can use `read_spreadsheet` by default (#4192); desktop: pick a cron job's agent from a dropdown (#4193), search the model list in Pilot Router tier pickers (#4194), centred offline chat with the workspace panel docked right (#4191); see CHANGELOG. |
 | 2026.12.2.post1 | v2026.12.2.post1 | 2026-12-02 | Same-day follow-up to 2026.12.2: work you start (teams, ACP coding harnesses, scheduled jobs you grant) runs without stopping to ask; see CHANGELOG. |
