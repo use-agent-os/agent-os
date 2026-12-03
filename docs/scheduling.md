@@ -599,7 +599,7 @@ job's agent, or a gateway-wide `deny-all`, still wins at every run.
 
 ### Tools beyond the cron baseline
 
-The cron surface is a fixed allowlist (read and search tools, `web_search`,
+The cron surface is a fixed allowlist (read and search tools including `read_spreadsheet`, `web_search`,
 `web_fetch`, `x_search`, the skill tools, plus `exec_command`, `write_file`
 and `edit_file` when the job is elevated). A job that needs something else,
 such as an MCP server's tools or `browser`, gets it from the operator's tool
