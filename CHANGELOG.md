@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.3] - 2026-12-03
+
 ### Changed
 - **The `gateway` tool is not offered to OpenAI-compatible API turns.** An API
   turn, a throwaway turn, a wake, or a subagent it started cannot restart the
