@@ -87,9 +87,26 @@ describe('ProviderForm · Test key', () => {
     expect(probeCall?.[1]).toMatchObject({ providerId: 'opencap', apiKey: 'sk-test-123' })
     expect(screen.getByTestId('key-probe')).toHaveTextContent('Key works. 3 models available.')
 
-    const select = screen.getByLabelText('Default model') as HTMLSelectElement
-    const ids = [...select.options].map((o) => o.value)
-    expect(ids).toEqual(['', 'gpt-5.6-luna', 'deepseek-v4-flash', 'claude-fable-5.1'])
+    fireEvent.click(screen.getByRole('button', { name: 'Default model' }))
+    const ids = within(screen.getByRole('listbox'))
+      .getAllByRole('option')
+      .map((o) => o.textContent)
+    expect(ids).toEqual([
+      'Follow the default tier',
+      'gpt-5.6-luna',
+      'deepseek-v4-flash',
+      'claude-fable-5.1',
+    ])
+
+    // The search box narrows the list live, by id or by display name.
+    const search = screen.getByRole('combobox', { name: 'Search models' })
+    await waitFor(() => expect(search).toHaveFocus())
+    fireEvent.change(search, { target: { value: 'FLASH' } })
+    expect(within(screen.getByRole('listbox')).getAllByRole('option')).toHaveLength(1)
+    fireEvent.change(search, { target: { value: 'zzz' } })
+    expect(screen.getByText('No models match your search')).toBeInTheDocument()
+    fireEvent.keyDown(search, { key: 'Escape' })
+    expect(screen.queryByRole('listbox')).toBeNull()
     expect(screen.getByText('3 models, fetched from the provider just now.')).toBeInTheDocument()
   })
 
@@ -104,14 +121,19 @@ describe('ProviderForm · Test key', () => {
       return {}
     })
     renderForm()
-    const select = screen.getByLabelText('Default model') as HTMLSelectElement
+    const select = screen.getByRole('button', { name: 'Default model' })
     expect(select).toBeDisabled()
 
     fireEvent.change(screen.getByLabelText('API key'), { target: { value: 'sk-test-123' } })
     fireEvent.click(screen.getByTestId('key-probe-button'))
 
     await waitFor(() => expect(select).not.toBeDisabled())
-    expect([...select.options].map((o) => o.value)).toEqual(['', 'glm-5.3'])
+    fireEvent.click(select)
+    expect(
+      within(screen.getByRole('listbox'))
+        .getAllByRole('option')
+        .map((o) => o.textContent),
+    ).toEqual(['Follow the default tier', 'glm-5.3'])
   })
 
   it('shows the provider’s rejection verbatim', async () => {
