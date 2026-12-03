@@ -23,6 +23,14 @@ describe('filterModelOptions', () => {
     ])
   })
 
+  it('keeps the order of the matches', () => {
+    expect(filterModelOptions(OPTIONS, 'o').map((o) => o.id)).toEqual([
+      'anthropic/claude-sonnet',
+      'openai/gpt-5',
+      'google/gemini-pro',
+    ])
+  })
+
   it('returns nothing when nothing matches', () => {
     expect(filterModelOptions(OPTIONS, 'llama')).toEqual([])
   })

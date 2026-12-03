@@ -1,29 +1,41 @@
 import { Check, Search } from 'lucide-react'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useOverlayLayer } from '@/components/overlay-layer'
-import { modelOptionLabel, type ModelOption } from '@/views/setup/logic'
 import { t } from '~/i18n'
 import { cn } from '~/lib/utils'
-import { filterModelOptions } from './tier-model-filter'
+import { filterModelOptions, type SearchableOption } from './tier-model-filter'
+
+interface Row {
+  id: string
+  label: string
+  title?: string
+}
 
 /**
- * A tier's model dropdown with a search box on top. A native `<select>` cannot
+ * A model dropdown with a search box on top (Pilot Router tiers, the
+ * provider's default model). A native `<select>` cannot
  * hold a field, so this is a button and a listbox: typing narrows the list,
  * the arrows and Enter pick, Escape or a press outside closes.
  */
-export function TierModelPicker({
+export function TierModelPicker<T extends SearchableOption>({
   label,
   value,
   options,
   optionLabel,
+  optionTitle,
+  emptyLabel,
   status,
   disabled,
   onChange,
 }: {
   label: string
   value: string
-  options: ModelOption[]
-  optionLabel: (o: ModelOption) => string
+  options: T[]
+  optionLabel: (o: T) => string
+  /** Tooltip of a row. */
+  optionTitle?: (o: T) => string | undefined
+  /** When set, a leading row that clears the value (shown while not searching). */
+  emptyLabel?: string
   /** Loading / failed note shown when the list cannot be trusted yet. */
   status: string | null
   disabled: boolean
@@ -38,14 +50,23 @@ export function TierModelPicker({
   useOverlayLayer(open)
 
   // A saved model the catalog no longer lists stays selectable as itself.
-  const all = useMemo(
-    () =>
-      value && !options.some((o) => o.id === value)
-        ? [{ id: value, name: value }, ...options]
-        : options,
-    [options, value],
-  )
-  const shown = useMemo(() => filterModelOptions(all, query), [all, query])
+  const shown = useMemo(() => filterModelOptions(options, query), [options, query])
+  const rows = useMemo<Row[]>(() => {
+    const out: Row[] = shown.map((o) => ({
+      id: o.id,
+      label: optionLabel(o),
+      title: optionTitle?.(o),
+    }))
+    if (
+      value &&
+      !options.some((o) => o.id === value) &&
+      filterModelOptions([{ id: value }], query).length
+    ) {
+      out.unshift({ id: value, label: value })
+    }
+    if (emptyLabel && !query.trim()) out.unshift({ id: '', label: emptyLabel })
+    return out
+  }, [shown, options, value, query, emptyLabel, optionLabel, optionTitle])
 
   const close = (refocus: boolean) => {
     setOpen(false)
@@ -90,13 +111,13 @@ export function TierModelPicker({
           setActive(
             Math.max(
               0,
-              all.findIndex((o) => o.id === value),
+              rows.findIndex((o) => o.id === value),
             ),
           )
           setOpen((o) => !o)
         }}
       >
-        {value || '—'}
+        {value || emptyLabel || '—'}
       </button>
       {open ? (
         <div className="stg-pick__panel">
@@ -118,23 +139,23 @@ export function TierModelPicker({
                 if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
                   e.preventDefault()
                   const step = e.key === 'ArrowDown' ? 1 : -1
-                  setActive((i) => Math.min(Math.max(i + step, 0), Math.max(shown.length - 1, 0)))
+                  setActive((i) => Math.min(Math.max(i + step, 0), Math.max(rows.length - 1, 0)))
                 } else if (e.key === 'Enter') {
                   e.preventDefault()
-                  const row = shown[active]
+                  const row = rows[active]
                   if (row) choose(row.id)
                 }
               }}
             />
           </div>
           <div id={listId} className="stg-pick__list" role="listbox" aria-label={label}>
-            {shown.map((o, i) => (
+            {rows.map((o, i) => (
               <button
                 key={o.id}
                 type="button"
                 role="option"
                 aria-selected={o.id === value}
-                title={modelOptionLabel(o)}
+                title={o.title}
                 className={cn('stg-pick__opt', i === active && 'is-active')}
                 onMouseEnter={() => setActive(i)}
                 onClick={() => choose(o.id)}
@@ -142,10 +163,10 @@ export function TierModelPicker({
                 <span className="stg-pick__check" aria-hidden>
                   {o.id === value ? <Check className="size-3" strokeWidth={2.5} /> : null}
                 </span>
-                {optionLabel(o)}
+                {o.label}
               </button>
             ))}
-            {shown.length === 0 && query.trim() ? (
+            {rows.length === 0 && query.trim() ? (
               <p className="stg-pick__empty">{t('settings.router.tier.searchEmpty')}</p>
             ) : null}
             {status ? <p className="stg-pick__empty">{status}</p> : null}

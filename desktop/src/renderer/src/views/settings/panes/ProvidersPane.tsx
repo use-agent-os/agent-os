@@ -48,6 +48,7 @@ import { ProviderLogo } from '../ProviderLogo'
 import { PendingRestartNotice } from '../PendingRestartNotice'
 import { useConfigSnapshot, withRevision } from '../use-snapshot'
 import { clearOnEscape, keepFocus, useArrivalFocus } from './focus'
+import { TierModelPicker } from './TierModelPicker'
 
 interface ConfigureResult {
   restartRequired?: boolean
@@ -835,22 +836,26 @@ export function ProviderForm({
           }
           align="start"
         >
-          <select
-            className="mac-select"
-            aria-label={t('settings.providers.model')}
+          <TierModelPicker
+            label={t('settings.providers.model')}
             value={draft.model}
+            options={options.map((o) => ({
+              id: o.id,
+              name: o.title,
+              custom: o.custom,
+              label: o.label,
+            }))}
+            optionLabel={(o) =>
+              o.custom && hasCatalog
+                ? `${o.label}  (${t('settings.providers.model.custom')})`
+                : o.label
+            }
+            optionTitle={(o) => o.name || undefined}
+            emptyLabel={t('settings.providers.model.none')}
+            status={null}
             disabled={disabled || (models.isPending && !hasCatalog)}
-            onChange={(e) => setDraft((d) => ({ ...d, model: e.target.value }))}
-          >
-            <option value="">{t('settings.providers.model.none')}</option>
-            {options.map((opt) => (
-              <option key={opt.id} value={opt.id} title={opt.title || undefined}>
-                {opt.custom && hasCatalog
-                  ? `${opt.label}  (${t('settings.providers.model.custom')})`
-                  : opt.label}
-              </option>
-            ))}
-          </select>
+            onChange={(model) => setDraft((d) => ({ ...d, model }))}
+          />
         </Row>
       ) : null}
 

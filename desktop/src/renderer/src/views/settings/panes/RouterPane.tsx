@@ -7,6 +7,7 @@ import {
   classifyRouterModels,
   configuredProvider,
   mergeModelOptions,
+  modelOptionLabel,
   offlineTierModels,
   TEXT_TIERS,
   type ModelListEntry,
@@ -445,6 +446,7 @@ function RouterForm({
                     value={row.model}
                     options={options}
                     optionLabel={tierOptionLabel}
+                    optionTitle={modelOptionLabel}
                     status={status}
                     disabled={disabled}
                     onChange={(model) => setTier(row.tier, { model })}
