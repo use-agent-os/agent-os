@@ -243,7 +243,8 @@ class SchedulerTimer:
     async def startup_catchup(self) -> None:
         """Called once at start to recover from downtime.
 
-        1. Clear stale RUNNING jobs -> reset to PENDING
+        1. Clear stale reservations: RUNNING -> PENDING, and any other row
+           that still holds a reservation token loses it (#4202)
         2. Collect missed (overdue) jobs
         3. First max_catchup: agent jobs are deferred by
            ``startup_agent_delay_seconds`` (their ``next_run_at`` is moved, so
@@ -253,16 +254,28 @@ class SchedulerTimer:
         """
         now = self._clock.wall()
 
-        # Step 1: clear stale RUNNING jobs
-        stale = await self._store.list_by_status(JobStatus.RUNNING)
+        # Step 1: clear stale reservations. No run survives a restart, so a
+        # RUNNING row or a leftover token is an orphan; left alone, a token
+        # makes every later reservation fail as ``busy`` (#4202).
+        stale = await self._store.list_reserved_or_running()
         recovered_ids: set[str] = set()
         for job in stale:
-            recovered_ids.add(job.id)
-            job.status = JobStatus.PENDING
+            was_running = job.status == JobStatus.RUNNING
+            if was_running:
+                recovered_ids.add(job.id)
+                job.status = JobStatus.PENDING
             job.updated_at = now
             clear_reservation(job)
             await self._store.save(job)
-            logger.info("startup_reset_stale id=%s name=%s", job.id, job.name)
+            if was_running:
+                logger.info("startup_reset_stale id=%s name=%s", job.id, job.name)
+            else:
+                logger.info(
+                    "startup_cleared_orphan_reservation id=%s name=%s status=%s",
+                    job.id,
+                    job.name,
+                    job.status.value,
+                )
 
         # Step 2: collect missed jobs
         missed: list[CronJob] = []

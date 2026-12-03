@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+- **A stopped "Run now" no longer locks a cron job for good.** Cancelling a
+  manual run mid-way left its reservation on the job, so every later tick
+  skipped it as `busy` and no scheduled run fired again; a later edit could
+  also leave the job `pending` with that reservation, which a gateway restart
+  did not clear. A cancelled manual run is now recorded as `cancelled` and
+  releases the job (it is not counted as a failure), and startup clears any
+  reservation still left on a job, whatever its status
+  ([#4202](https://github.com/use-agent-os/agent-os/issues/4202)).
+
 ## [2026.12.3.post1] - 2026-12-03
 
 ## [2026.12.3] - 2026-12-03

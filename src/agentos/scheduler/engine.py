@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -19,6 +20,7 @@ from .types import (
     CronWakeMode,
     DeliveryConfig,
     JobExecution,
+    JobReservation,
     JobReservationRejected,
     ManualRunResult,
     ManualRunStatus,
@@ -28,6 +30,9 @@ from .types import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: ``error`` of the run record a cancelled manual run leaves (#4202).
+MANUAL_RUN_CANCELLED_ERROR = "cancelled"
 
 #: Default for ``[scheduler] startup_agent_delay_seconds``.
 DEFAULT_STARTUP_AGENT_DELAY_SECONDS = 120.0
@@ -263,11 +268,45 @@ class SchedulerEngine:
                 error=error,
                 current_status=getattr(job.status, "value", str(job.status)),
             )
-        exe = await execute_with_timeout(job, handler)
+        try:
+            exe = await execute_with_timeout(job, handler)
+        except asyncio.CancelledError:
+            # The caller went away mid-run. Without this the run is never
+            # recorded and the token stays on the row, so every later
+            # reservation of the job fails as ``busy`` (#4202).
+            await asyncio.shield(self._finalize_cancelled_manual_run(reservation))
+            raise
         await self._store.save_execution(exe)
         await apply_reserved_result(job.id, reservation.token, exe, self._store)
         await self._timer.publish_run_recorded(job.id, exe)
         return ManualRunResult(status=ManualRunStatus.ACCEPTED, execution=exe)
+
+    async def _finalize_cancelled_manual_run(self, reservation: JobReservation) -> None:
+        """Record a cancelled manual run and give its reservation back.
+
+        The job keeps its schedule and is not counted as failed: the run did
+        not fail, it was stopped.
+        """
+        job_id = reservation.job.id
+        execution = JobExecution(
+            job_id=job_id,
+            started_at=reservation.reserved_at,
+            finished_at=datetime.now(UTC),
+            success=False,
+            error=MANUAL_RUN_CANCELLED_ERROR,
+        )
+        try:
+            await self._store.save_execution(execution)
+        except Exception:
+            logger.exception("manual_run_cancel_record_failed id=%s", job_id)
+        try:
+            released = await self._store.release_reservation(job_id, reservation.token)
+        except Exception:
+            logger.exception("manual_run_cancel_release_failed id=%s", job_id)
+            return
+        logger.info("manual_run_cancelled id=%s released=%s", job_id, released)
+        if released:
+            await self._timer.publish_run_recorded(job_id, execution)
 
     # ------------------------------------------------------------------
     # Query — delegates to ops

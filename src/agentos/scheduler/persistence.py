@@ -996,6 +996,22 @@ class JobStore:
             rows = await cur.fetchall()
             return [_row_to_job(r) for r in rows]
 
+    async def list_reserved_or_running(self) -> list[CronJob]:
+        """Return jobs that are ``running`` or still hold a reservation token.
+
+        Startup recovery reads this: no run survives a restart, so every such
+        row is an orphan. A token can outlive the ``running`` status, because
+        ``update``/``pause``/``resume`` save with ``write_reservation=False``
+        (#4202).
+        """
+        async with self._db().execute(
+            "SELECT * FROM scheduler_jobs WHERE status = ? OR reservation_token != '' "
+            "ORDER BY created_at",
+            (JobStatus.RUNNING.value,),
+        ) as cur:
+            rows = await cur.fetchall()
+            return [_row_to_job(r) for r in rows]
+
     async def list_by_status(self, status: JobStatus) -> list[CronJob]:
         """Return all jobs with the given status (e.g. RUNNING for startup cleanup)."""
         async with self._db().execute(
