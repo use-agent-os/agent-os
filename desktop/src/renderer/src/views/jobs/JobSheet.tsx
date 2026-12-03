@@ -19,8 +19,11 @@ import {
 import { Button } from '~/components/ui/button'
 import { Switch } from '~/components/ui/switch'
 import { t, type MessageKey } from '~/i18n'
+import { useAgents } from '~/stores/projects'
 import { useSessions } from '~/stores/sessions'
+import { DEFAULT_AGENT } from '~/views/chat/home-targets'
 import {
+  agentChoices,
   DEFAULT_NATURAL,
   localTimeZone,
   naturalToCron,
@@ -89,6 +92,7 @@ export function JobSheet({
   const [builder, setBuilder] = useState<BuilderState>(() => seedBuilder(form, isEdit))
   const [error, setError] = useState<string | null>(null)
   const titleId = useId()
+  const agentOptions = agentChoices(useAgents(), form.agentId)
 
   function patch(next: Partial<CronForm>) {
     setForm((f) => ({ ...f, ...next }))
@@ -455,17 +459,19 @@ export function JobSheet({
                   {t('jobs.task.agent')}
                 </label>
                 <div className="mac-field">
-                  <input
+                  <select
                     id={`${titleId}-agent`}
-                    className="mac-input"
-                    data-mono="true"
-                    type="text"
-                    autoComplete="off"
-                    spellCheck={false}
-                    placeholder="main"
-                    value={form.agentId}
+                    className="mac-select"
+                    aria-label={t('jobs.task.agent')}
+                    value={form.agentId.trim() || DEFAULT_AGENT}
                     onChange={(e) => patch({ agentId: e.target.value })}
-                  />
+                  >
+                    {agentOptions.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.label}
+                      </option>
+                    ))}
+                  </select>
                   <span className="mac-help">{t('jobs.advanced.agent.help')}</span>
                 </div>
               </div>
