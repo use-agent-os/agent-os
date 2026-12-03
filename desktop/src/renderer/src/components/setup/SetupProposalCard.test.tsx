@@ -1,15 +1,32 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  act,
+  fireEvent,
+  render as rtlRender,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import type { ReactElement, ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RpcContext } from '@/app/providers'
 import { noteOperatorHello, useOperatorStanding } from '@/lib/operator-standing'
 import { useSetupProposals, type SetupProposal } from '@/lib/setup-proposals-store'
 import type { WsRpcClient } from '@/lib/ws-rpc'
+import { useConnection } from '@/stores/connection'
 import { makeProposal, NOW } from '@/test/setup-proposals'
 import { SetupProposalCard } from './SetupProposalCard'
 import { SetupProposalDock } from './SetupProposalDock'
 
 type Call = { method: string; params: Record<string, unknown> }
+
+/** The restart row reads the gateway's `status` through react-query. */
+let queryClient = new QueryClient()
+function Queries({ children }: { children: ReactNode }) {
+  return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+}
+const render = (ui: ReactElement) => rtlRender(ui, { wrapper: Queries })
 
 function fakeRpc(answers: Record<string, unknown | (() => unknown)> = {}) {
   const calls: Call[] = []
@@ -48,6 +65,8 @@ function mount(proposal: SetupProposal, rpc = fakeRpc()) {
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'], now: NOW })
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  useConnection.setState({ state: 'disconnected' })
   useSetupProposals.getState().reset()
   useOperatorStanding.setState({
     known: false,
@@ -338,6 +357,29 @@ describe('desktop applied card', () => {
     mount(applied({ result: { restartRequired: true } }), rpc)
     await userEvent.click(screen.getByRole('button', { name: 'Restart now' }))
     expect(rpc.calls.map((c) => c.method)).toContain('gateway.restart')
+  })
+
+  it('says the gateway restarted, not Restart now, once it booted after the change', async () => {
+    standing(true)
+    useConnection.setState({ state: 'connected' })
+    // Booted 30s ago; the change was applied a minute ago.
+    const rpc = fakeRpc({ status: { version: 'x', uptime_ms: 30_000 } })
+    mount(applied({ decidedAt: NOW - 60_000, result: { restartRequired: true } }), rpc)
+    expect(await screen.findByText('Gateway restarted')).toBeInTheDocument()
+    expect(screen.getByText('The changes are in effect.')).toBeInTheDocument()
+    expect(screen.queryByText('Restart required')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull()
+  })
+
+  it('still offers the restart while the gateway has not booted since the change', async () => {
+    standing(true)
+    useConnection.setState({ state: 'connected' })
+    // Up for an hour; the change was applied a minute ago.
+    const rpc = fakeRpc({ status: { version: 'x', uptime_ms: 3_600_000 } })
+    mount(applied({ decidedAt: NOW - 60_000, result: { restartRequired: true } }), rpc)
+    await waitFor(() => expect(rpc.calls.map((c) => c.method)).toContain('status'))
+    expect(screen.getByRole('button', { name: 'Restart now' })).toBeEnabled()
+    expect(screen.queryByText('Gateway restarted')).toBeNull()
   })
 
   it('undoes through the gateway and then reads as undone with the kept workspaces', async () => {

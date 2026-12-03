@@ -44,6 +44,7 @@ import {
   type CodeChannel,
 } from '@/lib/setup-sync'
 import { useNow } from '@/lib/useNow'
+import { useGatewayStatus } from '~/lib/use-gateway-status'
 import { Button } from '~/components/ui/button'
 import { t, type MessageKey } from '~/i18n'
 import { SubagentAvatar } from '~/views/session/SubagentAvatar'
@@ -508,7 +509,9 @@ function Result({
         </p>
       ) : null}
       {view.state === 'applied' ? <p>{t('proposal.result.applied')}</p> : null}
-      {view.restartRequired ? <RestartRow sessionKey={sessionKey} /> : null}
+      {view.restartRequired ? (
+        <RestartRow sessionKey={sessionKey} appliedAt={proposal.decidedAt} />
+      ) : null}
       {view.state === 'denied' ? (
         <p>
           {t('proposal.result.denied')}{' '}
@@ -542,11 +545,43 @@ function Result({
   )
 }
 
-/** The gateway has to restart before an applied change takes effect: say so and offer it. */
-function RestartRow({ sessionKey }: { sessionKey: string | null }) {
+/**
+ * When the gateway last booted, in ms, from its `status` uptime (taken when the
+ * answer arrived), or null while that is not known yet.
+ */
+function useGatewayBootedAt(): number | null {
+  const status = useGatewayStatus()
+  const uptime = status.data?.uptime_ms
+  return typeof uptime === 'number' && uptime > 0 ? status.dataUpdatedAt - uptime : null
+}
+
+/**
+ * The gateway has to restart before an applied change takes effect: say so and
+ * offer it. Once the gateway has booted since the change was applied (from this
+ * button, Settings, or the agent), the restart is done: say that instead, so the
+ * button is not offered again when the card mounts anew after the reconnect.
+ */
+function RestartRow({
+  sessionKey,
+  appliedAt,
+}: {
+  sessionKey: string | null
+  appliedAt: number | null
+}) {
   const rpc = useRpc()
+  const bootedAt = useGatewayBootedAt()
   const [restart, setRestart] = useState<'idle' | 'busy' | 'done'>('idle')
   const [error, setError] = useState<string | null>(null)
+  if (appliedAt !== null && bootedAt !== null && bootedAt > appliedAt) {
+    return (
+      <div className="sp__restart" role="status" data-state="restarted">
+        <div>
+          <p className="sp__strong">{t('proposal.result.restarted')}</p>
+          <p className="sp__muted">{t('proposal.result.restarted.body')}</p>
+        </div>
+      </div>
+    )
+  }
   const go = async () => {
     setRestart('busy')
     setError(null)
@@ -640,9 +675,8 @@ function AppliedCard({ proposal }: { proposal: SetupProposal }) {
   const origin = autoApplied(proposal)?.origin ?? null
   const kept = keptWorkspaces(isUndo ? proposal : (revert ?? proposal))
   // Once undone, the restart that matters is the undo's, not the original change's.
-  const restartNeeded =
-    (undone && !isUndo ? revert?.result?.restartRequired : proposal.result?.restartRequired) ===
-    true
+  const restartFor = undone && !isUndo ? revert : proposal
+  const restartNeeded = restartFor?.result?.restartRequired === true
 
   useEffect(() => {
     if (proposal.revertedBy) void ensureProposal(rpc, proposal.revertedBy)
@@ -705,7 +739,12 @@ function AppliedCard({ proposal }: { proposal: SetupProposal }) {
         )}
       </section>
 
-      {restartNeeded ? <RestartRow sessionKey={proposal.requester.sessionKey} /> : null}
+      {restartNeeded ? (
+        <RestartRow
+          sessionKey={proposal.requester.sessionKey}
+          appliedAt={restartFor?.decidedAt ?? null}
+        />
+      ) : null}
 
       {undone ? (
         <div className="sp__result" data-state="undone">
