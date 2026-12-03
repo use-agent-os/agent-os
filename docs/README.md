@@ -22,6 +22,10 @@ root release README with task-oriented guides.
 8. [`sessions.md`](sessions.md) - session continuity, export, resume, abort,
    cleanup, and projects (session groups with shared knowledge).
 9. [`glossary.md`](glossary.md) - user-facing terminology.
+10. [`agentos-vs-openclaw-vs-hermes.md`](agentos-vs-openclaw-vs-hermes.md) - how
+    AgentOS compares with OpenClaw and Hermes Agent, including where each wins.
+11. [`migrate-from-openclaw.md`](migrate-from-openclaw.md) - move an existing
+    OpenClaw home into AgentOS.
 
 ## Feature Guides
 
