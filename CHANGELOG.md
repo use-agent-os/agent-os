@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.4] - 2026-12-04
+
 ### Fixed
 - **A stopped "Run now" no longer locks a cron job for good.** Cancelling a
   manual run mid-way left its reservation on the job, so every later tick
