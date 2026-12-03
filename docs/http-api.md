@@ -447,12 +447,15 @@ the API's route too, unattended, and also records `api` as who asked.
   operator's chats, an owner DM, a channel or another agent's sessions.
 - **Subagents** of another agent only where the agent's own
   `subagents.allow_agents` names it; every subagent keeps the same ceiling.
-- **No cron jobs and no ACP harnesses.** The `cron` and `acp` tools are not
-  offered, and `sessions_spawn(runtime="acp")` is refused, whatever `[acp]`
-  says. A cron job would run later outside these limits (in the operator's
-  main session, delivering to the operator's channels), and a harness runs
-  on the host with its own shell and file tools. Existing jobs cannot be
-  listed, cloned, run or changed from here.
+- **No cron jobs, ACP harnesses, or gateway control.** The `cron`, `acp`, and
+  `gateway` tools are not offered, and `sessions_spawn(runtime="acp")` is
+  refused, whatever `[acp]` says. A cron job would run later outside these
+  limits (in the operator's main session, delivering to the operator's
+  channels), a harness runs on the host with its own shell and file tools, and
+  the `gateway` tool could restart the gateway (when
+  `[gateway_control] chat_restart` is on) or read configuration with
+  `config_get`. Existing jobs cannot be listed, cloned, run or changed from
+  here.
 - **Artifacts** are delivered without local paths in the reply.
 - Approvals, setup and config changes, and trades still wait for you in the
   console or the desktop app, as they do for an agent. The turn runs

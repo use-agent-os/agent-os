@@ -1958,6 +1958,9 @@ chat_restart = false   # /restart from paired channels and the agent's gateway t
   connection bound to an agent, and the agent's own `gateway` tool are refused
   unless `chat_restart` is `true`. Any paired sender may restart once it is;
   there is no owner or admin tier.
+- An OpenAI-compatible API turn and the work it starts never get the `gateway`
+  tool, whatever `chat_restart` says: neither `restart` nor `config_get` is
+  available there.
 
 `chat_restart` defaults to `false`. Changing it requires one restart of the
 gateway (`agentos gateway restart`, or `/restart` from the web console), after

@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+- **The `gateway` tool is not offered to OpenAI-compatible API turns.** An API
+  turn, a throwaway turn, a wake, or a subagent it started cannot restart the
+  gateway or read configuration with `config_get`, even when
+  `[gateway_control] chat_restart = true`. It joins `cron` and `acp` in the API
+  authority ceiling, and restored pre-upgrade API saved work regains the
+  current API deny set ([#4164](https://github.com/use-agent-os/agent-os/issues/4164), #4185).
+
 ## [2026.12.2.post1] - 2026-12-02
 
 ### Added
