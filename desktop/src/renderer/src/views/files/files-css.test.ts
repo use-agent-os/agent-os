@@ -16,6 +16,13 @@ function rule(selector: string): string {
 }
 
 describe('files.css', () => {
+  it('spans a state screen across both columns of a wide tab', () => {
+    // At 640 px and up the tab is two columns (outline | file). A state
+    // screen is its only child: without this it took the outline's 220–288 px
+    // column and "Gateway off" sat at the left of the expanded sheet.
+    expect(rule('.files > .wsp-state')).toMatch(/grid-column:\s*1 \/ -1/)
+  })
+
   it('rings a Markdown table or code block that takes focus like every other box', () => {
     for (const selector of ['.files-md__table:focus-visible', '.files-md pre:focus-visible']) {
       const block = rule(selector)

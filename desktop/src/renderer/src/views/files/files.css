@@ -19,6 +19,12 @@
   min-height: 0;
   flex: 1;
 }
+/* A state screen (gateway off, outdated, failed, missing, empty) is the
+   tab's only child: it spans both columns of a wide tab, or it would sit in
+   the outline's narrow column at the left of an expanded sheet. */
+.files > .wsp-state {
+  grid-column: 1 / -1;
+}
 
 /* ── One pane or two ──────────────────────────────────────────────────────── */
 
