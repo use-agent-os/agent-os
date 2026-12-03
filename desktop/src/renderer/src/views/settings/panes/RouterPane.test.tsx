@@ -62,7 +62,7 @@ beforeEach(() => {
   rpcCall.mockReset()
   rpcCall.mockImplementation(async (method: string) => {
     if (method === 'config.snapshot') return SNAPSHOT
-    if (method === 'models.list') return [{ id: 'fast-1' }, { id: 'mid-1' }]
+    if (method === 'models.list') return [{ id: 'fast-1' }, { id: 'mid-1' }, { id: 'big-9' }]
     if (method === 'config.patch') return { restartRequired: false }
     return {}
   })
@@ -125,5 +125,35 @@ describe('RouterPane · one save bar for the page', () => {
     const bar = screen.getByRole('region', { name: 'Unsaved changes' })
     fireEvent.click(within(bar).getByRole('button', { name: 'Revert' }))
     expect(useDraftStore.getState().drafts).toEqual({})
+  })
+})
+
+describe('RouterPane · tier model search', () => {
+  it('opens with a focused search, filters live, and picks the match', async () => {
+    renderPane()
+    fireEvent.click(await screen.findByRole('button', { name: 'c0 Model' }))
+    const search = screen.getByRole('combobox', { name: 'Search models' })
+    await waitFor(() => expect(search).toHaveFocus())
+
+    fireEvent.change(search, { target: { value: 'BIG' } })
+    const options = within(screen.getByRole('listbox')).getAllByRole('option')
+    expect(options).toHaveLength(1)
+    fireEvent.click(options[0]!)
+
+    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(screen.getByRole('button', { name: 'c0 Model' })).toHaveTextContent('big-9')
+    expect(screen.getByRole('region', { name: 'Unsaved changes' })).toBeInTheDocument()
+  })
+
+  it('says so when nothing matches, and Escape closes without a change', async () => {
+    renderPane()
+    fireEvent.click(await screen.findByRole('button', { name: 'c0 Model' }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'Search models' }), {
+      target: { value: 'zzz' },
+    })
+    expect(screen.getByText('No models match your search')).toBeInTheDocument()
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(screen.queryByRole('region', { name: 'Unsaved changes' })).toBeNull()
   })
 })
