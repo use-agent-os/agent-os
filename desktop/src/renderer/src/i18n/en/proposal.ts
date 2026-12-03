@@ -103,6 +103,8 @@ export const proposal = {
   'proposal.result.restart.busy': 'Restarting…',
   'proposal.result.restart.done': 'Restart requested',
   'proposal.result.restart.failed': 'Could not restart: {message}',
+  'proposal.result.restarted': 'Gateway restarted',
+  'proposal.result.restarted.body': 'The changes are in effect.',
   'proposal.result.denied': 'Denied.',
   'proposal.result.denied.reason': 'Reason: {reason}',
   'proposal.result.failed': 'Not applied. Nothing was written.',
