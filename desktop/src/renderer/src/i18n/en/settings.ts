@@ -411,6 +411,8 @@ export const settings = {
   'settings.router.tier.rung': 'Tier',
   'settings.router.tier.model': 'Model',
   'settings.router.tier.thinking': 'Thinking',
+  'settings.router.tier.search': 'Search models',
+  'settings.router.tier.searchEmpty': 'No models match your search',
   'settings.router.tier.modelsLoading': 'Loading the provider’s models…',
   'settings.router.tier.modelsFailed': 'Couldn’t load the provider’s models',
   'settings.router.tier.thinking.inherit': 'Model default',

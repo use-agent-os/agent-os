@@ -7,7 +7,6 @@ import {
   classifyRouterModels,
   configuredProvider,
   mergeModelOptions,
-  modelOptionLabel,
   offlineTierModels,
   TEXT_TIERS,
   type ModelListEntry,
@@ -34,6 +33,7 @@ import { Card, Choices, Disclosure, Head, Notice, Pill, Row } from '../parts'
 import { PendingRestartNotice } from '../PendingRestartNotice'
 import { useConfigSnapshot, withRevision } from '../use-snapshot'
 import { keepFocus, useArrivalFocus } from './focus'
+import { TierModelPicker } from './TierModelPicker'
 
 interface PatchResult {
   restartRequired?: boolean
@@ -416,7 +416,6 @@ function RouterForm({
             const isImage = row.tier === 'image_model'
             const options = isImage ? visionOptions : textOptions
             const status = listStatus(isImage ? visionQuery : textQuery)
-            const known = options.some((o) => o.id === row.model)
             const isDefault = !isImage && row.tier === draft.defaultTier
             return (
               <div key={row.tier} className="stg-tier" role="listitem" data-default={isDefault}>
@@ -441,25 +440,15 @@ function RouterForm({
                   ) : null}
                 </div>
                 <div className="stg-tier__model">
-                  <select
-                    className="mac-select"
-                    aria-label={`${row.tier} ${t('settings.router.tier.model')}`}
+                  <TierModelPicker
+                    label={`${row.tier} ${t('settings.router.tier.model')}`}
                     value={row.model}
+                    options={options}
+                    optionLabel={tierOptionLabel}
+                    status={status}
                     disabled={disabled}
-                    onChange={(e) => setTier(row.tier, { model: e.target.value })}
-                  >
-                    {!known && row.model ? <option value={row.model}>{row.model}</option> : null}
-                    {options.map((o) => (
-                      <option key={o.id} value={o.id} title={modelOptionLabel(o)}>
-                        {tierOptionLabel(o)}
-                      </option>
-                    ))}
-                    {status ? (
-                      <option value="" disabled>
-                        {status}
-                      </option>
-                    ) : null}
-                  </select>
+                    onChange={(model) => setTier(row.tier, { model })}
+                  />
                   {row.description ? (
                     <span className="stg-tier__desc">{row.description}</span>
                   ) : null}
