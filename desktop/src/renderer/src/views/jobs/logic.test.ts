@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RawJob } from '@/views/cron/logic'
 import {
+  agentChoices,
   clockLabel,
   countdown,
   cronToNatural,
@@ -271,5 +272,25 @@ describe('clock-dependent defaults', () => {
     expect(countdown(NOW + 60_000)).toBe('in 1m 0s')
     const at = new Date(NOW + 3_600_000).toISOString()
     expect(describeSchedule(job({ scheduleKind: 'at', scheduleRaw: at }))).toMatch(/^Once, Today /)
+  })
+})
+
+describe('agentChoices', () => {
+  it('labels registry agents by name, falling back to the id', () => {
+    expect(agentChoices([{ id: 'main', name: 'Main' }, { id: 'ops' }], 'main')).toEqual([
+      { id: 'main', label: 'Main' },
+      { id: 'ops', label: 'ops' },
+    ])
+  })
+
+  it('keeps main and an unlisted current agent so the value is not lost', () => {
+    expect(agentChoices([], 'gone')).toEqual([
+      { id: 'main', label: 'main' },
+      { id: 'gone', label: 'gone' },
+    ])
+    expect(agentChoices([{ id: 'ops', name: 'Ops' }, { name: 'no id' }], '')).toEqual([
+      { id: 'ops', label: 'Ops' },
+      { id: 'main', label: 'main' },
+    ])
   })
 })

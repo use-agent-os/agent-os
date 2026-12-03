@@ -14,6 +14,8 @@ import {
   type RawJob,
   type RawRun,
 } from '@/views/cron/logic'
+import type { AgentEntry } from '@/views/sessions/logic'
+import { DEFAULT_AGENT } from '~/views/chat/home-targets'
 
 // ── Health ──────────────────────────────────────────────────────────────────
 
@@ -407,6 +409,24 @@ export function seedBuilder(form: CronForm, isEdit: boolean): BuilderState {
     interval: secondsToInterval(Number(form.every)),
     atLocal: form.at ? isoToLocalInput(form.at) : '',
   }
+}
+
+// ── Agent ───────────────────────────────────────────────────────────────────
+
+/**
+ * The choices for a job's agent picker: the registry's agents, plus the
+ * default and the job's current agent when the registry does not list them
+ * (not loaded yet, or a stale id) so the saved value is never lost.
+ */
+export function agentChoices(
+  agents: readonly AgentEntry[],
+  current: string,
+): Array<{ id: string; label: string }> {
+  const choices = agents.flatMap((a) => (a.id ? [{ id: a.id, label: a.name || a.id }] : []))
+  for (const id of [DEFAULT_AGENT, current.trim()]) {
+    if (id && !choices.some((c) => c.id === id)) choices.push({ id, label: id })
+  }
+  return choices
 }
 
 // ── Run history ─────────────────────────────────────────────────────────────
