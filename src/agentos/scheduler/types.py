@@ -278,6 +278,9 @@ class ManualRunResult:
     error: str | None = None
     current_status: str = ""
     backoff_until: datetime | None = None
+    #: When the run was reserved; set on an accepted run started without
+    #: waiting for it (``execution`` is ``None`` then).
+    reserved_at: datetime | None = None
 
     @property
     def success(self) -> bool:
@@ -291,7 +294,7 @@ class ManualRunResult:
 
     @property
     def started_at(self) -> datetime | None:
-        return self.execution.started_at if self.execution else None
+        return self.execution.started_at if self.execution else self.reserved_at
 
     @property
     def finished_at(self) -> datetime | None:

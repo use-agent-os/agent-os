@@ -1326,7 +1326,11 @@ def cron_run(
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation prompt"),
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON"),
 ) -> None:
-    """Run a scheduled cron job now."""
+    """Start a scheduled cron job now.
+
+    Returns once the run has started; the run keeps going on the gateway.
+    Follow it with ``agentos cron runs <id>`` and ``agentos cron output <id>``.
+    """
 
     confirm_or_exit(
         f"Run cron job {job_id!r} now? This may post into a live session or channel.",
@@ -1340,6 +1344,14 @@ def cron_run(
     payload = run_gateway_sync(_run, json_output=json_output)
     _emit_success(payload, json_output=json_output, title="Cron run result")
     _exit_on_manual_run_failure(payload, json_output=json_output)
+    if not json_output and isinstance(payload, dict) and payload.get("started"):
+        # The gateway answers once the run is under way, not when it ends
+        # (#4204), so say where its outcome will show up.
+        typer.echo(
+            f"Run started in the background. Follow it with "
+            f"`agentos cron runs {job_id}`; read its output with "
+            f"`agentos cron output {job_id}`."
+        )
 
 
 def _exit_on_manual_run_failure(payload: Any, *, json_output: bool) -> None:

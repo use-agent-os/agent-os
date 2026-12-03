@@ -15,6 +15,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   releases the job (it is not counted as a failure), and startup clears any
   reservation still left on a job, whatever its status
   ([#4202](https://github.com/use-agent-os/agent-os/issues/4202)).
+- **Run now no longer ties up the app or CLI for the whole run.** A manual
+  cron run (Run now, `agentos cron run`) now answers as soon as the run has
+  started and keeps going on the gateway, so the app can list runs and start
+  others while it runs instead of timing out with `REQUEST_START_TIMEOUT`. The
+  run survives the client disconnecting; gateway shutdown and deleting the job
+  still stop it ([#4204](https://github.com/use-agent-os/agent-os/issues/4204)).
 
 ## [2026.12.3.post1] - 2026-12-03
 

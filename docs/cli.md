@@ -1836,7 +1836,7 @@ agentos config set session_access.visibility tree   # agents' session tools: all
 agentos cron list
 agentos cron add --every 1h --text "Summarize important updates" --name hourly-summary
 agentos cron status <job-id>
-agentos cron run <job-id> -y --json     # run now; may post into a live session; without -y it asks on a terminal, and exits 2 when stdin is not one
+agentos cron run <job-id> -y --json     # start a run now (returns once it has started); may post into a live session; without -y it asks on a terminal, and exits 2 when stdin is not one
 agentos cron remove <job-id> -y --json
 agentos cron runs <job-id>
 agentos cron output <job-id>
@@ -2088,6 +2088,14 @@ older one — run ids come from `agentos cron runs --json`). A `Delivery` of
 that reached no conversation — add `--session-key`. Jobs created from the Web UI
 or from a chat already carry their originating session, so their output shows up
 in that chat without any extra flag.
+
+`agentos cron run <job-id>` (and Run now in the apps) returns as soon as the
+run has started (`"status": "accepted", "started": true` with `jobId` and
+`startedAt`); the run keeps going on the gateway even if the CLI or app
+disconnects. Its exit code only says whether the run started: a missing job
+exits 2, a busy, disabled or blocked one exits 1. The run's outcome shows up
+in `agentos cron runs <job-id>` and `agentos cron output <job-id>` once it
+finishes.
 
 Add `--script` to an `--job-kind agent_turn` job instead and it becomes a
 pre-run collector: its stdout is handed to the agent as context, and a tick

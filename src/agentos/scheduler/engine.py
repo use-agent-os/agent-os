@@ -222,8 +222,19 @@ class SchedulerEngine:
         """Alias for delete_job (used by the Control tool module)."""
         return await self.delete_job(job_id)
 
-    async def run_job_now(self, job_id: str) -> ManualRunResult:
-        """Trigger immediate execution of a job."""
+    async def run_job_now(self, job_id: str, *, wait: bool = True) -> ManualRunResult:
+        """Trigger immediate execution of a job.
+
+        The run executes in a background task the scheduler owns (tracked by
+        the timer, so gateway shutdown and job deletion cancel it), never in
+        the caller's task: a caller that goes away -- an RPC client that
+        disconnects, a cancelled agent turn -- does not stop it. With ``wait``
+        (the default) this awaits the run and returns its execution. With
+        ``wait=False`` it returns ``ACCEPTED`` as soon as the run is reserved
+        and started, without an execution; ``cron.run`` does this so a long
+        run does not hold the client's connection (#4204). Rejections (not
+        found, busy, disabled, no handler) are returned either way.
+        """
         job = await self._ops.get(job_id)
         if job is None:
             return ManualRunResult(
@@ -268,18 +279,39 @@ class SchedulerEngine:
                 error=error,
                 current_status=getattr(job.status, "value", str(job.status)),
             )
+        task = asyncio.create_task(
+            self._run_reserved_manual(job, handler, reservation),
+            name=f"cron-manual-run:{job.id}",
+        )
+        self._timer.track_manual_run(job.id, task)
+        if not wait:
+            return ManualRunResult(
+                status=ManualRunStatus.ACCEPTED,
+                reserved_at=reservation.reserved_at,
+            )
+        exe = await asyncio.shield(task)
+        return ManualRunResult(status=ManualRunStatus.ACCEPTED, execution=exe)
+
+    async def _run_reserved_manual(
+        self,
+        job: CronJob,
+        handler: HandlerFn,
+        reservation: JobReservation,
+    ) -> JobExecution:
+        """Execute a reserved manual run, record it and release the job."""
         try:
             exe = await execute_with_timeout(job, handler)
         except asyncio.CancelledError:
-            # The caller went away mid-run. Without this the run is never
-            # recorded and the token stays on the row, so every later
-            # reservation of the job fails as ``busy`` (#4202).
+            # The run was stopped mid-way (gateway shutdown, job deletion).
+            # Without this the run is never recorded and the token stays on
+            # the row, so every later reservation of the job fails as
+            # ``busy`` (#4202).
             await asyncio.shield(self._finalize_cancelled_manual_run(reservation))
             raise
         await self._store.save_execution(exe)
         await apply_reserved_result(job.id, reservation.token, exe, self._store)
         await self._timer.publish_run_recorded(job.id, exe)
-        return ManualRunResult(status=ManualRunStatus.ACCEPTED, execution=exe)
+        return exe
 
     async def _finalize_cancelled_manual_run(self, reservation: JobReservation) -> None:
         """Record a cancelled manual run and give its reservation back.

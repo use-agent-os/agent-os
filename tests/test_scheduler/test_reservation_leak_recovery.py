@@ -58,14 +58,15 @@ async def test_cancelled_manual_run_records_the_run_and_releases_the_job() -> No
 
         engine._timer._handlers["agent_run"] = handler
 
-        run = asyncio.create_task(engine.run_job_now(_JOB_ID))
+        # A manual run belongs to the scheduler, not its caller (#4204), so it
+        # is cancelled by stopping the scheduler (gateway shutdown).
+        accepted = await engine.run_job_now(_JOB_ID, wait=False)
+        assert accepted.status is ManualRunStatus.ACCEPTED
         await started.wait()
         held = await store.get(_JOB_ID)
         assert held is not None and held.reservation_token
 
-        run.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await run
+        await engine.stop()
 
         job = await store.get(_JOB_ID)
         assert job is not None
