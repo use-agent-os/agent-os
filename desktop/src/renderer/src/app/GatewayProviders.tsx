@@ -11,6 +11,7 @@ import { startSetupSync } from '@/lib/setup-sync'
 import { approvalMonitor } from '@/services/approval-monitor'
 import { useConnection } from '@/stores/connection'
 import { useTheme as useWebTheme } from '@/stores/theme'
+import { clearGatewayLists } from '~/app/gateway-cache'
 import { ApprovalDialog } from '~/components/approval/ApprovalDialog'
 import { desktopApi } from '~/lib/desktop-api'
 import { useGateway } from '~/stores/gateway'
@@ -89,6 +90,9 @@ export function GatewayProviders({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (gatewayState !== 'running' || !gatewayUrl) {
       rpc.disconnect()
+      // Stopping, stopped or failed: the sidebar empties now, not whenever a
+      // gateway next answers.
+      clearGatewayLists(queryClient)
       return
     }
     window.__AGENTOS_ENV__ = { apiOrigin: gatewayUrl, controlBase: CONTROL_BASE }
