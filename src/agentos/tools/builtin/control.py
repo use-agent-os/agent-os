@@ -400,6 +400,38 @@ def _owner_dm_elevation_cap() -> str | None:
     )
 
 
+def _check_console_turn_elevation(ctx: Any, tool_policy: Any) -> None:
+    """Refuse a job mode above the one the console turn asking for it runs at.
+
+    The turn is yours, but the tool call is the model's: a session in Ask must
+    not schedule an Auto job, nor one in Auto a Bypass job, and so act through
+    the job on what it would have had to ask you about. You give a job a
+    higher mode yourself (``agentos cron add --mode``, or the job editor).
+    """
+    from agentos.permissions import cron_tool_policy_elevated
+    from agentos.tools.authority import context_elevated
+
+    if ctx is None:
+        return
+    requested = cron_tool_policy_elevated(tool_policy)
+    if requested is None:
+        return
+    own = context_elevated(ctx)
+    if own is None:
+        # The sandboxed posture has no permission mode: a job's mode is then a
+        # grant of its own, as it was before the modes.
+        return
+    if _ELEVATION_RANK.get(requested, 0) > _ELEVATION_RANK.get(own, 0):
+        from agentos.permission_modes import public_mode_name
+
+        raise SafeToolError(
+            f"a job cannot run at a higher permission mode "
+            f"({public_mode_name(requested)}) than this session "
+            f"({public_mode_name(own) or 'none'}). Give it that mode yourself: "
+            "agentos cron add/update --mode, or the job editor in the console."
+        )
+
+
 def _check_owner_dm_elevation(ctx: Any, tool_policy: Any) -> None:
     """Refuse a requested job elevation the caller may not give.
 
@@ -640,6 +672,18 @@ def _check_console_only_job(ctx: Any, job: Any, verb: str) -> None:
         if verb == "running":
             _check_chain_may_drive_grant(ctx, tool_policy, verb)
         return
+    elif (
+        cron_tool_policy_elevated(tool_policy)
+        and kind == AGENT_TURN_KIND
+        and _owner_dm_caller(ctx)
+        and not cron_tool_policy_delegation(tool_policy)
+        and not (isinstance(tool_policy, dict) and tool_policy.get("acp"))
+        and not _runs_above_owner_dm(tool_policy)
+    ):
+        # A console job whose only grant is a permission mode your direct message
+        # may run at itself (every new console job has one: the mode you had when
+        # you made it, never above Auto): yours to fire or delete from there.
+        return
     elif cron_tool_policy_elevated(tool_policy):
         what = "an elevated cron job"
     elif cron_tool_policy_delegation(tool_policy):
@@ -662,7 +706,7 @@ def _check_console_only_job(ctx: Any, job: Any, verb: str) -> None:
     )
 
 
-_ELEVATION_RANK = {"off": 0, "bypass": 1, "full": 2}
+_ELEVATION_RANK = {"off": 0, "on": 1, "bypass": 2, "full": 3}
 
 
 def _runs_above_owner_dm(tool_policy: Any) -> bool:
@@ -736,6 +780,26 @@ def _policy_globs(tool_policy: dict[str, Any]) -> list[str]:
         raw = tool_policy.get(key) or []
         globs.extend(str(item) for item in ([raw] if isinstance(raw, str) else raw))
     return list(dict.fromkeys(globs))
+
+
+def _owner_mode_job_policy(tool_policy: Any, ctx: Any) -> Any:
+    """The policy of an agent_turn job you create at the console without naming a mode.
+
+    It runs at the permission mode the session has now, never above Auto
+    (``permissions.default_cron_elevation``). A policy that already says
+    ``elevated`` (a mode, or ``off``) is left as it is.
+    """
+    from agentos.permissions import default_cron_elevation
+    from agentos.tools.authority import context_elevated
+
+    if isinstance(tool_policy, dict) and "elevated" in tool_policy:
+        return tool_policy
+    mode = default_cron_elevation(context_elevated(ctx)) if ctx is not None else None
+    if mode is None:
+        return tool_policy
+    policy = dict(tool_policy) if isinstance(tool_policy, dict) else {}
+    policy["elevated"] = mode
+    return policy
 
 
 def _creator_authority_policy(tool_policy: Any, ctx: Any) -> dict[str, Any]:
@@ -1827,6 +1891,8 @@ async def cron(
     if cron_tool_policy_elevated(tool_policy):
         if not _operator_caller(ctx):
             _check_owner_dm_elevation(ctx, tool_policy)
+        else:
+            _check_console_turn_elevation(ctx, tool_policy)
     # Delegation lets an unattended job start work on other sessions, and on
     # other agents the operator listed for it: the same operator decision, which
     # your own direct message may make as well.
@@ -2012,6 +2078,8 @@ async def cron(
                 )
             if cron_tool_policy_elevated(tool_policy) and not _operator_caller(ctx):
                 _check_owner_dm_elevation(ctx, tool_policy)
+            elif cron_tool_policy_elevated(tool_policy):
+                _check_console_turn_elevation(ctx, tool_policy)
             if (
                 cron_tool_policy_delegation(tool_policy)
                 and not _owner_caller(ctx)
@@ -2288,6 +2356,8 @@ async def cron(
                 tool_policy = _console_chain_job_policy(tool_policy, ctx)
             elif _delegating_caller(ctx):
                 tool_policy = _creator_authority_policy(tool_policy, ctx)
+            elif _operator_caller(ctx):
+                tool_policy = _owner_mode_job_policy(tool_policy, ctx)
         effective_tz = (schedule_tz or tz or "").strip()
         # A clone that was given a new prompt is a different job and gets a name
         # from it; one that was not keeps the source's name so the pair reads as

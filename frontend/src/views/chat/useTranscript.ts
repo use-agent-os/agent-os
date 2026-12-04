@@ -13,7 +13,7 @@ import {
   hydrateTicketSources,
   type TicketResolver,
 } from '@/lib/artifact-tickets'
-import { useApprovals } from '@/services/approval-monitor'
+import { permissionSourceHint } from '@/services/approval-monitor'
 import { useTheme } from '@/stores/theme'
 import { chatMarkdown } from './markdown'
 import { createAcpMounter, type AcpMounter, type AcpOpenSession } from './transcript/acp'
@@ -1432,8 +1432,8 @@ export function useTranscript(opts: {
       // `attachments` (staged → file_uuid, else inline base64) + `inputProvenance`
       // for a normalization-generated attachment.
       const params: Record<string, unknown> = { message: providerText, sessionKey }
-      const elevatedMode = useApprovals.getState().elevatedMode
-      if (elevatedMode) params._source = { elevated: elevatedMode }
+      const permission = permissionSourceHint()
+      if (permission) params._source = permission
       // the per-send session intent rides on the params.
       if (intent) params.intent = intent
       if (atts.length > 0) {

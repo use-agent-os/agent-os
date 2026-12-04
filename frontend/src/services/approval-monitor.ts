@@ -64,7 +64,64 @@ export interface ApprovalsResponse {
   denyPatterns?: unknown[]
 }
 
+/**
+ * The token a session's permission mode travels and is stored as inside the
+ * runtime (and in this browser's storage). It is NOT the name the user sees:
+ * `on` is Ask, `bypass` is Auto, `full` is Bypass permissions. Never show a
+ * token or put one on the wire: convert with `permissionModeOf` /
+ * `elevatedForPermissionMode` and send `permissionMode`.
+ */
 export type ElevatedMode = 'on' | 'bypass' | 'full' | ''
+
+/** The permission mode as every surface names it (`permissions.mode`). */
+export type PermissionMode = 'ask' | 'auto' | 'bypass'
+
+/** A session's or job's choice: one mode, or `default` to follow the setting. */
+export type PermissionChoice = PermissionMode | 'default'
+
+export const PERMISSION_MODES: readonly PermissionMode[] = ['ask', 'auto', 'bypass']
+export const PERMISSION_CHOICES: readonly PermissionChoice[] = ['default', ...PERMISSION_MODES]
+
+/** What the gateway uses when `permissions.mode` is unset. */
+export const DEFAULT_PERMISSION_MODE: PermissionMode = 'auto'
+
+const MODE_OF_TOKEN: Record<string, PermissionMode> = { on: 'ask', bypass: 'auto', full: 'bypass' }
+const TOKEN_OF_MODE: Record<PermissionMode, ElevatedMode> = {
+  ask: 'on',
+  auto: 'bypass',
+  bypass: 'full',
+}
+
+/** A public mode name, or '' for anything else. */
+export function normalizePermissionMode(value: unknown): PermissionMode | '' {
+  return value === 'ask' || value === 'auto' || value === 'bypass' ? value : ''
+}
+
+/** The public mode a stored token stands for; '' when there is none. */
+export function permissionModeOf(token: string | null | undefined): PermissionMode | '' {
+  return (token && MODE_OF_TOKEN[token]) || ''
+}
+
+/** The stored token for a public choice; '' for `default`. */
+export function elevatedForPermissionMode(choice: string | null | undefined): ElevatedMode {
+  const mode = normalizePermissionMode(choice)
+  return mode ? TOKEN_OF_MODE[mode] : ''
+}
+
+/**
+ * The owner's mode from a `permissions` config block: `mode` when set, else
+ * what an older config's `default_mode` stands for, else Auto. Mirrors
+ * `agentos.permission_modes.configured_mode`.
+ */
+export function configuredPermissionMode(
+  permissions: { mode?: unknown; default_mode?: unknown } | null | undefined,
+): PermissionMode {
+  const mode = normalizePermissionMode(permissions?.mode)
+  if (mode) return mode
+  const legacy = String(permissions?.default_mode ?? '')
+  if (legacy === 'off' || legacy === 'restricted') return 'ask'
+  return permissionModeOf(legacy) || DEFAULT_PERMISSION_MODE
+}
 
 /**
  * The slice of the WS-RPC client the monitor needs (WsRpcClient satisfies it).
@@ -215,6 +272,25 @@ export function setBrowserElevated(mode: string): ElevatedMode {
   // resolve (the concrete consumer that replaces the deferred CustomEvent).
   useApprovals.getState().setElevatedMode(normalized)
   return normalized
+}
+
+/** This browser's session choice under its public name. */
+export function browserPermissionChoice(): PermissionChoice {
+  return permissionModeOf(useApprovals.getState().elevatedMode) || 'default'
+}
+
+/** Store this browser's session choice (`default` clears it). */
+export function setBrowserPermissionChoice(choice: PermissionChoice): PermissionChoice {
+  return permissionModeOf(setBrowserElevated(elevatedForPermissionMode(choice))) || 'default'
+}
+
+/**
+ * The `_source` hint a chat send carries for this browser's session choice,
+ * or null when it follows the setting.
+ */
+export function permissionSourceHint(): { permissionMode: PermissionMode } | null {
+  const mode = permissionModeOf(useApprovals.getState().elevatedMode)
+  return mode ? { permissionMode: mode } : null
 }
 
 // derive the command line shown in the modal.
@@ -556,7 +632,7 @@ export class ApprovalMonitor {
       // `approved ? 'info' : 'warn'`; a bypass sets approved=true → 'info', and
       // the port maps info→toast.success. So bypass toasts success, not warning.
       if (elevatedMode) {
-        toast.success('Approval bypass enabled', { id: 'approval-outcome', duration: 2500 })
+        toast.success('Permission mode: Auto', { id: 'approval-outcome', duration: 2500 })
       } else if (approved) {
         toast.success('Approval granted', { id: 'approval-outcome', duration: 2500 })
       } else {

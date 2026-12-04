@@ -17,7 +17,11 @@ import {
 import { useRuntimeSignals } from '@/lib/runtime-signals'
 import { useAttentionInbox } from '@/lib/useAttentionInbox'
 import { SetupProposalCard } from '~/components/setup/SetupProposalCard'
-import { approvalMonitor, useApprovals, type ApprovalAction } from '@/services/approval-monitor'
+import {
+  approvalMonitor,
+  permissionSourceHint,
+  type ApprovalAction,
+} from '@/services/approval-monitor'
 import { useConnection } from '@/stores/connection'
 import { sessionPath } from '~/components/sidebar/SessionRow'
 import { Button } from '~/components/ui/button'
@@ -310,11 +314,12 @@ function QuestionRow({
   async function send() {
     if (!composed || sending) return
     setSending(true)
-    const elevated = useApprovals.getState().elevatedMode
+    // The session's permission mode, under its public name (`permissionMode`).
+    const source = permissionSourceHint()
     try {
       for (const sessionKey of sessions) {
         const params: Record<string, unknown> = { message: composed, sessionKey }
-        if (elevated) params._source = { elevated }
+        if (source) params._source = source
         await rpc.call('chat.send', params)
         usePendingQuestions.getState().clearSession(sessionKey)
       }

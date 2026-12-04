@@ -167,6 +167,11 @@ async def _exec_approval_resolve(params: dict | None) -> dict[str, Any]:
     elevated_mode = params.get("elevatedMode")
     if elevated_mode not in ("on", "bypass", "full"):
         elevated_mode = None
+    if params.get("permissionMode") in ("ask", "auto", "bypass"):
+        # The public name of the same thing: the mode the session switches to.
+        from agentos.permission_modes import elevation_from_public
+
+        elevated_mode = elevation_from_public(params.get("permissionMode"))
     queue = get_approval_queue()
     return approval_resolve_rpc_payload(
         queue,

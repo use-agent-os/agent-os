@@ -189,8 +189,53 @@ write-deny globs, so nothing later hands it a shell, or a path to write, its
 creator did not have (see
 [`tools-and-sandbox.md`](tools-and-sandbox.md#delegated-work-and-caller-authority)).
 
-Script jobs never take `--elevated` — elevation only means something for a job
-that runs an agent turn.
+Script jobs never take `--mode` (or the older `--elevated`): a permission mode
+only means something for a job that runs an agent turn.
+
+## Permission Mode of a Job
+
+An `agent_turn` job runs at a
+[permission mode](approvals-and-permissions.md#permission-modes) of its own:
+
+```sh
+agentos cron add --every 6h --job-kind agent_turn --mode auto --text "Check the build and fix what fails"
+agentos cron update <job-id> --mode ask
+agentos cron update <job-id> --no-elevated     # no mode: no shell, no file writes
+```
+
+| `--mode` | The job's run |
+| --- | --- |
+| `ask` | Every change asks you first. |
+| `auto` | Ordinary work runs; a command that cannot be undone or a secret file asks you. |
+| `bypass` | Nothing asks except moving money. |
+
+- **Default.** A new `agent_turn` job you create yourself (the console, the
+  CLI, RPC, or the `cron` tool in your own console or CLI session) without a
+  mode runs at your current mode, never above `auto`. `bypass` has to be asked
+  for by name.
+- **Asking.** Nobody is at the keyboard when a job fires. What the job's mode
+  asks about goes to the approval queue (the console, a push notification, your
+  own direct message) and the run waits for your answer, within the job's
+  `--timeout`.
+- **No mode.** A job stored without one (created before modes existed and never
+  given `--elevated`, pinned with `--no-elevated`, created from a chat channel,
+  or created while the sandboxed posture is on) has no shell and no file writes.
+- **Older flags.** `--elevated` and `--elevated-mode bypass` are `--mode auto`;
+  `--elevated-mode full` is `--mode bypass`. They cannot be combined with
+  `--mode`. `cron list` shows the mode by name in its Mode column. Stored
+  policies and the `elevated` field keep the older words: `on` is ask, `bypass`
+  is auto, `full` is bypass.
+  Where this page says a job is *elevated* or names `--elevated`, read "has a
+  mode" and `--mode`.
+- **RPC.** `cron.add` and `cron.update` accept `permissionMode`
+  (`ask` | `auto` | `bypass`), and job objects carry `permissionMode` (`null`
+  for a job with no mode). `default` (or empty) names no mode: on `cron.add` the
+  job gets your own, never above `auto`; on `cron.update` a job that has a mode
+  is set back to that, and a job without one (a chat made it, or you pinned it
+  off) is left without one.
+- **The `cron` tool.** In your console session the model may give a job a mode
+  up to the session's own, not above it: a session in `ask` cannot schedule an
+  `auto` job. Give a job a higher mode yourself with `--mode` or the job editor.
 
 ## Pre-run Scripts
 
@@ -219,10 +264,11 @@ Per tick:
 
 Same directory rule, same argv handling, and the same operator gate as a script
 job. The script's stdout is untrusted input arriving inside a prompt — the
-header says so to the model. A job without `--elevated` has no shell and no
-file writes, so that output can only steer read-only tools. On a job you give
-`--elevated`, it can drive real shell-based skill calls with no approval
-prompt: avoid that whenever a pre-run script reads the open internet.
+header says so to the model. A job with no mode has no shell and no
+file writes, so that output can only steer read-only tools. On a job with a
+mode it can drive real shell commands, in `auto` and `bypass` with no approval
+prompt for ordinary ones: use `--no-elevated` or `--mode ask` whenever a
+pre-run script reads the open internet.
 
 ## Delegate to Subagents
 
@@ -297,11 +343,12 @@ What the job gains is `sessions_spawn` and `sessions_yield`, nothing else:
   gateway restart: a run a restart cut short is not resumed, and its
   subagents are closed out as abandoned.
 - **A subagent never gets more than the job.** Each child is clipped to the
-  cron turn's own tool surface and elevation. A job without elevation gives
-  its children no shell or file writes. A job you elevated (`--elevated`)
-  passes its elevation on while the run lasts: a child runs warned commands
-  (`rm`, `pip install`) and writes outside its own workspace as the job's
-  own turn does, never above `bypass`, and loses that when the run ends. The
+  cron turn's own tool surface and permission mode. A job with no mode gives
+  its children no shell or file writes. A job with a mode (`--mode`)
+  passes it on while the run lasts: a child runs commands and writes outside
+  its own workspace as the job's own turn does, never above `auto`, what the
+  mode asks about reaches you through the approval queue, and the child loses
+  the mode when the run ends. The
   child also keeps the
   run's sandbox, workspace lockdown and write-deny globs (the job's
   `workspace_write_deny_globs` included), on top of its own agent's: a child
@@ -320,12 +367,12 @@ What the job gains is `sessions_spawn` and `sessions_yield`, nothing else:
   [coding-harness grant](#let-a-job-drive-a-coding-harness).
 
 Only you, the gateway owner, may switch delegation on, and only for
-`agent_turn` jobs. Elevation (`--elevated`, `--elevated-mode`), scripts
+`agent_turn` jobs. A mode (`--mode`, or the older `--elevated`, `--elevated-mode`), scripts
 (`--script`, or a `script` job) and the coding-harness grant (`--acp`) follow
 the same rule:
 
 - the in-agent `cron` tool takes them only from the owner's own CLI or Web
-  session, and delegation (plus capped elevation, never a script) from
+  session, and delegation (plus a capped mode, never a script) from
   [your own direct message](#schedule-a-team-job-from-your-own-direct-message).
   A turn someone else queued on that session (a channel sender's
   `sessions_send`) is not the owner, even though it runs there. A job the
@@ -374,8 +421,8 @@ agentos cron update <job-id> --no-acp                # remove it
   needs; the harness starts in a worktree or a directory you set aside, see
   below), `approve-reads` (the harness reads freely, every edit and command is
   rejected; a run whose edits were all rejected still reports success) or
-  `deny-all`. A grant given from your own direct message while it asks first
-  (`owner_dm_mode = "on"`) defaults to `approve-reads` instead, the most that
+  `deny-all`. A grant given from your own direct message while it runs at `ask`
+  (`permissions.mode = "ask"`, or an older `owner_dm_mode = "on"`) defaults to `approve-reads` instead, the most that
   direct message may give. `ask` is not accepted, because nobody answers a scheduled run:
   what the mode does not approve is rejected and the harness carries on. The
   mode is the job's own, so the gateway-wide default `[acp] permission_mode`
@@ -410,13 +457,13 @@ agentos cron update <job-id> --no-acp                # remove it
   under the gateway's ordinary rules.
 - **Still checked.** `[acp] enabled` and `allowed_agents`, `max_concurrent`,
   the `cwd` rules, and the confinement refusals: a job whose turn runs under
-  the sandbox (pass `--elevated` too when the sandbox is on), workspace
+  the sandbox (give the job a mode too when the sandbox is on), workspace
   lockdown or write-deny globs cannot start a harness. The grant stands in
-  only for the shell and file tools a job without `--elevated` lacks.
+  only for the shell and file tools a job with no mode lacks.
 
 ### A dev job, and what a job cannot do
 
-A job that codes needs all three grants: a shell (`--elevated`), subagents
+A job that codes needs all three grants: a shell (a mode: `--mode`, or the older `--elevated`), subagents
 (`--delegation`) and a harness (`--acp`). `--dev` gives them in one flag:
 
 ```sh
@@ -427,7 +474,7 @@ agentos cron add ... --dev --acp codex               # name the harnesses yourse
 agentos cron add ... --dev --no-delegation           # withhold one of the three
 ```
 
-`--dev` is `--elevated` (`bypass`), `--delegation` and `--acp` for every
+`--dev` is `--elevated` (`--mode auto`), `--delegation` and `--acp` for every
 harness installed on the gateway (`agentos acp list`: allowed, on `PATH`,
 with its adapter present, an `[acp.agents.<id>]` command that resolves, or
 `npx` on `PATH` to fetch the adapter of a harness whose own CLI is installed;
@@ -471,9 +518,10 @@ channel stranger or group, an OpenAI-compatible API turn and the job's own run
 cannot set or widen it, and cannot edit, clone, run from chat or remove a job
 that has it. From your own direct message the in-agent `cron` tool takes
 `tool_policy.acp` for a job created there, in a mode that direct message could
-run unattended itself: `approve-reads` or `deny-all` while it asks before each
-command (`permissions.owner_dm_mode = "on"`), `approve-all` only under
-`"bypass"`; the grant is checked against that mode again at every run.
+run unattended itself: `approve-reads` or `deny-all` while it runs at `ask`
+(`permissions.mode = "ask"`, or an older `owner_dm_mode = "on"`), `approve-all`
+only when it runs at `auto`; the grant is checked against that mode again at
+every run.
 
 `agentos acp run` is not a way around this: it refuses to run inside an agent
 session (an agent's shell, a job's script, another harness).
@@ -484,16 +532,18 @@ session (an agent's shell, a job's script, another harness).
 from your phone to your main assistant, becomes a job like the one
 `agentos cron add --agent cmo --delegation` makes, when the message is
 [your own direct message](approvals-and-permissions.md#your-own-direct-message)
-(`permissions.owner_dm_mode` not `"off"`). The in-agent `cron` tool then accepts:
+(not turned off by an older `permissions.owner_dm_mode = "off"`). The in-agent `cron` tool then accepts:
 
 - `tool_policy.delegation: true`, as above;
 - `agent_id`, to run the job as another configured agent (`main` or an enabled
   `[[agents]]` entry; anything else is refused and the error lists the real
   ones). Such a job always uses `session_target=isolated`. The same `agent_id`
   lists, reads, edits, runs or removes that agent's jobs;
-- `tool_policy.elevated: "bypass"`, only when your direct message itself runs
-  warned commands without asking: `owner_dm_mode = "bypass"` and a console
-  `default_mode` of `bypass` or `full`. `"full"` is never accepted from a chat.
+- `tool_policy.elevated: "bypass"` (the stored word for mode `auto`), only when
+  your direct message itself runs at `auto`: `permissions.mode` is `auto` (the
+  default) or `bypass`, or an older config says `owner_dm_mode = "bypass"` with
+  a `default_mode` of `bypass` or `full`. `"full"` (mode `bypass`) is never
+  accepted from a chat.
 
 The result is delivered back to the direct message the job was created from.
 The tool's answer to `add` names the agent (`agent_id`) and whether the job may
@@ -505,8 +555,8 @@ ever lowers it. AgentOS writes the mark; a `tool_policy.requester` passed to the
 tool is refused from a chat (and dropped from the console), so no job can be
 claimed as created from your direct message after the fact. A clone is marked
 again only when your direct message makes it. Every run is capped again with the settings in force then: if
-you later set `owner_dm_mode = "on"` or `"off"`, or turn the sandbox on, the job
-runs without elevation and so without a shell. A warned command in it is refused
+you later set `permissions.mode = "ask"` (or `owner_dm_mode = "on"` or `"off"`), or turn the sandbox on, the job
+runs with no mode and so without a shell. A warned command in it is refused
 (the run is unattended, so there is nobody to ask) and the refusal is part of the
 run's output in your direct message; it is never run silently, and no approval
 is left waiting. Subagents of the job are clipped to it as for any delegating job.
@@ -515,20 +565,20 @@ What stays the console's:
 
 - scripts (`job_kind: "script"` or a pre-run `script`);
 - `delivery.mode = "channel"`, `target_session_key`, `profile` / `allow` lists;
-- giving delegation or elevation to a job that was not created from your direct
-  message, and running, editing, cloning or removing an elevated or delegating
-  job created on the console;
+- giving delegation or a mode to a job that was not created from your direct
+  message, and running, editing, cloning or removing a delegating job, or one
+  with a mode, created on the console;
 - running a console `agent_turn` job that would run above what your direct
   message may do unattended. This check counts a job with no elevation of its
   own as running at `cron_default_mode` (`bypass` by default), although its run
-  gets no shell, so with `owner_dm_mode = "on"` it is run from the console. A job pinned to `elevated: "off"`, a reminder or a
+  gets no shell, so while your direct message runs at `ask` it is run from the console. A job pinned to `elevated: "off"`, a reminder or a
   system event can be run from your direct message;
 - a turn your direct message only queued, woke or spawned: a `sessions_send`
   to a console session and anything that turn queues in turn keeps the chat
   rules, however many hops on. So does everyone else's chat, a group message
   from you, and an agent's own turn; none of them may name another agent.
 
-From your own console (`agentos cron update --elevated` / `--delegation` /
+From your own console (`agentos cron update --mode` / `--elevated` / `--delegation` /
 `--tool-policy`, or the same switches in the Web UI), giving such a job a grant
 makes it a console job: the mark is dropped and the cap no longer applies. Only
 an edit that raises a grant does that (elevation above the job's current
@@ -559,8 +609,8 @@ could give:
 
 | Chain started | `delegation` | `elevated` | `acp` (coding-harness grant) |
 | --- | --- | --- | --- |
-| at your console | yes | `"bypass"`; `"full"` is set from the console | any mode but `ask` |
-| in your own direct message | yes | `"bypass"`, only with `owner_dm_mode = "bypass"` | the modes that direct message may give (`approve-all` only under `"bypass"`) |
+| at your console | yes | `"bypass"` (mode `auto`); `"full"` (mode `bypass`) is set from the console | any mode but `ask` |
+| in your own direct message | yes | `"bypass"` (mode `auto`), only when that direct message runs at `auto` | the modes that direct message may give (`approve-all` only at `auto`) |
 
 - A subagent that could not use a shell itself gives neither `elevated` nor
   `acp`: one whose tool policy withholds `exec_command` or `write_file`, or
@@ -592,7 +642,7 @@ could give:
   history: `agentos cron runs <id>`, or `cron(action="runs")`).
 
 A job a subagent creates with `acp` in `approve-all`, or with `elevated`, runs a
-coding harness or a shell with nobody asked, where the same subagent's own
+coding harness with nobody asked, or a shell at mode `auto`, where the same subagent's own
 harness would ask you before each edit. That is the grant your console turn
 could already give; a stricter `[acp] agent_permission_modes` entry for the
 job's agent, or a gateway-wide `deny-all`, still wins at every run.
@@ -720,7 +770,7 @@ output at an arbitrary URL.
 other than `main`. Asked from a chat channel it is refused and the job keeps
 delivering to that same conversation, so a participant in one room cannot aim
 scheduled output at another. Note that this gate is the same strength as the
-one on `--elevated` and script jobs: `callerKind` says the request entered
+one on `--mode` / `--elevated` and script jobs: `callerKind` says the request entered
 through the gateway, not that a human approved it. Inside a Web or CLI session
 the agent can set it without a confirmation step, so untrusted content the
 agent reads can in principle steer the destination — the `delivery` block

@@ -6111,8 +6111,8 @@
 .chat-pill--disabled {
   opacity: 0.5;
 }
-/* Execution mode: an elevated mode in force (session or global) is a hazard,
-   not a signal, so it reads in danger red rather than lime. */
+/* Permission mode: Bypass permissions, when chosen, is a hazard, not a
+   signal, so it reads in danger red rather than lime. */
 .chat-pill.tone-danger.is-active {
   background: color-mix(in srgb, var(--danger) 16%, var(--surface));
   color: var(--danger);

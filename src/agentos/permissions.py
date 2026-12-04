@@ -6,14 +6,17 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from agentos.permission_modes import PermissionMode, configured_mode, elevation_for_mode
+
 ELEVATED_PERMISSION_MODES = frozenset({"on", "bypass", "full"})
 PERMISSION_MODES = frozenset({"off", *ELEVATED_PERMISSION_MODES})
 
-# A cron turn has no human behind it, so only the two approval-free modes make
-# sense. "on" is excluded deliberately rather than by omission: it skips the
-# sandbox but has no branch in the exec approval path, so the first warned
-# command would raise UnsupportedSurfaceError and kill the run.
-CRON_ELEVATED_MODES = frozenset({"bypass", "full"})
+# The permission mode a scheduled job runs at, as its elevation token
+# (``agentos.permission_modes``): "on" is Ask, "bypass" is Auto, "full" is
+# Bypass. Nobody is at the keyboard when a job fires, so what its mode asks
+# about goes to the owner through the approval queue
+# (``tools.authority.approval_reaches_owner``) and the run waits for the answer.
+CRON_ELEVATED_MODES = frozenset({"on", "bypass", "full"})
 
 # Your own direct message (``permissions.owner_dm_mode``): "on" asks with
 # Approve / Deny buttons in the chat, "bypass" does not ask. "full" is not
@@ -34,9 +37,13 @@ def normalize_permission_mode(value: Any, *, default: str = "off") -> str:
 def normalize_cron_elevated(value: Any) -> str | None:
     """Validate a cron job's requested elevation. Write-side, strict.
 
-    Returns the stored mode, or None when the job is not elevated. ``True`` is
-    the ergonomic spelling every surface offers and means "bypass"; "full" has
-    to be asked for by name because it also disables the sensitive-path block.
+    Returns the stored elevation token, or None when the job has no mode of its
+    own. ``True`` is the ergonomic spelling every surface offers and means
+    "bypass" (Auto); "full" (Bypass) has to be asked for by name. The public
+    names ``ask`` and ``auto`` are accepted too; ``bypass`` here stays the token
+    (Auto), because stored policies already carry it with that meaning. Callers
+    that take a public mode translate it first
+    (``permission_modes.elevation_from_public``).
     """
 
     if value is None:
@@ -50,15 +57,25 @@ def normalize_cron_elevated(value: Any) -> str | None:
         return "off"
     if mode == "":
         return None
-    if mode == "on":
-        raise ValueError(
-            "cron elevation cannot use 'on': it requires a human approver and "
-            "every cron run is unattended. Use 'bypass'."
-        )
+    if mode == "ask":
+        return "on"
+    if mode == "auto":
+        return "bypass"
     if mode in CRON_ELEVATED_MODES:
         return mode
     allowed = ", ".join(sorted(CRON_ELEVATED_MODES))
     raise ValueError(f"cron elevation must be one of: {allowed} (or off)")
+
+
+def default_cron_elevation(owner_elevated: str | None) -> str | None:
+    """The mode a job gets when its owner creates it without naming one.
+
+    The owner's own mode at that moment, never above Auto: a job that asks about
+    nothing has to be asked for by name.
+    """
+    if owner_elevated == "full":
+        return "bypass"
+    return owner_elevated if owner_elevated in CRON_ELEVATED_MODES else None
 
 
 def cron_tool_policy_elevated(tool_policy: Any) -> str | None:
@@ -219,7 +236,7 @@ def cron_missing_grants(tool_policy: Any, job_kind: str | None) -> list[dict[str
             {
                 "grant": "elevated",
                 "lacks": "no shell and no file writes (exec_command, write_file, edit_file)",
-                "fix": "--elevated",
+                "fix": "--mode auto",
             }
         )
     if not cron_tool_policy_delegation(tool_policy):
@@ -318,7 +335,7 @@ def owner_dm_cron_elevation(owner_dm_mode: str | None, default_elevated: str | N
     warned command is refused rather than run. ``"full"`` is never offered.
     """
 
-    if owner_dm_mode != "bypass" or default_elevated not in CRON_ELEVATED_MODES:
+    if owner_dm_mode != "bypass" or default_elevated not in ("bypass", "full"):
         return None
     return "bypass"
 
@@ -341,12 +358,17 @@ def owner_dm_acp_modes(owner_dm_mode: str | None, default_elevated: str | None) 
 
 
 def configured_default_elevated(config: Any) -> str | None:
+    """The elevation token of the owner's permission mode (``permissions.mode``).
+
+    ``None`` only for an older config that asked for the sandbox posture
+    (``default_mode = "off"`` and no ``mode``): those turns stay under the sandbox.
+    """
     permissions = getattr(config, "permissions", None)
-    mode = normalize_permission_mode(
-        getattr(permissions, "default_mode", None),
-        default="off",
-    )
-    return mode if mode in ELEVATED_PERMISSION_MODES else None
+    if not getattr(permissions, "mode", None):
+        legacy = str(getattr(permissions, "default_mode", None) or "").strip().lower()
+        if legacy in ("off", "restricted"):
+            return None
+    return elevation_for_mode(configured_mode(permissions))
 
 
 def configured_cron_default_elevated(config: Any) -> str | None:
@@ -361,11 +383,19 @@ def configured_cron_default_elevated(config: Any) -> str | None:
 def configured_owner_dm_mode(config: Any) -> str | None:
     """The elevation of a turn you start in your own direct message, or None when off.
 
-    Only a config that actually carries ``permissions.owner_dm_mode`` turns it on (the
-    real ``GatewayConfig`` always does, defaulting to ``"on"``). A missing config, a
-    missing ``permissions`` section or field, or an unknown value reads as off: this
-    widens a chat turn, so it fails closed.
+    Unset (the default), it follows ``permissions.mode`` and never runs above Auto:
+    Ask asks in the chat with buttons, Auto and Bypass both run as Auto. An explicit
+    ``owner_dm_mode`` from an older config is honoured, ``"off"`` included. A missing
+    config or ``permissions`` section reads as off: this widens a chat turn, so it
+    fails closed.
     """
     permissions = getattr(config, "permissions", None)
-    mode = str(getattr(permissions, "owner_dm_mode", None) or "").strip().lower()
+    if permissions is None:
+        return None
+    raw = getattr(permissions, "owner_dm_mode", None)
+    if raw is None:
+        if not hasattr(permissions, "owner_dm_mode"):
+            return None
+        return "on" if configured_mode(permissions) is PermissionMode.ASK else "bypass"
+    mode = str(raw).strip().lower()
     return mode if mode in OWNER_DM_ELEVATED_MODES else None

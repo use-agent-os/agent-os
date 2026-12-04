@@ -5,7 +5,7 @@ import { useRpc } from '@/app/providers'
 import { t } from '@/i18n'
 import '@/i18n/en/webChat'
 import { newIdempotencyKey } from '@/lib/ws-rpc'
-import { useApprovals } from '@/services/approval-monitor'
+import { permissionSourceHint } from '@/services/approval-monitor'
 import { CHAT_HISTORY_PAGE_SIZE } from '@/views/chat/transcript/history'
 import { createSeqGate, DEFAULT_STREAM_IDLE_TIMEOUT_MS } from '@/views/chat/transcript/stream'
 import { SESSIONS_QUERY_KEY } from '@/web/shell/session-data'
@@ -319,8 +319,8 @@ export function useChatSession(sessionKey: string | null): ChatSession {
         idempotency_key: idempotencyKey,
         ...input.extra,
       }
-      const elevated = useApprovals.getState().elevatedMode
-      if (elevated) params._source = { elevated }
+      const permission = permissionSourceHint()
+      if (permission) params._source = permission
       if (input.intent) params.intent = input.intent
       if (input.attachments?.length) {
         params.attachments = input.attachments

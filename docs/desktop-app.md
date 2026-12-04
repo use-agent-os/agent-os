@@ -126,7 +126,7 @@ for the open session:
 
 | Control | What it does |
 | --- | --- |
-| Execution | Approval prompts or bypass for this session. The global default is shown next to it. |
+| Permission mode | Default, Ask, Auto or Bypass permissions for this session. Default follows `permissions.mode` and names it. |
 | Pilot Router | Turns [model routing](features/agentos-router.md) on or off for this session. |
 | Plan mode | Research-only until you approve a plan (same as typing `/plan`; see [Plan mode](web-ui.md#plan-mode)). |
 | Usage | The session's token usage so far. |

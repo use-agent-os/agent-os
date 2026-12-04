@@ -1019,30 +1019,52 @@ async def execute_code(
             ensure_ascii=False,
         )
 
-    from agentos.tools.builtin.shell import _context_elevated_mode
+    from agentos.permission_modes import ActionClass, Verdict, decide
+    from agentos.tools.builtin.shell import ASK_MODE_WARNING, _permission_mode
 
-    sensitive_access = _check_code_sensitive_access(code)
-    if sensitive_access is not None and _context_elevated_mode() != "full":
+    # One lookup in the permission table (``agentos.permission_modes``):
+    # code that names a protected path is ``secret``, destructive code is
+    # ``irreversible``, anything else is an ordinary ``command``.
+    mode = _permission_mode()
+    action = ActionClass.COMMAND
+    warning: str | None = None
+    from agentos.sandbox.sensitive_paths import floor_only
+
+    # AgentOS's own vault, operator proof and config first: refused in every mode.
+    with floor_only():
+        floor_access = _check_code_sensitive_access(code)
+    on_floor = floor_access is not None and floor_access[0] != "sensitive_payload"
+    sensitive_access = floor_access if on_floor else _check_code_sensitive_access(code)
+    secret_verdict = decide(ActionClass.PROTECTED if on_floor else ActionClass.SECRET, mode)
+    if sensitive_access is not None and secret_verdict is not Verdict.ALLOW:
         reason, marker = sensitive_access
         if reason == "sensitive_payload":
             from agentos.tools.builtin.web import _sensitive_body_block
 
             return _sensitive_body_block("execute_code", marker)
 
-        from agentos.sandbox.sensitive_paths import build_block_envelope
+        if secret_verdict is Verdict.DENY:
+            from agentos.sandbox.sensitive_paths import build_block_envelope
 
-        return json.dumps(
-            build_block_envelope(
-                "execute_code <python>",
-                marker,
-                tool_name="execute_code",
-            ),
-            ensure_ascii=False,
-        )
+            return json.dumps(
+                build_block_envelope(
+                    "execute_code <python>",
+                    marker,
+                    tool_name="execute_code",
+                ),
+                ensure_ascii=False,
+            )
+        action = ActionClass.SECRET
+        warning = f"touches a protected path: {marker}"
 
     # Destructive-Python gate — mirrors the shell warnlist approval flow.
-    warning = _check_code_destructive(code)
-    if warning is not None:
+    destructive = _check_code_destructive(code)
+    if destructive is not None and action is not ActionClass.SECRET:
+        action = ActionClass.IRREVERSIBLE
+        warning = destructive
+    if decide(action, mode) is not Verdict.ALLOW:
+        if warning is None:
+            warning = ASK_MODE_WARNING
         from agentos.tools.builtin.shell import (
             _approval_elevation_state,
             _check_exec_approval,
@@ -1067,6 +1089,7 @@ async def execute_code(
                 warning=warning,
                 approval_id=approval_id,
                 background=False,
+                action=action,
             )
             approval_granted = approval_response is None and _approval_elevation_state()
         finally:

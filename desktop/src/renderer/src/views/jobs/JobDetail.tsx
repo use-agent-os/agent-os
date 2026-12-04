@@ -17,7 +17,7 @@ import { useRpc } from '@/app/providers'
 import { copyWithFallback } from '@/lib/clipboard'
 import {
   jobCreatedFrom,
-  jobElevated,
+  jobPermissionMode,
   jobRuntimeHealth,
   jobSessionKey,
   type RawJob,
@@ -110,7 +110,7 @@ export function JobDetail({
   const name = String(job.name || job.id || '')
   const kind = payloadKind(job)
   const health = jobHealth(job)
-  const elevated = jobElevated(job)
+  const mode = jobPermissionMode(job)
   const scheduleKind = jobScheduleKind(job)
   const upcoming = upcomingRuns(job, 5, now)
   const nextTs = job.next_run ? new Date(job.next_run as string | number).getTime() : NaN
@@ -175,10 +175,17 @@ export function JobDetail({
               </span>
             ) : null}
             <span className="mac-chip">{t(`jobs.kind.${kind}`)}</span>
-            {elevated ? (
-              <span className="mac-chip" data-tone="danger" title={t('jobs.detail.elevatedHint')}>
-                <ShieldAlert className="size-3" strokeWidth={2} aria-hidden />
-                {t('jobs.detail.elevated')}
+            {mode ? (
+              <span
+                className="mac-chip"
+                data-tone={mode === 'bypass' ? 'danger' : undefined}
+                data-testid="job-mode"
+                title={t(`jobs.detail.mode.${mode}`)}
+              >
+                {mode === 'bypass' ? (
+                  <ShieldAlert className="size-3" strokeWidth={2} aria-hidden />
+                ) : null}
+                {t(`jobs.mode.${mode}`)}
               </span>
             ) : null}
           </div>

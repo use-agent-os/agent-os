@@ -141,7 +141,7 @@ export const webShell = defineNamespace('webShell', {
   trayOpenSession: 'Open session',
   trayAllowOnce: 'Allow once',
   trayAlwaysAllow: 'Always allow',
-  trayBypass: 'Bypass',
+  trayBypass: 'Allow and switch to Auto',
   trayDeny: 'Deny',
   trayFailed: "Couldn't resolve: {message}",
   trayAnnounce: 'Approval needed: {tool}',

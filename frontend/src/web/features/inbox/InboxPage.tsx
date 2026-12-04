@@ -31,7 +31,7 @@ import {
 import { useRuntimeSignals } from '@/lib/runtime-signals'
 import { useAttentionInbox } from '@/lib/useAttentionInbox'
 import { cn } from '@/lib/utils'
-import { approvalCommand, approvalMonitor, useApprovals } from '@/services/approval-monitor'
+import { approvalCommand, approvalMonitor, permissionSourceHint } from '@/services/approval-monitor'
 import { Badge } from '@/web/components/ui/badge'
 import { Button } from '@/web/components/ui/button'
 import { Input } from '@/web/components/ui/input'
@@ -334,11 +334,11 @@ function QuestionItem({ item, answer, open, onToggle }: RowProps & { answer: Gat
     if (!composed || sending || answer.disabled || sessions.length === 0) return
     setSending(true)
     setError(null)
-    const elevated = useApprovals.getState().elevatedMode
+    const permission = permissionSourceHint()
     try {
       for (const sessionKey of sessions) {
         const params: Record<string, unknown> = { message: composed, sessionKey }
-        if (elevated) params._source = { elevated }
+        if (permission) params._source = permission
         const outcome = await sendOnce(rpc, 'chat.send', params)
         if (outcome.status !== 'sent') throw outcome.error
         usePendingQuestions.getState().clearSession(sessionKey)

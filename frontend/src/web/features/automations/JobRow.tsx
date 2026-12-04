@@ -29,8 +29,8 @@ import {
   jobConcurrency,
   jobCreatedFrom,
   jobDotState,
-  jobElevated,
   jobKindLabel,
+  jobPermissionMode,
   jobRuntimeHealth,
   jobSchedule,
   jobTarget,
@@ -40,6 +40,7 @@ import {
   type ConcurrencyPolicy,
   type RawJob,
 } from '@/views/cron/logic'
+import { permissionModeLabel } from '@/views/approvals/logic'
 import { Badge, StatusDot } from '@/web/components/ui/badge'
 import { Button } from '@/web/components/ui/button'
 import {
@@ -141,7 +142,7 @@ export function JobRow({
   const dot = jobDotState(job)
   const health = jobRuntimeHealth(job)
   const concurrency = jobConcurrency(job)
-  const elevated = jobElevated(job)
+  const permissionMode = jobPermissionMode(job)
   const createdFrom = jobCreatedFrom(job)
   const human = explainCron(job.expression || '')
   const schedule = jobSchedule(job)
@@ -219,10 +220,10 @@ export function JobRow({
         <span className="am-kind" data-tone={laneTone(job)}>
           {jobKindLabel(job)}
         </span>
-        {elevated ? (
-          <Badge tone="danger">
-            <ShieldAlert aria-hidden data-status-icon />
-            {t('webPagesWork.elevated', { mode: elevated })}
+        {permissionMode ? (
+          <Badge tone={permissionMode === 'bypass' ? 'danger' : 'neutral'}>
+            {permissionMode === 'bypass' ? <ShieldAlert aria-hidden data-status-icon /> : null}
+            {t('webPagesWork.jobPermissionMode', { mode: permissionModeLabel(permissionMode) })}
           </Badge>
         ) : null}
         <Badge tone={stateTone} title={health?.degraded ? failures : undefined}>

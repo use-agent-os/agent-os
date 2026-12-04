@@ -204,7 +204,8 @@ async def run_standalone_chat(
     effective_workspace_strict = _resolve_workspace_strict(
         cli_value=workspace_strict,
         config_value=getattr(svc.config, "workspace_strict", None),
-        entrypoint_default=bool(active_workspace),
+        # The owner's own terminal: reads are not confined unless asked for.
+        entrypoint_default=False,
     )
 
     def _build_tool_ctx(active_session_key: str) -> object:

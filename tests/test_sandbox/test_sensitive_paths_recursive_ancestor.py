@@ -93,9 +93,26 @@ async def test_recursive_read_of_an_ancestor_is_blocked(
     assert "vault-password" not in out and "PRIVATE" not in out
 
 
-async def test_elevated_full_still_lifts_it(layout: dict[str, Path]) -> None:
-    out = await _exec("grep -r . ~/.agentos", layout["workspace"], elevated="full")
-    assert not _blocked(out)
+@pytest.mark.parametrize("command", RECURSIVE_READS)
+async def test_bypass_mode_does_not_lift_the_vault(layout: dict[str, Path], command: str) -> None:
+    """Bypass (``full``) asks about nothing, but the vault is refused in every mode."""
+    out = await _exec(command, layout["workspace"], elevated="full")
+    assert _blocked(out), out
+    assert "vault-password" not in out
+
+
+async def test_bypass_mode_lifts_an_ordinary_secret_directory(layout: dict[str, Path]) -> None:
+    """``~/.ssh`` is a secret, not the floor: Bypass reads it, Auto asks, no mode is refused."""
+    command = "grep -r PRIVATE ~/.ssh"
+
+    lifted = await _exec(command, layout["workspace"], elevated="full")
+    assert not _blocked(lifted)
+    assert "PRIVATE" in lifted
+
+    asked = json.loads(await _exec(command, layout["workspace"], elevated="bypass"))
+    assert asked["status"] == "approval_required"
+
+    assert _blocked(await _exec(command, layout["workspace"]))
 
 
 ALLOWED = [
@@ -151,3 +168,37 @@ def test_execute_code_recursive_in_workspace_is_allowed(layout: dict[str, Path])
         assert code_exec._check_code_sensitive_access(code) is None
     finally:
         current_tool_context.reset(token)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm -rf ~/.agentos",
+        "rm -rf ~",
+        "rm -r $HOME/.agentos",
+        "mv ~/.agentos /tmp/elsewhere",
+    ],
+)
+def test_deleting_or_moving_the_vaults_parent_is_on_the_floor(
+    layout: dict[str, Path], command: str
+) -> None:
+    """Bypass asks about nothing, so the floor alone has to see these (scan only)."""
+    from agentos.sandbox import sensitive_paths
+
+    with sensitive_paths.floor_only():
+        marker = sensitive_paths.sensitive_path_in_text(command, cwd=str(layout["workspace"]))
+    assert marker is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["rm -rf build", "mv notes.txt ~", "mv draft.md final.md", "rm -r ./node_modules"],
+)
+def test_ordinary_deletes_and_moves_are_not_on_the_floor(
+    layout: dict[str, Path], command: str
+) -> None:
+    from agentos.sandbox import sensitive_paths
+
+    with sensitive_paths.floor_only():
+        marker = sensitive_paths.sensitive_path_in_text(command, cwd=str(layout["workspace"]))
+    assert marker is None

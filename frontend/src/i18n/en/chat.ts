@@ -44,7 +44,7 @@ export const chat = defineNamespace('chat', {
   pendingRemove: 'Remove',
 
   // Toolbar.
-  toolbarExecutionMode: 'Execution mode',
+  toolbarPermissionMode: 'Permission mode',
   toolbarPilotRouter: 'Pilot Router',
   toolbarVisualEffects: 'Visual effects',
   toolbarUsageTitle: 'Session usage',
@@ -53,25 +53,14 @@ export const chat = defineNamespace('chat', {
   toolbarOut: 'out',
   toolbarCost: 'cost',
   toolbarNoUsage: 'No usage yet',
-  bypassConfirmTitle: 'Enable approval bypass?',
-  bypassConfirmBody:
-    'This allows host execution without approval prompts in this browser session. This maps to /elevated bypass.',
-  bypassConfirmNote: 'Sensitive-path checks remain active.',
-  bypassConfirmAction: 'Enable bypass',
-
-  // Elevated-mode pill.
-  pillUnavailable: 'Bypass N/A',
-  pillTitleUnavailable:
-    'Bypass requires an admitted Control connection. Reconnect with the configured Control token.',
-  pillSession: 'Session {mode}',
-  pillTitleSession:
-    'Session permission override is active. Approval prompts are bypassed for this browser chat session. Click to clear the override.',
-  pillGlobal: 'Global {mode}',
-  pillTitleGlobal:
-    'Global permission default controls execution mode and is configured by agentos sandbox on|bypass|full|reset.',
-  pillNeutral: 'Approval prompts',
-  pillTitleNeutral:
-    'Approval prompts are active. Click to enable approval bypass for this browser session.',
+  bypassConfirmTitle: 'Turn on Bypass permissions?',
+  bypassConfirmNote:
+    'It applies to the chats you start from this browser until you change it back.',
+  bypassConfirmAction: 'Bypass permissions',
+  permissionModeSet: 'Permission mode: {mode}',
+  permissionModeUnavailable:
+    'The permission mode can only be changed from an admitted Control connection. Reconnect with the configured Control token.',
+  permissionModeSyncFailed: 'Could not change the permission mode: {message}',
 
   // Slash menu.
   slashLandmark: 'Slash commands',

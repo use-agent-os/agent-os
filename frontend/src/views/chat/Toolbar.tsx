@@ -9,25 +9,28 @@ import { apiUrl } from '@/lib/api-origin'
 import { authenticatedHeaders } from '@/lib/http-auth'
 import {
   approvalMonitor,
-  isApprovalBypassMode,
-  setBrowserElevated,
+  configuredPermissionMode,
+  permissionModeOf,
+  setBrowserPermissionChoice,
   useApprovals,
+  type PermissionChoice,
+  type PermissionMode,
 } from '@/services/approval-monitor'
-import { routerFxLoadPref, routerFxSavePref, type RouterFxPref } from './transcript/routerFx'
-import { ElevatedPill } from './ElevatedPill'
 import {
-  effectiveElevatedMode,
-  findSessionUsage,
-  normalizeSessionUsage,
-  type SessionUsage,
-} from './logic'
+  permissionBypassWarning,
+  permissionChoiceLabel,
+  permissionChoiceOptions,
+} from '@/views/approvals/logic'
+import { routerFxLoadPref, routerFxSavePref, type RouterFxPref } from './transcript/routerFx'
+import { PermissionModePills } from './PermissionModePills'
+import { findSessionUsage, normalizeSessionUsage, type SessionUsage } from './logic'
 import { t } from '@/i18n'
 import '@/i18n/en/chat'
 
-// config.get carries the router feature state + the global permission default.
+// config.get carries the router feature state + the configured permission mode.
 interface ConfigGetResponse {
   agentos_router?: { enabled?: boolean; rollout_phase?: string }
-  permissions?: { default_mode?: string }
+  permissions?: { mode?: string | null; default_mode?: string }
 }
 
 // usage.status carries per-session token totals.
@@ -40,11 +43,9 @@ function tokens(n: number): string {
 }
 
 // The composer settings toolbar (markup bindings).
-// Owns the execution-mode pill, the Pilot Router toggle, and a per-session usage
-// readout. The elevated-mode storage + store are SHARED with the approvals view
-// (services/approval-monitor.ts) — this component reads the session override off
-// the same reactive store and persists through the same setBrowserElevated, so
-// there is exactly one elevated-mode source of truth.
+// Owns the permission-mode pills, the Pilot Router toggle, and a per-session
+// usage readout. This browser's choice of mode lives in the shared store
+// (services/approval-monitor.ts), the one source every chat send reads.
 export function Toolbar({
   sessionKey,
   routerFxEnabled,
@@ -68,15 +69,16 @@ export function Toolbar({
   const rpc = useRpc()
   const queryClient = useQueryClient()
 
-  // ── Elevated mode ─────────────────────────────────────────────────────────
-  // The SESSION override lives in the shared reactive store; the GLOBAL default
-  // comes from config.get. `unavailable` latches after a 403 from the Control
-  // endpoint.
-  const sessionMode = useApprovals((s) => s.elevatedMode)
+  // ── Permission mode ───────────────────────────────────────────────────────
+  // This browser's choice lives in the shared reactive store; the mode the
+  // setting gives comes from config.get. `unavailable` latches after a 403
+  // from the Control endpoint.
+  const choice: PermissionChoice =
+    permissionModeOf(useApprovals((s) => s.elevatedMode)) || 'default'
   const [unavailable, setUnavailable] = useState(false)
   const [confirmOpen, setConfirmOpen] = useState(false)
 
-  // config.get — router state + global permission default.
+  // config.get — router state + the configured permission mode.
   const configQuery = useQuery<ConfigGetResponse>({
     queryKey: ['config.get', 'chat-toolbar'],
     queryFn: async () => {
@@ -87,13 +89,16 @@ export function Toolbar({
     staleTime: 0,
     refetchOnWindowFocus: false,
   })
-  const globalMode = configQuery.data?.permissions?.default_mode || ''
+  const inherited: PermissionMode | '' = configQuery.data
+    ? configuredPermissionMode(configQuery.data.permissions)
+    : ''
 
-  // (_syncElevatedMode) — POST the new mode to the Control
-  // endpoint. A 403 latches `unavailable`, clears the shared elevated mode, and
-  // toasts once. Any other failure toasts the error.
-  const syncElevatedMode = useCallback(
-    async (mode: string) => {
+  // POST the choice to the Control endpoint under its public name
+  // (`permissionMode`: ask | auto | bypass | default). A 403 latches
+  // `unavailable`, clears the stored choice, and toasts once. Any other
+  // failure toasts the error.
+  const syncPermissionMode = useCallback(
+    async (permissionMode: PermissionChoice) => {
       if (!sessionKey || unavailable) return
       try {
         const url = apiUrl('/api/elevated-mode')
@@ -101,65 +106,64 @@ export function Toolbar({
           method: 'POST',
           headers: authenticatedHeaders(url, { 'Content-Type': 'application/json' }),
           credentials: 'same-origin',
-          body: JSON.stringify({ sessionKey, mode: mode || 'off' }),
+          body: JSON.stringify({ sessionKey, permissionMode }),
         })
         if (resp.status === 403) {
           // connection not admitted: latch disabled, clear cache.
           setUnavailable(true)
-          setBrowserElevated('')
-          toast.warning('Bypass requires an admitted Control connection.', {
-            duration: 4000,
-          })
+          setBrowserPermissionChoice('default')
+          toast.warning(t('chat.permissionModeUnavailable'), { duration: 4000 })
           return
         }
         if (!resp.ok) throw new Error('HTTP ' + resp.status)
-        // if the POST resolved any pending approvals as a
-        // side effect (enabling bypass auto-approves them), re-poll now so the
-        // badge/modal refresh immediately instead of waiting for the next tick.
+        // Bypass permissions answers what was waiting for this session;
+        // re-read the queue now so the badge and dialog follow at once.
         const payload = await resp.json().catch(() => ({}))
         if (payload?.resolvedPending) {
           void approvalMonitor.pollNow()
         }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)
-        toast.error('Failed to sync bypass mode: ' + message, { duration: 3500 })
+        toast.error(t('chat.permissionModeSyncFailed', { message }), { duration: 3500 })
       }
     },
     [sessionKey, unavailable],
   )
 
-  // (_setElevatedMode) — persist through the shared store
-  // (localStorage version 2 + reactive slice), then sync to the endpoint. The
-  // outcome toast mirrors the legacy warn-on-set / info-on-clear copy.
-  const applyElevatedMode = useCallback(
-    (mode: string) => {
-      const normalized = setBrowserElevated(mode)
-      if (normalized) {
-        toast.warning(`Session permission mode: ${normalized}`, { duration: 2500 })
-      } else if (globalMode) {
-        toast.info(`Session override cleared; global mode: ${globalMode}`, { duration: 2500 })
-      } else {
-        toast.info('Session permission override cleared', { duration: 2500 })
-      }
-      void syncElevatedMode(normalized)
+  // Persist through the shared store (localStorage + reactive slice), then
+  // sync to the endpoint. Bypass permissions toasts as a warning.
+  const applyPermissionChoice = useCallback(
+    (next: PermissionChoice) => {
+      const stored = setBrowserPermissionChoice(next)
+      const label =
+        stored === 'default'
+          ? permissionChoiceOptions(inherited)[0]!.label
+          : permissionChoiceLabel(stored)
+      const text = t('chat.permissionModeSet', { mode: label })
+      if (stored === 'bypass') toast.warning(text, { duration: 2500 })
+      else toast.info(text, { duration: 2500 })
+      void syncPermissionMode(stored)
     },
-    [globalMode, syncElevatedMode],
+    [inherited, syncPermissionMode],
   )
 
-  // (_bindToolbarPills) — an active session override clears on
-  // click; otherwise a destructive confirm gates enabling bypass. When latched
-  // unavailable, clicking just re-toasts the reason.
-  const onPillToggle = useCallback(() => {
-    if (unavailable) {
-      toast.warning('Bypass requires an admitted Control connection.', { duration: 4000 })
-      return
-    }
-    if (sessionMode) {
-      applyElevatedMode('')
-      return
-    }
-    setConfirmOpen(true)
-  }, [unavailable, sessionMode, applyElevatedMode])
+  // Bypass permissions is confirmed first; every other choice applies at
+  // once. When latched unavailable, a click just re-toasts the reason.
+  const onModeSelect = useCallback(
+    (next: PermissionChoice) => {
+      if (unavailable) {
+        toast.warning(t('chat.permissionModeUnavailable'), { duration: 4000 })
+        return
+      }
+      if (next === choice) return
+      if (next === 'bypass') {
+        setConfirmOpen(true)
+        return
+      }
+      applyPermissionChoice(next)
+    },
+    [unavailable, choice, applyPermissionChoice],
+  )
 
   // ── Pilot Router toggle ───────────────────────────────────────────────────
   // the switch is checked only when enabled AND phase=full.
@@ -281,19 +285,19 @@ export function Toolbar({
   })
   const usage = usageQuery.data ?? null
 
-  // Effective mode drives the pill glow.
-  const bypass = isApprovalBypassMode(effectiveElevatedMode(sessionMode, globalMode))
+  // The mode in force drives the toolbar's hazard glow: Bypass permissions only.
+  const bypass = (choice === 'default' ? inherited : choice) === 'bypass'
 
   return (
     <div className="chat-toolbar" data-bypass={bypass ? 'on' : undefined}>
       <div className="chat-toolbar-controls">
         <div className="chat-toolbar-row chat-toolbar-row--mode">
-          <span className="chat-toolbar-row-label t-label">{t('chat.toolbarExecutionMode')}</span>
-          <ElevatedPill
-            sessionMode={sessionMode}
-            globalMode={globalMode}
+          <span className="chat-toolbar-row-label t-label">{t('chat.toolbarPermissionMode')}</span>
+          <PermissionModePills
+            choice={choice}
+            inherited={inherited}
             unavailable={unavailable}
-            onToggle={onPillToggle}
+            onSelect={onModeSelect}
           />
         </div>
 
@@ -393,7 +397,7 @@ export function Toolbar({
               {t('chat.bypassConfirmTitle')}
             </h2>
             <div id="chat-bypass-confirm-body" className="chat-modal-body">
-              <p>{t('chat.bypassConfirmBody')}</p>
+              <p>{permissionBypassWarning()}</p>
               <p>{t('chat.bypassConfirmNote')}</p>
             </div>
             <div className="chat-modal-actions">
@@ -405,7 +409,7 @@ export function Toolbar({
                 variant="destructive"
                 onClick={() => {
                   setConfirmOpen(false)
-                  applyElevatedMode('bypass')
+                  applyPermissionChoice('bypass')
                 }}
               >
                 {t('chat.bypassConfirmAction')}

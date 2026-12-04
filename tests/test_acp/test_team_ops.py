@@ -266,6 +266,9 @@ async def ops(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
         for agent in team:
             (rig.workspace / "agents" / agent).mkdir(parents=True)
         rig.config.agents = [AgentEntryConfig(id=agent) for agent in team]
+        # Your direct message asks first here, by name (``direct_message`` and the
+        # cron handler below say the same): unset, it would follow ``permissions.mode``.
+        rig.config.permissions.owner_dm_mode = "on"
         rig.turn_runner = turns  # type: ignore[assignment]
         turns.sessions = rig.sessions
         store = JobStore(str(tmp_path / "cron.db"))
@@ -801,7 +804,8 @@ async def test_a_job_you_raised_above_what_a_subagent_may_give_is_yours_alone(op
     (coordinator,) = await ops.start(console(ops), "coordinator")
     with acting(coordinator):
         mine = ok(await _add({"elevated": "bypass"}))["job_id"]
-    with acting(console(ops)):
+    # A console session in Bypass: the cron tool gives a job no mode above the session's.
+    with acting(console(ops, elevated="full")):
         ok(
             await call(
                 "cron",

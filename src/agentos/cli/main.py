@@ -1211,8 +1211,8 @@ def agent(
         None,
         "--permissions",
         help=(
-            "Permission profile for single-shot runs: restricted, bypass, or full. "
-            "Defaults to AGENTOS_AGENT_PERMISSIONS, then permissions.default_mode."
+            "Permission mode for this run: ask, auto, or bypass. "
+            "Defaults to AGENTOS_AGENT_PERMISSIONS, then permissions.mode."
         ),
     ),
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON"),

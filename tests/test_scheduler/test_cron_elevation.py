@@ -81,11 +81,41 @@ async def test_ops_add_rejects_elevated_on_reminder_job(tmp_path: Path) -> None:
         await store.close()
 
 
-async def test_ops_add_rejects_the_on_elevation_mode(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("spelling", "stored"),
+    [("on", "on"), ("ask", "on"), ("auto", "bypass"), ("bypass", "bypass"), ("full", "full")],
+)
+async def test_ops_add_accepts_every_mode_and_stores_its_token(
+    tmp_path: Path, spelling: str, stored: str
+) -> None:
+    """``on`` (Ask) is a job mode too: what it asks about goes to the owner."""
+    store, ops = await _open_ops(tmp_path)
+    try:
+        job = await _add(ops, tool_policy={"elevated": spelling})
+        assert job.tool_policy == {"elevated": stored}
+    finally:
+        await store.close()
+
+
+async def test_ops_add_rejects_an_unknown_elevation_mode(tmp_path: Path) -> None:
     store, ops = await _open_ops(tmp_path)
     try:
         with pytest.raises(ValueError, match="bypass"):
-            await _add(ops, tool_policy={"elevated": "on"})
+            await _add(ops, tool_policy={"elevated": "sudo"})
+    finally:
+        await store.close()
+
+
+async def test_ops_add_rejects_the_ask_mode_on_a_reminder_job(tmp_path: Path) -> None:
+    store, ops = await _open_ops(tmp_path)
+    try:
+        with pytest.raises(ValueError, match="agent_turn"):
+            await _add(
+                ops,
+                handler_key="static_message",
+                payload=make_reminder_payload("remember"),
+                tool_policy={"elevated": "on"},
+            )
     finally:
         await store.close()
 

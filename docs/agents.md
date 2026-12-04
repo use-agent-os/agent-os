@@ -349,15 +349,16 @@ when the specialists are in.
 
 A team you started yourself (at the console or in your own direct message)
 works on your project without stopping to ask. Each member's own workspace is
-its role folder, but it runs at your turn's elevation, so with the console's
-default `bypass` a specialist edits files in the main agent's workspace
-(`write_file`, `edit_file`, `apply_patch`) and runs warned commands (`rm`, `pip
-install`) as main does; under `owner_dm_mode = "on"` those ask you in the DM
-first. A member that was refused a tool call says so in its report
+its role folder, but it runs at your turn's permission mode, so with the
+default `auto` a specialist edits files in the main agent's workspace
+(`write_file`, `edit_file`, `apply_patch`) and runs ordinary commands (`pip
+install`) as main does; what the mode asks about (in `auto`, a command that
+cannot be undone or a secret file; in `ask`, every change) asks you first, at
+the console or in the DM. A member that was refused a tool call says so in its report
 (`refused_tools`), which the coordinator passes on to you. See
 [Subagents and teams](approvals-and-permissions.md#subagents-and-teams). A team
 anyone else started (a channel stranger, an API request, an agent's connection,
-a job you did not elevate) is refused the same calls, as before.
+a job with no mode) is refused the same calls, as before.
 
 When the team hands coding work to harnesses over ACP, a member starts the
 harness with `worktree=true`: it gets a managed git worktree of your project
@@ -513,23 +514,24 @@ filed; the agent cannot ask for it, and nothing it writes is read.
    unbound connection (the console before it was unlocked), an agent token, or a
    process an agent's shell started.
 2. **The session runs with unrestricted authority.** Host exec without an approval
-   prompt (elevation `bypass` or `full`, the default for the console and the CLI), no
+   prompt for ordinary commands (permission mode `auto` or `bypass`; `auto` is the default), no
    sandbox, no tool allowlist or policy narrowing the session, `exec_command` not
    denied, no workspace lockdown or write-deny globs, and no restricting authority
    ceiling from a turn that started this one. When this cannot be established the
-   session counts as restricted. In your own direct message exec asks first under
-   `permissions.owner_dm_mode = "on"` (the default); set it to `"bypass"` for your
-   DM's requests to apply at once, or type `/permissions bypass` in that chat (or
-   press **Allow for this session** on a prompt there) for the rest of that chat
-   session (see
+   session counts as restricted. Your own direct message follows
+   `permissions.mode`, never above `auto`, so with the default its requests
+   apply at once. When it runs at `ask` (`mode = "ask"`, an older
+   `owner_dm_mode = "on"`, or `/permissions ask` in that chat) they wait; type
+   `/permissions auto` in that chat (or press **Allow for this session** on a
+   prompt there) for the rest of that chat session, as far as your mode allows (see
    [Your own direct message](approvals-and-permissions.md#your-own-direct-message)).
 
    This is a check on *who may ask*, not a claim that a shell could do the same.
-   `bypass` skips approval prompts but keeps the sensitive-path floor (the config file,
-   credentials and the like stay off limits to a shell); only `full` drops it. A setup
+   `auto` runs ordinary commands without a prompt but still asks before a secret
+   file, and no mode lets a shell touch the config file. A setup
    change is written to the gateway's config by the gateway itself, so applying it at
-   once grants something a `bypass` shell cannot do. `bypass` qualifies anyway because
-   it is the console default; set `auto_apply = "never"` if you do not want that.
+   once grants something a shell cannot do. `auto` qualifies anyway because
+   it is the default; set `auto_apply = "never"` if you do not want that.
 3. **`[setup] auto_apply` is `"operator"` or `"all"`.** `"operator"` (the default)
    applies your own requests **except** the ones only the console may decide: a change
    to the requesting agent's own access, routes or persona files, an `agent.persona.set`
@@ -542,8 +544,8 @@ filed; the agent cannot ask for it, and nothing it writes is read.
 | Where the request came from | Decision | Why |
 |---|---|---|
 | Console unlocked in this browser, desktop app, or CLI (full access) | applied | you, proved by the gateway |
-| Your direct message, a `setup_approvers` sender, with `permissions.owner_dm_mode = "bypass"` | applied (not a console-only change) | you, in the chat you approve from |
-| The same DM with `owner_dm_mode` `"on"` (the default) or `"off"` | pending | exec there asks first, or is off; unknown is restricted |
+| Your direct message, a `setup_approvers` sender, running at `auto` (the default) | applied (not a console-only change) | you, in the chat you approve from |
+| The same DM running at `ask` (`permissions.mode = "ask"` or an older `owner_dm_mode = "on"`), or with `owner_dm_mode = "off"` | pending | exec there asks first, or is off; unknown is restricted |
 | Console-only change (own access, session access) from the console, desktop or CLI | pending; applied with `auto_apply = "all"` | one click, unless you opted in |
 | Console-only change from a chat DM | pending, always | those need the console |
 | Several messages merged into one turn (a chat debounce window, a `collect` queue) from more than one sender, or with different origins | pending | the merged text is nobody's own request |
@@ -804,7 +806,8 @@ agents it starts count as started by you, under the same tool, elevation and
 sandbox limits as your message. A subagent's or coding agent's approval prompt
 comes back to that chat with **Approve** / **Deny** buttons. To stop being asked
 for the rest of a session, press **Allow for this session** on a prompt of your
-own chat, or type `/permissions bypass` there. See
+own chat, or type `/permissions auto` there (a command that cannot be undone
+and a secret file still ask). See
 [Your own direct message](approvals-and-permissions.md#your-own-direct-message).
 
 Each channel entry answers as one agent, its `agent_id` (default `main`).

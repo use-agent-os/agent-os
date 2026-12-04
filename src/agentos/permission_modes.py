@@ -1,0 +1,376 @@
+"""The three permission modes and the one table that decides a tool call.
+
+``permissions.mode`` is the only permission choice an owner makes:
+
+- ``ask``: every change asks first;
+- ``auto``: ordinary work runs, risky work asks;
+- ``bypass``: nothing asks, except moving money.
+
+Every gated tool call is put in one :class:`ActionClass` and looked up with
+:func:`decide`. The fourth column of the table, ``mode=None``, is for a turn
+the owner did not start (a group chat, another sender, an API request): it
+keeps the conservative behaviour those turns always had.
+
+Inside the runtime the mode travels as the elevation token it replaced
+(``ToolContext.elevated``, authority ceilings, stored cron policies):
+``on`` is Ask, ``bypass`` is Auto, ``full`` is Bypass, and no token is "not
+the owner". :func:`mode_for_elevation` and :func:`elevation_for_mode` are the
+only place that mapping lives. The public vocabulary (config, CLI, slash
+commands, UI) is :data:`PUBLIC_MODES` and nothing else.
+
+This module imports nothing from the rest of AgentOS, so config models, the
+CLI and the tools layer can all use it.
+"""
+
+from __future__ import annotations
+
+import re
+import shlex
+from enum import StrEnum
+from typing import Any
+
+
+class PermissionMode(StrEnum):
+    ASK = "ask"
+    AUTO = "auto"
+    BYPASS = "bypass"
+
+
+class ActionClass(StrEnum):
+    """What a tool call does, as far as permission goes."""
+
+    READ = "read"
+    EDIT_PROJECT = "edit_project"
+    EDIT_OUTSIDE = "edit_outside"
+    COMMAND = "command"
+    IRREVERSIBLE = "irreversible"
+    SECRET = "secret"
+    #: AgentOS's own vault, operator proof and config: refused in every mode.
+    PROTECTED = "protected"
+    MONEY = "money"
+
+
+class Verdict(StrEnum):
+    ALLOW = "allow"
+    ASK = "ask"
+    DENY = "deny"
+
+
+PUBLIC_MODES: tuple[str, ...] = tuple(mode.value for mode in PermissionMode)
+DEFAULT_MODE = PermissionMode.AUTO
+
+_A, _Q, _D = Verdict.ALLOW, Verdict.ASK, Verdict.DENY
+
+#: mode -> action -> verdict. ``None`` is a turn the owner did not start.
+_TABLE: dict[PermissionMode | None, dict[ActionClass, Verdict]] = {
+    PermissionMode.ASK: {
+        ActionClass.READ: _A,
+        ActionClass.EDIT_PROJECT: _Q,
+        ActionClass.EDIT_OUTSIDE: _Q,
+        ActionClass.COMMAND: _Q,
+        ActionClass.IRREVERSIBLE: _Q,
+        ActionClass.SECRET: _Q,
+        ActionClass.PROTECTED: _D,
+        ActionClass.MONEY: _Q,
+    },
+    PermissionMode.AUTO: {
+        ActionClass.READ: _A,
+        ActionClass.EDIT_PROJECT: _A,
+        ActionClass.EDIT_OUTSIDE: _A,
+        ActionClass.COMMAND: _A,
+        ActionClass.IRREVERSIBLE: _Q,
+        ActionClass.SECRET: _Q,
+        ActionClass.PROTECTED: _D,
+        ActionClass.MONEY: _Q,
+    },
+    PermissionMode.BYPASS: {
+        ActionClass.READ: _A,
+        ActionClass.EDIT_PROJECT: _A,
+        ActionClass.EDIT_OUTSIDE: _A,
+        ActionClass.COMMAND: _A,
+        ActionClass.IRREVERSIBLE: _A,
+        ActionClass.SECRET: _A,
+        ActionClass.PROTECTED: _D,
+        ActionClass.MONEY: _Q,
+    },
+    None: {
+        ActionClass.READ: _A,
+        ActionClass.EDIT_PROJECT: _A,
+        ActionClass.EDIT_OUTSIDE: _Q,
+        ActionClass.COMMAND: _A,
+        ActionClass.IRREVERSIBLE: _Q,
+        ActionClass.SECRET: _D,
+        ActionClass.PROTECTED: _D,
+        ActionClass.MONEY: _Q,
+    },
+}
+
+
+def decide(action: ActionClass, mode: PermissionMode | None) -> Verdict:
+    """Whether *action* runs, asks or is refused under *mode*.
+
+    ``mode=None`` is a turn the owner did not start. An ``ASK`` verdict still
+    goes through the approval queue, which refuses when nobody can answer.
+    """
+    return _TABLE[mode][action]
+
+
+# --- vocabulary -----------------------------------------------------------
+
+_PUBLIC_ALIASES: dict[str, PermissionMode] = {
+    "ask": PermissionMode.ASK,
+    "manual": PermissionMode.ASK,
+    "on": PermissionMode.ASK,
+    "off": PermissionMode.ASK,
+    "restricted": PermissionMode.ASK,
+    "auto": PermissionMode.AUTO,
+    "bypass": PermissionMode.BYPASS,
+    "full": PermissionMode.BYPASS,
+}
+
+#: ``permissions.default_mode`` as configs wrote it before ``permissions.mode``.
+_LEGACY_CONFIG: dict[str, PermissionMode] = {
+    "off": PermissionMode.ASK,
+    "restricted": PermissionMode.ASK,
+    "on": PermissionMode.ASK,
+    "bypass": PermissionMode.AUTO,
+    "full": PermissionMode.BYPASS,
+}
+
+_ELEVATION_FOR_MODE: dict[PermissionMode, str] = {
+    PermissionMode.ASK: "on",
+    PermissionMode.AUTO: "bypass",
+    PermissionMode.BYPASS: "full",
+}
+_MODE_FOR_ELEVATION: dict[str, PermissionMode] = {
+    token: mode for mode, token in _ELEVATION_FOR_MODE.items()
+}
+
+
+def parse_mode(value: Any) -> PermissionMode:
+    """A mode as an owner writes it (config ``permissions.mode``, CLI, slash command).
+
+    Accepts the three public names and the spellings people already type:
+    ``on``/``off``/``restricted``/``manual`` are Ask and ``full`` is Bypass.
+    """
+    text = str(value if value is not None else "").strip().lower()
+    mode = _PUBLIC_ALIASES.get(text)
+    if mode is None:
+        raise ValueError("permissions must be one of: " + ", ".join(PUBLIC_MODES))
+    return mode
+
+
+def mode_from_legacy_config(value: Any) -> PermissionMode | None:
+    """A pre-``permissions.mode`` ``default_mode`` value as a mode; ``None`` if unknown.
+
+    The old ``bypass`` kept the sensitive-path block, so it is Auto, not Bypass.
+    """
+    return _LEGACY_CONFIG.get(str(value if value is not None else "").strip().lower())
+
+
+def elevation_for_mode(mode: PermissionMode | str) -> str:
+    """The internal elevation token *mode* travels as (``on``/``bypass``/``full``)."""
+    return _ELEVATION_FOR_MODE[PermissionMode(mode)]
+
+
+def mode_for_elevation(elevated: Any) -> PermissionMode | None:
+    """The mode an elevation token stands for; ``None`` for no token (not the owner)."""
+    return _MODE_FOR_ELEVATION.get(str(elevated or ""))
+
+
+def public_mode_name(elevated: Any) -> str | None:
+    """:func:`mode_for_elevation` as a public name, for status output and APIs."""
+    mode = mode_for_elevation(elevated)
+    return mode.value if mode is not None else None
+
+
+def elevation_from_public(value: Any) -> str:
+    """Parse a public mode name straight to its elevation token."""
+    return elevation_for_mode(parse_mode(value))
+
+
+def configured_mode(permissions: Any) -> PermissionMode:
+    """The owner's default mode from a ``[permissions]`` section (or anything like it).
+
+    ``mode`` wins. Without it, a ``default_mode`` an older config carries is
+    translated (:func:`mode_from_legacy_config`). Anything else is the default.
+    """
+    raw = getattr(permissions, "mode", None)
+    if raw:
+        try:
+            return parse_mode(raw)
+        except ValueError:
+            return DEFAULT_MODE
+    legacy = mode_from_legacy_config(getattr(permissions, "default_mode", None))
+    return legacy if legacy is not None else DEFAULT_MODE
+
+
+# --- classifying shell commands --------------------------------------------
+
+#: Commands the owner cannot take back with an undo or a reinstall. Auto asks
+#: for these; everything else on the shell warnlist is an ordinary command.
+_IRREVERSIBLE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(pattern)
+    for pattern in (
+        # rm with a recursive or force flag, short (-rf, -fR) or long.
+        r"\brm\b(?:\s+\S+)*?\s+(?:-[A-Za-z]*[rRf][A-Za-z]*|--recursive|--force)\b",
+        r"\bgit\s+push\b.*(?:--force\b|--force-with-lease\b|\s-f\b|\s\+\S+)",
+        r"\bgit\s+reset\b.*--hard\b",
+        r"\bgit\s+clean\b.*\s-[A-Za-z]*f",
+        r"\bgit\s+branch\b.*\s-D\b",
+        r"\bsudo\b",
+        r"\bfind\b.*\s-delete\b",
+        r"(?i)\bDROP\s+(?:TABLE|DATABASE|SCHEMA|INDEX|VIEW)\b",
+        r"(?i)\bTRUNCATE\s+",
+        r"\bshred\b",
+        # Throwing away uncommitted work, or a remote branch.
+        r"\bgit\s+(?:checkout|restore)\b.*(?:\s--\s|\s\.(?:\s|$))",
+        r"\bgit\s+restore\b",
+        r"\bgit\s+stash\s+(?:clear|drop)\b",
+        r"\bgit\s+push\b.*(?:--delete\b|\s-d\b|\s:\S+)",
+        # Deleting through another program.
+        r"(?:\bxargs\b|\s-exec(?:dir)?\b).*\brm\b",
+        r"\b(?:chmod|chown|chgrp)\b.*\s-[A-Za-z]*R",
+        r"\bcrontab\s+-r\b",
+        # Running whatever a download or a pipe hands over.
+        r"\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b",
+    )
+)
+
+
+def is_irreversible_command(command: str) -> bool:
+    """Whether *command* is one Auto still asks about (:data:`_IRREVERSIBLE_PATTERNS`)."""
+    return any(pattern.search(command) for pattern in _IRREVERSIBLE_PATTERNS)
+
+
+#: Programs that only read, whatever their arguments (short of the breakers
+#: below). Deliberately short: a program with a flag that writes a file or
+#: runs another program (``rg --pre``, ``fd -x``, ``uniq in out``, ``date
+#: MMDDhhmm``, ``less``) is not here, so Ask asks about it.
+_READ_ONLY_PROGRAMS: frozenset[str] = frozenset(
+    {
+        "ls", "cat", "head", "tail", "wc", "pwd", "echo", "printf", "which",
+        "whereis", "type", "stat", "du", "df", "ps", "whoami", "id", "uname",
+        "diff", "cmp", "sort", "cut", "tr", "nl", "column", "jq", "grep",
+        "egrep", "fgrep", "find", "realpath", "readlink", "basename", "dirname",
+        "printenv", "uptime", "sw_vers", "true", "md5sum", "sha256sum",
+        "shasum", "md5", "nproc", "locale",
+    }
+)  # fmt: skip
+
+#: ``git`` subcommands that only read.
+_READ_ONLY_GIT: frozenset[str] = frozenset(
+    {
+        "status", "log", "diff", "show", "blame", "describe", "rev-parse",
+        "ls-files", "ls-tree", "shortlog", "cat-file", "rev-list",
+        "merge-base", "name-rev",
+    }
+)  # fmt: skip
+#: ``git`` options that write a file or start another program.
+_GIT_BREAKER_PREFIXES: tuple[str, ...] = (
+    "--output", "-O", "--open-files-in-pager", "--ext-diff", "-c", "--exec-path",
+    "--textconv", "--paginate", "-p",
+)  # fmt: skip
+
+#: Arguments that turn a read-only program into one that writes or runs things.
+_READ_ONLY_BREAKERS: frozenset[str] = frozenset(
+    {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"}
+)
+_UNSAFE_SHELL_CHARS = frozenset(";&<>`$(){}\n\r")
+
+
+def _segment_is_read_only(tokens: list[str]) -> bool:
+    if not tokens:
+        return False
+    program = tokens[0].rsplit("/", 1)[-1]
+    if program == "git":
+        if len(tokens) < 2 or tokens[1] not in _READ_ONLY_GIT:
+            # Options before the subcommand (``git -c alias.x=!cmd x``) are not read.
+            return False
+        return not any(token.startswith(_GIT_BREAKER_PREFIXES) for token in tokens[2:])
+    if program not in _READ_ONLY_PROGRAMS:
+        return False
+    for token in tokens[1:]:
+        if token in _READ_ONLY_BREAKERS:
+            return False
+        if program == "sort" and token.startswith("-"):
+            # ``sort -o out`` writes, also inside a cluster (``-ro``) or spelled out.
+            if token.startswith("--output") or (not token.startswith("--") and "o" in token):
+                return False
+        if program == "tail" and token.startswith("-") and (
+            token.startswith("--follow") or (not token.startswith("--") and "f" in token.lower())
+        ):
+            # ``tail -f`` never ends.
+            return False
+    return True
+
+
+def is_read_only_command(command: str) -> bool:
+    """Whether *command* only reads: known read-only programs joined by pipes.
+
+    Fails closed. Anything a shell could turn into something else (control
+    operators, redirections, substitutions, expansions) is not read-only.
+    """
+    text = command.strip()
+    if not text or any(ch in _UNSAFE_SHELL_CHARS for ch in text):
+        return False
+    try:
+        tokens = shlex.split(text, posix=True)
+    except ValueError:
+        return False
+    segment: list[str] = []
+    for token in tokens:
+        if token == "|":
+            if not _segment_is_read_only(segment):
+                return False
+            segment = []
+        elif "|" in token:
+            # ``cat a.sh|sh`` reaches here as one token: fail closed on any pipe
+            # that is not its own word.
+            return False
+        else:
+            segment.append(token)
+    return _segment_is_read_only(segment)
+
+
+def classify_command(
+    command: str,
+    *,
+    warned: bool,
+    mode: PermissionMode | None,
+    secret: bool = False,
+) -> ActionClass:
+    """The action class of a shell command.
+
+    *warned* is the shell warnlist's verdict (``rm``, ``pip install``, ...).
+    For a turn the owner did not start (``mode=None``) every warned command
+    counts as irreversible, as it always did there; for the owner only the
+    truly irreversible ones do, and the rest are ordinary commands.
+    """
+    if secret:
+        return ActionClass.SECRET
+    if is_irreversible_command(command) or (warned and mode is None):
+        return ActionClass.IRREVERSIBLE
+    if not warned and is_read_only_command(command):
+        return ActionClass.READ
+    return ActionClass.COMMAND
+
+
+__all__ = [
+    "DEFAULT_MODE",
+    "PUBLIC_MODES",
+    "ActionClass",
+    "PermissionMode",
+    "Verdict",
+    "classify_command",
+    "configured_mode",
+    "decide",
+    "elevation_for_mode",
+    "elevation_from_public",
+    "is_irreversible_command",
+    "is_read_only_command",
+    "mode_for_elevation",
+    "mode_from_legacy_config",
+    "parse_mode",
+    "public_mode_name",
+]

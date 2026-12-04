@@ -37,10 +37,16 @@ def _apply_posture(config: Any, posture: Literal["on", "bypass", "full"]) -> Any
         config.sandbox.sandbox = True
         config.sandbox.security_grading = True
         config.permissions.default_mode = "off"
+        # The sandboxed posture has no permission mode of its own; a ``mode``
+        # left behind would win over ``default_mode`` and undo this.
+        config.permissions.mode = None
         return config
     config.sandbox.sandbox = False
     config.sandbox.security_grading = False
     config.permissions.default_mode = posture
+    # The same choice under its current name (permissions.mode): the old
+    # ``bypass`` posture is Auto, ``full`` is Bypass.
+    config.permissions.mode = "auto" if posture == "bypass" else "bypass"
     return config
 
 
@@ -83,14 +89,14 @@ def sandbox_status(
         f"sandbox={payload['sandbox']['sandbox']} "
         f"security_grading={payload['sandbox']['security_grading']}"
     )
-    typer.echo(f"Permissions default: {payload['permissions']['default_mode']}")
+    typer.echo(f"Permission mode: {payload['permissions']['mode']}")
 
 
 @sandbox_app.command("bypass")
 def sandbox_bypass(
     config_path: Path | None = typer.Option(None, "--config"),
 ) -> None:
-    """Disable runtime sandboxing and auto-grant approvals except sensitive paths."""
+    """Run on the host in Auto mode (same as permissions.mode = "auto")."""
 
     _write_posture(config_path, "bypass")
 
@@ -99,7 +105,7 @@ def sandbox_bypass(
 def sandbox_full(
     config_path: Path | None = typer.Option(None, "--config"),
 ) -> None:
-    """Disable runtime sandboxing and skip approval and sensitive-path gates."""
+    """Run on the host in Bypass mode (same as permissions.mode = "bypass")."""
 
     _write_posture(config_path, "full")
 

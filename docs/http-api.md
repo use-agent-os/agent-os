@@ -130,7 +130,7 @@ event, exit code `78`) is in [`gateway.md`](gateway.md#supervisor-contract).
 | `GET` | `/api/approvals` | Pending approvals + current mode/patterns. |
 | `POST` | `/api/approvals/settings` | Set mode (`prompt` / `auto-approve` / `auto-deny`). |
 | `POST` | `/api/approvals/resolve` | Approve or deny a pending item (optional `payload` object carries ACP form answers). |
-| `POST` | `/api/elevated-mode` | Set per-session elevated mode (admitted Control connection only). |
+| `POST` | `/api/elevated-mode` | Set a session's [permission mode](approvals-and-permissions.md#permission-modes) (admitted Control connection only). Body: `sessionKey` and `permissionMode` (`ask`, `auto`, `bypass`; `default` or empty clears the session's mode so `permissions.mode` applies). Older clients send `mode` instead (`off`, `on`, `bypass`, `full`, where `on` is ask, `bypass` is auto and `full` is bypass); `permissionMode` wins when both are sent. Answers `{sessionKey, mode, permissionMode, resolvedPending}`: `permissionMode` is the mode's name or `default`, and `resolvedPending` counts the waiting prompts that setting `bypass` approved (`auto` leaves them waiting). |
 
 `GET /api/approvals` serializes every pending command and its arguments, so it
 is rate limited per client IP like the rest of `/api/*` — just in its own
@@ -241,7 +241,7 @@ create, rename or send without deleting anything (`chat.send`,
 off is refused for a caller the gateway recognizes as an agent's: its token,
 a process the gateway spawned, or an open agent shell). `chat.send` and
 `sessions.send` start an agent turn with the same options as over the
-WebSocket, including an elevated execution mode the request asks for, so the
+WebSocket, including a permission mode the request asks for (`_source.permissionMode`: `ask`, `auto` or `bypass`; the older `_source.elevated` token still works), so the
 token must be treated as full owner access (everything you can do) either way. Configuration
 writes, secrets and environment variables, trading and wallets, restarts,
 deletes and approval decisions stay on the WebSocket. Any other method answers `403` with `error.code = "FORBIDDEN"` and
@@ -387,8 +387,8 @@ agent's own model and router settings decide which provider model answers.
    session list. The file is on the sandbox's sensitive-path floor whenever it
    exists, even with these endpoints off. That floor is best-effort: it stops
    an agent's file tools and plain shell commands that name the file, but not
-   a command that builds the name indirectly, and `/elevated full` (or
-   `AGENTOS_SENSITIVE_PATHS_DISABLED`) turns it off. A warning is logged when
+   a command that builds the name indirectly. No permission mode opens it;
+   `AGENTOS_SENSITIVE_PATHS_DISABLED` turns it off. A warning is logged when
    the file is read with a mode that lets anyone else read it. A file that is cut
    short is never silently replaced: requests with `user` get `503` until you
    fix or delete it. Every client sending the same `user` shares that session;

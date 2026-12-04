@@ -21,6 +21,7 @@ import {
   seedBuilder,
   timeZoneOptions,
   upcomingRuns,
+  withPermissionMode,
   DEFAULT_NATURAL,
 } from './logic'
 import { EMPTY_CRON_FORM } from '@/views/cron/logic'
@@ -292,5 +293,21 @@ describe('agentChoices', () => {
       { id: 'ops', label: 'Ops' },
       { id: 'main', label: 'main' },
     ])
+  })
+})
+
+describe('withPermissionMode', () => {
+  it('sends permissionMode only when the choice changed, never the token', () => {
+    const sent = (permissionMode: string) => ({ name: 'X', elevated: 'bypass', permissionMode })
+    expect(withPermissionMode(sent('default'), 'default')).toEqual({ name: 'X' })
+    expect(withPermissionMode(sent('bypass'), 'default')).toEqual({
+      name: 'X',
+      permissionMode: 'bypass',
+    })
+    expect(withPermissionMode(sent('auto'), 'auto')).toEqual({ name: 'X' })
+    expect(withPermissionMode(sent('default'), 'auto')).toEqual({
+      name: 'X',
+      permissionMode: 'default',
+    })
   })
 })

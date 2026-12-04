@@ -1,13 +1,4 @@
-import {
-  CheckCheck,
-  Gauge,
-  Inbox,
-  Loader2,
-  RefreshCw,
-  ShieldCheck,
-  SlidersHorizontal,
-  Zap,
-} from 'lucide-react'
+import { CheckCheck, Inbox, RefreshCw, ShieldCheck, SlidersHorizontal, Zap } from 'lucide-react'
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webSetAccess'
@@ -16,16 +7,15 @@ import { gate, requireConnection, type Gate } from '@/lib/disabled-reason'
 import { cn } from '@/lib/utils'
 import {
   approvalMonitor,
-  saveApprovalMode,
-  setBrowserElevated,
+  configuredPermissionMode,
+  normalizePermissionMode,
   useApprovals,
-  type ElevatedMode,
 } from '@/services/approval-monitor'
 import {
   approvalCardDetail,
-  modeOptions,
-  modeStateTone,
-  resolveExecutionMode,
+  permissionBypassWarning,
+  permissionModeOptions,
+  permissionModeTone,
 } from '@/views/approvals/logic'
 import { configValueAt } from '@/views/config/logic'
 import { StatusDot } from '@/web/components/ui/badge'
@@ -35,6 +25,7 @@ import { EmptyState } from '@/web/components/ui/states'
 import { ApprovalCard } from '@/web/shell/ApprovalTray'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { useConfigEditor } from '../config-editor'
+import type { ConfigEditor } from '../config-editor'
 import { ConfigField, useRegisterFields } from '../fields'
 import { SaveBar } from '../SaveBar'
 import { Disclosure, Notice } from '../ui'
@@ -43,14 +34,10 @@ const RememberedBrowsers = lazy(async () => ({
   default: (await import('@/web/features/setup/RememberedBrowsers')).RememberedBrowsers,
 }))
 
-// Settings › Approvals (overhaul-control-ui 7.7, Appendix A "Approvals"): the
-// global default mode (gateway config, explicit save), the approval strategy
-// (/api/approvals/settings, saved at once), this browser's elevated override,
-// and the pending requests with their full arguments.
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
+// Settings › Approvals: the one permission mode (`permissions.mode` in the
+// gateway config, explicit save) and the pending requests with their full
+// arguments. A single chat or automation can still pick its own mode where it
+// is started; that choice is not a setting.
 
 function useWriteGate(): Gate {
   return gate(requireConnection(useDisplayedConnection()))
@@ -91,7 +78,7 @@ function ChoiceGroup({
   onChange: (value: string) => void
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="grid gap-2.5 sm:grid-cols-2">
+    <div role="radiogroup" aria-label={label} className="grid gap-2.5 lg:grid-cols-3">
       {choices.map((choice) => {
         const checked = choice.value === value
         return (
@@ -126,124 +113,62 @@ function ChoiceGroup({
   )
 }
 
-function StrategySetting({ write }: { write: Gate }) {
-  const storeMode = useApprovals((s) => s.mode)
-  // Optimistic: the new choice shows at once and reverts if the save fails.
-  const [pendingMode, setPendingMode] = useState<string | null>(null)
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const mode = pendingMode ?? storeMode
+const MODE_PATH = 'permissions.mode'
 
-  const select = async (next: string) => {
-    if (next === mode) return
-    setPendingMode(next)
-    setSaving(true)
-    setError(null)
-    try {
-      await saveApprovalMode(next)
-      await approvalMonitor.pollNow()
-    } catch (e) {
-      setError(t('webSetAccess.apStrategyFailed', { message: errorMessage(e) }))
-    } finally {
-      setPendingMode(null)
-      setSaving(false)
-    }
-  }
-
+/**
+ * The permission mode: three cards bound to `permissions.mode`. A config that
+ * never set it shows what the gateway uses for it (Auto, or what an older
+ * `default_mode` stands for) and writes nothing until a card is picked.
+ */
+function PermissionModeSetting({
+  editor,
+  write,
+  disabled,
+}: {
+  editor: ConfigEditor
+  write: Gate
+  disabled: boolean
+}) {
+  const edited = normalizePermissionMode(editor.value(MODE_PATH))
+  const mode =
+    edited ||
+    configuredPermissionMode({
+      default_mode: configValueAt(editor.config, 'permissions.default_mode'),
+    })
+  const error = editor.state.kind === 'invalid' ? editor.state.fields[MODE_PATH] : undefined
   return (
     <section
-      aria-labelledby="approvals-strategy"
-      data-field-id="approvals.strategy"
+      aria-labelledby="approvals-mode"
+      data-field-id={MODE_PATH}
       className="set-card flex flex-col gap-3"
     >
       <SectionHeader
-        id="approvals-strategy"
-        title={t('webSetAccess.apStrategyTitle')}
-        description={t('webSetAccess.apStrategyHelp')}
-        icon={<ShieldCheck />}
-        actions={
-          saving ? <Loader2 className="size-4 animate-spin text-text-muted" aria-hidden /> : null
-        }
+        id="approvals-mode"
+        title={t('webSetAccess.apModeTitle')}
+        description={t('webSetAccess.apModeHelp')}
+        icon={<SlidersHorizontal />}
       />
       <ChoiceGroup
-        name="approval-strategy"
-        label={t('webSetAccess.apStrategyTitle')}
-        choices={modeOptions()}
+        name="permission-mode"
+        label={t('webSetAccess.apModeTitle')}
+        choices={permissionModeOptions()}
         value={mode}
-        disabled={saving || write.disabled}
-        tone={modeStateTone}
-        onChange={(next) => void select(next)}
+        disabled={disabled}
+        tone={permissionModeTone}
+        onChange={(next) => editor.set(MODE_PATH, next)}
       />
+      {mode === 'bypass' ? (
+        <Notice role="alert" tone="danger" className="text-small">
+          {permissionBypassWarning()}
+        </Notice>
+      ) : null}
+      <p className="text-small text-text-muted">{t('webSetAccess.apModeScope')}</p>
       <GateReason gate={write} />
       {error ? (
         <Notice role="alert" tone="danger" className="text-small">
           {error}
         </Notice>
       ) : null}
-    </section>
-  )
-}
-
-function elevatedChoices(): Choice[] {
-  return [
-    {
-      value: '',
-      label: t('webSetAccess.apElevatedOff'),
-      desc: t('webSetAccess.apElevatedOffDesc'),
-    },
-    {
-      value: 'on',
-      label: t('webSetAccess.apElevatedOn'),
-      desc: t('webSetAccess.apElevatedOnDesc'),
-    },
-    {
-      value: 'bypass',
-      label: t('webSetAccess.apElevatedBypass'),
-      desc: t('webSetAccess.apElevatedBypassDesc'),
-    },
-    {
-      value: 'full',
-      label: t('webSetAccess.apElevatedFull'),
-      desc: t('webSetAccess.apElevatedFullDesc'),
-    },
-  ]
-}
-
-function ElevatedSetting({ globalMode }: { globalMode: string }) {
-  const elevated = useApprovals((s) => s.elevatedMode)
-  const execution = resolveExecutionMode(elevated, globalMode)
-  return (
-    <section
-      aria-labelledby="approvals-elevated"
-      data-field-id="approvals.elevated"
-      className="set-card flex flex-col gap-3"
-    >
-      <SectionHeader
-        id="approvals-elevated"
-        title={t('webSetAccess.apElevatedTitle')}
-        description={t('webSetAccess.apElevatedHelp')}
-        icon={<Zap />}
-      />
-      {/* Stored in this browser only; nothing is sent until a chat runs. */}
-      <ChoiceGroup
-        name="browser-elevated"
-        label={t('webSetAccess.apElevatedTitle')}
-        choices={elevatedChoices()}
-        value={elevated}
-        tone={(v) => (v === 'full' ? 'danger' : v === 'bypass' ? 'warn' : 'ok')}
-        onChange={(next) => setBrowserElevated(next as ElevatedMode)}
-      />
-      <div
-        role="status"
-        className="flex items-start gap-3 rounded-card bg-surface-inset p-3.5 shadow-inset"
-      >
-        <Gauge className="mt-0.5 size-4 shrink-0 text-accent" aria-hidden />
-        <div className="min-w-0">
-          <p className="text-label text-text-muted">{t('webSetAccess.apEffective')}</p>
-          <p className="font-medium">{execution.label}</p>
-          <p className="text-small text-text-muted">{execution.desc}</p>
-        </div>
-      </div>
     </section>
   )
 }
@@ -326,49 +251,21 @@ export function ApprovalsSection() {
   const write = useWriteGate()
 
   useRegisterFields('approvals', [
-    { id: 'permissions.default_mode', label: t('webSetAccess.apDefaultMode') },
-    { id: 'permissions.cron_default_mode', label: t('webSetAccess.apCronMode') },
-    { id: 'approvals.strategy', label: t('webSetAccess.apStrategyTitle') },
-    { id: 'approvals.elevated', label: t('webSetAccess.apElevatedTitle') },
+    { id: MODE_PATH, label: t('webSetAccess.apModeTitle') },
     { id: 'setup.auto_apply', label: t('webSetup.autoApplyLabel') },
     { id: 'approvals.remembered', label: t('webSetup.rememberedHeading') },
   ])
 
-  // The monitor publishes the strategy and pending list; refresh on entry.
+  // The monitor publishes the pending list; refresh on entry.
   useEffect(() => {
     void approvalMonitor.pollNow()
   }, [])
 
-  const savedDefault = String(configValueAt(editor.config, 'permissions.default_mode') ?? '')
   const configDisabled = !editor.ready || write.disabled
 
   return (
     <div className="flex flex-col gap-6">
-      <section aria-labelledby="approvals-default" className="set-card flex flex-col pb-2">
-        <SectionHeader
-          id="approvals-default"
-          title={t('webSetAccess.apDefaultTitle')}
-          icon={<SlidersHorizontal />}
-          className="mb-1"
-        />
-        <ConfigField
-          editor={editor}
-          path="permissions.default_mode"
-          label={t('webSetAccess.apDefaultMode')}
-          help={t('webSetAccess.apDefaultModeHelp')}
-          type={{ kind: 'enum', options: ['off', 'on', 'bypass', 'full'] }}
-          disabled={configDisabled}
-        />
-        <ConfigField
-          editor={editor}
-          path="permissions.cron_default_mode"
-          label={t('webSetAccess.apCronMode')}
-          help={t('webSetAccess.apCronModeHelp')}
-          type={{ kind: 'enum', options: ['off', 'bypass', 'full'] }}
-          disabled={configDisabled}
-        />
-        <GateReason gate={write} className="pb-2" />
-      </section>
+      <PermissionModeSetting editor={editor} write={write} disabled={configDisabled} />
       <section aria-labelledby="approvals-setup" className="set-card flex flex-col pb-2">
         <SectionHeader
           id="approvals-setup"
@@ -404,8 +301,6 @@ export function ApprovalsSection() {
           <RememberedBrowsers />
         </Suspense>
       </section>
-      <StrategySetting write={write} />
-      <ElevatedSetting globalMode={savedDefault} />
       <PendingRequests write={write} />
       <SaveBar editor={editor} />
     </div>

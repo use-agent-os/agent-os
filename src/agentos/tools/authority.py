@@ -481,15 +481,25 @@ def inherited_elevation(ctx: ToolContext | None) -> str | None:
 
 
 def approval_reaches_owner(ctx: ToolContext | None) -> bool:
-    """Whether a warned command of unattended *ctx* is asked of you, not refused.
+    """Whether an action unattended *ctx* must ask about is asked of you, not refused.
 
-    A subagent in a chain you started yourself whose inherited elevation is
-    ``on`` (your direct message's default): the request goes to the approval
-    queue, which shows it at the console and relays it to the chat the chain
-    started in, where only you may answer. Under ``bypass`` nothing asks; with
-    no elevation, and for every other unattended turn, the command is refused.
+    True for work that runs under your permission mode with nobody at the
+    keyboard: a subagent in a chain you started yourself, a scheduled job you
+    gave a mode, and the subagents of that job's live run. The request goes to
+    the approval queue, which shows it at the console, pushes it to your
+    browser and relays it to the chat the chain started in, where only you may
+    answer. Every other unattended turn has no mode (no elevation), and what
+    it would have to ask about is refused.
     """
-    return ctx is not None and rooted_subagent(ctx) is not None and context_elevated(ctx) == "on"
+    if ctx is None or context_elevated(ctx) not in _ELEVATION_RANK:
+        return False
+    if rooted_subagent(ctx) is not None:
+        return True
+    if ctx.caller_kind is CallerKind.CRON:
+        return True
+    from agentos.tools.job_grants import context_job_run
+
+    return ctx.caller_kind is CallerKind.SUBAGENT and context_job_run(ctx) is not None
 
 
 def unrooted_subagent(ctx: ToolContext | None) -> bool:

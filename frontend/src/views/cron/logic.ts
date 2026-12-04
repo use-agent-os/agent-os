@@ -9,6 +9,12 @@
 /** A raw cron job row from cron.list (all fields optional; snake or camel). */
 import { t } from '@/i18n'
 import '@/i18n/en/cron'
+import {
+  normalizePermissionMode,
+  permissionModeOf,
+  type PermissionChoice,
+  type PermissionMode,
+} from '@/services/approval-monitor'
 
 export interface RawJob {
   id?: string
@@ -51,7 +57,9 @@ export interface RawJob {
   creator_session_key?: string
   createdFrom?: string
   created_from?: string
-  /** 'bypass' | 'full' when the job may run shell-based skills unattended. */
+  /** The job's own permission mode (ask | auto | bypass); null when it has none. */
+  permissionMode?: string | null
+  /** The same mode as the token it is stored as. Read `permissionMode` instead. */
   elevated?: string | null
   effectiveElevated?: string | null
   [key: string]: unknown
@@ -148,6 +156,16 @@ export function jobElevated(job: RawJob | null | undefined): string {
   const policy = job.toolPolicy as { elevated?: unknown } | undefined
   const nested = policy?.elevated
   return typeof nested === 'string' ? nested : ''
+}
+
+/**
+ * The job's own permission mode under its public name, or '' when it has
+ * none. Read from the wire's `permissionMode`; a gateway that predates it only
+ * sends the stored token, which is translated.
+ */
+export function jobPermissionMode(job: RawJob | null | undefined): PermissionMode | '' {
+  if (!job) return ''
+  return normalizePermissionMode(job.permissionMode) || permissionModeOf(jobElevated(job))
 }
 
 /** — the session-target display (camel|snake|—). */
@@ -834,8 +852,8 @@ export interface CronForm {
   at: string
   tz: string
   wakeMode: string
-  /** Opt-in: let this job run shell-based skills unattended. */
-  elevated: boolean
+  /** The job's permission mode; `default` gives it none of its own. */
+  permissionMode: PermissionChoice
   // delivery
   deliveryMode: DeliveryMode
   deliveryChannel: string
@@ -871,7 +889,7 @@ export const EMPTY_CRON_FORM: CronForm = {
   at: '',
   tz: '',
   wakeMode: 'now',
-  elevated: false,
+  permissionMode: 'default',
   deliveryMode: '',
   deliveryChannel: '',
   deliveryTo: '',
@@ -980,9 +998,9 @@ export function seedForm(
     at: scheduleKind === 'at' ? (job ? str(job.scheduleRaw || job.schedule_raw) : str(tpl.at)) : '',
     tz: job ? str(job.tz) : str(tpl.tz),
     wakeMode: job ? str(job.wakeMode || job.wake_mode) || 'now' : str(tpl.wakeMode) || 'now',
-    // Never seeded from a template: elevation is always a deliberate choice on
+    // Never seeded from a template: the mode is always a deliberate choice on
     // the job in front of you, not something a preset can hand you silently.
-    elevated: job ? !!job.elevated : false,
+    permissionMode: jobPermissionMode(job) || 'default',
     ...delivery,
   }
 }
@@ -1301,15 +1319,18 @@ export function buildSavePayload(
   const wakeMode = form.wakeMode
   if (wakeMode && wakeMode !== 'now') payload.wakeMode = wakeMode
 
-  if (form.elevated && payloadKind !== 'agent_turn') {
+  const permissionMode = normalizePermissionMode(form.permissionMode) || 'default'
+  if (permissionMode !== 'default' && payloadKind !== 'agent_turn') {
     return {
       ok: false,
-      error: t('cron.errElevatedNeedsTurn'),
+      error: t('cron.errPermissionModeNeedsTurn'),
     }
   }
-  // Always sent, so the toggle is authoritative on edit: the backend merges this
-  // one key and leaves any allow/deny list on the job alone. `false` clears it.
-  payload.elevated = form.elevated ? 'bypass' : false
+  // Always sent under its public name, so the choice is authoritative on edit:
+  // the backend merges this one key and leaves any allow/deny list on the job
+  // alone. `default` on a job that has a mode sets it back to your own (never
+  // above Auto); on a job without one it changes nothing.
+  payload.permissionMode = permissionMode
 
   const deliveryResult = buildDelivery(form)
   if (!deliveryResult.ok) return deliveryResult

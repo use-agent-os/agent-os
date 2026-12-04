@@ -1004,7 +1004,7 @@ setup_approvers = ["123456789012345678"]
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `setup_approvers` | `[]` | Platform user ids (Telegram numeric id, Slack member id, Discord snowflake, email address). Empty turns channel approval off for the entry. A comma-separated string is accepted; blanks and duplicates are dropped, email addresses are lower-cased and Slack member ids upper-cased. An approver must also be an admitted sender of the channel. A group, channel or chat id is never sent a card. On Telegram, Slack and Discord a listed sender's direct message is also treated as yours (see `owner_dm_mode` under [Permissions](#permissions)). |
+| `setup_approvers` | `[]` | Platform user ids (Telegram numeric id, Slack member id, Discord snowflake, email address). Empty turns channel approval off for the entry. A comma-separated string is accepted; blanks and duplicates are dropped, email addresses are lower-cased and Slack member ids upper-cased. An approver must also be an admitted sender of the channel. A group, channel or chat id is never sent a card. On Telegram, Slack and Discord a listed sender's direct message is also treated as yours (it follows `permissions.mode`; see [Permissions](#permissions)). |
 
 An agent's connection cannot set or change it (same rule as a channel's `agent_id`);
 your console, the desktop app and your own CLI can. `agentos doctor` reports an
@@ -1692,8 +1692,8 @@ policy, workspace lockdown, write-deny globs or restricting ceiling; see
 that only the console may decide (the requesting agent's own access or routes, or wider
 `session_access`): that stays a pending card, one click away. `"all"` also applies those
 at once from a console, desktop or CLI turn (never from a chat DM). `"never"` keeps
-approval for every change. Elevation `bypass` qualifies as unrestricted although it keeps
-the sensitive-path floor a shell cannot cross; see
+approval for every change. Permission mode `auto` (the default) qualifies as unrestricted
+although a shell there still asks before a secret file and can never touch the config file; see
 [`agents.md`](agents.md#applied-at-once). The gateway announces every automatic apply in
 the requesting session (and in the chat, for a direct message). `console_remember_days`
 is how long a browser you unlocked stays remembered after its last use (sliding, never
@@ -1705,16 +1705,20 @@ cannot change it. See [`agents.md`](agents.md#set-up-agents-from-chat).
 
 ```toml
 [permissions]
-default_mode = "bypass"        # "off" | "on" | "bypass" | "full": your console and CLI
-cron_default_mode = "bypass"   # "off" | "bypass" | "full": no effect on a run, see below
-owner_dm_mode = "on"           # "off" | "on" | "bypass": your own direct message
+mode = "auto"   # "ask" | "auto" | "bypass"
 ```
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `default_mode` | `"bypass"` | Elevation of your interactive console and CLI turns (`agentos sandbox on` sets `"off"`). |
-| `cron_default_mode` | `"bypass"` | Does not elevate anything: an `agent_turn` cron job with no elevation of its own runs with no shell and no file writes, whatever this says. Give a job a shell with `agentos cron add/update --elevated` (see [`cli.md`](cli.md#letting-a-cron-job-run-shell-based-skills)). Still accepted so existing configs load, and still read by the checks on who may run or edit a job that sets no elevation, which treat it as running at this mode. |
-| `owner_dm_mode` | `"on"` | Your own direct message on Telegram, Slack or Discord (a sender in that channel entry's `setup_approvers`): `"on"` asks with Approve / Deny buttons in the chat for each warned command, `"bypass"` does not ask, `"off"` treats it like anyone else's chat (unattended, a warned command fails). Never above `default_mode`. See [Your own direct message](approvals-and-permissions.md#your-own-direct-message). |
+| `mode` | unset, which means `"auto"` | The one permission setting, for work you started (console, desktop, CLI, your own direct message, your scheduled jobs and their subagents). `"ask"`: every change asks first. `"auto"`: ordinary work runs; commands that cannot be undone and secret files ask. `"bypass"`: nothing asks except moving money. AgentOS's own vault, owner secret and config file are refused in every mode. See [Permission modes](approvals-and-permissions.md#permission-modes). |
+
+The older keys still load, so an existing config keeps working:
+
+| Key | Default | Meaning now |
+| --- | --- | --- |
+| `default_mode` | `"bypass"` | Read only when `mode` is unset: `"off"` and `"on"` are `ask`, `"bypass"` is `auto`, `"full"` is `bypass`. `"off"` with no `mode` also keeps your turns under the sandbox (the posture `agentos sandbox on` writes). |
+| `cron_default_mode` | `"bypass"` | Has no effect on a run: an `agent_turn` cron job with no mode of its own runs with no shell and no file writes, whatever this says. Give a job a mode with `agentos cron add/update --mode` (see [`cli.md`](cli.md#letting-a-cron-job-run-shell-based-skills)). Still accepted so existing configs load, and still read by the checks on who may run or edit a job that sets no mode, which treat it as running at this one. |
+| `owner_dm_mode` | unset | Your own direct message on Telegram, Slack or Discord (a sender in that channel entry's `setup_approvers`). Unset, it follows `mode` but never above `auto`: `ask` asks in the chat with Approve / Deny buttons, `auto` and `bypass` both run as `auto`. An explicit value is honoured: `"on"` is `ask`, `"bypass"` is `auto`, `"off"` treats it like anyone else's chat (unattended, a call that needs approval fails). See [Your own direct message](approvals-and-permissions.md#your-own-direct-message). |
 
 `[permissions]` is owner-only: an agent's config write is refused, and
 `owner_dm_mode` is refused to a console that has not proved it is you as well.
@@ -1725,10 +1729,10 @@ Inspect or change posture:
 
 ```sh
 agentos sandbox status
-agentos sandbox on
-agentos sandbox full
-agentos sandbox bypass
-agentos sandbox reset
+agentos sandbox on       # sandboxed posture; clears permissions.mode
+agentos sandbox full     # host execution, permissions.mode = "bypass"
+agentos sandbox bypass   # host execution, permissions.mode = "auto"
+agentos sandbox reset    # the default, same as `agentos sandbox bypass`
 ```
 
 ```toml
@@ -1746,8 +1750,8 @@ is held until you run `agentos config reload`. Restart the gateway to apply it.
 Single-shot automation permissions:
 
 ```sh
-agentos agent --permissions restricted -m "Read the repo and summarize it"
-agentos agent --permissions full -m "Make a local patch and run tests"
+agentos agent --permissions ask -m "Read the repo and summarize it"
+agentos agent --permissions auto -m "Make a local patch and run tests"
 ```
 
 For unattended automation that must stay inside a workspace:

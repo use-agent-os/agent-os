@@ -1,6 +1,7 @@
-import { ShieldAlert, TriangleAlert } from 'lucide-react'
+import { TriangleAlert } from 'lucide-react'
 import { useId, useState } from 'react'
 import { ModalShell } from '@/components/ModalShell'
+import { PERMISSION_CHOICES, type PermissionChoice } from '@/services/approval-monitor'
 import {
   buildSavePayload,
   parseCron,
@@ -28,6 +29,7 @@ import {
   localTimeZone,
   naturalToCron,
   seedBuilder,
+  withPermissionMode,
   type BuilderState,
 } from './logic'
 import { ScheduleEditor } from './ScheduleEditor'
@@ -90,6 +92,10 @@ export function JobSheet({
     return seeded
   })
   const [builder, setBuilder] = useState<BuilderState>(() => seedBuilder(form, isEdit))
+  // What the job has now (`default` for a new one; the shared form never seeds
+  // a mode from a template). Only a change from it is sent.
+  const [savedMode] = useState<PermissionChoice>(form.permissionMode)
+  const mode = form.permissionMode
   const [error, setError] = useState<string | null>(null)
   const titleId = useId()
   const agentOptions = agentChoices(useAgents(), form.agentId)
@@ -112,13 +118,19 @@ export function JobSheet({
       setError(t('jobs.schedule.invalid'))
       return
     }
-    const build = buildSavePayload({ ...form, sessionTarget: target.target }, job, '')
+    // Only an agent turn runs tools, so only it carries a mode.
+    const permissionMode = isAgent ? form.permissionMode : 'default'
+    const build = buildSavePayload(
+      { ...form, sessionTarget: target.target, permissionMode },
+      job,
+      '',
+    )
     if (!build.ok) {
       setError(build.error)
       return
     }
     setError(null)
-    onSubmit(build)
+    onSubmit({ ...build, payload: withPermissionMode(build.payload, savedMode) })
   }
 
   // A rejection from the gateway (a bad script path, an unreachable recipient)
@@ -185,7 +197,7 @@ export function JobSheet({
                         role="radio"
                         aria-checked={form.payloadKind === k}
                         className="mac-segment"
-                        onClick={() => patch({ payloadKind: k, elevated: false })}
+                        onClick={() => patch({ payloadKind: k, permissionMode: 'default' })}
                       >
                         {t(`jobs.kind.${k}`)}
                       </button>
@@ -337,17 +349,33 @@ export function JobSheet({
                   </div>
 
                   <div className="jobs-form__row jobs-form__row--top">
-                    <span className="mac-label">{t('jobs.task.elevated')}</span>
-                    <div className="jobs-elevated" data-on={form.elevated}>
-                      <Switch
-                        checked={form.elevated}
-                        onCheckedChange={(elevated) => patch({ elevated })}
-                        aria-label={t('jobs.task.elevated')}
-                      />
-                      <p>
-                        <ShieldAlert className="size-3.5" strokeWidth={2} aria-hidden />
-                        {t('jobs.task.elevated.help')}
-                      </p>
+                    <span className="mac-label">{t('jobs.task.mode')}</span>
+                    <div className="mac-field">
+                      <div
+                        role="radiogroup"
+                        aria-label={t('jobs.task.mode')}
+                        className="mac-segmented"
+                      >
+                        {PERMISSION_CHOICES.map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            role="radio"
+                            aria-checked={mode === m}
+                            className="mac-segment"
+                            onClick={() => patch({ permissionMode: m })}
+                          >
+                            {t(`jobs.mode.${m}`)}
+                          </button>
+                        ))}
+                      </div>
+                      <span className="mac-help jobs-mode-help" data-mode={mode}>
+                        {t(
+                          mode === 'default' && isEdit
+                            ? 'jobs.task.mode.default.help.edit'
+                            : `jobs.task.mode.${mode}.help`,
+                        )}
+                      </span>
                     </div>
                   </div>
                 </>

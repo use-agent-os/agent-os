@@ -513,6 +513,42 @@ describe('composer', () => {
     expect(root.style.getPropertyValue('--tray-clearance')).toBe('')
   })
 
+  it('offers the permission mode in the Capabilities menu and sends the pick as permissionMode', async () => {
+    const user = userEvent.setup()
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({ mode: 'bypass', permissionMode: 'auto', resolvedPending: 0 }),
+        ),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    await openChat(chatRpc())
+    await user.click(screen.getByRole('button', { name: 'Capabilities' }))
+    const items = await screen.findAllByRole('menuitemradio')
+    // Exactly Default, Ask, Auto and Bypass permissions; Default names the setting.
+    await waitFor(() =>
+      expect(screen.getByRole('menuitemradio', { name: /^Default \(Ask\)/ })).toBeChecked(),
+    )
+    expect(items).toHaveLength(4)
+    expect(screen.getByRole('menuitemradio', { name: /^Ask/ })).toBeInTheDocument()
+    expect(screen.getByRole('menuitemradio', { name: /^Bypass permissions/ })).toHaveTextContent(
+      'Nothing asks first, except moving money.',
+    )
+    expect(screen.queryByText(/elevated/i)).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('menuitemradio', { name: /^Auto/ }))
+    const modeCalls = () =>
+      (fetchMock.mock.calls as unknown as [string, RequestInit][]).filter(([url]) =>
+        String(url).includes('/api/elevated-mode'),
+      )
+    await waitFor(() => expect(modeCalls()).toHaveLength(1))
+    const [, init] = modeCalls()[0]!
+    expect(JSON.parse(String(init.body))).toEqual({ sessionKey: KEY, permissionMode: 'auto' })
+    vi.unstubAllGlobals()
+    act(() => void useApprovals.getState().setElevatedMode(''))
+    localStorage.clear()
+  })
+
   it('checks the current route in the route picker', async () => {
     const user = userEvent.setup()
     await openChat(chatRpc())

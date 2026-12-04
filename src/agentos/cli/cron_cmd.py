@@ -183,16 +183,50 @@ def _acp_cell(row: dict[str, Any]) -> str:
     return f"{agents} ({grant.get('permission_mode') or ''})"
 
 
+_MODE_HELP = (
+    "Permission mode the job runs at: ask (every change asks you first), auto "
+    "(ordinary work runs; commands that cannot be undone and protected files ask "
+    "you) or bypass (nothing asks except moving money). A new agent_turn job "
+    "without --mode runs at your own mode, never above auto. What a job asks about "
+    "reaches you at the console, by push and in your own direct message while the "
+    "run waits."
+)
+
+
+def _mode_cell(row: dict[str, Any]) -> str:
+    """A job's permission mode (ask | auto | bypass) for the list; empty when it has none."""
+    from agentos.permission_modes import public_mode_name
+
+    mode = row.get("permissionMode")
+    if mode:
+        return str(mode)
+    # An older gateway sends only the stored token.
+    token = row.get("effectiveElevated") or row.get("elevated")
+    return public_mode_name(token) or ""
+
+
 def _resolve_elevated(
     elevated: bool | None,
     elevated_mode: str | None,
+    mode: str | None = None,
 ) -> str | bool | None:
-    """Turn the --elevated / --elevated-mode pair into one wire value.
+    """Turn --mode (or the older --elevated / --elevated-mode pair) into one wire value.
 
-    Returns ``None`` when neither flag was passed, so the key stays out of the
+    Returns ``None`` when no flag was passed, so the key stays out of the
     params dict entirely and an update leaves the stored setting alone.
     """
 
+    # A str only when --mode was given: a direct call (tests) passes typer's
+    # OptionInfo default through, which means "not given".
+    if isinstance(mode, str):
+        if elevated is not None or elevated_mode is not None:
+            raise typer.BadParameter("--mode cannot be combined with --elevated/--elevated-mode")
+        from agentos.permission_modes import elevation_from_public
+
+        try:
+            return elevation_from_public(mode)
+        except ValueError as exc:
+            raise typer.BadParameter("--mode must be ask, auto or bypass") from exc
     if elevated_mode is not None:
         mode = elevated_mode.strip().lower()
         if mode not in _ELEVATED_MODES:
@@ -524,7 +558,7 @@ def _render_jobs(rows: list[dict[str, Any]], *, title: str = "Cron jobs") -> Non
     table.add_column("Expression")
     table.add_column("Kind")
     table.add_column("Agent")
-    table.add_column("Elevated")
+    table.add_column("Mode")
     # Shown only when a job has a coding-harness grant: the table is wide already.
     with_acp = any(_acp_cell(row) for row in rows)
     if with_acp:
@@ -540,11 +574,7 @@ def _render_jobs(rows: list[dict[str, Any]], *, title: str = "Cron jobs") -> Non
             _cell(row.get("expression") or row.get("schedule_raw") or ""),
             _cell(row.get("payloadKind") or row.get("payload_kind") or ""),
             _cell(row.get("agentId") or row.get("agent_id") or ""),
-            _cell(
-                row.get("effectiveElevated")
-                or row.get("elevated")
-                or ""
-            ),
+            _cell(_mode_cell(row)),
             *([_cell(_acp_cell(row))] if with_acp else []),
             _cell(row.get("next_run") or ""),
             _cell(row.get("last_run") or ""),
@@ -881,6 +911,7 @@ def cron_add(
             "full (also disables it — only with a specific reason)."
         ),
     ),
+    mode: str | None = typer.Option(None, "--mode", help=_MODE_HELP),
     delegation: bool | None = typer.Option(
         None,
         "--delegation/--no-delegation",
@@ -1033,7 +1064,7 @@ def cron_add(
     parsed_tool_policy = _parse_tool_policy(tool_policy)
     if parsed_tool_policy is not None:
         params["toolPolicy"] = parsed_tool_policy
-    resolved_elevated = _resolve_elevated(elevated, elevated_mode)
+    resolved_elevated = _resolve_elevated(elevated, elevated_mode, mode)
     if resolved_elevated is not None:
         params["elevated"] = resolved_elevated
     # A bool only when the flag was given: a direct call (tests) passes typer's
@@ -1177,6 +1208,7 @@ def cron_update(
             "full (also disables it — only with a specific reason)."
         ),
     ),
+    mode: str | None = typer.Option(None, "--mode", help=_MODE_HELP),
     delegation: bool | None = typer.Option(
         None,
         "--delegation/--no-delegation",
@@ -1276,7 +1308,7 @@ def cron_update(
     parsed_tool_policy = _parse_tool_policy(tool_policy)
     if parsed_tool_policy is not None:
         params["toolPolicy"] = parsed_tool_policy
-    resolved_elevated = _resolve_elevated(elevated, elevated_mode)
+    resolved_elevated = _resolve_elevated(elevated, elevated_mode, mode)
     if resolved_elevated is not None:
         params["elevated"] = resolved_elevated
     # A bool only when the flag was given: a direct call (tests) passes typer's

@@ -174,16 +174,19 @@ or remove ids.
 
 A direct message from a sender listed in the channel entry's `setup_approvers`
 (below) is your own, the way the console is: on Telegram, Slack and Discord it
-runs with `permissions.owner_dm_mode` (default `"on"`), so a warned command asks
-with **Approve** / **Deny** buttons in that chat instead of failing as
-unattended, and `agents_list`, `subagents` and coding agents work there. Anyone
+follows your [permission mode](approvals-and-permissions.md#permission-modes)
+(`permissions.mode`), never above `auto`: in `auto` (the default) ordinary work
+runs, and a command that cannot be undone or a secret file asks with
+**Approve** / **Deny** buttons in that chat instead of failing as unattended; in
+`ask` every change asks there. Also, `agents_list`, `subagents` and coding agents work there. Anyone
 else's direct message, a group message (yours included), a Slack multi-person DM
 or Slack Connect sender from another workspace, a Telegram edit, a Discord group
 DM, a debounce batch that merged two senders, email, and a turn the gateway
 queued on that session stay as before. Set `owner_dm_mode = "off"` to keep the old behaviour.
-In that chat `/permissions` (`/elevated`) changes the mode for the session, and a
-prompt's **Allow for this session** button stops the asking until `/new` or
-`/reset`; anywhere else `/permissions` is refused. See
+In that chat `/permissions ask|auto|default|status` (`/elevated`) changes the
+mode for the session (`bypass` is refused in a chat), and a prompt's **Allow for
+this session** button sets the session to `auto` until `/new` or `/reset`;
+anywhere else `/permissions` is refused. See
 [Your own direct message](approvals-and-permissions.md#your-own-direct-message).
 
 ## Approve Setup Proposals From Chat

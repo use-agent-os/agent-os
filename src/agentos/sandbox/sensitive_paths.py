@@ -1,21 +1,25 @@
-"""Denylist of host paths that should never be touched without explicit operator trust.
+"""Host paths a tool call may not touch without the owner knowing.
 
-Certain host paths are classed as sensitive (SSH keys, cloud credentials,
-system configuration) and must not fall under the ordinary "requires
-approval" flow. Users clicking *approve* under pressure have been a reliable
-source of incidents, so these paths are hard-blocked at the tool boundary and
-only the explicit ``/elevated full`` operator mode can override them.
+Two tiers. *Secrets* (SSH keys, cloud credentials, a real ``.env``, system
+configuration) are the ``secret`` row of the permission table
+(``agentos.permission_modes``): Ask and Auto ask the owner, Bypass runs, and a
+turn the owner did not start is refused. The *floor* (AgentOS's own vault,
+operator proof, approval queue, trading ledger and config, and the filesystem
+root as a delete target) is refused in every mode: see :func:`scan_tiers`.
 
-The list is a best-effort floor — add more entries as production surface
-grows. It is not a substitute for OS-level permissions.
+The list is best effort — add entries as production surface grows. It is a
+text scan, not a substitute for OS-level permissions.
 """
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import fnmatch
 import os
 import re
 import shlex
+from collections.abc import Callable, Iterator
 from pathlib import Path, PurePosixPath
 
 from agentos.redact import CREDENTIAL_FILE_NAMES, CREDENTIAL_HOME_DIRS
@@ -202,7 +206,82 @@ def runtime_sensitive_prefixes() -> tuple[str, ...]:
     return tuple(entries)
 
 
+# ── two tiers ────────────────────────────────────────────────────────────────
+#
+# Everything above is a *secret*: the owner's permission mode decides whether a
+# tool call touching it asks (Ask, Auto) or runs (Bypass). A small part of it
+# is the *floor*: AgentOS's own vault, operator proof, approval queue, trading
+# ledger and config. No mode opens the floor, because the prompt that guards
+# moving money is only as strong as those files: an agent that could read
+# ``operator.secret`` could answer its own prompts.
+
+_FLOOR_HOME_PREFIXES: tuple[str, ...] = ("~/.agentos/wallets",)
+_FLOOR_SUFFIXES: tuple[str, ...] = (
+    "/unlock.key",
+    "/operator.secret",
+    f"/{TRADING_LEDGER_NAME}",
+    *(f"/{TRADING_LEDGER_NAME}{suffix}" for suffix in TRADING_LEDGER_SIDECARS),
+)
+
+_floor_only: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "sensitive_paths_floor_only", default=False
+)
+
+
+@contextlib.contextmanager
+def floor_only() -> Iterator[None]:
+    """Run the checks in this module against the floor alone."""
+    token = _floor_only.set(True)
+    try:
+        yield
+    finally:
+        _floor_only.reset(token)
+
+
+def scan_tiers(scan: Callable[[], str | None]) -> tuple[str | None, bool]:
+    """Run *scan* (any marker function here) and say which tier it hit.
+
+    Returns ``(marker, on_floor)``. The floor is checked first and on its own,
+    so a command naming both an SSH key and the vault reports the vault.
+    """
+    with floor_only():
+        marker = scan()
+    if marker is not None:
+        return marker, True
+    return scan(), False
+
+
+def _home_prefixes() -> tuple[str, ...]:
+    """The home credential locations in the active tier."""
+    if _floor_only.get():
+        return _FLOOR_HOME_PREFIXES
+    return (*_BASE_SENSITIVE_PREFIXES, *(f"~/{name}" for name in _HOST_CREDENTIAL_FILES))
+
+
+def _active_suffixes() -> tuple[str, ...]:
+    return _FLOOR_SUFFIXES if _floor_only.get() else _SENSITIVE_SUFFIXES
+
+
+#: ``.env.<this>`` files are templates checked into a repository, not secrets.
+_DOTENV_TEMPLATE_TAILS: frozenset[str] = frozenset(
+    {"example", "sample", "template", "dist", "defaults"}
+)
+
+
+def _is_dotenv_secret_name(name: str) -> bool:
+    """Whether a file name is a real dotenv file (``.env``, ``.env.local``, ...)."""
+    if _floor_only.get():
+        return False
+    if name == ".env":
+        return True
+    if not name.startswith(".env."):
+        return False
+    return name[len(".env.") :].lower() not in _DOTENV_TEMPLATE_TAILS
+
+
 def _all_sensitive_prefixes() -> tuple[str, ...]:
+    if _floor_only.get():
+        return (*_FLOOR_HOME_PREFIXES, *runtime_sensitive_prefixes())
     return (*_SENSITIVE_PREFIXES, *runtime_sensitive_prefixes())
 
 
@@ -466,6 +545,8 @@ def is_sensitive_path(path: str) -> str | None:
         return None
     candidates = _comparison_path_candidates(path)
     for expanded in candidates:
+        if _floor_only.get():
+            break
         if (
             expanded == "/root/.ssh"
             or expanded.startswith("/root/.ssh/")
@@ -481,14 +562,13 @@ def is_sensitive_path(path: str) -> str | None:
     config_copy = _config_copy_marker(candidates)
     if config_copy is not None:
         return config_copy
-    for suffix in _SENSITIVE_SUFFIXES:
+    for suffix in _active_suffixes():
         normalized_suffix = suffix.replace("\\", "/")
         if os.name == "nt":
             normalized_suffix = normalized_suffix.casefold()
         if any(expanded.endswith(normalized_suffix) for expanded in candidates):
             return suffix
-    name = _path_name(path)
-    if name == ".env" or name.startswith(".env."):
+    if _is_dotenv_secret_name(_path_name(path)):
         return "/.env*"
     return None
 
@@ -531,14 +611,13 @@ def _workspace_nested_under_marker(workspace: str | Path | None, marker: str) ->
 
 def _sensitive_leaf_marker(path: str) -> str | None:
     candidates = _comparison_path_candidates(path)
-    for suffix in _SENSITIVE_SUFFIXES:
+    for suffix in _active_suffixes():
         normalized_suffix = suffix.replace("\\", "/")
         if os.name == "nt":
             normalized_suffix = normalized_suffix.casefold()
         if any(expanded.endswith(normalized_suffix) for expanded in candidates):
             return suffix
-    name = _path_name(path)
-    if name == ".env" or name.startswith(".env."):
+    if _is_dotenv_secret_name(_path_name(path)):
         return "/.env*"
     return None
 
@@ -747,11 +826,7 @@ def _glob_targets() -> list[tuple[list[str], str]]:
     that exist, so a location that does not is not a target.
     """
     targets: list[tuple[list[str], str]] = []
-    entries = (
-        *_BASE_SENSITIVE_PREFIXES,
-        *(f"~/{name}" for name in _HOST_CREDENTIAL_FILES),
-        *runtime_sensitive_prefixes(),
-    )
+    entries = (*_home_prefixes(), *runtime_sensitive_prefixes())
     for entry in entries:
         for candidate in _comparison_path_candidates(entry):
             if candidate.startswith("/") and os.path.lexists(candidate):
@@ -972,8 +1047,11 @@ _ALWAYS_RECURSIVE_COMMANDS: frozenset[str] = frozenset(
 #: Tools where a bare ``-r`` means "recurse" (``cp -r``, ``grep -r``). ``ls``
 #: and ``sort`` are absent: there ``-r`` is reverse order and only ``-R`` walks.
 _LOWER_R_RECURSIVE_COMMANDS: frozenset[str] = frozenset(
-    {"cp", "grep", "egrep", "fgrep", "du", "chmod", "chown", "chgrp", "rsync", "scp", "zip"}
-)
+    {"cp", "grep", "egrep", "fgrep", "du", "chmod", "chown", "chgrp", "rsync", "scp", "zip", "rm"}
+)  # fmt: skip
+#: Tools that take a whole directory with them without a flag. Only what they
+#: move counts: the last operand is where it goes (``mv notes.txt ~``).
+_MOVE_COMMANDS: frozenset[str] = frozenset({"mv"})
 _RECURSION_FLAG_WORDS: frozenset[str] = frozenset({"--recursive", "--archive"})
 #: Options that consume the following token, so a directory after one of them
 #: is the option's value, not an operand to read (``tar -C DIR``, ``-f FILE``).
@@ -984,7 +1062,7 @@ _DIRECTORY_OPTIONS: frozenset[str] = frozenset({"-C", "--directory"})
 
 
 def _segment_is_recursive(command_name: str, tokens: list[str]) -> bool:
-    if command_name in _ALWAYS_RECURSIVE_COMMANDS:
+    if command_name in _ALWAYS_RECURSIVE_COMMANDS or command_name in _MOVE_COMMANDS:
         return True
     for token in tokens:
         if not token.startswith("-") or token in ("-", "--"):
@@ -1009,11 +1087,7 @@ def _recursive_protected_targets() -> list[tuple[str, str]]:
     work, not an exfiltration. Only existing locations count -- a recursion
     cannot read what is not there -- which also keeps ``tree ~`` fast.
     """
-    entries = (
-        *_BASE_SENSITIVE_PREFIXES,
-        *(f"~/{name}" for name in _HOST_CREDENTIAL_FILES),
-        *runtime_sensitive_prefixes(),
-    )
+    entries = (*_home_prefixes(), *runtime_sensitive_prefixes())
     targets: list[tuple[str, str]] = []
     for entry in entries:
         for candidate in _comparison_path_candidates(entry):
@@ -1153,6 +1227,10 @@ def _recursive_marker_for_command(
             continue
         operands.append(token)
 
+    if name in _MOVE_COMMANDS:
+        operands = operands[:-1]
+        if not operands:
+            return None
     # A recursive command with no path operand walks its own directory.
     for operand in operands or ["."]:
         anchors: list[Path | None] = [None] if operand.startswith(("/", "~")) else list(bases)
@@ -1237,8 +1315,10 @@ def build_block_envelope(
         "sensitive_path": sensitive_marker,
         "message": (
             f"Refusing to operate on sensitive host path: {sensitive_marker}. "
-            "This is a hard-block regardless of user approval. If this is "
-            "truly intended, the gateway owner must set /elevated full and retry."
+            "This is refused whatever the answer to a prompt would be. A secret "
+            "file of your own opens in a turn you started yourself (Auto asks "
+            "first); AgentOS's own vault, keys and config are refused in every "
+            "permission mode."
         ),
         "retryable": False,
     }

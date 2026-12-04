@@ -357,7 +357,7 @@ Connected to a gateway other than the one that served the page, the console
 reaches it only over its WebSocket: the page's security policy allows HTTP to
 its own origin only, and the tab's token is never sent to any other address.
 Approvals (the inbox, the tray and the approval mode) work over the socket.
-The elevated-execution switch, uploads of files over 2 MB and cards whose
+The permission mode control, uploads of files over 2 MB and cards whose
 data loads over HTTP are not available there and say so. Open the console
 from that gateway's own address to use them.
 
@@ -718,7 +718,7 @@ back to the list.
 | Agents | MCP | The runtime toggle, servers, connect and disconnect, OAuth. |
 | Agents | Memory | Curated memory, the knowledge base, raw sources, search, reindex, embeddings. |
 | Agents | Media | Image generation and audio. |
-| Security | Approvals | Default mode, approval strategy, browser elevated mode, pending requests (with **Refresh**). |
+| Security | Approvals | The [permission mode](approvals-and-permissions.md#permission-modes) (Ask, Auto or Bypass permissions; writes `permissions.mode`), setup auto-apply, remembered browsers, pending requests (with **Refresh**). |
 | Security | Environment | Set, unset, reveal and import environment variables. |
 | System | Health | Doctor findings with fix steps, marked when diagnostics are incomplete, a repair is pending or the config does not match. |
 | System | Logs | The live log tail, filters, follow and export. |
@@ -1016,10 +1016,10 @@ Under the text field: attach files (also paste or drop them; they appear in a
 tray with remove buttons), the **Model route** picker (Auto/Pilot Router, or
 **Default · <model>** when the router is off, a pinned tier, or a named model —
 the session's route hold), the
-**Capabilities** menu (plan mode, execution mode, Pilot Router, visual effects)
-and the session's token and cost readout. The Capabilities menu's **Execution
-mode (elevated)** checkbox is what the previous console showed as the Elevated
-pill. Send is disabled, with the reason, while an attachment is still
+**Capabilities** menu (plan mode, permission mode, Pilot Router, visual effects)
+and the session's token and cost readout. The Capabilities menu's **Permission
+mode** choice (Default, Ask, Auto, Bypass permissions) sets the mode for chats
+from this browser; Default follows `permissions.mode`. Send is disabled, with the reason, while an attachment is still
 uploading.
 
 Type `/` at the start for the slash command menu (arrow keys, Enter, Escape).

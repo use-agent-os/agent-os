@@ -16,6 +16,12 @@ import {
   canBypass,
   isApprovalBypassMode,
   readBrowserElevated,
+  browserPermissionChoice,
+  configuredPermissionMode,
+  elevatedForPermissionMode,
+  permissionModeOf,
+  permissionSourceHint,
+  setBrowserPermissionChoice,
   saveApprovalMode,
   setBrowserElevated,
   useApprovals,
@@ -796,8 +802,8 @@ describe('approval-monitor service', () => {
       expect(localStorage.getItem(ELEVATED_MODE_VERSION_KEY)).toBe('2')
       // bypass sets approved=true → legacy 'info'
       // tone, which the port maps to toast.success (not warning).
-      expect(toast.success).toHaveBeenCalledWith('Approval bypass enabled', expect.anything())
-      expect(toast.warning).not.toHaveBeenCalledWith('Approval bypass enabled', expect.anything())
+      expect(toast.success).toHaveBeenCalledWith('Permission mode: Auto', expect.anything())
+      expect(toast.warning).not.toHaveBeenCalledWith('Permission mode: Auto', expect.anything())
     })
 
     it('maps "deny" to approved:false and warns', async () => {
@@ -1091,6 +1097,53 @@ describe('approval-monitor pure helpers', () => {
       expect(useApprovals.getState().elevatedMode).toBe('bypass')
       setBrowserElevated('nonsense')
       expect(useApprovals.getState().elevatedMode).toBe('')
+    })
+  })
+
+  // The public names (ask | auto | bypass) and the stored tokens they map to.
+  describe('permission mode names', () => {
+    afterEach(() => {
+      useApprovals.setState({ elevatedMode: '' })
+      localStorage.clear()
+    })
+    it('maps each stored token to its public name: the token bypass is Auto, full is Bypass', () => {
+      expect(permissionModeOf('on')).toBe('ask')
+      expect(permissionModeOf('bypass')).toBe('auto')
+      expect(permissionModeOf('full')).toBe('bypass')
+      expect(permissionModeOf('')).toBe('')
+      expect(permissionModeOf('off')).toBe('')
+    })
+    it('maps each public choice back to its stored token', () => {
+      expect(elevatedForPermissionMode('ask')).toBe('on')
+      expect(elevatedForPermissionMode('auto')).toBe('bypass')
+      expect(elevatedForPermissionMode('bypass')).toBe('full')
+      expect(elevatedForPermissionMode('default')).toBe('')
+      // A legacy token is not a public name.
+      expect(elevatedForPermissionMode('full')).toBe('')
+    })
+    it('reads the configured mode: permissions.mode, else the older default_mode, else Auto', () => {
+      expect(configuredPermissionMode({ mode: 'ask', default_mode: 'full' })).toBe('ask')
+      expect(configuredPermissionMode({ mode: null, default_mode: 'full' })).toBe('bypass')
+      expect(configuredPermissionMode({ mode: null, default_mode: 'bypass' })).toBe('auto')
+      expect(configuredPermissionMode({ default_mode: 'on' })).toBe('ask')
+      expect(configuredPermissionMode({ default_mode: 'off' })).toBe('ask')
+      expect(configuredPermissionMode({})).toBe('auto')
+      expect(configuredPermissionMode(undefined)).toBe('auto')
+    })
+    it("stores this browser's choice and reads it back under its public name", () => {
+      expect(browserPermissionChoice()).toBe('default')
+      expect(setBrowserPermissionChoice('bypass')).toBe('bypass')
+      expect(useApprovals.getState().elevatedMode).toBe('full')
+      expect(browserPermissionChoice()).toBe('bypass')
+      expect(setBrowserPermissionChoice('default')).toBe('default')
+      expect(localStorage.getItem(ELEVATED_MODE_KEY)).toBeNull()
+    })
+    it('hints a chat send with permissionMode only when a choice was made here', () => {
+      expect(permissionSourceHint()).toBeNull()
+      setBrowserPermissionChoice('auto')
+      expect(permissionSourceHint()).toEqual({ permissionMode: 'auto' })
+      setBrowserPermissionChoice('ask')
+      expect(permissionSourceHint()).toEqual({ permissionMode: 'ask' })
     })
   })
 

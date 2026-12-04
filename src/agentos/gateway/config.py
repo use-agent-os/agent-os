@@ -316,7 +316,18 @@ class ToolsConfig(BaseModel):
 
 
 class PermissionsConfig(BaseModel):
-    """Default elevated-execution posture for interactive Control turns.
+    """The owner's permission mode.
+
+    ``mode`` is the one setting: ``"ask"`` asks before every change, ``"auto"`` runs
+    ordinary work and asks before risky work, ``"bypass"`` asks only before moving
+    money (``agentos.permission_modes``). Unset, it is ``"auto"``, or whatever an
+    older config's ``default_mode`` translates to.
+
+    The other three keys are kept so existing configs load. ``default_mode`` is read
+    only when ``mode`` is unset (``off``/``on`` are Ask, ``bypass`` is Auto, ``full``
+    is Bypass; ``off`` also keeps the turn under the sandbox when that is on).
+    ``owner_dm_mode`` is unset by default: your own direct message then follows
+    ``mode``, never above Auto.
 
     ``owner_dm_mode`` is the elevation of a turn you start in your own direct message
     (a channel entry's ``setup_approvers`` sender, see ``agentos.tools.authority.owner_dm``):
@@ -332,9 +343,10 @@ class PermissionsConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    mode: Literal["ask", "auto", "bypass"] | None = None
     default_mode: Literal["off", "on", "bypass", "full"] = "bypass"
     cron_default_mode: Literal["off", "bypass", "full"] = "bypass"
-    owner_dm_mode: Literal["off", "on", "bypass"] = "on"
+    owner_dm_mode: Literal["off", "on", "bypass"] | None = None
 
 
 class SetupConfig(BaseModel):

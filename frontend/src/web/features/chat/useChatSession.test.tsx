@@ -2,6 +2,7 @@ import '@/test/web'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { setBrowserPermissionChoice } from '@/services/approval-monitor'
 import { FakeRpc } from '@/test/fake-rpc'
 import { testQueryClient, WebTestProviders } from '@/test/render-web'
 import { useSessionUsage } from './composer/capabilities'
@@ -106,6 +107,20 @@ describe('useChatSession', () => {
     expect(params).toMatchObject({ message: 'hello', sessionKey: A })
     expect(typeof params!.idempotency_key).toBe('string')
     expect(result.current.state.turns.at(-1)!.userMessage).toMatchObject({ text: 'hello' })
+  })
+
+  it("hints the send with this browser's permission mode under its public name", async () => {
+    const rpc = chatRpc()
+    const { result } = setup(rpc, A)
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    // Following the setting: no hint at all.
+    await act(() => result.current.send({ text: 'one' }))
+    expect(rpc.callsTo('chat.send')[0]).not.toHaveProperty('_source')
+    // Auto is stored as the token `bypass`; the wire carries `permissionMode`.
+    act(() => void setBrowserPermissionChoice('auto'))
+    await act(() => result.current.send({ text: 'two' }))
+    expect(rpc.callsTo('chat.send')[1]!._source).toEqual({ permissionMode: 'auto' })
+    act(() => void setBrowserPermissionChoice('default'))
   })
 
   it('reloads history after a terminal frame and on a gap', async () => {

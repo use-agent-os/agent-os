@@ -2,14 +2,15 @@
 // (src/agentos/gateway/static/js/views/approvals.js). Each function carries the
 // legacy line range it mirrors so the parity matrix stays auditable. The
 // pending-list / resolve / poll behaviors live in the Task-1 approval-monitor
-// service (services/approval-monitor.ts); this module owns the config surface
-// (approval-strategy options + effective-execution-mode summary).
+// service (services/approval-monitor.ts); this module owns the copy of the
+// three permission modes every surface offers (settings, chat, automations).
 
 import {
   normalizeElevatedMode,
-  readBrowserElevated,
+  PERMISSION_MODES,
   type Approval,
-  type ElevatedMode,
+  type PermissionChoice,
+  type PermissionMode,
 } from '@/services/approval-monitor'
 // Registers this view's copy; it ships in this chunk, not the entry bundle.
 import '@/i18n/en/approvals'
@@ -37,101 +38,67 @@ export function approvalCardDetail(item: Approval): string {
   }
 }
 
-export interface ModeOption {
-  value: string
+export interface ModeOption<V extends string = PermissionMode> {
+  value: V
   label: string
   desc: string
 }
 
-// the three approval-strategy choices, in legacy order.
-export function modeOptions(): ReadonlyArray<ModeOption> {
-  return [
-    {
-      value: 'prompt',
-      label: t('approvals.modePromptLabel'),
-      desc: t('approvals.modePromptDesc'),
-    },
-    {
-      value: 'auto-approve',
-      label: t('approvals.modeAutoApproveLabel'),
-      desc: t('approvals.modeAutoApproveDesc'),
-    },
-    {
-      value: 'auto-deny',
-      label: t('approvals.modeAutoDenyLabel'),
-      desc: t('approvals.modeAutoDenyDesc'),
-    },
-  ]
+/** The name a permission mode is shown under. */
+export function permissionModeLabel(mode: PermissionMode): string {
+  if (mode === 'ask') return t('approvals.modeAskLabel')
+  if (mode === 'bypass') return t('approvals.modeBypassLabel')
+  return t('approvals.modeAutoLabel')
 }
 
-// active option else the first (prompt) as the fallback.
-export function activeModeOption(mode: string): ModeOption {
-  const options = modeOptions()
-  return options.find((m) => m.value === mode) || options[0]!
+/** One plain sentence on what a permission mode does. */
+export function permissionModeDesc(mode: PermissionMode): string {
+  if (mode === 'ask') return t('approvals.modeAskDesc')
+  if (mode === 'bypass') return t('approvals.modeBypassDesc')
+  return t('approvals.modeAutoDesc')
 }
 
-// strategy mode -> status tone. Legacy returned the
-// legacy status-class names ('warn'/'err'/'ok'); rebuilt on the design-system
-// --tone tokens: auto-deny is danger (was 'err'), auto-approve warn, else ok.
-export type Tone = 'ok' | 'warn' | 'danger'
-export function modeStateTone(mode: string): Tone {
-  if (mode === 'auto-approve') return 'warn'
-  if (mode === 'auto-deny') return 'danger'
-  return 'ok'
+/** What Bypass permissions gives up, said where it is about to be chosen. */
+export function permissionBypassWarning(): string {
+  return t('approvals.modeBypassWarning')
 }
 
-// read the persisted browser elevated mode, downgrading a
-// legacy 'full' written under an older storage version to 'bypass'. Delegates to
-// the service's readBrowserElevated (single source; the store hydrates from the
-// same reader) so the localStorage read + version-downgrade live in one place.
-export function browserElevatedMode(): ElevatedMode {
-  return readBrowserElevated()
-}
-
-export interface ExecutionModeSummary {
-  label: string
-  desc: string
-}
-
-// "<Scope> <MODE>" label + a scope/mode-specific blurb.
-// `scope` is the DISPLAY word, so the session/global branch compares against the
-// translated scope label rather than a hardcoded 'Session'. resolveExecutionMode
-// below passes exactly these values, so the two stay in step in every locale.
-export function executionModeSummary(scope: string, mode: string): ExecutionModeSummary {
-  const label = t('approvals.execLabel', { scope, mode: String(mode).toUpperCase() })
-  const isSession = scope === t('approvals.scopeSession')
-  if (mode === 'bypass') {
-    return {
-      label,
-      desc: isSession ? t('approvals.execBypassSession') : t('approvals.execBypassGlobal'),
-    }
-  }
-  if (mode === 'full') {
-    return {
-      label,
-      desc: isSession ? t('approvals.execFullSession') : t('approvals.execFullGlobal'),
-    }
-  }
-  return { label, desc: t('approvals.execOn') }
+/** Ask, Auto, Bypass permissions: the choices of `permissions.mode`. */
+export function permissionModeOptions(): ReadonlyArray<ModeOption> {
+  return PERMISSION_MODES.map((value) => ({
+    value,
+    label: permissionModeLabel(value),
+    desc: permissionModeDesc(value),
+  }))
 }
 
 /**
- * the pure derivation behind _loadExecutionModeSummary:
- * a browser session elevated mode wins ('Session'); else the normalized global
- * `permissions.default_mode` from config.get ('Global'); else the neutral
- * "Approval prompts" fallback. The async config.get fetch stays in the page (an
- * RPC read); this maps the two already-resolved inputs to the summary.
+ * The choices of one session or job: Default first, then the three modes.
+ * `inherited`, when known, is the mode Default stands for and is named in its
+ * label ("Default (Auto)").
  */
-export function resolveExecutionMode(
-  sessionMode: string,
-  globalDefaultMode: string,
-): ExecutionModeSummary {
-  const session = normalizeElevatedMode(sessionMode)
-  if (session) return executionModeSummary(t('approvals.scopeSession'), session)
-  const global = normalizeElevatedMode(globalDefaultMode)
-  if (global) return executionModeSummary(t('approvals.scopeGlobal'), global)
-  return {
-    label: t('approvals.execNoneLabel'),
-    desc: t('approvals.execNoneDesc'),
-  }
+export function permissionChoiceOptions(
+  inherited?: PermissionMode | '',
+): ReadonlyArray<ModeOption<PermissionChoice>> {
+  return [
+    {
+      value: 'default',
+      label: inherited
+        ? t('approvals.modeDefaultNamed', { mode: permissionModeLabel(inherited) })
+        : t('approvals.modeDefaultLabel'),
+      desc: t('approvals.modeDefaultDesc'),
+    },
+    ...permissionModeOptions(),
+  ]
+}
+
+/** The label of a choice, `default` included. */
+export function permissionChoiceLabel(choice: PermissionChoice): string {
+  return choice === 'default' ? t('approvals.modeDefaultLabel') : permissionModeLabel(choice)
+}
+
+// Ask is the careful mode, Auto the everyday one, Bypass the hazard.
+export type Tone = 'ok' | 'warn' | 'danger'
+export function permissionModeTone(mode: string): Tone {
+  return mode === 'bypass' ? 'danger' : 'ok'
 }

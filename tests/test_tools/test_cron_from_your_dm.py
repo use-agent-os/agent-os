@@ -166,10 +166,10 @@ def _your_dm(mode: str = "on") -> ToolContext:
     return _chat(_route(), mode)
 
 
-def _console() -> ToolContext:
+def _console(mode: str = "bypass") -> ToolContext:
     return tool_context_from_envelope(
         build_web_route_envelope(session_key="agent:main:main", conn_id="c1"),
-        default_elevated="bypass",
+        default_elevated=mode,
     )
 
 
@@ -239,10 +239,14 @@ def exec_env(monkeypatch: pytest.MonkeyPatch):
 
 
 async def _warned_command(ctx: ToolContext) -> Any:
+    """A warnlisted command, classed the way ``exec_command`` classes it for *ctx*."""
+    command = "rm dummy-target.txt"
+    warned = SimpleNamespace(needs_approval=True, reason="command requires approval")
     token = current_tool_context.set(ctx)
     try:
+        action, warning = shell._command_action(command, warned)
         return await shell._check_exec_approval(
-            "exec_command", "rm dummy-target.txt", None, "command requires approval", None, False
+            "exec_command", command, None, warning, None, False, action=action
         )
     finally:
         current_tool_context.reset(token)
@@ -579,7 +583,12 @@ async def test_a_marker_on_a_job_only_ever_lowers_it(sched) -> None:
 
 
 async def test_your_console_is_unchanged(sched) -> None:
-    added = await _add_team_job(_console(), tool_policy={"delegation": True, "elevated": "full"})
+    added = await _add_team_job(
+        _console("full"), tool_policy={"delegation": True, "elevated": "full"}
+    )
+    # The model's tool call gives a job no mode above the session's own.
+    with pytest.raises(ToolError, match="higher permission mode"):
+        await _add_team_job(_console(), tool_policy={"delegation": True, "elevated": "full"})
     job = await sched.get_job(added["job_id"])
     assert payload_agent_id(job.payload) == "cmo"
     assert job.tool_policy == {"delegation": True, "elevated": "full"}
@@ -590,17 +599,68 @@ async def test_your_console_is_unchanged(sched) -> None:
     plain_job = await sched.get_job(plain["job_id"])
     assert payload_agent_id(plain_job.payload) == "main"
     assert (plain["agent_id"], plain["delegation"]) == ("main", False)
-    assert not plain_job.tool_policy
+    # No mode named: the job gets the console's own mode, never above Auto.
+    assert plain_job.tool_policy == {"elevated": "bypass"}
     assert _run_ctx(plain_job, mode="on").elevated == "bypass"
+
+
+@pytest.mark.parametrize(
+    ("console_mode", "token"),
+    [
+        pytest.param("on", "on", id="ask"),
+        pytest.param("bypass", "bypass", id="auto"),
+        # A job that asks about nothing has to be asked for by name.
+        pytest.param("full", "bypass", id="bypass-is-capped-at-auto"),
+    ],
+)
+async def test_a_console_job_that_names_no_mode_gets_the_consoles_capped_at_auto(
+    sched, console_mode: str, token: str
+) -> None:
+    console = tool_context_from_envelope(
+        build_web_route_envelope(session_key="agent:main:main", conn_id="c1"),
+        default_elevated=console_mode,
+    )
+    plain = await _call(
+        console, action="add", schedule=_SCHEDULE, task=_TASK, job_kind="agent_turn"
+    )
+    pinned = await _call(
+        console,
+        action="add",
+        schedule=_SCHEDULE,
+        task=_TASK,
+        job_kind="agent_turn",
+        tool_policy={"elevated": "off"},
+    )
+    reminder = await _call(console, action="add", schedule=_SCHEDULE, task="stand up")
+
+    assert (await sched.get_job(plain["job_id"])).tool_policy == {"elevated": token}
+    # Named, it is left as it is; and only an agent_turn job has a mode at all.
+    assert (await sched.get_job(pinned["job_id"])).tool_policy == {"elevated": "off"}
+    assert not (await sched.get_job(reminder["job_id"])).tool_policy
 
 
 async def test_your_dm_cannot_grant_or_edit_a_console_job(sched) -> None:
     dm = _your_dm()
+    # A console job that names no mode runs at the console's (Auto): it is an
+    # elevated job, and those are the console's to edit.
     plain = await _call(
         _console(), action="add", schedule=_SCHEDULE, task=_TASK, job_kind="agent_turn"
     )
-    with pytest.raises(ToolError, match="only be given to a job created there"):
+    with pytest.raises(ToolError, match="interactive CLI or Web"):
         await _call(dm, action="update", job_id=plain["job_id"], tool_policy={"delegation": True})
+    # One the console pinned unelevated is still not your direct message's to grant.
+    pinned = await _call(
+        _console(),
+        action="add",
+        schedule=_SCHEDULE,
+        task=_TASK,
+        job_kind="agent_turn",
+        tool_policy={"elevated": "off"},
+    )
+    with pytest.raises(ToolError, match="only be given to a job created there"):
+        await _call(dm, action="update", job_id=pinned["job_id"], tool_policy={"delegation": True})
+    for job_id in (plain["job_id"], pinned["job_id"]):
+        assert "delegation" not in (await sched.get_job(job_id)).tool_policy
     delegating = await _add_team_job(_console(), agent_id=None)
     for action in ("run", "remove"):
         with pytest.raises(ToolError, match="console"):
@@ -660,14 +720,15 @@ async def test_your_dm_cannot_stamp_the_owner_dm_mark_on_a_console_job(sched) ->
     forged = {CRON_REQUESTER_KEY: CRON_OWNER_DM_REQUESTER}
     with pytest.raises(ToolError, match="set by AgentOS"):
         await _call(dm, action="update", job_id=plain["job_id"], tool_policy=forged)
-    with pytest.raises(ToolError, match="only be given to a job created there"):
+    # The console job runs at the console's mode (Auto): editing it is the console's.
+    with pytest.raises(ToolError, match="interactive CLI or Web"):
         await _call(dm, action="update", job_id=plain["job_id"], tool_policy={"delegation": True})
     with pytest.raises(ToolError, match="set by AgentOS"):
         await _call(dm, action="add", clone_from=plain["job_id"], tool_policy=forged)
     with pytest.raises(ToolError, match="set by AgentOS"):
         await _add_team_job(dm, tool_policy={"delegation": True, **forged})
     job = await sched.get_job(plain["job_id"])
-    assert not job.tool_policy
+    assert job.tool_policy == {"elevated": "bypass"}
     assert len(await sched.list_jobs()) == 1
 
 
@@ -676,7 +737,7 @@ async def test_your_console_cannot_stamp_the_mark_either(sched) -> None:
         _console(), tool_policy={"delegation": True, CRON_REQUESTER_KEY: CRON_OWNER_DM_REQUESTER}
     )
     job = await sched.get_job(added["job_id"])
-    assert job.tool_policy == {"delegation": True}
+    assert job.tool_policy == {"delegation": True, "elevated": "bypass"}
 
 
 async def test_your_dm_clones_its_own_job_and_the_clone_is_marked_again(sched) -> None:
@@ -769,12 +830,30 @@ async def test_your_dm_runs_a_console_job_only_within_its_own_reach(sched, monke
         tool_policy={"elevated": "off"},
     )
     reminder = await _call(_console(), action="add", schedule=_SCHEDULE, task="stand up")
-    with pytest.raises(ToolError, match="cron_default_mode.*AgentOS console"):
+    # A reminder runs no tools: it gets no mode.
+    assert not (await sched.get_job(reminder["job_id"])).tool_policy
+    # A job stored before jobs got a mode of their own: it runs at cron_default_mode.
+    legacy = await sched.add_job(
+        name="legacy",
+        handler_key="agent_run",
+        payload=make_agent_turn_payload(_TASK, "main"),
+        session_target=SessionTarget.ISOLATED,
+        schedule_kind=ScheduleKind.CRON,
+        schedule_value="0 8 * * *",
+    )
+    assert not legacy.tool_policy
+    # The console job got the console's mode (Auto), so firing it is the console's.
+    assert (await sched.get_job(plain["job_id"])).tool_policy == {"elevated": "bypass"}
+    with pytest.raises(ToolError, match="an elevated cron job.*AgentOS console"):
         await _call(_your_dm(), action="run", job_id=plain["job_id"])
+    with pytest.raises(ToolError, match="cron_default_mode.*AgentOS console"):
+        await _call(_your_dm(), action="run", job_id=legacy.id)
     await _call(_your_dm(), action="run", job_id=pinned["job_id"])
     await _call(_your_dm(), action="run", job_id=reminder["job_id"])
     # Under owner_dm_mode = "bypass" your DM reaches what cron_default_mode gives.
     _set_mode(monkeypatch, "bypass")
+    await _call(_your_dm("bypass"), action="run", job_id=legacy.id)
+    # A console job whose mode (Auto) is within your DM's own reach is yours to fire there.
     await _call(_your_dm("bypass"), action="run", job_id=plain["job_id"])
 
 

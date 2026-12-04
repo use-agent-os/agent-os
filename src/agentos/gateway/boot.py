@@ -870,7 +870,8 @@ async def dispatch_task_runtime_turn(
     workspace_dir = resolve_agent_workspace_dir(run.agent_id, config)
     workspace_strict = getattr(config, "workspace_strict", None)
     if not isinstance(workspace_strict, bool):
-        workspace_strict = bool(workspace_dir)
+        # Unset: the route decides (the owner reads anywhere, others stay in).
+        workspace_strict = None
     tool_context = tool_context_from_envelope(
         run.envelope,
         workspace_dir=str(workspace_dir),

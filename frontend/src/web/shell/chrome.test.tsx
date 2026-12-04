@@ -147,7 +147,7 @@ describe('approval tray', () => {
     expect(within(tray).getByText('bash')).toBeInTheDocument()
     expect(within(tray).getByText('From agent:main:webchat:a')).toBeInTheDocument()
     expect(within(tray).getByText('rm -rf build')).toBeInTheDocument()
-    for (const name of ['Allow once', 'Always allow', 'Bypass', 'Deny']) {
+    for (const name of ['Allow once', 'Always allow', 'Allow and switch to Auto', 'Deny']) {
       expect(within(tray).getByRole('button', { name })).toBeInTheDocument()
     }
     await user.click(within(tray).getByRole('button', { name: 'Deny' }))
@@ -219,7 +219,9 @@ describe('approval tray', () => {
     act(() => useApprovals.getState().upsert(approval({ namespace: 'flow', command: undefined })))
     const tray = await screen.findByRole('complementary', { name: 'Pending approvals' })
     expect(within(tray).queryByRole('button', { name: 'Always allow' })).not.toBeInTheDocument()
-    expect(within(tray).queryByRole('button', { name: 'Bypass' })).not.toBeInTheDocument()
+    expect(
+      within(tray).queryByRole('button', { name: 'Allow and switch to Auto' }),
+    ).not.toBeInTheDocument()
     expect(within(tray).getByRole('button', { name: 'Allow once' })).toBeInTheDocument()
   })
 

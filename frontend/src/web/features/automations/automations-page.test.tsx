@@ -68,6 +68,76 @@ describe('Automations page', () => {
     expect(screen.queryByRole('dialog', { name: 'New automation' })).toBeNull()
   })
 
+  it('gives an agent-turn job a permission mode and sends it as permissionMode', async () => {
+    const user = userEvent.setup()
+    const { rpc, state } = cronRpc()
+    rpc.handle('cron.create', (p: Record<string, unknown>) => {
+      state.jobs = [{ id: 'job-1', enabled: true, expression: '0 9 * * *', ...p }]
+      return { id: 'job-1' }
+    })
+    renderShell('/automations', rpc)
+    const empty = (await within(main()).findByText('No automations yet')).closest(
+      '[data-slot="empty-state"]',
+    ) as HTMLElement
+    await user.click(within(empty).getByRole('button', { name: 'New automation' }))
+
+    const sheet = await screen.findByRole('dialog', { name: 'New automation' })
+    // A reminder never runs an agent turn: no mode to choose.
+    expect(within(sheet).queryByRole('combobox', { name: 'Permission mode' })).toBeNull()
+    await user.type(within(sheet).getByRole('textbox', { name: 'Name' }), 'Nightly tidy')
+    await user.type(within(sheet).getByRole('textbox', { name: 'Cron expression' }), '0 9 * * *')
+    await user.selectOptions(within(sheet).getByRole('combobox', { name: 'What it does' }), [
+      'agent_turn',
+    ])
+
+    const mode = within(sheet).getByRole('combobox', { name: 'Permission mode' })
+    expect(
+      within(mode)
+        .getAllByRole('option')
+        .map((o) => o.textContent),
+    ).toEqual(['Default', 'Ask', 'Auto', 'Bypass permissions'])
+    expect(mode).toHaveValue('default')
+    await user.selectOptions(mode, 'bypass')
+    expect(within(sheet).getByText(/with nobody watching/)).toBeVisible()
+    await user.click(within(sheet).getByRole('button', { name: 'Create automation' }))
+
+    await waitFor(() => expect(rpc.callsTo('cron.create')).toHaveLength(1))
+    const sent = rpc.callsTo('cron.create')[0]!
+    expect(sent).toMatchObject({ payloadKind: 'agent_turn', permissionMode: 'bypass' })
+    expect(sent).not.toHaveProperty('elevated')
+    const row = await within(main()).findByRole('article', { name: 'Nightly tidy' })
+    expect(within(row).getByText('Mode: Bypass permissions')).toBeInTheDocument()
+  })
+
+  it("reads a job's permissionMode back into the editor, not its stored token", async () => {
+    const user = userEvent.setup()
+    // The stored token `bypass` is Auto; the row and the editor must say Auto.
+    const { rpc } = cronRpc([
+      {
+        id: 'job-2',
+        name: 'Morning brief',
+        enabled: true,
+        expression: '0 8 * * *',
+        payloadKind: 'agent_turn',
+        message: 'Brief me',
+        permissionMode: 'auto',
+        elevated: 'bypass',
+      },
+    ])
+    rpc.handle('cron.update', { ok: true })
+    renderShell('/automations', rpc)
+    const row = await within(main()).findByRole('article', { name: 'Morning brief' })
+    expect(within(row).getByText('Mode: Auto')).toBeInTheDocument()
+    await user.click(within(row).getByRole('button', { name: /Edit/ }))
+    const sheet = await screen.findByRole('dialog')
+    const mode = within(sheet).getByRole('combobox', { name: 'Permission mode' })
+    expect(mode).toHaveValue('auto')
+    await user.selectOptions(mode, 'default')
+    await user.click(within(sheet).getByRole('button', { name: /Save/ }))
+    await waitFor(() => expect(rpc.callsTo('cron.update')).toHaveLength(1))
+    expect(rpc.callsTo('cron.update')[0]).toMatchObject({ id: 'job-2', permissionMode: 'default' })
+  })
+
   it('seeds the editor from a preset and refuses to save without a name', async () => {
     const user = userEvent.setup()
     const { rpc } = cronRpc()

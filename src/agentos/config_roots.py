@@ -133,6 +133,9 @@ AGENT_REFUSED_CONFIG_ROOTS: tuple[str, ...] = (
     # How much your own direct message may do (``permissions`` is operator-only
     # already; named here so the refusal does not depend on that root alone).
     "permissions.owner_dm_mode",
+    # The one permission mode (ask | auto | bypass): an agent choosing its own
+    # is an agent approving its own work.
+    "permissions.mode",
 )
 
 #: Endpoint fields inside the entries of a keyed collection: a provider

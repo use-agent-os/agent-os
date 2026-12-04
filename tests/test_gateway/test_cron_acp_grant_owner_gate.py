@@ -775,7 +775,7 @@ def test_a_job_says_what_it_cannot_do_with_the_grants_it_has() -> None:
     )["missingGrants"]
 
     assert [(item["grant"], item["fix"]) for item in plain] == [
-        ("elevated", "--elevated"),
+        ("elevated", "--mode auto"),
         ("delegation", "--delegation"),
         ("acp", "--acp <harness ids>"),
     ]
@@ -795,13 +795,22 @@ async def test_your_console_makes_a_dev_job_with_the_tool_and_reads_what_is_miss
     sched, two_harnesses: None
 ) -> None:
     plain = await _add(_console(), None)
+    pinned = await _add(_console(), {"elevated": "off"})
     dev = await _add(_console(), {"dev": True})
 
-    assert [item["grant"] for item in plain["missing_grants"]] == ["elevated", "delegation", "acp"]
+    # A job that names no mode gets the console's own (Auto), so it has a shell.
+    assert [item["grant"] for item in plain["missing_grants"]] == ["delegation", "acp"]
+    assert [item["grant"] for item in pinned["missing_grants"]] == [
+        "elevated",
+        "delegation",
+        "acp",
+    ]
     assert dev["missing_grants"] == [] and dev["acp"] == _DEV_POLICY["acp"]
     job = await sched.get_job(dev["job_id"])
     assert {k: job.tool_policy[k] for k in _DEV_POLICY} == _DEV_POLICY
     shown = await _call(_console(), action="get", job_id=plain["job_id"])
+    assert len(shown["job"]["missing_grants"]) == 2
+    shown = await _call(_console(), action="get", job_id=pinned["job_id"])
     assert len(shown["job"]["missing_grants"]) == 3
 
 

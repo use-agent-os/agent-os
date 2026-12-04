@@ -1,13 +1,17 @@
 import asyncio
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
-from agentos.gateway.rpc import RpcContext
+from agentos.gateway.agent_surface import AgentBinding
+from agentos.gateway.auth import AccessContext, ConnectionSurface
+from agentos.gateway.rpc import RpcContext, RpcHandlerError
 from agentos.gateway.rpc_cron import (
     _build_payload,
     _handle_cron_add,
     _handle_cron_update,
+    _job_to_wire,
     _resolve_origin_session_key,
     _resolve_session_target,
     _resolve_target_session_key,
@@ -252,16 +256,19 @@ async def test_rpc_create_job_round_trips_tool_policy() -> None:
         RpcContext(conn_id="test", cron_scheduler=scheduler),
     )
 
+    # No mode named: the job also gets the owner's (Auto by default).
     assert scheduler.added["tool_policy"] == {
         "profile": "minimal",
         "also_allow": ["memory_search"],
         "deny": ["web_fetch"],
+        "elevated": "bypass",
     }
     assert result["toolPolicy"] == {
         "profile": "minimal",
         "allow": [],
         "alsoAllow": ["memory_search"],
         "deny": ["web_fetch"],
+        "elevated": "bypass",
     }
 
 
@@ -356,13 +363,14 @@ async def test_rpc_unelevated_job_keeps_the_four_key_policy_shape() -> None:
         {
             "name": "Drink",
             "expression": "*/5 * * * *",
-            "payloadKind": AGENT_TURN_KIND,
+            "payloadKind": REMINDER_KIND,
             "text": "drink water",
             "agentId": "main",
         },
         RpcContext(conn_id="test", cron_scheduler=scheduler),
     )
 
+    assert not scheduler.added["tool_policy"]
     assert result["toolPolicy"] == {
         "profile": None,
         "allow": [],
@@ -370,6 +378,256 @@ async def test_rpc_unelevated_job_keeps_the_four_key_policy_shape() -> None:
         "deny": [],
     }
     assert result["elevated"] is None
+    assert result["permissionMode"] is None
+
+
+# ── The permission mode of a job (ask | auto | bypass) ───────────────────────
+
+
+def _mode_config(**permissions: Any) -> SimpleNamespace:
+    return SimpleNamespace(permissions=SimpleNamespace(**permissions))
+
+
+def _agent_turn(**extra: Any) -> dict[str, Any]:
+    return {
+        "name": "Drink",
+        "expression": "*/5 * * * *",
+        "payloadKind": AGENT_TURN_KIND,
+        "text": "drink water",
+        "agentId": "main",
+        **extra,
+    }
+
+
+@pytest.mark.parametrize(
+    ("permissions", "token", "public"),
+    [
+        pytest.param({}, "bypass", "auto", id="default-is-auto"),
+        pytest.param({"mode": "ask"}, "on", "ask", id="ask"),
+        pytest.param({"mode": "auto"}, "bypass", "auto", id="auto"),
+        # A job that asks about nothing has to be asked for by name.
+        pytest.param({"mode": "bypass"}, "bypass", "auto", id="bypass-is-capped-at-auto"),
+        pytest.param({"default_mode": "full"}, "bypass", "auto", id="legacy-full-is-capped"),
+    ],
+)
+@pytest.mark.parametrize("named", [None, "default", ""])
+async def test_rpc_add_without_a_mode_uses_the_owners_capped_at_auto(
+    permissions: dict[str, Any], token: str, public: str, named: str | None
+) -> None:
+    scheduler = _FakeScheduler()
+    params = _agent_turn() if named is None else _agent_turn(permissionMode=named)
+
+    result = await _handle_cron_add(
+        params,
+        RpcContext(conn_id="test", cron_scheduler=scheduler, config=_mode_config(**permissions)),
+    )
+
+    assert scheduler.added["tool_policy"] == {"elevated": token}
+    assert result["elevated"] == result["effectiveElevated"] == token
+    assert result["permissionMode"] == public
+
+
+async def test_rpc_add_under_the_legacy_sandbox_posture_gets_no_mode() -> None:
+    scheduler = _FakeScheduler()
+
+    result = await _handle_cron_add(
+        _agent_turn(),
+        RpcContext(
+            conn_id="test", cron_scheduler=scheduler, config=_mode_config(default_mode="off")
+        ),
+    )
+
+    assert not scheduler.added["tool_policy"]
+    assert result["elevated"] is None
+    assert result["permissionMode"] is None
+
+
+@pytest.mark.parametrize(
+    ("public", "token"), [("ask", "on"), ("auto", "bypass"), ("bypass", "full")]
+)
+async def test_rpc_add_takes_permission_mode_by_its_public_name(public: str, token: str) -> None:
+    scheduler = _FakeScheduler()
+
+    result = await _handle_cron_add(
+        _agent_turn(permissionMode=public),
+        # The owner's own mode does not matter once the job names one.
+        RpcContext(conn_id="test", cron_scheduler=scheduler, config=_mode_config(mode="ask")),
+    )
+
+    assert scheduler.added["tool_policy"] == {"elevated": token}
+    assert result["elevated"] == token
+    assert result["permissionMode"] == public
+
+
+async def test_rpc_add_rejects_an_unknown_permission_mode() -> None:
+    scheduler = _FakeScheduler()
+
+    with pytest.raises(ValueError, match="ask, auto, bypass"):
+        await _handle_cron_add(
+            _agent_turn(permissionMode="sudo"),
+            RpcContext(conn_id="test", cron_scheduler=scheduler),
+        )
+    assert scheduler.added is None
+
+
+async def test_rpc_add_keeps_an_explicitly_unelevated_job_unelevated() -> None:
+    scheduler = _FakeScheduler()
+
+    result = await _handle_cron_add(
+        _agent_turn(elevated=False),
+        RpcContext(conn_id="test", cron_scheduler=scheduler),
+    )
+
+    assert scheduler.added["tool_policy"] == {"elevated": "off"}
+    assert result["elevated"] is None
+    assert result["permissionMode"] is None
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        pytest.param({"payloadKind": REMINDER_KIND, "text": "drink water"}, id="reminder"),
+        pytest.param({"payloadKind": "script", "script": "watch.sh"}, id="script"),
+        pytest.param(
+            {"payloadKind": SYSTEM_EVENT_KIND, "sessionTarget": "main", "text": "wake"},
+            id="system-event",
+        ),
+    ],
+)
+async def test_rpc_add_gives_only_agent_turn_jobs_a_default_mode(params: dict[str, Any]) -> None:
+    scheduler = _FakeScheduler()
+
+    result = await _handle_cron_add(
+        {"name": "Drink", "expression": "*/5 * * * *", **params},
+        RpcContext(conn_id="test", cron_scheduler=scheduler, config=_mode_config(mode="bypass")),
+    )
+
+    assert "elevated" not in (scheduler.added["tool_policy"] or {})
+    assert result["elevated"] is None
+    assert result["permissionMode"] is None
+
+
+@pytest.mark.parametrize("via", ["token", "process", "unbound"])
+async def test_rpc_add_over_an_agents_connection_gets_no_default_mode(via: str) -> None:
+    """The owner's mode is the owner's: an agent's own connection never inherits it."""
+    scheduler = _FakeScheduler()
+    binding = (
+        AgentBinding(via="token", agent_id="main", session_key="k")
+        if via == "token"
+        else AgentBinding(via=via)
+    )
+    access = AccessContext(
+        surface=ConnectionSurface.CONTROL, admitted=True, credential_verified=True, agent=binding
+    )
+    ctx = RpcContext(
+        conn_id="test", access=access, cron_scheduler=scheduler, config=_mode_config(mode="bypass")
+    )
+
+    result = await _handle_cron_add(_agent_turn(), ctx)
+
+    assert not scheduler.added["tool_policy"]
+    assert result["permissionMode"] is None
+    # And it cannot name one either.
+    for named in ({"permissionMode": "auto"}, {"permissionMode": "ask"}, {"elevated": "on"}):
+        with pytest.raises(RpcHandlerError) as refused:
+            await _handle_cron_add(_agent_turn(**named), ctx)
+        assert refused.value.code == "cron.operator_required"
+
+
+def _stored_job(tool_policy: dict[str, Any] | None = None) -> CronJob:
+    return CronJob(
+        id="drink",
+        name="Drink",
+        handler_key="agent_run",
+        payload={"kind": AGENT_TURN_KIND, "task": "drink water", "agent_id": "main"},
+        tool_policy=tool_policy or {},
+    )
+
+
+@pytest.mark.parametrize(
+    ("public", "token"), [("ask", "on"), ("auto", "bypass"), ("bypass", "full")]
+)
+async def test_rpc_update_takes_permission_mode_and_keeps_the_lists(
+    public: str, token: str
+) -> None:
+    scheduler = _FakeScheduler(job=_stored_job({"deny": ["web_fetch"], "elevated": "off"}))
+
+    result = await _handle_cron_update(
+        {"id": "drink", "permissionMode": public},
+        RpcContext(conn_id="test", cron_scheduler=scheduler),
+    )
+
+    assert scheduler.updated["tool_policy"] == {"deny": ["web_fetch"], "elevated": token}
+    assert result["permissionMode"] == public
+
+
+@pytest.mark.parametrize(
+    ("permissions", "token"),
+    [
+        pytest.param({}, "bypass", id="default-is-auto"),
+        pytest.param({"mode": "ask"}, "on", id="ask"),
+        pytest.param({"mode": "bypass"}, "bypass", id="bypass-is-capped-at-auto"),
+        pytest.param({"default_mode": "off"}, "off", id="legacy-sandbox-posture"),
+    ],
+)
+async def test_rpc_update_permission_mode_default_sets_the_job_back_to_the_owners(
+    permissions: dict[str, Any], token: str
+) -> None:
+    scheduler = _FakeScheduler(job=_stored_job({"deny": ["web_fetch"], "elevated": "full"}))
+
+    await _handle_cron_update(
+        {"id": "drink", "permissionMode": "default"},
+        RpcContext(conn_id="test", cron_scheduler=scheduler, config=_mode_config(**permissions)),
+    )
+
+    assert scheduler.updated["tool_policy"] == {"deny": ["web_fetch"], "elevated": token}
+
+
+async def test_rpc_update_without_a_mode_leaves_the_stored_one_alone() -> None:
+    scheduler = _FakeScheduler(job=_stored_job({"elevated": "on"}))
+
+    await _handle_cron_update(
+        {"id": "drink", "name": "Drink more"},
+        RpcContext(conn_id="test", cron_scheduler=scheduler, config=_mode_config(mode="bypass")),
+    )
+
+    assert "tool_policy" not in scheduler.updated
+
+
+@pytest.mark.parametrize("named", ["auto", "ask", "bypass"])
+async def test_rpc_update_over_an_agents_connection_cannot_set_a_mode(named: str) -> None:
+    scheduler = _FakeScheduler(job=_stored_job())
+    access = AccessContext(
+        surface=ConnectionSurface.CONTROL,
+        admitted=True,
+        credential_verified=True,
+        agent=AgentBinding(via="process"),
+    )
+
+    with pytest.raises(RpcHandlerError) as refused:
+        await _handle_cron_update(
+            {"id": "drink", "permissionMode": named},
+            RpcContext(conn_id="test", access=access, cron_scheduler=scheduler),
+        )
+
+    assert refused.value.code == "cron.operator_required"
+    assert scheduler.updated is None
+
+
+@pytest.mark.parametrize(
+    ("tool_policy", "public"),
+    [
+        ({"elevated": "on"}, "ask"),
+        ({"elevated": "bypass"}, "auto"),
+        ({"elevated": "full"}, "bypass"),
+        ({"elevated": "off"}, None),
+        ({}, None),
+    ],
+)
+def test_job_wire_names_the_permission_mode(
+    tool_policy: dict[str, Any], public: str | None
+) -> None:
+    assert _job_to_wire(_stored_job(tool_policy))["permissionMode"] == public
 
 
 async def test_rpc_update_elevated_does_not_clobber_existing_tool_policy() -> None:
@@ -456,7 +714,29 @@ async def test_rpc_update_resumes_and_still_applies_the_rest_of_the_patch() -> N
     assert scheduler.updated["enabled"] is True
 
 
-async def test_rpc_rejects_elevated_on() -> None:
+@pytest.mark.parametrize("spelling", ["on", "ask"])
+async def test_rpc_accepts_elevated_on_as_the_ask_mode(spelling: str) -> None:
+    """``on`` is Ask: what the job asks about goes to the owner's approval queue."""
+    scheduler = _FakeScheduler()
+
+    result = await _handle_cron_add(
+        {
+            "name": "LP check",
+            "expression": "*/5 * * * *",
+            "payloadKind": AGENT_TURN_KIND,
+            "text": "check my LP",
+            "agentId": "main",
+            "elevated": spelling,
+        },
+        RpcContext(conn_id="test", cron_scheduler=scheduler),
+    )
+
+    assert scheduler.added["tool_policy"] == {"elevated": "on"}
+    assert result["elevated"] == "on"
+    assert result["permissionMode"] == "ask"
+
+
+async def test_rpc_rejects_an_unknown_elevation() -> None:
     scheduler = _FakeScheduler()
 
     with pytest.raises(ValueError, match="bypass"):
@@ -467,10 +747,11 @@ async def test_rpc_rejects_elevated_on() -> None:
                 "payloadKind": AGENT_TURN_KIND,
                 "text": "check my LP",
                 "agentId": "main",
-                "elevated": "on",
+                "elevated": "sudo",
             },
             RpcContext(conn_id="test", cron_scheduler=scheduler),
         )
+    assert scheduler.added is None
 
 
 def test_rpc_keeps_system_event_main_only() -> None:

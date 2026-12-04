@@ -191,7 +191,7 @@ If a tool was denied or the agent had too much access:
 
 ```sh
 agentos sandbox status
-agentos agent --permissions restricted -m "Read only"
+agentos agent --permissions ask -m "Read only"
 ```
 
 Read next:

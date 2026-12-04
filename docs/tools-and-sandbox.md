@@ -32,16 +32,30 @@ For a focused permissions guide, see
 
 ## Permission Modes
 
-Use stricter modes when running unattended:
+One setting, `permissions.mode`, decides what runs without asking for work
+you started:
+
+| Mode | Behaviour |
+| --- | --- |
+| `ask` | Every change (a file edit, a command that is not read-only) asks first. Reads and read-only commands run. |
+| `auto` (default) | Ordinary work runs, in and outside the workspace. Commands that cannot be undone (`rm -rf`, `git push --force`, `sudo`, ...) and secret files (`.env`, SSH keys, cloud credentials) ask. |
+| `bypass` | Nothing asks except moving money. |
+
+AgentOS's own vault, owner secret and config file are refused in every mode. A
+turn you did not start (a group chat, another sender, an API request) has no
+mode: it keeps the conservative rules and never reaches a secret file. The full
+table is in [Permission modes](approvals-and-permissions.md#permission-modes).
+
+Use a stricter mode when you want to see each change:
 
 ```sh
-agentos agent --permissions restricted -m "Inspect this repo"
+agentos agent --permissions ask --interactive -m "Inspect this repo"
 ```
 
-Use broader modes only when you trust the task and workspace:
+Use `bypass` only when you trust the task and workspace:
 
 ```sh
-agentos agent --permissions full --workspace /path/to/project -m "Run tests and fix failures"
+agentos agent --permissions bypass --workspace /path/to/project -m "Run tests and fix failures"
 ```
 
 For interactive work, the Web UI approvals surface can pause sensitive tool
@@ -66,10 +80,10 @@ Approvals are most important for:
 Use the Web UI's Inbox or Settings › Approvals when you want durable review
 outside the chat scrollback.
 
-In a chat, a warned command asks with **Approve** / **Deny** buttons only in your
-own direct message (`permissions.owner_dm_mode = "on"`, the default); anyone
-else's chat, a group and a scheduled run have no one to ask, so the command fails
-as unattended. See
+In a chat, a call that needs approval asks with **Approve** / **Deny** buttons only in your
+own direct message (it follows `permissions.mode`, never above `auto`); anyone
+else's chat and a group have no one to ask, so the call fails as unattended. A
+scheduled job you gave a mode asks through the approval queue and waits. See
 [Your own direct message](approvals-and-permissions.md#your-own-direct-message).
 
 ## How a Tool Call Is Admitted
@@ -148,11 +162,11 @@ the turn that started it:
 
 - **Subagents and `sessions_send` turns** carry the caller's tool surface as a
   ceiling. The target agent's own tool policy can narrow it further but cannot
-  widen it, and elevation is capped at the caller's — including a target
-  session's `/elevated` mode. Your own Web or CLI session is unrestricted, so
+  widen it, and the permission mode is capped at the caller's — including a target
+  session's own `/permissions` mode. Your own Web or CLI session is unrestricted, so
   work it starts behaves as before. Work your own direct message starts records
   you as the requester the same way, and carries that message's ceiling
-  (elevation `on` by default, and its confinement).
+  (its mode, `auto` by default, and its confinement).
 - **The caller's confinement travels with it.** The ceiling also records
   whether the caller's commands ran under the sandbox, whether its workspace
   was locked down, and its `workspace_write_deny_globs`. For each, the stricter
@@ -190,12 +204,12 @@ the turn that started it:
   that is confined itself (its commands run under the sandbox, or it has
   workspace lockdown or write-deny globs) or that was started by such a turn:
   the harness runs on the host, outside all of them. Your own Web or CLI
-  session runs elevated (`bypass`) by default, so it can still use one.
+  session runs on the host at your permission mode (`auto` by default), so it can still use one.
 - **Cron jobs** created or edited from a chat channel (your own direct
   message included, for now), or by any other turn that did not come from
   you, are stored with `tool_policy.elevated = "off"` plus a
   `deny` list of every tool their creator could not use (and the creator's
-  write-deny globs), so they never run elevated. Such a turn may pass a
+  write-deny globs), so they never get a permission mode (no shell). Such a turn may pass a
   `tool_policy` that only denies tools, and may not rewrite the task of an
   `agent_turn` job that is not pinned to `elevated = "off"`. Cron turns never get
   `sessions_send`, and get `sessions_spawn` only when you switched
@@ -218,6 +232,12 @@ Read-side restriction:
 ```sh
 agentos agent --workspace /path/to/project --workspace-strict -m "Summarize this repo"
 ```
+
+Without it, your own turns (console, CLI, your own direct message, your jobs)
+read files anywhere on the machine, secret files excepted (they follow the
+[permission mode](approvals-and-permissions.md#permission-modes)); a turn you
+did not start reads only inside its workspace. `workspace_strict = true` in the
+config confines every turn.
 
 `--workspace-strict` covers every tool that reads a local file by path:
 `read_file`, `read_spreadsheet`, `list_dir`, `glob_search`, `grep_search`,
@@ -242,7 +262,9 @@ workspace path on a host where that directory does not exist. Both are mapped
 into the active workspace. A path under a `workspace` directory that does exist
 on the host, such as another agent's workspace, is not an alias: it is read or
 written where it says, under the same rules as any other path outside the
-workspace (refused by `--workspace-strict`, approval for a write).
+workspace (refused by `--workspace-strict`; a write follows the permission
+mode: it asks in `ask`, runs in `auto` and `bypass`, and needs approval in a
+turn you did not start).
 
 For shell commands, lockdown inspects the command text for write targets —
 redirections (`>`, `>>`, `2>`, `&>`, `>&`, `>|`, with or without surrounding
@@ -320,10 +342,10 @@ now) and `checkpoints.diff` (one file's diff, size-capped). See
 
 ```sh
 agentos sandbox status
-agentos sandbox on
-agentos sandbox full
-agentos sandbox bypass
-agentos sandbox reset
+agentos sandbox on       # sandboxed posture; clears permissions.mode
+agentos sandbox full     # host execution, permissions.mode = "bypass"
+agentos sandbox bypass   # host execution, permissions.mode = "auto"
+agentos sandbox reset    # the default, same as `agentos sandbox bypass`
 ```
 
 Sandbox behavior is platform-dependent. Treat `sandbox status` and `doctor` as

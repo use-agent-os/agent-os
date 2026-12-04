@@ -132,7 +132,7 @@ export function ApprovalDialog() {
           </Button>
         ) : null}
         {/* An agent's spend (an Image Flow run) is approved once or denied:
-            no "Always Allow", no "Stop Asking". */}
+            no "Always Allow", no "Switch to Auto". */}
         {canBypass(item) ? (
           <Button
             variant="ghost"

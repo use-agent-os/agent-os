@@ -40,20 +40,20 @@ def test_cli_gateway_catalog_serializes_argument_choices() -> None:
     permissions = next(cmd for cmd in payload["commands"] if cmd["name"] == "/permissions")
 
     assert permissions["argument_choices"] == [
+        {"value": "ask", "description": "Every change asks first."},
         {
-            "value": "off",
-            "description": "Clear session override; configured default resumes.",
+            "value": "auto",
+            "description": "Ordinary work runs; risky commands and protected files ask.",
         },
-        {"value": "on", "description": "Host exec, approvals required."},
         {
             "value": "bypass",
-            "description": ("Host exec, approvals auto-granted; sensitive paths still blocked."),
+            "description": "Nothing asks except moving money (console only).",
         },
         {
-            "value": "full",
-            "description": "Host exec, approvals skipped; sensitive paths bypassed.",
+            "value": "default",
+            "description": "Clear the session override; permissions.mode applies.",
         },
-        {"value": "status", "description": "Show current session permissions override."},
+        {"value": "status", "description": "Show this session's permission mode."},
     ]
 
 

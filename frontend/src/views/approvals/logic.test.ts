@@ -1,34 +1,56 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import {
-  modeOptions,
-  activeModeOption,
   approvalCardDetail,
-  executionModeSummary,
-  modeStateTone,
   normalizeElevatedMode,
-  browserElevatedMode,
-  resolveExecutionMode,
+  permissionChoiceLabel,
+  permissionChoiceOptions,
+  permissionModeOptions,
+  permissionModeTone,
 } from './logic'
-import {
-  ELEVATED_MODE_KEY,
-  ELEVATED_MODE_VERSION_KEY,
-  ELEVATED_MODE_STORAGE_VERSION,
-} from '@/services/approval-monitor'
 
-afterEach(() => {
-  localStorage.clear()
+describe('permissionModeOptions', () => {
+  it('lists exactly Ask, Auto and Bypass permissions, in that order', () => {
+    expect(permissionModeOptions().map((o) => [o.value, o.label])).toEqual([
+      ['ask', 'Ask'],
+      ['auto', 'Auto'],
+      ['bypass', 'Bypass permissions'],
+    ])
+  })
+  it('describes every mode in a sentence', () => {
+    for (const option of permissionModeOptions()) expect(option.desc).toMatch(/\.$/)
+  })
+  it('never shows the tokens the modes replaced', () => {
+    const copy = permissionChoiceOptions('auto')
+      .map((o) => `${o.label} ${o.desc}`)
+      .join(' ')
+    expect(copy).not.toMatch(/elevated|\b(off|on|full)\b/i)
+  })
 })
 
-describe('modeOptions / activeModeOption', () => {
-  it('lists prompt, auto-approve, auto-deny in legacy order', () => {
-    expect(modeOptions().map((o) => o.value)).toEqual(['prompt', 'auto-approve', 'auto-deny'])
+describe('permissionChoiceOptions', () => {
+  it('puts Default first, then the three modes', () => {
+    expect(permissionChoiceOptions().map((o) => o.value)).toEqual([
+      'default',
+      'ask',
+      'auto',
+      'bypass',
+    ])
+    expect(permissionChoiceOptions()[0]!.label).toBe('Default')
   })
-  it('selects the option matching the active mode', () => {
-    expect(activeModeOption('auto-deny').label).toBe('Auto deny')
+  it('names the mode Default stands for when it is known', () => {
+    expect(permissionChoiceOptions('ask')[0]!.label).toBe('Default (Ask)')
   })
-  it('falls back to the first option (prompt) for an unknown mode', () => {
-    expect(activeModeOption('nonsense')).toEqual(modeOptions()[0])
-    expect(activeModeOption('')).toEqual(modeOptions()[0])
+  it('labels a single choice', () => {
+    expect(permissionChoiceLabel('default')).toBe('Default')
+    expect(permissionChoiceLabel('bypass')).toBe('Bypass permissions')
+  })
+})
+
+describe('permissionModeTone', () => {
+  it('marks only Bypass permissions as a hazard', () => {
+    expect(permissionModeTone('bypass')).toBe('danger')
+    expect(permissionModeTone('auto')).toBe('ok')
+    expect(permissionModeTone('ask')).toBe('ok')
   })
 })
 
@@ -55,19 +77,6 @@ describe('approvalCardDetail', () => {
   })
 })
 
-describe('modeStateTone', () => {
-  it('maps auto-approve to warn', () => {
-    expect(modeStateTone('auto-approve')).toBe('warn')
-  })
-  it('maps auto-deny to danger', () => {
-    expect(modeStateTone('auto-deny')).toBe('danger')
-  })
-  it('maps prompt (and anything else) to ok', () => {
-    expect(modeStateTone('prompt')).toBe('ok')
-    expect(modeStateTone('other')).toBe('ok')
-  })
-})
-
 describe('normalizeElevatedMode', () => {
   it('passes on/bypass/full through', () => {
     expect(normalizeElevatedMode('on')).toBe('on')
@@ -78,65 +87,5 @@ describe('normalizeElevatedMode', () => {
     expect(normalizeElevatedMode('off')).toBe('')
     expect(normalizeElevatedMode('')).toBe('')
     expect(normalizeElevatedMode(null)).toBe('')
-  })
-})
-
-describe('browserElevatedMode', () => {
-  it('returns the normalized stored mode', () => {
-    localStorage.setItem(ELEVATED_MODE_KEY, 'bypass')
-    localStorage.setItem(ELEVATED_MODE_VERSION_KEY, ELEVATED_MODE_STORAGE_VERSION)
-    expect(browserElevatedMode()).toBe('bypass')
-  })
-  it('downgrades a legacy "full" stored under an old storage version to "bypass"', () => {
-    localStorage.setItem(ELEVATED_MODE_KEY, 'full')
-    localStorage.setItem(ELEVATED_MODE_VERSION_KEY, '1')
-    expect(browserElevatedMode()).toBe('bypass')
-  })
-  it('keeps "full" when stored under the current storage version', () => {
-    localStorage.setItem(ELEVATED_MODE_KEY, 'full')
-    localStorage.setItem(ELEVATED_MODE_VERSION_KEY, ELEVATED_MODE_STORAGE_VERSION)
-    expect(browserElevatedMode()).toBe('full')
-  })
-  it('returns "" when nothing is stored', () => {
-    expect(browserElevatedMode()).toBe('')
-  })
-})
-
-describe('executionModeSummary', () => {
-  it('uppercases scope + mode into the label', () => {
-    expect(executionModeSummary('Session', 'bypass').label).toBe('Session BYPASS')
-    expect(executionModeSummary('Global', 'full').label).toBe('Global FULL')
-  })
-  it('describes a session bypass distinctly from a global bypass', () => {
-    expect(executionModeSummary('Session', 'bypass').desc).toContain('browser chat session')
-    expect(executionModeSummary('Global', 'bypass').desc).toContain('global permission mode')
-  })
-  it('describes full mode (approval + sensitive-path bypass)', () => {
-    expect(executionModeSummary('Session', 'full').desc).toContain('sensitive-path')
-  })
-  it('falls back to the on/host-execution description for other modes', () => {
-    expect(executionModeSummary('Session', 'on').desc).toContain('Host execution is enabled')
-  })
-})
-
-describe('resolveExecutionMode', () => {
-  it('prefers the browser session elevated mode when present', () => {
-    localStorage.setItem(ELEVATED_MODE_KEY, 'bypass')
-    localStorage.setItem(ELEVATED_MODE_VERSION_KEY, ELEVATED_MODE_STORAGE_VERSION)
-    const summary = resolveExecutionMode('bypass', 'prompt')
-    expect(summary.label).toBe('Session BYPASS')
-  })
-  it('uses the global default_mode when no session mode is set', () => {
-    const summary = resolveExecutionMode('', 'full')
-    expect(summary.label).toBe('Global FULL')
-  })
-  it('falls back to the neutral "Approval prompts" summary when neither is set', () => {
-    const summary = resolveExecutionMode('', '')
-    expect(summary.label).toBe('Approval prompts')
-    expect(summary.desc).toContain('approval prompts')
-  })
-  it('ignores an invalid global default_mode', () => {
-    const summary = resolveExecutionMode('', 'garbage')
-    expect(summary.label).toBe('Approval prompts')
   })
 })

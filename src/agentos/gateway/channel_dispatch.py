@@ -1611,7 +1611,8 @@ async def _run_turn_with_streaming(
     workspace_dir = resolve_agent_workspace_dir(agent_id, config)
     workspace_strict = getattr(config, "workspace_strict", None)
     if not isinstance(workspace_strict, bool):
-        workspace_strict = bool(workspace_dir)
+        # Unset: the route decides (the owner reads anywhere, others stay in).
+        workspace_strict = None
     envelope = route_envelope or build_channel_route_envelope(
         msg,
         session_key=session_key,

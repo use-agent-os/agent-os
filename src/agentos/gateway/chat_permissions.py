@@ -2,20 +2,23 @@
 
 The console and the CLI set a session's permission mode from the terminal or the
 browser. In a chat only your own direct message may (``routing.is_owner_dm_route``),
-and only within what ``permissions.owner_dm_mode`` already allows there: ``on`` or
-``bypass``, never ``full``, and never above the console's own default
-(``permissions.default_mode``), so with the sandbox on the chat still runs sandboxed.
-Anywhere else the command answers with :data:`REFUSAL` and changes nothing.
+and only ``ask`` or ``auto``: Bypass is never offered in a chat, because a phone
+account is easier to take over than the console, and the chat never runs above the
+owner's own mode (``permissions.mode``). Anywhere else the command answers with
+:data:`REFUSAL` and changes nothing.
 
-The mode is kept in process memory for that one session key: a restart, ``/new``,
-``/reset`` or deleting the session clears it, and no other session (a subagent, a
-console session, another chat) ever reads it. It is never written to config.
+The mode is kept in process memory for that one session key, as the elevation token
+it travels as (``on`` for Ask, ``bypass`` for Auto; ``agentos.permission_modes``): a
+restart, ``/new``, ``/reset`` or deleting the session clears it, and no other session
+(a subagent, a console session, another chat) ever reads it. It is never written to
+config.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from agentos.permission_modes import public_mode_name
 from agentos.permissions import OWNER_DM_ELEVATED_MODES
 from agentos.util.bounded_registry import BoundedRegistry
 
@@ -23,7 +26,7 @@ REFUSAL = (
     "/permissions works only in your own direct message with this bot. "
     "Change permissions from the console or the CLI."
 )
-USAGE = "Usage: /permissions on | bypass | off | status"
+USAGE = "Usage: /permissions ask | auto | default | status"
 
 _overrides: BoundedRegistry[str, str] = BoundedRegistry(
     name="chat_permissions._overrides",
@@ -67,36 +70,49 @@ def forget_session(session_key: str) -> None:
     forget_owner_dm_prompts(key)
 
 
+#: What the owner types -> the session's elevation token (``None`` clears it).
+_CHAT_ARGS: dict[str, str | None] = {
+    "ask": "on",
+    "on": "on",
+    "auto": "bypass",
+    "default": None,
+    "off": None,
+    "reset": None,
+}
+
+
 def apply_command(
     session_key: str, args: str, *, owner_dm_mode: str | None, default_elevated: str | None
 ) -> dict[str, Any]:
     """Run ``/permissions <args>`` for your own direct message's session.
 
-    Same arguments as the CLI: ``status`` (or nothing) shows the mode, ``off`` clears
-    the session's mode so ``permissions.owner_dm_mode`` applies again, ``on`` and
-    ``bypass`` set it. ``full`` is refused: a phone account is easier to take over than
-    the console. Any change also forgets this session's remembered approvals, as the
-    CLI's does.
+    ``status`` (or nothing) shows the mode, ``ask`` and ``auto`` set it for this
+    session, ``default`` clears the session's mode so the owner's own applies again.
+    ``bypass`` is refused: a phone account is easier to take over than the console.
+    Any change also forgets this session's remembered approvals, as the CLI's does.
     """
     from agentos.gateway.routing import owner_dm_elevation
 
     words = args.split()
     arg = words[0].lower() if words else "status"
-    if arg not in {"status", "off", "on", "bypass"}:
-        if arg == "full":
-            text = "/permissions full is not available in a chat. Use the console."
+    if arg != "status" and arg not in _CHAT_ARGS:
+        if arg in {"bypass", "full"}:
+            text = (
+                "/permissions bypass is not available in a chat. Use /permissions auto "
+                "here, or set Bypass from the console."
+            )
         else:
             text = f"Unknown permissions mode: {arg}. {USAGE}"
         return {"ok": False, "text": text}
     if arg != "status":
-        set_session_mode(session_key, None if arg == "off" else arg)
+        set_session_mode(session_key, _CHAT_ARGS[arg])
         _forget_approvals(session_key)
     requested = session_mode(session_key)
     effective = owner_dm_elevation(requested or owner_dm_mode, default_elevated)
     return {
         "ok": True,
-        "mode": requested or "off",
-        "effective": effective or "sandboxed",
+        "mode": public_mode_name(requested) or "default",
+        "effective": public_mode_name(effective) or "sandboxed",
         "text": _describe(arg, requested, effective),
     }
 
@@ -109,19 +125,20 @@ def _forget_approvals(session_key: str) -> None:
 
 def _describe(arg: str, requested: str | None, effective: str | None) -> str:
     if effective is None:
-        now = "sandboxed (permissions.default_mode is off on the console)"
+        now = "sandboxed (the console runs under the sandbox)"
     elif effective == "on":
-        now = "on - exec on host, each warned command asks here"
+        now = "ask - every change asks here first"
     else:
-        now = "bypass - exec on host without asking; sensitive paths still blocked"
+        now = "auto - ordinary work runs; risky commands and protected files ask here"
+    requested_name = public_mode_name(requested)
     if arg == "status":
-        source = f"session mode {requested}" if requested else "no session mode"
+        source = f"session mode {requested_name}" if requested_name else "no session mode"
         return f"permissions: {now} ({source})."
     lead = (
-        "Session mode cleared; permissions.owner_dm_mode applies."
+        "Session mode cleared; your default applies."
         if requested is None
-        else f"Session mode set to {requested}."
+        else f"Session mode set to {requested_name}."
     )
     capped = requested is not None and effective != requested
-    cap = " Capped at the console default (permissions.default_mode)." if capped else ""
+    cap = " Capped at your default mode (permissions.mode)." if capped else ""
     return f"{lead}{cap} Now: {now}. Remembered approvals for this chat cleared."
