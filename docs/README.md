@@ -21,11 +21,14 @@ root release README with task-oriented guides.
    Trade, run modes, sidebar multi-select, notifications, and updates.
 8. [`sessions.md`](sessions.md) - session continuity, export, resume, abort,
    cleanup, and projects (session groups with shared knowledge).
-9. [`glossary.md`](glossary.md) - user-facing terminology.
-10. [`agentos-vs-openclaw-vs-hermes.md`](agentos-vs-openclaw-vs-hermes.md) - how
-    AgentOS compares with OpenClaw and Hermes Agent, including where each wins.
-11. [`migrate-from-openclaw.md`](migrate-from-openclaw.md) - move an existing
+9. [`agentos-vs-openclaw-vs-hermes.md`](agentos-vs-openclaw-vs-hermes.md) - how
+   AgentOS compares with OpenClaw and Hermes Agent, with trading first and
+   where each wins.
+10. [`migrate-from-openclaw.md`](migrate-from-openclaw.md) - move an existing
     OpenClaw home into AgentOS.
+11. [`migrate-from-hermes.md`](migrate-from-hermes.md) - move an existing
+    Hermes Agent home into AgentOS.
+12. [`glossary.md`](glossary.md) - user-facing terminology.
 
 ## Feature Guides
 
