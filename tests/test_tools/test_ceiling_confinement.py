@@ -651,7 +651,10 @@ async def test_a_sandboxed_ceiling_runs_the_child_under_the_backend(
     code = await _call(child, "execute_code", code="print(1)")
     assert not code.is_error, code.content
     # The interpreter starts under the run-time floor guard, then runs the code.
-    assert ran[-1][1] == "-c" and ran[-1][-1] == "print(1)"
+    # On Windows the guard is started by path (the command line is too short
+    # to carry its source); elsewhere it is the ``-c`` program.
+    assert ran[-1][-1] == "print(1)"
+    assert ran[-1][1] == "-c" or ran[-1][1].endswith("code_exec_guard.py")
     # ``python -c <loader> <guard source> <floor> <code>``.
     assert "addaudithook" in ran[-1][3] and len(ran[-1]) == 6
 
