@@ -107,7 +107,7 @@ Use the Web UI's Inbox or Settings › Approvals when you want durable review
 outside the chat scrollback.
 
 In a chat, a call that needs approval asks with **Approve** / **Deny** buttons only in your
-own direct message (Ask by default, Auto with `owner_dm_mode = "bypass"`); anyone
+own direct message (it follows `permissions.mode`, never above `auto`); anyone
 else's chat and a group have no one to ask, so the call fails as unattended. A
 scheduled job you gave a mode asks through the approval queue and waits. See
 [Your own direct message](approvals-and-permissions.md#your-own-direct-message).

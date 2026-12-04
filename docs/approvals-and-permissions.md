@@ -34,7 +34,7 @@ What each mode does with each kind of action:
 | Edit or create a file in the project | asks | runs | runs |
 | Edit or create a file outside the project | asks | runs | runs |
 | Run an ordinary command (`npm test`, `npm install`, `git commit`, `git push`) | asks | runs | runs |
-| Run a command that cannot be undone, or one on the shell warnlist ([the list](#what-auto-asks-about)) | asks | asks, unless [you plainly asked for it](#the-auto-judge) | runs |
+| Run a command that cannot be undone ([the list](#what-auto-asks-about)) | asks | asks, unless [you plainly asked for it](#the-auto-judge) | runs |
 | Read or change a secret file (a real `.env`, SSH keys, cloud credentials, system configuration) | asks | asks | runs |
 | Move money (a skill command that signs with a wallet key and broadcasts) | asks | asks | asks |
 | Touch AgentOS's own protected files (below) | refused | refused | refused |
@@ -67,9 +67,16 @@ the command line:
   `twine upload`, `gem push`.
 - **Sending funds from a command line:** `cast send`, `solana transfer`,
   `bitcoin-cli send…`.
-- **Anything on the shell warnlist** (`AGENTOS_SAFE_BIN_WARN`; by default any
-  `rm`, `chmod -R`, `chown -R`, a force push, SQL `DROP` / `TRUNCATE`, and a
-  non-editable `pip install`).
+- **Anything on a warnlist you wrote** (`AGENTOS_SAFE_BIN_WARN`). The built-in
+  warnlist does not add to this list for your own turns: the entries above
+  cover what it names, without its false alarms (`docker run --rm`, a commit
+  message with "drop" in it). It still applies as it is to turns you did not
+  start. So `pip install` runs unasked in Auto unless your own warnlist names
+  it.
+
+Approving one of these with **remember** stops the asking for that same
+command in that session, in Auto too. A different command on the list still
+asks, and so does the same command in another session.
 
 The list is a set of patterns over the command text, not an understanding of
 what the command does. It will miss a destructive command it has no pattern
@@ -298,7 +305,7 @@ Older configs, flags and scripts keep loading. What they mean now:
 | `permissions.default_mode = "full"` | `mode = "bypass"` |
 | `permissions.default_mode = "on"` | `mode = "ask"` |
 | `permissions.default_mode = "off"` | `ask`; with no `mode` set it also keeps the sandboxed posture (`agentos sandbox on`) |
-| `permissions.owner_dm_mode` | Optional. Unset, your direct message is Ask, whatever `mode` is. `on` is Ask, `bypass` is Auto, `off` treats it as anyone else's chat. The old `on` asked only about warned commands; Ask asks about every change. |
+| `permissions.owner_dm_mode` | Optional. Unset, your direct message follows `mode`, never above `auto`. An explicit `on` / `bypass` / `off` is still honoured (`on` is Ask, `bypass` is Auto, `off` treats it as anyone else's chat). The old `on` asked only about warned commands; Ask asks about every change. |
 | `permissions.cron_default_mode` | Still loads, still has no effect on a run. |
 | `agentos agent --permissions on` | `--permissions ask`. The old `on` asked only about warned commands; Ask asks about every change. |
 | `agentos agent --permissions restricted` / `off` | Unchanged: no host shell, under the sandbox when it is on. Deprecated, prints a warning; not a mode. |
@@ -328,16 +335,18 @@ Other behaviour that changed with the modes:
 - A new scheduled job you create without a mode now gets a shell at your
   current mode (never above `auto`). Before, it had no shell unless you passed
   `--elevated`. Pass `--no-elevated` to keep a job without one.
-- In `auto`, a command that cannot be undone, a command on the shell warnlist
-  and a secret file now ask where the old `bypass` ran the first two and
-  refused the third. This applies to scheduled jobs stored at that level too.
+- In `auto`, a command that cannot be undone and a secret file now ask where
+  the old `bypass` ran the first and refused the second. This applies to
+  scheduled jobs stored at that level too.
 - For your own turns, reading a file outside the workspace is allowed by
   default (pass `--workspace-strict`, or set `workspace_strict = true`, to
   confine reads again), and `apply_patch` may patch a file outside the project
   under the same rules as `write_file`.
-- Your own direct message is Ask by default: every change asks in the chat.
-  Before, it asked only for warned commands. Set `owner_dm_mode = "bypass"`, or
-  type `/permissions auto` in that chat, to run it at Auto.
+- Your own direct message runs at `auto` by default (it follows `mode`). Before,
+  it asked for each warned command; it now asks for the commands in
+  [the list](#what-auto-asks-about), which names more of them. Set
+  `mode = "ask"`, or type `/permissions ask` in that chat, to be asked about
+  every change there.
 
 ### Subagents and teams
 
@@ -370,16 +379,19 @@ status and passes it up, and the Session tab marks the row.
 A direct message you send the bot on Telegram, Slack or Discord counts as you,
 the way your console does, when the channel entry lists your user id in
 `setup_approvers` (see [`channels.md`](channels.md#your-own-direct-message)).
-By default it is Ask, whatever `permissions.mode` is, because a phone account is
-easier to take over than the console. `permissions.owner_dm_mode` changes that:
+It follows your permission mode, never above `auto`:
 
-| `permissions.owner_dm_mode` | Your direct message runs at |
+| `permissions.mode` | Your direct message runs at |
 | --- | --- |
-| unset (default), or `"on"` | `ask`: every change asks in the chat with **Approve** / **Deny** buttons while the call waits, and the same reply carries on once you press |
-| `"bypass"` | `auto`: ordinary work runs; a command that cannot be undone or a secret file asks in the chat with the same buttons |
-| `"off"` | Like anyone else's chat: a call that needs approval fails with "requires human approval, but this run is unattended" |
+| `ask` | `ask`: every change asks in the chat with **Approve** / **Deny** buttons while the call waits, and the same reply carries on once you press |
+| `auto` (default) | `auto`: ordinary work runs; a command that cannot be undone or a secret file asks in the chat with the same buttons |
+| `bypass` | `auto`: Bypass is never given to a chat, because a phone account is easier to take over than the console |
 
-Bypass is never given to a chat.
+An older config may still carry `permissions.owner_dm_mode`, and an explicit
+value is honoured instead: `"on"` runs the chat at `ask`, `"bypass"` at `auto`,
+and `"off"` treats it like anyone else's chat (a call that needs approval fails
+with "requires human approval, but this run is unattended"). Leave it unset to
+follow `mode`.
 
 Only your own direct message gets Approve / Deny buttons. In anyone else's chat a
 tool that needs approval (`exec_command`, `write_file`, `apply_patch` outside the

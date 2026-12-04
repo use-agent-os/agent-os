@@ -519,9 +519,10 @@ filed; the agent cannot ask for it, and nothing it writes is read.
    sandbox, no tool allowlist or policy narrowing the session, `exec_command` not
    denied, no workspace lockdown or write-deny globs, and no restricting authority
    ceiling from a turn that started this one. When this cannot be established the
-   session counts as restricted. Your own direct message runs at `ask`
-   by default, so its requests wait; with `owner_dm_mode = "bypass"` it runs
-   at `auto` and they apply at once. While it runs at `ask` type
+   session counts as restricted. Your own direct message follows
+   `permissions.mode`, never above `auto`, so with the default its requests
+   apply at once. When it runs at `ask` (`mode = "ask"`, an older
+   `owner_dm_mode = "on"`, or `/permissions ask` in that chat) they wait; type
    `/permissions auto` in that chat (or press **Allow for this session** on a
    prompt there) for the rest of that chat session, as far as your mode allows (see
    [Your own direct message](approvals-and-permissions.md#your-own-direct-message)).

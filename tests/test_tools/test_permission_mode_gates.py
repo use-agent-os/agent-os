@@ -651,3 +651,137 @@ async def test_a_job_with_no_mode_is_refused_what_it_would_have_to_ask_about(
     assert (ws / "build").is_dir()
     assert _pending() == []
     assert "requires human approval, but this run is unattended" in out
+
+
+# ── The warnlist: built in, or one you wrote ─────────────────────────────────
+
+# On the built-in warnlist (``(?i)\\bDROP\\s+``), harmless, and on no pattern of
+# ``permission_modes._IRREVERSIBLE_PATTERNS``.
+_WARNED_ONLY = "echo DROP it"
+
+
+def _use_warnlist(monkeypatch: pytest.MonkeyPatch, warnlist: list[str]) -> None:
+    policy = shell_policy.SafeBinPolicy(denylist=[], allowlist=[], warnlist=warnlist)
+    monkeypatch.setattr(shell_policy, "_policy", policy)
+
+
+async def test_the_built_in_warnlist_does_not_make_your_own_auto_turn_ask(
+    layout: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = layout["workspace"]
+    _use_warnlist(monkeypatch, list(shell_policy.DEFAULT_WARNLIST))
+    assert shell_policy.get_policy().warnlist_is_builtin
+    assert shell_policy.get_policy().check(_WARNED_ONLY).needs_approval
+
+    with _as(AUTO, ws):
+        out = await shell.exec_command(_WARNED_ONLY, workdir=str(ws))
+
+    assert _status(out) is None, out
+    assert _pending() == []
+
+
+async def test_the_built_in_warnlist_still_asks_a_turn_you_did_not_start(
+    layout: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = layout["workspace"]
+    _use_warnlist(monkeypatch, list(shell_policy.DEFAULT_WARNLIST))
+
+    with _as(NOT_OWNER, ws):
+        out = await shell.exec_command(_WARNED_ONLY, workdir=str(ws))
+
+    assert _asked(out), out
+    assert [row["params"]["command"] for row in _pending()] == [_WARNED_ONLY]
+
+
+async def test_a_warnlist_you_wrote_makes_auto_ask_and_bypass_run(
+    layout: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = layout["workspace"]
+    _use_warnlist(monkeypatch, [r"\bDROP\b"])
+    assert not shell_policy.get_policy().warnlist_is_builtin
+
+    with _as(AUTO, ws):
+        out = await shell.exec_command(_WARNED_ONLY, workdir=str(ws))
+    assert _asked(out), out
+
+    reset_approval_queue()
+    with _as(BYPASS, ws):
+        out = await shell.exec_command(_WARNED_ONLY, workdir=str(ws))
+    assert _status(out) is None, out
+    assert _pending() == []
+
+
+# ── Approve and remember, with the sandbox off ───────────────────────────────
+
+
+def _remember(command: str, workspace: Path, session_key: str = "agent:main:modes") -> None:
+    """What resolving an approval with "remember" records."""
+    from agentos.application.intent_cache import get_intent_cache
+
+    get_intent_cache().record(command, session_key=session_key, base_dir=str(workspace))
+
+
+async def test_auto_stops_asking_for_a_command_you_approved_and_remembered(
+    layout: dict[str, Path],
+) -> None:
+    ws = layout["workspace"]
+    _remember("rm -f old.log", ws)
+
+    with _as(AUTO, ws):
+        out = await shell.exec_command("rm -f old.log", workdir=str(ws))
+
+    assert _status(out) is None, out
+    assert not (ws / "old.log").exists()
+    assert _pending() == []
+
+
+async def test_a_remembered_command_does_not_cover_another_one(layout: dict[str, Path]) -> None:
+    ws = layout["workspace"]
+    _remember("rm -f old.log", ws)
+
+    with _as(AUTO, ws):
+        out = await shell.exec_command("rm -rf build", workdir=str(ws))
+
+    assert _asked(out), out
+    assert (ws / "build").is_dir()
+
+
+async def test_a_remembered_command_does_not_cover_another_session(
+    layout: dict[str, Path],
+) -> None:
+    ws = layout["workspace"]
+    _remember("rm -f old.log", ws, session_key="agent:main:someone-else")
+
+    with _as(AUTO, ws):
+        out = await shell.exec_command("rm -f old.log", workdir=str(ws))
+
+    assert _asked(out), out
+    assert (ws / "old.log").exists()
+
+
+async def test_a_job_does_not_run_on_what_another_session_remembered(
+    layout: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = layout["workspace"]
+    monkeypatch.setattr(shell, "_APPROVAL_RETRY_WAIT_SECONDS", 0.05)
+    _remember("rm -f old.log", ws)  # your console session, not the job's
+
+    with _running(_job_turn(ws, AUTO)):
+        out = await shell.exec_command("rm -f old.log", workdir=str(ws))
+
+    assert _status(out) == "approval_pending", out
+    assert (ws / "old.log").exists()
+
+
+async def test_ask_keeps_asking_with_the_sandbox_off_whatever_was_remembered(
+    layout: dict[str, Path],
+) -> None:
+    ws = layout["workspace"]
+    _remember("rm -f old.log", ws)
+
+    with _as(ASK, ws):
+        out = await shell.exec_command("rm -f old.log", workdir=str(ws))
+
+    assert _asked(out), out
+    assert (ws / "old.log").exists()
+

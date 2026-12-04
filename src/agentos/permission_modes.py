@@ -209,10 +209,11 @@ def configured_mode(permissions: Any) -> PermissionMode:
 # --- classifying shell commands --------------------------------------------
 
 #: Commands the owner cannot take back with an undo or a reinstall. Auto asks
-#: for these, and for everything on the shell warnlist (see
-#: :func:`classify_command`). A pattern here is what keeps a command asked
-#: about when the warnlist is replaced (``AGENTOS_SAFE_BIN_WARN``) or empty
-#: (Windows).
+#: for these, and for what a warnlist the owner wrote names (see
+#: :func:`classify_command`). For the owner this list stands in for the
+#: built-in warnlist: it covers the same ground (``rm``, a force push, SQL
+#: that drops data, a recursive ``chmod``) without that list's false alarms
+#: (``docker run --rm``, a commit message with "drop" in it).
 #:
 #: Not here on purpose: a plain ``git push`` (a new commit on a remote is
 #: reverted with another), and ``> file`` (the file tools overwrite a file in
@@ -252,9 +253,10 @@ _IRREVERSIBLE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
         r"\bcrontab\s+-r\b",
         # Running whatever a download or a pipe hands over.
         r"\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b",
-        # ``curl x | python3``: an interpreter reading its program from the pipe
-        # (no script named after it; ``cat data | python3 report.py`` is not this).
-        r"\|\s*(?:sudo\s+)?(?:python3?|node|perl|ruby|php)\s*(?:-\s*)?(?:$|[;&|])",
+        # ``curl x | python3``: an interpreter reading its program from the pipe.
+        # Nothing after it, or ``-`` (stdin as the program, arguments or not);
+        # ``cat data | python3 report.py`` names its own script and is not this.
+        r"\|\s*(?:sudo\s+)?(?:python3?|node|perl|ruby|php)(?:\s+-(?:\s|$)|\s*(?:$|[;&|]))",
         r"\b(?:curl|wget)\b.*(?:&&|;)\s*(?:sudo\s+)?(?:(?:ba|z|da|k)?sh|python3?|node|perl|ruby)\b",
         # Deleting a file at all: ``rm x`` as a command of its own (not ``git
         # rm``, ``docker run --rm``, ``npm run rm-cache``).
@@ -446,11 +448,14 @@ def classify_command(
 ) -> ActionClass:
     """The action class of a shell command.
 
-    *warned* is the shell warnlist's verdict (``rm``, ``pip install``, ...).
-    A warned command is asked about in every mode but Bypass, like the ones
-    :data:`_IRREVERSIBLE_PATTERNS` names: the warnlist is the owner's own list
-    of what to be asked about (``AGENTOS_SAFE_BIN_WARN``). *mode* does not
-    change the class; the table (:func:`decide`) is where the mode counts.
+    *warned* is whether a warnlist that counts for this turn names the
+    command, and a warned command is asked about like the ones
+    :data:`_IRREVERSIBLE_PATTERNS` names. Which warnlist counts is the
+    caller's to say (``shell._command_action``): for a turn the owner did not
+    start, any warnlist, as always; for the owner, only one the owner wrote
+    (``AGENTOS_SAFE_BIN_WARN``), because the built-in list is replaced for
+    them by the patterns above. *mode* does not change the class; the table
+    (:func:`decide`) is where the mode counts.
     """
     del mode
     if secret:

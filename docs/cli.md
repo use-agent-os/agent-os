@@ -2300,7 +2300,7 @@ agentos sandbox reset
 - To change only the mode, set it directly, for example `agentos config set permissions.mode ask` (`ask`, `auto` or `bypass`). See [Permission modes](approvals-and-permissions.md#permission-modes).
 - Neither posture answers a skill signing prompt: a bundled skill command that signs with its hot-wallet key and moves funds always waits for you (see [Skill signing prompts](approvals-and-permissions.md#skill-signing-prompts)).
 - `agentos sandbox reset`: Resets sandbox posture to AgentOS defaults (the same as `agentos sandbox bypass`: host execution, `mode = "auto"`).
-- Your own direct message (a sender in a channel entry's `setup_approvers`) is Ask by default: every change asks in that chat. `agentos config set permissions.owner_dm_mode bypass` runs it at Auto, and `off` keeps it unattended like any other chat. See [Your own direct message](approvals-and-permissions.md#your-own-direct-message).
+- Your own direct message (a sender in a channel entry's `setup_approvers`) follows `permissions.mode`, never above `auto`. `agentos config set permissions.owner_dm_mode off` keeps it unattended like any other chat. See [Your own direct message](approvals-and-permissions.md#your-own-direct-message).
 
 Pass `--config <path>` to target an explicit configuration file. Changes require a gateway restart (`agentos gateway restart`) to apply to running processes.
 

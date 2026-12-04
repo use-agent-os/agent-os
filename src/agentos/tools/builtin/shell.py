@@ -65,7 +65,7 @@ from agentos.tools.authority import (
 )
 from agentos.tools.batch_slot import wait_for_batch_turn, wait_outside_tool_slot
 from agentos.tools.builtin.artifacts import new_inline_artifact_nonce, publish_inline_artifacts
-from agentos.tools.builtin.shell_policy import check_safe_bin
+from agentos.tools.builtin.shell_policy import check_safe_bin, get_policy
 from agentos.tools.env_passthrough import build_subprocess_env
 from agentos.tools.path_policy import reject_foreign_host_path
 from agentos.tools.registry import tool
@@ -2068,15 +2068,17 @@ def _command_action(
 ) -> tuple[ActionClass, str]:
     """The action class of a shell command and the line its prompt shows."""
     secret = _shell_secret_path(command, workdir=workdir, env=env)
-    action = classify_command(
-        command,
-        warned=bool(result.needs_approval),
-        mode=_permission_mode(),
-        secret=secret is not None,
+    mode = _permission_mode()
+    # The built-in warnlist is for turns the owner did not start. For the
+    # owner, ``permission_modes._IRREVERSIBLE_PATTERNS`` replaces it; a
+    # warnlist the owner wrote (``AGENTOS_SAFE_BIN_WARN``) still counts.
+    warned = bool(result.needs_approval) and (
+        mode is None or not get_policy().warnlist_is_builtin
     )
+    action = classify_command(command, warned=warned, mode=mode, secret=secret is not None)
     if secret is not None:
         return action, f"touches a protected path: {secret}"
-    if result.needs_approval:
+    if warned or (result.needs_approval and action is ActionClass.IRREVERSIBLE):
         return action, str(result.reason)
     if action is ActionClass.IRREVERSIBLE:
         return action, "this command cannot be undone"
@@ -2313,7 +2315,16 @@ async def _check_exec_approval(
     # Intent-level short-circuit: if the user already approved the same
     # destructive intent recently (e.g. rm /x, and now os.remove("/x")),
     # skip the queue entirely. Keeps paraphrased retries from re-prompting.
-    if approval_id is None and not sandbox_off_requires_approval and not human_only:
+    #
+    # With the sandbox off this used to be skipped for every mode but Bypass.
+    # Under Auto it applies: Auto with no sandbox is the default install, and
+    # there "approve and remember" would otherwise never stop the asking. The
+    # cache is this session's, for this command's intent only; the queue's
+    # standing auto-approve above stays off without a sandbox.
+    remembered_intent_applies = (
+        not sandbox_off_requires_approval or mode is PermissionMode.AUTO
+    )
+    if approval_id is None and remembered_intent_applies and not human_only:
         from agentos.sandbox.intent_cache import get_intent_cache
 
         if get_intent_cache().check(

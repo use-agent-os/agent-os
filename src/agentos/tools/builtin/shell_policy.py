@@ -162,6 +162,16 @@ class SafeBinPolicy:
 
         return cls(denylist=deny, allowlist=allow, warnlist=warn)
 
+    @property
+    def warnlist_is_builtin(self) -> bool:
+        """Whether the warnlist is the one AgentOS ships, not one the owner wrote.
+
+        The environment (``AGENTOS_SAFE_BIN_WARN``) is the only way to set
+        one; a policy built in code with other patterns counts as written.
+        """
+        builtin = DEFAULT_WARNLIST_WIN if os.name == "nt" else DEFAULT_WARNLIST
+        return list(self.warnlist) == list(builtin)
+
     def check(self, command: str) -> PolicyResult:
         """Check command against policy layers: allowlist → denylist → warnlist."""
         # Allowlist check: if non-empty, command must match at least one pattern

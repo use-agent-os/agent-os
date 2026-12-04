@@ -11,9 +11,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   one permission setting, and one table decides every tool call. Ask asks
   before every change; Auto (the default) runs ordinary work and asks about
   commands that cannot be undone
-  ([the list](docs/approvals-and-permissions.md#what-auto-asks-about)), commands
-  on the shell warnlist and secret files; Bypass asks about nothing but moving
-  money. AgentOS's own vault, keys and config are refused in every
+  ([the list](docs/approvals-and-permissions.md#what-auto-asks-about)) and
+  secret files; Bypass asks about nothing but moving money. AgentOS's own vault, keys and config are refused in every
   mode. Set it in Settings › Approvals, with `agentos config set
   permissions.mode`, per run with `agentos agent --permissions`, per session
   with `/permissions`, and per job with `agentos cron add --mode`. Older config
@@ -38,10 +37,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **A new scheduled agent job runs at your mode.** An `agent_turn` job you
   create without `--mode` runs at your current mode, never above `auto` (it
   used to get no shell). What it asks about comes to your approval queue.
-- **Your own direct message asks before every change by default.** It used to
-  ask only before warned commands. `permissions.owner_dm_mode = "bypass"`, or
-  `/permissions auto` in that chat, runs it at Auto. `bypass` is refused from
-  any chat.
+- **Your own direct message follows the mode, never above `auto`.** By default
+  it runs ordinary commands unasked and asks before one that cannot be undone
+  or a secret file; `permissions.owner_dm_mode = "on"` asks before every
+  change. `bypass` is refused from any chat.
+- **The built-in shell warnlist no longer decides what your own turns ask
+  about.** The list of commands that cannot be undone replaces it for you, so
+  `pip install` runs unasked in Auto and `docker run --rm` is no longer
+  mistaken for `rm`. A warnlist you set in `AGENTOS_SAFE_BIN_WARN` still
+  applies, and turns you did not start are asked as before.
+- **Approve-and-remember works in Auto without a sandbox.** It used to be
+  ignored there, so the same command asked every time.
 - **A scheduled job stored with `--elevated` now asks before a command that
   cannot be undone.** That level is Auto now. It used to run `rm`, `git reset
   --hard`, `git push --force` and `sudo` unasked; each now goes to your
