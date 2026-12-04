@@ -36,7 +36,7 @@ you started:
 
 | Mode | Behaviour |
 | --- | --- |
-| `ask` | Every change (a file edit, a command that is not read-only) asks first. Reads and read-only commands run. |
+| `ask` | Every file change and every command that is not read-only asks first. Reads and read-only commands run. |
 | `auto` (default) | Ordinary work runs, in and outside the workspace. Commands that cannot be undone (`rm -rf`, `git push --force`, `sudo`, ...) and secret files (`.env`, SSH keys, cloud credentials) ask. |
 | `bypass` | Nothing asks except moving money. |
 
