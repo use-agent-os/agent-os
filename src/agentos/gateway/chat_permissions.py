@@ -127,7 +127,7 @@ def _describe(arg: str, requested: str | None, effective: str | None) -> str:
     if effective is None:
         now = "sandboxed (the console runs under the sandbox)"
     elif effective == "on":
-        now = "ask - every change asks here first"
+        now = "ask - every file change and command asks here first"
     else:
         now = "auto - ordinary work runs; risky commands and protected files ask here"
     requested_name = public_mode_name(requested)

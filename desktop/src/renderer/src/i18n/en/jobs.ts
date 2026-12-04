@@ -80,7 +80,7 @@ export const jobs = {
   'jobs.detail.preRun': 'Pre-run script',
   'jobs.detail.args': 'Arguments',
   'jobs.detail.workdir': 'Working directory',
-  'jobs.detail.mode.ask': 'Every change (a file edit, a command) asks you first.',
+  'jobs.detail.mode.ask': 'Every file change and every command asks you first.',
   'jobs.detail.mode.auto':
     'Ordinary work runs without asking. Commands that cannot be undone and secret files ask first.',
   'jobs.detail.mode.bypass':
@@ -227,8 +227,7 @@ export const jobs = {
     'The job takes the mode you are using now, and never more than Auto.',
   'jobs.task.mode.default.help.edit':
     'The job has no mode of its own and runs with the most cautious checks.',
-  'jobs.task.mode.ask.help':
-    'Every change (a file edit, a command) asks you first. Reading is free.',
+  'jobs.task.mode.ask.help': 'Every file change and every command asks you first. Reading is free.',
   'jobs.task.mode.auto.help':
     'Ordinary work runs without asking. Commands that cannot be undone and secret files ask first.',
   'jobs.task.mode.bypass.help':

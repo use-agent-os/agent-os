@@ -864,7 +864,10 @@ async def _handle_elevated_command(
             f"permissions.mode applies. {revoked_suffix}"
         )
     elif mode is PermissionMode.ASK:
-        console.print(f"[{ACCENT}]permissions: ask[/] - every change asks first. {revoked_suffix}")
+        console.print(
+            f"[{ACCENT}]permissions: ask[/] - every file change and command asks first. "
+            f"{revoked_suffix}"
+        )
     elif mode is PermissionMode.AUTO:
         console.print(
             f"[yellow]permissions: auto[/yellow] - ordinary work runs; commands that "

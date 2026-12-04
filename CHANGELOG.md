@@ -8,8 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 - **One permission mode: `ask`, `auto` or `bypass`.** `permissions.mode` is the
-  one permission setting, and one table decides every tool call. Ask asks
-  before every change; Auto (the default) runs ordinary work and asks about
+  one permission setting, and one table decides every gated tool call. Ask asks
+  before every file change and every command; Auto (the default) runs ordinary work and asks about
   commands that cannot be undone
   ([the list](docs/approvals-and-permissions.md#what-auto-asks-about)) and
   secret files; Bypass asks about nothing but moving money. AgentOS's own vault, keys and config are refused in every
@@ -40,13 +40,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Your own direct message follows the mode, never above `auto`.** By default
   it runs ordinary commands unasked and asks before one that cannot be undone
   or a secret file; `permissions.owner_dm_mode = "on"` asks before every
-  change. `bypass` is refused from any chat.
+  file change and command. `bypass` is refused from any chat.
 - **The built-in shell warnlist no longer decides what your own turns ask
   about.** The list of commands that cannot be undone replaces it for you, so
   `pip install` runs unasked in Auto and `docker run --rm` is no longer
   mistaken for `rm`. A warnlist you set in `AGENTOS_SAFE_BIN_WARN` still
   applies, and turns you did not start are asked as before.
-- **Approve-and-remember works in Auto without a sandbox.** It used to be
+- **Approve-and-remember for a delete works in Auto without a sandbox.** It used to be
   ignored there, so the same command asked every time.
 - **A scheduled job stored with `--elevated` now asks before a command that
   cannot be undone.** That level is Auto now. It used to run `rm`, `git reset
@@ -71,11 +71,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `[acp] permission_mode` under every mode.
 
 ### Removed
-- **Plan mode is gone; use permission mode `ask` instead.** The `/plan`
+- **Plan mode is gone, and nothing replaces it exactly.** The `/plan`
   command, the plan card, the `exit_plan_mode` tool and the `plan.mode.set` /
   `plan.mode.get` RPC methods are removed, along with the `plan` field of the
-  `in_flight_run` snapshot. To look before the agent changes anything, set the
-  session to `/permissions ask`. An older client calling the removed methods
+  `in_flight_run` snapshot. The closest setting is `/permissions ask`, which
+  asks before every file change and every command. It is not the read-only,
+  research-only mode plan mode was: the agent's other tools (sending a
+  message, scheduling a job, memory, HTTP requests, the browser, MCP tools,
+  starting a subagent) do not ask because of it and keep their own gates. See
+  [What Ask covers](docs/approvals-and-permissions.md#what-ask-covers). An older client calling the removed methods
   gets `METHOD_NOT_FOUND`, `/plan` typed in a chat is ordinary text, and a
   session that was in plan mode is told on its next turn that it no longer
   applies.

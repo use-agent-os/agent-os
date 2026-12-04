@@ -22,7 +22,7 @@ One setting decides how much the agent may do without asking you:
 
 | Mode | In one line |
 | --- | --- |
-| `ask` | Every change asks you first. |
+| `ask` | Every file change and every command asks you first. |
 | `auto` (default) | Ordinary work runs. Risky work asks you first. |
 | `bypass` | Nothing asks, except moving money. |
 
@@ -42,6 +42,20 @@ What each mode does with each kind of action:
 "Asks" means the call waits for your **Approve** or **Deny**: in the terminal,
 in the web console or desktop app, by push notification, or with buttons in
 [your own direct message](#your-own-direct-message).
+
+### What Ask covers
+
+Ask asks before the agent changes a file or runs a command that is not
+read-only: the shell tools, `write_file` / `edit_file`, `apply_patch`,
+`execute_code`, and the media tools when they write a file. Reading never asks.
+
+Ask is not a read-only or research-only mode, and it is not what plan mode
+was. The agent's other tools do not ask because the mode is Ask: sending a
+message, scheduling a job, writing to memory, an HTTP request, the browser, an
+MCP server's tools, starting a subagent. Each keeps the gate it has in every
+mode (its own approval, the tool policy, the caller's authority). To keep the
+agent from using one of them, take it out of the agent's tools
+([tool policy](tools-and-sandbox.md)).
 
 ### What Auto asks about
 
@@ -74,9 +88,11 @@ the command line:
   start. So `pip install` runs unasked in Auto unless your own warnlist names
   it.
 
-Approving one of these with **remember** stops the asking for that same
-command in that session, in Auto too. A different command on the list still
-asks, and so does the same command in another session.
+Approving a delete with **remember** stops the asking for that same delete
+(same target) in that session for half an hour, in Auto too. It covers
+deletes only: `git push --force`, `sudo`, `terraform destroy` and the rest ask
+every time. A different target still asks, a recursive delete is not covered
+by a plain one, and the same command in another session asks.
 
 The list is a set of patterns over the command text, not an understanding of
 what the command does. It will miss a destructive command it has no pattern
@@ -305,9 +321,9 @@ Older configs, flags and scripts keep loading. What they mean now:
 | `permissions.default_mode = "full"` | `mode = "bypass"` |
 | `permissions.default_mode = "on"` | `mode = "ask"` |
 | `permissions.default_mode = "off"` | `ask`; with no `mode` set it also keeps the sandboxed posture (`agentos sandbox on`) |
-| `permissions.owner_dm_mode` | Optional. Unset, your direct message follows `mode`, never above `auto`. An explicit `on` / `bypass` / `off` is still honoured (`on` is Ask, `bypass` is Auto, `off` treats it as anyone else's chat). The old `on` asked only about warned commands; Ask asks about every change. |
+| `permissions.owner_dm_mode` | Optional. Unset, your direct message follows `mode`, never above `auto`. An explicit `on` / `bypass` / `off` is still honoured (`on` is Ask, `bypass` is Auto, `off` treats it as anyone else's chat). The old `on` asked only about warned commands; Ask asks about every file change and command. |
 | `permissions.cron_default_mode` | Still loads, still has no effect on a run. |
-| `agentos agent --permissions on` | `--permissions ask`. The old `on` asked only about warned commands; Ask asks about every change. |
+| `agentos agent --permissions on` | `--permissions ask`. The old `on` asked only about warned commands; Ask asks about every file change and command. |
 | `agentos agent --permissions restricted` / `off` | Unchanged: no host shell, under the sandbox when it is on. Deprecated, prints a warning; not a mode. |
 | `agentos agent --permissions full` | `--permissions bypass` |
 | `/permissions on`, `/permissions full` in the terminal | `/permissions ask`, `/permissions bypass` (the old words are still accepted) |
@@ -346,7 +362,7 @@ Other behaviour that changed with the modes:
   it asked for each warned command; it now asks for the commands in
   [the list](#what-auto-asks-about), which names more of them. Set
   `mode = "ask"`, or type `/permissions ask` in that chat, to be asked about
-  every change there.
+  every file change and command there.
 
 ### Subagents and teams
 
@@ -383,7 +399,7 @@ It follows your permission mode, never above `auto`:
 
 | `permissions.mode` | Your direct message runs at |
 | --- | --- |
-| `ask` | `ask`: every change asks in the chat with **Approve** / **Deny** buttons while the call waits, and the same reply carries on once you press |
+| `ask` | `ask`: every file change and command asks in the chat with **Approve** / **Deny** buttons while the call waits, and the same reply carries on once you press |
 | `auto` (default) | `auto`: ordinary work runs; a command that cannot be undone or a secret file asks in the chat with the same buttons |
 | `bypass` | `auto`: Bypass is never given to a chat, because a phone account is easier to take over than the console |
 
@@ -417,7 +433,7 @@ mode for that chat session, the way `/permissions` does in the terminal:
 ```text
 /permissions            # or /permissions status: what this chat runs at now
 /permissions auto       # ordinary work runs; risky work asks
-/permissions ask        # ask before every change
+/permissions ask        # ask before every file change and command
 /permissions default    # clear the session's mode: your default applies again
 ```
 

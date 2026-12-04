@@ -107,7 +107,7 @@ export const config = defineNamespace('config', {
   helpSandboxSecurityGrading:
     'Risk grading and approval gate for tool actions. Keep this paired with sandbox.sandbox unless using the sandbox CLI posture commands.',
   helpPermissionsMode:
-    'The permission mode: ask checks with you before every change, auto (the default) runs everyday work and asks before anything that cannot be undone or touches a secret file, bypass asks only before moving money.',
+    'The permission mode: ask checks with you before every file change and command, auto (the default) runs everyday work and asks before anything that cannot be undone or touches a secret file, bypass asks only before moving money.',
   helpPermissionsLegacy:
     'Older setting, kept so existing configs load. Use permissions.mode instead.',
   helpPromptCacheMode:

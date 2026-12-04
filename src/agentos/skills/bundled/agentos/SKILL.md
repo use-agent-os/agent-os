@@ -991,7 +991,7 @@ harness sessions its own chain started; no `doctor`). Such a subagent also runs 
 mode of the turn that started its chain (never `bypass`: that is passed on as `auto`): in `auto` its
 file writes outside its own workspace, `apply_patch` into the workspace of the agent that started
 the chain, and ordinary commands (`pip install`) run without asking; what the mode asks about (in
-`auto` a command that cannot be undone or a secret file, in `ask` every change) asks the owner in
+`auto` a command that cannot be undone or a secret file, in `ask` every file change and command) asks the owner in
 the approval queue, and in that DM (Approve / Deny) for a DM chain, and waits for the answer. The
 subagent of a scheduled job with a mode runs at the job's mode while the run lasts. A
 chain a stranger, a scheduled job, an API

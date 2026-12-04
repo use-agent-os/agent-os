@@ -1279,9 +1279,11 @@ Turn it off with `control_ui.show_thinking = false` (or
 thinking events nor serves reasoning bodies. This is WebUI-only either way:
 channel adapters (Slack, Telegram, …) never receive thinking.
 
-To review what the agent is about to do before it changes anything, set the
-session's permission mode to **Ask** in the Capabilities menu (or type
-`/permissions ask`).
+To approve each file change and command before it happens, set the session's
+permission mode to **Ask** in the Capabilities menu (or type `/permissions
+ask`). Ask is not a read-only mode: the agent's other tools (messages, jobs,
+memory, the browser, HTTP, MCP) are not asked about because of it; see
+[What Ask covers](approvals-and-permissions.md#what-ask-covers).
 
 ### Agent questions (ask_user)
 

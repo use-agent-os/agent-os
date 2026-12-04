@@ -2056,7 +2056,7 @@ def _apply_approval_elevated_mode(entry: object) -> None:
 
 
 #: What the prompt says when the mode, not a warnlist pattern, is why it asks.
-ASK_MODE_WARNING = "Ask mode: this changes something, so it asks first"
+ASK_MODE_WARNING = "Ask mode: file changes and commands ask first"
 
 
 def _command_action(

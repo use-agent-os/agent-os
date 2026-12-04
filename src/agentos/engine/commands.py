@@ -461,7 +461,7 @@ _COMMANDS: tuple[CommandDef, ...] = (
         execution={_T: _local("permissions.show"), _C: _rpc("permissions.chat", _args)},
         aliases=("/elevated",),
         argument_choices=(
-            ArgumentChoice("ask", "Every change asks first."),
+            ArgumentChoice("ask", "Every file change and command asks first."),
             ArgumentChoice("auto", "Ordinary work runs; risky commands and protected files ask."),
             ArgumentChoice("bypass", "Nothing asks except moving money (console only)."),
             ArgumentChoice("default", "Clear the session override; permissions.mode applies."),

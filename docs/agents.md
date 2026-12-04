@@ -353,7 +353,7 @@ its role folder, but it runs at your turn's permission mode, so with the
 default `auto` a specialist edits files in the main agent's workspace
 (`write_file`, `edit_file`, `apply_patch`) and runs ordinary commands (`pip
 install`) as main does; what the mode asks about (in `auto`, a command that
-cannot be undone or a secret file; in `ask`, every change) asks you first, at
+cannot be undone or a secret file; in `ask`, every file change and command) asks you first, at
 the console or in the DM. A member that was refused a tool call says so in its report
 (`refused_tools`), which the coordinator passes on to you. See
 [Subagents and teams](approvals-and-permissions.md#subagents-and-teams). A team

@@ -3,8 +3,7 @@ import { defineNamespace } from '../registry'
 export const approvals = defineNamespace('approvals', {
   // The three permission modes (permissions.mode), as every surface names them.
   modeAskLabel: 'Ask',
-  modeAskDesc:
-    'Asks you before every change, such as editing a file or running a command. Reading is never asked about.',
+  modeAskDesc: 'Asks you before every file change and every command. Reading is never asked about.',
   modeAutoLabel: 'Auto',
   modeAutoDesc:
     'Everyday work runs without asking. You are still asked before anything that cannot be undone, and before secret files such as .env or SSH keys are touched.',

@@ -318,10 +318,10 @@ class ToolsConfig(BaseModel):
 class PermissionsConfig(BaseModel):
     """The owner's permission mode.
 
-    ``mode`` is the one setting: ``"ask"`` asks before every change, ``"auto"`` runs
-    ordinary work and asks before risky work, ``"bypass"`` asks only before moving
-    money (``agentos.permission_modes``). Unset, it is ``"auto"``, or whatever an
-    older config's ``default_mode`` translates to.
+    ``mode`` is the one setting: ``"ask"`` asks before every file change and
+    command, ``"auto"`` runs ordinary work and asks before risky work,
+    ``"bypass"`` asks only before moving money (``agentos.permission_modes``).
+    Unset, it is ``"auto"``, or whatever an older config's ``default_mode`` translates to.
 
     The other three keys are kept so existing configs load. ``default_mode`` is read
     only when ``mode`` is unset (``off``/``on`` are Ask, ``bypass`` is Auto, ``full``

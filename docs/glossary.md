@@ -61,7 +61,7 @@ Read: [`features/memory.md`](features/memory.md)
 
 ## Permission Mode
 
-How much the agent may do without asking you: `ask` (every change asks first),
+How much the agent may do without asking you: `ask` (every file change and command asks first),
 `auto` (ordinary work runs, risky work asks; the default) or `bypass` (nothing
 asks except moving money). Set with `permissions.mode`, `--permissions` or
 `/permissions`. Formerly "permission profile" (`restricted`, `on`, `bypass`,

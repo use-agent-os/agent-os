@@ -205,7 +205,7 @@ agentos cron update <job-id> --no-elevated     # no mode: no shell, no file writ
 
 | `--mode` | The job's run |
 | --- | --- |
-| `ask` | Every change asks you first. |
+| `ask` | Every file change and every command asks you first. |
 | `auto` | Ordinary work runs; a command that cannot be undone or a secret file asks you. |
 | `bypass` | Nothing asks except moving money. |
 

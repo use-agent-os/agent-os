@@ -52,7 +52,7 @@ describe('PermissionModePills', () => {
     )
     expect(screen.getByRole('radio', { name: 'Ask' })).toHaveAttribute(
       'title',
-      expect.stringMatching(/before every change/),
+      expect.stringMatching(/before every file change/),
     )
   })
 

@@ -72,7 +72,7 @@ computes its paths), and code written to defeat it can. Turn the sandbox on
 when the code is not trusted. `AGENTOS_SENSITIVE_PATHS_DISABLED` switches it
 off together with the text scan.
 
-Use a stricter mode when you want to see each change:
+Use a stricter mode when you want to see each file change and command:
 
 ```sh
 agentos agent --permissions ask --interactive -m "Inspect this repo"

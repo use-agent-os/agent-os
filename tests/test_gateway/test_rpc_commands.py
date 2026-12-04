@@ -40,7 +40,7 @@ def test_cli_gateway_catalog_serializes_argument_choices() -> None:
     permissions = next(cmd for cmd in payload["commands"] if cmd["name"] == "/permissions")
 
     assert permissions["argument_choices"] == [
-        {"value": "ask", "description": "Every change asks first."},
+        {"value": "ask", "description": "Every file change and command asks first."},
         {
             "value": "auto",
             "description": "Ordinary work runs; risky commands and protected files ask.",

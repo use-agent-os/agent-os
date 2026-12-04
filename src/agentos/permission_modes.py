@@ -2,7 +2,8 @@
 
 ``permissions.mode`` is the only permission choice an owner makes:
 
-- ``ask``: every change asks first;
+- ``ask``: every file change and every command asks first (the tools that
+  go through this table; other tools keep their own gates);
 - ``auto``: ordinary work runs, risky work asks;
 - ``bypass``: nothing asks, except moving money.
 
