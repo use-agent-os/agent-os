@@ -218,6 +218,11 @@ def configured_mode(permissions: Any) -> PermissionMode:
 #: reverted with another), and ``> file`` (the file tools overwrite a file in
 #: Auto without asking, so asking for the shell spelling would only move the
 #: write to the other tool).
+_SQL_CLIENTS = (
+    r"psql|pgcli|mysql|mycli|mariadb|sqlite3?|sqlcmd|sqlplus|usql|duckdb|mongosh|mongo"
+    r"|clickhouse(?:-client)?|cockroach|snowsql|bq|turso|dbshell"
+)
+
 _IRREVERSIBLE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
     re.compile(pattern)
     for pattern in (
@@ -229,8 +234,12 @@ _IRREVERSIBLE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
         r"\bgit\s+branch\b.*\s-D\b",
         r"\bsudo\b",
         r"\bfind\b.*\s-delete\b",
-        r"(?i)\bDROP\s+(?:TABLE|DATABASE|SCHEMA|INDEX|VIEW)\b",
-        r"(?i)\bTRUNCATE\s+",
+        # SQL that removes data, on a line that runs a database client (before
+        # or after it: ``echo 'TRUNCATE t' | mysql db``). Without the client
+        # this is text: a commit message, a ``grep`` for the words.
+        r"(?i)(?=.*\b(?:" + _SQL_CLIENTS + r")\b)(?=.*\b(?:"
+        r"DROP\s+(?:TABLE|DATABASE|SCHEMA|INDEX|VIEW|COLUMN|USER|ROLE|TABLESPACE)\b"
+        r"|TRUNCATE\s+\S|DELETE\s+FROM\b))",
         r"\bshred\b",
         # Throwing away uncommitted work, or a remote branch.
         r"\bgit\s+(?:checkout|restore)\b.*(?:\s--\s|\s\.(?:\s|$))",
@@ -243,30 +252,39 @@ _IRREVERSIBLE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
         r"\bcrontab\s+-r\b",
         # Running whatever a download or a pipe hands over.
         r"\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b",
+        # ``curl x | python3``: an interpreter reading its program from the pipe
+        # (no script named after it; ``cat data | python3 report.py`` is not this).
+        r"\|\s*(?:sudo\s+)?(?:python3?|node|perl|ruby|php)\s*(?:-\s*)?(?:$|[;&|])",
         r"\b(?:curl|wget)\b.*(?:&&|;)\s*(?:sudo\s+)?(?:(?:ba|z|da|k)?sh|python3?|node|perl|ruby)\b",
         # Deleting a file at all: ``rm x`` as a command of its own (not ``git
         # rm``, ``docker run --rm``, ``npm run rm-cache``).
-        r"(?:^|[;&|(]|\bthen\b|\bdo\b)\s*(?:\S*/)?(?:rm|unlink|srm)\s+\S",
+        r"(?:^|[;&|(]|\bthen\b|\bdo\b)\s*"
+        r"(?:(?:env|time|nohup|nice|command|exec)\s+|\w+=\S*\s+)*"
+        r"(?:\S*/)?(?:rm|unlink|srm)\s+\S",
         # Disks and filesystems.
         r"\bdd\b.*\bof=",
         r"\bmkfs(?:\.\w+)?\b",
         r"\bwipefs\b",
         r"\bdiskutil\s+(?:erase\w*|reformat|partitionDisk|secureErase|apfs\s+delete\w*)\b",
         # Infrastructure, containers and clusters.
-        r"\b(?:terraform|tofu|pulumi|cdk)\b.*\bdestroy\b",
-        r"\bkubectl\b.*\bdelete\b",
+        # ``terraform plan -destroy`` only plans; ``apply -destroy`` destroys.
+        r"\b(?:terraform|tofu)\s+(?:-chdir=\S+\s+)?(?:destroy\b|apply\b.*\s-destroy\b)",
+        r"\bpulumi\s+(?:destroy|stack\s+rm)\b",
+        r"\bcdk\s+destroy\b",
+        # ``delete`` as kubectl's verb, after any flags (``-n prod delete``); not
+        # a resource that is merely named ``delete-me``.
+        r"\bkubectl\s+(?:-{1,2}[\w-]+(?:=\S+|\s+[^-\s]\S*)?\s+)*delete(?:\s|$)",
         r"\bhelm\s+(?:uninstall|delete)\b",
         r"\bdocker\b.*\bprune\b",
         r"\bdocker\s+volume\s+rm\b",
         r"\bdocker(?:\s+compose|-compose)\b.*\bdown\b.*(?:\s-v\b|--volumes\b)",
-        r"\b(?:aws|gcloud|az|doctl|flyctl|fly|heroku|vercel|supabase)\b"
-        r".*\s(?:delete[\w-]*|destroy|rm|rb|remove[\w-]*|terminate[\w-]*|purge[\w-]*)\b",
+        r"\b(?:aws|gcloud|az|doctl|flyctl|fly|heroku|vercel|supabase)\b.*\s"
+        r"(?:delete(?:-[a-z-]+)?|destroy|rm|rb|remove(?:-[a-z-]+)?|terminate(?:-[a-z-]+)?|purge)"
+        r"(?:\s|$)",
+        r"\bheroku\s+\S*:(?:destroy|delete|remove)\b",
         r"\bgh\s+(?:repo|release)\s+delete\b",
         # A copy that deletes what the source does not have.
         r"\brsync\b.*\s--(?:del\b|delete|remove-source-files)",
-        # SQL that removes rows or columns.
-        r"(?i)\bDELETE\s+FROM\b",
-        r"(?i)\bDROP\s+(?:COLUMN|USER|ROLE|TABLESPACE)\b",
         # Publishing: a released version cannot be taken back.
         r"\b(?:npm|pnpm|yarn|bun|cargo|uv|poetry|flit|hatch)\s+publish\b",
         r"\btwine\s+upload\b",
@@ -355,29 +373,38 @@ def _segment_is_read_only(tokens: list[str]) -> bool:
     return True
 
 
-def _has_quoted_pipe(text: str) -> bool:
-    """Whether a ``|`` in *text* is quoted or escaped: an argument, not a pipe.
+#: Stands for a quoted or escaped ``|`` while a command is split.
+_QUOTED_PIPE = "\x00"
+
+
+def _mask_quoted_pipes(text: str) -> str:
+    """*text* with every quoted or escaped ``|`` replaced by :data:`_QUOTED_PIPE`.
 
     Splitting drops the quotes, so ``sort a '|' cat -o out`` would read as two
-    harmless commands when it is one ``sort`` that writes ``out``.
+    harmless commands when it is one ``sort`` that writes ``out``. Masked, the
+    ``|`` stays an argument of the command it belongs to, and that command's
+    other arguments (``-o out``) are checked with it.
     """
+    out: list[str] = []
     quote = ""
     escaped = False
     for ch in text:
         if escaped:
-            if ch == "|":
-                return True
             escaped = False
-        elif ch == "\\" and quote != "'":
+            out.append(_QUOTED_PIPE if ch == "|" else ch)
+            continue
+        if ch == "\\" and quote != "'":
             escaped = True
         elif quote:
             if ch == quote:
                 quote = ""
             elif ch == "|":
-                return True
+                out.append(_QUOTED_PIPE)
+                continue
         elif ch in "'\"":
             quote = ch
-    return False
+        out.append(ch)
+    return "".join(out)
 
 
 def is_read_only_command(command: str) -> bool:
@@ -389,10 +416,10 @@ def is_read_only_command(command: str) -> bool:
     text = command.strip()
     if not text or any(ch in _UNSAFE_SHELL_CHARS for ch in text):
         return False
-    if _has_quoted_pipe(text):
+    if _QUOTED_PIPE in text:
         return False
     try:
-        tokens = shlex.split(text, posix=True)
+        tokens = shlex.split(_mask_quoted_pipes(text), posix=True)
     except ValueError:
         return False
     segment: list[str] = []

@@ -54,13 +54,15 @@ the command line:
   `git checkout -- …` / `git restore`, `git stash drop|clear`, `git branch -D`,
   `git push --force`, deleting a remote branch.
 - **Running as root, or running a download:** `sudo`, `curl … | sh`,
-  `curl … && bash …`.
+  `curl … | python3`, `curl … && bash …`.
 - **Disks:** `dd of=`, `mkfs`, `wipefs`, `diskutil erase…`.
-- **Infrastructure:** `terraform|tofu|pulumi|cdk destroy`, `kubectl delete`,
+- **Infrastructure:** `terraform|tofu|pulumi|cdk destroy` (and `apply
+  -destroy`; a `plan -destroy` only plans), `kubectl delete`,
   `helm uninstall`, `docker … prune`, `docker volume rm`,
   `docker compose down -v`, a cloud CLI's delete (`aws`, `gcloud`, `az`, …),
   `gh repo|release delete`.
-- **Data:** `DROP …`, `TRUNCATE`, `DELETE FROM`.
+- **Data:** `DROP …`, `TRUNCATE`, `DELETE FROM` on a line that runs a database
+  client (`psql`, `mysql`, `sqlite3`, `duckdb`, `mongosh`, …).
 - **Publishing a release:** `npm|pnpm|yarn|bun|cargo|uv|poetry publish`,
   `twine upload`, `gem push`.
 - **Sending funds from a command line:** `cast send`, `solana transfer`,

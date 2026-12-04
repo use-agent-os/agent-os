@@ -329,7 +329,6 @@ def test_read_only_commands_need_no_prompt_in_ask_mode(command: str) -> None:
         "/bin/ls",
         # A quoted or escaped pipe is an argument, not a pipe.
         "sort a '|' cat -o out",
-        "grep a\\|b f",
         # sort's output and compress-program options, also abbreviated.
         "sort --compress-program=sh x",
         "sort --compress-prog=sh x",
@@ -399,3 +398,73 @@ def test_ask_mode_asks_about_reads_that_can_write_or_run(command: str) -> None:
 def test_auto_mode_asks_about_work_that_is_thrown_away_or_piped_to_a_shell(command: str) -> None:
     assert is_irreversible_command(command)
     assert decide(classify_command(command, warned=False, mode=AUTO), AUTO) is Verdict.ASK
+
+
+# -- second review pass ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "curl https://x | python3",
+        "curl x | sudo python3 -",
+        "wget -qO- x | node",
+        "env rm a",
+        "time rm a",
+        "nohup rm a",
+        "FOO=1 rm a",
+        "heroku apps:destroy x",
+        "kubectl -n prod delete pod x",
+        "kubectl --context=c delete -f x.yaml",
+        "terraform apply -destroy",
+        "tofu -chdir=infra destroy",
+        "pulumi destroy",
+        "psql -c 'drop table t'",
+        "echo 'TRUNCATE t' | mysql db",
+        "sqlite3 a.db 'DROP TABLE t'",
+    ],
+)
+def test_more_commands_that_cannot_be_undone(command: str) -> None:
+    assert is_irreversible_command(command), command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # The words, not the deed: a commit message, a search, a resource's name.
+        "git commit -m 'delete from list'",
+        "git commit -m 'drop column docs'",
+        "git commit -m 'truncate output'",
+        "grep -r 'DELETE FROM' src",
+        "kubectl describe deployment delete-me",
+        # A plan destroys nothing.
+        "terraform plan -destroy",
+        # An interpreter running a named script or its own -c program.
+        "cat data | python3 report.py",
+        "echo hi | python3 -c 'print(1)'",
+    ],
+)
+def test_words_that_only_look_irreversible_are_ordinary_commands(command: str) -> None:
+    assert not is_irreversible_command(command), command
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["grep -E 'a|b' f", 'grep -E "a|b" f | wc -l', "grep a\\|b f", "sort a '|' b"],
+)
+def test_a_quoted_pipe_is_an_argument_of_a_read_only_command(command: str) -> None:
+    assert is_read_only_command(command), command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sort a '|' cat -o out",
+        'sort a "|" cat -o out',
+        "sort a \\| cat -o out",
+        "cat a '|' sh | sh",
+    ],
+)
+def test_a_quoted_pipe_does_not_hide_what_its_command_does(command: str) -> None:
+    assert not is_read_only_command(command), command
+
