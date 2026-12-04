@@ -2,7 +2,7 @@
 
 This guide moves an existing OpenClaw home (`~/.openclaw`) into AgentOS, step by
 step. It is a short walkthrough; [`../MIGRATION.md`](../MIGRATION.md) is the full
-reference, including every conflict rule and the Hermes Agent path. Not sure
+reference, including every conflict rule. Not sure
 AgentOS fits? Read [`agentos-vs-openclaw-vs-hermes.md`](agentos-vs-openclaw-vs-hermes.md) first.
 
 ## Before you start
@@ -76,7 +76,8 @@ The default preset is `full`.
 agentos migrate --source openclaw,hermes --apply
 ```
 
-OpenClaw runs first, then Hermes.
+OpenClaw runs first, then Hermes. Coming from Hermes only? See
+[`migrate-from-hermes.md`](migrate-from-hermes.md).
 
 ## What gets migrated
 

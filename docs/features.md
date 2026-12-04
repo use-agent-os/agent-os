@@ -181,7 +181,8 @@ agentos migrate hermes --json
 agentos migrate hermes --apply
 ```
 
-Step by step for OpenClaw: [`migrate-from-openclaw.md`](migrate-from-openclaw.md)
+Step by step: [`migrate-from-openclaw.md`](migrate-from-openclaw.md) and
+[`migrate-from-hermes.md`](migrate-from-hermes.md)
 
 Read: [`../MIGRATION.md`](../MIGRATION.md)
 
