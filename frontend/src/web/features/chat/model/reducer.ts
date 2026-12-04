@@ -44,7 +44,6 @@ export const CARD_CATEGORIES = new Set([
   'flowrun',
 ])
 
-const PLAN_TOOL = 'exit_plan_mode'
 const ASK_TOOL = 'ask_user'
 const SPAWN_TOOL = 'sessions_spawn'
 const SETUP_TOOL = 'propose_setup'
@@ -239,7 +238,7 @@ function startTool(
   })
 }
 
-/** Cards a settled tool result carries (plan, ask_user, ACP spawn). */
+/** Cards a settled tool result carries (ask_user, ACP spawn). */
 function cardsForTool(
   name: string,
   toolUseId: string,
@@ -249,20 +248,6 @@ function cardsForTool(
   mint: Mint,
 ): Item[] {
   if (isError) return []
-  if (name === PLAN_TOOL) {
-    let parsed: unknown = result
-    if (typeof parsed === 'string') {
-      try {
-        parsed = JSON.parse(parsed)
-      } catch {
-        return []
-      }
-    }
-    const body = parsed as { status?: unknown; plan?: unknown } | null
-    const plan =
-      body && body.status === 'presented' && typeof body.plan === 'string' ? body.plan.trim() : ''
-    return plan ? [{ kind: 'plan', id: mint(), plan, toolUseId }] : []
-  }
   if (name === ASK_TOOL) return [{ kind: 'ask', id: mint(), toolUseId, payload: result }]
   if (name === SETUP_TOOL) {
     const proposalId = proposalIdFromToolResult(result)
@@ -1013,10 +998,6 @@ function snapshotItems(base: Item[], run: InFlightRun, mint: Mint): Item[] {
       )
     }
   }
-  const plan = typeof run.plan === 'string' ? run.plan.trim() : ''
-  if (plan && !items.some((i) => i.kind === 'plan')) {
-    items = insertContent(items, { kind: 'plan', id: mint(), plan, toolUseId: 'in-flight' })
-  }
   return appendText(items, str(run.text), mint)
 }
 
@@ -1072,7 +1053,7 @@ function applySnapshot(
     live = { ...live, runId: snapshotRun }
     liveTurns = liveTurns.map((t, i) => (i === index ? live : t))
   }
-  const hasContent = Boolean(str(run.text)) || Boolean(run.events?.length) || run.plan != null
+  const hasContent = Boolean(str(run.text)) || Boolean(run.events?.length)
   if (through === undefined || (live.lastSeq ?? -1) >= through || !hasContent) {
     return { liveTurns, streamFloor: state.streamFloor }
   }

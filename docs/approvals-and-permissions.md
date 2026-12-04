@@ -34,7 +34,7 @@ What each mode does with each kind of action:
 | Edit or create a file in the project | asks | runs | runs |
 | Edit or create a file outside the project | asks | runs | runs |
 | Run an ordinary command (`npm test`, `pip install`, `git commit`) | asks | runs | runs |
-| Run a command that cannot be undone (`rm -rf`, `git push --force`, `git reset --hard`, `git clean -f`, `git branch -D`, `sudo`, `find -delete`, `shred`, `DROP TABLE`, `TRUNCATE`) | asks | asks | runs |
+| Run a command that cannot be undone (`rm -rf`, `git push --force`, `git reset --hard`, `git clean -f`, `git branch -D`, `sudo`, `find -delete`, `shred`, `DROP TABLE`, `TRUNCATE`) | asks | asks, unless [you plainly asked for it](#the-auto-judge) | runs |
 | Read or change a secret file (a real `.env`, SSH keys, cloud credentials, system configuration) | asks | asks | runs |
 | Move money (a skill command that signs with a wallet key and broadcasts) | asks | asks | asks |
 | Touch AgentOS's own protected files (below) | refused | refused | refused |
@@ -52,6 +52,35 @@ skill-signing keys, pre-upgrade snapshots, and the AgentOS config file itself
 too. The prompt that guards moving money is only as strong as these files, so
 no mode opens them. The command denylist is separate and also applies in every mode.
 
+The check reads the text of a call: the command, the path argument, the source
+of an `execute_code` script. A command is read behind the programs that only
+start another one, whatever options they take (`sudo -u root`, `env`,
+`nice -n 10`, `timeout 10`, `xargs`, `bash -c '...'`); a lookup such as
+`command -v rg` runs nothing and is left alone. For `execute_code` it also
+holds while the code runs: the Python process starts with an audit hook that
+refuses a file operation on one of these paths (open, list, delete, rename,
+move, copy, link, `chmod`, a SQLite connection) with `PermissionError`, refuses
+deleting, moving or copying a directory that contains one (`~/.agentos`, your
+home directory, `/`), and reads the command line of any program the code
+starts the same way the shell check does. A path is compared as written, with
+symbolic links resolved, and by the identity of the file it names, so another
+spelling of the same file is refused too: different letter case on a file
+system that ignores case (macOS), a second mount point of the same disk
+(`/System/Volumes/Data/Users/...`), a hard link to a protected file. A Python
+program the code starts (`subprocess.run([sys.executable, ...])`,
+`multiprocessing`) runs under the same hook. A path the code assembles as it
+runs (`os.path.join(home, ".agentos", "wallets")`, a decoded string) is
+therefore refused in every mode too.
+
+This is a second check, not a sandbox. It covers what CPython reports to audit
+hooks and misses: `ctypes` or a compiled extension; a file opened relative to
+a directory descriptor; metadata calls such as `os.stat`; a child Python
+started without the inherited environment or with `-S`, `-I` or `-E`; and
+whatever a program that is not Python does after its command line was read (a
+shell script that computes its paths). Code written to get around it can.
+`exec_command` has the text check only. For code or a repository you do not
+trust, keep the [sandbox](#sandbox-posture) on.
+
 Details worth knowing:
 
 - A read-only command is one made only of known read-only programs joined by
@@ -66,6 +95,71 @@ Details worth knowing:
   `auto`, and runs in `bypass`.
 - `ask` means a person answers: with the sandbox off, the approval queue's
   auto-approve setting and remembered approvals do not answer for you.
+
+### The Auto judge
+
+In `auto`, a command that cannot be undone asks you first. Often you have just
+asked for exactly that command ("delete the build folder and rebuild"), and the
+prompt only makes you say it twice. The Auto judge is an optional shortcut for
+that case, and it is **off unless you turn it on**:
+
+```sh
+agentos config set permissions.auto_judge true
+agentos gateway restart
+```
+
+With it on, before that prompt appears AgentOS asks a small model one question:
+is this command plainly what the owner asked for, and does it touch only what
+they named? If yes, the command runs without a prompt. If not, you are asked as
+before. It is one cheap model reading one message, so treat it as a
+convenience, not a safeguard: leave it off if a wrong "yes" would be costly.
+
+- **It only ever replaces a prompt.** The answer is "run it" or "ask the
+  owner". It cannot refuse a command, and it is never consulted for a secret
+  file, for moving money, for AgentOS's own protected files, or in `ask` or
+  `bypass`.
+- **It reads only your words and the command.** The model is shown the message
+  you typed for this turn, the command, and the folder it would run in. It is
+  not shown files, web pages, tool output, earlier conversation or the agent's
+  reasoning, so text the agent read somewhere cannot argue for its own command.
+- **It needs your own message.** It is used for a turn you typed yourself in
+  the terminal, the desktop app, a web console that has proved it is you, or
+  your own direct message. A scheduled job, a subagent, a queued or wake-up
+  turn and a browser console that has not proved it is you always ask.
+- **Only words you typed, in one message.** A message you forwarded or shared
+  into the chat is someone else's words under your name, a voice note is a
+  transcript, and a button press is not text: none of them is judged. Neither
+  is a turn built from several messages (queue mode `collect`, or messages a
+  channel batched together), or any turn once another message has arrived
+  behind it or been steered into it while it runs. A second message is often
+  a correction ("wait, keep that folder"), so from then on you are asked.
+- **Only a command it can read literally.** A command is never shown to the
+  model, and always asks, when the shell decides what it really touches: a
+  variable or substitution (`$DIR`, `$(...)`, backticks), a wildcard or brace
+  expansion (`*`, `?`, `[...]`, `{a,b}`), another user's home (`~name`; plain
+  `~` and `~/path` are fine), a pipe, a here-document, more than one command
+  (`;`, `&&`, `||`, a new line), a subshell, `sudo`, `eval`, `xargs`, a shell
+  or wrapper that runs another command (`sh -c`, `env`, `exec`), or `find`
+  with `-delete` or `-exec`.
+- **When in doubt, it asks.** A path you did not mention, `rm -rf ~`, a force
+  push you did not ask for: you get the prompt. So do a model that is
+  unreachable, slow (a few seconds) or answers with anything but a clean yes,
+  a message longer than about 4,000 characters, a command with environment
+  overrides, and Python run through `execute_code`.
+- **It works with the sandbox off.** With no sandbox, the approval queue's
+  auto-approve setting and remembered approvals never answer a prompt for you;
+  the judge still may, because it answers from what you typed for this very
+  command and you turned it on yourself.
+- **It costs one small model call** per such command (auxiliary task
+  `permission_judge`, the router's cheapest text tier unless you pin one with
+  `[auxiliary.tasks.permission_judge]`). Each skipped prompt is logged as
+  `shell_approval_judge_allowed` with the model's reason.
+- **Agents cannot switch it on or pick its model.** `permissions.auto_judge`
+  and `[auxiliary.tasks.permission_judge]` are refused to an agent's
+  connection. An unpinned judge follows your general model settings (the
+  router's fast tier, then `[auxiliary]`, then `[llm]`), which an agent may
+  change like any model choice, so pin the judge's model if that matters to
+  you.
 
 ### Who the mode applies to
 
@@ -520,6 +614,17 @@ How a harness prompt is answered depends on `[acp].permission_mode`:
 | `approve-all` | Everything is allowed without asking. |
 | `deny-all` | Everything is rejected without asking. |
 
+A harness has its own shell and file tools, so the table under
+[Permission Modes](#permission-modes) does not decide its calls one by one;
+`[acp]` does. One case follows your permission mode: a harness working in a
+managed git worktree for a chain you started yourself, with
+`[acp].owner_worktree_mode` unset (the default), is `approve-all` when that
+turn runs at Auto or Bypass and runs under `[acp].permission_mode` (your
+prompts) when it runs at Ask. That is read from the turn each time and never
+saved, and a value you set in `[acp]` always wins. A harness in the live
+workspace or an `allowed_cwds` directory keeps `[acp].permission_mode` under
+every mode, Bypass included ([ACP agents](acp-agents.md#permission-modes)).
+
 A spawn may pick a stricter mode than the configured one, never a looser one.
 When nobody can answer (an unattended cron run, or a chat that is not
 [your own direct message](#your-own-direct-message)), `ask` follows
@@ -645,3 +750,39 @@ Read next:
 ---
 
 [Docs index](README.md) · [Product guide](../README.product.md) · [Improve this page](contributing-docs.md) · [Report a docs issue](https://github.com/use-agent-os/agent-os/issues/new?template=docs_report.yml)
+
+
+## How It Is Built
+
+For contributors. The design in one place:
+
+- **One table.** `agentos.permission_modes.decide(action, mode)` maps an action
+  class (`read`, `edit_project`, `edit_outside`, `command`, `irreversible`,
+  `secret`, `protected`, `money`) and a mode to `allow`, `ask` or `deny`. The
+  fourth column, `mode=None`, is a turn the owner did not start. A tool
+  classifies what it is about to do and looks the answer up; it does not
+  decide for itself.
+- **One classifier per tool family.** Shell commands:
+  `classify_command` (read-only programs, the irreversible patterns, the shell
+  warnlist). File tools and `apply_patch`: `filesystem._protected_path` plus
+  inside/outside the workspace. `execute_code`: the source scan, then the
+  run-time audit hook for the floor.
+- **Two tiers of protected path** (`agentos.sandbox.sensitive_paths`). The
+  floor (AgentOS's vault, keys, ledger, approval queue, config) is `protected`
+  and refused in every mode. Everything else on the list is a `secret`, which
+  the table opens, asks about or refuses by mode.
+- **The mode travels as a token.** Inside the runtime a mode is the elevation
+  token it replaced (`ToolContext.elevated`, authority ceilings, stored job
+  policies): `on` is Ask, `bypass` is Auto, `full` is Bypass, no token is "not
+  the owner". `mode_for_elevation` and `elevation_for_mode` are the only place
+  that mapping lives. Config, CLI, slash commands, HTTP/RPC `permissionMode`
+  and the UI use the public names only.
+- **Who gets a mode** is decided once, in `gateway.routing
+  .tool_context_from_envelope`: your console, desktop and CLI turns get
+  `permissions.mode`; your own direct message gets it capped at Auto; a job
+  gets the mode stored on it; a subagent gets its parent's, capped; everything
+  else gets none.
+- **Asks reach you or fail closed.** An `ask` goes to the approval queue when
+  `tools.authority.approval_reaches_owner` says somebody can answer, and is
+  refused otherwise. The Auto judge (`agentos.permission_judge`) can turn an
+  `ask` for an irreversible command into `allow`, never anything else.

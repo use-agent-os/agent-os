@@ -9,8 +9,8 @@ import { useGateway } from '~/stores/gateway'
 import type { DeskProps } from '~/views/trading/desk/useDeskInstruments'
 import { ChatView } from './ChatView'
 
-// Issue #3548: the console's Run modes (permission mode, Pilot Router, plan
-// mode, session usage) were unreachable from the desktop chat. ChatView now
+// Issue #3548: the console's Run modes (permission mode, Pilot Router,
+// session usage) were unreachable from the desktop chat. ChatView now
 // mounts the console's Toolbar behind the composer's sliders button, for the
 // live session, without the Visual effects switch (the desktop never runs the
 // router-fx strip).
@@ -24,7 +24,6 @@ const rpc = {
         permissions: { mode: null },
       }
     }
-    if (method === 'plan.mode.get') return { planMode: false }
     if (method === 'usage.status') {
       return {
         sessions: [{ sessionKey: KEY, model: 'claude-x', inputTokens: 1200, outputTokens: 340 }],
@@ -130,23 +129,14 @@ describe('ChatView · Run modes', () => {
     expect(popover).not.toHaveTextContent(/elevated|execution mode/i)
     const router = await within(popover).findByRole('checkbox', { name: 'Pilot Router' })
     await waitFor(() => expect(router).toBeChecked())
-    expect(within(popover).getByRole('checkbox', { name: 'Plan mode' })).not.toBeChecked()
+    expect(within(popover).queryByRole('checkbox', { name: /plan mode/i })).toBeNull()
     expect(within(popover).queryByRole('checkbox', { name: /visual effects/i })).toBeNull()
     expect(within(popover).queryByText(/visual effects/i)).toBeNull()
 
-    // Usage and plan state are read for the live session, not a default one.
+    // Usage is read for the live session, not a default one.
     await within(popover).findByText('claude-x')
     expect(rpc.call).toHaveBeenCalledWith('usage.status', { sessionKey: KEY })
-    expect(rpc.call).toHaveBeenCalledWith('plan.mode.get', { key: KEY })
-  })
-
-  it('the Plan mode switch sets plan mode on the live session', async () => {
-    mount()
-    const popover = openRunModes()
-    fireEvent.click(await within(popover).findByRole('checkbox', { name: 'Plan mode' }))
-    await waitFor(() =>
-      expect(rpc.call).toHaveBeenCalledWith('plan.mode.set', { key: KEY, mode: 'on' }),
-    )
+    expect(rpc.call).not.toHaveBeenCalledWith('plan.mode.get', expect.anything())
   })
 
   it('a mode other than Bypass permissions applies at once, as permissionMode', async () => {

@@ -1016,7 +1016,7 @@ Under the text field: attach files (also paste or drop them; they appear in a
 tray with remove buttons), the **Model route** picker (Auto/Pilot Router, or
 **Default · <model>** when the router is off, a pinned tier, or a named model —
 the session's route hold), the
-**Capabilities** menu (plan mode, permission mode, Pilot Router, visual effects)
+**Capabilities** menu (permission mode, Pilot Router, visual effects)
 and the session's token and cost readout. The Capabilities menu's **Permission
 mode** choice (Default, Ask, Auto, Bypass permissions) sets the mode for chats
 from this browser; Default follows `permissions.mode`. Send is disabled, with the reason, while an attachment is still
@@ -1041,14 +1041,14 @@ wait in a queue kept per session for the life of the tab (switching sessions
 keeps it). They are listed above the composer, where each can be edited or
 removed. The queue sends its next message when the turn ends normally or a
 compaction finishes; after Stop or a failed turn the queued text comes back
-into the composer instead. Answers to question cards, plan approvals and **Try
+into the composer instead. Answers to question cards and **Try
 again** also wait in the queue while a turn runs. Escape (outside an
 input-method composition) stops a running turn, or with nothing running takes
 the whole queue back; Alt+↑ takes back the newest queued message.
 
 The console takes the gateway's word on whether a turn is running. Opening a
-session in the middle of a run shows the run so far (its text, tool calls and
-plan, with a note when earlier output was cut); a reconnect replays from the
+session in the middle of a run shows the run so far (its text and tool calls,
+with a note when earlier output was cut); a reconnect replays from the
 last event seen. If live updates were missed, a toast says so and the
 conversation is reloaded, and a running turn with no events for 210 seconds is
 checked against the gateway again. Long replies are drawn once per frame.
@@ -1279,16 +1279,9 @@ Turn it off with `control_ui.show_thinking = false` (or
 thinking events nor serves reasoning bodies. This is WebUI-only either way:
 channel adapters (Slack, Telegram, …) never receive thinking.
 
-### Plan mode
-
-Flip **Plan mode** in the run-modes popover (or type `/plan`) to make the
-session research-only: the agent keeps its read, search, and analysis tools
-but every mutating tool is withheld until you approve a plan. When the agent
-finishes planning it calls `exit_plan_mode`, its turn ends, and the chat
-shows the plan in a card with an **Approve plan** button. Approving turns
-plan mode off and sends the go-ahead; typing feedback instead keeps plan
-mode on and refines the plan. Plan mode is per-session and lives in gateway
-memory — a gateway restart clears it.
+To review what the agent is about to do before it changes anything, set the
+session's permission mode to **Ask** in the Capabilities menu (or type
+`/permissions ask`).
 
 ### Agent questions (ask_user)
 

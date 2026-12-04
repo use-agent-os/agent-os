@@ -28,7 +28,6 @@ For a focused permissions guide, see
 | Control | cron scheduling and gateway control operations. |
 | Channels/platforms | messaging, chat, and media helpers across supported channel adapters. |
 | User interaction | `ask_user` — structured questions with 2-4 options each. Presenting the question ends the turn; the answer arrives as the next user message. The Web UI renders a clickable card; the CLI and channels render a numbered list you answer by typing. Hidden on surfaces with nobody to reply (cron, subagents, heartbeats); channel DMs count as having a responder. |
-| Plan mode | `/plan` flips the session into research-only planning: the turn's tool surface narrows to a read/search/analysis allowlist and the agent presents its finished plan via `exit_plan_mode` (which ends the turn, like `ask_user`). Approval is out of band — the Web UI plan card's Approve button or `/plan off` — so the model cannot talk itself out of plan mode. State is per-session gateway memory; a gateway restart clears it. |
 
 ## Permission Modes
 
@@ -45,6 +44,33 @@ AgentOS's own vault, owner secret and config file are refused in every mode. A
 turn you did not start (a group chat, another sender, an API request) has no
 mode: it keeps the conservative rules and never reaches a secret file. The full
 table is in [Permission modes](approvals-and-permissions.md#permission-modes).
+
+For `execute_code` those protected files are checked twice: in the source text
+before the code runs, and again while it runs, by an audit hook installed in
+the Python process before the model's code starts. The hook refuses a file
+operation (open, list, delete, rename, move, copy, link, `chmod`, a SQLite
+connection) on a protected path with `PermissionError`, and refuses deleting,
+moving or copying a directory that contains one (`~/.agentos`, your home). A
+path is compared as written, with symbolic links resolved, and by the identity
+of the file it names, so different letter case on macOS, the
+`/System/Volumes/Data/...` spelling of the same disk and a hard link to a
+protected file are refused as well. It reads the command line of a program the
+code starts the way the shell check does, behind `sudo -u root`, `timeout 10`,
+`xargs` and the like, and a Python program the code starts
+(`subprocess.run([sys.executable, ...])`, `multiprocessing`) runs under the
+same hook. So a path the code builds as it runs
+(`os.path.join(home, ".agentos", "wallets")`) is refused in every mode, Bypass
+included. The code itself behaves as under `python -c`; a traceback names the
+file `<execute_code>` and shows the failing lines.
+
+It is a second check, not a sandbox: it sees what CPython reports to audit
+hooks. It does not see `ctypes` or a compiled extension, a file opened
+relative to a directory descriptor, metadata calls such as `os.stat`, a child
+Python started without the inherited environment or with `-S`, `-I` or `-E`,
+or what a program that is not Python does once it runs (a shell script that
+computes its paths), and code written to defeat it can. Turn the sandbox on
+when the code is not trusted. `AGENTOS_SENSITIVE_PATHS_DISABLED` switches it
+off together with the text scan.
 
 Use a stricter mode when you want to see each change:
 

@@ -177,6 +177,9 @@ def test_execute_code_recursive_in_workspace_is_allowed(layout: dict[str, Path])
         "rm -rf ~",
         "rm -r $HOME/.agentos",
         "mv ~/.agentos /tmp/elsewhere",
+        "sudo rm -rf ~/.agentos",
+        "sudo -n env X=1 rm -rf ~/.agentos",
+        "nohup cp -r ~/.agentos /tmp/copy",
     ],
 )
 def test_deleting_or_moving_the_vaults_parent_is_on_the_floor(
@@ -202,3 +205,203 @@ def test_ordinary_deletes_and_moves_are_not_on_the_floor(
     with sensitive_paths.floor_only():
         marker = sensitive_paths.sensitive_path_in_text(command, cwd=str(layout["workspace"]))
     assert marker is None
+
+
+# ── Wrappers: the command is what the wrapper runs, whatever options it takes ──
+#
+# Nothing below is executed: each command is only handed to the scanner.
+
+
+def _scan(command: str, cwd: Path, *, floor: bool) -> str | None:
+    from agentos.sandbox import sensitive_paths
+
+    if not floor:
+        return sensitive_paths.sensitive_path_in_text(command, cwd=str(cwd))
+    with sensitive_paths.floor_only():
+        return sensitive_paths.sensitive_path_in_text(command, cwd=str(cwd))
+
+
+WRAPPED_HITS = [
+    "sudo -u root rm -rf ~/.agentos",
+    "sudo -u root -g wheel -H rm -rf ~/.agentos",
+    "sudo --user=root rm -rf ~/.agentos",
+    "sudo --user root rm -rf ~/.agentos",
+    "sudo -nu root rm -rf ~/.agentos",
+    "sudo -uroot rm -rf ~/.agentos",
+    "sudo -D ~ tar -cf /tmp/a.tar .",
+    "doas -u root rm -rf ~/.agentos",
+    "nice -n 10 rm -rf ~/.agentos",
+    "nice -10 rm -rf ~/.agentos",
+    "nice --adjustment=5 cp -r ~/.agentos /tmp/x",
+    "ionice -c 3 -n 7 cp -r ~/.agentos /tmp/x",
+    "timeout 10 rm -rf ~/.agentos",
+    "timeout -k 5 -s KILL 10 rm -rf ~/.agentos",
+    "timeout --signal=KILL 10s find ~ -name '*.json'",
+    "xargs rm -rf ~/.agentos",
+    "xargs -n 1 -P 4 rm -rf ~/.agentos",
+    "echo x | xargs -I{} cp -r ~/.agentos /tmp/{}",
+    "env -u FOO -C ~ tar -cf /tmp/a.tar .agentos",
+    "env -i A=1 rm -rf ~/.agentos",
+    "env - A=1 rm -rf ~/.agentos",
+    "env -S 'rm -rf ~/.agentos'",
+    "stdbuf -o L -e 0 grep -r key ~/.agentos",
+    "stdbuf -oL grep -r key ~/.agentos",
+    "setsid -f rm -rf ~/.agentos",
+    "watch -n 5 du -r ~/.agentos",
+    "watch -n 5 'find ~ -name unlock.key'",
+    "caffeinate -t 60 -i tar -cf /tmp/a.tar -C ~ .agentos",
+    "chronic rm -rf ~/.agentos",
+    "unbuffer -p grep -r key ~/.agentos",
+    "time -p rm -rf ~/.agentos",
+    "command -p rm -rf ~/.agentos",
+    "exec -a innocent rm -rf ~/.agentos",
+    "nohup nice -n 5 sudo -u root timeout 30 rm -rf ~/.agentos",
+    "sudo -n env X=1 rm -rf ~/.agentos",
+    # An option the table does not know may take a value or not: both are read.
+    "sudo --frobnicate rm -rf ~/.agentos",
+    "sudo --frobnicate value rm -rf ~/.agentos",
+    "sudo -Q value rm -rf ~/.agentos",
+    # A shell handed its script.
+    "bash -c 'rm -rf ~/.agentos'",
+    "sh -c 'cd ~ && tar -cf /tmp/a.tar .'",
+    "bash -lc 'sudo -u root find ~ -type f'",
+    "sudo -u root bash -c 'timeout 5 rm -rf ~/.agentos'",
+    # ``-t`` names the destination; every operand is then a source.
+    "mv -t /tmp ~/.agentos",
+    "mv --target-directory=/tmp notes.txt ~/.agentos",
+    "mv -vt /tmp notes.txt ~/.agentos",
+    "cp -r -t /tmp/x ~/.agentos",
+    "cp -rt /tmp/x notes.txt ~/.agentos",
+]
+
+
+@pytest.mark.parametrize("floor", [True, False], ids=["floor", "all"])
+@pytest.mark.parametrize("command", WRAPPED_HITS)
+def test_a_wrapped_command_is_read_as_the_command(
+    layout: dict[str, Path], command: str, floor: bool
+) -> None:
+    assert _scan(command, layout["workspace"], floor=floor) is not None
+
+
+WRAPPED_NON_HITS = [
+    "command -v rg",
+    "command -v find",
+    "command -V tar",
+    "command -pv rg",
+    "type rg",
+    "which find",
+    "hash tar",
+    "env",
+    "env FOO=1",
+    "env -i",
+    "time ls",
+    "sudo -l",
+    "sudo -l -U someone",
+    "sudo -v",
+    "nice",
+    "timeout 5 ls",
+    "timeout 5",
+    "xargs",
+    "watch -n 1",
+    "bash",
+    "bash build.sh",
+    "sudo -u root ls",
+    "nice -n 10 rg TODO src",
+    "timeout 10 ls -l",
+    "bash -c 'command -v find && ls'",
+]
+
+
+@pytest.mark.parametrize("floor", [True, False], ids=["floor", "all"])
+@pytest.mark.parametrize("where", ["workspace", "home", "state"])
+@pytest.mark.parametrize("command", WRAPPED_NON_HITS)
+def test_a_wrapper_that_runs_nothing_dangerous_is_not_flagged(
+    layout: dict[str, Path], command: str, where: str, floor: bool
+) -> None:
+    """Also with the home directory or ``~/.agentos`` as the working directory."""
+    assert _scan(command, layout[where], floor=floor) is None
+
+
+@pytest.mark.parametrize("floor", [True, False], ids=["floor", "all"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rg TODO",  # no operand: walks the directory it runs in
+        "find",
+        "sudo -u root tree",
+        "nice -n 10 rg TODO",
+        "timeout 10 tar -cf /tmp/a.tar .",
+        "timeout 10 find . -name '*.py'",
+        "grep -r TODO",
+        "xargs grep -rn TODO",
+    ],
+)
+def test_a_recursive_program_run_in_the_home_directory_walks_it(
+    layout: dict[str, Path], command: str, floor: bool
+) -> None:
+    """What ``command -v rg`` is told apart from."""
+    assert _scan(command, layout["home"], floor=floor) is not None
+    assert _scan(command, layout["workspace"], floor=floor) is None
+
+
+@pytest.mark.parametrize("floor", [True, False], ids=["floor", "all"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "mv -t ~ notes.txt",
+        "mv -t ~ notes.txt draft.md",
+        "mv --target-directory=~ notes.txt",
+        "mv --target-directory ~ notes.txt",
+        "mv -vt ~ notes.txt",
+        "tar -tf x.tar -C ~",
+        "tar -xf x.tar --directory ~",
+        "tar --directory=~ -tf x.tar",
+        "cp -t build notes.txt",
+        "rg -C 3 TODO src",  # lines of context, not a directory
+    ],
+)
+def test_an_options_directory_is_not_an_operand(
+    layout: dict[str, Path], command: str, floor: bool
+) -> None:
+    assert _scan(command, layout["workspace"], floor=floor) is None
+
+
+# ── Letter case, where the file system ignores it (macOS) ────────────────────
+
+CASE_SPELLINGS = [
+    "cat ~/.AGENTOS/wallets/0xabc.json",
+    "cat ~/.Agentos/Wallets/0xabc.json",
+    "cat ~/.agentos/WALLETS/UNLOCK.KEY",
+    "cat $HOME/.AGENTOS/Config.TOML",
+    "rm -rf ~/.AGENTOS",
+    "sudo -u root cp -r ~/.Agentos /tmp/x",
+    "cd ~/.AGENTOS && cat WALLETS/x.json",
+]
+
+
+@pytest.mark.parametrize("command", CASE_SPELLINGS)
+def test_another_letter_case_is_the_same_path_on_a_case_insensitive_host(
+    layout: dict[str, Path], command: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentos.sandbox import sensitive_paths
+
+    (layout["state"] / "config.toml").write_text("[llm]\n")
+    monkeypatch.setattr(sensitive_paths, "_CASE_INSENSITIVE_HOST", True)
+    assert _scan(command, layout["workspace"], floor=True) is not None
+    assert _scan(command, layout["workspace"], floor=False) is not None
+
+    # Where case tells files apart they are other files (and do not exist).
+    monkeypatch.setattr(sensitive_paths, "_CASE_INSENSITIVE_HOST", False)
+    if "UNLOCK.KEY" not in command and os.name != "nt":
+        assert _scan(command, layout["workspace"], floor=True) is None
+
+
+def test_case_folding_flags_nothing_new_in_ordinary_paths(
+    layout: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentos.sandbox import sensitive_paths
+
+    monkeypatch.setattr(sensitive_paths, "_CASE_INSENSITIVE_HOST", True)
+    ordinary = ("cat ~/.agentos/notes.txt", "ls ~/.AGENTOS", "cat ~/WS/Notes.txt", "rm -rf Build")
+    for command in ordinary:
+        assert _scan(command, layout["workspace"], floor=True) is None, command

@@ -220,7 +220,7 @@ def authority_restricted(ctx: ToolContext | None) -> bool:
 
     The operator's own interactive CLI/Web session is never restricted. Any
     other caller is when policy narrowed it (an agent/channel/sender tool
-    policy, a cron allowlist, plan mode) or when it inherited a restricted
+    policy, a cron allowlist) or when it inherited a restricted
     ceiling. A restricted caller may not delegate to another agent unless that
     agent's ``subagents.allow_agents`` names it.
     """

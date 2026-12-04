@@ -118,6 +118,24 @@ class TurnRequester:
     is_dm: bool = False
 
 
+class TurnInputWatch:
+    """Whether a turn's input is still the one message that started it.
+
+    One per task in the gateway's task runtime, shared by reference with the
+    turn's ``ToolContext`` (and every copy of it). ``superseded`` is set, and
+    never cleared, when another message was merged into the turn before it
+    started (queue mode ``collect``), when a later message arrives in the
+    session behind it, and when the running turn takes a steering message.
+    From then on the text that started the turn is no longer all the owner
+    said (``permission_judge.owner_request_from_context``).
+    """
+
+    __slots__ = ("superseded",)
+
+    def __init__(self) -> None:
+        self.superseded = False
+
+
 @dataclass
 class ToolContext:
     """Constructed at the entry point, flows through to tool list building.
@@ -189,6 +207,13 @@ class ToolContext:
     owner_dm: bool = False
     # The human whose channel message started this turn (see ``TurnRequester``).
     requester: TurnRequester | None = None
+    # What you typed to start this turn, for a turn you started yourself on a proved
+    # surface (``operator_origin``). Set only by the gateway's turn handler, from the
+    # turn's own input; read through ``permission_judge.owner_request_from_context``.
+    owner_request: str | None = None
+    # Set when another message joined or followed this turn's input: the text above
+    # then no longer speaks for the owner (see ``TurnInputWatch``).
+    owner_request_watch: TurnInputWatch | None = None
     tool_result_budget_policy: Any | None = None
     tool_result_budget_tracker_factory: Callable[[], Any] | None = None
     tool_run_budget_policy: Any | None = None

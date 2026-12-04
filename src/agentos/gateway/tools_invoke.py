@@ -137,7 +137,6 @@ HARD_DENY_TOOLS: frozenset[str] = frozenset(
         "dubbing_generate",
         # Turn control that needs a live conversation.
         "ask_user",
-        "exit_plan_mode",
     }
 )
 #: Name prefixes that are always hard-denied (trading writes, any future

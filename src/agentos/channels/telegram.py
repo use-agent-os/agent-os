@@ -49,6 +49,7 @@ from agentos.channels.contract import (
 )
 from agentos.channels.types import (
     DIRECT_1TO1_METADATA_KEY,
+    NOT_TYPED_METADATA_KEY,
     Attachment,
     ChannelHealth,
     IncomingMessage,
@@ -111,6 +112,23 @@ _TRANSPORT_FAILURE_MARKERS = (
     "returned an invalid response",
 )
 _DEDUPE_SIZE = 4096
+#: Message fields that mean the text is not what the sender typed: every
+#: forward field (``forward_origin`` and the ones it replaced), a message sent
+#: through an inline bot, and the media a transcript is made from.
+_TELEGRAM_NOT_TYPED_KEYS = (
+    "forward_origin",
+    "forward_from",
+    "forward_from_chat",
+    "forward_from_message_id",
+    "forward_sender_name",
+    "forward_signature",
+    "forward_date",
+    "is_automatic_forward",
+    "via_bot",
+    "voice",
+    "audio",
+    "video_note",
+)
 _CALLBACK_MAX_ATTEMPTS = 3
 _ALLOWED_UPDATES = (
     "message",
@@ -1243,6 +1261,8 @@ class TelegramChannel:
         if username:
             metadata["sender_username"] = str(username)
 
+        # A button press, not typed text.
+        metadata[NOT_TYPED_METADATA_KEY] = True
         virtual_msg = IncomingMessage(
             sender_id=sender_id,
             channel_id=chat_id,
@@ -1301,6 +1321,12 @@ class TelegramChannel:
             metadata["reply_to_message_id"] = str(reply_to_message.get("message_id", ""))
             metadata["reply_to_message_from_id"] = str(reply_to_from.get("id", ""))
             metadata["reply_to_message_from_username"] = str(reply_to_from.get("username", ""))
+
+        # Text the sender did not type: a forward (someone else's words, sent
+        # under the sender's id), a message another bot composed (``via_bot``),
+        # and a voice, audio or video note (what reaches the turn is a transcript).
+        if any(key in msg for key in _TELEGRAM_NOT_TYPED_KEYS):
+            metadata[NOT_TYPED_METADATA_KEY] = True
 
         content = msg.get("text") or msg.get("caption") or ""
         content_entity_key = "entities" if msg.get("text") else "caption_entities"

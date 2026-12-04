@@ -1,8 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { toast } from 'sonner'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import type { ReactNode } from 'react'
 import { useSlashCommands } from './useSlashCommands'
 
 vi.mock('sonner', () => ({
@@ -58,13 +56,6 @@ function makeRpc(catalog: unknown[] = CATALOG, reject = false) {
 }
 let mockRpc = makeRpc()
 
-// `/plan` refreshes the Toolbar's `plan.mode.get` query, so the hook needs a
-// query client, as it has everywhere the chat mounts.
-function wrapper({ children }: { children: ReactNode }) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return <QueryClientProvider client={client}>{children}</QueryClientProvider>
-}
-
 /** An RPC whose `commands.list_for_surface` call hangs until `resolve` is
  * invoked — used to simulate `execute` racing ahead of the mount effect's
  * catalog load (`if (!_slashCatalogLoaded) await
@@ -100,16 +91,15 @@ describe('useSlashCommands', () => {
   })
 
   it('loads the catalog via commands.list_for_surface with surface: web_chat', async () => {
-    const { result } = renderHook(() => useSlashCommands({ sessionKey: 'k' }), { wrapper })
+    const { result } = renderHook(() => useSlashCommands({ sessionKey: 'k' }))
     await waitFor(() => expect(result.current.commands.length).toBe(4))
     expect(mockRpc.waitForConnection).toHaveBeenCalled()
     expect(mockRpc.call).toHaveBeenCalledWith('commands.list_for_surface', { surface: 'web_chat' })
   })
 
   it('execute("/reset") calls sessions.reset with the session key', async () => {
-    const { result } = renderHook(
-      () => useSlashCommands({ sessionKey: 'agent:main:webchat:default' }),
-      { wrapper },
+    const { result } = renderHook(() =>
+      useSlashCommands({ sessionKey: 'agent:main:webchat:default' }),
     )
     await waitFor(() => expect(result.current.commands.length).toBe(4))
     await act(async () => {
@@ -123,7 +113,7 @@ describe('useSlashCommands', () => {
   })
 
   it('execute("/usage") calls usage.status and toasts the token count', async () => {
-    const { result } = renderHook(() => useSlashCommands({ sessionKey: 'k' }), { wrapper })
+    const { result } = renderHook(() => useSlashCommands({ sessionKey: 'k' }))
     await waitFor(() => expect(result.current.commands.length).toBe(4))
     act(() => {
       result.current.execute('/usage')
@@ -133,7 +123,7 @@ describe('useSlashCommands', () => {
   })
 
   it('execute("/c3") pins the router tier via router.hold.set', async () => {
-    const { result } = renderHook(() => useSlashCommands({ sessionKey: 'k' }), { wrapper })
+    const { result } = renderHook(() => useSlashCommands({ sessionKey: 'k' }))
     await waitFor(() => expect(result.current.commands.length).toBe(4))
     act(() => {
       result.current.execute('/c3')
@@ -145,9 +135,7 @@ describe('useSlashCommands', () => {
 
   it('execute("/new") delegates to onSessionAction', async () => {
     const onSessionAction = vi.fn()
-    const { result } = renderHook(() => useSlashCommands({ sessionKey: 'k', onSessionAction }), {
-      wrapper,
-    })
+    const { result } = renderHook(() => useSlashCommands({ sessionKey: 'k', onSessionAction }))
     await waitFor(() => expect(result.current.commands.length).toBe(4))
     act(() => {
       result.current.execute('/new')
@@ -156,7 +144,7 @@ describe('useSlashCommands', () => {
   })
 
   it('execute("/typo") toasts an unsupported-command warning and still returns true', async () => {
-    const { result } = renderHook(() => useSlashCommands({ sessionKey: 'k' }), { wrapper })
+    const { result } = renderHook(() => useSlashCommands({ sessionKey: 'k' }))
     await waitFor(() => expect(result.current.commands.length).toBe(4))
     let handled = false
     await act(async () => {
@@ -169,9 +157,8 @@ describe('useSlashCommands', () => {
   it('execute() before the catalog resolves awaits the load then still runs the command', async () => {
     const { rpc, resolveCatalog } = makeDeferredRpc()
     mockRpc = rpc
-    const { result } = renderHook(
-      () => useSlashCommands({ sessionKey: 'agent:main:webchat:default' }),
-      { wrapper },
+    const { result } = renderHook(() =>
+      useSlashCommands({ sessionKey: 'agent:main:webchat:default' }),
     )
     // The catalog RPC is in flight; the mount effect's load has not resolved.
     expect(result.current.commands).toEqual([])
@@ -210,7 +197,7 @@ describe('useSlashCommands', () => {
 
   it('survives a catalog RPC failure with an empty catalog', async () => {
     mockRpc = makeRpc(CATALOG, true)
-    const { result } = renderHook(() => useSlashCommands({ sessionKey: 'k' }), { wrapper })
+    const { result } = renderHook(() => useSlashCommands({ sessionKey: 'k' }))
     // The load rejects → catalog stays empty; no throw.
     await act(async () => {})
     expect(result.current.commands).toEqual([])

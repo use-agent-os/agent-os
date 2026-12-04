@@ -55,7 +55,6 @@ DEFAULT_PROMPT_STEPS = PromptStepRegistry(
         "inject_subagent_grounding",
         "inject_env_probe",
         "inject_platform_hint",
-        "inject_plan_mode",
         "apply_prompt_cache",
     )
 )

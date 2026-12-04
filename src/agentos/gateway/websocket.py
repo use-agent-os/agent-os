@@ -1338,7 +1338,7 @@ def _grant_operator(conn: WsConnection) -> None:
 #
 # Ordering is kept where clients rely on it (``chat.send`` before
 # ``sessions.abort``, ``subscribe`` before the history read, ``reset`` before
-# the next send, ``plan.mode.set`` before the send it applies to):
+# the next send):
 #
 # * A request naming a session (``sessionKey`` / ``session_key``, or ``key``
 #   on ``sessions.*``) runs in that session's lane: after the previous

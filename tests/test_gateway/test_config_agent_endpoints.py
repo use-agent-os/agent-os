@@ -32,7 +32,12 @@ from agentos.gateway.access import ConnectionSurface
 from agentos.gateway.agent_surface import AgentBinding, get_agent_surface
 from agentos.gateway.app import create_gateway_app
 from agentos.gateway.auth import AccessContext
-from agentos.gateway.config import ChannelsConfig, GatewayConfig, ProviderProfileConfig
+from agentos.gateway.config import (
+    AuxiliaryTaskConfig,
+    ChannelsConfig,
+    GatewayConfig,
+    ProviderProfileConfig,
+)
 from agentos.gateway.config_commit import commit_config
 from agentos.gateway.config_persist import persist_config, set_runtime_overrides
 from agentos.gateway.rpc import RpcContext, get_dispatcher
@@ -100,6 +105,8 @@ ROOT_EDITS = [
     ("budgets.daily_limit", 1e9),
     ("budgets.session_limit", 1e9),
     ("budgets.enabled", False),
+    # The model that answers Auto mode's judge (``agentos.permission_judge``).
+    ("auxiliary.tasks", {"permission_judge": AuxiliaryTaskConfig(model="weak/model")}),
 ]
 
 

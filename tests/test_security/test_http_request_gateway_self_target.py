@@ -1,9 +1,9 @@
 """AOS-17: http_request must not reach the gateway's own control API.
 
-``http_request`` stays available during plan mode and sends a model-chosen
-method and body. In ``auth.mode = "none"`` the gateway admits loopback HTTP
-without credentials, so prompt-injected content could have the model POST
-``plan.mode.set off`` to ``127.0.0.1:18791`` and lift plan mode itself.
+``http_request`` sends a model-chosen method and body. In ``auth.mode =
+"none"`` the gateway admits loopback HTTP without credentials, so
+prompt-injected content could have the model POST a control RPC to
+``127.0.0.1:18791`` and lift a restriction the operator set.
 """
 
 from __future__ import annotations
@@ -12,16 +12,11 @@ import ipaddress
 import socket
 import threading
 from collections.abc import Awaitable, Callable, Iterator
-from typing import Any, cast
+from typing import cast
 
 import httpcore
 import pytest
-from starlette.testclient import TestClient
 
-from agentos.gateway.agent_surface import get_agent_surface
-from agentos.gateway.app import create_gateway_app
-from agentos.gateway.config import GatewayConfig
-from agentos.plan_mode import get_plan_mode_store, reset_plan_mode_store
 from agentos.sandbox.integration import configure_runtime
 from agentos.sandbox.policy import SandboxSettings
 from agentos.tools import ssrf
@@ -35,7 +30,7 @@ from agentos.tools.types import SSRFBlockedError
 
 HttpRequest = Callable[..., Awaitable[str]]
 _KEY = "agent:main:main"
-_PLAN_OFF = '{"method":"plan.mode.set","params":{"key":"agent:main:main","mode":"off"}}'
+_CONTROL_RPC = '{"method":"sessions.reset","params":{"key":"agent:main:main"}}'
 
 
 @pytest.fixture(autouse=True)
@@ -173,7 +168,7 @@ async def test_http_request_refuses_the_published_gateway_listener(tmp_path) -> 
                     url=f"http://{host}:{listener.port}/api/v1/rpc",
                     method="POST",
                     headers={"content-type": "application/json"},
-                    body=_PLAN_OFF,
+                    body=_CONTROL_RPC,
                 )
         assert not listener.connected.is_set()
 
@@ -184,90 +179,6 @@ async def test_http_request_refuses_the_published_gateway_listener(tmp_path) -> 
         assert '"status": 200' in result
     finally:
         listener.close()
-
-
-# ── plan.mode.set off from an agent-bound connection ───────────────────────
-
-
-@pytest.fixture
-def _plan_client() -> Iterator[TestClient]:
-    reset_plan_mode_store()
-    get_agent_surface().reset()
-    app = create_gateway_app(GatewayConfig())
-    client = TestClient(app, client=("127.0.0.1", 50000), base_url="http://127.0.0.1:18791")
-    get_plan_mode_store().enable(_KEY)
-    yield client
-    reset_plan_mode_store()
-    get_agent_surface().reset()
-
-
-def _plan_off(client: TestClient, headers: dict[str, str] | None = None) -> Any:
-    return client.post(
-        "/api/v1/rpc",
-        content=_PLAN_OFF,
-        headers={"content-type": "application/json", **(headers or {})},
-    )
-
-
-def test_agent_token_cannot_turn_plan_mode_off(_plan_client: TestClient) -> None:
-    token = get_agent_surface().mint_token(_KEY, "main")
-    resp = _plan_off(_plan_client, {"x-agentos-agent-token": token})
-    assert "plan.operator_required" in resp.text
-    assert get_plan_mode_store().is_enabled(_KEY)
-
-
-def test_exec_window_connection_cannot_turn_plan_mode_off(_plan_client: TestClient) -> None:
-    with get_agent_surface().exec_window("agent:main:other"):
-        resp = _plan_off(_plan_client)
-    assert "plan.operator_required" in resp.text
-    assert get_plan_mode_store().is_enabled(_KEY)
-
-
-def test_operator_can_still_turn_plan_mode_off(_plan_client: TestClient) -> None:
-    surface = get_agent_surface()
-    surface.set_operator_secret("operator-secret-aos17")
-    with surface.exec_window("agent:main:other"):
-        resp = _plan_off(_plan_client, {"x-agentos-operator-secret": "operator-secret-aos17"})
-    assert resp.status_code == 200
-    assert resp.json()["payload"]["planMode"] is False
-
-
-def test_web_console_unbound_can_still_approve_a_plan(_plan_client: TestClient) -> None:
-    resp = _plan_off(_plan_client)
-    assert resp.status_code == 200
-    assert resp.json()["payload"]["planMode"] is False
-
-
-def test_agent_may_still_turn_plan_mode_on(_plan_client: TestClient) -> None:
-    get_plan_mode_store().disable(_KEY)
-    token = get_agent_surface().mint_token(_KEY, "main")
-    resp = _plan_client.post(
-        "/api/v1/rpc",
-        json={"method": "plan.mode.set", "params": {"key": _KEY, "mode": "on"}},
-        headers={"x-agentos-agent-token": token},
-    )
-    assert resp.status_code == 200
-    assert get_plan_mode_store().is_enabled(_KEY)
-
-
-# ── integration with the operator boundary (AOS-02/AOS-08) ─────────────────
-
-
-@pytest.mark.parametrize("headers", [{}, {"X-Forwarded-For": "203.0.113.7"}])
-def test_gateway_spawned_process_cannot_turn_plan_mode_off(
-    _plan_client: TestClient, monkeypatch, headers: dict[str, str]
-) -> None:
-    """``via="process"`` is an agent here as for approvals, forwarding header or not.
-
-    uvicorn no longer rewrites the peer (AOS-07), so a header the caller adds
-    is not a way to hide the process the gateway spawned.
-    """
-    import agentos.gateway.peer_process as peer_process
-
-    monkeypatch.setattr(peer_process, "peer_is_descendant", lambda peer, server=None: True)
-    resp = _plan_off(_plan_client, headers)
-    assert "plan.operator_required" in resp.text
-    assert get_plan_mode_store().is_enabled(_KEY)
 
 
 def test_agent_validator_refuses_a_secondary_address_of_this_host(monkeypatch) -> None:

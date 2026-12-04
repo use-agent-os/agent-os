@@ -114,14 +114,13 @@ describe('in-flight snapshot and replayed frames', () => {
     expect(textOf(state)).toBe('Hello world')
   })
 
-  it('builds tool rows, the plan and the truncation flag from the snapshot', () => {
+  it('builds tool rows and the truncation flag from the snapshot', () => {
     const state = page(initialTranscript(), {
       messages: [row('u', 'user', 'plan it', 1)],
       in_flight_run: {
         text: '…tail',
         text_truncated: true,
         through_stream_seq: 9,
-        plan: 'Step 1',
         events: [
           { kind: 'tool_use_start', tool_use_id: 't1', tool_name: 'bash', stream_seq: 2 },
           { kind: 'tool_result', tool_use_id: 't1', tool_name: 'bash', stream_seq: 3 },
@@ -132,7 +131,7 @@ describe('in-flight snapshot and replayed frames', () => {
     })
     const turn = state.turns.at(-1)!
     expect(turn.textTruncated).toBe(true)
-    expect(turn.items.map((i) => i.kind)).toEqual(['toolCall', 'toolCall', 'plan', 'text'])
+    expect(turn.items.map((i) => i.kind)).toEqual(['toolCall', 'toolCall', 'text'])
     expect(turn.items.filter((i) => i.kind === 'toolCall').map((i) => i.state)).toEqual([
       'done',
       'running',

@@ -4,10 +4,9 @@
 any whitespace -- and ``gateway/channel_dispatch.py`` uses the same rule to
 decide the turn is a command at all, so the message is intercepted and never
 reaches the model. Extracting the argument with a literal ``" "`` disagreed with
-both for a tab or a newline, and the two commands whose argument went missing
-then did the opposite of what was asked: an empty ``/rename`` argument clears
-the session name, and anything ``/plan`` does not read as ``off`` turns plan
-mode on.
+both for a tab or a newline, and a command whose argument went missing then
+did the opposite of what was asked: an empty ``/rename`` argument clears the
+session name.
 
 Every case below runs through the real ``dispatch`` and reads the params it
 actually handed the RPC layer.
@@ -64,13 +63,6 @@ async def test_rename_keeps_the_whole_name_whatever_separates_it(separator: str)
 
 
 @pytest.mark.parametrize("separator", [" ", "\t", "\n"])
-async def test_plan_off_still_leaves_plan_mode(separator: str) -> None:
-    params = await _dispatched_params(f"/plan{separator}off")
-
-    assert params["mode"] == "off"
-
-
-@pytest.mark.parametrize("separator", [" ", "\t", "\n"])
 async def test_use_carries_the_model_id(separator: str) -> None:
     params = await _dispatched_params(f"/use{separator}claude-opus-5")
 
@@ -83,12 +75,6 @@ async def test_a_bare_rename_still_clears_the_name() -> None:
     params = await _dispatched_params("/rename")
 
     assert params["name"] == ""
-
-
-async def test_a_bare_plan_still_turns_plan_mode_on() -> None:
-    params = await _dispatched_params("/plan")
-
-    assert params["mode"] == "on"
 
 
 async def test_an_argument_with_inner_whitespace_is_preserved() -> None:
@@ -113,7 +99,7 @@ async def test_the_bot_suffix_form_still_resolves_its_argument() -> None:
     assert params["name"] == "My Project"
 
 
-@pytest.mark.parametrize("content", ["/rename\tMy Project", "/plan\toff", "/use\nclaude-opus-5"])
+@pytest.mark.parametrize("content", ["/rename\tMy Project", "/use\nclaude-opus-5"])
 def test_the_matcher_accepts_what_the_argument_parse_must_handle(content: str) -> None:
     # The two halves have to agree: the gate consumes these as commands, so the
     # turn never reaches the model and a dropped argument has no fallback.

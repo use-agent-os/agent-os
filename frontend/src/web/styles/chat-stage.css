@@ -756,7 +756,7 @@
     padding-inline-end: 32px;
   }
 
-  /* A labelled action pill (attach, plan mode): no chevron, a little more
+  /* A labelled action pill (attach): no chevron, a little more
    * room on the label side. */
   .chat-tool-action {
     padding-inline: 9px 11px;

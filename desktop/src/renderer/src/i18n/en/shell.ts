@@ -32,7 +32,7 @@ export const shell = {
   'composer.attach': 'Attach files',
   'composer.route': 'Model route',
   'composer.runModes': 'Run modes',
-  'composer.runModesTitle': 'Run modes: permission mode, routing, plan mode and usage',
+  'composer.runModesTitle': 'Run modes: permission mode, routing and usage',
   'composer.runModesClose': 'Close run modes',
   'composer.send': 'Send',
   'composer.stop': 'Stop',

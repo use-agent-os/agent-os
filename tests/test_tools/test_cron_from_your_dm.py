@@ -433,8 +433,16 @@ async def test_full_is_never_offered_from_your_dm(sched, monkeypatch, mode: str)
 
 
 async def test_under_on_a_job_from_your_dm_cannot_be_elevated(sched) -> None:
-    with pytest.raises(ToolError, match="nobody to ask"):
+    with pytest.raises(ToolError, match="higher permission mode than this chat"):
         await _add_team_job(_your_dm("on"), tool_policy={"delegation": True, "elevated": "bypass"})
+    assert await sched.list_jobs() == []
+
+
+async def test_a_chat_you_set_to_ask_cannot_schedule_an_auto_job(sched, monkeypatch) -> None:
+    """The config would let your DM give Auto; this session is in Ask (/permissions ask)."""
+    _set_mode(monkeypatch, "bypass")
+    with pytest.raises(ToolError, match="higher permission mode than this chat"):
+        await _add_team_job(_your_dm("on"), tool_policy={"elevated": "bypass"})
     assert await sched.list_jobs() == []
 
 

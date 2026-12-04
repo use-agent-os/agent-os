@@ -339,6 +339,14 @@ class PermissionsConfig(BaseModel):
     path never applies it, so an ``agent_turn`` job without its own ``elevated`` gets
     no shell. It stays accepted so existing configs load, and the cron authority
     checks still count such a job as running at this mode.
+
+    ``auto_judge`` is off by default and applies to ``"auto"`` only. Turned on, before a
+    command that cannot be undone asks you, a small auxiliary-model call (task
+    ``permission_judge``) reads what you typed for this turn and the command, and lets
+    it run unasked when it is plainly what you asked for. Anything else, and any
+    failure, asks as before. It is never consulted for a forwarded, voice or merged
+    message, for a turn another message followed, or for a command with a shell
+    expansion, a pipe, a second command or ``sudo`` (``agentos.permission_judge``).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -347,6 +355,7 @@ class PermissionsConfig(BaseModel):
     default_mode: Literal["off", "on", "bypass", "full"] = "bypass"
     cron_default_mode: Literal["off", "bypass", "full"] = "bypass"
     owner_dm_mode: Literal["off", "on", "bypass"] | None = None
+    auto_judge: bool = False
 
 
 class SetupConfig(BaseModel):
@@ -2772,12 +2781,16 @@ class AcpConfig(BaseModel):
     agent spawns, in place of ``permission_mode``. Owner-held like it. An agent
     at ``approve-all`` must spawn with ``worktree = true`` or into an
     ``allowed_cwds`` directory."""
-    owner_worktree_mode: AcpPermissionMode = "approve-all"
+    owner_worktree_mode: AcpPermissionMode | None = None
     """The mode of a harness that works in a managed git worktree
     (``worktree = true``) for a chain you started yourself, at the console or in
     your own direct message, when the agent has no ``agent_permission_modes``
-    entry. Owner-held. ``ask`` brings back a prompt per edit and command; the
-    live workspace and ``allowed_cwds`` directories always use ``permission_mode``."""
+    entry. Owner-held. Unset (the default, never written by a config save) it
+    follows that turn's ``permissions.mode``: ``approve-all`` under Auto and
+    Bypass, ``permission_mode`` under Ask (``agentos.acp.policy.derived_worktree_mode``).
+    A value here always wins: ``ask`` brings back a prompt per edit and command,
+    ``approve-all`` never asks whatever the turn's mode. The live workspace and
+    ``allowed_cwds`` directories always use ``permission_mode``."""
     non_interactive_permissions: Literal["fail", "deny"] = "fail"
     """What ``ask`` does when no operator surface can answer (unattended run)."""
     approval_timeout_s: int = Field(default=900, ge=1)

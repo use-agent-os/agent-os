@@ -358,12 +358,14 @@ async def acp_turn_stream(
     session_manager: Any,
     manager: AcpSessionManager | None = None,
     owner_rooted: bool = False,
+    turn_mode: str | None = None,
 ) -> AsyncIterator[Any]:
     """Run one harness turn for ``run`` and yield engine events.
 
     *owner_rooted*: this turn's own context is in a chain you started
     (``boot.dispatch_task_runtime_turn`` reads it from the turn's route); the
     row alone never says so (``AcpSessionManager.turn_permission_mode``).
+    *turn_mode*: that turn's ``permissions.mode`` name, read the same way.
     """
     stream = _projected_turn_stream(
         run,
@@ -372,6 +374,7 @@ async def acp_turn_stream(
         session_manager=session_manager,
         manager=manager,
         owner_rooted=owner_rooted,
+        turn_mode=turn_mode,
     )
     try:
         async for event in stream:
@@ -388,6 +391,7 @@ async def _projected_turn_stream(
     session_manager: Any,
     manager: AcpSessionManager | None = None,
     owner_rooted: bool = False,
+    turn_mode: str | None = None,
 ) -> AsyncGenerator[_projected.EngineEvent, None]:
     session_key = run.session_key
     acp_config = getattr(config, "acp", None)
@@ -416,7 +420,7 @@ async def _projected_turn_stream(
     spec = admitted
     assert manager is not None  # _admit_turn refuses without a usable manager
     refused = manager.harness_mode_refusal(
-        session_key, origin, acp_config, owner_rooted=owner_rooted
+        session_key, origin, acp_config, owner_rooted=owner_rooted, turn_mode=turn_mode
     )
     if refused is not None:
         yield await _refuse(
@@ -433,7 +437,7 @@ async def _projected_turn_stream(
     # bridge's own binding ends with every turn and with a restart. Whether the
     # turn is yours comes from its own route, whoever wrote the row last.
     manager.bind_permissions_from_origin(
-        session_key, origin, acp_config=acp_config, owner_rooted=owner_rooted
+        session_key, origin, acp_config=acp_config, owner_rooted=owner_rooted, turn_mode=turn_mode
     )
 
     delivery = (

@@ -99,7 +99,7 @@ export function ToolbarChip({
 }
 
 /**
- * A pill action in the composer toolbar (attach, plan mode): an icon and a
+ * A pill action in the composer toolbar (attach): an icon and a
  * label, without the menu chevron. `collapse` folds it to its icon on narrow
  * composers (the label stays its accessible name); `pressed` makes it a
  * toggle that shows its state.

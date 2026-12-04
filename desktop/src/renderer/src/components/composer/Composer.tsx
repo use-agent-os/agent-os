@@ -48,7 +48,7 @@ export interface ComposerProps {
   routePicker?: ReactNode
   /**
    * Run modes body (the console's chat Toolbar: execution mode, Pilot Router,
-   * plan mode, session usage). Mounted in a popover behind a sliders button at
+   * session usage). Mounted in a popover behind a sliders button at
    * the left of the capsule, and only while that popover is open, so every
    * open reads fresh state. Absent: no button.
    */

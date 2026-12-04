@@ -19,38 +19,11 @@ import {
 import { findSessionUsage, normalizeSessionUsage, type SessionUsage } from '@/views/chat/logic'
 
 // The composer's capability state, read and written through the same RPCs and
-// endpoints the previous console used (plan.mode.*, /api/elevated-mode,
+// endpoints the previous console used (/api/elevated-mode,
 // config.patch.safe for the Pilot Router, usage.status for the readout).
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
-}
-
-export function usePlanMode(sessionKey: string) {
-  const rpc = useRpc()
-  const queryClient = useQueryClient()
-  const query = useQuery({
-    queryKey: ['plan.mode.get', sessionKey],
-    queryFn: async () => {
-      await rpc.waitForConnection()
-      const res = await rpc.call<{ planMode?: boolean }>('plan.mode.get', { key: sessionKey })
-      return Boolean(res?.planMode)
-    },
-    enabled: Boolean(sessionKey),
-    retry: false,
-  })
-  const set = useCallback(
-    async (on: boolean) => {
-      try {
-        await rpc.call('plan.mode.set', { key: sessionKey, mode: on ? 'on' : 'off' })
-      } catch (e) {
-        toast.error(errorMessage(e))
-      }
-      await queryClient.invalidateQueries({ queryKey: ['plan.mode.get', sessionKey] })
-    },
-    [rpc, sessionKey, queryClient],
-  )
-  return { on: query.data ?? false, set }
 }
 
 interface ConfigGet {

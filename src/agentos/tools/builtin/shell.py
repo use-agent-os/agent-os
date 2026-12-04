@@ -79,6 +79,7 @@ from agentos.tools.skill_signing import invocation_env as signing_invocation_env
 from agentos.tools.types import (
     CallerKind,
     InteractionMode,
+    ToolContext,
     ToolError,
     UnsupportedSurfaceError,
     current_tool_context,
@@ -2082,6 +2083,79 @@ def _command_action(
     return action, ASK_MODE_WARNING
 
 
+#: The tools whose "command" is a shell command line. ``execute_code`` asks
+#: through the same queue with a whole script, which the judge is not shown.
+_JUDGED_TOOLS: frozenset[str] = frozenset({"exec_command", "background_process"})
+
+
+def _judge_config() -> Any | None:
+    """The live gateway config (``permissions.auto_judge``, the model hint)."""
+    from agentos.tools.builtin import control
+
+    return control._gateway_config
+
+
+async def _judge_allows(
+    tool_name: str, command: str, workdir: str | None, ctx: ToolContext | None
+) -> bool:
+    """Whether Auto mode's judge lets this irreversible command run unasked.
+
+    Consulted only for a shell command in a turn the owner started themself,
+    with the text they typed for it (``agentos.permission_judge``): a cron
+    job, a subagent, a queued or woken turn and an unproved console have no
+    such text and are asked as before, and so are a forwarded or merged
+    message and a turn another message has followed. A command the shell
+    would expand or run indirectly is not shown to the model at all
+    (``permission_judge.unjudgeable_command``). Anything but a clean
+    ``allow`` is ``False``, and the caller goes on to the prompt.
+    """
+    if tool_name not in _JUDGED_TOOLS:
+        return False
+    from agentos.permission_judge import (
+        JudgeDecision,
+        JudgeVerdict,
+        auto_judge_enabled,
+        judge_irreversible_command,
+        owner_request_from_context,
+    )
+
+    config = _judge_config()
+    if not auto_judge_enabled(config):
+        return False
+    owner_request = owner_request_from_context(ctx)
+    if owner_request is None:
+        return False
+    # A model call: give the batch slot back so the other calls can ask meanwhile.
+    verdict = await wait_outside_tool_slot(
+        judge_irreversible_command(
+            command,
+            workdir=workdir,
+            owner_request=owner_request,
+            config=config,
+            session_key=ctx.session_key if ctx is not None else None,
+        )
+    )
+    if verdict.allowed and owner_request_from_context(ctx) != owner_request:
+        # Another message arrived while the model was answering (a follow-up,
+        # mid-turn steering): it may take the request back, so ask.
+        verdict = JudgeVerdict(JudgeDecision.ASK, "another message arrived")
+    if not verdict.allowed:
+        log.info(
+            "shell_approval_judge_asked",
+            command=_audit_command(command),
+            tool=tool_name,
+            reason=verdict.reason,
+        )
+        return False
+    log.info(
+        "shell_approval_judge_allowed",
+        command=_audit_command(command),
+        tool=tool_name,
+        reason=verdict.reason,
+    )
+    return True
+
+
 async def _check_exec_approval(
     tool_name: str,
     command: str,
@@ -2132,7 +2206,9 @@ async def _check_exec_approval(
     # What a mode asks about, a person answers: neither the queue's
     # auto-approve setting nor a remembered intent stands in for them. (Auto
     # reaches the queue only for what it still asks: a command that cannot be
-    # undone, a secret file.)
+    # undone, a secret file. For the first of those, ``permissions.auto_judge``
+    # may answer in the owner's place, from the owner's own words: see
+    # ``_judge_allows``.)
     sandbox_off_requires_approval = (
         _sandbox_effectively_off() and mode is not PermissionMode.BYPASS
     )
@@ -2250,6 +2326,28 @@ async def _check_exec_approval(
             )
             _elevate_current_call.set(True)
             return None
+
+    # Auto mode's judge, last before the prompt: every hard block has passed
+    # and nothing else answered. It can only replace this one prompt.
+    #
+    # Deliberately NOT gated on ``sandbox_off_requires_approval``, unlike the
+    # queue's auto-approve setting and the remembered-intent cache above. Those
+    # two answer without looking at this turn (a standing setting; an approval
+    # given for an earlier command), so with no sandbox to contain a mistake
+    # they must not stand in for the owner. The judge answers from what the
+    # owner typed for this very turn about this very command, is opt-in
+    # (``permissions.auto_judge``), and Auto with the sandbox off is the
+    # owner's normal posture: gated on the sandbox it would never run at all.
+    if (
+        approval_id is None
+        and not human_only
+        and not env
+        and action is ActionClass.IRREVERSIBLE
+        and mode is PermissionMode.AUTO
+        and await _judge_allows(tool_name, command, workdir, ctx)
+    ):
+        _elevate_current_call.set(True)
+        return None
 
     if approval_id is None:
         approval_id = queue.request(namespace="exec", params=params)

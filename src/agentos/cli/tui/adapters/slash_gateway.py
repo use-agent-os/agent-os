@@ -52,7 +52,6 @@ GATEWAY_SLASH_HANDLER_WORDS = frozenset(
         "/path",
         "/permissions",
         "/goal",
-        "/plan",
         "/quit",
         "/rename",
         "/rollback",
@@ -412,24 +411,6 @@ async def handle_gateway_slash_command(
         state.router_hold_tier = tier
         sync_session_chrome_from_state(state)
         console.print(f"[{ACCENT}]router pinned to tier {tier}[/]{suffix}")
-        return True
-
-    if cmd == "/plan" or cmd.startswith("/plan "):
-        arg = cmd[len("/plan") :].strip().lower()
-        mode = "off" if arg in {"off", "exit", "stop"} else "on"
-        try:
-            res = await client.call(
-                "plan.mode.set",
-                {"key": state.session_key, "mode": mode},
-            )
-        except Exception as exc:  # noqa: BLE001 - keep chat alive on RPC error
-            console.print(f"[yellow]{exc}[/yellow]")
-            return True
-        enabled = bool(isinstance(res, dict) and res.get("planMode"))
-        if enabled:
-            console.print(f"[{ACCENT}]plan mode on[/] — research only until the plan is approved")
-        else:
-            console.print(f"[{ACCENT}]plan mode off[/]")
         return True
 
     if cmd == "/goal" or cmd.startswith("/goal "):

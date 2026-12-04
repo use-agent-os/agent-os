@@ -78,7 +78,7 @@ function ChoiceGroup({
   onChange: (value: string) => void
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="grid gap-2.5 lg:grid-cols-3">
+    <div role="radiogroup" aria-label={label} className="grid gap-2.5">
       {choices.map((choice) => {
         const checked = choice.value === value
         return (

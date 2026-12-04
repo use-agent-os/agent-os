@@ -363,7 +363,8 @@ a job with no mode) is refused the same calls, as before.
 When the team hands coding work to harnesses over ACP, a member starts the
 harness with `worktree=true`: it gets a managed git worktree of your project
 (the workspace of the agent the team was started from) and runs under `[acp]
-owner_worktree_mode` (`approve-all` by default), so nobody is asked, and its
+owner_worktree_mode` (unset by default: `approve-all` when your permission mode
+is Auto or Bypass, so nobody is asked; under Ask each prompt comes to you), and its
 completion names the worktree, the branch, what changed and the `git merge`
 command; nothing is merged for you. A harness in the live workspace or an
 `allowed_cwds` directory keeps the default `[acp] permission_mode = "ask"`: each

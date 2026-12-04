@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import functools
 import json
 import os
 import re
@@ -15,6 +16,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+import structlog
+
 from agentos.sandbox.integration import (
     escalate_backend_denial,
     gate_action,
@@ -25,6 +28,8 @@ from agentos.sandbox.procio import INCOMPLETE_NOTE, collect, truncation_marker
 from agentos.sandbox.types import DenialResult, SandboxRequest
 from agentos.tools.registry import tool
 from agentos.tools.types import ToolError, current_tool_context
+
+log = structlog.get_logger(__name__)
 
 # Destructive Python patterns that must go through the same approval flow as
 # shell warnlist hits. Catches the "agent pivots from `rm` to `os.remove()`"
@@ -872,6 +877,62 @@ def _append_code_exec_sandbox_network_hint(*, stdout: str, stderr: str) -> str:
     return _SANDBOX_NETWORK_HINT
 
 
+@functools.lru_cache(maxsize=1)
+def _floor_guard_source() -> str | None:
+    """The run-time floor guard's source (``code_exec_guard``), or ``None`` if unreadable."""
+    try:
+        from importlib import resources
+
+        return (
+            resources.files("agentos.tools.builtin")
+            .joinpath("code_exec_guard.py")
+            .read_text(encoding="utf-8")
+        )
+    except (OSError, ModuleNotFoundError, UnicodeDecodeError):
+        log.warning("code_exec.floor_guard_source_unreadable", exc_info=True)
+        return None
+
+
+def _floor_guard_path() -> str | None:
+    """Where the guard's source is on disk, when it is a plain file."""
+    from agentos.tools.builtin import code_exec_guard
+
+    path = getattr(code_exec_guard, "__file__", None)
+    return path if path and path.endswith(".py") and os.path.isfile(path) else None
+
+
+def _interpreter_argv(python_bin: str, code: str) -> tuple[str, ...]:
+    """The command line that runs *code*: under the run-time floor guard when it applies.
+
+    The source scan (:func:`_check_code_sensitive_access`) cannot see a path
+    the code builds while it runs. So the interpreter is started with a
+    one-line loader as its ``-c`` program and the guard's source, the floor
+    and the code as arguments; the guard installs an audit hook and then runs
+    the code as ``__main__`` (see ``code_exec_guard``: it is a second line,
+    not a sandbox). It has its own source as an argument so that it can hand
+    it to the Python programs the code starts. The floor is this process's
+    own, read now (``sensitive_paths.floor_runtime_spec``), in every
+    permission mode. With ``AGENTOS_SENSITIVE_PATHS_DISABLED`` the code runs
+    as it always did.
+    """
+    from agentos.sandbox.sensitive_paths import floor_runtime_spec
+    from agentos.tools.builtin.code_exec_guard import LOADER
+
+    spec = floor_runtime_spec()
+    if spec is None:
+        return (python_bin, "-c", code)
+    if os.name == "nt":
+        # A Windows command line holds about 32k characters: the guard's source
+        # would take half of it from the code, so it is started by path there.
+        guard_path = _floor_guard_path()
+        if guard_path is not None:
+            return (python_bin, guard_path, json.dumps(spec), code)
+    guard = _floor_guard_source()
+    if guard is None:
+        return (python_bin, "-c", code)
+    return (python_bin, "-c", LOADER, guard, json.dumps(spec), code)
+
+
 def _resolve_python_bin(*, sandbox_enabled: bool) -> str:
     """Resolve a Python executable that is visible from the execution mode."""
     if sandbox_enabled:
@@ -920,9 +981,7 @@ async def _run_host_python(
             kwargs["creationflags"] = creationflags
     try:
         proc = await asyncio.create_subprocess_exec(
-            python_bin,
-            "-c",
-            code,
+            *_interpreter_argv(python_bin, code),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=str(workdir),
@@ -1149,7 +1208,8 @@ async def execute_code(
             if isinstance(decision, DenialResult):
                 return json.dumps(decision.to_dict())
             backend_request = SandboxRequest(
-                argv=(python_bin, "-c", code),
+                # What was judged above is the code; what runs adds the guard.
+                argv=_interpreter_argv(python_bin, code),
                 cwd=request.cwd,
                 action_kind=request.action_kind,
                 policy=request.policy,

@@ -33,10 +33,6 @@
           false
         ],
         [
-          "inject_plan_mode",
-          false
-        ],
-        [
           "apply_prompt_cache",
           true
         ]

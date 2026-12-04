@@ -136,6 +136,15 @@ AGENT_REFUSED_CONFIG_ROOTS: tuple[str, ...] = (
     # The one permission mode (ask | auto | bypass): an agent choosing its own
     # is an agent approving its own work.
     "permissions.mode",
+    # Whether a model may answer Auto's prompt for a command that cannot be
+    # undone: an agent turning it on is an agent loosening its own prompts.
+    "permissions.auto_judge",
+    # Which model that judge is: the task's own model outranks every other
+    # choice (``provider.auxiliary``), so an agent setting it picks who answers
+    # its own prompts. (The models it falls back to when this is unset -- the
+    # router's fast tier, ``[auxiliary]``, ``[llm]`` -- stay where an agent's
+    # connection may change them, like every model choice: pin this one.)
+    "auxiliary.tasks.permission_judge",
 )
 
 #: Endpoint fields inside the entries of a keyed collection: a provider

@@ -291,17 +291,36 @@ worktree (`worktree: true`, or a `cwd` in a worktree the gateway created and
 recorded under `<state>/acp/worktrees/`; any other directory there keeps
 `permission_mode`) for a
 chain you started yourself, at the console or in your own direct message, runs
-under `[acp] owner_worktree_mode` instead: `approve-all` by default, so its
-edits and commands do not stop to ask. In order, the mode of such a harness is
-a gateway-wide `deny-all`, else the agent's `agent_permission_modes` entry,
-else `owner_worktree_mode`. Set `owner_worktree_mode = "ask"` to get a prompt
-per edit and command back. A harness in the live workspace or an `allowed_cwds`
-directory keeps `permission_mode`, and so does every harness of a chain you
-did not start. The rule is applied to each turn, from that turn's own sender:
+under `[acp] owner_worktree_mode` instead. That key is unset by default and
+then follows the [permission mode](approvals-and-permissions.md) of the turn
+itself:
+
+| The turn's `permissions.mode` | A managed-worktree harness of a chain you started |
+| --- | --- |
+| Ask | No exemption: `permission_mode` (`ask` by default), so each edit and command comes to you. |
+| Auto | `approve-all`: its edits and commands do not stop to ask. |
+| Bypass | `approve-all`. |
+
+The mode is worked out from the turn every time it is read (at spawn, and at
+the start of every later turn of the session) and is never written to the
+config file, a job or the session row, so `/permissions ask` reaches a running
+harness session on its next turn and switching back to Auto lifts it again.
+The turn's mode is its own after its caps: your direct message is never above
+Auto, and a subagent never above what the chain's first turn had. In order,
+the mode of such a harness is a gateway-wide `deny-all`, else the agent's
+`agent_permission_modes` entry, else an `owner_worktree_mode` you set (`"ask"`
+to get a prompt per edit and command under every mode, `"approve-all"` to
+never be asked, Ask included), else the table above. A harness in the live
+workspace or an `allowed_cwds` directory keeps `permission_mode` under every
+permission mode, Bypass included, and so does every harness of a chain you
+did not start: the turn's mode never makes those `approve-all`. ACP has no
+mode that runs ordinary edits and asks only for risky commands, so outside a
+managed worktree Auto and Bypass do not change what a harness asks; set
+`permission_mode` or an `agent_permission_modes` entry yourself to loosen it. The rule is applied to each turn, from that turn's own sender:
 a turn anyone else sends to such a session (an agent's connection or an API
 request through `sessions.send` / `chat.send`, another chain's `sessions_send`,
 a wake, a turn resumed after a restart) runs under `permission_mode`, whoever
-started the session, and your own next follow-up is `approve-all` again. The
+started the session, and your own next follow-up follows your mode again. The
 worktree decides where the harness starts and keeps its
 edits off your checkout; it is not a sandbox: an `approve-all` harness has the
 host shell.
@@ -436,7 +455,7 @@ started the chain:
 
 | Chain started by | In the live workspace or an `allowed_cwds` directory (`ask`, the default) | With `worktree: true` |
 | --- | --- | --- |
-| You, at the console, the desktop app or the CLI | Allowed. The prompts come to your approval queue. | Allowed, nobody is asked (`owner_worktree_mode`, default `approve-all`). A team member may take a worktree of your project. |
+| You, at the console, the desktop app or the CLI | Allowed. The prompts come to your approval queue. | Allowed. Under Auto and Bypass nobody is asked; under Ask the prompts come to you (`owner_worktree_mode` unset follows the turn's permission mode). A team member may take a worktree of your project. |
 | You, in your own direct message (`permissions.owner_dm_mode`) | Allowed. The prompts come to your approval queue and to that DM with Approve / Deny buttons. | The same as at the console. |
 | A channel stranger or group, an OpenAI-compatible API request, a connection the gateway knows is an agent's | Refused at spawn (`reason: unattended_requester`, or the API refusal). | Refused the same way. |
 | A scheduled job | Refused in the run and its subagents whatever the mode, unless you gave the job a [coding-harness grant](#scheduled-jobs). | With the grant: the job's fixed mode, in a worktree of the job agent's workspace or of the main agent's. |
@@ -559,7 +578,7 @@ default_agent = "claude"
 allowed_agents = ["*"]              # ids sessions_spawn(runtime="acp") may launch
 permission_mode = "ask"             # ask | approve-all | approve-reads | deny-all
 agent_permission_modes = {}         # per AgentOS agent id, e.g. { researcher = "approve-all" }
-owner_worktree_mode = "approve-all" # a harness in a managed worktree, for a chain you started
+# owner_worktree_mode = "approve-all" # a managed worktree of a chain you started; unset: follows permissions.mode
 non_interactive_permissions = "fail"  # fail | deny (ask mode with nobody to answer)
 approval_timeout_s = 900
 turn_timeout_s = 0                  # 0 = no wall-clock limit

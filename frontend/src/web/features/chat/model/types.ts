@@ -57,7 +57,6 @@ export type Item =
     })
   | (ItemBase & { kind: 'artifact'; artifact: Artifact })
   | (ItemBase & { kind: 'card'; category: string; artifact: Artifact })
-  | (ItemBase & { kind: 'plan'; plan: string; toolUseId: string })
   | (ItemBase & { kind: 'ask'; toolUseId: string; payload: unknown })
   /** The proposal a `propose_setup` call filed; the card reads it by id. */
   | (ItemBase & { kind: 'setup'; toolUseId: string; proposalId: string })
@@ -157,7 +156,6 @@ export interface InFlightRun {
   text?: string
   /** Earlier text did not fit the snapshot. */
   text_truncated?: boolean
-  plan?: unknown
   /** Compact progress records: kind, tool_use_id, tool_name, is_error, … */
   events?: Array<Record<string, unknown>>
 }

@@ -34,12 +34,14 @@ from agentos.acp.types import AcpAgentNotAllowedError, AcpError
 from agentos.gateway.acp_wiring import acp_config_of, acp_state_dir
 from agentos.gateway.approval_custody import note_child_requester
 from agentos.gateway.routing import PARENT_COLLECTS_METADATA_KEY
+from agentos.permission_modes import public_mode_name
 from agentos.session.keys import build_acp_session_key, is_acp_key, parse_agent_id
 from agentos.session.keys import normalize_agent_id as normalize_owner_agent_id
 from agentos.tools import output_schema as output_schema_mod
 from agentos.tools.authority import (
     api_restricted,
     authority_from_context,
+    context_elevated,
     context_root_ref,
     operator_root,
 )
@@ -146,6 +148,22 @@ def check_spawn_allowed(
                 else "sandboxed_requester"
             ),
         )
+
+
+def harness_turn_mode(ctx: Any) -> str | None:
+    """The ``permissions.mode`` name a harness of *ctx*'s chain follows, or ``None``.
+
+    ``ask`` / ``auto`` / ``bypass`` for a turn in a chain you started yourself
+    (``authority.operator_root``), read from the turn's own elevation after its
+    ceiling (``authority.context_elevated``): your direct message is never above
+    Auto and a subagent never above what its chain had. ``None`` for every other
+    turn, and for one of yours that runs without a mode. Computed when a harness
+    turn is bound and never stored: an unset ``[acp].owner_worktree_mode`` reads
+    it (``acp.policy.derived_worktree_mode``).
+    """
+    if not isinstance(ctx, ToolContext) or operator_root(ctx) is None:
+        return None
+    return public_mode_name(context_elevated(ctx))
 
 
 def acp_drive_refusal(ctx: Any, *, job_grant: bool = False) -> str | None:
@@ -557,15 +575,28 @@ async def spawn_acp_session(
     state_dir = acp_state_dir(gateway_config)
     # A chain you started yourself, working in a managed worktree (a new one, or
     # one the gateway made and recorded before): its harness runs under
-    # [acp].owner_worktree_mode (approve-all unless you changed it).
+    # [acp].owner_worktree_mode. Unset, that follows the turn's own permission
+    # mode: approve-all under Auto and Bypass, [acp].permission_mode under Ask.
     owner_worktree = operator_root(ctx) is not None and (
         bool(worktree) or _targets_managed_worktree(cwd, workspace_dir, state_dir)
     )
+    turn_mode = harness_turn_mode(ctx)
     try:
         # The owner's per-agent mode, or a stricter one the caller asked for; the
         # spawn gate and the permission bridge both use this one value. Under a
         # scheduled job's grant it is the job's fixed mode instead.
         session_permission_mode = effective_permission_mode(
+            acp_cfg,
+            permission_mode,
+            owner_agent=owner_key,
+            job_mode=grant.permission_mode if grant is not None else None,
+            owner_worktree=owner_worktree,
+            turn_mode=turn_mode,
+        )
+        # What the row keeps is the mode without the turn's part: each turn reads
+        # its own permission mode when it starts, so a mode derived from this one
+        # is never stored (a row can only make a later turn stricter).
+        row_permission_mode = effective_permission_mode(
             acp_cfg,
             permission_mode,
             owner_agent=owner_key,
@@ -665,7 +696,7 @@ async def spawn_acp_session(
         "task": task,
         # Kept on the row and bound at the start of every harness turn (after a
         # restart too): the mode fixed now, and who answers the prompts.
-        "permission_mode": session_permission_mode,
+        "permission_mode": row_permission_mode,
         **harness_binding(ctx, owner_key),
     }
     if scheduled:
@@ -723,7 +754,7 @@ async def spawn_acp_session(
     # harness's permission prompts (cron / channel automation cannot); a subagent
     # in a chain you started yourself sends them to you.
     manager.bind_permissions_from_origin(
-        session_key, origin, owner_rooted=operator_root(ctx) is not None
+        session_key, origin, owner_rooted=operator_root(ctx) is not None, turn_mode=turn_mode
     )
     envelope = build_subagent_route_envelope(
         session_key=session_key,
@@ -942,6 +973,7 @@ async def send_to_acp_session(
         origin,
         acp_config_of(sessions_tool._gateway_config),
         owner_rooted=operator_root(ctx) is not None,
+        turn_mode=harness_turn_mode(ctx),
     )
     if refused is not None:
         raise SafeToolError(f"{refused.code}: {refused} Close it and spawn a new session.")

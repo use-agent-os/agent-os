@@ -327,7 +327,6 @@ describe('Toolbar', () => {
     render(<Toolbar sessionKey={SESSION} showVisualEffects={false} />)
     // The other switches still render; only Visual effects is gone.
     await screen.findByRole('checkbox', { name: /pilot router/i })
-    expect(screen.getByRole('checkbox', { name: /plan mode/i })).toBeInTheDocument()
     expect(screen.queryByRole('checkbox', { name: /visual effects/i })).not.toBeInTheDocument()
     expect(screen.queryByText(/visual effects/i)).not.toBeInTheDocument()
   })

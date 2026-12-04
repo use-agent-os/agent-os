@@ -360,7 +360,6 @@ export interface InFlightRun {
   through_stream_seq?: number
   text?: string
   text_truncated?: boolean
-  plan?: unknown
   events?: unknown[]
 }
 

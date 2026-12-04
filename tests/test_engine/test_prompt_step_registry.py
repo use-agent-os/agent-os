@@ -17,7 +17,6 @@ def test_the_default_order_is_the_historical_one() -> None:
         "inject_subagent_grounding",
         "inject_env_probe",
         "inject_platform_hint",
-        "inject_plan_mode",
         "apply_prompt_cache",
     )
 

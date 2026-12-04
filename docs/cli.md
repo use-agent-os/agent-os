@@ -185,7 +185,6 @@ The most useful ones:
 | `/c0` … `/c3` | Pin the Pilot Router to a configured tier for this session. The pin appears in the bottom toolbar (e.g. `tier:c3`) and stays active until you exit or run `/auto`. |
 | `/use <model-id>` | Pin the route to a specific model, outside the configured tiers. The model must belong to the active provider. |
 | `/auto` | Restore automatic Pilot Router routing (clears the tier pin). |
-| `/plan [off]` | Toggle plan mode: the session becomes research-only (read, search, and analysis tools) until you approve the plan the agent presents via `exit_plan_mode`. `/plan off` leaves plan mode — from text surfaces it is also how you approve a presented plan before telling the agent to proceed. Gateway mode only. |
 | `/goal [objective]` | Set a goal the agent keeps working on turn after turn until a judge model says it is done. `/goal` shows it; `/goal pause`, `resume` and `clear` control it; `--max-turns N` (default 20) and `--budget-tokens N` bound it. Gateway mode only; see [Session goals](sessions.md#session-goals). |
 | `/rollback [list \| diff <n> [path] \| <n> [path] --yes]` | List this session's file checkpoints (taken before file-changing tool calls), diff one against the workspace, or restore it (the whole workspace or one path; restoring needs `--yes` and snapshots the current state first, so it can be undone). Gateway and `--standalone` modes; channels may list and diff but not restore. See [File Checkpoints and Rollback](tools-and-sandbox.md#file-checkpoints-and-rollback). |
 | `/permissions [ask \| auto \| bypass \| default \| status]` | Show or set this session's [permission mode](approvals-and-permissions.md#permission-modes) (`/elevated` is the same command). `default` (or `reset`, or the older `off`) clears it so `permissions.mode` applies. The older words still work: `on`, `restricted` and `manual` mean `ask`, `full` means `bypass`. In a chat channel it works only in your own direct message with the bot (`ask`, `auto`, `default`, `status`; never `bypass`, never above `permissions.mode`) and is refused anywhere else; see [Your own direct message](approvals-and-permissions.md#your-own-direct-message). |
@@ -843,7 +842,7 @@ reported as `Invalid value for …` here rather than when the gateway starts. A 
 key on one line, naming the environment variable when one supplies it.
 
 A long-lived gateway keeps per-session state in memory — stream replay
-buffers, usage scopes, plan-mode flags, approval elevations. Every one of
+buffers, usage scopes, approval elevations. Every one of
 those sits behind a shared bounded registry whose ceilings are config keys:
 
 ```sh

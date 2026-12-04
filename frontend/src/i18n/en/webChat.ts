@@ -88,7 +88,6 @@ export const webChat = defineNamespace('webChat', {
   queueFull: 'The queue is full ({max}). Wait for the current turn or clear it.',
   queuedToast: 'Queued ({count}/{max})',
   capabilities: 'Capabilities',
-  planMode: 'Plan mode',
   permissionMode: 'Permission mode',
   permissionModeOtherGateway: 'Only on the gateway that served this page',
   pilotRouter: 'Pilot Router',
@@ -112,10 +111,6 @@ export const webChat = defineNamespace('webChat', {
   dockTitle: 'Approval needed: {tool}',
 
   // Cards
-  planTitle: 'Proposed plan',
-  planApprove: 'Approve plan',
-  planApproved: 'Plan approved',
-  planApprovedMessage: 'Plan approved — proceed with the implementation.',
   askTitle: 'The agent has a question',
   askSubmit: 'Send answer',
   askAnswered: 'Answered',

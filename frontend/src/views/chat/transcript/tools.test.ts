@@ -291,6 +291,36 @@ describe('tool activity DOM states', () => {
   })
 })
 
+// Plan mode was removed; sessions recorded before that still hold
+// exit_plan_mode calls. They read as any other tool row: no approval card.
+describe('a legacy exit_plan_mode call', () => {
+  const RESULT = JSON.stringify({ status: 'plan_presented', plan: '1. Read\n2. Write' })
+
+  it('settles as a plain tool row on the live stream', () => {
+    const { body, renderer } = createToolHarness()
+    renderer.appendToolCall({ name: 'exit_plan_mode', tool_use_id: 'p1', input: {} })
+    renderer.appendToolResult({ name: 'exit_plan_mode', tool_use_id: 'p1', result: RESULT })
+    expect(body.querySelector('[data-tool-id="p1"]')).not.toBeNull()
+    expect(body.querySelector('.chat-plan-card, .chat-ask-card')).toBeNull()
+    expect(body.querySelector('button')).toBeNull()
+  })
+
+  it('rebuilds as a plain tool row from history', () => {
+    const { body, renderer } = createToolHarness()
+    renderer.reconstructToolCalls(
+      body.parentElement!,
+      [
+        { type: 'tool_use', tool_use_id: 'p1', name: 'exit_plan_mode', input: {} },
+        { type: 'tool_result', tool_use_id: 'p1', name: 'exit_plan_mode', content: RESULT },
+      ],
+      { stripText: stripAssistantText, renderText: () => {} },
+    )
+    expect(body.querySelector('[data-tool-id="p1"]')).not.toBeNull()
+    expect(body.querySelector('.chat-plan-card, .chat-ask-card')).toBeNull()
+    expect(body.querySelector('button')).toBeNull()
+  })
+})
+
 describe('reconstructToolCalls text segments', () => {
   const MARKER =
     '[generated artifact omitted: ranges-boar-base-20260927T105305Z.json (application/vnd.agentos.lp+json)]'

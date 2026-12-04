@@ -476,7 +476,6 @@ export function useTranscript(opts: {
   // controller exists, so the card reaches it through a ref (same
   // late-binding pattern as openModalRef).
   const sendUserAnswerRef = useRef<((text: string) => boolean) | null>(null)
-  const approvePlanRef = useRef<(() => boolean) | null>(null)
   const messageActionsRef = useRef({
     onEdit: opts.onEditMessage,
     onRegenerate: opts.onRegenerateMessage,
@@ -871,7 +870,6 @@ export function useTranscript(opts: {
       historyHydrating: () => historyHydratingRef.current,
       openModal: (title, html, buttons) => openModalRef.current?.(title, html, buttons),
       sendUserAnswer: (text) => sendUserAnswerRef.current?.(text) ?? false,
-      approvePlan: () => approvePlanRef.current?.() ?? false,
       harnessCard: (spec, options) => acpMounter.harnessCard(spec, options),
       toolRowActions: () =>
         onOpenWorkspacePathRef.current || onOpenBrowserRef.current
@@ -1484,32 +1482,7 @@ export function useTranscript(opts: {
       send(text)
       return true
     }
-    // Plan approval is out of band by design: turn plan mode off via RPC
-    // FIRST, then send the go-ahead so the next turn already has its full
-    // tool surface back. The card locks optimistically; an RPC failure
-    // surfaces as an error message in the transcript via the send path.
-    // The Toolbar's plan toggle reads `plan.mode.get` from the query cache, so
-    // it re-reads the flag once the RPC settles, as the toggle and `/plan` do.
-    approvePlanRef.current = () => {
-      if (controller.isStreaming()) return false
-      const key = sessionKeyRef.current
-      if (!key) return false
-      const refreshPlanMode = () =>
-        void queryClient.invalidateQueries({ queryKey: ['plan.mode.get', key] })
-      void rpc
-        .call('plan.mode.set', { key, mode: 'off' })
-        .then(() => {
-          refreshPlanMode()
-          send(t('chat.planApprovedMessage'))
-        })
-        .catch((err: unknown) => {
-          refreshPlanMode()
-          const message = err instanceof Error ? err.message : String(err)
-          messageRendererRef.current?.addMessage('error', t('chat.sendFailed', { message }))
-        })
-      return true
-    }
-  }, [controller, rpc, send, queryClient])
+  }, [controller, send])
 
   // `_onStop`. Abort only while streaming; set the abort flag,
   // fire `chat.abort` with `{ sessionKey, source }`, and end the

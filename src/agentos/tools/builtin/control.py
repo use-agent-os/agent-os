@@ -463,6 +463,20 @@ def _check_owner_dm_elevation(ctx: Any, tool_policy: Any) -> None:
             f"a job from your own direct message can be elevated to 'bypass' at most; "
             f"'{requested}' is set from the AgentOS console"
         )
+    if root is None:
+        # The chat's own mode right now (``/permissions ask`` in this session),
+        # not only what the config would let it have: a turn that asks you
+        # before each change must not schedule a job that does not.
+        from agentos.tools.authority import context_elevated
+
+        own = context_elevated(ctx) or "off"
+        if _ELEVATION_RANK.get(requested, 0) > _ELEVATION_RANK.get(own, 0):
+            raise SafeToolError(
+                "a job from your own direct message cannot run at a higher permission "
+                "mode than this chat has now (it asks you first: /permissions ask). "
+                "Type /permissions auto here first, or set the job's mode from the "
+                "AgentOS console"
+            )
     if _owner_dm_elevation_cap() != "bypass":
         raise SafeToolError(
             "a job from your own direct message cannot be elevated here: your direct "

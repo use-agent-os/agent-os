@@ -878,6 +878,8 @@ REQUEST_CONTEXT_SECTION_TITLES: frozenset[str] = frozenset(
         "Project Knowledge",
         "Router Control",
         "Channel Rendering",
+        # Retired with plan mode. Kept so a stored session whose history still
+        # carries the block gets the "no longer applies" marker on its next turn.
         "Plan Mode (Active)",
         "Skills",
         "Recent Notes",

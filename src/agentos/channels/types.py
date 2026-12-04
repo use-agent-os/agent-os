@@ -44,6 +44,17 @@ class Attachment(BaseModel):
 #: your own direct message (``agentos.tools.authority.owner_dm``).
 DIRECT_1TO1_METADATA_KEY = "is_direct_1to1"
 
+#: Metadata key an adapter (or the dispatch path) sets to ``True`` when the message
+#: text is not what the sender typed themself, on the platform's own word: a
+#: forwarded or shared message (Telegram ``forward_origin``, a Discord forward's
+#: ``message_snapshots``, a Slack shared message), text another bot composed
+#: (Telegram ``via_bot``), a voice or audio note (its text is a transcript), a
+#: button press the adapter turns into a message, and a debounce batch of several
+#: messages. Absent means nothing says otherwise: a plain typed message never
+#: carries it. Read by ``agentos.permission_judge.owner_request_for_turn``: such a
+#: message is never "the owner's own words" for Auto mode's judge.
+NOT_TYPED_METADATA_KEY = "not_typed_by_sender"
+
 
 class IncomingMessage(BaseModel):
     """Normalized inbound message from any channel.

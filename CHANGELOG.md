@@ -6,6 +6,79 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- **One permission mode: `ask`, `auto` or `bypass`.** `permissions.mode` is the
+  one permission setting, and one table decides every tool call. Ask asks
+  before every change; Auto (the default) runs ordinary work and asks about
+  commands that cannot be undone and secret files; Bypass asks about nothing
+  but moving money. AgentOS's own vault, keys and config are refused in every
+  mode. Set it in Settings › Approvals, with `agentos config set
+  permissions.mode`, per run with `agentos agent --permissions`, per session
+  with `/permissions`, and per job with `agentos cron add --mode`. Older config
+  keys, flags and API fields still load. See
+  [Approvals and permissions](docs/approvals-and-permissions.md).
+- **Auto can let through a command you plainly asked for (opt-in).** In Auto, a
+  command that cannot be undone always asks. With `permissions.auto_judge =
+  true` (off by default), a small model call reads the message you typed and
+  the command, and lets it run when it is exactly what you asked for. Anything
+  else asks as before: any failure, a forwarded, voice or merged message, a
+  turn another message has followed, and a command with a shell expansion, a
+  pipe, a second command or `sudo`.
+
+### Changed
+- **Your own turns are no longer confined to the workspace.** A turn you
+  started reads files outside the workspace, `apply_patch` may patch outside
+  its root, and `.env.example`-style templates are not secrets. Turns you did
+  not start (group chats, other senders, API requests, agent connections) keep
+  the old limits.
+- **`--permissions bypass` now means Bypass.** It used to mean what is now
+  `auto`. `AGENTOS_AGENT_PERMISSIONS=bypass` changes the same way.
+- **A new scheduled agent job runs at your mode.** An `agent_turn` job you
+  create without `--mode` runs at your current mode, never above `auto` (it
+  used to get no shell). What it asks about comes to your approval queue.
+- **Your own direct message follows the mode, never above `auto`.** By default
+  it no longer asks before ordinary commands; `permissions.owner_dm_mode =
+  "on"` keeps asking. `bypass` is refused from any chat.
+- **A coding harness in a managed worktree follows your permission mode.**
+  `[acp] owner_worktree_mode` is now unset by default and then follows the
+  `permissions.mode` of the turn itself: under Auto and Bypass the harness
+  edits and runs commands without asking, as before; under Ask it runs under
+  `[acp] permission_mode`, so each prompt comes to you. The mode is read from
+  the turn every time and never written to the config file or the session. A
+  value you set always wins, and a config file that already carries
+  `owner_worktree_mode = "approve-all"` (a config saved by 2026.12.3 or
+  2026.12.4 wrote the default) keeps it: remove the line to follow your
+  mode. A harness in the live workspace or an `allowed_cwds` directory keeps
+  `[acp] permission_mode` under every mode.
+
+### Removed
+- **Plan mode is gone; use permission mode `ask` instead.** The `/plan`
+  command, the plan card, the `exit_plan_mode` tool and the `plan.mode.set` /
+  `plan.mode.get` RPC methods are removed, along with the `plan` field of the
+  `in_flight_run` snapshot. To look before the agent changes anything, set the
+  session to `/permissions ask`. An older client calling the removed methods
+  gets `METHOD_NOT_FOUND`, `/plan` typed in a chat is ordinary text, and a
+  session that was in plan mode is told on its next turn that it no longer
+  applies.
+
+### Security
+- **The protected files stay off limits while `execute_code` runs.** The
+  wallet vault, owner secret, trading ledger, approval queue and AgentOS
+  config were refused when a script's source named them; a path the code built
+  as it ran (`os.path.join(home, ".agentos", "wallets")`) got past that, which
+  mattered most under Bypass. The Python process now starts with an audit hook
+  that refuses file operations on those paths, deleting, moving or copying a
+  directory that contains them, and a program started with one on its command
+  line, in every mode. It is a second check, not a sandbox
+  ([Approvals and permissions](docs/approvals-and-permissions.md#permission-modes)).
+- **A wrapper no longer hides a command from the protected-path check.**
+  `sudo rm -rf ~/.agentos`, `sudo -u root …`, `timeout 5 …`, `nohup …`,
+  `xargs …` and `bash -c '…'` are read as the command they run, and `mv -t
+  DIR` / `cp -t DIR` are read with the right source and target. On macOS the
+  check also ignores letter case (`~/.AGENTOS`). A recursive copy into a
+  directory that holds the vault is now refused, and a recursive search with
+  no path run from your home directory counts as scanning it.
+
 ## [2026.12.4] - 2026-12-04
 
 ### Fixed

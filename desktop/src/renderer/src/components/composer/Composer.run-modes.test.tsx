@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { Composer } from './Composer'
 
 // Issue #3548: the console's composer has a Run modes popover (execution mode,
-// Pilot Router, plan mode, session usage); the desktop composer had no slot
+// Pilot Router, session usage); the desktop composer had no slot
 // for it, so none of those controls were reachable from the app.
 
 function Body({ withConfirm = false }: { withConfirm?: boolean }) {

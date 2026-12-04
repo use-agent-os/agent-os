@@ -106,9 +106,6 @@ export const chat = defineNamespace('chat', {
   slashUsageHint: 'Usage page is available from the sidebar',
   slashUsageUnavailable: 'Usage cost unavailable',
   slashUsageFailed: 'Usage failed: {message}',
-  slashPlanOn: 'Plan mode on: research only until the plan is approved.',
-  slashPlanOff: 'Plan mode off.',
-  slashPlanFailed: 'Plan mode failed: {message}',
   slashNoModelsMatch: 'No models match "{filter}"',
   slashNoModels: 'No models available',
   slashModelListFailed: 'Model list failed: {message}',
@@ -792,14 +789,6 @@ export const chat = defineNamespace('chat', {
   askOtherPlaceholder: 'Or type your own answer…',
   askMultiHint: 'Choose one or more',
   askAnswered: 'Answered',
-
-  // exit_plan_mode plan card + toolbar row.
-  planCardLabel: 'Proposed plan',
-  planApprove: 'Approve plan',
-  planApproved: 'Plan approved — implementation starting',
-  planRefineHint: 'or keep chatting to refine the plan',
-  planApprovedMessage: 'Plan approved — proceed with the implementation.',
-  toolbarPlanMode: 'Plan mode',
 
   // Transcript: router visualization.
   routerChoosing: 'Choosing a model',

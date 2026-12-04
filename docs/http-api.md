@@ -237,9 +237,7 @@ Only an allowlist is reachable: reads (`health`, `status`, `config.get`,
 `channels.status`, `doctor.status`, `acp.*` status, ...) and mutations that
 create, rename or send without deleting anything (`chat.send`,
 `sessions.send`, `sessions.create`, `sessions.rename`, `sessions.pin`,
-`projects.create`/`update`, `*.abort`, `plan.mode.set`; turning plan mode
-off is refused for a caller the gateway recognizes as an agent's: its token,
-a process the gateway spawned, or an open agent shell). `chat.send` and
+`projects.create`/`update`, `*.abort`). `chat.send` and
 `sessions.send` start an agent turn with the same options as over the
 WebSocket, including a permission mode the request asks for (`_source.permissionMode`: `ask`, `auto` or `bypass`; the older `_source.elevated` token still works), so the
 token must be treated as full owner access (everything you can do) either way. Configuration
@@ -459,7 +457,7 @@ the API's route too, unattended, and also records `api` as who asked.
 - **Artifacts** are delivered without local paths in the reply.
 - Approvals, setup and config changes, and trades still wait for you in the
   console or the desktop app, as they do for an agent. The turn runs
-  unattended, like a cron job: `ask_user`, `exit_plan_mode`, `agents_list`,
+  unattended, like a cron job: `ask_user`, `agents_list`,
   `subagents` and the channel `message` tool are not offered.
 
 **Agents are refused.** A caller the gateway recognizes as an agent gets
@@ -677,7 +675,7 @@ before relying on it.
 - **`inflight-snapshot`** — `sessions.messages.subscribe` and `chat.history`
   (unless paging with `before`) return `in_flight_run`: `null` when nothing
   runs (drop any live view), or `{run_id, task_id, status, started_at,
-  through_stream_seq, text, text_truncated?, plan?, events?}` for the running
+  through_stream_seq, text, text_truncated?, events?}` for the running
   turn. It is capped at 256 KiB, filled in that order of priority; text is cut
   from the front. `through_stream_seq` is the stream position it covers. A run
   whose terminal frame (`done` / `error` / `task.*`) was already sent is never

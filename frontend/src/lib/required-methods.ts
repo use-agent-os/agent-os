@@ -114,8 +114,6 @@ export const REQUIRED_METHODS: readonly string[] = [
   'operator.session.remember',
   'operator.session.revoke',
   'operator.unlock.redeem',
-  'plan.mode.get',
-  'plan.mode.set',
   'projects.create',
   'projects.delete',
   'projects.list',

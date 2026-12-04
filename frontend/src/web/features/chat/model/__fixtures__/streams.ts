@@ -219,7 +219,7 @@ export const STREAMS: StreamFixture[] = [
     },
   },
   {
-    name: 'tool_result: exit_plan_mode presents a plan',
+    name: 'tool_result: a legacy exit_plan_mode call is a plain tool row',
     send: 'plan it',
     events: [
       ev('tool_use_start', { tool_use_id: 'p1', tool_name: 'exit_plan_mode' }),

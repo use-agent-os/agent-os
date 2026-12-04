@@ -1,14 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import {
-  Check,
-  ListChecks,
-  Loader2,
-  Paperclip,
-  Pencil,
-  Route,
-  Settings2,
-  Trash2,
-} from 'lucide-react'
+import { Check, Loader2, Paperclip, Pencil, Route, Settings2, Trash2 } from 'lucide-react'
 import {
   useCallback,
   useEffect,
@@ -59,7 +50,6 @@ import type { SendInput } from '../useChatSession'
 import {
   usePermissionMode,
   usePilotRouter,
-  usePlanMode,
   useSessionUsage,
   useUnpinnedRoute,
 } from './capabilities'
@@ -568,7 +558,6 @@ export function Composer(props: ComposerProps) {
             onClick={() => fileInput.current?.click()}
           />
           <RoutePicker sessionKey={sessionKey} />
-          <PlanToggle sessionKey={sessionKey} />
           <CapabilityMenu
             sessionKey={sessionKey}
             visualEffects={visualEffects}
@@ -711,23 +700,6 @@ function RoutePicker({ sessionKey }: { sessionKey: string }) {
   )
 }
 
-/**
- * Plan mode as a pill toggle beside the route: the composer's quick switch
- * for the same `plan.mode.*` state the Capabilities menu (and `/plan`) sets.
- */
-function PlanToggle({ sessionKey }: { sessionKey: string }) {
-  const plan = usePlanMode(sessionKey)
-  return (
-    <ToolbarButton
-      icon={<ListChecks aria-hidden />}
-      label={t('webChat.planMode')}
-      collapse
-      pressed={plan.on}
-      onClick={() => void plan.set(!plan.on)}
-    />
-  )
-}
-
 function CapabilityMenu({
   sessionKey,
   visualEffects,
@@ -737,7 +709,6 @@ function CapabilityMenu({
   visualEffects: boolean
   setVisualEffects(v: boolean): void
 }) {
-  const plan = usePlanMode(sessionKey)
   const permission = usePermissionMode(sessionKey)
   const router = usePilotRouter()
   return (
@@ -752,9 +723,6 @@ function CapabilityMenu({
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="chat-menu">
-        <CheckItem checked={plan.on} onCheckedChange={(v) => void plan.set(Boolean(v))}>
-          {t('webChat.planMode')}
-        </CheckItem>
         <CheckItem checked={router.enabled} onCheckedChange={(v) => void router.set(Boolean(v))}>
           {t('webChat.pilotRouter')}
         </CheckItem>
