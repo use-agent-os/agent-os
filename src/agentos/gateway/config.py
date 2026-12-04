@@ -326,8 +326,7 @@ class PermissionsConfig(BaseModel):
     The other three keys are kept so existing configs load. ``default_mode`` is read
     only when ``mode`` is unset (``off``/``on`` are Ask, ``bypass`` is Auto, ``full``
     is Bypass; ``off`` also keeps the turn under the sandbox when that is on).
-    ``owner_dm_mode`` is unset by default: your own direct message then follows
-    ``mode``, never above Auto.
+    ``owner_dm_mode`` is unset by default: your own direct message is then Ask.
 
     ``owner_dm_mode`` is the elevation of a turn you start in your own direct message
     (a channel entry's ``setup_approvers`` sender, see ``agentos.tools.authority.owner_dm``):

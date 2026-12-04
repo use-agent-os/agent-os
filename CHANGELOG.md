@@ -10,8 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **One permission mode: `ask`, `auto` or `bypass`.** `permissions.mode` is the
   one permission setting, and one table decides every tool call. Ask asks
   before every change; Auto (the default) runs ordinary work and asks about
-  commands that cannot be undone and secret files; Bypass asks about nothing
-  but moving money. AgentOS's own vault, keys and config are refused in every
+  commands that cannot be undone
+  ([the list](docs/approvals-and-permissions.md#what-auto-asks-about)), commands
+  on the shell warnlist and secret files; Bypass asks about nothing but moving
+  money. AgentOS's own vault, keys and config are refused in every
   mode. Set it in Settings › Approvals, with `agentos config set
   permissions.mode`, per run with `agentos agent --permissions`, per session
   with `/permissions`, and per job with `agentos cron add --mode`. Older config
@@ -36,9 +38,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **A new scheduled agent job runs at your mode.** An `agent_turn` job you
   create without `--mode` runs at your current mode, never above `auto` (it
   used to get no shell). What it asks about comes to your approval queue.
-- **Your own direct message follows the mode, never above `auto`.** By default
-  it no longer asks before ordinary commands; `permissions.owner_dm_mode =
-  "on"` keeps asking. `bypass` is refused from any chat.
+- **Your own direct message asks before every change by default.** It used to
+  ask only before warned commands. `permissions.owner_dm_mode = "bypass"`, or
+  `/permissions auto` in that chat, runs it at Auto. `bypass` is refused from
+  any chat.
+- **A scheduled job stored with `--elevated` now asks before a command that
+  cannot be undone.** That level is Auto now. It used to run `rm`, `git reset
+  --hard`, `git push --force` and `sudo` unasked; each now goes to your
+  approval queue and waits three minutes. With no answer the command does not
+  run and the run carries on without it. To keep such a job running unasked,
+  move it to Bypass from the console or CLI: `agentos cron update <id> --mode
+  bypass`.
+- **`--permissions off` and `restricted` are deprecated, not changed.** They
+  still give `agentos agent` no host shell (under the sandbox when it is on)
+  and now print a warning. They are not permission modes.
 - **A coding harness in a managed worktree follows your permission mode.**
   `[acp] owner_worktree_mode` is now unset by default and then follows the
   `permissions.mode` of the turn itself: under Auto and Bypass the harness

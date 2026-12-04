@@ -187,7 +187,7 @@ The most useful ones:
 | `/auto` | Restore automatic Pilot Router routing (clears the tier pin). |
 | `/goal [objective]` | Set a goal the agent keeps working on turn after turn until a judge model says it is done. `/goal` shows it; `/goal pause`, `resume` and `clear` control it; `--max-turns N` (default 20) and `--budget-tokens N` bound it. Gateway mode only; see [Session goals](sessions.md#session-goals). |
 | `/rollback [list \| diff <n> [path] \| <n> [path] --yes]` | List this session's file checkpoints (taken before file-changing tool calls), diff one against the workspace, or restore it (the whole workspace or one path; restoring needs `--yes` and snapshots the current state first, so it can be undone). Gateway and `--standalone` modes; channels may list and diff but not restore. See [File Checkpoints and Rollback](tools-and-sandbox.md#file-checkpoints-and-rollback). |
-| `/permissions [ask \| auto \| bypass \| default \| status]` | Show or set this session's [permission mode](approvals-and-permissions.md#permission-modes) (`/elevated` is the same command). `default` (or `reset`, or the older `off`) clears it so `permissions.mode` applies. The older words still work: `on`, `restricted` and `manual` mean `ask`, `full` means `bypass`. In a chat channel it works only in your own direct message with the bot (`ask`, `auto`, `default`, `status`; never `bypass`, never above `permissions.mode`) and is refused anywhere else; see [Your own direct message](approvals-and-permissions.md#your-own-direct-message). |
+| `/permissions [ask \| auto \| bypass \| default \| status]` | Show or set this session's [permission mode](approvals-and-permissions.md#permission-modes) (`/elevated` is the same command). `default` (or `reset`, or the older `off` / `restricted`) clears it so `permissions.mode` applies. The older words still work: `on` and `manual` mean `ask`, `full` means `bypass`. In a chat channel it works only in your own direct message with the bot (`ask`, `auto`, `default`, `status`; never `bypass`, never above `permissions.mode`) and is refused anywhere else; see [Your own direct message](approvals-and-permissions.md#your-own-direct-message). |
 | `/help` | List the commands available on the current surface. |
 | `/exit` / `/quit` | Leave the REPL. |
 
@@ -341,7 +341,7 @@ Useful automation flags:
 | `--max-provider-retries` | Bound transient provider retries. |
 | `--length-capped-continuations` | Bound automatic continuations after length-limited provider output. |
 | `--thinking` | Override reasoning level (off, minimal, low, medium, high, xhigh, adaptive). |
-| `--permissions` | [Permission mode](approvals-and-permissions.md#permission-modes) for this run: `ask`, `auto` or `bypass`. Defaults to `AGENTOS_AGENT_PERMISSIONS`, then `permissions.mode`. `restricted`, `on` and `off` are accepted as `ask`, `full` as `bypass`. `bypass` used to mean what is now `auto`; see [Migrating from the older settings](approvals-and-permissions.md#migrating-from-the-older-settings). |
+| `--permissions` | [Permission mode](approvals-and-permissions.md#permission-modes) for this run: `ask`, `auto` or `bypass`. Defaults to `AGENTOS_AGENT_PERMISSIONS`, then `permissions.mode`. `on` is accepted as `ask`, `full` as `bypass`. The older `off` and `restricted` are not modes: they still give the run no host shell (under the sandbox when it is on) and print a deprecation warning. `bypass` used to mean what is now `auto`; see [Migrating from the older settings](approvals-and-permissions.md#migrating-from-the-older-settings). |
 | `--transcript-path` | Write a JSONL transcript for automation. |
 | `--usage-path` | Write usage JSON. |
 | `--session-db-path` | Persist session replay across invocations. |
@@ -2300,7 +2300,7 @@ agentos sandbox reset
 - To change only the mode, set it directly, for example `agentos config set permissions.mode ask` (`ask`, `auto` or `bypass`). See [Permission modes](approvals-and-permissions.md#permission-modes).
 - Neither posture answers a skill signing prompt: a bundled skill command that signs with its hot-wallet key and moves funds always waits for you (see [Skill signing prompts](approvals-and-permissions.md#skill-signing-prompts)).
 - `agentos sandbox reset`: Resets sandbox posture to AgentOS defaults (the same as `agentos sandbox bypass`: host execution, `mode = "auto"`).
-- Your own direct message (a sender in a channel entry's `setup_approvers`) follows `permissions.mode`, never above `auto`. `agentos config set permissions.owner_dm_mode off` keeps it unattended like any other chat. See [Your own direct message](approvals-and-permissions.md#your-own-direct-message).
+- Your own direct message (a sender in a channel entry's `setup_approvers`) is Ask by default: every change asks in that chat. `agentos config set permissions.owner_dm_mode bypass` runs it at Auto, and `off` keeps it unattended like any other chat. See [Your own direct message](approvals-and-permissions.md#your-own-direct-message).
 
 Pass `--config <path>` to target an explicit configuration file. Changes require a gateway restart (`agentos gateway restart`) to apply to running processes.
 

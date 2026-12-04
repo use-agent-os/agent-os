@@ -4,7 +4,8 @@ End to end on the gateway's real turn path: a real ``TaskRuntime``, session stor
 RPC dispatcher and channel command registry, the real Telegram adapter (raw updates
 and button presses; only its HTTP calls are faked), the real approval queue and the
 real ``exec_command`` tool. The model is a scripted stand-in: on any message it runs
-``rm target.txt``, and on your press it retries with the approval id.
+its ``command`` (``rm target.txt``, which is on the warnlist, unless a test sets an
+ordinary one), and on your press it retries with the approval id.
 
 Only your own direct message may change its permissions or stop the asking for the
 session, never above the console's default; everywhere else ``/permissions`` is
@@ -74,6 +75,8 @@ from tests.test_gateway.test_owner_dm_runtime import (  # noqa: F401 - fixtures
 
 DM_KEY = f"agent:main:tg:direct:{OWNER}"
 ALLOW = "Allow for this session"
+#: A command the warnlist does not name: Ask asks about it, Auto runs it.
+ORDINARY = "touch made.txt"
 INACTIVE = "This prompt is no longer active."
 
 
@@ -96,7 +99,7 @@ def _fresh_chat_permissions():
 
 
 class _Model:
-    """The agent loop's part: run ``rm target.txt``, hand the result to the stream sink."""
+    """The agent loop's part: run ``command``, hand the result to the stream sink."""
 
     def __init__(self, manager: SessionManager, workspace: Path, config: Any) -> None:
         self.manager = manager
@@ -105,6 +108,8 @@ class _Model:
         self.results: list[dict[str, Any]] = []
         self.elevations: list[str | None] = []
         self.approval_id: str | None = None
+        #: What every turn runs. ``rm`` is on the warnlist; ``ORDINARY`` is not.
+        self.command = "rm target.txt"
 
     async def __call__(self, run: Any) -> None:
         # What boot.dispatch_task_runtime_turn builds for a channel turn.
@@ -116,7 +121,7 @@ class _Model:
         )
         ctx.task_id = run.task_id
         self.elevations.append(ctx.elevated)
-        arguments: dict[str, Any] = {"command": "rm target.txt"}
+        arguments: dict[str, Any] = {"command": self.command}
         if self.approval_id and run.message.strip() == "Approve":
             arguments["approval_id"] = self.approval_id
             self.approval_id = None
@@ -258,11 +263,21 @@ async def test_permissions_in_your_dm_sets_this_session(storage, tmp_path) -> No
         # Auto travels as the ``bypass`` elevation token.
         assert chat_permissions.session_mode(DM_KEY) == "bypass"
 
-        # Your next message runs the warned command without asking.
-        await _say(gw, _dm("delete target.txt"))
+        # Your next message runs an ordinary command without asking.
+        gw.model.command = ORDINARY
+        await _say(gw, _dm("make a file"))
         assert gw.model.elevations == ["bypass"]
         assert gw.model.results[0]["status"] == "ran", gw.model.results[0]
+        assert (gw.workspace / "made.txt").exists()
         assert gw.channel.buttons() == []
+
+        # A warned command still asks under Auto, and does not run.
+        gw.model.command = "rm target.txt"
+        gw.channel.enqueue(gw.channel.parse_incoming(_dm("delete target.txt")))
+        await _prompted(gw)
+        await _until(lambda: len(gw.model.results) == 2, "the asking turn")
+        assert gw.model.results[1]["status"] == "approval_required", gw.model.results[1]
+        assert (gw.workspace / "target.txt").exists()
 
         assert "no session mode" not in await _say(gw, _dm("/permissions"))
         reply = await _say(gw, _dm("/elevated off"))  # the CLI's alias, the CLI's words
@@ -495,6 +510,8 @@ def test_the_session_mode_goes_with_the_session() -> None:
 
 
 async def test_allow_for_this_session_stops_the_asking_until_reset(storage, tmp_path) -> None:
+    """The button sets the session to Auto: ordinary commands stop asking until
+    ``/reset``. A warned command still asks, as it does under Auto everywhere."""
     gw = await _gateway(storage, tmp_path)
     channel = gw.channel
     try:
@@ -515,23 +532,34 @@ async def test_allow_for_this_session_stops_the_asking_until_reset(storage, tmp_
         )
         assert chat_permissions.session_mode(DM_KEY) == "bypass"
 
-        # The rest of the session does not ask.
+        # For the rest of the session an ordinary command does not ask.
         (gw.workspace / "target.txt").write_text("x")
-        await _say(gw, _dm("delete it again"))
+        gw.model.command = ORDINARY
+        await _say(gw, _dm("make a file"))
         await _until(lambda: len(gw.model.results) == 3, "the third turn")
         assert gw.model.results[2]["status"] == "ran"
+        assert (gw.workspace / "made.txt").exists()
         assert len(channel.buttons()) == 1
         # Both turns' "Done." replies land after their results: wait for them, or
         # ``_say("/reset")`` below can read a late "Done." instead of the reset's reply.
         await _until(lambda: _replies(channel, "Done.") == 2, "both turns' replies")
 
-        # /reset starts over: the next warned command asks again.
+        # The session is Auto, not Bypass: a warned command still asks.
+        gw.model.command = "rm target.txt"
+        channel.enqueue(channel.parse_incoming(_dm("delete it again")))
+        await _prompted(gw, 2)
+        await _until(lambda: len(gw.model.results) == 4, "the asking turn")
+        assert gw.model.results[3]["status"] == "approval_required"
+        assert (gw.workspace / "target.txt").exists()
+
+        # /reset starts over: the next ordinary command asks again.
         assert "reset" in (await _say(gw, _dm("/reset"))).lower()
         assert chat_permissions.session_mode(DM_KEY) is None
-        (gw.workspace / "target.txt").write_text("x")
+        (gw.workspace / "made.txt").unlink()
+        gw.model.command = ORDINARY
         channel.enqueue(channel.parse_incoming(_dm("and again")))
-        await _prompted(gw, 2)
-        assert (gw.workspace / "target.txt").exists()
+        await _prompted(gw, 3)
+        assert not (gw.workspace / "made.txt").exists()
     finally:
         await _stop(gw)
 
@@ -696,7 +724,8 @@ async def test_a_console_reset_forgets_the_chat_grant(storage, tmp_path) -> None
     try:
         await _say(gw, _dm("/permissions auto"))
         assert chat_permissions.session_mode(DM_KEY) == "bypass"
-        assert await _say(gw, _dm("delete target.txt")) == "Done."
+        gw.model.command = ORDINARY  # Auto runs it unasked
+        assert await _say(gw, _dm("make a file")) == "Done."
         approval_id = _prompt_in_dm()
         # The default access is a control connection: the console or the CLI.
         ctx = RpcContext(conn_id="console", session_manager=gw.manager, task_runtime=gw.runtime)

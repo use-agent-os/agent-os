@@ -21,9 +21,11 @@ from agentos.gateway.agent_surface import AgentSurface
 from agentos.gateway.approval_queue import get_approval_queue, reset_approval_queue
 from agentos.gateway.routing import (
     build_api_route_envelope,
+    build_cron_route_envelope,
     build_web_route_envelope,
     tool_context_from_envelope,
 )
+from agentos.permission_modes import is_irreversible_command
 from agentos.sandbox.config import SandboxSettings
 from agentos.sandbox.integration import configure_runtime, reset_runtime
 from agentos.sandbox.intent_cache import reset_intent_cache
@@ -138,17 +140,32 @@ def _add_file(path: Path, body: str = "patched") -> str:
 # ── Auto: ordinary work runs, what cannot be undone asks ─────────────────────
 
 
-async def test_auto_runs_a_warned_but_reversible_command_without_asking(
-    layout: dict[str, Path],
+@pytest.mark.parametrize("command", ["rm old.log", "touch rm.marker"])
+async def test_auto_asks_before_a_warned_command_and_bypass_runs_it(
+    layout: dict[str, Path], command: str
 ) -> None:
+    """Everything on the warnlist asks under Auto, whether or not it can be undone.
+
+    ``touch rm.marker`` is on this warnlist only by its spelling: no irreversible
+    pattern names it, so the warnlist alone is why Auto asks.
+    """
     ws = layout["workspace"]
-    assert shell_policy.get_policy().check("rm old.log").needs_approval
+    assert shell_policy.get_policy().check(command).needs_approval
+    assert is_irreversible_command(command) is (command == "rm old.log")
 
     with _as(AUTO, ws):
-        out = await shell.exec_command("rm old.log", workdir=str(ws))
+        out = await shell.exec_command(command, workdir=str(ws))
 
-    assert _status(out) is None, out
-    assert not (ws / "old.log").exists()
+    assert _asked(out), out
+    assert (ws / "old.log").exists() and not (ws / "rm.marker").exists()
+    assert [row["params"]["command"] for row in _pending()] == [command]
+
+    reset_approval_queue()
+    with _as(BYPASS, ws):
+        ran = await shell.exec_command(command, workdir=str(ws))
+
+    assert _status(ran) is None, ran
+    assert (ws / "rm.marker").exists() or not (ws / "old.log").exists()
     assert _pending() == []
 
 
@@ -542,3 +559,95 @@ async def test_an_explicit_workspace_strict_setting_wins_for_both(
     )
 
     assert owner.workspace_strict is strict and api.workspace_strict is strict
+
+
+# ── A scheduled job nobody is watching ───────────────────────────────────────
+
+
+def _job_turn(workspace: Path, mode: str | None) -> ToolContext:
+    """The tool context the gateway builds for a run of a stored ``agent_turn`` job."""
+    from agentos.scheduler.payloads import make_agent_turn_payload
+    from agentos.scheduler.types import CronJob, DeliveryConfig, SessionTarget
+
+    job = CronJob(
+        id="nightly",
+        name="Nightly cleanup",
+        handler_key="agent_run",
+        payload=make_agent_turn_payload("clean the build folder", "main"),
+        session_target=SessionTarget.ISOLATED,
+        tool_policy={"elevated": mode} if mode else {},
+        delivery=DeliveryConfig(best_effort=True),
+    )
+    envelope = build_cron_route_envelope(job, session_key="agent:main:cron:nightly")
+    return _routed(envelope, workspace)
+
+
+@contextmanager
+def _running(ctx: ToolContext) -> Iterator[ToolContext]:
+    token = current_tool_context.set(ctx)
+    elevate = shell._elevate_current_call.set(False)
+    try:
+        yield ctx
+    finally:
+        shell._elevate_current_call.reset(elevate)
+        current_tool_context.reset(token)
+
+
+@pytest.mark.parametrize("command", ["rm -rf build", "git reset --hard HEAD~1"])
+async def test_a_job_stored_as_auto_waits_for_you_and_then_goes_on_without_the_command(
+    layout: dict[str, Path], monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """A job saved with ``elevated = "bypass"`` (Auto) that nobody answers.
+
+    Before the three modes that token ran every command unasked. Now a command
+    that cannot be undone asks: the request goes to the approval queue, the
+    call waits for an answer, and with none it comes back ``approval_pending``
+    with nothing run. The turn goes on from there; the request stays in the
+    queue, and answering it later does not start the command by itself.
+    """
+    ws = layout["workspace"]
+    monkeypatch.setattr(shell, "_APPROVAL_RETRY_WAIT_SECONDS", 0.05)
+    ctx = _job_turn(ws, AUTO)
+    assert ctx.caller_kind is CallerKind.CRON and ctx.elevated == AUTO
+
+    with _running(ctx):
+        out = await shell.exec_command(command, workdir=str(ws))
+
+    assert _status(out) == "approval_pending", out
+    assert (ws / "build").is_dir(), "the command must not have run"
+    pending = _pending()
+    assert [row["params"]["command"] for row in pending] == [command]
+
+    # Asked again with the same approval, still unanswered: it waits and
+    # reports pending again. It never runs on a timeout.
+    with _running(ctx):
+        again = await shell.exec_command(
+            command, workdir=str(ws), approval_id=json.loads(out)["approval_id"]
+        )
+    assert _status(again) == "approval_pending", again
+    assert (ws / "build").is_dir()
+
+
+async def test_a_job_stored_as_auto_still_runs_ordinary_commands_unasked(
+    layout: dict[str, Path],
+) -> None:
+    ws = layout["workspace"]
+    with _running(_job_turn(ws, AUTO)):
+        out = await shell.exec_command("mkdir -p out && touch out/report.txt", workdir=str(ws))
+    assert _status(out) is None, out
+    assert (ws / "out" / "report.txt").exists() and _pending() == []
+
+
+async def test_a_job_with_no_mode_is_refused_what_it_would_have_to_ask_about(
+    layout: dict[str, Path],
+) -> None:
+    """No mode, nobody to ask: the command is refused, not queued."""
+    ws = layout["workspace"]
+    with _running(_job_turn(ws, None)):
+        try:
+            out = await shell.exec_command("rm -rf build", workdir=str(ws))
+        except ToolError as exc:
+            out = str(exc)
+    assert (ws / "build").is_dir()
+    assert _pending() == []
+    assert "requires human approval, but this run is unattended" in out

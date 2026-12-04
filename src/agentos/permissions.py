@@ -6,7 +6,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from agentos.permission_modes import PermissionMode, configured_mode, elevation_for_mode
+from agentos.permission_modes import configured_mode, elevation_for_mode
 
 ELEVATED_PERMISSION_MODES = frozenset({"on", "bypass", "full"})
 PERMISSION_MODES = frozenset({"off", *ELEVATED_PERMISSION_MODES})
@@ -383,11 +383,13 @@ def configured_cron_default_elevated(config: Any) -> str | None:
 def configured_owner_dm_mode(config: Any) -> str | None:
     """The elevation of a turn you start in your own direct message, or None when off.
 
-    Unset (the default), it follows ``permissions.mode`` and never runs above Auto:
-    Ask asks in the chat with buttons, Auto and Bypass both run as Auto. An explicit
-    ``owner_dm_mode`` from an older config is honoured, ``"off"`` included. A missing
-    config or ``permissions`` section reads as off: this widens a chat turn, so it
-    fails closed.
+    Unset (the default), it is Ask whatever ``permissions.mode`` says: each change
+    asks in the chat with Approve / Deny buttons. A chat account is easier to take
+    over than the console, so running unasked there is something you turn on:
+    ``owner_dm_mode = "bypass"`` is Auto (never above it). ``"on"`` is Ask and
+    ``"off"`` treats your direct message like any other sender's. A missing config
+    or ``permissions`` section reads as off: this widens a chat turn, so it fails
+    closed.
     """
     permissions = getattr(config, "permissions", None)
     if permissions is None:
@@ -396,6 +398,6 @@ def configured_owner_dm_mode(config: Any) -> str | None:
     if raw is None:
         if not hasattr(permissions, "owner_dm_mode"):
             return None
-        return "on" if configured_mode(permissions) is PermissionMode.ASK else "bypass"
+        return "on"
     mode = str(raw).strip().lower()
     return mode if mode in OWNER_DM_ELEVATED_MODES else None

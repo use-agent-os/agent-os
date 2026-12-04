@@ -238,13 +238,19 @@ def exec_env(monkeypatch: pytest.MonkeyPatch):
     reset_runtime()
 
 
-async def _warned_command(ctx: ToolContext) -> Any:
-    """A warnlisted command, classed the way ``exec_command`` classes it for *ctx*."""
-    command = "rm dummy-target.txt"
-    warned = SimpleNamespace(needs_approval=True, reason="command requires approval")
+async def _warned_command(ctx: ToolContext, *, warned: bool = True) -> Any:
+    """A warnlisted command, classed the way ``exec_command`` classes it for *ctx*.
+
+    ``warned=False``: an ordinary command the warnlist does not name. Only the
+    approval gate is called; nothing is run.
+    """
+    command = "rm dummy-target.txt" if warned else "touch dummy-target.txt"
+    verdict = SimpleNamespace(
+        needs_approval=warned, reason="command requires approval" if warned else ""
+    )
     token = current_tool_context.set(ctx)
     try:
-        action, warning = shell._command_action(command, warned)
+        action, warning = shell._command_action(command, verdict)
         return await shell._check_exec_approval(
             "exec_command", command, None, warning, None, False, action=action
         )
@@ -454,9 +460,11 @@ async def test_with_the_sandbox_on_a_job_from_your_dm_cannot_be_elevated(
         await _add_team_job(_your_dm("bypass"), tool_policy={"elevated": "bypass"})
 
 
-async def test_under_bypass_a_job_from_your_dm_may_skip_prompts_like_your_dm(
+async def test_under_auto_a_job_from_your_dm_asks_before_a_warned_command_like_your_dm(
     sched, monkeypatch, exec_env
 ) -> None:
+    """``owner_dm_mode = "bypass"`` is Auto: the job runs ordinary commands unasked
+    and asks its owner, through the queue, before one on the warnlist."""
     _set_mode(monkeypatch, "bypass")
     added = await _add_team_job(
         _your_dm("bypass"), tool_policy={"delegation": True, "elevated": "bypass"}
@@ -467,9 +475,18 @@ async def test_under_bypass_a_job_from_your_dm_may_skip_prompts_like_your_dm(
     run = _run_ctx(job, mode="bypass")
     assert run.elevated == "bypass"
     assert _offered(run, "exec_command")
-    # The same as your DM itself does under bypass: no prompt.
-    assert await _warned_command(run) is None
+    # The same as your DM itself does under Auto: an ordinary command, no prompt.
+    assert await _warned_command(run, warned=False) is None
     assert exec_env.list_pending("exec") == []
+    # A warned one goes to the queue and waits for you; unanswered, it does not run.
+    monkeypatch.setattr(shell, "_APPROVAL_RETRY_WAIT_SECONDS", 0.05)
+    shell._elevate_current_call.set(False)
+    asked = await _warned_command(run)
+    assert asked is not None and asked["status"] == "approval_pending"
+    assert shell._elevate_current_call.get() is False
+    assert [row["params"]["command"] for row in exec_env.list_pending("exec")] == [
+        "rm dummy-target.txt"
+    ]
 
 
 @pytest.fixture

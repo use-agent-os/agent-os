@@ -121,8 +121,6 @@ _PUBLIC_ALIASES: dict[str, PermissionMode] = {
     "ask": PermissionMode.ASK,
     "manual": PermissionMode.ASK,
     "on": PermissionMode.ASK,
-    "off": PermissionMode.ASK,
-    "restricted": PermissionMode.ASK,
     "auto": PermissionMode.AUTO,
     "bypass": PermissionMode.BYPASS,
     "full": PermissionMode.BYPASS,
@@ -151,7 +149,10 @@ def parse_mode(value: Any) -> PermissionMode:
     """A mode as an owner writes it (config ``permissions.mode``, CLI, slash command).
 
     Accepts the three public names and the spellings people already type:
-    ``on``/``off``/``restricted``/``manual`` are Ask and ``full`` is Bypass.
+    ``on``/``manual`` are Ask and ``full`` is Bypass. ``off`` and
+    ``restricted`` are refused: they never named a mode, they named the
+    sandboxed posture (no host shell), and each surface that still takes them
+    says what they do there (``agentos agent --permissions``, ``/permissions``).
     """
     text = str(value if value is not None else "").strip().lower()
     mode = _PUBLIC_ALIASES.get(text)
@@ -208,7 +209,15 @@ def configured_mode(permissions: Any) -> PermissionMode:
 # --- classifying shell commands --------------------------------------------
 
 #: Commands the owner cannot take back with an undo or a reinstall. Auto asks
-#: for these; everything else on the shell warnlist is an ordinary command.
+#: for these, and for everything on the shell warnlist (see
+#: :func:`classify_command`). A pattern here is what keeps a command asked
+#: about when the warnlist is replaced (``AGENTOS_SAFE_BIN_WARN``) or empty
+#: (Windows).
+#:
+#: Not here on purpose: a plain ``git push`` (a new commit on a remote is
+#: reverted with another), and ``> file`` (the file tools overwrite a file in
+#: Auto without asking, so asking for the shell spelling would only move the
+#: write to the other tool).
 _IRREVERSIBLE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
     re.compile(pattern)
     for pattern in (
@@ -234,6 +243,38 @@ _IRREVERSIBLE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
         r"\bcrontab\s+-r\b",
         # Running whatever a download or a pipe hands over.
         r"\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b",
+        r"\b(?:curl|wget)\b.*(?:&&|;)\s*(?:sudo\s+)?(?:(?:ba|z|da|k)?sh|python3?|node|perl|ruby)\b",
+        # Deleting a file at all: ``rm x`` as a command of its own (not ``git
+        # rm``, ``docker run --rm``, ``npm run rm-cache``).
+        r"(?:^|[;&|(]|\bthen\b|\bdo\b)\s*(?:\S*/)?(?:rm|unlink|srm)\s+\S",
+        # Disks and filesystems.
+        r"\bdd\b.*\bof=",
+        r"\bmkfs(?:\.\w+)?\b",
+        r"\bwipefs\b",
+        r"\bdiskutil\s+(?:erase\w*|reformat|partitionDisk|secureErase|apfs\s+delete\w*)\b",
+        # Infrastructure, containers and clusters.
+        r"\b(?:terraform|tofu|pulumi|cdk)\b.*\bdestroy\b",
+        r"\bkubectl\b.*\bdelete\b",
+        r"\bhelm\s+(?:uninstall|delete)\b",
+        r"\bdocker\b.*\bprune\b",
+        r"\bdocker\s+volume\s+rm\b",
+        r"\bdocker(?:\s+compose|-compose)\b.*\bdown\b.*(?:\s-v\b|--volumes\b)",
+        r"\b(?:aws|gcloud|az|doctl|flyctl|fly|heroku|vercel|supabase)\b"
+        r".*\s(?:delete[\w-]*|destroy|rm|rb|remove[\w-]*|terminate[\w-]*|purge[\w-]*)\b",
+        r"\bgh\s+(?:repo|release)\s+delete\b",
+        # A copy that deletes what the source does not have.
+        r"\brsync\b.*\s--(?:del\b|delete|remove-source-files)",
+        # SQL that removes rows or columns.
+        r"(?i)\bDELETE\s+FROM\b",
+        r"(?i)\bDROP\s+(?:COLUMN|USER|ROLE|TABLESPACE)\b",
+        # Publishing: a released version cannot be taken back.
+        r"\b(?:npm|pnpm|yarn|bun|cargo|uv|poetry|flit|hatch)\s+publish\b",
+        r"\btwine\s+upload\b",
+        r"\bgem\s+push\b",
+        # Sending funds from a command line.
+        r"\bcast\s+(?:send|publish)\b",
+        r"\b(?:solana|spl-token)\s+transfer\b",
+        r"\bbitcoin-cli\b.*\bsend\w*",
     )
 )
 
@@ -282,7 +323,11 @@ _UNSAFE_SHELL_CHARS = frozenset(";&<>`$(){}\n\r")
 def _segment_is_read_only(tokens: list[str]) -> bool:
     if not tokens:
         return False
-    program = tokens[0].rsplit("/", 1)[-1]
+    program = tokens[0]
+    if "/" in program or "\\" in program:
+        # ``./cat``, ``/tmp/evil/ls``: a path names a file, not the program we
+        # know. Only a bare name, which the shell finds on PATH, is trusted.
+        return False
     if program == "git":
         if len(tokens) < 2 or tokens[1] not in _READ_ONLY_GIT:
             # Options before the subcommand (``git -c alias.x=!cmd x``) are not read.
@@ -295,7 +340,12 @@ def _segment_is_read_only(tokens: list[str]) -> bool:
             return False
         if program == "sort" and token.startswith("-"):
             # ``sort -o out`` writes, also inside a cluster (``-ro``) or spelled out.
-            if token.startswith("--output") or (not token.startswith("--") and "o" in token):
+            # GNU long options may be abbreviated: ``--o=out``, ``--compress-prog=sh``
+            # (which runs a program) and ``--co`` all reach the same two options.
+            if token.startswith("--"):
+                if token.startswith(("--o", "--co")):
+                    return False
+            elif "o" in token:
                 return False
         if program == "tail" and token.startswith("-") and (
             token.startswith("--follow") or (not token.startswith("--") and "f" in token.lower())
@@ -303,6 +353,31 @@ def _segment_is_read_only(tokens: list[str]) -> bool:
             # ``tail -f`` never ends.
             return False
     return True
+
+
+def _has_quoted_pipe(text: str) -> bool:
+    """Whether a ``|`` in *text* is quoted or escaped: an argument, not a pipe.
+
+    Splitting drops the quotes, so ``sort a '|' cat -o out`` would read as two
+    harmless commands when it is one ``sort`` that writes ``out``.
+    """
+    quote = ""
+    escaped = False
+    for ch in text:
+        if escaped:
+            if ch == "|":
+                return True
+            escaped = False
+        elif ch == "\\" and quote != "'":
+            escaped = True
+        elif quote:
+            if ch == quote:
+                quote = ""
+            elif ch == "|":
+                return True
+        elif ch in "'\"":
+            quote = ch
+    return False
 
 
 def is_read_only_command(command: str) -> bool:
@@ -313,6 +388,8 @@ def is_read_only_command(command: str) -> bool:
     """
     text = command.strip()
     if not text or any(ch in _UNSAFE_SHELL_CHARS for ch in text):
+        return False
+    if _has_quoted_pipe(text):
         return False
     try:
         tokens = shlex.split(text, posix=True)
@@ -343,13 +420,15 @@ def classify_command(
     """The action class of a shell command.
 
     *warned* is the shell warnlist's verdict (``rm``, ``pip install``, ...).
-    For a turn the owner did not start (``mode=None``) every warned command
-    counts as irreversible, as it always did there; for the owner only the
-    truly irreversible ones do, and the rest are ordinary commands.
+    A warned command is asked about in every mode but Bypass, like the ones
+    :data:`_IRREVERSIBLE_PATTERNS` names: the warnlist is the owner's own list
+    of what to be asked about (``AGENTOS_SAFE_BIN_WARN``). *mode* does not
+    change the class; the table (:func:`decide`) is where the mode counts.
     """
+    del mode
     if secret:
         return ActionClass.SECRET
-    if is_irreversible_command(command) or (warned and mode is None):
+    if warned or is_irreversible_command(command):
         return ActionClass.IRREVERSIBLE
     if not warned and is_read_only_command(command):
         return ActionClass.READ

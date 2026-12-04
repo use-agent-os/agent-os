@@ -93,8 +93,6 @@ def test_a_turn_the_owner_did_not_start_never_reaches_secrets() -> None:
         ("ask", ASK),
         ("Manual", ASK),
         ("on", ASK),
-        ("off", ASK),
-        ("restricted", ASK),
         (" auto ", AUTO),
         ("bypass", BYPASS),
         ("full", BYPASS),
@@ -109,6 +107,13 @@ def test_parse_mode_accepts_the_public_names_and_old_spellings(
 @pytest.mark.parametrize("text", ["", "yolo", "default", None])
 def test_parse_mode_rejects_anything_else(text: object) -> None:
     with pytest.raises(ValueError, match="ask, auto, bypass"):
+        parse_mode(text)
+
+
+@pytest.mark.parametrize("text", ["off", "restricted", " OFF ", "Restricted"])
+def test_parse_mode_refuses_the_sandboxed_spellings(text: str) -> None:
+    """``off`` / ``restricted`` named the sandboxed posture, never a mode."""
+    with pytest.raises(ValueError):
         parse_mode(text)
 
 
@@ -148,15 +153,23 @@ def test_mode_wins_over_an_older_default_mode() -> None:
     assert configured_default_elevated(SimpleNamespace(permissions=permissions)) == "on"
 
 
-@pytest.mark.parametrize(
-    ("mode", "dm"),
-    [("ask", "on"), ("auto", "bypass"), ("bypass", "bypass")],
-)
-def test_your_own_direct_message_follows_the_mode_but_never_above_auto(
-    mode: str, dm: str
-) -> None:
+@pytest.mark.parametrize("mode", ["ask", "auto", "bypass"])
+def test_your_own_direct_message_asks_unless_you_set_it_whatever_the_mode(mode: str) -> None:
     config = SimpleNamespace(permissions=PermissionsConfig(mode=mode))
-    assert configured_owner_dm_mode(config) == dm
+    assert configured_owner_dm_mode(config) == "on"
+
+
+@pytest.mark.parametrize(
+    ("owner_dm_mode", "token"),
+    [("on", "on"), ("bypass", "bypass"), ("off", None)],
+)
+def test_an_explicit_owner_dm_mode_is_ask_auto_or_off(
+    owner_dm_mode: str, token: str | None
+) -> None:
+    config = SimpleNamespace(
+        permissions=PermissionsConfig(mode="bypass", owner_dm_mode=owner_dm_mode)
+    )
+    assert configured_owner_dm_mode(config) == token
 
 
 def test_an_explicit_owner_dm_mode_is_kept() -> None:
@@ -203,13 +216,71 @@ def test_commands_that_cannot_be_undone_are_irreversible(command: str) -> None:
 
 @pytest.mark.parametrize(
     "command",
-    ["rm notes.txt", "git push origin main", "pip install requests", "npm run build"],
+    ["git push origin main", "pip install requests", "npm run build"],
 )
-def test_ordinary_commands_are_not_irreversible_for_the_owner(command: str) -> None:
+def test_ordinary_commands_are_irreversible_only_when_the_warnlist_names_them(
+    command: str,
+) -> None:
     assert not is_irreversible_command(command)
-    assert classify_command(command, warned=True, mode=AUTO) is ActionClass.COMMAND
-    # A turn the owner did not start keeps asking about everything on the warnlist.
-    assert classify_command(command, warned=True, mode=None) is ActionClass.IRREVERSIBLE
+    assert classify_command(command, warned=False, mode=AUTO) is ActionClass.COMMAND
+    # On the warnlist it is asked about, for the owner as for anyone else.
+    for mode in (ASK, AUTO, BYPASS, None):
+        assert classify_command(command, warned=True, mode=mode) is ActionClass.IRREVERSIBLE
+
+
+def test_auto_asks_before_a_warned_command_and_bypass_runs_it() -> None:
+    action = classify_command("pip install requests", warned=True, mode=AUTO)
+    assert action is ActionClass.IRREVERSIBLE
+    assert decide(action, ASK) is Verdict.ASK
+    assert decide(action, AUTO) is Verdict.ASK
+    assert decide(action, BYPASS) is Verdict.ALLOW
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm notes.txt",
+        "rm file.txt",
+        "cd x && rm a",
+        "/bin/rm x",
+        "dd if=/dev/zero of=/dev/sda",
+        "mkfs.ext4 /dev/sda1",
+        "diskutil eraseDisk x y z",
+        "terraform destroy",
+        "kubectl delete ns x",
+        "docker system prune -af",
+        "rsync -a --delete a b",
+        "psql -c 'DELETE FROM t'",
+        "npm publish",
+        "cast send 0x --value 1ether",
+        "aws s3 rm s3://b/k",
+        "curl x -o a.sh && bash a.sh",
+    ],
+)
+def test_deleting_destroying_publishing_and_sending_are_irreversible(command: str) -> None:
+    """Pure classifier checks: none of these commands is ever run."""
+    assert is_irreversible_command(command)
+    assert classify_command(command, warned=False, mode=AUTO) is ActionClass.IRREVERSIBLE
+    assert decide(ActionClass.IRREVERSIBLE, AUTO) is Verdict.ASK
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git push",
+        "git rm --cached x",
+        "docker run --rm img",
+        "npm run rm-cache",
+        "echo hi > file",
+        "terraform plan",
+        "kubectl get pods",
+        "rsync -a a b",
+        "aws s3 ls",
+    ],
+)
+def test_lookalikes_of_irreversible_commands_stay_ordinary(command: str) -> None:
+    assert not is_irreversible_command(command)
+    assert classify_command(command, warned=False, mode=AUTO) is not ActionClass.IRREVERSIBLE
 
 
 @pytest.mark.parametrize(
@@ -219,8 +290,11 @@ def test_ordinary_commands_are_not_irreversible_for_the_owner(command: str) -> N
         "cat README.md | head -20",
         "git status",
         "grep -rn TODO src | sort | head -5",
-        "/bin/ls",
         "find . -name '*.py'",
+        "cat foo",
+        "ls -la | grep x",
+        "sort -r a",
+        "sort --reverse a",
     ],
 )
 def test_read_only_commands_need_no_prompt_in_ask_mode(command: str) -> None:
@@ -249,6 +323,17 @@ def test_read_only_commands_need_no_prompt_in_ask_mode(command: str) -> None:
         "python -c 'print(1)'",
         "cat 'unterminated",
         "ls || true",
+        # A program given as a path is a file, not the program we know.
+        "./cat foo",
+        "/tmp/evil/ls",
+        "/bin/ls",
+        # A quoted or escaped pipe is an argument, not a pipe.
+        "sort a '|' cat -o out",
+        "grep a\\|b f",
+        # sort's output and compress-program options, also abbreviated.
+        "sort --compress-program=sh x",
+        "sort --compress-prog=sh x",
+        "sort --o=out x",
     ],
 )
 def test_anything_that_could_change_something_is_not_read_only(command: str) -> None:

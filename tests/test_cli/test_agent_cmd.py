@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
+from agentos.cli import agent_cmd
 from agentos.cli.agent_cmd import (
     AgentRunResult,
     _to_benchmark_transcript,
@@ -1110,3 +1111,155 @@ def test_top_level_agent_command_rejects_invalid_length_capped_continuations() -
     assert "Invalid value" in output
     assert "--length-capped-continuations" in output
     assert "x>=1" in output
+
+
+# ── ``--permissions off`` / ``restricted``: the sandboxed posture, not a mode ──
+
+
+@pytest.fixture
+def _sandboxed_spelling_not_yet_warned(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The deprecation warning is printed once per process: start each test unwarned."""
+    monkeypatch.setattr(agent_cmd, "_sandboxed_spelling_warned", False)
+    monkeypatch.delenv("AGENTOS_AGENT_PERMISSIONS", raising=False)
+
+
+@pytest.mark.parametrize("spelling", ["off", "restricted", " OFF ", "Restricted"])
+def test_permissions_off_and_restricted_resolve_to_the_sandboxed_profile(
+    _sandboxed_spelling_not_yet_warned: None,
+    capsys: pytest.CaptureFixture[str],
+    spelling: str,
+) -> None:
+    # Whatever the config's mode is: the flag chose the sandboxed posture.
+    config = GatewayConfig(permissions=PermissionsConfig(mode="bypass"))
+
+    profile = agent_cmd._resolve_permissions_profile(spelling, config)
+
+    assert profile == agent_cmd.SANDBOXED_PROFILE == "restricted"
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "--permissions" in captured.err
+    assert repr(spelling.strip().lower()) in captured.err
+    assert "deprecated" in captured.err
+    assert "ask, auto and bypass" in captured.err
+
+
+@pytest.mark.parametrize("spelling", ["off", "restricted"])
+def test_the_permissions_environment_variable_off_resolves_to_the_sandboxed_profile(
+    _sandboxed_spelling_not_yet_warned: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    spelling: str,
+) -> None:
+    monkeypatch.setenv("AGENTOS_AGENT_PERMISSIONS", spelling)
+
+    profile = agent_cmd._resolve_permissions_profile(None, GatewayConfig())
+
+    assert profile == agent_cmd.SANDBOXED_PROFILE
+    err = capsys.readouterr().err
+    assert "AGENTOS_AGENT_PERMISSIONS" in err and "deprecated" in err
+
+
+def test_the_permissions_flag_wins_over_a_sandboxed_environment_variable(
+    _sandboxed_spelling_not_yet_warned: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("AGENTOS_AGENT_PERMISSIONS", "off")
+
+    assert agent_cmd._resolve_permissions_profile("auto", GatewayConfig()) == "auto"
+    assert capsys.readouterr().err == ""
+
+
+def test_the_sandboxed_spelling_warns_only_once(
+    _sandboxed_spelling_not_yet_warned: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for spelling in ("off", "restricted", "off"):
+        assert agent_cmd._resolve_permissions_profile(spelling) == agent_cmd.SANDBOXED_PROFILE
+
+    assert capsys.readouterr().err.count("deprecated") == 1
+
+
+def test_the_real_modes_resolve_without_a_warning(
+    _sandboxed_spelling_not_yet_warned: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    resolved = [
+        agent_cmd._resolve_permissions_profile(name) for name in ("ask", "on", "auto", "bypass")
+    ]
+
+    assert resolved == ["ask", "ask", "auto", "bypass"]
+    assert capsys.readouterr().err == ""
+
+
+async def _interactive_run_elevation(monkeypatch: pytest.MonkeyPatch, **kwargs: Any) -> str | None:
+    """The elevation an interactive one-shot run hands its tools.
+
+    Interactive, because an unattended run is never elevated whatever it asks for.
+    """
+    captured: dict[str, Any] = {}
+
+    class FakeTurnRunner:
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        async def run(self, message: str, session_key: str, **run_kwargs: Any):
+            captured["tool_context"] = run_kwargs.get("tool_context")
+            yield DoneEvent(text="ok", model=run_kwargs.get("model") or "")
+
+    async def fake_build_services(*, config: GatewayConfig, **_kwargs: Any) -> _FakeServices:
+        return _FakeServices(config)
+
+    monkeypatch.setattr("agentos.engine.runtime.TurnRunner", FakeTurnRunner)
+    monkeypatch.setattr("agentos.gateway.build_services", fake_build_services)
+
+    await run_agent_once(message="hello", agent_id="main", unattended=False, **kwargs)
+
+    elevated: str | None = captured["tool_context"].elevated
+    return elevated
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("spelling", ["off", "restricted"])
+async def test_an_interactive_run_with_permissions_off_or_restricted_is_not_elevated(
+    _sandboxed_spelling_not_yet_warned: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    spelling: str,
+) -> None:
+    """No elevation is no host shell. Read as Ask, the run would move onto the host."""
+    config = GatewayConfig(permissions=PermissionsConfig(mode="bypass"))
+
+    elevated = await _interactive_run_elevation(monkeypatch, config=config, permissions=spelling)
+
+    assert elevated is None
+    assert "deprecated" in capsys.readouterr().err
+
+
+@pytest.mark.asyncio
+async def test_an_interactive_run_with_the_environment_variable_off_is_not_elevated(
+    _sandboxed_spelling_not_yet_warned: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("AGENTOS_AGENT_PERMISSIONS", "off")
+    config = GatewayConfig(permissions=PermissionsConfig(mode="bypass"))
+
+    assert await _interactive_run_elevation(monkeypatch, config=config) is None
+    assert "AGENTOS_AGENT_PERMISSIONS" in capsys.readouterr().err
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "token"), [("ask", "on"), ("on", "on"), ("auto", "bypass"), ("bypass", "full")]
+)
+async def test_an_interactive_run_with_a_real_mode_gets_that_modes_elevation(
+    _sandboxed_spelling_not_yet_warned: None,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    token: str,
+) -> None:
+    """The twin of the sandboxed spellings: ``ask`` is a mode and does elevate."""
+    elevated = await _interactive_run_elevation(
+        monkeypatch, config=GatewayConfig(), permissions=name
+    )
+
+    assert elevated == token

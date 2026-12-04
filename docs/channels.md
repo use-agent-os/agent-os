@@ -174,11 +174,11 @@ or remove ids.
 
 A direct message from a sender listed in the channel entry's `setup_approvers`
 (below) is your own, the way the console is: on Telegram, Slack and Discord it
-follows your [permission mode](approvals-and-permissions.md#permission-modes)
-(`permissions.mode`), never above `auto`: in `auto` (the default) ordinary work
-runs, and a command that cannot be undone or a secret file asks with
-**Approve** / **Deny** buttons in that chat instead of failing as unattended; in
-`ask` every change asks there. Also, `agents_list`, `subagents` and coding agents work there. Anyone
+runs at the [permission mode](approvals-and-permissions.md#permission-modes)
+`ask` by default: every change asks with **Approve** / **Deny** buttons in that
+chat instead of failing as unattended. With `permissions.owner_dm_mode =
+"bypass"` it runs at `auto`: ordinary work runs, and a command that cannot be
+undone or a secret file asks there. Also, `agents_list`, `subagents` and coding agents work there. Anyone
 else's direct message, a group message (yours included), a Slack multi-person DM
 or Slack Connect sender from another workspace, a Telegram edit, a Discord group
 DM, a debounce batch that merged two senders, email, and a turn the gateway

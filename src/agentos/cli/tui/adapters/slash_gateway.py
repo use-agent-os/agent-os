@@ -839,7 +839,7 @@ async def _handle_elevated_command(
         return
 
     mode: PermissionMode | None
-    if arg in {"default", "reset", "off"}:
+    if arg in {"default", "reset", "off", "restricted"}:
         # ``off`` cleared the session's mode before the three modes; it still does.
         mode = None
     else:

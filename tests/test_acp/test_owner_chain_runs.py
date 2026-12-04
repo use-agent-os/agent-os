@@ -113,8 +113,23 @@ def _add_file_patch(path: Path) -> str:
     return f"*** Begin Patch\n*** Add File: {path}\n+patched\n*** End Patch\n"
 
 
-async def _dev_work(project: Path) -> dict[str, str]:
-    """What a specialist does to fix a bug in the project, one tool each."""
+async def _allowed(pending: Any, project: Path) -> str:
+    """Run a call that asks first: check nothing ran, allow it, return its result."""
+    running = asyncio.ensure_future(pending)
+    row = await _exec_row()
+    assert row["params"]["command"] == "rm old.log"
+    assert (project / "old.log").exists(), "the command must wait for the answer"
+    get_approval_queue().resolve(row["id"], True, resolved_by="operator")
+    return await running
+
+
+async def _dev_work(project: Path, *, allow_rm: bool = False) -> dict[str, str]:
+    """What a specialist does to fix a bug in the project, one tool each.
+
+    *allow_rm*: the chain is yours and in Auto, where ``rm`` (on the warnlist)
+    asks you first; the request is found in the queue and allowed. Without it
+    ``rm`` is called plainly, for a chain that is refused it.
+    """
     results = {
         "write_file": await call(
             "write_file", path=str(project / "test_calc.py"), content="assert True\n"
@@ -125,7 +140,8 @@ async def _dev_work(project: Path) -> dict[str, str]:
         "apply_patch": await call("apply_patch", patch=_add_file_patch(project / "notes.txt")),
     }
     if WARNED_COMMANDS:
-        results["rm"] = await call("exec_command", command="rm old.log", workdir=str(project))
+        rm = call("exec_command", command="rm old.log", workdir=str(project))
+        results["rm"] = await (_allowed(rm, project) if allow_rm else rm)
     return results
 
 
@@ -143,16 +159,17 @@ def _done(project: Path, results: dict[str, str]) -> dict[str, bool]:
 # ── 1. A subagent runs at its chain's elevation ──────────────────────────────
 
 
-async def test_a_specialist_you_started_edits_the_project_and_runs_warned_commands(
+async def test_a_specialist_you_started_edits_the_project_and_asks_before_a_warned_command(
     ops: Ops,
 ) -> None:
+    """Auto (``bypass``): the edits run unasked; ``rm`` asks you and runs once allowed."""
     project = _project(ops)
     coordinator, researcher = await ops.start(console(ops), "coordinator", "researcher")
 
     assert coordinator.elevated == researcher.elevated == "bypass"
     assert Path(str(researcher.workspace_dir)) != project
     with acting(researcher):
-        results = await _dev_work(project)
+        results = await _dev_work(project, allow_rm=True)
 
     assert not any(out.startswith("ERROR") for out in results.values()), results
     assert _done(project, results) == dict.fromkeys(results, True)
@@ -335,16 +352,16 @@ async def test_denying_it_in_your_dm_stops_the_command(
     assert out["status"] == "approval_denied" and (project / "old.log").exists()
 
 
-async def test_bypass_in_your_dm_runs_its_teams_warned_commands_unasked(
+async def test_auto_in_your_dm_runs_its_teams_edits_and_asks_before_a_warned_command(
     ops: Ops, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     project = _project(ops)
     dm = await direct_message(ops, OWNER, monkeypatch)
-    dm.elevated = "bypass"  # permissions.owner_dm_mode = "bypass"
+    dm.elevated = "bypass"  # permissions.owner_dm_mode = "bypass", which is Auto
     (researcher,) = await ops.start(dm, "researcher")
 
     with acting(researcher):
-        results = await _dev_work(project)
+        results = await _dev_work(project, allow_rm=True)
 
     assert _done(project, results) == dict.fromkeys(results, True)
     assert get_approval_queue().list_pending("exec") == []
@@ -367,7 +384,9 @@ async def test_a_strangers_team_is_never_asked_about(
 # ── A scheduled job you elevated: its subagents run at its elevation ─────────
 
 
-async def _run_job(ops: Ops, tool_policy: dict[str, Any], project: Path) -> dict[str, Any]:
+async def _run_job(
+    ops: Ops, tool_policy: dict[str, Any], project: Path, *, allow_rm: bool = False
+) -> dict[str, Any]:
     """Create a job at the console, run it through the real cron handler; what
     the job's subagent got from the same work."""
     seen: dict[str, Any] = {}
@@ -381,7 +400,7 @@ async def _run_job(ops: Ops, tool_policy: dict[str, Any], project: Path) -> dict
 
     async def _helper(ctx: ToolContext) -> str:
         seen["helper"] = ctx
-        seen["results"] = await _dev_work(project)
+        seen["results"] = await _dev_work(project, allow_rm=allow_rm)
         return "done"
 
     ops.turns.plans["cron"] = _job
@@ -405,7 +424,10 @@ async def _run_job(ops: Ops, tool_policy: dict[str, Any], project: Path) -> dict
 async def test_the_subagent_of_a_job_you_elevated_runs_at_the_jobs_elevation(ops: Ops) -> None:
     project = _project(ops, elsewhere=True)
 
-    seen = await _run_job(ops, {"elevated": "bypass", "delegation": True}, project)
+    # Auto: the job's subagent asks about ``rm`` through the queue, like the job would.
+    seen = await _run_job(
+        ops, {"elevated": "bypass", "delegation": True}, project, allow_rm=WARNED_COMMANDS
+    )
 
     assert seen["job"].elevated == "bypass" and seen["helper"].elevated == "bypass"
     # An elevated job's surface is a shell and file writes (no apply_patch).

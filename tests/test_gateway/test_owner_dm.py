@@ -207,28 +207,31 @@ def test_your_dm_never_runs_above_your_console(monkeypatch, console, mode, expec
     assert owner_dm(ctx)
 
 
-def test_unset_your_dm_follows_your_mode_and_the_default_is_auto() -> None:
+def test_unset_your_dm_asks_by_default() -> None:
     config = GatewayConfig()
 
     assert config.permissions.owner_dm_mode is None
     assert config.permissions.mode is None
-    # Auto travels as the ``bypass`` token.
-    assert configured_owner_dm_mode(config) == "bypass"
+    # The console defaults to Auto; your DM is Ask (the ``on`` token) until you set it.
+    assert configured_owner_dm_mode(config) == "on"
 
 
-@pytest.mark.parametrize(
-    ("mode", "expected"),
-    [("ask", "on"), ("auto", "bypass"), ("bypass", "bypass")],
-)
-def test_unset_your_dm_never_runs_above_auto(mode: str, expected: str) -> None:
+@pytest.mark.parametrize("mode", ["ask", "auto", "bypass"])
+def test_unset_your_dm_asks_whatever_your_mode_is(mode: str) -> None:
     config = GatewayConfig(permissions={"mode": mode})
 
-    assert configured_owner_dm_mode(config) == expected
+    assert configured_owner_dm_mode(config) == "on"
 
 
-@pytest.mark.parametrize(("explicit", "expected"), [("on", "on"), ("bypass", "bypass")])
-def test_an_explicit_owner_dm_mode_wins_over_the_mode(explicit: str, expected: str) -> None:
-    config = GatewayConfig(permissions={"mode": "ask", "owner_dm_mode": explicit})
+@pytest.mark.parametrize("mode", ["ask", "auto", "bypass"])
+@pytest.mark.parametrize(
+    ("explicit", "expected"), [("on", "on"), ("bypass", "bypass"), ("off", None)]
+)
+def test_an_explicit_owner_dm_mode_wins_over_the_mode(
+    mode: str, explicit: str, expected: str | None
+) -> None:
+    """``bypass`` here is the Auto token: your DM never runs above Auto."""
+    config = GatewayConfig(permissions={"mode": mode, "owner_dm_mode": explicit})
 
     assert configured_owner_dm_mode(config) == expected
 
@@ -750,11 +753,15 @@ async def test_off_keeps_the_unattended_refusal_in_your_dm(monkeypatch, _exec_en
         await _check_rm(_ctx(_admitted_route(), None))
 
 
-async def test_bypass_runs_a_warned_command_without_a_prompt(monkeypatch, _exec_env) -> None:
+async def test_auto_in_your_dm_asks_before_a_warned_command(monkeypatch, _exec_env) -> None:
+    """Auto (the ``bypass`` token) asks in the chat about anything on the warnlist."""
     _install_approvers(monkeypatch, [OWNER])
 
-    assert await _check_rm(_ctx(_admitted_route(), "bypass")) is None
-    assert _exec_env.list_pending("exec") == []
+    result = await _check_rm(_ctx(_admitted_route(), "bypass"))
+
+    assert result is not None
+    assert result["status"] == "approval_required"
+    assert len(_exec_env.list_pending("exec")) == 1
 
 
 async def test_bypass_still_asks_in_your_dm_before_what_cannot_be_undone(
@@ -908,7 +915,7 @@ def _conn(config: GatewayConfig, via: str | None) -> Any:
 def test_the_mode_is_declared_for_both_refusal_tables() -> None:
     assert "permissions.owner_dm_mode" in AGENT_REFUSED_CONFIG_ROOTS
     assert "permissions.owner_dm_mode" in UNBOUND_REFUSED_CONFIG_ROOTS
-    # Unset, your DM follows ``permissions.mode``: an agent cannot write that either.
+    # The mode of your console and one-shot runs: an agent cannot write that either.
     assert "permissions.mode" in AGENT_REFUSED_CONFIG_ROOTS
 
 
@@ -921,14 +928,18 @@ def test_a_chat_config_write_cannot_change_the_mode(_config, via, mode) -> None:
     with pytest.raises(ValueError, match=r"permissions\.owner_dm_mode"):
         commit_config(_conn(_config, via), candidate)
 
-    # Still unset: your DM keeps following ``permissions.mode``.
+    # Still unset: your DM keeps asking.
     assert _config.permissions.owner_dm_mode is None
+    assert configured_owner_dm_mode(_config) == "on"
 
 
 @pytest.mark.parametrize("via", ["token", "process", "window"])
 @pytest.mark.parametrize("mode", ["ask", "auto", "bypass"])
 def test_a_chat_config_write_cannot_change_the_permission_mode(_config, via, mode) -> None:
-    """``permissions.mode`` decides what asks, in your DM too when ``owner_dm_mode`` is unset."""
+    """``permissions.mode`` decides what asks at your console: a chat cannot write it.
+
+    Your DM, with ``owner_dm_mode`` unset, asks whatever that mode is.
+    """
     candidate = _config.model_copy(deep=True)
     candidate.permissions.mode = mode
 
@@ -936,7 +947,7 @@ def test_a_chat_config_write_cannot_change_the_permission_mode(_config, via, mod
         commit_config(_conn(_config, via), candidate)
 
     assert _config.permissions.mode is None
-    assert configured_owner_dm_mode(_config) == "bypass"
+    assert configured_owner_dm_mode(_config) == "on"
 
 
 @pytest.mark.parametrize("via", ["token", "process", "window", "unbound"])

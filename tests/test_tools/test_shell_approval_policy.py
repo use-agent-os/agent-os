@@ -27,12 +27,14 @@ from agentos.tools.types import (
 
 
 def _auto_action(command: str) -> ActionClass:
-    """What ``exec_command`` passes for a warned *command* under Auto (``bypass``).
+    """What ``exec_command`` passes for *command* under Auto (``bypass``).
 
-    ``_check_exec_approval`` called without an action assumes the worst
-    (irreversible), which Auto asks about.
+    The warnlist's own verdict decides ``warned``, as in ``shell._command_action``:
+    a warned command is irreversible, which Auto asks about; anything else that
+    can be undone is an ordinary command, which Auto runs.
     """
-    return classify_command(command, warned=True, mode=PermissionMode.AUTO)
+    warned = bool(shell_policy.check_safe_bin(command).needs_approval)
+    return classify_command(command, warned=warned, mode=PermissionMode.AUTO)
 
 
 @pytest.fixture(autouse=True)
@@ -73,10 +75,12 @@ async def test_sandbox_off_forces_prompt_over_global_auto_approve() -> None:
 
 
 @pytest.mark.asyncio
-async def test_elevated_bypass_skips_prompt_even_when_sandbox_off() -> None:
+async def test_auto_asks_before_a_warned_command_and_runs_an_ordinary_one() -> None:
+    """Auto (``bypass``): a warned command asks; one the warnlist does not name runs."""
     ctx = current_tool_context.get()
     assert ctx is not None
     ctx.elevated = "bypass"
+    assert _auto_action("rm target.txt") is ActionClass.IRREVERSIBLE
 
     result = await shell._check_exec_approval(
         "exec_command",
@@ -88,8 +92,24 @@ async def test_elevated_bypass_skips_prompt_even_when_sandbox_off() -> None:
         action=_auto_action("rm target.txt"),
     )
 
-    assert result is None
+    assert result is not None
+    assert result["status"] == "approval_required"
+    assert shell._elevate_current_call.get() is False
+    assert len(get_approval_queue().list_pending("exec")) == 1
+
+    ordinary = await shell._check_exec_approval(
+        "exec_command",
+        "touch target.txt",
+        None,
+        "command requires approval",
+        None,
+        True,
+        action=_auto_action("touch target.txt"),
+    )
+
+    assert ordinary is None
     assert shell._elevate_current_call.get() is True
+    assert len(get_approval_queue().list_pending("exec")) == 1
 
 
 @pytest.mark.asyncio
@@ -246,13 +266,29 @@ async def test_unattended_destructive_code_exec_fails_fast_without_pending_exec_
 
 
 @pytest.mark.asyncio
-async def test_unattended_bypass_allows_warnlist_shell_without_pending_approval() -> None:
+async def test_unattended_auto_refuses_warnlist_shell_and_bypass_runs_it() -> None:
+    """With nobody to ask, Auto (``bypass``) refuses a warned command; Bypass (``full``) runs it."""
     ctx = current_tool_context.get()
     assert ctx is not None
     ctx.interaction_mode = InteractionMode.UNATTENDED
     ctx.elevated = "bypass"
     queue = get_approval_queue()
 
+    with pytest.raises(UnsupportedSurfaceError):
+        await shell._check_exec_approval(
+            "exec_command",
+            "rm target.txt",
+            None,
+            "command requires approval",
+            None,
+            True,
+            action=_auto_action("rm target.txt"),
+        )
+
+    assert shell._elevate_current_call.get() is False
+    assert len(queue.list_pending("exec")) == 0
+
+    ctx.elevated = "full"
     result = await shell._check_exec_approval(
         "exec_command",
         "rm target.txt",
@@ -791,19 +827,21 @@ def test_shell_write_targets_keeps_real_targets_beside_a_null_sink(
 @pytest.mark.parametrize(
     "command",
     [
-        "pip install requests > /dev/null",
-        "pip install requests 2>/dev/null",
-        "pip install requests &>/dev/null",
-        "pip install requests > /dev/null 2>&1",
+        "printf hi > /dev/null",
+        "printf hi 2>/dev/null",
+        "printf hi &>/dev/null",
+        "printf hi > /dev/null 2>&1",
         "echo hi | tee /dev/null",
-        "pip install requests > nul",
-        "pip install requests 2> NUL",
+        "printf hi > nul",
+        "printf hi 2> NUL",
     ],
 )
 async def test_workspace_lockdown_allows_null_sink_redirections(
     tmp_path: Path,
     command: str,
 ) -> None:
+    """The commands are ones the warnlist does not name, so under Auto the
+    lockdown is the only thing that could stop them."""
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     ctx = current_tool_context.get()
@@ -1308,8 +1346,9 @@ async def test_bypass_mode_is_still_refused_the_floor(command: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_elevated_bypass_cron_runs_a_warned_command_without_a_human() -> None:
-    """The whole point of the cron opt-in: no approver, so no approval step."""
+async def test_auto_cron_asks_its_owner_before_a_warned_command_and_bypass_cron_runs_it() -> None:
+    """A job stored as Auto (``bypass``) asks its owner through the queue about a
+    warned command; only a job stored as Bypass (``full``) runs it with no approver."""
     ctx = current_tool_context.get()
     assert ctx is not None
     ctx.caller_kind = CallerKind.CRON
@@ -1318,6 +1357,22 @@ async def test_elevated_bypass_cron_runs_a_warned_command_without_a_human() -> N
     ctx.elevated = "bypass"
     queue = get_approval_queue()
 
+    asked = await shell._check_exec_approval(
+        "exec_command",
+        "rm target.txt",
+        None,
+        "command requires approval",
+        None,
+        True,
+        action=_auto_action("rm target.txt"),
+    )
+
+    assert asked is not None
+    assert asked["status"] == "approval_required"
+    assert shell._elevate_current_call.get() is False
+    assert len(queue.list_pending("exec")) == 1
+
+    ctx.elevated = "full"
     result = await shell._check_exec_approval(
         "exec_command",
         "rm target.txt",
@@ -1329,7 +1384,8 @@ async def test_elevated_bypass_cron_runs_a_warned_command_without_a_human() -> N
     )
 
     assert result is None
-    assert len(queue.list_pending("exec")) == 0
+    assert shell._elevate_current_call.get() is True
+    assert len(queue.list_pending("exec")) == 1
 
 
 @pytest.mark.asyncio
