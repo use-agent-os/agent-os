@@ -101,6 +101,8 @@ export const webSetConfig = defineNamespace('webSetConfig', {
     'The configuration changed since you started editing this YAML. Applying keeps only your edits, but check them against the new values.',
   yamlLoadNew: 'Discard and load the new configuration',
   yamlConflict: 'The configuration changed since you started editing. Load it again first.',
+  yamlTopLevelRemoved:
+    'A paired device signs each setting it changes, and this edit removes a whole top-level section (or names one with a dot), which cannot be shown that way. Keep the section and change the values inside it.',
   yamlFormPending: 'Save or discard the pending form changes before applying YAML.',
   formYamlPending: 'Apply or discard the YAML draft before editing fields here.',
   reloadPending: 'Save or discard your changes first.',

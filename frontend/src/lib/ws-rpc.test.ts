@@ -156,6 +156,71 @@ describe('handshake', () => {
     await expect(declined).rejects.toMatchObject({ code: 'device.signature_required' })
   })
 
+  it('signs first when told to: a secret leaves once, inside its signed form', async () => {
+    vi.useRealTimers()
+    const client = new WsRpcClient({ WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket })
+    client.connect('ws://test/ws', 'tok-1')
+    const ws = FakeWebSocket.instances.at(-1)!
+    ws.serverOpen()
+    const sentReq = (n: number) =>
+      JSON.parse(ws.sent[n]!) as { id: string; method: string; params: Record<string, unknown> }
+
+    // No signer, or one that declines: nothing is sent at all.
+    await expect(client.callSigned('wallet.unlock', { password: 'hunter2' })).rejects.toThrow(
+      /only signed/,
+    )
+    client.setRequestSigner(async () => null)
+    await expect(client.callSigned('wallet.unlock', { password: 'hunter2' })).rejects.toThrow(
+      /only signed/,
+    )
+    expect(ws.sent).toHaveLength(0)
+
+    // As the passkey signer does: the secret beside the signed text, not in it.
+    const signer = vi.fn(async (_method: string, params: Record<string, unknown>) => {
+      const { password, ...rest } = params
+      return {
+        signed: {
+          params: JSON.stringify(rest),
+          statement: 'S',
+          signature: 'SIG',
+          secrets: { password },
+        },
+      }
+    })
+    client.setRequestSigner(signer)
+    const call = client.callSigned<{ unlocked: boolean }>('wallet.unlock', { password: 'hunter2' })
+    await vi.waitFor(() => expect(ws.sent).toHaveLength(1))
+    expect(sentReq(0).method).toBe('wallet.unlock')
+    expect(sentReq(0).params).toEqual({
+      signed: { params: '{}', statement: 'S', signature: 'SIG', secrets: { password: 'hunter2' } },
+    })
+    ws.serverSend({ type: 'res', id: sentReq(0).id, ok: true, payload: { unlocked: true } })
+    await expect(call).resolves.toEqual({ unlocked: true })
+    // One frame ever held the password, and it was the signed one.
+    expect(ws.sent.filter((frame) => frame.includes('hunter2'))).toHaveLength(1)
+
+    // What the signer throws (a closed sheet) is the answer, and nothing is sent.
+    client.setRequestSigner(async () => {
+      throw new Error('Cancelled. Nothing was signed.')
+    })
+    await expect(client.callSigned('wallet.unlock', { password: 'other-pw' })).rejects.toThrow(
+      'Cancelled',
+    )
+    expect(ws.sent).toHaveLength(1)
+    // The gateway's refusal of a signed request is not signed again.
+    client.setRequestSigner(signer)
+    const refused = client.callSigned('wallet.unlock', { password: 'third-pw' })
+    await vi.waitFor(() => expect(ws.sent).toHaveLength(2))
+    ws.serverSend({
+      type: 'res',
+      id: sentReq(1).id,
+      ok: false,
+      error: { code: 'device.signature_required', message: 'no' },
+    })
+    await expect(refused).rejects.toMatchObject({ code: 'device.signature_required' })
+    expect(ws.sent).toHaveLength(2)
+  })
+
   it('asks the handshake auth provider about each challenge and sends its answer', async () => {
     vi.useRealTimers()
     const client = new WsRpcClient({ WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket })

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { describeRequest, isApproval, SECRET_PARAM_NAMES } from './sign-terms'
+import { describeRequest, exactNumber, isApproval, SECRET_PARAM_NAMES } from './sign-terms'
 
 // The cases live with the desktop's main process, which reads the same file
 // (`desktop/src/main/request-signing.test.ts`). Here: what the web console
@@ -16,6 +16,29 @@ describe('sign-terms', () => {
     expect(source).not.toMatch(/\brequire\(/)
     for (const global of ['window', 'document', 'crypto', 'process', 'Buffer'])
       expect(source, global).not.toMatch(new RegExp(`\\b${global}\\.`))
+  })
+
+  it('prints a number exactly: plain decimal, no exponent, no rounding', () => {
+    const cases: [number, string][] = [
+      [0, '0'],
+      [2500, '2,500'],
+      [1234567.5, '1,234,567.5'],
+      [0.0149, '0.0149'],
+      [0.0051, '0.0051'],
+      [0.00001234, '0.00001234'],
+      [1e-7, '0.0000001'],
+      [1.5e-9, '0.0000000015'],
+      [0.1 + 0.2, '0.30000000000000004'],
+      [49.99999999, '49.99999999'],
+      [1e21, '1,000,000,000,000,000,000,000'],
+      [1.25e22, '12,500,000,000,000,000,000,000'],
+      [-0.5, '-0.5'],
+    ]
+    for (const [value, shown] of cases) {
+      expect(exactNumber(value), String(value)).toBe(shown)
+      // What is shown names the same number.
+      expect(Number(shown.replaceAll(',', ''))).toBe(value)
+    }
   })
 
   it('knows the four approvals', () => {
@@ -43,6 +66,43 @@ describe('sign-terms', () => {
         ok: false,
         reason: 'invalid',
       })
+  })
+
+  it('never describes a config sent as YAML text, so the sheet never offers one', () => {
+    const off = 'auth:\n  mode: token\n  devices:\n    mode: "off"\n'
+    for (const params of [
+      { config_yaml: off },
+      { config_yaml: off, baseline_yaml: '' },
+      { config: {}, baseline_yaml: off },
+    ])
+      expect(describeRequest('config.apply', params, null)).toEqual({
+        ok: false,
+        reason: 'invalid',
+      })
+    const patch = describeRequest('config.patch', { patches: { 'auth.devices.mode': 'off' } }, null)
+    expect(patch.ok && patch.lines.at(-1)).toContain('THIS TURNS OFF PAIRED DEVICES')
+  })
+
+  it('words a vault unlock, and only one that carries nothing else', () => {
+    const unlock = describeRequest('wallet.unlock', {}, null)
+    expect(unlock).toEqual({
+      ok: true,
+      reason: 'unlock the wallet vault on your AgentOS gateway',
+      lines: [
+        'Unlock the wallet vault on your AgentOS gateway.',
+        'While it is unlocked, orders you approve can be signed with its wallets.',
+        'The vault password you typed is sent with this request. It is not part of what is signed.',
+      ],
+    })
+    for (const params of [{ address: '0x1' }, { touchId: true }, { wait: 1 }])
+      expect(describeRequest('wallet.unlock', params, null)).toEqual({
+        ok: false,
+        reason: 'unsupported',
+      })
+    expect(describeRequest('wallet.unlock', { password: 'x' }, null)).toEqual({
+      ok: false,
+      reason: 'invalid',
+    })
   })
 
   it('has no words for a method it does not know', () => {
@@ -92,6 +152,7 @@ describe('sign-terms', () => {
           `From wallet: ${A}`,
           "Receive at least: 2488000000000000000000 (in the bought token's smallest unit)",
           'Quoted: 2500500000000000000000 (same unit); refused if the price is worse by now',
+          "Slippage: NOT NAMED (the gateway's default applies: [trading] default_slippage_pct)",
           'Also in the request:',
           'quoteId = "q1"',
         ],
@@ -112,10 +173,43 @@ describe('sign-terms', () => {
         "Sell: 100 of the chain's own coin (0x0000000000000000000000000000000000000000)",
       )
       expect(lines).toContain(
-        'Receive at least: NOT NAMED (only the slippage limit holds the price)',
+        'Receive at least: NOT NAMED (only the slippage below holds the price)',
       )
       expect(lines).toContain('Slippage: up to 1.5%')
+      expect(lines.join('\n')).not.toContain('default')
       expect(lines).toContain('Note: "rent"')
+    })
+
+    it('says it is the gateway default when neither a least amount nor a slippage is named', () => {
+      const rest: Record<string, unknown> = { ...swap }
+      for (const key of ['minOutRaw', 'expectedOutRaw']) delete rest[key]
+      for (const params of [rest, { ...rest, slippagePct: null }]) {
+        const described = describeRequest('trading.swap', params, null)
+        const lines = described.ok ? described.lines : []
+        const at = lines.indexOf(
+          'Receive at least: NOT NAMED (only the slippage below holds the price)',
+        )
+        expect(at).toBeGreaterThan(0)
+        expect(lines[at + 1]).toBe(
+          "Slippage: NOT NAMED (the gateway's default applies: [trading] default_slippage_pct)",
+        )
+      }
+    })
+
+    it('has no words for a token given by name: whoever resolves it picks the contract', () => {
+      for (const change of [
+        { tokenIn: 'USDC' },
+        { tokenOut: 'USDC' },
+        { tokenOut: 'usdc.e' },
+        { tokenIn: '0x1234' },
+        { tokenOut: `${OUT}00` },
+        { tokenIn: ` ${IN}` },
+        { tokenOut: '' },
+      ])
+        expect(
+          describeRequest('trading.swap', { ...swap, ...change }, null),
+          JSON.stringify(change),
+        ).toEqual({ ok: false, reason: 'unsupported' })
     })
 
     it('says whose money it spends: one wallet, several, every one, or none named', () => {

@@ -32,6 +32,18 @@ export class FakeRpc {
     return (await handler(params)) as T
   }
 
+  /** The methods sent through `callSigned`, in order. */
+  signedCalls: string[] = []
+
+  /**
+   * As `WsRpcClient.callSigned`, with the signing taken as done: the handler
+   * gets the params, and the call is noted as one that went out signed.
+   */
+  async callSigned<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+    this.signedCalls.push(method)
+    return this.call<T>(method, params)
+  }
+
   callsTo(method: string): Record<string, unknown>[] {
     return this.calls.filter((c) => c.method === method).map((c) => c.params)
   }
