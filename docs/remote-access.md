@@ -332,8 +332,9 @@ The desktop app does both ends without a terminal:
   devices › "Pair a device…" shows the code, lists the paired devices and
   revokes one. This is for the app that started the gateway (Managed mode):
   it proved a secret no other process holds, so it is not asked for the vault
-  password. An app that only connects to a gateway (External) is refused;
-  use `agentos devices pair` on that machine instead.
+  password. An app that only connects to a gateway on its own machine
+  (External) is refused; use `agentos devices pair` there instead. A paired
+  Mac elsewhere can give a code too: it signs for it with Touch ID.
 - **Entering a code.** A desktop app in External mode, pointed at a gateway
   that requires devices, says it is waiting to be paired; the code goes in
   Settings › Gateway › "Pair this Mac". Its P-256 key is made in the main
@@ -377,6 +378,18 @@ ledger with its statement and signature.
 
 The `agentos` CLI signs by itself when the gateway asks. The gateway's own
 machine is not asked for a signature.
+
+The desktop app signs in its main process, and asks for Touch ID every time,
+whatever Settings › Security says: the signature is what the gateway takes as
+your yes. The words in the Touch ID sheet are written there from the request
+itself. For an approval they come from the exact text the digest covers, and
+only after that text hashes to the digest being signed: the kind of order,
+its dollar value, the chain and, for a send, the recipient; for a recurring
+buy, the amount per run and the cap; for a trigger or a bracket, the price
+and the size. Token and wallet addresses are shown shortened, without
+symbols. If the terms changed on the gateway after the card was drawn,
+nothing is signed. A Mac with no usable sensor signs without asking, as it
+does for a connection.
 
 ### Losing a device
 

@@ -1,5 +1,5 @@
 import type { AppInfo, AuthResult, BiometricsInfo, ChooseFileOptions } from './app'
-import type { DeviceConnectProof, DeviceInfo } from './device'
+import type { DeviceConnectProof, DeviceInfo, DeviceSignRequest, DeviceSignResult } from './device'
 import type { GatewayStatus } from './gateway'
 import type { NotifyRequest, NotifyResult, NotifyTarget, SystemSound } from './notify'
 import type { InstalledPet, PetManifestEntry } from './pet'
@@ -44,6 +44,7 @@ export const IPC = {
   device: {
     info: 'device:info',
     signConnect: 'device:signConnect',
+    signRequest: 'device:signRequest',
     remember: 'device:remember',
     forget: 'device:forget',
     noteEpoch: 'device:noteEpoch',
@@ -214,6 +215,12 @@ export interface DesktopApi {
      * put up the Touch ID sheet first. Null when not paired, or not confirmed.
      */
     signConnect(gatewayId: string, nonce: string): Promise<DeviceConnectProof | null>
+    /**
+     * Sign one request to a gateway this key is paired with. Main words the
+     * Touch ID sheet from the request itself and asks every time; for an
+     * approval it first checks `canonical` against the digest in the params.
+     */
+    signRequest(request: DeviceSignRequest): Promise<DeviceSignResult>
     /** Record that `gatewayId` paired this key (after `devices.enroll.complete`). */
     remember(gatewayId: string, epoch: number): Promise<boolean>
     /** Drop a pairing the gateway no longer knows. */

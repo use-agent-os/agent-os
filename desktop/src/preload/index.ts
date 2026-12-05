@@ -61,6 +61,7 @@ const api: DesktopApi = {
     info: () => ipcRenderer.invoke(IPC.device.info),
     signConnect: (gatewayId: string, nonce: string) =>
       ipcRenderer.invoke(IPC.device.signConnect, gatewayId, nonce),
+    signRequest: (request) => ipcRenderer.invoke(IPC.device.signRequest, request),
     remember: (gatewayId: string, epoch: number) =>
       ipcRenderer.invoke(IPC.device.remember, gatewayId, epoch),
     forget: (gatewayId: string) => ipcRenderer.invoke(IPC.device.forget, gatewayId),

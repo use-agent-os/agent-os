@@ -659,3 +659,48 @@ def test_a_device_turns_the_devices_mode_off_only_with_a_signed_request() -> Non
     # The operator on the gateway's own machine is not a device.
     for via in ("desktop", "file", "proof", None):
         require_signature_to_stop_requiring_devices(conn(via), required, off)
+
+
+def test_a_request_signed_by_the_desktop_app_verifies() -> None:
+    """A vector from ``node:crypto``, as ``desktop/src/main/device-key.ts`` signs a request:
+    the statement is ``JSON.stringify`` output, the signature ``r || s``."""
+    from agentos.gateway.devices import verify_p256
+
+    pubkey = base64.urlsafe_b64decode(
+        "BOljYIHOTLsVHVrzcyUlX_0OwEr0IZKdmTyqAlLLNHiJcR1t9_fa1nUgG_u1XWy1q_cT_HnBlheHGsUuBXn1FTU="
+    )
+    params = (
+        '{"mandateId":"dca_interop","approvalDigest":'
+        '"abababababababababababababababababababababababababababababababab"}'
+    )
+    statement = (
+        '{"gatewayId":"gw-interop","deviceId":"80c98d8ca6417d91","method":"trading.dca.approve",'
+        '"paramsHash":"ba4bfe55624685661890e01287312c04a621e4635575a47590f3094fc73ad822",'
+        '"nonce":"nonce-interop","expiresAt":1900000000000}'
+    )
+    signature = base64.urlsafe_b64decode(
+        "X7KOiB1zE1VWgirctUsXAHf9DP4o2YqVReYT0F0wAhKRdc_pclALzCNn4pspZKJzL2kCdcSX-KyjVeeQA8JK2w=="
+    )
+    assert verify_p256(pubkey, request_message(statement), signature)
+    assert not verify_p256(pubkey, request_message(statement + " "), signature)
+    claims = signing.strict_json_object(statement)
+    assert claims["paramsHash"] == hashlib.sha256(params.encode("utf-8")).hexdigest()
+    assert claims["deviceId"] == hashlib.sha256(pubkey).hexdigest()[:16]
+    assert signing.strict_json_object(params)["mandateId"] == "dca_interop"
+
+
+def test_the_desktop_app_signs_up_front_exactly_what_a_device_must_sign() -> None:
+    """``DEVICE_SIGNED_METHODS`` (desktop) is the gateway's ``signed`` class, name for name."""
+    import re
+
+    source = (
+        Path(__file__).parents[2] / "desktop/src/renderer/src/lib/signed-request.ts"
+    ).read_text(encoding="utf-8")
+    block = re.search(r"DEVICE_SIGNED_METHODS[^=]*= new Set\(\[(.*?)\]\)", source, re.S)
+    assert block is not None
+    desktop = set(re.findall(r"'([^']+)'", block.group(1)))
+    gateway = {m for m, c in DEVICE_METHOD_CLASSES["device"].items() if c == "signed"}
+    assert desktop == gateway
+    secrets = re.search(r"SECRET_PARAMS = \[(.*?)\]", source, re.S)
+    assert secrets is not None
+    assert set(re.findall(r"'([^']+)'", secrets.group(1))) == set(signing.SECRET_PARAMS)

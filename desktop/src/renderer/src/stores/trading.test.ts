@@ -14,6 +14,7 @@ import { DESKTOP_REQUIRED_METHODS } from '~/lib/required-methods'
 import { REQUIRED_METHODS } from '@/lib/required-methods'
 import { order } from '~/views/trading/test-utils'
 import type { Bracket, Mandate, Trigger } from '~/views/trading/types'
+import { NO_DEVICE_ACCESS, useDeviceAccess } from './device-access'
 import { useSettings } from './settings'
 import {
   gatedCall,
@@ -537,6 +538,87 @@ describe('Touch ID in front of every approval and vault write', () => {
     )
     expect(authenticate).toHaveBeenCalledWith('send trading.lp.add')
     expect(call).not.toHaveBeenCalled()
+  })
+})
+
+describe('a paired connection to a gateway elsewhere signs instead of prompting here', () => {
+  const signRequest = vi.fn(async () => ({ ok: true as const, statement: 'S', signature: 'SIG' }))
+  let authenticate: MockInstance<(reason: string) => Promise<AuthResult>>
+  beforeEach(() => {
+    resetBiometricGateForTests()
+    signRequest.mockClear()
+    ;(desktopApi().device as { signRequest: unknown }).signRequest = signRequest
+    authenticate = vi.spyOn(desktopApi().app, 'authenticate')
+    useSettings.setState({
+      loaded: true,
+      settings: { ...structuredClone(DEFAULT_SETTINGS), security: { touchId: 'all' } },
+    })
+    useDeviceAccess.setState({ ...NO_DEVICE_ACCESS, required: true, proved: true, gatewayId: 'gw' })
+  })
+  afterEach(() => {
+    authenticate.mockRestore()
+    useDeviceAccess.setState({ ...NO_DEVICE_ACCESS })
+    useSettings.setState({
+      loaded: true,
+      settings: { ...structuredClone(DEFAULT_SETTINGS), security: { touchId: 'off' } },
+    })
+  })
+
+  it("sends an approval signed over the text the card held, with one sheet: main's", async () => {
+    const call = vi.fn(async (method: string) =>
+      method === 'devices.challenge'
+        ? { gatewayId: 'gw', deviceId: 'd', nonce: 'n', expiresAt: 1_800_000_060_000 }
+        : { order: {} },
+    )
+    const shown = order({ orderId: 'o9', valueUsd: 900 })
+    shown.approval = { digest: 'aa11', canonical: 'TERMS' }
+    await gatedCall(
+      call,
+      'trading.orders.approve',
+      { orderId: 'o9', approvalDigest: 'aa11' },
+      { order: shown },
+    )
+    expect(authenticate).not.toHaveBeenCalled()
+    expect(signRequest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: 'trading.orders.approve',
+        paramsText: '{"orderId":"o9","approvalDigest":"aa11"}',
+        canonical: 'TERMS',
+      }),
+    )
+    expect(call.mock.calls.at(-1)).toEqual([
+      'trading.orders.approve',
+      {
+        signed: {
+          params: '{"orderId":"o9","approvalDigest":"aa11"}',
+          statement: 'S',
+          signature: 'SIG',
+        },
+      },
+    ])
+  })
+
+  it("keeps this app's own prompt for a write the gateway does not want signed", async () => {
+    const call = vi.fn(async () => ({}))
+    authenticate.mockResolvedValueOnce({ ok: true } satisfies AuthResult)
+    await gatedCall(call, 'trading.swap', { chainId: 8453 }, { what: '1 ETH → USDC', valueUsd: 5 })
+    expect(authenticate).toHaveBeenCalledTimes(1)
+    expect(signRequest).not.toHaveBeenCalled()
+    expect(call).toHaveBeenCalledWith('trading.swap', { chainId: 8453 })
+  })
+
+  it("sends nothing when main's sheet is dismissed", async () => {
+    signRequest.mockResolvedValueOnce({ ok: false, reason: 'cancelled' } as never)
+    const call = vi.fn(async (method: string) =>
+      method === 'devices.challenge'
+        ? { gatewayId: 'gw', deviceId: 'd', nonce: 'n', expiresAt: 1_800_000_060_000 }
+        : {},
+    )
+    const err = await gatedCall(call, 'trading.dca.resume', { mandateId: 'm1' }).catch(
+      (e: unknown) => e,
+    )
+    expect(isTouchIdDeclined(err)).toBe(true)
+    expect(call).not.toHaveBeenCalledWith('trading.dca.resume', expect.anything())
   })
 })
 

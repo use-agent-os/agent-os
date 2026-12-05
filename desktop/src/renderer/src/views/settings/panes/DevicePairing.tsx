@@ -6,6 +6,7 @@ import { useConnection } from '@/stores/connection'
 import { pairThisDevice } from '~/app/device-link'
 import { Button } from '~/components/ui/button'
 import { t, type MessageKey } from '~/i18n'
+import { isTouchIdDeclined } from '~/lib/biometric-gate'
 import { useDeviceAccess } from '~/stores/device-access'
 import { errorCode, errorText } from '~/views/trading/logic'
 import { Card, Notice, Pill, Row, Value } from '../parts'
@@ -171,9 +172,10 @@ function parseList(res: unknown): DeviceList {
 /**
  * Settings › Security: the devices the gateway accepts from the network,
  * revoking one, and a pairing code for a new one. The gateway decides who
- * may do which (`rpc_devices.py`): the list is the owner's, codes and
- * revocation are for the app that started the gateway, or its machine with
- * the vault password. A gateway without the feature shows nothing.
+ * may do which (`rpc_devices.py`): the list is the owner's; a code is for
+ * the app that started the gateway, its machine with the vault password, or
+ * a paired device that signs for it (Touch ID, `lib/signed-request.ts`).
+ * A gateway without the feature shows nothing.
  */
 export function PairedDevicesCard() {
   const connected = useConnection((s) => s.state === 'connected')
@@ -233,6 +235,8 @@ function DeviceList() {
         setNeedsPassword(true)
         return
       }
+      // A paired Mac signs for the code (lib/signed-request.ts); a dismissed sheet has said so.
+      if (isTouchIdDeclined(err)) return
       toast.error(fill('settings.devices.failed', { reason: errorText(err) }), { id: 'stg-device' })
     },
   })
