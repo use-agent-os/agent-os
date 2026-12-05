@@ -1403,9 +1403,11 @@ async def revoke_device(device_id: str) -> bool:
     (``DeviceRegistry.revoke``), so its next HTTP request is refused too.
     """
     from agentos.gateway.devices import get_device_registry
+    from agentos.gateway.signed_requests import get_challenge_store
 
     if not get_device_registry().revoke(device_id):
         return False
+    get_challenge_store().forget_device(device_id)
     for conn in _registry.all():
         if conn.access.device_id == device_id:
             with contextlib.suppress(Exception):

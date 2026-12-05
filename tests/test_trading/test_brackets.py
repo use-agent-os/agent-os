@@ -804,7 +804,7 @@ def test_migration_v8_to_v9_keeps_triggers(tmp_path: Path) -> None:
         version = conn.execute("SELECT version FROM schema_version").fetchone()[0]
         names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
         conn.close()
-        assert version == SCHEMA_VERSION == 9
+        assert version == SCHEMA_VERSION == 10
         assert "idx_triggers_group" in names
     finally:
         migrated.close()

@@ -640,7 +640,61 @@ class GatewayClient:
         await target.send('{"type":"ping"}')
 
     async def _call(self, method: str, params: dict | None = None) -> Any:
-        """Send a JSON-RPC request and await its response."""
+        """Send a JSON-RPC request and await its response.
+
+        When this machine's paired key signed the connection and the gateway
+        answers that the method needs a signed request, the same request is
+        sent once more, signed (:meth:`_call_signed`).
+        """
+        try:
+            return await self._call_once(method, params)
+        except GatewayRPCError as exc:
+            if exc.code != "device.signature_required" or not self._device_signed:
+                raise
+        return await self._call_signed(method, params)
+
+    async def _call_signed(self, method: str, params: dict | None) -> Any:
+        """Send *method* as a request signed by this machine's device key.
+
+        The params go out as the exact JSON text that was hashed and signed;
+        a vault password or key is taken out of them first and sent beside
+        the signed part, never inside it (``gateway.signed_requests``).
+        """
+        import hashlib
+
+        from agentos.cli import device_key
+        from agentos.gateway.signed_requests import SECRET_PARAMS
+
+        challenge = await self._call_once("devices.challenge", {"method": method})
+        body = dict(params or {})
+        secret_values = {key: body.pop(key) for key in list(body) if key in SECRET_PARAMS}
+        text = json.dumps(body, separators=(",", ":"), ensure_ascii=False)
+        statement = json.dumps(
+            {
+                "gatewayId": challenge.get("gatewayId"),
+                "deviceId": challenge.get("deviceId"),
+                "method": method,
+                "paramsHash": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                "nonce": challenge.get("nonce"),
+                "expiresAt": challenge.get("expiresAt"),
+            },
+            separators=(",", ":"),
+        )
+        signature = device_key.request_proof(challenge.get("gatewayId"), statement)
+        if signature is None:
+            raise GatewayRPCError(
+                method,
+                code="device.signature_required",
+                message="This command needs a request signed by this machine's device key, "
+                "and the key could not sign it.",
+            )
+        signed: dict[str, Any] = {"params": text, "statement": statement, "signature": signature}
+        if secret_values:
+            signed["secrets"] = secret_values
+        return await self._call_once(method, {"signed": signed})
+
+    async def _call_once(self, method: str, params: dict | None = None) -> Any:
+        """Send one JSON-RPC request and await its response."""
         if self._connection_error is not None:
             raise self._connection_error
         if self._ws is None:

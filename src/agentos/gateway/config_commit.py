@@ -751,6 +751,7 @@ def commit_config(
         else new_config
     )
     _refuse_agent_config_change(ctx, source, new_config, changed_paths)
+    require_signature_to_stop_requiring_devices(ctx, source, new_config)
     has_existing_runtime = running_config is not None or source_config is not None
     if new_config.auth.mode == "token" and not new_config.auth.token:
         source_had_missing_token_mode = (
@@ -863,6 +864,33 @@ def operator_only_paths(paths: Iterable[str]) -> list[str]:
         elif not text or any(root.startswith(f"{text}.") for root in OPERATOR_ONLY_CONFIG_ROOTS):
             touched.add(text)
     return sorted(touched)
+
+
+def require_signature_to_stop_requiring_devices(ctx: Any, source: Any, new_config: Any) -> None:
+    """A paired device turns ``[auth.devices] mode`` off only with a signed request.
+
+    With the mode off, the gateway token alone is the operator again from
+    any machine. A device's connection may write the config (its method
+    table is by name, and ``config.set`` is one name), so this one change is
+    held to a signature here, on the computed result: whichever config RPC
+    made it, and whatever else the same write changes.
+    """
+    from agentos.gateway.devices import devices_required
+    from agentos.gateway.rpc.device_classes import DEVICE_VIAS
+
+    access = getattr(ctx, "access", None)
+    if getattr(access, "operator_via", None) not in DEVICE_VIAS:
+        return
+    if not devices_required(source) or devices_required(new_config):
+        return
+    if getattr(ctx, "signed", None) is not None:
+        return
+    from agentos.gateway.rpc.registry import RpcHandlerError
+
+    raise RpcHandlerError(
+        "device.signature_required",
+        "Turning off [auth.devices] mode from a paired device needs a signed request.",
+    )
 
 
 def refuse_any_agent_binding_change(ctx: Any, changed_paths: Iterable[str]) -> None:
@@ -1202,6 +1230,7 @@ __all__ = [
     "refuse_agent_channel_admission",
     "refuse_agent_operator_only_change",
     "refuse_any_agent_binding_change",
+    "require_signature_to_stop_requiring_devices",
     "sync_media",
     "sync_provider_selector",
     "sync_search",

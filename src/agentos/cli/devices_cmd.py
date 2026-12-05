@@ -7,6 +7,10 @@ On the machine that runs the gateway (your own terminal, not an agent's):
     agentos devices revoke DEVICE_ID      end one: its sessions and connections close
     agentos devices reset                 forget every device (gateway stopped; vault password)
 
+``pair``, ``list`` and ``revoke`` also work from a machine already paired with
+the gateway: ``pair`` is then sent as a request this machine's key signs, and
+no vault password is asked.
+
 On the machine being paired, with the gateway elsewhere:
 
     agentos devices enroll --code CODE    make this machine's key and pair it
@@ -40,19 +44,33 @@ def _target(gateway_url: str | None, config_path: Path | None) -> str:
     return _target_gateway_url(gateway_url=gateway_url, config_path=config_path)
 
 
-def _require_host_terminal(gateway_url: str | None, config_path: Path | None) -> None:
-    """These commands are the owner's, on the gateway's own machine."""
+def _require_owner(
+    gateway_url: str | None, config_path: Path | None, *, paired_device: bool = False
+) -> bool:
+    """These commands are the owner's. Returns whether the gateway is on this machine.
+
+    ``paired_device`` lets a machine paired with a gateway elsewhere through:
+    the gateway then decides, on the key that signs the connection.
+    """
+    from agentos.cli import device_key
     from agentos.cli.gateway_client import agent_session_marker, gateway_base_is_local
 
     if agent_session_marker() is not None:
         emit_error("Pairing and revoking devices is the user's: this is an agent's session.")
         raise typer.Exit(1)
-    if not gateway_base_is_local(_target(gateway_url, config_path)):
-        emit_error(
-            "Run this on the machine that runs the gateway (or use the desktop app there): "
-            "a device cannot change who is paired until requests can be signed."
+    if gateway_base_is_local(_target(gateway_url, config_path)):
+        return True
+    if paired_device and device_key.paired_gateways():
+        return False
+    emit_error(
+        "Run this on the machine that runs the gateway (or use the desktop app there)"
+        + (
+            ", or from a machine paired with it (`agentos devices enroll`)."
+            if paired_device
+            else "."
         )
-        raise typer.Exit(1)
+    )
+    raise typer.Exit(1)
 
 
 def _call(
@@ -84,11 +102,13 @@ def pair_command(
     """Print a single-use pairing code (about two minutes) for one new device."""
     from agentos.cli.wallet_cmd import read_password
 
-    _require_host_terminal(gateway_url, config_path)
-    password = read_password("Vault password", json_output=json_output)
+    params: dict[str, Any] = {"label": label}
+    if _require_owner(gateway_url, config_path, paired_device=True):
+        params["password"] = read_password("Vault password", json_output=json_output)
+    # From a paired machine the request is signed instead (see GatewayClient).
     payload = _call(
         "devices.pair.mint",
-        {"label": label, "password": password},
+        params,
         gateway_url=gateway_url,
         config_path=config_path,
         json_output=json_output,
@@ -144,7 +164,7 @@ def revoke_command(
     json_output: bool = _JSON,
 ) -> None:
     """End a paired device: its sessions and open connections close at once."""
-    _require_host_terminal(gateway_url, config_path)
+    _require_owner(gateway_url, config_path, paired_device=True)
     payload = _call(
         "devices.revoke",
         {"deviceId": device_id},
@@ -220,7 +240,7 @@ def reset_command(
     from agentos.cli.wallet_cmd import read_password
     from agentos.gateway.devices import WrongVaultPasswordError, forget_all_devices_offline
 
-    _require_host_terminal(gateway_url, config_path)
+    _require_owner(gateway_url, config_path)
     if _gateway_listening(gateway_url, config_path):
         emit_error(
             "Stop the gateway first (`agentos gateway stop`): it keeps the paired devices in "

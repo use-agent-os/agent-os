@@ -1102,10 +1102,11 @@ agentos console --lock-all # forget every remembered console browser (owner only
 # Paired devices ([auth.devices] mode = "required": a remote connection must prove a device key
 # on top of the gateway token). The owner's own terminal only; never run these for the user from
 # an agent session (they are refused there).
-agentos devices pair [--label NAME]      # on the gateway's machine: asks the vault password, prints a code (120 s, one device)
+agentos devices pair [--label NAME]      # on the gateway's machine: asks the vault password, prints a code (120 s, one device);
+                                         # from a machine already paired: no password, the request is signed with its device key
 agentos devices enroll --code CODE --gateway-url wss://HOST/ws   # on the machine being paired; refuses a gateway on this machine
 agentos devices list                     # paired devices
-agentos devices revoke DEVICE_ID         # on the gateway's machine: closes its connections and sessions; works vault-locked
+agentos devices revoke DEVICE_ID         # on the gateway's machine or a paired one: closes its connections and sessions; works vault-locked
 agentos devices reset                    # gateway stopped + vault password: forget every device
 # Which sessions agents' session tools reach (the owner's CLI/web exempt), and
 # which agents may spawn/message each other. Defaults are fully open:
