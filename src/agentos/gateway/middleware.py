@@ -295,7 +295,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
         auth_mode = self._config.auth.mode
         if auth_mode == "none":
-            return await call_next(request)  # type: ignore[no-any-return]
+            return await self._past_devices(request, call_next)
 
         if auth_mode == "token":
             token = self._extract_token(request)
@@ -355,6 +355,49 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 log.warning("gateway.auth.unsupported_mode", mode=auth_mode)
             return JSONResponse({"error": "Unauthorized", "code": "UNAUTHORIZED"}, status_code=401)
 
+        return await self._past_devices(request, call_next)
+
+    async def _past_devices(self, request: Request, call_next: Callable) -> Response:
+        """The paired-device gate, one place for every admitted route.
+
+        With ``[auth.devices] mode = "required"``, a request under ``/api``
+        (the root API and the Control UI's own ``{base_path}/api``) that did
+        not come from this machine (``devices.is_local_request``) must carry
+        a live device session, whatever the auth mode let through above: the
+        gateway token is still needed, and is no longer enough. This covers
+        the routes that reach an RPC and the ones that never do (uploads,
+        artifacts, attachments, audio, ``/api/elevated-mode``) alike.
+
+        Outside it, as before: the public paths, the Control UI shell and its
+        bootstrap, and the self-authenticated prefixes never get here; a
+        channel's webhook route and the metrics endpoint are not under
+        ``/api`` and keep the admission they had.
+        """
+        from agentos.gateway.devices import (
+            DEVICE_SESSION_HEADER,
+            devices_required,
+            get_device_registry,
+            is_local_request,
+        )
+
+        path = request.url.path
+        gated = _is_under(_API_PREFIX, path) or (
+            self._ui_prefix is not None and _is_under(self._ui_prefix + _API_PREFIX, path)
+        )
+        if not gated or not devices_required(self._config):
+            return await call_next(request)  # type: ignore[no-any-return]
+        peer_ip = request.client.host if request.client else None
+        if is_local_request(peer_ip, request.headers):
+            return await call_next(request)  # type: ignore[no-any-return]
+        registry = get_device_registry()
+        if registry.resolve_session(request.headers.get(DEVICE_SESSION_HEADER)) is None:
+            return JSONResponse(
+                {
+                    "error": "This gateway only accepts paired devices from another machine",
+                    "code": "DEVICE_REQUIRED",
+                },
+                status_code=401,
+            )
         return await call_next(request)  # type: ignore[no-any-return]
 
     def _is_trusted_proxy(self, peer_ip: str | None) -> bool:
