@@ -107,6 +107,55 @@ describe('handshake', () => {
     expect(JSON.parse(ws2.sent.at(-1)!).params.auth).toBeUndefined()
   })
 
+  it('has a refused request signed and sends it once more', async () => {
+    vi.useRealTimers()
+    const client = new WsRpcClient({ WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket })
+    client.connect('ws://test/ws', 'tok-1')
+    const ws = FakeWebSocket.instances.at(-1)!
+    ws.serverOpen()
+    const refuse = (id: string, code: string) =>
+      ws.serverSend({ type: 'res', id, ok: false, error: { code, message: code } })
+    const sentReq = (n: number) => JSON.parse(ws.sent[n]!) as { id: string; params: unknown }
+
+    // No signer: the refusal is the answer.
+    const bare = client.call('trading.dca.resume', { mandateId: 'd1' })
+    refuse(sentReq(0).id, 'device.signature_required')
+    await expect(bare).rejects.toMatchObject({ code: 'device.signature_required' })
+
+    const signer = vi.fn(async (_method: string, params: Record<string, unknown>) => ({
+      signed: { params: JSON.stringify(params), statement: 'S', signature: 'SIG' },
+    }))
+    client.setRequestSigner(signer)
+    const call = client.call<{ ok: boolean }>('trading.dca.resume', { mandateId: 'd1' })
+    refuse(sentReq(1).id, 'device.signature_required')
+    await vi.waitFor(() => expect(ws.sent).toHaveLength(3))
+    expect(signer).toHaveBeenCalledWith(
+      'trading.dca.resume',
+      { mandateId: 'd1' },
+      expect.any(Function),
+    )
+    expect(sentReq(2).params).toEqual({
+      signed: { params: '{"mandateId":"d1"}', statement: 'S', signature: 'SIG' },
+    })
+    ws.serverSend({ type: 'res', id: sentReq(2).id, ok: true, payload: { ok: true } })
+    await expect(call).resolves.toEqual({ ok: true })
+
+    // Any other error is not the signer's business, and a signed request is never signed again.
+    const other = client.call('trading.dca.resume', { mandateId: 'd1' })
+    refuse(sentReq(3).id, 'trading.locked')
+    await expect(other).rejects.toMatchObject({ code: 'trading.locked' })
+    const again = client.call('trading.dca.resume', { signed: {} })
+    refuse(sentReq(4).id, 'device.signature_required')
+    await expect(again).rejects.toMatchObject({ code: 'device.signature_required' })
+    expect(signer).toHaveBeenCalledTimes(1)
+
+    // A signer that declines leaves the refusal as it was.
+    client.setRequestSigner(async () => null)
+    const declined = client.call('trading.dca.resume', { mandateId: 'd1' })
+    refuse(sentReq(5).id, 'device.signature_required')
+    await expect(declined).rejects.toMatchObject({ code: 'device.signature_required' })
+  })
+
   it('asks the handshake auth provider about each challenge and sends its answer', async () => {
     vi.useRealTimers()
     const client = new WsRpcClient({ WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket })

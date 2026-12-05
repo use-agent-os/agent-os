@@ -17,6 +17,7 @@ export const DESKTOP_REQUIRED_METHODS: readonly string[] = [
   'channels.restart',
   'config.set',
   'cron.add',
+  'devices.challenge',
   'devices.enroll.complete',
   'devices.list',
   'devices.pair.mint',

@@ -14,6 +14,7 @@ import {
 } from '@/views/trading/store'
 import { t, type MessageKey } from '~/i18n'
 import { isTouchIdDeclined, requireBiometric, type GateKind } from '~/lib/biometric-gate'
+import { signRequestParams, signsRequest } from '~/lib/signed-request'
 import { errorText } from '~/views/trading/logic'
 import { answeredBracketFire } from '~/views/trading/desk/bracket-logic'
 import { answeredFire } from '~/views/trading/desk/trigger-logic'
@@ -295,8 +296,23 @@ export async function requireWriteTouchId(
  * The desktop's gate, installed in the shared store: the Touch ID prompt
  * first, the RPC only once it passed. Every write the store sends, shared
  * half and this one, comes through here.
+ *
+ * On a paired connection to a gateway elsewhere, the writes that gateway
+ * wants signed go to main instead (`lib/signed-request.ts`): its Touch ID
+ * sheet, worded from the request itself, is the prompt, whatever Settings ›
+ * Security says, and this gate's own is skipped so nobody is asked twice.
  */
 installTradingWriteGate(async (call, method, params, ctx) => {
+  if (signsRequest(method)) {
+    const signed = await signRequestParams(call, method, params, [
+      ctx.approval,
+      ctx.order?.approval,
+      ctx.mandate?.approval,
+      ctx.trigger?.approval,
+      ctx.bracket?.approval,
+    ])
+    return call(method, signed)
+  }
   await requireWriteTouchId(call, method, params, ctx)
   return call(method, params)
 })

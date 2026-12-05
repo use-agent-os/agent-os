@@ -25,6 +25,7 @@ import { cn } from '~/lib/utils'
 import { isTouchIdDeclined, useTouchIdPrompt } from '~/lib/biometric-gate'
 import { copySecret } from '~/lib/clipboard-secret'
 import { desktopApi } from '~/lib/desktop-api'
+import { signsRequest } from '~/lib/signed-request'
 import {
   usePortfolio,
   useTradingStatus,
@@ -1063,6 +1064,12 @@ function BatchCreatedSheet({ batch, onClose }: { batch: CreatedBatch; onClose: (
 
   async function withTouchId() {
     if (busy) return
+    // To a gateway on another machine the request is signed, and main asks
+    // for Touch ID as part of signing it: asking here too would be twice.
+    if (signsRequest('wallet.exportBatch')) {
+      fetchAndSave({ touchId: true })
+      return
+    }
     setAsking(true)
     let ok = false
     try {

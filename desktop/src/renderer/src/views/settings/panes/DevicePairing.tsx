@@ -6,6 +6,7 @@ import { useConnection } from '@/stores/connection'
 import { pairThisDevice } from '~/app/device-link'
 import { Button } from '~/components/ui/button'
 import { t, type MessageKey } from '~/i18n'
+import { isTouchIdDeclined } from '~/lib/biometric-gate'
 import { type DeviceHold, useDeviceAccess } from '~/stores/device-access'
 import { errorCode, errorText } from '~/views/trading/logic'
 import { Card, Notice, Pill, Row, Value } from '../parts'
@@ -211,9 +212,10 @@ function parseList(res: unknown): DeviceList {
 /**
  * Settings › Security: the devices the gateway accepts from the network,
  * revoking one, and a pairing code for a new one. The gateway decides who
- * may do which (`rpc_devices.py`): the list is the owner's, codes and
- * revocation are for the app that started the gateway, or its machine with
- * the vault password. A gateway without the feature shows nothing.
+ * may do which (`rpc_devices.py`): the list is the owner's; a code is for
+ * the app that started the gateway, its machine with the vault password, or
+ * a paired device that signs for it (Touch ID, `lib/signed-request.ts`).
+ * A gateway without the feature shows nothing.
  */
 export function PairedDevicesCard() {
   const connected = useConnection((s) => s.state === 'connected')
@@ -231,9 +233,6 @@ function DeviceList() {
   const [password, setPassword] = useState('')
   const [minted, setMinted] = useState<string | null>(null)
 
-  // A connection a paired device signed lists the devices and changes
-  // nothing: the gateway refuses it both calls until requests are signed.
-  const viaDevice = useDeviceAccess((s) => s.proved)
   const methods = rpc.methods
   const supported = !methods || methods.includes('devices.list')
   const list = useQuery({
@@ -276,6 +275,8 @@ function DeviceList() {
         setNeedsPassword(true)
         return
       }
+      // A paired Mac signs for the code (lib/signed-request.ts); a dismissed sheet has said so.
+      if (isTouchIdDeclined(err)) return
       toast.error(fill('settings.devices.failed', { reason: errorText(err) }), { id: 'stg-device' })
     },
   })
@@ -288,23 +289,16 @@ function DeviceList() {
       title={t('settings.devices.list.title')}
       blurb={t('settings.devices.list.blurb')}
       foot={
-        viaDevice ? undefined : (
-          <Button
-            disabled={mint.isPending || (needsPassword && !password)}
-            aria-busy={mint.isPending || undefined}
-            onClick={() => mint.mutate()}
-            data-testid="device-mint"
-          >
-            {t('settings.devices.mint')}
-          </Button>
-        )
+        <Button
+          disabled={mint.isPending || (needsPassword && !password)}
+          aria-busy={mint.isPending || undefined}
+          onClick={() => mint.mutate()}
+          data-testid="device-mint"
+        >
+          {t('settings.devices.mint')}
+        </Button>
       }
     >
-      {viaDevice ? (
-        <p className="stg-card__note" data-testid="device-list-on-gateway">
-          {t('settings.devices.list.onGateway')}
-        </p>
-      ) : null}
       {list.isError ? (
         <Notice tone="info">{t('settings.devices.list.unavailable')}</Notice>
       ) : data?.state === 'tampered' ? (
@@ -331,22 +325,20 @@ function DeviceList() {
           {data?.state === 'provisional' ? (
             <Pill tone="warn">{t('settings.devices.list.provisional')}</Pill>
           ) : null}
-          {viaDevice ? null : (
-            <Button
-              variant={confirming === device.deviceId ? 'danger' : undefined}
-              disabled={revoke.isPending}
-              onClick={() => {
-                if (confirming === device.deviceId) revoke.mutate(device.deviceId)
-                else setConfirming(device.deviceId)
-              }}
-              onBlur={() => setConfirming((id) => (id === device.deviceId ? null : id))}
-              data-testid={`device-revoke-${device.deviceId}`}
-            >
-              {confirming === device.deviceId
-                ? fill('settings.devices.revoke.confirm', { label: device.label })
-                : t('settings.devices.revoke')}
-            </Button>
-          )}
+          <Button
+            variant={confirming === device.deviceId ? 'danger' : undefined}
+            disabled={revoke.isPending}
+            onClick={() => {
+              if (confirming === device.deviceId) revoke.mutate(device.deviceId)
+              else setConfirming(device.deviceId)
+            }}
+            onBlur={() => setConfirming((id) => (id === device.deviceId ? null : id))}
+            data-testid={`device-revoke-${device.deviceId}`}
+          >
+            {confirming === device.deviceId
+              ? fill('settings.devices.revoke.confirm', { label: device.label })
+              : t('settings.devices.revoke')}
+          </Button>
         </Row>
       ))}
       {needsPassword ? (

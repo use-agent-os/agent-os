@@ -39,7 +39,11 @@ export const useTouchIdPrompt = create<{ key: string | null }>(() => ({ key: nul
 
 const TOAST_ID = 'touch-id'
 
-function toastFailure(kind: GateKind, result: Exclude<AuthResult, { ok: true }>): void {
+/** Say why a Touch ID sheet did not confirm (also main's, for a signed request). */
+export function toastTouchIdFailure(
+  kind: GateKind,
+  result: Exclude<AuthResult, { ok: true }>,
+): void {
   switch (result.reason) {
     case 'cancelled':
       toast.info(
@@ -97,7 +101,7 @@ export async function biometricGate(
     useTouchIdPrompt.setState({ key: null })
   }
   if (result.ok) return true
-  toastFailure(kind, result)
+  toastTouchIdFailure(kind, result)
   return false
 }
 
