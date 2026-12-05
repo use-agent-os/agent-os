@@ -317,6 +317,14 @@ Trading** pane has a *Test key* button (`trading.probe`).
   with the vault password or `touchId: true` — the desktop sends that after
   its own Touch ID prompt, the same renderer-side gate that stands in front
   of every vault write. An empty password is refused, not read as either.
+- The engine reads a private key in one place, and only for a signature
+  someone's authority stands behind: your approval of that order, your
+  approval of the mandate or trigger that made it, the agent's guardrail
+  policy (an agent order under the threshold and inside the cap), or your
+  own order. An order marked approved with no approval held, a leg naming a
+  mandate or trigger that was never approved, and a row from no one are
+  refused (`trading.approval_changed`, `trading.no_signing_authority`) and
+  not signed.
 - Removing a wallet stops every DCA mandate, trigger and bracket bound to it
   (`wallet removed`) and rejects what they parked. Importing the same key
   again is a new wallet as far as approvals go: nothing comes back.

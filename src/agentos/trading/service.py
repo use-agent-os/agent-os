@@ -472,6 +472,10 @@ class _ApprovalBinding:
     verified: bool = False
 
 
+#: On whose word a signature is made (``TradingService._signing_authority``).
+SigningAuthority = Literal["order_approval", "mandate_approval", "agent_policy", "operator_session"]
+
+
 @dataclass
 class _AuthPause:
     """A chain whose RPC refused the credentials, and when the background sync asks again."""
@@ -1596,7 +1600,7 @@ class TradingService:
                     "trading.insufficient_balance",
                     f"{record.label} holds {format_amount(balance, meta.decimals)} WETH",
                 )
-            key = self.vault.private_key(record.address)
+            key = self._signing_key(record, None, standing="operator_session")
             tx = {
                 "to": checksum_address(weth),
                 "from": record.address,
@@ -4161,7 +4165,7 @@ class TradingService:
         order_id = str(row["order_id"])
         chain = CHAINS[int(row["chain_id"])]
         record = self.vault.get(str(row["wallet"]))
-        key = self.vault.private_key(record.address)
+        key = self._signing_key(record, row)
         plan = self._lp_plan(row)
         plan.pop("settlement", None)
         evm = self.evm(chain)
@@ -5304,6 +5308,87 @@ class TradingService:
             return
         await self._execute(row["order_id"], quote, wait=wait)
 
+    def _signing_authority(self, row: dict[str, Any]) -> SigningAuthority:
+        """On whose word the key may sign for *row*; raises when on no one's.
+
+        Decided from what the engine itself holds, never from a parameter:
+
+        * ``order_approval``: :meth:`approve` claimed this leg and
+          :meth:`_check_approval_binding` found the row unchanged.
+        * ``mandate_approval``: one of the engine's own loops made the leg for
+          a mandate or trigger that carries an approval (``approved_at``); its
+          seal was checked where the loop read it.
+        * ``agent_policy``: an agent's order the guardrails let through
+          without parking (under the threshold, inside the cap).
+        * ``operator_session``: the operator's own order, placed on a
+          connection that proved the operator.
+
+        An ``approved`` row with no held approval, a leg naming a mandate or
+        trigger that was never approved, and a row whose initiator is neither
+        the agent nor the operator have no authority and are not signed.
+        """
+        order_id = str(row.get("order_id") or "")
+        bound = self._approval_bindings.get(order_id)
+        if bound is not None:
+            if not bound.verified:
+                raise TradingError(
+                    "trading.approval_changed",
+                    f"order {order_id} reached the signer without its approval being checked",
+                )
+            return "order_approval"
+        if str(row.get("status")) == "approved":
+            raise TradingError(
+                "trading.approval_changed",
+                f"order {order_id} is marked approved but no approval of it is held; "
+                "it is not signed",
+            )
+        mandate_id, trigger_id = row.get("mandate_id"), row.get("trigger_id")
+        if mandate_id or trigger_id:
+            standing = (
+                self.ledger.get_mandate(str(mandate_id))
+                if mandate_id
+                else self.ledger.get_trigger(str(trigger_id))
+            )
+            if standing is None or standing.get("approved_at") is None:
+                raise TradingError(
+                    "trading.no_signing_authority",
+                    f"order {order_id} names {mandate_id or trigger_id}, which was never "
+                    "approved; it is not signed",
+                )
+            return "mandate_approval"
+        initiator = str(row.get("initiator") or "")
+        if initiator == "agent":
+            return "agent_policy"
+        if initiator == "manual":
+            return "operator_session"
+        raise TradingError(
+            "trading.no_signing_authority",
+            f"order {order_id} has no one's authority behind it; it is not signed",
+        )
+
+    def _signing_key(
+        self,
+        record: WalletRecord,
+        row: dict[str, Any] | None,
+        *,
+        standing: SigningAuthority | None = None,
+    ) -> bytes:
+        """The wallet's key, for a signature someone's authority stands behind.
+
+        The only place the engine reads a private key. *row* is the order
+        being executed; *standing* names the authority of the one signature
+        that has no order (``unwrap``, the operator's own RPC).
+        """
+        authority = standing if row is None else self._signing_authority(row)
+        if authority is None:
+            raise TradingError("trading.no_signing_authority", "nothing authorises this signature")
+        log.debug(
+            "trading.signing_authority",
+            authority=authority,
+            order=None if row is None else row.get("order_id"),
+        )
+        return self.vault.private_key(record.address)
+
     def _check_approval_binding(self, order_id: str, row: dict[str, Any]) -> None:
         """The row about to be executed is the one its operator approved, unchanged.
 
@@ -5381,7 +5466,7 @@ class TradingService:
         meta_in = await self.token_meta(chain, str(row["token_in"]))
         meta_out = await self.token_meta(chain, str(row["token_out"]))
         amount_raw = int(row["amount_raw"])
-        key = self.vault.private_key(record.address)
+        key = self._signing_key(record, row)
         evm = self.evm(chain)
         provider = self.provider(str(row.get("provider") or ""))
         origin = _origin(str(row["initiator"]))
@@ -5581,7 +5666,7 @@ class TradingService:
         meta = await self.token_meta(chain, str(row["token_in"]))
         amount_raw = int(row["amount_raw"])
         recipient = checksum_address(str(row["recipient"]))
-        key = self.vault.private_key(record.address)
+        key = self._signing_key(record, row)
         evm = self.evm(chain)
         for token in {NATIVE_ADDRESS, meta.address}:
             await self.syncer.ensure_opening(record, chain, token, evm)
@@ -5669,7 +5754,7 @@ class TradingService:
         order_id = str(row["order_id"])
         chain = CHAINS[int(row["chain_id"])]
         record = self.vault.get(str(row["wallet"]))
-        key = self.vault.private_key(record.address)
+        key = self._signing_key(record, row)
         plan = self._bridge_plan(row)
         route = self._bridge_route_of(plan)
         meta_in = await self.token_meta(chain, str(row["token_in"]))
@@ -6179,7 +6264,7 @@ class TradingService:
         record = self.vault.get(str(row["wallet"]))
         meta = await self.token_meta(chain, str(row["token_in"]))
         spender = str(row["recipient"])
-        key = self.vault.private_key(record.address)
+        key = self._signing_key(record, row)
         evm = self.evm(chain)
         async with self._wallet_lock(record.key):
             tx = {
