@@ -2,7 +2,6 @@ import { lazy, Suspense, type ReactNode } from 'react'
 import { Navigate, useLocation, type RouteObject } from 'react-router'
 import type { MessageKey } from '@/i18n'
 import '@/i18n/en/webShell'
-import { McpOAuthCallback } from '@/web/features/settings/McpOAuthCallback'
 import { LEGACY_PAGE_PATHS, LEGACY_SETTINGS_PATHS, legacyRedirect } from './legacy-redirect'
 import { NotFound, RoutePending } from './fallbacks'
 import { RouteErrorBoundary } from './RouteErrorBoundary'
@@ -70,6 +69,9 @@ const ProjectsPage = lazy(async () => ({
 }))
 const AutomationsPage = lazy(async () => ({
   default: (await import('@/web/features/automations/AutomationsPage')).AutomationsPage,
+}))
+const McpOAuthCallback = lazy(async () => ({
+  default: (await import('@/web/features/settings/McpOAuthCallback')).McpOAuthCallback,
 }))
 const ChatIndex = lazy(async () => ({
   default: (await import('@/web/features/chat/ChatPage')).ChatIndex,
@@ -209,7 +211,11 @@ export const webRouteChildren: RouteObject[] = [
   // MCP OAuth finishes at this exact path, query intact, before any redirect.
   {
     path: 'mcp/oauth/callback',
-    element: <McpOAuthCallback />,
+    element: (
+      <Lazy>
+        <McpOAuthCallback />
+      </Lazy>
+    ),
     handle: { titleKey: 'webShell.pageSettings', destination: 'settings' } satisfies RouteHandle,
   },
   ...LEGACY_PATHS.map((path) => ({ path, element: <LegacyRedirect /> })),
