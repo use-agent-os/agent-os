@@ -80,10 +80,16 @@ const ASKS: ReadonlySet<string> = new Set(TRADING_TICKET_METHODS)
  * `tests/test_console_trading_writes.py`.
  */
 export const TRADING_UNSIGNED_WRITES = [
+  'trading.bracket.pause',
   'trading.bracket.reject',
+  'trading.bracket.stop',
+  'trading.dca.pause',
   'trading.dca.reject',
+  'trading.dca.stop',
   'trading.orders.reject',
+  'trading.trigger.pause',
   'trading.trigger.reject',
+  'trading.trigger.stop',
   'wallet.lock',
 ] as const satisfies readonly TradingWriteMethod[]
 

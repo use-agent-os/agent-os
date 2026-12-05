@@ -1183,15 +1183,19 @@ function standingTail(params: Row, used: Set<string>, lasts: boolean): string[] 
 
 /** What the other side of a standing order is paid in, when the request names it. */
 function quoteLine(params: Row, used: Set<string>, word: string): string | null {
-  if (!given(params.quote)) return `${word}: not named (the gateway's default)`
-  if (typeof params.quote !== 'string') return null
+  // As the gateway fills it in (`trading/service.py`): the chain's USDC, or
+  // the chain's own coin when the token is that USDC itself.
+  if (!given(params.quote))
+    return `${word}: NOT NAMED (the gateway uses the chain's USDC, or the chain's own coin when the token is that USDC)`
+  if (typeof params.quote !== 'string' || !ADDRESS.test(params.quote)) return null
   used.add('quote')
   return `${word}: ${token(params.quote)}`
 }
 
 /** A recurring buy created by the person: it starts buying without another approval. */
 function dcaCreateLines(params: Row, used: Set<string>): string[] | null {
-  if (chain(params.chainId) === '?' || typeof params.token !== 'string') return null
+  if (chain(params.chainId) === '?') return null
+  if (typeof params.token !== 'string' || !ADDRESS.test(params.token)) return null
   const each = usd(params.usdPerRun)
   const span = every(params.everySeconds)
   if (!each || !span) return null
@@ -1257,7 +1261,8 @@ const TRIGGER_WHEN: Readonly<Record<string, string>> = {
 
 /** A price trigger created by the person: it is armed at once. */
 function triggerCreateLines(params: Row, used: Set<string>): string[] | null {
-  if (chain(params.chainId) === '?' || typeof params.token !== 'string') return null
+  if (chain(params.chainId) === '?') return null
+  if (typeof params.token !== 'string' || !ADDRESS.test(params.token)) return null
   const kind = params.kind
   const direction = params.direction
   if (kind !== 'sell' && kind !== 'buy' && kind !== 'alert') return null
@@ -1304,7 +1309,8 @@ function triggerCreateLines(params: Row, used: Set<string>): string[] | null {
 
 /** A bracket created by the person: a take-profit and a stop on one position, armed at once. */
 function bracketCreateLines(params: Row, used: Set<string>): string[] | null {
-  if (chain(params.chainId) === '?' || typeof params.token !== 'string') return null
+  if (chain(params.chainId) === '?') return null
+  if (typeof params.token !== 'string' || !ADDRESS.test(params.token)) return null
   const kind = given(params.kind) ? params.kind : 'sell'
   if (kind !== 'sell' && kind !== 'alert') return null
   const take = priceLine(params.takeProfit)
@@ -1335,7 +1341,9 @@ function bracketCreateLines(params: Row, used: Set<string>): string[] | null {
     lines.push('Then: only notify (no order is sent)')
   } else {
     lines.push(
-      size ? `Then: SELL ${size}` : 'Then: SELL (no size is named: the gateway uses its default)',
+      size
+        ? `Then: SELL ${size}`
+        : 'Then: SELL ALL of the balance (no size is named, and the gateway then sells 100%)',
     )
     if (given(params.tpPct)) {
       const share = pct(params.tpPct)
@@ -1357,9 +1365,14 @@ function bracketCreateLines(params: Row, used: Set<string>): string[] | null {
  */
 function describeOther(method: string, params: Row): SignTerms | null {
   const used = new Set<string>()
+  // The thing a request acts on, by its id. One that names none (or not as
+  // text) acts on nothing that can be shown: it has no words.
+  let unnamed = false
   const id = (field: string): string => {
     used.add(field)
-    return text(params[field], 80) || '?'
+    const value = params[field]
+    if (typeof value !== 'string' || !value.trim() || value.length > 80) unnamed = true
+    return text(value, 80) || '?'
   }
   let terms: SignTerms | null
   switch (method) {
@@ -1569,6 +1582,7 @@ function describeOther(method: string, params: Row): SignTerms | null {
     default:
       return null
   }
+  if (unnamed) return null
   // Whatever else the request carries is signed too, so it is shown too.
   const extra = Object.keys(params).filter((key) => !used.has(key))
   if (extra.length) {

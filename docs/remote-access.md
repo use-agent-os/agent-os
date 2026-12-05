@@ -543,7 +543,11 @@ it sends. A revoke names the spender and the token. A standing order set up
 from the page (a recurring buy, a trigger, a bracket) starts without a
 second approval, so the sheet lists every term the request carries, and
 says in capitals what it does not carry: a recurring buy with no price
-guard reads "Price guard: NONE (buys at any price)". Buy now and Fire now
+guard reads "Price guard: NONE (buys at any price)". A bracket that names no
+size reads "SELL ALL of the balance", and an order that does not name what
+it is paid in says the gateway uses the chain's USDC. Tokens are named by
+address; a request that acts on an order without naming its id is not
+signed. Buy now and Fire now
 name the order by its id. For a swap:
 the network, the address of the token sold and of the token bought, the
 wallet, the least amount that may come back (in the bought token's smallest

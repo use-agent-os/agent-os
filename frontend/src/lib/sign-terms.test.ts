@@ -448,7 +448,7 @@ describe('sign-terms', () => {
       expect(lines('trading.dca.create', dca)).toEqual([
         'Start a recurring buy on chain 8453',
         `Buy: token ${T}`,
-        "Pay with: not named (the gateway's default)",
+        "Pay with: NOT NAMED (the gateway uses the chain's USDC, or the chain's own coin when the token is that USDC)",
         'Each run: $50',
         'Every: 86400 s (1 day)',
         'Total cap: NONE (only the run limit ends it)',
@@ -493,7 +493,7 @@ describe('sign-terms', () => {
         'Arm a price trigger on chain 8453',
         `When: the price of token ${T} falls 8% from its highest price since this is armed`,
         'Then: SELL 50% of the balance of it',
-        "Sell for: not named (the gateway's default)",
+        "Sell for: NOT NAMED (the gateway uses the chain's USDC, or the chain's own coin when the token is that USDC)",
         `From wallet: ${A}`,
         'Valid: until it fires or is stopped',
       ])
@@ -548,7 +548,7 @@ describe('sign-terms', () => {
         'Stop loss: at or below $0.95',
         'Whichever fires first cancels the other.',
         'Then: SELL 100% of the balance',
-        "Sell for: not named (the gateway's default)",
+        "Sell for: NOT NAMED (the gateway uses the chain's USDC, or the chain's own coin when the token is that USDC)",
         `From wallet: ${A}`,
         'Valid: until it fires or is stopped',
       ])
@@ -559,7 +559,9 @@ describe('sign-terms', () => {
       expect(trailing).toContain(
         'Stop loss: trailing, 10% below the highest price since this is armed',
       )
-      expect(trailing).toContain('Then: SELL (no size is named: the gateway uses its default)')
+      expect(trailing).toContain(
+        'Then: SELL ALL of the balance (no size is named, and the gateway then sells 100%)',
+      )
       expect(lines('trading.bracket.create', { ...bracket, trailPct: 10 })).toBeNull()
       expect(lines('trading.bracket.create', open)).toBeNull()
       expect(lines('trading.bracket.create', { ...bracket, kind: 'alert' })).toBeNull()
@@ -582,6 +584,42 @@ describe('sign-terms', () => {
         'Fire the nearest leg of the bracket brk_1 now, whatever the price is.',
       ])
       expect(lines('trading.bracket.fire', { bracketId: 'brk_1', leg: 'both' })).toBeNull()
+    })
+
+    it('has no words for acting on something the request does not name', () => {
+      const acts: [string, string, Record<string, unknown>][] = [
+        ['trading.dca.run', 'mandateId', {}],
+        ['trading.dca.resume', 'mandateId', {}],
+        ['trading.dca.update', 'mandateId', { usdPerRun: 5 }],
+        ['trading.trigger.fire', 'triggerId', {}],
+        ['trading.trigger.resume', 'triggerId', {}],
+        ['trading.bracket.fire', 'bracketId', { leg: 'tp' }],
+        ['trading.bracket.resume', 'bracketId', {}],
+      ]
+      for (const [method, field, rest] of acts) {
+        expect(lines(method, { ...rest, [field]: 'x_1' }), method).not.toBeNull()
+        for (const bad of [undefined, null, '', '  ', 7, ['x_1'], 'x'.repeat(81)]) {
+          expect(
+            describeRequest(method, { ...rest, [field]: bad }, null),
+            `${method} ${String(bad)}`,
+          ).toEqual({ ok: false, reason: 'unsupported' })
+        }
+      }
+    })
+
+    it('has no words for a token or a quote given by name', () => {
+      const dca = {
+        chainId: 8453,
+        wallet: A,
+        token: T,
+        usdPerRun: 5,
+        everySeconds: 86400,
+        capUsd: 50,
+      }
+      expect(lines('trading.dca.create', dca)).not.toBeNull()
+      expect(lines('trading.dca.create', { ...dca, token: 'ETH' })).toBeNull()
+      expect(lines('trading.dca.create', { ...dca, quote: 'USDC' })).toBeNull()
+      expect(lines('trading.dca.create', { ...dca, quote: A })).toContain(`Pay with: token ${A}`)
     })
   })
 })
