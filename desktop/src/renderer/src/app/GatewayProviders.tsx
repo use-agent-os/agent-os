@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useEffect, useState, type ReactNode } from 'react'
+import { toast } from 'sonner'
 import { BootstrapContext, RpcContext } from '@/app/providers'
 import { KeyboardShortcutProvider } from '@/components/KeyboardShortcuts'
 import { initLocale } from '@/i18n'
@@ -11,11 +12,15 @@ import { startSetupSync } from '@/lib/setup-sync'
 import { approvalMonitor } from '@/services/approval-monitor'
 import { useConnection } from '@/stores/connection'
 import { useTheme as useWebTheme } from '@/stores/theme'
+import { bindDeviceLink } from '~/app/device-link'
 import { clearGatewayLists } from '~/app/gateway-cache'
 import { ApprovalDialog } from '~/components/approval/ApprovalDialog'
 import { desktopApi } from '~/lib/desktop-api'
+import { t } from '~/i18n'
+import { useDeviceAccess } from '~/stores/device-access'
 import { useGateway } from '~/stores/gateway'
 import { useSettings } from '~/stores/settings'
+import { useUi } from '~/stores/ui'
 import { useTheme } from '~/theme/theme-store'
 import { PanelAwareToaster } from '~/views/workspace/toaster'
 
@@ -73,12 +78,34 @@ export function GatewayProviders({ children }: { children: ReactNode }) {
     const offState = rpc.on('_state', (s) => useConnection.getState().setState(s as RpcState))
     const offSignals = bindRuntimeSignals(rpc)
     const offQuestions = bindPendingQuestions(rpc)
+    // A gateway on another machine may ask for a paired device: this Mac's
+    // key answers its challenge (main signs; see app/device-link.ts).
+    const offDevice = bindDeviceLink(rpc)
     return () => {
       offState()
       offSignals()
       offQuestions()
+      offDevice()
     }
   }, [rpc])
+
+  // A connection the gateway is holding for pairing can do nothing else:
+  // say so once, with the way to the code field.
+  const enroll = useDeviceAccess((s) => s.enroll)
+  useEffect(() => {
+    if (!enroll) return
+    toast.warning(t('settings.devices.enroll.toast'), {
+      id: 'device-enroll',
+      duration: Infinity,
+      action: {
+        label: t('settings.trading.readOnly.open'),
+        onClick: () => useUi.getState().openSettings('gateway'),
+      },
+    })
+    return () => {
+      toast.dismiss('device-enroll')
+    }
+  }, [enroll])
 
   // The transcript's chart theme reads the console's theme store; keep it in
   // step with the desktop's resolved appearance without running its initTheme

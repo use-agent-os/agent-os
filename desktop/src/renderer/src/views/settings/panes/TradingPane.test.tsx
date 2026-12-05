@@ -324,5 +324,8 @@ describe('trading-access', () => {
     expect(readOnlyAdvice({ mode: 'external', host: '127.0.0.1' })).toBe('local')
     expect(readOnlyAdvice({ mode: 'managed', host: '127.0.0.1' })).toBe('local')
     expect(readOnlyAdvice({ mode: 'external', host: 'gw.example.com' })).toBe('remote')
+    // Waiting to be paired outranks both: nothing is taken until it is.
+    expect(readOnlyAdvice({ mode: 'external', host: 'gw.example.com' }, true)).toBe('pair')
+    expect(readOnlyAdvice({ mode: 'managed', host: '127.0.0.1' }, true)).toBe('pair')
   })
 })

@@ -42,6 +42,21 @@ function startupRetryAfterMs(err: unknown): number | null {
   return Number.isFinite(ms) && ms > 0 ? ms : 1000
 }
 
+/** What `connect.challenge` carries: the nonce, and the gateway's id when it asks for a device. */
+export interface HandshakeChallenge {
+  nonce: string | null
+  gatewayId: string | null
+}
+
+/**
+ * Extra `auth` fields computed for one challenge (a device key's signature
+ * over its nonce). Resolves to null for nothing to add; a rejection is
+ * treated the same, so the handshake goes out with the static fields only.
+ */
+export type HandshakeAuthProvider = (
+  challenge: HandshakeChallenge,
+) => Promise<Record<string, unknown> | null>
+
 export class WsRpcClient {
   private ws: WebSocket | null = null
   private reqId = 0
@@ -51,6 +66,7 @@ export class WsRpcClient {
   private url = ''
   private token: string | null = null
   private extraAuth: Record<string, string> | null = null
+  private handshakeAuth: HandshakeAuthProvider | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectDelay = 800
   private readonly maxReconnectDelay = 15000
@@ -79,6 +95,14 @@ export class WsRpcClient {
   /** Update the `client` block sent on the next handshake (e.g. a late app version). */
   setClientInfo(info: Partial<ClientInfo>): void {
     this.clientInfo = { ...this.clientInfo, ...info }
+  }
+
+  /**
+   * Answer each connect challenge with extra `auth` fields (see
+   * `HandshakeAuthProvider`). Applies from the next handshake; null removes it.
+   */
+  setHandshakeAuth(provider: HandshakeAuthProvider | null): void {
+    this.handshakeAuth = provider
   }
 
   /**
@@ -231,49 +255,25 @@ export class WsRpcClient {
 
       // Handshake: server sends connect.challenge, we reply with connect request
       if (data.type === 'event' && data.event === 'connect.challenge') {
-        const challenge = (data.payload as { nonce?: unknown } | undefined) ?? {}
+        const challenge =
+          (data.payload as { nonce?: unknown; gatewayId?: unknown } | undefined) ?? {}
         this.challengeNonce = typeof challenge.nonce === 'string' ? challenge.nonce : null
-        const auth: Record<string, string> = { ...(this.extraAuth ?? {}) }
-        if (this.token) auth.token = this.token
-        const authParams = Object.keys(auth).length ? { auth } : {}
-        const id = String(++this.reqId)
-        this.pending.set(id, {
-          resolve: () => {}, // HelloOk is not a res frame, handled below
-          reject: (error) => {
-            // The socket closing mid-handshake is not a refusal: onclose
-            // reconnects with backoff as for any drop.
-            if (!(error instanceof RpcError)) return
-            // A gateway still booting asks to be retried: stay "connecting"
-            // and try again when it said (supervisor contract).
-            const retryMs = startupRetryAfterMs(error)
-            if (retryMs !== null && this.autoReconnect) {
-              this.startupRetry = true
-              this.reconnectDelay = Math.min(retryMs, this.maxReconnectDelay)
-              this.ws?.close()
-              return
-            }
-            // A refused handshake (wrong token, rate limit, protocol
-            // mismatch) does not heal by retrying: stop, and let the UI read
-            // the typed error (code + details) from `_handshakeError`.
-            this.emit('_handshakeError', error)
-            this.setState('disconnected')
-            this.ws?.close()
-          },
-        })
-        this.ws?.send(
-          JSON.stringify({
-            type: 'req',
-            id,
-            method: 'connect',
-            params: {
-              minProtocol: CLIENT_PROTOCOL_VERSION,
-              maxProtocol: CLIENT_PROTOCOL_VERSION,
-              clientKind: 'control',
-              client: { ...this.clientInfo },
-              ...authParams,
-            },
-          }),
-        )
+        const provider = this.handshakeAuth
+        if (!provider) {
+          this.sendConnect(null)
+          return
+        }
+        // The provider may ask the user (Touch ID) before it signs: answer
+        // only if this is still the socket, and the challenge, it was for.
+        const socket = this.ws
+        const nonce = this.challengeNonce
+        const gatewayId = typeof challenge.gatewayId === 'string' ? challenge.gatewayId : null
+        void provider({ nonce, gatewayId })
+          .catch(() => null)
+          .then((computed) => {
+            if (this.ws !== socket || this.challengeNonce !== nonce) return
+            this.sendConnect(computed)
+          })
         return
       }
 
@@ -362,6 +362,51 @@ export class WsRpcClient {
     }
 
     ws.onerror = () => {}
+  }
+
+  /** Reply to the pending challenge with `connect`; `computed` is the provider's answer. */
+  private sendConnect(computed: Record<string, unknown> | null): void {
+    const auth: Record<string, unknown> = { ...(computed ?? {}), ...(this.extraAuth ?? {}) }
+    if (this.token) auth.token = this.token
+    const authParams = Object.keys(auth).length ? { auth } : {}
+    const id = String(++this.reqId)
+    this.pending.set(id, {
+      resolve: () => {}, // HelloOk is not a res frame, handled below
+      reject: (error) => {
+        // The socket closing mid-handshake is not a refusal: onclose
+        // reconnects with backoff as for any drop.
+        if (!(error instanceof RpcError)) return
+        // A gateway still booting asks to be retried: stay "connecting"
+        // and try again when it said (supervisor contract).
+        const retryMs = startupRetryAfterMs(error)
+        if (retryMs !== null && this.autoReconnect) {
+          this.startupRetry = true
+          this.reconnectDelay = Math.min(retryMs, this.maxReconnectDelay)
+          this.ws?.close()
+          return
+        }
+        // A refused handshake (wrong token, rate limit, protocol
+        // mismatch) does not heal by retrying: stop, and let the UI read
+        // the typed error (code + details) from `_handshakeError`.
+        this.emit('_handshakeError', error)
+        this.setState('disconnected')
+        this.ws?.close()
+      },
+    })
+    this.ws?.send(
+      JSON.stringify({
+        type: 'req',
+        id,
+        method: 'connect',
+        params: {
+          minProtocol: CLIENT_PROTOCOL_VERSION,
+          maxProtocol: CLIENT_PROTOCOL_VERSION,
+          clientKind: 'control',
+          client: { ...this.clientInfo },
+          ...authParams,
+        },
+      }),
+    )
   }
 
   /**
