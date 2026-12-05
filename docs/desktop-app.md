@@ -121,7 +121,7 @@ project is not offered here: its chats start from Trade.
 
 ### Run modes
 
-The sliders button left of the paperclip in the composer opens **Run modes**
+The sliders button right of the paperclip in the composer opens **Run modes**
 for the open session:
 
 | Control | What it does |
