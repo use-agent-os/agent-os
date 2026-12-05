@@ -1,4 +1,4 @@
-import { ChartLine, Coins } from 'lucide-react'
+import { ChartLine, Coins, EyeOff } from 'lucide-react'
 import { useState } from 'react'
 import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webTrading'
@@ -14,9 +14,11 @@ import type { ChainRead, Holding, Portfolio } from '@/views/trading/types'
 import { Button } from '@/web/components/ui/button'
 import { Card } from '@/web/components/ui/card'
 import { EmptyState } from '@/web/components/ui/states'
+import { useHiddenHoldings } from './data'
 import { Amount, ChainReadWarning, Money, SyncNote, TokenCell } from './parts'
 import { PriceChart } from './PriceChart'
 import { clampSym } from './safety'
+import { useCanWrite, useTradingWrite } from './writes'
 
 // Holdings: every priced or unpriced position the engine holds for the shown
 // wallets, by value; dust folds away behind a switch. A row's chart button
@@ -26,7 +28,16 @@ function holdingKey(h: Holding): string {
   return `${h.chainId}:${h.token.address.toLowerCase()}:${h.wallet ?? ''}`
 }
 
-function Row({ h, onChart }: { h: Holding; onChart: (h: Holding) => void }) {
+function Row({
+  h,
+  onChart,
+  onHide,
+}: {
+  h: Holding
+  onChart: (h: Holding) => void
+  /** Present on a paired browser: takes the token out of the portfolio. */
+  onHide?: (h: Holding) => void
+}) {
   const symbol = clampSym(h.token.symbol)
   return (
     <tr>
@@ -66,8 +77,70 @@ function Row({ h, onChart }: { h: Holding; onChart: (h: Holding) => void }) {
         >
           <ChartLine aria-hidden />
         </Button>
+        {onHide ? (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={() => onHide(h)}
+            aria-label={t('webTrading.hideToken', { symbol })}
+            title={t('webTrading.hideToken', { symbol })}
+          >
+            <EyeOff aria-hidden />
+          </Button>
+        ) : null}
       </td>
     </tr>
+  )
+}
+
+/** The tokens kept out of the portfolio, each with a way back. Read only when opened. */
+function HiddenTokens({
+  wallet,
+  onShow,
+}: {
+  wallet: string | undefined
+  onShow: (h: Holding) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const hidden = useHiddenHoldings(wallet, open)
+  return (
+    <div className="flex flex-col gap-2" data-testid="trd-hidden">
+      <Button
+        variant="ghost"
+        size="sm"
+        className="self-start"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        {t(open ? 'webTrading.hiddenClose' : 'webTrading.hiddenOpen')}
+      </Button>
+      {!open ? null : hidden.isPending ? (
+        <p className="trd-note">{t('webTrading.swapReading')}</p>
+      ) : hidden.isError ? (
+        <p role="alert" className="text-small text-danger">
+          {t('webTrading.hiddenFailed')}
+        </p>
+      ) : hidden.data.length === 0 ? (
+        <p className="trd-note">{t('webTrading.hiddenNone')}</p>
+      ) : (
+        <ul className="flex flex-col gap-1">
+          {hidden.data.map((h) => (
+            <li key={holdingKey(h)} className="flex items-center justify-between gap-3">
+              <TokenCell
+                symbol={h.token.symbol}
+                name={h.token.name}
+                address={h.token.address}
+                chainId={h.chainId}
+                verified={h.token.verified}
+              />
+              <Button variant="outline" size="sm" onClick={() => onShow(h)}>
+                {t('webTrading.showToken')}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   )
 }
 
@@ -75,11 +148,22 @@ export function HoldingsView({
   portfolio,
   syncing,
   problems,
+  wallet,
 }: {
   portfolio: Portfolio
   syncing: boolean
   problems: readonly ChainRead[]
+  /** The page's wallet filter, for the list of hidden tokens. */
+  wallet?: string
 }) {
+  const canWrite = useCanWrite()
+  const write = useTradingWrite()
+  const setHidden = (h: Holding, hidden: boolean) =>
+    write.mutate({
+      method: 'trading.tokens.hide',
+      params: { chainId: h.chainId, address: h.token.address, hidden },
+      done: t(hidden ? 'webTrading.tokenHidden' : 'webTrading.tokenShown'),
+    })
   const [showDust, setShowDust] = useState(false)
   const [charted, setCharted] = useState<Holding | null>(null)
   const { kept, dust } = splitDust(sortHoldings(portfolio.holdings, 'value'))
@@ -98,6 +182,7 @@ export function HoldingsView({
           title={t(unread ? 'webTrading.holdingsUnread' : 'webTrading.holdingsEmpty')}
           description={t(unread ? 'webTrading.holdingsUnreadBody' : 'webTrading.holdingsEmptyBody')}
         />
+        {canWrite ? <HiddenTokens wallet={wallet} onShow={(h) => setHidden(h, false)} /> : null}
       </div>
     )
   }
@@ -144,7 +229,12 @@ export function HoldingsView({
           </thead>
           <tbody>
             {rows.map((h) => (
-              <Row key={holdingKey(h)} h={h} onChart={setCharted} />
+              <Row
+                key={holdingKey(h)}
+                h={h}
+                onChart={setCharted}
+                onHide={canWrite ? (held) => setHidden(held, true) : undefined}
+              />
             ))}
           </tbody>
         </table>
@@ -162,6 +252,7 @@ export function HoldingsView({
             : tPlural('webTrading.dustShow', dust.length, { count: dust.length })}
         </Button>
       ) : null}
+      {canWrite ? <HiddenTokens wallet={wallet} onShow={(h) => setHidden(h, false)} /> : null}
     </div>
   )
 }

@@ -60,7 +60,7 @@ function signCancelled(): Error {
 
 async function openSwap() {
   await screen.findByRole('radiogroup', { name: /views/i })
-  fireEvent.click(screen.getByRole('radio', { name: 'Swap' }))
+  fireEvent.click(screen.getByRole('radio', { name: 'Trade' }))
   await screen.findByTestId('trd-swap')
 }
 
@@ -98,7 +98,8 @@ describe('the swap form', () => {
       const rpc = swapRpc()
       renderWeb(<TradingPage />, { rpc })
       await screen.findByRole('radiogroup', { name: /views/i })
-      expect(screen.queryByRole('radio', { name: 'Swap' })).toBeNull()
+      expect(screen.queryByRole('radio', { name: 'Trade' })).toBeNull()
+      expect(screen.queryByRole('radio', { name: 'Allowances' })).toBeNull()
       expect(rpc.callsTo('trading.quote')).toEqual([])
       expect(rpc.callsTo('trading.tokens.search')).toEqual([])
     },

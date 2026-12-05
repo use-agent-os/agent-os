@@ -1,0 +1,45 @@
+import { useState } from 'react'
+import { t } from '@/i18n'
+import '@/i18n/en/webTrading'
+import type { Wallet } from '@/views/trading/types'
+import { SegmentedControl } from '@/web/components/ui/segmented-control'
+import { BridgeView } from './BridgeView'
+import { SendView } from './SendView'
+import { SwapView } from './SwapView'
+
+// The tickets of a paired browser: what it can type and send itself.
+
+type Ticket = 'swap' | 'send' | 'bridge'
+
+const TICKETS: readonly { value: Ticket; key: Parameters<typeof t>[0] }[] = [
+  { value: 'swap', key: 'webTrading.ticketSwap' },
+  { value: 'send', key: 'webTrading.ticketSend' },
+  { value: 'bridge', key: 'webTrading.ticketBridge' },
+]
+
+export function TradeView(props: {
+  wallets: readonly Wallet[]
+  /** The page's wallet filter; empty when it shows every wallet. */
+  wallet: string | undefined
+  /** The engine took an order: the page moves to its orders. */
+  onSubmitted: () => void
+}) {
+  const [ticket, setTicket] = useState<Ticket>('swap')
+  return (
+    <div className="flex flex-col items-center gap-4">
+      <SegmentedControl
+        aria-label={t('webTrading.tickets')}
+        value={ticket}
+        onChange={setTicket}
+        options={TICKETS.map((v) => ({ value: v.value, label: t(v.key) }))}
+      />
+      {ticket === 'send' ? (
+        <SendView {...props} />
+      ) : ticket === 'bridge' ? (
+        <BridgeView {...props} />
+      ) : (
+        <SwapView {...props} />
+      )}
+    </div>
+  )
+}

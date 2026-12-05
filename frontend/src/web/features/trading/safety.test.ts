@@ -119,13 +119,17 @@ describe('trading write guard', () => {
   it('lists only what a paired browser may change here, each a write the engine knows', () => {
     expect([...TRADING_WRITE_METHODS]).toEqual(
       [
+        'trading.allowances.revoke',
         'trading.bracket.approve',
         'trading.bracket.reject',
+        'trading.bridge.create',
         'trading.dca.approve',
         'trading.dca.reject',
         'trading.orders.approve',
         'trading.orders.reject',
+        'trading.send',
         'trading.swap',
+        'trading.tokens.hide',
         'trading.trigger.approve',
         'trading.trigger.reject',
         'wallet.lock',
@@ -152,9 +156,9 @@ describe('trading write guard', () => {
 
   it('refuses a method off the list even on a paired browser', async () => {
     useDeviceGate.setState({ required: true, via: 'device_session' })
-    const rpc = new FakeRpc().handle('trading.send', {})
+    const rpc = new FakeRpc().handle('trading.lp.remove', {})
     for (const method of [
-      'trading.send',
+      'trading.lp.remove',
       'wallet.export',
       'trading.orders.list',
       'trading.quote',
@@ -164,8 +168,13 @@ describe('trading write guard', () => {
     expect(rpc.calls).toEqual([])
   })
 
-  it('a ticket asks only for a price and a token, and only on a paired browser', async () => {
-    expect([...TRADING_TICKET_METHODS]).toEqual(['trading.quote', 'trading.tokens.search'])
+  it('asks only for prices, a token and the allowances, and only on a paired browser', async () => {
+    expect([...TRADING_TICKET_METHODS]).toEqual([
+      'trading.allowances.list',
+      'trading.bridge.quote',
+      'trading.quote',
+      'trading.tokens.search',
+    ])
     // Neither is a write the engine knows, nor one of the page's own.
     const writes = new Set<string>([...TRADING_WRITES, ...TRADING_WRITE_METHODS])
     expect(TRADING_TICKET_METHODS.filter((m) => writes.has(m))).toEqual([])

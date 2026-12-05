@@ -626,6 +626,12 @@ const DCA_UPDATES: Readonly<Record<string, (value: unknown) => string | null>> =
   name: (v) => (typeof v === 'string' ? `Name: "${text(v, 80)}"` : null),
 }
 
+const DECIMAL = /^\d+(\.\d+)?$/
+
+/** A typed amount as it is sent: a plain decimal, whole. */
+const decimal = (value: unknown): string | null =>
+  typeof value === 'string' && DECIMAL.test(value) && value.length <= 80 ? value : null
+
 const NATIVE = '0x0000000000000000000000000000000000000000'
 
 /** A token by its address, whole; the zero address is the chain's own coin. */
@@ -662,8 +668,7 @@ function swapLines(params: Row, used: Set<string>): string[] | null {
   if (sizes.length !== 1 || !key) return null
   let size: string | null
   if (key === 'amountIn') {
-    const v = params.amountIn
-    size = typeof v === 'string' && /^\d+(\.\d+)?$/.test(v) && v.length <= 80 ? v : null
+    size = decimal(params.amountIn)
   } else if (key === 'amountPct') {
     size = pct(params.amountPct) && `${pct(params.amountPct)} of the balance`
   } else {
@@ -705,6 +710,102 @@ function swapLines(params: Row, used: Set<string>): string[] | null {
     lines.push(`Slippage: up to ${slip}`)
   }
   if (params.initiator === 'manual') used.add('initiator')
+  if (typeof params.note === 'string') {
+    used.add('note')
+    if (params.note) lines.push(`Note: "${remark(params.note)}"`)
+  }
+  return lines
+}
+
+/** The one wallet a request spends from, or that it names none. */
+function oneWallet(value: unknown): string | null {
+  if (value === undefined || value === null)
+    return 'From: no wallet is named (the gateway uses its primary wallet)'
+  return typeof value === 'string' && ADDRESS.test(value) ? `From wallet: ${addr(value)}` : null
+}
+
+/** The most recipients a send is worded for; more are shown value by value. */
+const MAX_RECIPIENTS = 20
+
+/** How much one recipient gets: an amount of the token, or dollars' worth of it. */
+function sendSize(row: Row): string | null {
+  const amount = row.amount === undefined || row.amount === null ? null : row.amount
+  const worth = row.amountUsd === undefined || row.amountUsd === null ? null : row.amountUsd
+  if ((amount === null) === (worth === null)) return null
+  if (amount !== null) return decimal(amount)
+  const dollars = usd(worth)
+  return dollars && `${dollars} worth`
+}
+
+/**
+ * A send typed by the person: the token, the wallet, and every address with
+ * what it gets. An address is shown whole and must be one: a send is the
+ * request where a look-alike address is the whole attack.
+ */
+function sendLines(params: Row, used: Set<string>): string[] | null {
+  if (chain(params.chainId) === '?' || typeof params.token !== 'string') return null
+  const from = oneWallet(params.wallet)
+  if (!from) return null
+  let rows: unknown[]
+  if (params.recipients !== undefined && params.recipients !== null) {
+    // As the gateway reads it: a list wins over the one-address form.
+    if (!Array.isArray(params.recipients) || params.recipients.length === 0) return null
+    rows = params.recipients
+    used.add('recipients')
+  } else {
+    rows = [{ to: params.to, amount: params.amount, amountUsd: params.amountUsd }]
+    for (const key of ['to', 'amount', 'amountUsd']) used.add(key)
+  }
+  if (rows.length > MAX_RECIPIENTS) return null
+  const lines = [`Send on chain ${chain(params.chainId)}`, `Token: ${token(params.token)}`, from]
+  for (const row of rows) {
+    if (!isRow(row) || typeof row.to !== 'string' || !ADDRESS.test(row.to)) return null
+    // A recipient carries only what is worded here.
+    if (Object.keys(row).some((key) => !['to', 'amount', 'amountUsd'].includes(key))) return null
+    const size = sendSize(row)
+    if (!size) return null
+    lines.push(`To ${addr(row.to)}: ${size}`)
+  }
+  for (const key of ['chainId', 'token', 'wallet']) used.add(key)
+  if (params.initiator === 'manual') used.add('initiator')
+  if (typeof params.note === 'string') {
+    used.add('note')
+    if (params.note) lines.push(`Note: "${remark(params.note)}"`)
+  }
+  return lines
+}
+
+/**
+ * A bridge typed by the person. The request names what leaves and where it
+ * goes; what arrives is priced by the gateway when it sends, and the request
+ * holds it to nothing, which is said.
+ */
+function bridgeLines(params: Row, used: Set<string>): string[] | null {
+  if (chain(params.chainId) === '?' || chain(params.toChainId) === '?') return null
+  if (typeof params.token !== 'string') return null
+  const sizes = (['amount', 'amountPct', 'amountUsd'] as const).filter(
+    (key) => params[key] !== undefined && params[key] !== null,
+  )
+  const key = sizes[0]
+  if (sizes.length !== 1 || !key) return null
+  const size =
+    key === 'amount'
+      ? decimal(params.amount)
+      : key === 'amountPct'
+        ? pct(params.amountPct) && `${pct(params.amountPct)} of the balance`
+        : usd(params.amountUsd) && `${usd(params.amountUsd)} worth`
+  if (!size) return null
+  const from = oneWallet(params.wallet)
+  if (!from) return null
+  for (const name of ['chainId', 'toChainId', 'token', key, 'wallet']) used.add(name)
+  if (params.initiator === 'manual') used.add('initiator')
+  const lines = [
+    `Bridge from chain ${chain(params.chainId)} to chain ${chain(params.toChainId)}`,
+    `Send: ${size} of ${token(params.token)}`,
+    from,
+    'Arrives: the same asset in the same wallet on the other chain',
+    'Least that arrives: NOT NAMED (the gateway prices the bridge when it sends)',
+  ]
   if (typeof params.note === 'string') {
     used.add('note')
     if (params.note) lines.push(`Note: "${remark(params.note)}"`)
@@ -796,6 +897,55 @@ function describeOther(method: string, params: Row): SignTerms | null {
       const lines = swapLines(params, used)
       if (!lines) return null
       terms = { reason: `swap on chain ${chain(params.chainId)}, shown before this`, lines }
+      break
+    }
+    case 'trading.send': {
+      const lines = sendLines(params, used)
+      if (!lines) return null
+      terms = { reason: `send tokens on chain ${chain(params.chainId)}, shown before this`, lines }
+      break
+    }
+    case 'trading.bridge.create': {
+      const lines = bridgeLines(params, used)
+      if (!lines) return null
+      terms = {
+        reason: `bridge from chain ${chain(params.chainId)} to chain ${chain(params.toChainId)}, shown before this`,
+        lines,
+      }
+      break
+    }
+    case 'trading.allowances.revoke': {
+      if (chain(params.chainId) === '?') return null
+      if (typeof params.token !== 'string' || !ADDRESS.test(params.token)) return null
+      if (typeof params.spender !== 'string' || !ADDRESS.test(params.spender)) return null
+      const from = oneWallet(params.wallet)
+      if (!from) return null
+      for (const key of ['chainId', 'token', 'spender', 'wallet']) used.add(key)
+      if (params.initiator === 'manual') used.add('initiator')
+      terms = {
+        reason: `revoke a spending approval on chain ${chain(params.chainId)}`,
+        lines: [
+          `Revoke on chain ${chain(params.chainId)}: set to zero what a spender may take`,
+          `Spender: ${addr(params.spender)}`,
+          `Of: ${token(params.token)}`,
+          from,
+        ],
+      }
+      break
+    }
+    case 'trading.tokens.hide': {
+      if (chain(params.chainId) === '?') return null
+      if (typeof params.address !== 'string' || !ADDRESS.test(params.address)) return null
+      const hidden = params.hidden === undefined ? true : params.hidden
+      if (typeof hidden !== 'boolean') return null
+      for (const key of ['chainId', 'address', 'hidden']) used.add(key)
+      terms = {
+        reason: `${hidden ? 'hide' : 'show'} a token in the portfolio`,
+        lines: [
+          `${hidden ? 'Hide' : 'Show'} ${token(params.address)} on chain ${chain(params.chainId)} in the portfolio.`,
+          'No money moves.',
+        ],
+      }
       break
     }
     case 'config.set':
