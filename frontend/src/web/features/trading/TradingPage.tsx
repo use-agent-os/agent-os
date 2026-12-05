@@ -25,12 +25,17 @@ import { MarketsView } from './MarketsView'
 import { OrdersView } from './OrdersView'
 import { OverviewView } from './OverviewView'
 import { clampText, useBalancePrivacy } from './safety'
+import { LockButton, UnlockForm } from './VaultAccess'
+import { useCanWrite } from './writes'
 
 // The Trading page: the engine's wallets, holdings, orders, history, markets
-// and liquidity positions, read-only. It walks the same gates the desktop
-// desk does (engine on, vault created, vault unlocked, a wallet exists) and
-// says at each one why nothing shows and where to change that; it never
-// offers the change itself. Every gateway call goes through `data.ts`.
+// and liquidity positions. It walks the same gates the desktop desk does
+// (engine on, vault created, vault unlocked, a wallet exists) and says at
+// each one why nothing shows and where to change that. For most connections
+// it is read-only and never offers the change itself. A paired browser
+// (`useCanWrite`) can also unlock and lock the vault, and approve or reject
+// what waits for the owner, each held to its passkey by the gateway. Every
+// read goes through `data.ts`, every write through `writes.ts`.
 
 export type TradingView = 'overview' | 'holdings' | 'orders' | 'history' | 'markets' | 'liquidity'
 
@@ -54,8 +59,18 @@ function PrivacyToggle() {
   )
 }
 
-function Gate({ icon, title, body }: { icon: ReactNode; title: string; body: string }) {
-  return <EmptyState icon={icon} title={title} description={body} />
+function Gate({
+  icon,
+  title,
+  body,
+  action,
+}: {
+  icon: ReactNode
+  title: string
+  body: string
+  action?: ReactNode
+}) {
+  return <EmptyState icon={icon} title={title} description={body} action={action} />
 }
 
 /**
@@ -106,6 +121,7 @@ export function TradingPage() {
   // As the desktop desk: the portfolio's or the engine's waited-on pass.
   const syncing = syncShown(portfolio.data) || syncShown(status.data)
   const pickerId = useId()
+  const canWrite = useCanWrite()
 
   const statusFailed = status.isError && !status.data
   let body: ReactNode
@@ -137,7 +153,12 @@ export function TradingPage() {
     )
   else if (!vault.data.unlocked)
     body = (
-      <Gate icon={<Lock />} title={t('webTrading.lockedTitle')} body={t('webTrading.lockedBody')} />
+      <Gate
+        icon={<Lock />}
+        title={t('webTrading.lockedTitle')}
+        body={t(canWrite ? 'webTrading.lockedBodyPaired' : 'webTrading.lockedBody')}
+        action={canWrite ? <UnlockForm /> : undefined}
+      />
     )
   else if (wallets.isPending) body = <PageLoading />
   else if (wallets.isError)
@@ -218,11 +239,18 @@ export function TradingPage() {
       <PageHeader
         title={t('webTrading.title')}
         description={t('webTrading.subtitle')}
-        actions={ready ? <PrivacyToggle /> : null}
+        actions={
+          ready || (open && canWrite) ? (
+            <>
+              {open && canWrite ? <LockButton /> : null}
+              {ready ? <PrivacyToggle /> : null}
+            </>
+          ) : null
+        }
         footer={
           <p className="trd-readonly">
             <Info aria-hidden className="size-3.5 shrink-0" />
-            {t('webTrading.readOnlyNote')}
+            {t(canWrite ? 'webTrading.pairedNote' : 'webTrading.readOnlyNote')}
           </p>
         }
       />

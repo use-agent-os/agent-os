@@ -525,8 +525,11 @@ the terms hash to the approval digest, and signs that digest with the
 request. Terms that changed since the card was drawn, or that cannot be read
 back, are not signed: the sheet does not open and the console says why.
 
-The trading and wallet actions the web console does not have at all are not
-there to sign either.
+The web console's Trading page offers a paired browser the first of these:
+approving or rejecting what waits for you (orders, recurring buys, triggers,
+brackets), and unlocking or locking the vault. The trading and wallet
+actions it does not have yet (swaps, sends, wallet changes) are not there to
+sign either; use the desktop app for those.
 
 A passkey's signature says that you, on your device, confirmed the request
 the page showed. It does not make the page itself trustworthy: a script

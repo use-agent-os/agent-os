@@ -5,6 +5,8 @@ import { readFileSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { FakeRpc } from '@/test/fake-rpc'
+import { NO_DEVICE_GATE, useDeviceGate } from '@/lib/device-gate'
+import { TRADING_WRITES } from '@/views/trading/store'
 import { read, TRADING_READ_METHODS, type TradingReadMethod } from './data'
 import {
   addressUrl,
@@ -15,6 +17,7 @@ import {
   txUrl,
   useBalancePrivacy,
 } from './safety'
+import { TRADING_WRITE_METHODS, write, type TradingWriteMethod } from './writes'
 
 const FEATURE_DIR = 'src/web/features/trading'
 const HASH = `0x${'ab'.repeat(32)}`
@@ -65,7 +68,7 @@ describe('trading read guard', () => {
   })
 
   it('never names a trading or wallet method outside the allow-list, nor passes refresh', () => {
-    const allowed = new Set<string>(TRADING_READ_METHODS)
+    const allowed = new Set<string>([...TRADING_READ_METHODS, ...TRADING_WRITE_METHODS])
     const events =
       /^(trading\.(changed|order\.finished|(dca|trigger|bracket)\.changed|trigger\.fired))$/
     // Engine error codes the page reads (an ambiguous symbol's candidates), not methods.
@@ -78,9 +81,16 @@ describe('trading read guard', () => {
           offenders.push(`${file}: ${name}`)
       }
       if (/refresh\s*:\s*true/.test(text)) offenders.push(`${file}: refresh: true`)
-      // Every gateway call goes through read(); nothing else touches the client.
-      if (file !== path.join(FEATURE_DIR, 'data.ts') && /\brpc\.call\b|\.call\(\s*['"`]/.test(text))
+      // Every gateway call goes through read() or write(); nothing else touches the client.
+      const doors = ['data.ts', 'writes.ts'].map((name) => path.join(FEATURE_DIR, name))
+      if (!doors.includes(file) && /\brpc\.call\b|\.call\(\s*['"`]/.test(text))
         offenders.push(`${file}: direct rpc.call`)
+      // Inside writes.ts the one call is write()'s, on the checked method.
+      if (file === path.join(FEATURE_DIR, 'writes.ts')) {
+        const calls = [...text.matchAll(/\.call\b/g)].length
+        if (calls !== 1 || !/\brpc\.call<T>\(method, params\)/.test(text))
+          offenders.push(`${file}: ${calls} gateway calls, expected only write()'s`)
+      }
       // Inside data.ts the one call is read()'s, on the checked method and stripped params.
       if (file === path.join(FEATURE_DIR, 'data.ts')) {
         const calls = [...text.matchAll(/\.call\b/g)].length
@@ -89,6 +99,52 @@ describe('trading read guard', () => {
       }
     }
     expect(offenders).toEqual([])
+  })
+})
+
+describe('trading write guard', () => {
+  beforeEach(() => useDeviceGate.setState({ ...NO_DEVICE_GATE }))
+
+  it('lists only what a paired browser may change here, each a write the engine knows', () => {
+    expect([...TRADING_WRITE_METHODS]).toEqual(
+      [
+        'trading.bracket.approve',
+        'trading.bracket.reject',
+        'trading.dca.approve',
+        'trading.dca.reject',
+        'trading.orders.approve',
+        'trading.orders.reject',
+        'trading.trigger.approve',
+        'trading.trigger.reject',
+        'wallet.lock',
+        'wallet.unlock',
+      ].sort(),
+    )
+    const known = new Set<string>(TRADING_WRITES)
+    expect(TRADING_WRITE_METHODS.filter((m) => !known.has(m))).toEqual([])
+    const reads = new Set<string>(TRADING_READ_METHODS)
+    expect(TRADING_WRITE_METHODS.filter((m) => reads.has(m))).toEqual([])
+  })
+
+  it('sends nothing unless the connection is a paired browser', async () => {
+    const rpc = new FakeRpc().handle('wallet.lock', { unlocked: false })
+    for (const via of [null, 'device'] as const) {
+      useDeviceGate.setState({ required: via !== null, via })
+      await expect(write(rpc, 'wallet.lock')).rejects.toThrow(/paired browser/)
+    }
+    expect(rpc.calls).toEqual([])
+    useDeviceGate.setState({ required: true, via: 'device_session' })
+    await write(rpc, 'wallet.lock')
+    expect(rpc.callsTo('wallet.lock')).toEqual([{}])
+  })
+
+  it('refuses a method off the list even on a paired browser', async () => {
+    useDeviceGate.setState({ required: true, via: 'device_session' })
+    const rpc = new FakeRpc().handle('trading.swap', {})
+    for (const method of ['trading.swap', 'trading.send', 'wallet.export', 'trading.orders.list']) {
+      await expect(write(rpc, method as TradingWriteMethod)).rejects.toThrow(/not a write/)
+    }
+    expect(rpc.calls).toEqual([])
   })
 })
 
