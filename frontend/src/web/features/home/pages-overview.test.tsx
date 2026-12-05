@@ -74,7 +74,7 @@ describe('Home', () => {
       '/settings/health',
     )
     expect(screen.getByRole('link', { name: 'Details: Usage' })).toHaveAttribute('href', '/usage')
-    expect(screen.getByRole('link', { name: 'Details: Automations' })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: 'Details: Scheduled jobs' })).toHaveAttribute(
       'href',
       '/automations',
     )
@@ -91,7 +91,7 @@ describe('Home', () => {
       'href',
       '/settings/gateway',
     )
-    const next = screen.getByRole('region', { name: 'Next automation' })
+    const next = screen.getByRole('region', { name: 'Next job' })
     expect(await within(next).findByText(/Morning brief/)).toBeInTheDocument()
     expect(rpc.callsTo('doctor.status')).toEqual([{ agentId: 'main', deep: false }])
 
@@ -104,7 +104,7 @@ describe('Home', () => {
     const provider = screen.getByRole('region', { name: 'Provider and route' })
     // "Not configured" was set in monospace, unlike every other card's figure.
     expect((await within(provider).findByText('Not configured')).className).not.toMatch(/font-mono/)
-    const next = screen.getByRole('region', { name: 'Next automation' })
+    const next = screen.getByRole('region', { name: 'Next job' })
     const hint = await within(next).findByText(/Morning brief/)
     expect(hint.className).toMatch(/line-clamp-2/)
     expect(hint.className).not.toMatch(/(^|\s)truncate(\s|$)/)
@@ -689,9 +689,9 @@ describe('Home dashboard', () => {
         'Waiting for the first session',
       ),
     ).toBeInTheDocument()
-    const next = screen.getByRole('region', { name: 'Next automation' })
+    const next = screen.getByRole('region', { name: 'Next job' })
     expect(await within(next).findByText('Nothing scheduled')).toBeInTheDocument()
-    expect(within(next).getByRole('link', { name: /Create an automation/ })).toHaveAttribute(
+    expect(within(next).getByRole('link', { name: /Create a job/ })).toHaveAttribute(
       'href',
       '/automations',
     )

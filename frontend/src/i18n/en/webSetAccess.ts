@@ -130,7 +130,7 @@ export const webSetAccess = defineNamespace('webSetAccess', {
   apModeTitle: 'Permission mode',
   apModeHelp: 'How much your agents may do on this computer before they check with you.',
   apModeScope:
-    'Applies to every chat and automation that does not pick its own mode. Whatever the mode, the AgentOS wallet, vault and its own settings are never touched.',
+    'Applies to every chat and scheduled job that does not pick its own mode. Whatever the mode, the AgentOS wallet, vault and its own settings are never touched.',
   apPendingTitle: 'Pending requests',
   apRefresh: 'Refresh',
   apPendingCount_one: '{count} pending request',

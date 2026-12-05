@@ -28,16 +28,16 @@ function cronRpc(jobs: Record<string, unknown>[] = []) {
 }
 
 describe('Automations page', () => {
-  it('explains the empty page and offers New automation and presets', async () => {
+  it('explains the empty page and offers New job and presets', async () => {
     renderShell('/automations', cronRpc().rpc)
-    const empty = await within(main()).findByText('No automations yet')
+    const empty = await within(main()).findByText('No jobs yet')
     const region = empty.closest('[data-slot="empty-state"]') as HTMLElement
-    expect(region).toHaveTextContent('Scheduled jobs appear here')
-    expect(within(region).getByRole('button', { name: 'New automation' })).toBeInTheDocument()
+    expect(region).toHaveTextContent('Jobs appear here')
+    expect(within(region).getByRole('button', { name: 'New job' })).toBeInTheDocument()
     expect(within(region).getByRole('button', { name: /Daily standup nudge/ })).toBeInTheDocument()
   })
 
-  it('creates an automation from the empty state with cron.create', async () => {
+  it('creates a job from the empty state with cron.create', async () => {
     const user = userEvent.setup()
     const { rpc, state } = cronRpc()
     rpc.handle('cron.create', (p: Record<string, unknown>) => {
@@ -45,17 +45,17 @@ describe('Automations page', () => {
       return { id: 'job-1' }
     })
     renderShell('/automations', rpc)
-    const empty = (await within(main()).findByText('No automations yet')).closest(
+    const empty = (await within(main()).findByText('No jobs yet')).closest(
       '[data-slot="empty-state"]',
     ) as HTMLElement
-    await user.click(within(empty).getByRole('button', { name: 'New automation' }))
+    await user.click(within(empty).getByRole('button', { name: 'New job' }))
 
-    const sheet = await screen.findByRole('dialog', { name: 'New automation' })
+    const sheet = await screen.findByRole('dialog', { name: 'New job' })
     await user.type(within(sheet).getByRole('textbox', { name: 'Name' }), 'Daily report')
     await user.type(within(sheet).getByRole('textbox', { name: 'Cron expression' }), '0 9 * * *')
     expect(within(sheet).getByText('Every day at 09:00')).toBeInTheDocument()
     expect(within(sheet).getByText('Next runs')).toBeInTheDocument()
-    await user.click(within(sheet).getByRole('button', { name: 'Create automation' }))
+    await user.click(within(sheet).getByRole('button', { name: 'Create job' }))
 
     await waitFor(() => expect(rpc.callsTo('cron.create')).toHaveLength(1))
     expect(rpc.callsTo('cron.create')[0]).toMatchObject({
@@ -65,7 +65,7 @@ describe('Automations page', () => {
       schedule: { kind: 'cron', expr: '0 9 * * *' },
     })
     expect(await within(main()).findByRole('article', { name: 'Daily report' })).toBeInTheDocument()
-    expect(screen.queryByRole('dialog', { name: 'New automation' })).toBeNull()
+    expect(screen.queryByRole('dialog', { name: 'New job' })).toBeNull()
   })
 
   it('gives an agent-turn job a permission mode and sends it as permissionMode', async () => {
@@ -76,12 +76,12 @@ describe('Automations page', () => {
       return { id: 'job-1' }
     })
     renderShell('/automations', rpc)
-    const empty = (await within(main()).findByText('No automations yet')).closest(
+    const empty = (await within(main()).findByText('No jobs yet')).closest(
       '[data-slot="empty-state"]',
     ) as HTMLElement
-    await user.click(within(empty).getByRole('button', { name: 'New automation' }))
+    await user.click(within(empty).getByRole('button', { name: 'New job' }))
 
-    const sheet = await screen.findByRole('dialog', { name: 'New automation' })
+    const sheet = await screen.findByRole('dialog', { name: 'New job' })
     // A reminder never runs an agent turn: no mode to choose.
     expect(within(sheet).queryByRole('combobox', { name: 'Permission mode' })).toBeNull()
     await user.type(within(sheet).getByRole('textbox', { name: 'Name' }), 'Nightly tidy')
@@ -99,7 +99,7 @@ describe('Automations page', () => {
     expect(mode).toHaveValue('default')
     await user.selectOptions(mode, 'bypass')
     expect(within(sheet).getByText(/with nobody watching/)).toBeVisible()
-    await user.click(within(sheet).getByRole('button', { name: 'Create automation' }))
+    await user.click(within(sheet).getByRole('button', { name: 'Create job' }))
 
     await waitFor(() => expect(rpc.callsTo('cron.create')).toHaveLength(1))
     const sent = rpc.callsTo('cron.create')[0]!
@@ -144,13 +144,13 @@ describe('Automations page', () => {
     rpc.handle('cron.create', { id: 'x' })
     renderShell('/automations', rpc)
     await user.click(await within(main()).findByRole('button', { name: /Friday wrap-up/ }))
-    const sheet = await screen.findByRole('dialog', { name: 'New automation' })
+    const sheet = await screen.findByRole('dialog', { name: 'New job' })
     expect(within(sheet).getByRole('textbox', { name: 'Name' })).toHaveValue('Friday wrap-up')
     expect(within(sheet).getByRole('textbox', { name: 'Cron expression' })).toHaveValue(
       '0 17 * * 5',
     )
     await user.clear(within(sheet).getByRole('textbox', { name: 'Name' }))
-    await user.click(within(sheet).getByRole('button', { name: 'Create automation' }))
+    await user.click(within(sheet).getByRole('button', { name: 'Create job' }))
     const alert = await within(sheet).findByRole('alert')
     // The message sits with the field it is about.
     const name = within(sheet).getByRole('textbox', { name: 'Name' })
@@ -310,7 +310,7 @@ describe('Automations page: schedule first', () => {
     expect(cards[0]).toHaveTextContent('0 9 * * 1-5')
     expect(cards[0]).toHaveTextContent('Reminder')
     // The zero state carries the page's one primary action; the header has none.
-    expect(within(main()).getAllByRole('button', { name: 'New automation' })).toHaveLength(1)
+    expect(within(main()).getAllByRole('button', { name: 'New job' })).toHaveLength(1)
   })
 
   it('sets the overlap policy and copies the id from the row menu', async () => {

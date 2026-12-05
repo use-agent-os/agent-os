@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+- **The web console calls scheduled jobs "Scheduled jobs".** The page that was
+  labelled Automations now uses the same name as the desktop app, the CLI
+  (`agentos cron`) and the config (`[scheduler]`). The `/automations` URL is
+  unchanged.
+
 ## [2026.12.5] - 2026-12-05
 
 ### Added
