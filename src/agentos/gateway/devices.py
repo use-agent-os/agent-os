@@ -479,7 +479,8 @@ class DeviceRegistry:
             if device_id in self._revoked:
                 raise DevicePairingError(
                     "devices.key_revoked",
-                    "This device key was revoked; make a new key to pair again.",
+                    "This device key was revoked and is never paired again. Make a new key "
+                    "for the device (`agentos devices enroll --new-key`), then use this code.",
                 )
             if device_id in self._devices:
                 raise DevicePairingError(

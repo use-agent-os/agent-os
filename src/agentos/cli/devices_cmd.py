@@ -164,6 +164,12 @@ def enroll_command(
     label: str = typer.Option(
         "", "--label", help="A name for this machine, used when `pair` gave none."
     ),
+    new_key: bool = typer.Option(
+        False,
+        "--new-key",
+        help="Make a new key for this machine first: needed after a gateway revoked the old "
+        "one. Other gateways paired with the old key have to pair this machine again.",
+    ),
     gateway_url: str | None = _GATEWAY_URL,
     config_path: Path | None = _CONFIG,
     json_output: bool = _JSON,
@@ -185,7 +191,16 @@ def enroll_command(
             "and app are the owner's already. Pair the machines you reach it from."
         )
         raise typer.Exit(1)
-    key = device_key.ensure_key()
+    if new_key:
+        key, forgotten = device_key.new_key()
+        if forgotten and not json_output:
+            typer.echo(
+                f"New key made. {forgotten} other pairing(s) used the old key and are gone: "
+                "pair this machine with those gateways again.",
+                err=True,
+            )
+    else:
+        key = device_key.ensure_key()
     params: dict[str, Any] = {
         "code": code,
         "pubkey": device_key.public_key_b64(key),

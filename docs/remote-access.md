@@ -374,7 +374,9 @@ gateway says so instead of reporting a revocation that will not last.
 A key that cannot be paired (already paired, revoked, not a P-256 key, or a
 list that is full at 32 devices) is refused with its own error and does not
 spend the code. A machine that is already paired has to be revoked before it
-can be paired again.
+can be paired again, and a revoked key is never paired again: the machine
+makes a new one with `agentos devices enroll --new-key --code …` (every other
+gateway that paired the old key has to pair the machine again).
 
 The desktop app does both ends without a terminal:
 
