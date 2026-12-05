@@ -116,6 +116,22 @@ def test_a_paired_device_proves_itself_with_its_key(tmp_path: Path) -> None:
         assert (tmp_path / "wallets" / "devices.json").stat().st_mode & 0o777 == 0o600
 
 
+def test_a_signature_made_by_the_desktop_app_verifies() -> None:
+    """A vector from ``node:crypto`` (``dsaEncoding: 'ieee-p1363'``), as
+    ``desktop/src/main/device-key.ts`` signs: same message, same encodings."""
+    pubkey = base64.urlsafe_b64decode(
+        "BIOJ99HvyIIscQeZ_xtH72fpj79ylvcAV5nVnjoAo--6srlT3I2J89Cz_aURXpYPBOf8FNlUXVuw_c-hb_XPt94="
+    )
+    signature = base64.urlsafe_b64decode(
+        "XUYk6mw4AfmoL-MPZFgL-AX6IcOXLL7Ohjo2rFixLnBOYXIcNSBXYlRQcjr9SNLHO57ssIW8caNnE662h_5N0A=="
+    )
+    message = connect_message("gw-interop", "nonce-interop")
+    assert devices_mod.verify_p256(pubkey, message, signature)
+    assert not devices_mod.verify_p256(
+        pubkey, connect_message("gw-other", "nonce-interop"), signature
+    )
+
+
 def test_a_signature_for_another_gateway_is_refused(tmp_path: Path) -> None:
     registry = _registry(tmp_path)
     key = _Key()

@@ -1,0 +1,158 @@
+import { storeDeviceSession } from '@/lib/credentials'
+import type { HandshakeAuthProvider, WsRpcClient } from '@/lib/ws-rpc'
+import type { DesktopApi } from '@shared/ipc'
+import { desktopApi } from '~/lib/desktop-api'
+import { deviceRequestSigner } from '~/lib/signed-request'
+import { NO_DEVICE_ACCESS, useDeviceAccess } from '~/stores/device-access'
+
+/** A device session lasts 12 h idle; a long-lived connection takes a new one well inside that. */
+const SESSION_REFRESH_MS = 6 * 60 * 60 * 1000
+
+/** `auth.devices` of a hello frame, or null when the gateway does not ask for a device. */
+export function helloDevices(hello: unknown): { epoch: number | null; enroll: boolean } | null {
+  const devices = (hello as { auth?: { devices?: unknown } } | null)?.auth?.devices
+  if (!devices || typeof devices !== 'object') return null
+  const { mode, epoch, enroll } = devices as { mode?: unknown; epoch?: unknown; enroll?: unknown }
+  if (mode !== 'required') return null
+  return {
+    epoch: typeof epoch === 'number' && Number.isSafeInteger(epoch) ? epoch : null,
+    enroll: enroll === true,
+  }
+}
+
+/**
+ * The device bridge, or null under a preload older than this renderer (dev
+ * reload, mid-update): that is a connection without a device, not a crash.
+ */
+export function deviceBridge(): DesktopApi['device'] | null {
+  const bridge = (desktopApi() as Partial<DesktopApi>).device
+  return bridge && typeof bridge.signConnect === 'function' ? bridge : null
+}
+
+/**
+ * Tie this Mac's device key to the gateway connection.
+ *
+ * A gateway that asks for paired devices names itself in the connect
+ * challenge; main signs that challenge when the key is paired with it (the
+ * private key never reaches this process) and the signature rides in the
+ * handshake as `auth.device`. After a hello the key signed, the client takes
+ * a device session for the plain HTTP routes, which cannot answer a
+ * challenge, and checks the gateway's epoch against the highest it has seen.
+ *
+ * Returns the undo.
+ */
+export function bindDeviceLink(rpc: WsRpcClient): () => void {
+  // What the last challenge was answered with; the hello that follows reads it.
+  let challenged: { gatewayId: string | null; proved: boolean } = { gatewayId: null, proved: false }
+  let refresh: ReturnType<typeof setInterval> | null = null
+  // Bumped on every hello and every drop: a late answer for an earlier
+  // connection is dropped instead of becoming this one's session.
+  let generation = 0
+
+  const provider: HandshakeAuthProvider = async ({ nonce, gatewayId }) => {
+    challenged = { gatewayId, proved: false }
+    const bridge = deviceBridge()
+    if (!bridge || !nonce || !gatewayId) return null
+    const proof = await bridge.signConnect(gatewayId, nonce).catch(() => null)
+    if (!proof) return null
+    challenged = { gatewayId, proved: true }
+    return { device: proof }
+  }
+
+  const stopRefresh = () => {
+    if (refresh) clearInterval(refresh)
+    refresh = null
+  }
+
+  const takeSession = async (mine: number) => {
+    try {
+      const res = await rpc.call<{ session?: unknown }>('devices.session.create', {})
+      if (mine !== generation) return
+      storeDeviceSession(typeof res?.session === 'string' ? res.session : null)
+    } catch {
+      // Refused or dropped: the HTTP routes answer DEVICE_REQUIRED, the socket still works.
+      if (mine === generation) storeDeviceSession(null)
+    }
+  }
+
+  const onHello = (hello: unknown) => {
+    const mine = ++generation
+    stopRefresh()
+    storeDeviceSession(null)
+    const devices = helloDevices(hello)
+    if (!devices) {
+      useDeviceAccess.setState({ ...NO_DEVICE_ACCESS, gatewayId: challenged.gatewayId })
+      return
+    }
+    const { gatewayId } = challenged
+    // The gateway decides: a signature it did not accept leaves the
+    // connection waiting to be paired, whatever this side sent.
+    const proved = challenged.proved && !devices.enroll
+    useDeviceAccess.setState({
+      required: true,
+      enroll: devices.enroll,
+      proved,
+      gatewayId,
+      rolledBackFrom: null,
+    })
+    if (!proved || !gatewayId) return
+    const bridge = deviceBridge()
+    if (bridge && devices.epoch !== null) {
+      void bridge
+        .noteEpoch(gatewayId, devices.epoch)
+        .catch(() => null)
+        .then((seen) => {
+          if (mine === generation && seen !== null) {
+            useDeviceAccess.setState({ rolledBackFrom: seen })
+          }
+        })
+    }
+    void takeSession(mine)
+    refresh = setInterval(() => void takeSession(mine), SESSION_REFRESH_MS)
+  }
+
+  const onState = (state: unknown) => {
+    if (state !== 'disconnected') return
+    generation += 1
+    stopRefresh()
+    storeDeviceSession(null)
+    useDeviceAccess.setState({ ...NO_DEVICE_ACCESS })
+  }
+
+  rpc.setHandshakeAuth(provider)
+  // What the gateway refuses unsigned from a device is signed in main and sent again.
+  rpc.setRequestSigner(deviceRequestSigner)
+  const offHello = rpc.on('_hello', onHello)
+  const offState = rpc.on('_state', onState)
+  return () => {
+    generation += 1
+    offHello()
+    offState()
+    stopRefresh()
+    rpc.setHandshakeAuth(null)
+    rpc.setRequestSigner(null)
+    storeDeviceSession(null)
+    useDeviceAccess.setState({ ...NO_DEVICE_ACCESS })
+  }
+}
+
+/**
+ * Spend a pairing code: this Mac's key becomes one of the gateway's paired
+ * devices, and the connection is made again so the key can sign it. Throws
+ * what the gateway answered (`devices.code_invalid`, `devices.vault_locked`…).
+ */
+export async function pairThisDevice(rpc: WsRpcClient, code: string, label: string): Promise<void> {
+  const bridge = deviceBridge()
+  const info = bridge ? await bridge.info() : null
+  if (!bridge || !info) throw new Error('NO_DEVICE_KEY')
+  const res = await rpc.call<{ gatewayId?: unknown; epoch?: unknown }>('devices.enroll.complete', {
+    code,
+    pubkey: info.publicKey,
+    keyFormat: 'p256-raw',
+    ...(label.trim() ? { label: label.trim() } : {}),
+  })
+  const gatewayId = typeof res?.gatewayId === 'string' ? res.gatewayId : ''
+  const epoch = typeof res?.epoch === 'number' ? res.epoch : 0
+  if (!gatewayId || !(await bridge.remember(gatewayId, epoch))) throw new Error('NOT_REMEMBERED')
+  rpc.reconnect({ force: true })
+}

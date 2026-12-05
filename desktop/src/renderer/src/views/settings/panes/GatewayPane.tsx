@@ -30,6 +30,7 @@ import {
 } from '../logic'
 import { useDraft, useDraftStore } from '../memory/drafts'
 import { Card, Choices, Disclosure, Head, Notice, Row, Segmented, Value, type Tone } from '../parts'
+import { PairThisDeviceCard } from './DevicePairing'
 import { keepFocus, sheetOf, useArrivalFocus } from './focus'
 
 function fill(key: MessageKey, vars: Record<string, string | number>): string {
@@ -181,6 +182,8 @@ export function GatewayPane() {
           </div>
         ) : null}
       </Card>
+
+      <PairThisDeviceCard />
 
       {/* Keyed on the saved value: a save or a reset re-seeds the form, while an
           unrelated settings change (a toolbar toggle) leaves an edit alone. */}

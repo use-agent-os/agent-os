@@ -1317,6 +1317,16 @@ export const trading = {
   'trading.touchId.unavailable':
     'Touch ID is unavailable right now (closed lid?). Open the lid, or turn this off in Settings › Security',
   'trading.touchId.failed': 'Touch ID did not confirm it is you. Nothing was sent.',
+  // Requests this Mac signs for a gateway on another machine (lib/signed-request.ts)
+  'trading.sign.changed':
+    'This changed on the gateway after it was shown here. Nothing was signed — look at it again.',
+  'trading.sign.noTerms':
+    'The gateway did not send the terms to sign. Nothing was signed — update the gateway, then try again.',
+  'trading.sign.notPaired':
+    'This Mac is not paired with this gateway, so it cannot sign for it. Pair it in Settings › Gateway.',
+  'trading.sign.expired':
+    'That took too long and the request expired. Nothing was sent — try again.',
+  'trading.sign.failed': 'This Mac could not sign the request. Nothing was sent.',
   // Markets (docs/markets.md): every pool a token trades in, on every DEX
   'trading.markets.title': 'Markets',
   'trading.markets.search': 'Symbol or address — NVDA, 0x…',

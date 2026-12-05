@@ -328,6 +328,28 @@ unlock. A file that fails the check admits no device at all and raises
    gateway's connect challenge on every command. The private key is never
    sent. `enroll` refuses a gateway on the same machine.
 
+The desktop app does both ends without a terminal:
+
+- **Giving a code.** On the gateway's machine, Settings › Security › Paired
+  devices › "Pair a device…" shows the code, lists the paired devices and
+  revokes one. This is for the app that started the gateway (Managed mode):
+  it proved a secret no other process holds, so it is not asked for the vault
+  password. An app that only connects to a gateway on its own machine
+  (External) is refused; use `agentos devices pair` there instead. A paired
+  Mac elsewhere can give a code too: it signs for it with Touch ID.
+- **Entering a code.** A desktop app in External mode, pointed at a gateway
+  that requires devices, says it is waiting to be paired; the code goes in
+  Settings › Gateway › "Pair this Mac". Its P-256 key is made in the main
+  process and sealed with the macOS keychain (`device-key.bin` in the app's
+  data folder); the window only ever gets the public half and signatures over
+  a connect challenge. Before the key signs a connection the app asks for
+  Touch ID, once every 12 hours and once per launch. A Mac with no usable
+  sensor is not asked.
+
+Both the CLI and the desktop app remember the highest epoch a paired gateway
+has shown and warn when it shows a lower one: the device list there was
+replaced by an older copy, which can bring back a device you revoked.
+
 With `required`, a remote connection that holds the gateway token but no
 paired key is admitted to a pairing-only surface: it can redeem a code
 (`devices.enroll.complete`) and nothing else, and is sent no events.
@@ -396,6 +418,18 @@ ledger with its statement and signature.
 
 The `agentos` CLI signs by itself when the gateway asks. The gateway's own
 machine is not asked for a signature.
+
+The desktop app signs in its main process, and asks for Touch ID every time,
+whatever Settings › Security says: the signature is what the gateway takes as
+your yes. The words in the Touch ID sheet are written there from the request
+itself. For an approval they come from the exact text the digest covers, and
+only after that text hashes to the digest being signed: the kind of order,
+its dollar value, the chain and, for a send, the recipient; for a recurring
+buy, the amount per run and the cap; for a trigger or a bracket, the price
+and the size. Token and wallet addresses are shown shortened, without
+symbols. If the terms changed on the gateway after the card was drawn,
+nothing is signed. A Mac with no usable sensor signs without asking, as it
+does for a connection.
 
 ### Losing a device
 

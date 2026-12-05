@@ -57,6 +57,17 @@ const api: DesktopApi = {
     operatorSecret: () => ipcRenderer.invoke(IPC.gateway.operatorSecret),
     onChanged: (listener) => listen<GatewayStatus>(IPC.gateway.changed, listener),
   },
+  device: {
+    info: () => ipcRenderer.invoke(IPC.device.info),
+    signConnect: (gatewayId: string, nonce: string) =>
+      ipcRenderer.invoke(IPC.device.signConnect, gatewayId, nonce),
+    signRequest: (request) => ipcRenderer.invoke(IPC.device.signRequest, request),
+    remember: (gatewayId: string, epoch: number) =>
+      ipcRenderer.invoke(IPC.device.remember, gatewayId, epoch),
+    forget: (gatewayId: string) => ipcRenderer.invoke(IPC.device.forget, gatewayId),
+    noteEpoch: (gatewayId: string, epoch: number) =>
+      ipcRenderer.invoke(IPC.device.noteEpoch, gatewayId, epoch),
+  },
   notify: {
     supported: () => ipcRenderer.invoke(IPC.notify.supported),
     show: (request: NotifyRequest) => ipcRenderer.invoke(IPC.notify.show, request),

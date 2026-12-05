@@ -1,0 +1,309 @@
+import {
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  sign,
+} from 'node:crypto'
+import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+import type { DeviceConnectProof, DeviceInfo } from '@shared/device'
+import type { SafeStorageLike } from './gateway/vault-kek'
+
+/** What a device signs at connect, before the gateway's id and the nonce. */
+const CONNECT_CONTEXT = Buffer.from('agentos/device-connect/v1\0', 'utf8')
+/** What a device signs for one request, before the statement's JSON text. */
+const REQUEST_CONTEXT = Buffer.from('agentos/device-request/v1\0', 'utf8')
+const GATEWAY_ID_MAX = 128
+const NONCE_MAX = 256
+/** A gateway's id and a challenge nonce are printable ASCII without a NUL to split on. */
+const TOKEN = /^[\x21-\x7e]+$/
+
+interface StoredKey {
+  v: 1
+  /** PKCS#8 PEM of the P-256 private key. */
+  privateKey: string
+  /** The gateways this key was paired with, and the highest epoch each showed. */
+  gateways: Record<string, { epoch: number }>
+}
+
+function isToken(value: unknown, max: number): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= max && TOKEN.test(value)
+}
+
+function base64url(buffer: Buffer): string {
+  return buffer.toString('base64url')
+}
+
+/** The 65 bytes of an uncompressed SEC1 point for a P-256 private key in PEM. */
+function sec1PublicKey(privateKeyPem: string): Buffer {
+  const jwk = createPublicKey(createPrivateKey(privateKeyPem)).export({ format: 'jwk' })
+  const x = Buffer.from(String(jwk.x), 'base64url')
+  const y = Buffer.from(String(jwk.y), 'base64url')
+  if (x.length !== 32 || y.length !== 32) throw new Error('not a P-256 key')
+  return Buffer.concat([Buffer.from([0x04]), x, y])
+}
+
+/**
+ * This Mac's device key: what tells a gateway on another machine that a
+ * connection is the owner's app, when the gateway asks for a paired device
+ * (`[auth.devices] mode = "required"`, src/agentos/gateway/devices.py).
+ *
+ * A P-256 key made on first use. The private half is sealed with
+ * `safeStorage` (`device-key.bin`), whose own key is a keychain entry only
+ * this signed app reads without the user being asked; it never crosses IPC.
+ * The renderer gets the public key, and signatures over two fixed message
+ * shapes: the connect challenge of a gateway this key was paired with, and
+ * the statement of one request to it. Nothing is signed for a gateway that
+ * is not on its list of pairings, and each message starts with a context no
+ * other protocol uses, so a signature made here is only ever a connect
+ * proof or a request proof, never one read as the other.
+ */
+export class DeviceKeyStore {
+  private cached: StoredKey | null = null
+
+  constructor(
+    private readonly file: string,
+    private readonly storage: SafeStorageLike,
+  ) {}
+
+  /** The public half, making the key on first use. Null without a keychain. */
+  info(): DeviceInfo | null {
+    const key = this.load(true)
+    if (!key) return null
+    try {
+      const publicKey = sec1PublicKey(key.privateKey)
+      return {
+        deviceId: createHash('sha256').update(publicKey).digest('hex').slice(0, 16),
+        publicKey: base64url(publicKey),
+      }
+    } catch {
+      return null
+    }
+  }
+
+  /** Whether this key was paired with `gatewayId`. */
+  isPaired(gatewayId: unknown): boolean {
+    if (!isToken(gatewayId, GATEWAY_ID_MAX)) return false
+    const key = this.load(false)
+    return !!key && Object.hasOwn(key.gateways, gatewayId)
+  }
+
+  /** `auth.device` for one challenge of a gateway this key is paired with, else null. */
+  signConnect(gatewayId: unknown, nonce: unknown): DeviceConnectProof | null {
+    if (!isToken(gatewayId, GATEWAY_ID_MAX) || !isToken(nonce, NONCE_MAX)) return null
+    if (!this.isPaired(gatewayId)) return null
+    const key = this.load(false)
+    const info = this.info()
+    if (!key || !info) return null
+    try {
+      const message = Buffer.concat([
+        CONNECT_CONTEXT,
+        Buffer.from(gatewayId, 'utf8'),
+        Buffer.from([0]),
+        Buffer.from(nonce, 'utf8'),
+      ])
+      const signature = sign('sha256', message, {
+        key: createPrivateKey(key.privateKey),
+        dsaEncoding: 'ieee-p1363',
+      })
+      return { deviceId: info.deviceId, signature: base64url(signature) }
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * The statement and signature of one request to a gateway this key is
+   * paired with (`gateway/signed_requests.py`), else null. The statement is
+   * built here, from parts: the key never signs text handed to it whole.
+   * The caller (`request-signing.ts`) has checked the parts and asked.
+   */
+  signRequest(parts: {
+    gatewayId: string
+    method: string
+    paramsHash: string
+    nonce: string
+    expiresAt: number
+  }): { statement: string; signature: string } | null {
+    if (!isToken(parts.gatewayId, GATEWAY_ID_MAX) || !isToken(parts.nonce, NONCE_MAX)) return null
+    if (!/^[0-9a-f]{64}$/.test(parts.paramsHash)) return null
+    if (!Number.isSafeInteger(parts.expiresAt)) return null
+    if (!this.isPaired(parts.gatewayId)) return null
+    const key = this.load(false)
+    const info = this.info()
+    if (!key || !info) return null
+    try {
+      const statement = JSON.stringify({
+        gatewayId: parts.gatewayId,
+        deviceId: info.deviceId,
+        method: parts.method,
+        paramsHash: parts.paramsHash,
+        nonce: parts.nonce,
+        expiresAt: parts.expiresAt,
+      })
+      const signature = sign(
+        'sha256',
+        Buffer.concat([REQUEST_CONTEXT, Buffer.from(statement, 'utf8')]),
+        { key: createPrivateKey(key.privateKey), dsaEncoding: 'ieee-p1363' },
+      )
+      return { statement, signature: base64url(signature) }
+    } catch {
+      return null
+    }
+  }
+
+  /** Record that `gatewayId` paired this key. False when it could not be stored. */
+  remember(gatewayId: unknown, epoch: unknown): boolean {
+    if (!isToken(gatewayId, GATEWAY_ID_MAX)) return false
+    const key = this.load(true)
+    if (!key) return false
+    const seen = key.gateways[gatewayId]?.epoch ?? 0
+    const shown = typeof epoch === 'number' && Number.isSafeInteger(epoch) && epoch > 0 ? epoch : 0
+    return this.write({
+      ...key,
+      gateways: { ...key.gateways, [gatewayId]: { epoch: Math.max(seen, shown) } },
+    })
+  }
+
+  /** Forget a pairing (the gateway no longer knows this key). */
+  forget(gatewayId: unknown): boolean {
+    if (!isToken(gatewayId, GATEWAY_ID_MAX)) return false
+    const key = this.load(false)
+    if (!key || !Object.hasOwn(key.gateways, gatewayId)) return false
+    const gateways = { ...key.gateways }
+    delete gateways[gatewayId]
+    return this.write({ ...key, gateways })
+  }
+
+  /**
+   * Remember the highest epoch a paired gateway has shown. Returns the
+   * remembered epoch when the gateway now shows a lower one, else null: a
+   * gateway's epoch counts revocations and only goes up, so a lower one
+   * means its device list was replaced by an older copy.
+   */
+  noteEpoch(gatewayId: unknown, epoch: unknown): number | null {
+    if (!isToken(gatewayId, GATEWAY_ID_MAX)) return null
+    if (typeof epoch !== 'number' || !Number.isSafeInteger(epoch) || epoch < 0) return null
+    const key = this.load(false)
+    const entry = key?.gateways[gatewayId]
+    if (!key || !entry) return null
+    if (epoch < entry.epoch) return entry.epoch
+    if (epoch > entry.epoch) {
+      this.write({ ...key, gateways: { ...key.gateways, [gatewayId]: { epoch } } })
+    }
+    return null
+  }
+
+  private load(create: boolean): StoredKey | null {
+    if (this.cached) return this.cached
+    try {
+      if (!this.storage.isEncryptionAvailable()) return null
+    } catch {
+      return null
+    }
+    const stored = this.read()
+    if (stored) {
+      this.cached = stored
+      return stored
+    }
+    return create ? this.create() : null
+  }
+
+  private read(): StoredKey | null {
+    try {
+      const data: unknown = JSON.parse(this.storage.decryptString(readFileSync(this.file)))
+      if (!data || typeof data !== 'object') return null
+      const { privateKey, gateways } = data as Partial<StoredKey>
+      if (typeof privateKey !== 'string') return null
+      sec1PublicKey(privateKey)
+      const known: StoredKey['gateways'] = {}
+      if (gateways && typeof gateways === 'object') {
+        for (const [id, entry] of Object.entries(gateways)) {
+          if (!isToken(id, GATEWAY_ID_MAX)) continue
+          const epoch = Number((entry as { epoch?: unknown } | null)?.epoch)
+          known[id] = { epoch: Number.isSafeInteger(epoch) && epoch > 0 ? epoch : 0 }
+        }
+      }
+      return { v: 1, privateKey, gateways: known }
+    } catch {
+      // No file yet, or one sealed under a keychain entry that is gone.
+      return null
+    }
+  }
+
+  private create(): StoredKey | null {
+    try {
+      const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+      const key: StoredKey = {
+        v: 1,
+        privateKey: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+        gateways: {},
+      }
+      // A key that cannot be stored is not handed out: the gateway would pair
+      // a device that the next launch cannot be.
+      return this.write(key) ? key : null
+    } catch {
+      return null
+    }
+  }
+
+  private write(key: StoredKey): boolean {
+    try {
+      mkdirSync(path.dirname(this.file), { recursive: true })
+      // Written whole, then renamed: a crash never leaves half a key.
+      const tmp = `${this.file}.tmp`
+      writeFileSync(tmp, this.storage.encryptString(JSON.stringify(key)), { mode: 0o600 })
+      chmodSync(tmp, 0o600)
+      renameSync(tmp, this.file)
+      this.cached = key
+      return true
+    } catch {
+      return false
+    }
+  }
+}
+
+/** How long one Touch ID confirmation lets the device key sign connections. */
+export const CONNECT_CONFIRM_TTL_MS = 12 * 60 * 60 * 1000
+
+export interface ConnectGateDeps {
+  /** Whether Touch ID can be asked for right now. */
+  available(): boolean
+  /** One Touch ID prompt; resolves true only for a fingerprint that matched. */
+  confirm(): Promise<boolean>
+  now(): number
+}
+
+/**
+ * The lost-Mac mitigation for the device key: someone who has the unlocked
+ * machine still needs the owner's fingerprint before the key signs a
+ * connection, once per `CONNECT_CONFIRM_TTL_MS` and once per launch.
+ *
+ * A Mac with no usable sensor (no Touch ID, lid closed on a desk) signs
+ * without asking: there is nothing to ask with, and refusing would lock the
+ * owner out of their own gateway. A prompt that is there and is dismissed
+ * or fails signs nothing.
+ */
+export class ConnectGate {
+  private confirmedAt: number | null = null
+  private asking: Promise<boolean> | null = null
+
+  constructor(private readonly deps: ConnectGateDeps) {}
+
+  async allow(): Promise<boolean> {
+    const now = this.deps.now()
+    if (this.confirmedAt !== null && now - this.confirmedAt < CONNECT_CONFIRM_TTL_MS) return true
+    if (!this.deps.available()) return true
+    // Reconnects can overlap; they share one sheet.
+    this.asking ??= this.deps
+      .confirm()
+      .catch(() => false)
+      .finally(() => {
+        this.asking = null
+      })
+    const ok = await this.asking
+    if (ok) this.confirmedAt = this.deps.now()
+    return ok
+  }
+}

@@ -12,6 +12,7 @@ import { createEventInvalidator } from '@/lib/event-invalidation'
 import { useConnection } from '@/stores/connection'
 import { t, type MessageKey } from '~/i18n'
 import { isTouchIdDeclined, requireBiometric, type GateKind } from '~/lib/biometric-gate'
+import { signRequestParams, signsRequest, type ShownApproval } from '~/lib/signed-request'
 import { errorText, QUOTE_REFRESH_MS } from '~/views/trading/logic'
 import { answeredBracketFire } from '~/views/trading/desk/bracket-logic'
 import { answeredFire } from '~/views/trading/desk/trigger-logic'
@@ -738,6 +739,8 @@ export interface WriteContext {
   valueUsd?: number | null
   /** The wallet's name, for a vault write. */
   label?: string
+  /** A batch's approval block: the digest and text a signing device binds to. */
+  approval?: ShownApproval | null
 }
 
 type RpcCall = (method: string, params: Record<string, unknown>) => Promise<unknown>
@@ -973,13 +976,30 @@ export async function requireWriteTouchId(
   if (ask) await requireBiometric(ask.kind, ask.reason, ask.key)
 }
 
-/** Send one write through the gate: the prompt first, the RPC only once it passed. */
+/**
+ * Send one write through the gate: the prompt first, the RPC only once it passed.
+ *
+ * On a paired connection to a gateway elsewhere, the writes that gateway
+ * wants signed go to main instead (`lib/signed-request.ts`): its Touch ID
+ * sheet, worded from the request itself, is the prompt, whatever Settings ›
+ * Security says, and this gate's own is skipped so nobody is asked twice.
+ */
 export async function gatedCall<T>(
   call: RpcCall,
   method: string,
   params: Record<string, unknown>,
   ctx: WriteContext = {},
 ): Promise<T> {
+  if (signsRequest(method)) {
+    const signed = await signRequestParams(call, method, params, [
+      ctx.approval,
+      ctx.order?.approval,
+      ctx.mandate?.approval,
+      ctx.trigger?.approval,
+      ctx.bracket?.approval,
+    ])
+    return (await call(method, signed)) as T
+  }
   await requireWriteTouchId(call, method, params, ctx)
   return (await call(method, params)) as T
 }
@@ -1033,7 +1053,7 @@ export function useOrderDecision() {
         (m, p) => rpc.call(m, p),
         'trading.orders.approve',
         digest ? { orderId, approvalDigest: digest } : { orderId },
-        { order, legs: legs?.length ? legs : cached },
+        { order, legs: legs?.length ? legs : cached, approval: batchId ? batch?.approval : null },
       )
     },
     onSettled: () => invalidateTrading(queryClient),

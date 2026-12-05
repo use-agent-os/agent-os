@@ -107,6 +107,119 @@ describe('handshake', () => {
     expect(JSON.parse(ws2.sent.at(-1)!).params.auth).toBeUndefined()
   })
 
+  it('has a refused request signed and sends it once more', async () => {
+    vi.useRealTimers()
+    const client = new WsRpcClient({ WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket })
+    client.connect('ws://test/ws', 'tok-1')
+    const ws = FakeWebSocket.instances.at(-1)!
+    ws.serverOpen()
+    const refuse = (id: string, code: string) =>
+      ws.serverSend({ type: 'res', id, ok: false, error: { code, message: code } })
+    const sentReq = (n: number) => JSON.parse(ws.sent[n]!) as { id: string; params: unknown }
+
+    // No signer: the refusal is the answer.
+    const bare = client.call('trading.dca.resume', { mandateId: 'd1' })
+    refuse(sentReq(0).id, 'device.signature_required')
+    await expect(bare).rejects.toMatchObject({ code: 'device.signature_required' })
+
+    const signer = vi.fn(async (_method: string, params: Record<string, unknown>) => ({
+      signed: { params: JSON.stringify(params), statement: 'S', signature: 'SIG' },
+    }))
+    client.setRequestSigner(signer)
+    const call = client.call<{ ok: boolean }>('trading.dca.resume', { mandateId: 'd1' })
+    refuse(sentReq(1).id, 'device.signature_required')
+    await vi.waitFor(() => expect(ws.sent).toHaveLength(3))
+    expect(signer).toHaveBeenCalledWith(
+      'trading.dca.resume',
+      { mandateId: 'd1' },
+      expect.any(Function),
+    )
+    expect(sentReq(2).params).toEqual({
+      signed: { params: '{"mandateId":"d1"}', statement: 'S', signature: 'SIG' },
+    })
+    ws.serverSend({ type: 'res', id: sentReq(2).id, ok: true, payload: { ok: true } })
+    await expect(call).resolves.toEqual({ ok: true })
+
+    // Any other error is not the signer's business, and a signed request is never signed again.
+    const other = client.call('trading.dca.resume', { mandateId: 'd1' })
+    refuse(sentReq(3).id, 'trading.locked')
+    await expect(other).rejects.toMatchObject({ code: 'trading.locked' })
+    const again = client.call('trading.dca.resume', { signed: {} })
+    refuse(sentReq(4).id, 'device.signature_required')
+    await expect(again).rejects.toMatchObject({ code: 'device.signature_required' })
+    expect(signer).toHaveBeenCalledTimes(1)
+
+    // A signer that declines leaves the refusal as it was.
+    client.setRequestSigner(async () => null)
+    const declined = client.call('trading.dca.resume', { mandateId: 'd1' })
+    refuse(sentReq(5).id, 'device.signature_required')
+    await expect(declined).rejects.toMatchObject({ code: 'device.signature_required' })
+  })
+
+  it('asks the handshake auth provider about each challenge and sends its answer', async () => {
+    vi.useRealTimers()
+    const client = new WsRpcClient({ WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket })
+    const provider = vi.fn(
+      async (challenge: { nonce: string | null; gatewayId: string | null }) => ({
+        device: { deviceId: 'dev-1', signature: `sig:${challenge.gatewayId}:${challenge.nonce}` },
+      }),
+    )
+    client.setHandshakeAuth(provider)
+    client.connect('ws://test/ws', 'tok-1', { operatorSecret: 's3' })
+    const ws = FakeWebSocket.instances.at(-1)!
+    ws.serverOpen()
+    ws.serverSend({
+      type: 'event',
+      event: 'connect.challenge',
+      payload: { nonce: 'n-1', gatewayId: 'gw-1' },
+    })
+    // Nothing goes out until the provider has answered.
+    expect(ws.sent).toEqual([])
+    await vi.waitFor(() => expect(ws.sent).toHaveLength(1))
+    expect(provider).toHaveBeenCalledWith({ nonce: 'n-1', gatewayId: 'gw-1' })
+    expect(JSON.parse(ws.sent[0]!).params.auth).toEqual({
+      device: { deviceId: 'dev-1', signature: 'sig:gw-1:n-1' },
+      operatorSecret: 's3',
+      token: 'tok-1',
+    })
+    client.disconnect()
+  })
+
+  it('connects without the extra auth when the provider has none or fails', async () => {
+    vi.useRealTimers()
+    for (const provider of [async () => null, async () => Promise.reject(new Error('no key'))]) {
+      const client = new WsRpcClient({
+        WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
+      })
+      client.setHandshakeAuth(provider)
+      client.connect('ws://test/ws', 'tok-1')
+      const ws = FakeWebSocket.instances.at(-1)!
+      ws.serverOpen()
+      ws.serverSend({ type: 'event', event: 'connect.challenge', payload: { nonce: 'n-1' } })
+      await vi.waitFor(() => expect(ws.sent).toHaveLength(1))
+      expect(JSON.parse(ws.sent[0]!).params.auth).toEqual({ token: 'tok-1' })
+      client.disconnect()
+    }
+  })
+
+  it('drops a provider answer that arrives after its socket was replaced', async () => {
+    vi.useRealTimers()
+    const client = new WsRpcClient({ WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket })
+    let release: (value: Record<string, unknown>) => void = () => {}
+    client.setHandshakeAuth(() => new Promise((resolve) => (release = resolve)))
+    client.connect('ws://test/ws', 'tok-1')
+    const first = FakeWebSocket.instances.at(-1)!
+    first.serverOpen()
+    first.serverSend({ type: 'event', event: 'connect.challenge', payload: { nonce: 'n-1' } })
+    client.connect('ws://test/ws', 'tok-1')
+    const second = FakeWebSocket.instances.at(-1)!
+    release({ device: { deviceId: 'dev-1', signature: 'for-n-1' } })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(first.sent).toEqual([])
+    expect(second.sent).toEqual([])
+    client.disconnect()
+  })
+
   it('sends a caller-supplied client block, updatable before the next handshake', () => {
     const client = new WsRpcClient({
       WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,

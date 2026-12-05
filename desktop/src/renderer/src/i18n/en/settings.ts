@@ -492,6 +492,8 @@ export const settings = {
     'This window is connected to a gateway the app did not start, and the gateway takes trading changes only from the app that started it. To change them here, stop that gateway and let the app run it: Settings › Gateway › Managed.',
   'settings.trading.readOnly.remote':
     'A gateway on another machine takes trading changes only from a connection that proves its auth token. Add that token in Settings › Gateway (the gateway needs token auth on).',
+  'settings.trading.readOnly.pair':
+    'This gateway only takes changes from a paired device, and this Mac is not paired with it yet. Enter a pairing code in Settings › Gateway.',
   'settings.trading.readOnly.open': 'Open Gateway settings',
   'settings.trading.readOnly.reason':
     'Read-only: the gateway does not take trading changes from this window.',
@@ -537,6 +539,48 @@ export const settings = {
   'settings.pet.remove': 'Remove',
 
   // Security
+  'settings.devices.enroll.toast':
+    'This gateway only accepts paired devices. Pair this Mac to use it.',
+  'settings.devices.pair.title': 'Pair this Mac',
+  'settings.devices.pair.blurb':
+    'This gateway only accepts paired devices from another machine. Ask for a pairing code where the gateway runs (the desktop app there, or `agentos devices pair`) and enter it here. A code works once and lasts two minutes.',
+  'settings.devices.pair.code': 'Pairing code',
+  'settings.devices.pair.code.help': 'Eight letters and digits.',
+  'settings.devices.pair.label': 'Name for this Mac',
+  'settings.devices.pair.label.help': 'How it appears in the gateway’s list of devices.',
+  'settings.devices.pair.label.default': 'AgentOS desktop',
+  'settings.devices.pair.submit': 'Pair',
+  'settings.devices.pair.pairing': 'Pairing…',
+  'settings.devices.pair.done': 'Paired. Connecting with this Mac’s key.',
+  'settings.devices.pair.noKey':
+    'This Mac could not make or store its device key (the keychain is unavailable).',
+  'settings.devices.pair.failed': 'Could not pair: {reason}',
+  'settings.devices.paired': 'Paired with this gateway',
+  'settings.devices.paired.blurb':
+    'This Mac proves itself to the gateway with its own key, kept in the keychain. Touch ID is asked before the key signs a connection, once every 12 hours.',
+  'settings.devices.rolledBack':
+    'This gateway’s device list is older than the one this Mac last saw (it had reached epoch {seen}). A device you revoked may be paired again: check the list on the gateway’s machine.',
+  'settings.devices.list.title': 'Paired devices',
+  'settings.devices.list.blurb':
+    'The machines this gateway accepts from the network. Revoking one ends its sessions and its open connections at once.',
+  'settings.devices.list.empty': 'No device is paired with this gateway.',
+  'settings.devices.list.thisDevice': 'This connection',
+  'settings.devices.list.provisional': 'Unsealed',
+  'settings.devices.list.tampered':
+    'The gateway’s device list failed its integrity check. No device is accepted until it is reset on the gateway’s machine (`agentos devices reset`).',
+  'settings.devices.list.unavailable': 'The gateway does not list its devices to this connection.',
+  'settings.devices.list.lastUsed': 'Last used {when}',
+  'settings.devices.list.never': 'Never used',
+  'settings.devices.revoke': 'Revoke',
+  'settings.devices.revoke.confirm': 'Revoke {label}?',
+  'settings.devices.revoked': 'Device revoked.',
+  'settings.devices.mint': 'Pair a device…',
+  'settings.devices.mint.code':
+    'Enter this code on the other device. It works once and expires in two minutes.',
+  'settings.devices.mint.password': 'Vault password',
+  'settings.devices.mint.password.help':
+    'This gateway was not started by the app, so it asks for the vault password before it gives a code.',
+  'settings.devices.failed': 'The gateway refused: {reason}',
   'settings.security.touchId': 'Touch ID',
   'settings.security.touchId.blurb':
     'A fingerprint before the desk approves, trades or fires anything. Cancel the prompt and nothing is sent.',

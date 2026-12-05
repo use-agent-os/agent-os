@@ -40,6 +40,23 @@ export function storeToken(token: string | null | undefined): void {
   }
 }
 
+/** The header a paired device's session travels in (gateway/devices.py). */
+export const DEVICE_SESSION_HEADER = 'x-agentos-device-session'
+
+// A device session stands for this machine's paired key on plain HTTP
+// requests, which cannot answer a challenge. It lives in memory only: the
+// client takes a new one after every handshake its device key signed.
+let deviceSession = ''
+
+export function readDeviceSession(): string {
+  return deviceSession
+}
+
+/** Keep (or, with an empty value, forget) the device session for this page. */
+export function storeDeviceSession(session: string | null | undefined): void {
+  deviceSession = session || ''
+}
+
 export function readStoredWsUrl(): string {
   try {
     return localStorage.getItem(WS_URL_KEY) || ''
