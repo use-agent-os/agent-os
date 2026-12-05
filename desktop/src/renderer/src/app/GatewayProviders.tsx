@@ -16,8 +16,8 @@ import { bindDeviceLink } from '~/app/device-link'
 import { clearGatewayLists } from '~/app/gateway-cache'
 import { ApprovalDialog } from '~/components/approval/ApprovalDialog'
 import { desktopApi } from '~/lib/desktop-api'
-import { t } from '~/i18n'
-import { useDeviceAccess } from '~/stores/device-access'
+import { t, type MessageKey } from '~/i18n'
+import { type DeviceHold, useDeviceAccess } from '~/stores/device-access'
 import { useGateway } from '~/stores/gateway'
 import { useSettings } from '~/stores/settings'
 import { useUi } from '~/stores/ui'
@@ -32,6 +32,14 @@ const CONTROL_BASE = '/control'
 const queryClient = new QueryClient({
   defaultOptions: { queries: { staleTime: 5_000, retry: 1 } },
 })
+
+/** What to say about a connection held for pairing: it depends on why it is held. */
+export function enrollToast(hold: DeviceHold | null): MessageKey {
+  if (hold === 'not_confirmed') return 'settings.devices.enroll.toast.notConfirmed'
+  if (hold === 'rejected') return 'settings.devices.enroll.toast.rejected'
+  if (hold === 'host_mismatch') return 'settings.devices.enroll.toast.hostMismatch'
+  return 'settings.devices.enroll.toast'
+}
 
 function emptyBootstrap(): Bootstrap {
   return {
@@ -92,9 +100,10 @@ export function GatewayProviders({ children }: { children: ReactNode }) {
   // A connection the gateway is holding for pairing can do nothing else:
   // say so once, with the way to the code field.
   const enroll = useDeviceAccess((s) => s.enroll)
+  const hold = useDeviceAccess((s) => s.hold)
   useEffect(() => {
     if (!enroll) return
-    toast.warning(t('settings.devices.enroll.toast'), {
+    toast.warning(t(enrollToast(hold)), {
       id: 'device-enroll',
       duration: Infinity,
       action: {
@@ -105,7 +114,7 @@ export function GatewayProviders({ children }: { children: ReactNode }) {
     return () => {
       toast.dismiss('device-enroll')
     }
-  }, [enroll])
+  }, [enroll, hold])
 
   // The transcript's chart theme reads the console's theme store; keep it in
   // step with the desktop's resolved appearance without running its initTheme

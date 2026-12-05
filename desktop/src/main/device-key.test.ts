@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { CONNECT_CONFIRM_TTL_MS, ConnectGate, DeviceKeyStore } from './device-key'
+import { CONNECT_CONFIRM_TTL_MS, ConnectGate, DeviceKeyStore, hostOf } from './device-key'
 import type { SafeStorageLike } from './gateway/vault-kek'
 
 /** A keychain stand-in: "encryption" is a tag plus a reversible transform. */
@@ -35,6 +35,8 @@ function publicKeyOf(sec1: Buffer) {
     },
   })
 }
+
+const PAIRED_AT = 'wss://box.example/ws'
 
 describe('DeviceKeyStore', () => {
   it('makes a P-256 key once and names the device by its public key', () => {
@@ -75,8 +77,8 @@ describe('DeviceKeyStore', () => {
   it('signs the connect challenge of a paired gateway, r||s over the fixed message', () => {
     const store = new DeviceKeyStore(tmpFile(), fakeStorage())
     const info = store.info()!
-    expect(store.remember('gw-1', 3)).toBe(true)
-    const proof = store.signConnect('gw-1', 'nonce-abc')!
+    expect(store.remember('gw-1', 3, PAIRED_AT)).toBe(true)
+    const proof = store.signConnect('gw-1', 'nonce-abc', PAIRED_AT)!
     expect(proof.deviceId).toBe(info.deviceId)
     const signature = Buffer.from(proof.signature, 'base64url')
     expect(signature).toHaveLength(64)
@@ -101,41 +103,76 @@ describe('DeviceKeyStore', () => {
   it('signs nothing for a gateway it is not paired with, or for a malformed challenge', () => {
     const store = new DeviceKeyStore(tmpFile(), fakeStorage())
     store.info()
-    expect(store.signConnect('gw-1', 'nonce')).toBeNull()
-    store.remember('gw-1', 0)
-    expect(store.isPaired('gw-1')).toBe(true)
-    expect(store.signConnect('gw-2', 'nonce')).toBeNull()
+    expect(store.signConnect('gw-1', 'nonce', PAIRED_AT)).toBeNull()
+    store.remember('gw-1', 0, PAIRED_AT)
+    expect(store.standing('gw-1', PAIRED_AT)).toBe('paired')
+    expect(store.signConnect('gw-2', 'nonce', PAIRED_AT)).toBeNull()
     for (const bad of ['', 'a\0b', 'with space', 'x'.repeat(300), 7, null, undefined]) {
-      expect(store.signConnect('gw-1', bad)).toBeNull()
-      expect(store.signConnect(bad, 'nonce')).toBeNull()
-      expect(store.remember(bad, 1)).toBe(false)
+      expect(store.signConnect('gw-1', bad, PAIRED_AT)).toBeNull()
+      expect(store.signConnect(bad, 'nonce', PAIRED_AT)).toBeNull()
+      expect(store.remember(bad, 1, PAIRED_AT)).toBe(false)
     }
     // A name that is on every object is not a pairing.
-    expect(store.isPaired('constructor')).toBe(false)
-    expect(store.signConnect('constructor', 'nonce')).toBeNull()
+    expect(store.standing('constructor', PAIRED_AT)).toBe('not_paired')
+    expect(store.signConnect('constructor', 'nonce', PAIRED_AT)).toBeNull()
   })
 
   it('keeps pairings across launches and forgets one on request', () => {
     const file = tmpFile()
     const first = new DeviceKeyStore(file, fakeStorage())
-    first.remember('gw-1', 2)
+    first.remember('gw-1', 2, PAIRED_AT)
     const second = new DeviceKeyStore(file, fakeStorage())
-    expect(second.isPaired('gw-1')).toBe(true)
+    expect(second.standing('gw-1', PAIRED_AT)).toBe('paired')
     expect(second.info()).toEqual(first.info())
     expect(second.forget('gw-1')).toBe(true)
     expect(second.forget('gw-1')).toBe(false)
-    expect(new DeviceKeyStore(file, fakeStorage()).signConnect('gw-1', 'n')).toBeNull()
+    expect(new DeviceKeyStore(file, fakeStorage()).signConnect('gw-1', 'n', PAIRED_AT)).toBeNull()
+  })
+
+  it('signs only at the address the gateway was paired at', () => {
+    // A server this app was pointed at by mistake can relay the real
+    // gateway's challenge; it must not be handed a signature for it.
+    const file = tmpFile()
+    const store = new DeviceKeyStore(file, fakeStorage())
+    expect(store.remember('gw-1', 0, 'wss://Box.Example./ws')).toBe(true)
+    expect(store.standing('gw-1', 'ws://box.example:18789/ws')).toBe('paired')
+    expect(store.signConnect('gw-1', 'nonce', 'https://box.example')).not.toBeNull()
+    for (const elsewhere of ['wss://evil.example/ws', 'box.example', '', null, 7]) {
+      expect(store.standing('gw-1', elsewhere)).toBe('host_mismatch')
+      expect(store.signConnect('gw-1', 'nonce', elsewhere)).toBeNull()
+    }
+    expect(store.standing('gw-2', PAIRED_AT)).toBe('not_paired')
+    // The host is kept across launches and across a new epoch.
+    store.noteEpoch('gw-1', 4)
+    const again = new DeviceKeyStore(file, fakeStorage())
+    expect(again.standing('gw-1', PAIRED_AT)).toBe('paired')
+    // An address that names no host pairs nothing.
+    expect(store.remember('gw-3', 0, 'not a url')).toBe(false)
+    expect(hostOf('wss://[::1]:18789/ws')).toBe('[::1]')
+  })
+
+  it('replaces a revoked key with a new one, and drops what the old one paired', () => {
+    const file = tmpFile()
+    const store = new DeviceKeyStore(file, fakeStorage())
+    const old = store.info()!
+    store.remember('gw-1', 2, PAIRED_AT)
+    const fresh = store.renew()!
+    expect(fresh.deviceId).not.toBe(old.deviceId)
+    expect(store.standing('gw-1', PAIRED_AT)).toBe('not_paired')
+    expect(new DeviceKeyStore(file, fakeStorage()).info()).toEqual(fresh)
+    // Without a keychain there is no new key, and nothing is lost.
+    expect(new DeviceKeyStore(tmpFile(), fakeStorage('k1', false)).renew()).toBeNull()
   })
 
   it('remembers the highest epoch and reports a gateway that went back', () => {
     const file = tmpFile()
     const store = new DeviceKeyStore(file, fakeStorage())
-    store.remember('gw-1', 2)
+    store.remember('gw-1', 2, PAIRED_AT)
     expect(store.noteEpoch('gw-1', 2)).toBeNull()
     expect(store.noteEpoch('gw-1', 5)).toBeNull()
     expect(new DeviceKeyStore(file, fakeStorage()).noteEpoch('gw-1', 4)).toBe(5)
     // Pairing again never lowers what was seen.
-    store.remember('gw-1', 1)
+    store.remember('gw-1', 1, PAIRED_AT)
     expect(store.noteEpoch('gw-1', 4)).toBe(5)
     // Not paired, or not an epoch: nothing to say.
     expect(store.noteEpoch('gw-2', 1)).toBeNull()
@@ -145,21 +182,22 @@ describe('DeviceKeyStore', () => {
 })
 
 describe('DeviceKeyStore.signRequest', () => {
-  const parts = {
+  const statement = {
     gatewayId: 'gw-1',
     method: 'trading.dca.approve',
     paramsHash: 'ab'.repeat(32),
     nonce: 'nonce-1',
     expiresAt: 1_800_000_060_000,
   }
+  const parts = { ...statement, url: PAIRED_AT }
 
   it('signs a statement it built itself, under the request context', () => {
     const store = new DeviceKeyStore(tmpFile(), fakeStorage())
     const info = store.info()!
     expect(store.signRequest(parts)).toBeNull() // not paired yet
-    store.remember('gw-1', 0)
+    store.remember('gw-1', 0, PAIRED_AT)
     const signed = store.signRequest(parts)!
-    expect(JSON.parse(signed.statement)).toEqual({ ...parts, deviceId: info.deviceId })
+    expect(JSON.parse(signed.statement)).toEqual({ ...statement, deviceId: info.deviceId })
     const key = publicKeyOf(Buffer.from(info.publicKey, 'base64url'))
     const message = (context: string) =>
       Buffer.concat([Buffer.from(context, 'utf8'), Buffer.from(signed.statement, 'utf8')])
@@ -173,8 +211,11 @@ describe('DeviceKeyStore.signRequest', () => {
 
   it('refuses parts that are not a challenge of a paired gateway', () => {
     const store = new DeviceKeyStore(tmpFile(), fakeStorage())
-    store.remember('gw-1', 0)
+    store.remember('gw-1', 0, PAIRED_AT)
     expect(store.signRequest({ ...parts, gatewayId: 'gw-2' })).toBeNull()
+    // Paired at one address, asked to sign for another: nothing.
+    expect(store.signRequest({ ...parts, url: 'wss://elsewhere.example/ws' })).toBeNull()
+    expect(store.signRequest({ ...parts, url: '' })).toBeNull()
     expect(store.signRequest({ ...parts, paramsHash: 'xyz' })).toBeNull()
     expect(store.signRequest({ ...parts, nonce: 'a b' })).toBeNull()
     expect(store.signRequest({ ...parts, expiresAt: 1.5 })).toBeNull()

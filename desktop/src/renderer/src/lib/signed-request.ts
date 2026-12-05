@@ -174,6 +174,11 @@ export async function signRequestParams(
           reason: result.reason,
         })
         throw new TouchIdDeclined()
+      case 'declined':
+        // Their own Cancel, in main's dialog: nothing to tell them.
+        throw new TouchIdDeclined()
+      case 'unsupported':
+        throw new Error(t('trading.sign.unsupported'))
       case 'mismatch':
         throw new Error(t('trading.sign.changed'))
       case 'not_paired':

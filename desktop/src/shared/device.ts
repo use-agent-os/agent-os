@@ -6,6 +6,19 @@ export interface DeviceInfo {
   publicKey: string
 }
 
+/**
+ * Why this Mac's key signed nothing for a connect challenge:
+ * - `not_paired`: the key was never paired with that gateway;
+ * - `host_mismatch`: it was, at another address than the one being connected to;
+ * - `not_confirmed`: the Touch ID sheet was dismissed or did not match;
+ * - `failed`: the key could not be read or used.
+ */
+export type DeviceConnectRefusal = 'not_paired' | 'host_mismatch' | 'not_confirmed' | 'failed'
+
+/** The answer to one connect challenge: a proof, or why there is none. */
+export type DeviceConnectResult =
+  { proof: DeviceConnectProof; reason: null } | { proof: null; reason: DeviceConnectRefusal }
+
 /** `auth.device` in the gateway handshake: one signed connect challenge. */
 export interface DeviceConnectProof {
   deviceId: string
@@ -29,12 +42,22 @@ export interface DeviceSignRequest {
 /**
  * A signed request, or why there is none. `mismatch`: an approval whose
  * canonical text does not hash to its digest, or whose terms main cannot
- * read. `cancelled` / `unavailable` / `failed` are the Touch ID sheet's.
+ * read. `unsupported`: a request main has no words for, which it does not
+ * sign. `declined`: the confirmation main draws was refused or closed.
+ * `cancelled` / `unavailable` / `failed` are the Touch ID sheet's.
  */
 export type DeviceSignResult =
   | { ok: true; statement: string; signature: string }
   | {
       ok: false
       reason:
-        'invalid' | 'not_paired' | 'mismatch' | 'expired' | 'cancelled' | 'unavailable' | 'failed'
+        | 'invalid'
+        | 'not_paired'
+        | 'mismatch'
+        | 'unsupported'
+        | 'declined'
+        | 'expired'
+        | 'cancelled'
+        | 'unavailable'
+        | 'failed'
     }

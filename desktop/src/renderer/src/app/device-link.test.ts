@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { readDeviceSession, storeDeviceSession } from '@/lib/credentials'
+import { deviceSessionReady, readDeviceSession, storeDeviceSession } from '@/lib/credentials'
 import type { HandshakeAuthProvider, RequestSigner, WsRpcClient } from '@/lib/ws-rpc'
 import type { DesktopApi } from '@shared/ipc'
 import { NO_DEVICE_ACCESS, useDeviceAccess } from '~/stores/device-access'
@@ -7,12 +7,16 @@ import { bindDeviceLink, helloDevices, pairThisDevice } from './device-link'
 
 type Handler = (...args: unknown[]) => void
 
+const URL_1 = 'wss://box.example/ws'
+const signed = { proof: { deviceId: 'dev-1', signature: 'SIG' }, reason: null }
+
 /** The slice of the RPC client the link uses, scripted. */
 class FakeRpc {
   provider: HandshakeAuthProvider | null = null
   listeners = new Map<string, Set<Handler>>()
   call = vi.fn<(method: string, params?: unknown) => Promise<unknown>>(async () => ({}))
   reconnect = vi.fn()
+  currentUrl = URL_1
   setHandshakeAuth(provider: HandshakeAuthProvider | null) {
     this.provider = provider
   }
@@ -37,10 +41,11 @@ function asClient(rpc: FakeRpc): WsRpcClient {
 function installBridge(device: Partial<DesktopApi['device']>): DesktopApi['device'] {
   const bridge: DesktopApi['device'] = {
     info: vi.fn(async () => ({ deviceId: 'dev-1', publicKey: 'PUB' })),
-    signConnect: vi.fn(async () => null),
+    signConnect: vi.fn(async () => ({ proof: null, reason: 'not_paired' as const })),
     signRequest: vi.fn(async () => ({ ok: false as const, reason: 'failed' as const })),
     remember: vi.fn(async () => true),
     forget: vi.fn(async () => true),
+    renew: vi.fn(async () => ({ deviceId: 'dev-2', publicKey: 'PUB2' })),
     noteEpoch: vi.fn(async () => null),
     ...device,
   }
@@ -81,20 +86,22 @@ describe('helloDevices', () => {
 
 describe('bindDeviceLink', () => {
   it('signs the challenge of a gateway that names itself, then takes a session', async () => {
-    const proof = { deviceId: 'dev-1', signature: 'SIG' }
-    const bridge = installBridge({ signConnect: vi.fn(async () => proof) })
+    const bridge = installBridge({ signConnect: vi.fn(async () => signed) })
     const rpc = new FakeRpc()
     rpc.call.mockResolvedValue({ session: 'ds-1' })
     const undo = bindDeviceLink(asClient(rpc))
 
-    expect(await rpc.provider!({ nonce: 'n-1', gatewayId: 'gw-1' })).toEqual({ device: proof })
-    expect(bridge.signConnect).toHaveBeenCalledWith('gw-1', 'n-1')
+    expect(await rpc.provider!({ nonce: 'n-1', gatewayId: 'gw-1', url: URL_1 })).toEqual({
+      device: signed.proof,
+    })
+    expect(bridge.signConnect).toHaveBeenCalledWith('gw-1', 'n-1', URL_1)
     rpc.emit('_hello', hello({ mode: 'required', epoch: 2, enroll: false }))
     await flush()
 
     expect(useDeviceAccess.getState()).toEqual({
       required: true,
       enroll: false,
+      hold: null,
       proved: true,
       gatewayId: 'gw-1',
       rolledBackFrom: null,
@@ -115,7 +122,7 @@ describe('bindDeviceLink', () => {
     const bridge = installBridge({})
     const rpc = new FakeRpc()
     bindDeviceLink(asClient(rpc))
-    expect(await rpc.provider!({ nonce: 'n-1', gatewayId: null })).toBeNull()
+    expect(await rpc.provider!({ nonce: 'n-1', gatewayId: null, url: URL_1 })).toBeNull()
     expect(bridge.signConnect).not.toHaveBeenCalled()
     rpc.emit('_hello', hello())
     await flush()
@@ -127,12 +134,13 @@ describe('bindDeviceLink', () => {
     installBridge({})
     const rpc = new FakeRpc()
     bindDeviceLink(asClient(rpc))
-    expect(await rpc.provider!({ nonce: 'n-1', gatewayId: 'gw-1' })).toBeNull()
+    expect(await rpc.provider!({ nonce: 'n-1', gatewayId: 'gw-1', url: URL_1 })).toBeNull()
     rpc.emit('_hello', hello({ mode: 'required', epoch: 0, enroll: true }))
     await flush()
     expect(useDeviceAccess.getState()).toMatchObject({
       required: true,
       enroll: true,
+      hold: 'not_paired',
       proved: false,
     })
     expect(rpc.call).not.toHaveBeenCalled()
@@ -141,34 +149,102 @@ describe('bindDeviceLink', () => {
 
   it('believes the gateway over its own signature', async () => {
     // Revoked there, still on this Mac's list: signed, and not accepted.
-    installBridge({ signConnect: vi.fn(async () => ({ deviceId: 'dev-1', signature: 'SIG' })) })
+    installBridge({ signConnect: vi.fn(async () => signed) })
     const rpc = new FakeRpc()
     bindDeviceLink(asClient(rpc))
-    await rpc.provider!({ nonce: 'n-1', gatewayId: 'gw-1' })
+    await rpc.provider!({ nonce: 'n-1', gatewayId: 'gw-1', url: URL_1 })
     rpc.emit('_hello', hello({ mode: 'required', epoch: 3, enroll: true }))
     await flush()
-    expect(useDeviceAccess.getState()).toMatchObject({ enroll: true, proved: false })
+    expect(useDeviceAccess.getState()).toMatchObject({
+      enroll: true,
+      hold: 'rejected',
+      proved: false,
+    })
     expect(rpc.call).not.toHaveBeenCalled()
+  })
+
+  it('tells a dismissed Touch ID sheet, and another address, from never having paired', async () => {
+    for (const reason of ['not_confirmed', 'host_mismatch', 'failed'] as const) {
+      installBridge({ signConnect: vi.fn(async () => ({ proof: null, reason })) })
+      const rpc = new FakeRpc()
+      const undo = bindDeviceLink(asClient(rpc))
+      expect(await rpc.provider!({ nonce: 'n-1', gatewayId: 'gw-1', url: URL_1 })).toBeNull()
+      rpc.emit('_hello', hello({ mode: 'required', epoch: 0, enroll: true }))
+      expect(useDeviceAccess.getState().hold).toBe(reason)
+      undo()
+    }
+    // A bridge that throws is a key that could not be used.
+    installBridge({ signConnect: vi.fn(async () => Promise.reject(new Error('ipc'))) })
+    const rpc = new FakeRpc()
+    bindDeviceLink(asClient(rpc))
+    await rpc.provider!({ nonce: 'n-1', gatewayId: 'gw-1', url: URL_1 })
+    rpc.emit('_hello', hello({ mode: 'required', epoch: 0, enroll: true }))
+    expect(useDeviceAccess.getState().hold).toBe('failed')
+  })
+
+  it('makes HTTP requests wait for the session a signed handshake brings', async () => {
+    // The approvals backfill starts as the socket opens, before the session
+    // has been asked for: sent then, it would be refused DEVICE_REQUIRED.
+    installBridge({ signConnect: vi.fn(async () => signed) })
+    const rpc = new FakeRpc()
+    let release: (value: unknown) => void = () => {}
+    rpc.call.mockImplementationOnce(() => new Promise((resolve) => (release = resolve)))
+    bindDeviceLink(asClient(rpc))
+    await rpc.provider!({ nonce: 'n-1', gatewayId: 'gw-1', url: URL_1 })
+
+    let sessionAtRequest: string | null = null
+    const request = deviceSessionReady().then(() => {
+      sessionAtRequest = readDeviceSession()
+    })
+    rpc.emit('_hello', hello({ mode: 'required', epoch: 1, enroll: false }))
+    await flush()
+    expect(sessionAtRequest).toBeNull()
+    release({ session: 'ds-1' })
+    await request
+    expect(sessionAtRequest).toBe('ds-1')
+
+    // Nothing on its way: no waiting.
+    await deviceSessionReady()
+    // A signature the gateway refused brings no session: the wait ends.
+    await rpc.provider!({ nonce: 'n-2', gatewayId: 'gw-1', url: URL_1 })
+    const held = deviceSessionReady(60_000)
+    rpc.emit('_hello', hello({ mode: 'required', epoch: 1, enroll: true }))
+    await held
+    expect(readDeviceSession()).toBe('')
+  })
+
+  it('stops waiting for a session that never comes', async () => {
+    vi.useFakeTimers()
+    installBridge({ signConnect: vi.fn(async () => signed) })
+    const rpc = new FakeRpc()
+    bindDeviceLink(asClient(rpc))
+    await rpc.provider!({ nonce: 'n-1', gatewayId: 'gw-1', url: URL_1 })
+    let done = false
+    void deviceSessionReady(5000).then(() => (done = true))
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(done).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(done).toBe(true)
   })
 
   it('warns when the gateway shows an older epoch than this Mac has seen', async () => {
     installBridge({
-      signConnect: vi.fn(async () => ({ deviceId: 'dev-1', signature: 'SIG' })),
+      signConnect: vi.fn(async () => signed),
       noteEpoch: vi.fn(async () => 7),
     })
     const rpc = new FakeRpc()
     bindDeviceLink(asClient(rpc))
-    await rpc.provider!({ nonce: 'n-1', gatewayId: 'gw-1' })
+    await rpc.provider!({ nonce: 'n-1', gatewayId: 'gw-1', url: URL_1 })
     rpc.emit('_hello', hello({ mode: 'required', epoch: 5, enroll: false }))
     await flush()
     expect(useDeviceAccess.getState().rolledBackFrom).toBe(7)
   })
 
   it('keeps no session when the gateway refuses one, or answers for an earlier connection', async () => {
-    installBridge({ signConnect: vi.fn(async () => ({ deviceId: 'dev-1', signature: 'SIG' })) })
+    installBridge({ signConnect: vi.fn(async () => signed) })
     const rpc = new FakeRpc()
     bindDeviceLink(asClient(rpc))
-    await rpc.provider!({ nonce: 'n-1', gatewayId: 'gw-1' })
+    await rpc.provider!({ nonce: 'n-1', gatewayId: 'gw-1', url: URL_1 })
     rpc.call.mockRejectedValueOnce(new Error('refused'))
     rpc.emit('_hello', hello({ mode: 'required', epoch: 1, enroll: false }))
     await flush()
@@ -187,7 +263,7 @@ describe('bindDeviceLink', () => {
     ;(window as unknown as { agentos: unknown }).agentos = { gateway: {} }
     const rpc = new FakeRpc()
     bindDeviceLink(asClient(rpc))
-    expect(await rpc.provider!({ nonce: 'n-1', gatewayId: 'gw-1' })).toBeNull()
+    expect(await rpc.provider!({ nonce: 'n-1', gatewayId: 'gw-1', url: URL_1 })).toBeNull()
   })
 })
 
@@ -196,6 +272,7 @@ describe('pairThisDevice', () => {
     const bridge = installBridge({})
     const rpc = new FakeRpc()
     rpc.call.mockResolvedValue({ deviceId: 'dev-1', gatewayId: 'gw-1', epoch: 4 })
+    useDeviceAccess.setState({ gatewayId: 'gw-1' })
     await pairThisDevice(asClient(rpc), 'ABCD2345', '  Studio Mac ')
     expect(rpc.call).toHaveBeenCalledWith('devices.enroll.complete', {
       code: 'ABCD2345',
@@ -203,7 +280,7 @@ describe('pairThisDevice', () => {
       keyFormat: 'p256-raw',
       label: 'Studio Mac',
     })
-    expect(bridge.remember).toHaveBeenCalledWith('gw-1', 4)
+    expect(bridge.remember).toHaveBeenCalledWith('gw-1', 4, URL_1)
     expect(rpc.reconnect).toHaveBeenCalledWith({ force: true })
   })
 
@@ -218,5 +295,35 @@ describe('pairThisDevice', () => {
     await expect(pairThisDevice(asClient(rpc), 'ABCD2345', '')).rejects.toThrow('pairing code')
     expect(bridge.remember).not.toHaveBeenCalled()
     expect(rpc.reconnect).not.toHaveBeenCalled()
+  })
+
+  it('remembers nothing when another gateway answers than the one that sent the challenge', async () => {
+    const bridge = installBridge({})
+    const rpc = new FakeRpc()
+    useDeviceAccess.setState({ gatewayId: 'gw-1' })
+    rpc.call.mockResolvedValue({ deviceId: 'dev-1', gatewayId: 'gw-other', epoch: 0 })
+    await expect(pairThisDevice(asClient(rpc), 'ABCD2345', '')).rejects.toThrow('GATEWAY_MISMATCH')
+    // No challenge named a gateway at all: the same.
+    useDeviceAccess.setState({ gatewayId: null })
+    await expect(pairThisDevice(asClient(rpc), 'ABCD2345', '')).rejects.toThrow('GATEWAY_MISMATCH')
+    expect(bridge.remember).not.toHaveBeenCalled()
+    expect(rpc.reconnect).not.toHaveBeenCalled()
+  })
+
+  it('makes a new key when the gateway revoked this one, and spends the same code', async () => {
+    const bridge = installBridge({})
+    const rpc = new FakeRpc()
+    useDeviceAccess.setState({ gatewayId: 'gw-1' })
+    rpc.call
+      .mockRejectedValueOnce(Object.assign(new Error('revoked'), { code: 'devices.key_revoked' }))
+      .mockResolvedValueOnce({ deviceId: 'dev-2', gatewayId: 'gw-1', epoch: 3 })
+    await pairThisDevice(asClient(rpc), 'ABCD2345', '')
+    expect(bridge.renew).toHaveBeenCalledTimes(1)
+    expect(rpc.call.mock.calls.map(([, params]) => params)).toEqual([
+      { code: 'ABCD2345', pubkey: 'PUB', keyFormat: 'p256-raw' },
+      { code: 'ABCD2345', pubkey: 'PUB2', keyFormat: 'p256-raw' },
+    ])
+    expect(bridge.remember).toHaveBeenCalledWith('gw-1', 3, URL_1)
+    expect(rpc.reconnect).toHaveBeenCalledWith({ force: true })
   })
 })

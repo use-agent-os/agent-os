@@ -23,6 +23,7 @@
  */
 import { create } from 'zustand'
 import { apiUrl, gatewayHttpReachable } from '@/lib/api-origin'
+import { deviceSessionReady } from '@/lib/credentials'
 import { useDeviceGate } from '@/lib/device-gate'
 import { authenticatedHeaders } from '@/lib/http-auth'
 import { toast } from 'sonner'
@@ -555,6 +556,10 @@ export class ApprovalMonitor {
         data = await viaSocket<ApprovalsResponse>('approval.list', { display: true })
       } else {
         const url = approvalsUrl()
+        // The first backfill runs as the connection comes up, before a
+        // paired device has its session for HTTP: wait for it.
+        await deviceSessionReady()
+        if (generation !== this.generation) return
         const resp = await fetch(url, {
           cache: 'no-store',
           headers: authenticatedHeaders(url),
