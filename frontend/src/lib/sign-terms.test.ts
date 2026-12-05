@@ -83,6 +83,28 @@ describe('sign-terms', () => {
     expect(patch.ok && patch.lines.at(-1)).toContain('THIS TURNS OFF PAIRED DEVICES')
   })
 
+  it('words a vault unlock, and only one that carries nothing else', () => {
+    const unlock = describeRequest('wallet.unlock', {}, null)
+    expect(unlock).toEqual({
+      ok: true,
+      reason: 'unlock the wallet vault on your AgentOS gateway',
+      lines: [
+        'Unlock the wallet vault on your AgentOS gateway.',
+        'While it is unlocked, orders you approve can be signed with its wallets.',
+        'The vault password you typed is sent with this request. It is not part of what is signed.',
+      ],
+    })
+    for (const params of [{ address: '0x1' }, { touchId: true }, { wait: 1 }])
+      expect(describeRequest('wallet.unlock', params, null)).toEqual({
+        ok: false,
+        reason: 'unsupported',
+      })
+    expect(describeRequest('wallet.unlock', { password: 'x' }, null)).toEqual({
+      ok: false,
+      reason: 'invalid',
+    })
+  })
+
   it('has no words for a method it does not know', () => {
     expect(describeRequest('cron.remove', { id: 'job_1' }, null)).toEqual({
       ok: false,

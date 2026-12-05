@@ -985,6 +985,19 @@ function describeOther(method: string, params: Row): SignTerms | null {
       }
       break
     }
+    case 'wallet.unlock':
+      // The password is not in what is signed (it travels beside it), so
+      // an unlock has no params at all: one that carries any is not this.
+      if (Object.keys(params).length > 0) return null
+      terms = {
+        reason: 'unlock the wallet vault on your AgentOS gateway',
+        lines: [
+          'Unlock the wallet vault on your AgentOS gateway.',
+          'While it is unlocked, orders you approve can be signed with its wallets.',
+          'The vault password you typed is sent with this request. It is not part of what is signed.',
+        ],
+      }
+      break
     case 'wallet.export': {
       used.add('format')
       const what = params.format === 'privateKey' ? 'PRIVATE KEY' : 'keystore'

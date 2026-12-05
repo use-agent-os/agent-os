@@ -517,7 +517,10 @@ plain text. **Confirm with passkey** then asks Face ID, Touch ID or the
 screen lock. That is one prompt per request, saving a settings page included.
 What is signed is exactly what the sheet lists; a vault password travels
 beside the signature and is never part of it. Dismissing the prompt signs
-nothing and sends nothing, and the sheet can be tapped again.
+nothing and sends nothing, and the sheet can be tapped again. The Trading
+page does not wait to be asked: it signs each of its writes before sending
+it, so a request that carries the vault password leaves the browser once,
+as its signed form, and never bare.
 
 An approval is held to its terms. Before the sheet opens the console reads
 the order, mandate, trigger or bracket again from the gateway, checks that
