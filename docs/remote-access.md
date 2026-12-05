@@ -343,7 +343,9 @@ gateway says so instead of reporting a revocation that will not last.
 
    It asks for the vault password and prints a code: 8 characters, good for
    one device and 120 seconds. Asking again voids the previous code, and five
-   wrong guesses, from anywhere, void the live one.
+   wrong guesses, from anywhere, void the live one. The label you give here
+   is the name the device has in `agentos devices list`; the machine being
+   paired names itself only when you gave none.
 
 2. On the machine being paired:
 
@@ -356,18 +358,46 @@ gateway says so instead of reporting a revocation that will not last.
    gateway's connect challenge on every command. The private key is never
    sent. `enroll` refuses a gateway on the same machine.
 
+   The CLI's key is not encrypted: the file is owner-only (mode 0600; on
+   Windows an ACL for your user alone), so any program running as you on
+   that machine can read it and be that device. Pair a machine you would
+   trust with the gateway token, and revoke the device when the machine is
+   lost or given away. (The desktop app keeps its key in the Secure Enclave
+   instead.)
+
+   The CLI signs only at the address it was paired at. If you reach the same
+   gateway under another host name (its tailnet IP instead of its MagicDNS
+   name, say), the key is not used and the command says so: connect at the
+   paired address, or pair again for the new one. This is what stops a
+   server you were pointed at by mistake from relaying your gateway's
+   challenge and collecting a valid signature.
+
+A key that cannot be paired (already paired, revoked, not a P-256 key, or a
+list that is full at 32 devices) is refused with its own error and does not
+spend the code. A machine that is already paired has to be revoked before it
+can be paired again.
+
 With `required`, a remote connection that holds the gateway token but no
 paired key is admitted to a pairing-only surface: it can redeem a code
-(`devices.enroll.complete`) and nothing else, and is sent no events.
+(`devices.enroll.complete`) and nothing else, and is sent no events. Its
+hello carries no paths and no method list, and the connection is closed after
+five minutes with nothing said. Any other `agentos` command from an unpaired
+machine fails with `DEVICE_NOT_PAIRED` and the two commands to run; the same
+error says so when the machine was paired and has been revoked since.
 
 `agentos devices list` shows the paired devices. A paired device cannot pair
-or revoke another one yet: both are done on the gateway's machine.
+or revoke another one yet: both are done on the gateway's machine, from a
+connection that came from that machine with no proxy in between. The
+operator file (`operator.secret`) presented from anywhere else does neither.
 
 ### Losing a device
 
 1. On the gateway's machine: `agentos devices revoke <deviceId>`. Its open
    connections close and its sessions end at once; this works while the vault
-   is locked.
+   is locked. If the command fails with `devices.revoke_not_persisted`, the
+   device is cut off for now but the paired-devices file could not be
+   written, so it would be paired again after a restart: fix the file's
+   permissions (`<state_dir>/wallets/`) and revoke it again.
 2. Rotate the gateway token ([Rotating the Token](#rotating-the-token)): the
    lost machine held it too.
 3. If the machine was on your tailnet, remove the node there.

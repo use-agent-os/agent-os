@@ -95,6 +95,27 @@ class DeviceRegistryWriteError(RuntimeError):
     """The paired-devices file could not be written, so nothing was paired."""
 
 
+class DevicePairingError(ValueError):
+    """A key that cannot be paired. ``code`` is the RPC error code."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def p256_point_ok(pubkey: bytes) -> bool:
+    """Whether *pubkey* is an uncompressed SEC1 point on P-256."""
+    if len(pubkey) != 65 or pubkey[0] != 0x04:
+        return False
+    try:
+        from Crypto.PublicKey import ECC
+
+        ECC.import_key(pubkey, curve_name="P-256")
+    except (ValueError, TypeError):
+        return False
+    return True
+
+
 def default_devices_path(state_dir: Path | None = None) -> Path:
     root = Path(state_dir) if state_dir is not None else default_agentos_home()
     return root / DEVICES_FILENAME
@@ -432,12 +453,19 @@ class DeviceRegistry:
 
     # ── Writing ──────────────────────────────────────────────────────────────
 
-    def add(self, *, label: Any, pubkey: bytes, key_format: str = "p256-raw") -> Device:
-        """Pair a device. Needs the vault unlocked: the new set is sealed at once."""
+    def check_pairable(self, pubkey: bytes, key_format: str = "p256-raw") -> bytes:
+        """Raise unless *pubkey* could be paired right now; returns the seal key.
+
+        Everything :meth:`add` would refuse, so a caller can refuse before it
+        spends a pairing code: a key that is not a key, one already paired,
+        one that was revoked, a full list, a locked or damaged registry.
+        """
         if key_format not in KEY_FORMATS:
-            raise ValueError(f"unknown key format: {key_format!r}")
-        if key_format == "p256-raw" and (len(pubkey) != 65 or pubkey[0] != 0x04):
-            raise ValueError("a p256-raw key is 65 bytes of uncompressed SEC1")
+            raise DevicePairingError("devices.key_format", f"unknown key format: {key_format!r}")
+        if key_format == "p256-raw" and not p256_point_ok(pubkey):
+            raise DevicePairingError(
+                "devices.key_format", "a p256-raw key is an uncompressed point on P-256 (65 bytes)"
+            )
         with self._lock:
             state = self.state()
             seal_key = self._seal_key()
@@ -449,9 +477,27 @@ class DeviceRegistry:
                 )
             device_id = device_id_for(pubkey)
             if device_id in self._revoked:
-                raise ValueError("this device key was revoked; make a new key to pair again")
-            if device_id not in self._devices and len(self._devices) >= MAX_DEVICES:
-                raise ValueError(f"at most {MAX_DEVICES} devices can be paired")
+                raise DevicePairingError(
+                    "devices.key_revoked",
+                    "This device key was revoked; make a new key to pair again.",
+                )
+            if device_id in self._devices:
+                raise DevicePairingError(
+                    "devices.already_paired",
+                    "This device is already paired with this gateway. Revoke it first to "
+                    "pair it again.",
+                )
+            if len(self._devices) >= MAX_DEVICES:
+                raise DevicePairingError(
+                    "devices.full", f"At most {MAX_DEVICES} devices can be paired."
+                )
+            return seal_key
+
+    def add(self, *, label: Any, pubkey: bytes, key_format: str = "p256-raw") -> Device:
+        """Pair a device. Needs the vault unlocked: the new set is sealed at once."""
+        with self._lock:
+            seal_key = self.check_pairable(pubkey, key_format)
+            device_id = device_id_for(pubkey)
             if not self._gateway_id:
                 self._gateway_id = secrets.token_hex(16)
             device = Device(
@@ -461,14 +507,11 @@ class DeviceRegistry:
                 key_format=key_format,
                 created_at=self._clock_ms(),
             )
-            previous, previous_mac = self._devices.get(device_id), self._mac
+            previous_mac = self._mac
             self._devices[device_id] = device
             if not self._write(seal_key):
                 # A device that exists only until the next restart is not paired.
-                if previous is None:
-                    del self._devices[device_id]
-                else:
-                    self._devices[device_id] = previous
+                del self._devices[device_id]
                 self._mac = previous_mac
                 raise DeviceRegistryWriteError(
                     "The paired-devices file could not be written, so the device was not paired."
@@ -689,13 +732,23 @@ class PairingCodes:
         code = "".join(secrets.choice(_CODE_ALPHABET) for _ in range(PAIRING_CODE_CHARS))
         with self._lock:
             self._digest = hashlib.sha256(code.encode("ascii")).hexdigest()
-            self._label = clean_label(label) if label else "Device"
+            # Empty when the owner named nothing: the device may then name itself.
+            self._label = clean_label(label) if label else ""
             self._expires_at = self._clock() + PAIRING_CODE_TTL_S
             self._wrong = 0
         return code, PAIRING_CODE_TTL_S
 
-    def redeem(self, presented: Any) -> str | None:
-        """Spend the live code; returns the label it was minted for, or ``None``."""
+    def redeem(
+        self, presented: Any, *, before_spending: Callable[[], None] | None = None
+    ) -> str | None:
+        """Spend the live code; ``None`` when it is not the live code.
+
+        Returns the label the owner minted it with, which is empty when they
+        gave none. *before_spending* runs once the code has matched and
+        before it is spent: when it raises, the code stays live, so a device
+        that cannot be paired does not cost the owner a second trip to the
+        gateway's machine. A wrong code is counted before it is ever called.
+        """
         code = normalize_pairing_code(presented)
         with self._lock:
             if self._digest is None:
@@ -710,6 +763,8 @@ class PairingCodes:
                     self._digest = None
                     log.warning("devices.pairing_code_voided", wrong=self._wrong)
                 return None
+            if before_spending is not None:
+                before_spending()
             self._digest = None
             return self._label
 
@@ -767,6 +822,8 @@ def is_local_request(peer_ip: str | None, headers: Any) -> bool:
 
 
 __all__ = [
+    "DevicePairingError",
+    "p256_point_ok",
     "DeviceRegistryWriteError",
     "RevokeOutcome",
     "CONNECT_CONTEXT",

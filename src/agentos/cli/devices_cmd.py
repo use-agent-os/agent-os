@@ -161,7 +161,9 @@ def revoke_command(
 @app.command("enroll")
 def enroll_command(
     code: str = typer.Option(..., "--code", help="The code `agentos devices pair` printed."),
-    label: str = typer.Option("", "--label", help="A name for this machine (default: the pair's)."),
+    label: str = typer.Option(
+        "", "--label", help="A name for this machine, used when `pair` gave none."
+    ),
     gateway_url: str | None = _GATEWAY_URL,
     config_path: Path | None = _CONFIG,
     json_output: bool = _JSON,

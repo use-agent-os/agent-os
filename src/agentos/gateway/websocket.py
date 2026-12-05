@@ -1360,8 +1360,12 @@ async def _handshake(
     hello = HelloOk(
         protocol=negotiated,
         server=ServerInfo(version=__version__, conn_id=conn.conn_id),
-        features=_build_features(dispatcher),
-        snapshot=SnapshotInfo(
+        # A connection that may only pair is told what it may call and
+        # nothing about this machine: no paths, no method list.
+        features=_build_features(dispatcher, enroll_only=enrolling),
+        snapshot=SnapshotInfo(uptime_ms=int(time.time() * 1000), auth_mode=config.auth.mode)
+        if enrolling
+        else SnapshotInfo(
             uptime_ms=int(time.time() * 1000),
             config_path=config.config_path,
             state_dir=config.state_dir,
@@ -1777,6 +1781,14 @@ async def _receive_loop(
 ) -> None:
     ws = conn.ws
     keepalive_timeout = max(0.0, float(getattr(config, "client_ws_keepalive_timeout_s", 0.0)))
+    if conn.access.surface == ConnectionSurface.ENROLL:
+        # A connection that may only pair has one thing to say, and a code
+        # lasts two minutes: it is not kept open to wait for the next one.
+        keepalive_timeout = (
+            min(keepalive_timeout, ENROLL_IDLE_TIMEOUT_S)
+            if keepalive_timeout > 0.0
+            else ENROLL_IDLE_TIMEOUT_S
+        )
     while True:
         try:
             if keepalive_timeout > 0.0:
@@ -1896,9 +1908,17 @@ async def _receive_loop(
             )
 
 
-def _build_features(dispatcher: RpcDispatcher) -> Any:
+#: How long a connection that may only pair is kept with nothing said on it.
+ENROLL_IDLE_TIMEOUT_S = 300.0
+
+
+def _build_features(dispatcher: RpcDispatcher, *, enroll_only: bool = False) -> Any:
     from agentos.gateway.protocol import FeaturesInfo
 
+    if enroll_only:
+        from agentos.gateway.access import ENROLL_RPC_METHODS
+
+        return FeaturesInfo(methods=sorted(ENROLL_RPC_METHODS), events=[], capabilities=[])
     methods = dispatcher.list_methods()
     events = [
         "connect.challenge",
