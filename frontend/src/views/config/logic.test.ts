@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildApplyPayload,
   buildPatchPayload,
+  buildYamlPatches,
   computeDirty,
   configValueAt,
   dirtyCount,
@@ -357,6 +358,72 @@ describe('buildApplyPayload', () => {
       config_yaml: 'a: 1\n',
       baseline_yaml: 'a: 0\n',
     })
+  })
+})
+
+// ── buildYamlPatches: a YAML Save as the settings that changed ───────
+describe('buildYamlPatches', () => {
+  const base = {
+    mode: 'a',
+    auth: { mode: 'token', devices: { mode: 'required', label: null } },
+    routing: { order: ['a', 'b'], models: { 'gpt-4.1': { tier: 1 }, plain: { tier: 2 } } },
+  }
+  const edit = (change: (draft: typeof base) => unknown) => {
+    const next = structuredClone(base)
+    const out = change(next)
+    return buildYamlPatches(base, out === undefined ? next : out)
+  }
+
+  it('names only what differs, by dot path, whatever the key order', () => {
+    expect(edit(() => undefined)).toEqual({})
+    expect(buildYamlPatches({ a: 1, b: { c: 2, d: 3 } }, { b: { d: 3, c: 2 }, a: 1 })).toEqual({})
+    expect(
+      edit((d) => {
+        d.mode = 'b'
+        d.auth.devices.mode = 'off'
+        d.routing.order = ['b', 'a']
+      }),
+    ).toEqual({ mode: 'b', 'auth.devices.mode': 'off', 'routing.order': ['b', 'a'] })
+  })
+
+  it('adds a key where it is, and a new section whole', () => {
+    expect(edit((d) => ({ ...d, extra: { x: 1 } }))).toEqual({ extra: { x: 1 } })
+    expect(edit((d) => ({ ...d, auth: { ...d.auth, token: 't' } }))).toEqual({ 'auth.token': 't' })
+    // null is a value, not an absence.
+    expect(edit((d) => ({ ...d, mode: null }))).toEqual({ mode: null })
+  })
+
+  it('sends the section above whole for a removed key or a key with a dot', () => {
+    expect(edit((d) => ({ ...d, auth: { mode: 'token', devices: { mode: 'required' } } }))).toEqual(
+      { 'auth.devices': { mode: 'required' } },
+    )
+    expect(edit((d) => ({ ...d, auth: { mode: 'token' } }))).toEqual({ auth: { mode: 'token' } })
+    // Only the innermost section that lost a key goes whole.
+    expect(edit((d) => ({ ...d, auth: { mode: 'none', devices: { mode: 'off' } } }))).toEqual({
+      'auth.mode': 'none',
+      'auth.devices': { mode: 'off' },
+    })
+    const dotted = edit((d) => {
+      d.routing.models['gpt-4.1'].tier = 9
+    })
+    expect(dotted).toEqual({
+      'routing.models': { 'gpt-4.1': { tier: 9 }, plain: { tier: 2 } },
+    })
+    // The same section with only its plain key changed needs no such thing.
+    expect(
+      edit((d) => {
+        d.routing.models.plain.tier = 9
+      }),
+    ).toEqual({ 'routing.models.plain.tier': 9 })
+  })
+
+  it('has no patch for an edit only the whole document can say', () => {
+    expect(edit((d) => ({ auth: d.auth, routing: d.routing }))).toBeNull()
+    expect(edit((d) => ({ ...d, 'a.b': 1 }))).toBeNull()
+    expect(edit((d) => ({ ...d, '': 1 }))).toBeNull()
+    expect(buildYamlPatches(undefined, {})).toBeNull()
+    expect(buildYamlPatches({}, [])).toBeNull()
+    expect(buildYamlPatches({}, null)).toBeNull()
   })
 })
 

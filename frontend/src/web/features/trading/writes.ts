@@ -3,6 +3,7 @@ import { useCallback, useState } from 'react'
 import { toast } from 'sonner'
 import { useRpc } from '@/app/providers'
 import { useDeviceGate } from '@/lib/device-gate'
+import { SECRET_PARAM_NAMES } from '@/lib/sign-terms'
 import type { WsRpcClient } from '@/lib/ws-rpc'
 import { errorText } from '@/views/trading/logic'
 import { TRADING_ROOT } from './data'
@@ -10,11 +11,11 @@ import { TRADING_ROOT } from './data'
 // What the Trading page may change, and from where. The page reads for
 // anyone (`data.ts`); it writes only on a paired browser's connection
 // (`device_session`), where the gateway holds each of these to that
-// browser's passkey: an approval and an unlock come back
-// `device.signature_required` and are signed in the sheet
-// (`lib/passkey-request.ts`, which shows the terms first), and the safe
-// direction (reject, lock) needs no signature. Every write goes through
-// `write()`, which refuses a method off this list and any other connection.
+// browser's passkey: an approval and an unlock are signed in the sheet
+// (`lib/passkey-request.ts`, which shows the terms first) before anything
+// is sent, and the safe direction (reject, lock) needs no signature. Every
+// write goes through `write()`, which refuses a method off this list and
+// any other connection.
 //
 // A paired browser's views also ask the engine things nobody else on the
 // page asks: a live price for a swap or a bridge, a token by name, what a
@@ -88,7 +89,30 @@ export type TradingTicketMethod = (typeof TRADING_TICKET_METHODS)[number]
 
 const ASKS: ReadonlySet<string> = new Set(TRADING_TICKET_METHODS)
 
-type RpcLike = Pick<WsRpcClient, 'call' | 'waitForConnection'>
+/**
+ * The writes the gateway takes on the session alone: the safe direction.
+ * Every other write is signed before it is sent, so it leaves this browser
+ * once, as its signed form: a vault password never goes out bare to be
+ * refused and sent again. Held to the gateway's own table by
+ * `tests/test_console_trading_writes.py`.
+ */
+export const TRADING_UNSIGNED_WRITES = [
+  'trading.bracket.pause',
+  'trading.bracket.reject',
+  'trading.bracket.stop',
+  'trading.dca.pause',
+  'trading.dca.reject',
+  'trading.dca.stop',
+  'trading.orders.reject',
+  'trading.trigger.pause',
+  'trading.trigger.reject',
+  'trading.trigger.stop',
+  'wallet.lock',
+] as const satisfies readonly TradingWriteMethod[]
+
+const UNSIGNED: ReadonlySet<string> = new Set(TRADING_UNSIGNED_WRITES)
+
+type RpcLike = Pick<WsRpcClient, 'call' | 'callSigned' | 'waitForConnection'>
 
 /** Whether this connection is a paired browser's: the only one the page writes on. */
 export function canWrite(): boolean {
@@ -108,6 +132,11 @@ async function send<T>(
   if (!listed.has(method)) throw new Error(`${method} is not a write or a question this page sends`)
   if (!canWrite()) throw new Error(`${method} is sent only from a paired browser`)
   await rpc.waitForConnection()
+  if (listed === WRITES && !UNSIGNED.has(method)) return rpc.callSigned<T>(method, params)
+  // Nothing that must be signed rides on a request that is not.
+  for (const name of SECRET_PARAM_NAMES) {
+    if (Object.hasOwn(params, name)) throw new Error(`${method} does not carry ${name}`)
+  }
   return rpc.call<T>(method, params)
 }
 
