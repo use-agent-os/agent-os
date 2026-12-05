@@ -543,9 +543,14 @@ name the order by its id. For a swap:
 the network, the address of the token sold and of the token bought, the
 wallet, the least amount that may come back (in the bought token's smallest
 unit) and the slippage limit. The form shows the same swap by symbol before
-that; the addresses in the sheet are the ones to check. The trading and
-wallet actions it does not have yet (liquidity, wallet changes) are not
-there to sign either; use the desktop app for those.
+that; the addresses in the sheet are the ones to check. A liquidity
+request names the position by its number (or, for a new one, the token's
+address, the fee tier, the deposit and the range as written, with what the
+notation means) and says that it only creates an order: nothing moves
+until that order is approved, which is signed separately. The wallet
+actions it does not have yet (creating, importing, exporting, renaming or
+removing a wallet) are not there to sign either; use the desktop app for
+those.
 
 A passkey's signature says that you, on your device, confirmed the request
 the page showed. It does not make the page itself trustworthy: a script

@@ -865,6 +865,101 @@ function quoteLine(params: Row, used: Set<string>, word: string): string | null 
   return `${word}: ${token(params.quote)}`
 }
 
+/** A liquidity position's number, as the gateway takes it: digits, with or without "#". */
+function positionId(value: unknown): string | null {
+  const digits =
+    typeof value === 'number' && Number.isSafeInteger(value)
+      ? String(value)
+      : typeof value === 'string'
+        ? value.trim().replace(/^#/, '')
+        : ''
+  return /^[1-9]\d{0,77}$/.test(digits) ? `#${digits}` : null
+}
+
+/** Every liquidity write only creates an order, which the engine parks for approval. */
+const LP_WAITS = 'This creates an order. Nothing moves until that order is approved.'
+
+/** A range as it is sent, with what the gateway's notation means beside it. */
+function lpRange(value: unknown): string | null {
+  if (!given(value)) return "Range: not named (the gateway's default: 20% either side of the price)"
+  if (typeof value !== 'string') return null
+  const written = value.trim().toLowerCase()
+  if (written === 'full') return 'Range: the full range'
+  const match = /^(pct|above|below):(\d+(?:\.\d+)?)%?$/.exec(written)
+  if (!match) return `Range: ${raw(value)} (as written)`
+  const width = `${match[2]}%`
+  if (match[1] === 'pct') return `Range: ${width} either side of the price when it is sent`
+  return match[1] === 'above'
+    ? `Range: from just above the price, up ${width} (the deposit is all the token)`
+    : `Range: from just below the price, down ${width} (the deposit is all the paired token)`
+}
+
+/** A deposit into a liquidity position: a new one, or one that exists. */
+function lpAddLines(params: Row, used: Set<string>): string[] | null {
+  if (chain(params.chainId) === '?') return null
+  used.add('chainId')
+  const lines: string[] = []
+  if (given(params.toPosition)) {
+    const position = positionId(params.toPosition)
+    if (!position) return null
+    used.add('toPosition')
+    lines.push(`Add to the liquidity position ${position} on chain ${chain(params.chainId)}`)
+  } else lines.push(`Open a liquidity position on chain ${chain(params.chainId)}`)
+  if (given(params.token)) {
+    if (typeof params.token !== 'string' || !ADDRESS.test(params.token)) return null
+    used.add('token')
+    lines.push(`Token: ${token(params.token)}`)
+    const pair = quoteLine(params, used, 'Paired with')
+    if (!pair) return null
+    lines.push(pair)
+  } else if (!given(params.toPosition)) return null
+  if (given(params.feePct)) {
+    const fee = typeof params.feePct === 'number' ? num(params.feePct) : text(params.feePct, 20)
+    if (!fee) return null
+    used.add('feePct')
+    lines.push(`Fee tier: ${fee} (as written)`)
+  } else if (!given(params.toPosition))
+    lines.push('Fee tier: not named (the gateway picks the pool)')
+  let sized = false
+  if (given(params.usd)) {
+    const total = usd(params.usd)
+    if (!total) return null
+    used.add('usd')
+    lines.push(`Deposit: about ${total} in total, across both tokens`)
+    sized = true
+  }
+  for (const [key, word] of [
+    ['amountBase', 'of the token'],
+    ['amountQuote', 'of the paired token'],
+  ] as const) {
+    if (!given(params[key])) continue
+    const amount = params[key]
+    if (typeof amount !== 'string' || !/^\d+(\.\d+)?$/.test(amount.trim())) return null
+    used.add(key)
+    lines.push(`Deposit: ${amount.trim()} ${word}`)
+    sized = true
+  }
+  if (!sized) return null
+  if (!given(params.toPosition) || given(params.range)) {
+    const range = lpRange(params.range)
+    if (!range) return null
+    if (given(params.range)) used.add('range')
+    lines.push(range)
+  }
+  const from = oneWallet(params.wallet)
+  if (!from) return null
+  used.add('wallet')
+  lines.push(from)
+  if (given(params.slippagePct)) {
+    const slip = pct(params.slippagePct)
+    if (!slip) return null
+    used.add('slippagePct')
+    lines.push(`Slippage: up to ${slip}`)
+  }
+  if (params.initiator === 'manual') used.add('initiator')
+  return [...lines, LP_WAITS]
+}
+
 /** A recurring buy created by the person: it starts buying without another approval. */
 function dcaCreateLines(params: Row, used: Set<string>): string[] | null {
   if (chain(params.chainId) === '?' || typeof params.token !== 'string') return null
@@ -1091,6 +1186,63 @@ function describeOther(method: string, params: Row): SignTerms | null {
       if (!lines) return null
       terms = {
         reason: `arm a bracket on chain ${chain(params.chainId)}, shown before this`,
+        lines,
+      }
+      break
+    }
+    case 'trading.lp.collect': {
+      const position = positionId(params.tokenId)
+      if (chain(params.chainId) === '?' || !position) return null
+      used.add('chainId')
+      used.add('tokenId')
+      if (params.initiator === 'manual') used.add('initiator')
+      const lines = [
+        `Collect the fees of the liquidity position ${position} on chain ${chain(params.chainId)}`,
+      ]
+      if (given(params.allowEmpty)) {
+        if (typeof params.allowEmpty !== 'boolean') return null
+        used.add('allowEmpty')
+        if (params.allowEmpty) lines.push('Even when there is nothing to collect')
+      }
+      terms = {
+        reason: `collect the fees of the liquidity position ${position} on chain ${chain(params.chainId)}`,
+        lines: [...lines, LP_WAITS],
+      }
+      break
+    }
+    case 'trading.lp.remove': {
+      const position = positionId(params.tokenId)
+      if (chain(params.chainId) === '?' || !position) return null
+      used.add('chainId')
+      used.add('tokenId')
+      if (params.initiator === 'manual') used.add('initiator')
+      let share = 'all'
+      if (given(params.pct)) {
+        const part = params.pct
+        if (typeof part !== 'number' || !(part > 0 && part <= 100)) return null
+        used.add('pct')
+        if (part < 100) share = `${num(part)}%`
+      }
+      const lines = [
+        `Remove ${share} of the liquidity position ${position} on chain ${chain(params.chainId)}`,
+      ]
+      if (given(params.slippagePct)) {
+        const slip = pct(params.slippagePct)
+        if (!slip) return null
+        used.add('slippagePct')
+        lines.push(`Slippage: up to ${slip}`)
+      }
+      terms = {
+        reason: `remove ${share} of the liquidity position ${position} on chain ${chain(params.chainId)}`,
+        lines: [...lines, LP_WAITS],
+      }
+      break
+    }
+    case 'trading.lp.add': {
+      const lines = lpAddLines(params, used)
+      if (!lines) return null
+      terms = {
+        reason: `add liquidity on chain ${chain(params.chainId)}, shown before this`,
         lines,
       }
       break

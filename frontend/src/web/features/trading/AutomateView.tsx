@@ -42,7 +42,7 @@ function share(text: string): number | null {
   return n !== null && n <= 100 ? n : null
 }
 
-function Field({
+export function Field({
   id,
   label,
   hint,
@@ -64,7 +64,7 @@ function Field({
   )
 }
 
-function Text({
+export function Text({
   id,
   value,
   onChange,
@@ -90,7 +90,7 @@ function Text({
   )
 }
 
-function ChainField({
+export function ChainField({
   id,
   value,
   onChange,

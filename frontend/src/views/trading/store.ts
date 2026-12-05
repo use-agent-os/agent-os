@@ -759,6 +759,7 @@ export const TRADING_WRITES = [
   'trading.sync',
   'trading.tokens.hide',
   'trading.probe',
+  'trading.lp.add',
   'trading.lp.collect',
   'trading.lp.remove',
   'trading.dca.create',

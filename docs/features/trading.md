@@ -12,8 +12,8 @@ gateway RPC surface (`wallet.*`, `trading.*`). The web console's Trading page
 shows wallets, holdings, orders, history, markets and liquidity positions.
 For most connections it is read-only. On a paired browser it can also
 swap, send, bridge, set up and control recurring buys, triggers and
-brackets, revoke allowances, hide tokens, approve or reject what waits for
-you, and unlock or lock the vault, each of those but a reject, a pause, a
+brackets, revoke allowances, hide tokens, collect, remove and add Uniswap
+v4 liquidity, approve or reject what waits for you, and unlock or lock the vault, each of those but a reject, a pause, a
 stop and a lock signed with that browser's passkey
 ([remote access](../remote-access.md#signed-requests)); every other action
 is in the desktop app and the CLI. Its reads behave like any other client's

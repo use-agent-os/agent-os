@@ -452,5 +452,66 @@ describe('sign-terms', () => {
       ])
       expect(lines('trading.bracket.fire', { bracketId: 'brk_1', leg: 'both' })).toBeNull()
     })
+
+    it('a liquidity write names the position and says that it only creates an order', () => {
+      const waits = 'This creates an order. Nothing moves until that order is approved.'
+      expect(
+        lines('trading.lp.collect', { chainId: 8453, tokenId: '77', initiator: 'manual' }),
+      ).toEqual(['Collect the fees of the liquidity position #77 on chain 8453', waits])
+      expect(lines('trading.lp.remove', { chainId: 8453, tokenId: '#77' })).toEqual([
+        'Remove all of the liquidity position #77 on chain 8453',
+        waits,
+      ])
+      expect(
+        lines('trading.lp.remove', { chainId: 8453, tokenId: 77, pct: 25, slippagePct: 1 }),
+      ).toEqual([
+        'Remove 25% of the liquidity position #77 on chain 8453',
+        'Slippage: up to 1%',
+        waits,
+      ])
+      for (const bad of [{ tokenId: 'abc' }, { tokenId: '0' }, { tokenId: '77', pct: 150 }])
+        expect(lines('trading.lp.remove', { chainId: 8453, ...bad })).toBeNull()
+      expect(lines('trading.lp.collect', { tokenId: '77' })).toBeNull()
+    })
+
+    it('a deposit names the token, the size, the range and the wallet', () => {
+      const waits = 'This creates an order. Nothing moves until that order is approved.'
+      const add = { chainId: 8453, token: T, usd: 100, range: 'pct:15', wallet: A }
+      expect(lines('trading.lp.add', { ...add, feePct: '0.3%', initiator: 'manual' })).toEqual([
+        'Open a liquidity position on chain 8453',
+        `Token: token ${T}`,
+        "Paired with: not named (the gateway's default)",
+        'Fee tier: 0.3% (as written)',
+        'Deposit: about $100 in total, across both tokens',
+        'Range: 15% either side of the price when it is sent',
+        `From wallet: ${A}`,
+        waits,
+      ])
+      const open = lines('trading.lp.add', { ...add, range: undefined, quote: A })
+      expect(open).toContain(`Paired with: token ${A}`)
+      expect(open).toContain('Fee tier: not named (the gateway picks the pool)')
+      expect(open).toContain(
+        "Range: not named (the gateway's default: 20% either side of the price)",
+      )
+      expect(lines('trading.lp.add', { ...add, range: 'above:30' })).toContain(
+        'Range: from just above the price, up 30% (the deposit is all the token)',
+      )
+      expect(lines('trading.lp.add', { ...add, range: 'mcap:2M-10M' })).toContain(
+        'Range: mcap:2M-10M (as written)',
+      )
+      expect(
+        lines('trading.lp.add', { chainId: 8453, toPosition: '77', usd: 250, wallet: A }),
+      ).toEqual([
+        'Add to the liquidity position #77 on chain 8453',
+        'Deposit: about $250 in total, across both tokens',
+        `From wallet: ${A}`,
+        waits,
+      ])
+      // A symbol, no size, or no target: shown value by value instead.
+      expect(lines('trading.lp.add', { ...add, token: 'DEGEN' })).toBeNull()
+      expect(lines('trading.lp.add', { ...add, usd: undefined })).toBeNull()
+      expect(lines('trading.lp.add', { chainId: 8453, usd: 100, wallet: A })).toBeNull()
+      expect(lines('trading.lp.add', { ...add, amountBase: '1e5' })).toBeNull()
+    })
   })
 })
