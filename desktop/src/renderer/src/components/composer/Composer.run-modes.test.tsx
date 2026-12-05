@@ -35,6 +35,14 @@ describe('Composer · Run modes', () => {
     expect(screen.queryByRole('button', { name: 'Run modes' })).toBeNull()
   })
 
+  it('puts Attach files first and Run modes right of it', () => {
+    mount({ onAttachFiles: vi.fn() })
+    const attach = screen.getByRole('button', { name: 'Attach files' })
+    expect(
+      attach.compareDocumentPosition(trigger()) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+  })
+
   it('mounts the toolbar body only while the popover is open', async () => {
     mount()
     expect(trigger()).toHaveAttribute('aria-expanded', 'false')

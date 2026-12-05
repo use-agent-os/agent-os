@@ -425,6 +425,32 @@ export function Composer({
         {/* Off as a whole: one disabled fieldset switches off every control
             in it, the ones passed in from outside (the route picker) too. */}
         <fieldset className="composer-fieldset" disabled={disabled}>
+          {/* Attach first, then Run modes: the paperclip is the left-most control. */}
+          {onAttachFiles ? (
+            <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                hidden
+                accept="image/png,image/jpeg,image/gif,image/webp,application/pdf,text/plain,text/markdown,text/html,text/csv,application/json,.png,.jpg,.jpeg,.gif,.webp,.pdf,.txt,.md,.markdown,.html,.htm,.csv,.json"
+                onChange={(e) => {
+                  if (e.target.files && e.target.files.length > 0) onAttachFiles(e.target.files)
+                  e.target.value = ''
+                }}
+                aria-label={t('composer.attach')}
+              />
+              <button
+                type="button"
+                className="composer-chip"
+                aria-label={t('composer.attach')}
+                title={t('composer.attach')}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Paperclip className="size-4" strokeWidth={1.75} aria-hidden />
+              </button>
+            </>
+          ) : null}
           {toolbar ? (
             <div className="composer-run-modes" ref={runModesWrapRef}>
               <button
@@ -473,31 +499,6 @@ export function Composer({
                 ) : null}
               </AnimatePresence>
             </div>
-          ) : null}
-          {onAttachFiles ? (
-            <>
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                hidden
-                accept="image/png,image/jpeg,image/gif,image/webp,application/pdf,text/plain,text/markdown,text/html,text/csv,application/json,.png,.jpg,.jpeg,.gif,.webp,.pdf,.txt,.md,.markdown,.html,.htm,.csv,.json"
-                onChange={(e) => {
-                  if (e.target.files && e.target.files.length > 0) onAttachFiles(e.target.files)
-                  e.target.value = ''
-                }}
-                aria-label={t('composer.attach')}
-              />
-              <button
-                type="button"
-                className="composer-chip"
-                aria-label={t('composer.attach')}
-                title={t('composer.attach')}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <Paperclip className="size-4" strokeWidth={1.75} aria-hidden />
-              </button>
-            </>
           ) : null}
           <textarea
             ref={textareaRef}
