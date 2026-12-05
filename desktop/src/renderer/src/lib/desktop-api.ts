@@ -127,6 +127,15 @@ function createFallbackApi(): DesktopApi {
       operatorSecret: async () => null,
       onChanged: () => () => {},
     },
+    // A browser tab has no keychain: no device key, nothing signed.
+    device: {
+      info: async () => null,
+      signConnect: async () => ({ proof: null, reason: 'not_paired' }),
+      remember: async () => false,
+      renew: async () => null,
+      forget: async () => false,
+      noteEpoch: async () => null,
+    },
     // A browser tab has the web Notification API and nothing else: no Dock,
     // no system sounds, and a click can only focus the tab.
     notify: {

@@ -70,10 +70,14 @@ export function isLoopbackHost(host: string): boolean {
  * What to tell someone whose window is read-only. A gateway on this Mac
  * only knows the app that started it (a token proves nothing from the same
  * host), so the way out is letting the app run it. A gateway elsewhere takes
- * the operator's writes from a connection that proved its token.
+ * the operator's writes from a connection that proved its token; one that
+ * asks for paired devices (`pairing`: the connection is waiting to be
+ * paired, `stores/device-access`) takes nothing until this Mac is paired.
  */
 export function readOnlyAdvice(
   gateway: Pick<GatewaySettings, 'mode' | 'host'>,
-): 'local' | 'remote' {
+  pairing = false,
+): 'local' | 'remote' | 'pair' {
+  if (pairing) return 'pair'
   return gateway.mode === 'external' && !isLoopbackHost(gateway.host) ? 'remote' : 'local'
 }

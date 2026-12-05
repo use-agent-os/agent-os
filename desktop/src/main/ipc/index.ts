@@ -1,5 +1,6 @@
 import type { BootstrapController } from '../bootstrap/controller'
 import type { BootstrapRunner } from '../bootstrap/runner'
+import type { DeviceKeyStore } from '../device-key'
 import type { GatewaySupervisor } from '../gateway/supervisor'
 import type { PetStore } from '../pets/store'
 import type { QuickAskController } from '../quick-ask/controller'
@@ -9,6 +10,7 @@ import type { AppUpdateController } from '../updates/app-updater'
 import type { EngineUpdater } from '../updates/engine-updater'
 import { registerAppIpc } from './app'
 import { registerBootstrapIpc } from './bootstrap'
+import { registerDeviceIpc } from './device'
 import { registerGatewayIpc } from './gateway'
 import { registerNotifyIpc } from './notify'
 import { registerPetsIpc } from './pets'
@@ -21,6 +23,7 @@ import { registerUpdatesIpc } from './updates'
 export interface MainServices {
   settings: SettingsStore
   gateway: GatewaySupervisor
+  deviceKey: DeviceKeyStore
   pets: PetStore
   engineUpdater: EngineUpdater
   appUpdater: AppUpdateController
@@ -36,6 +39,7 @@ export function registerIpc(services: MainServices): void {
   registerAppIpc(services.settings)
   registerThemeIpc(services.settings)
   registerGatewayIpc(services.gateway)
+  registerDeviceIpc(services.deviceKey)
   registerPetsIpc(services.pets)
   registerNotifyIpc()
   registerUpdatesIpc(services.engineUpdater, services.appUpdater)

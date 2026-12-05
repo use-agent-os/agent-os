@@ -107,6 +107,107 @@ describe('handshake', () => {
     expect(JSON.parse(ws2.sent.at(-1)!).params.auth).toBeUndefined()
   })
 
+  it('asks the handshake auth provider about each challenge and sends its answer', async () => {
+    vi.useRealTimers()
+    const client = new WsRpcClient({ WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket })
+    const provider = vi.fn(
+      async (challenge: { nonce: string | null; gatewayId: string | null }) => ({
+        device: { deviceId: 'dev-1', signature: `sig:${challenge.gatewayId}:${challenge.nonce}` },
+      }),
+    )
+    client.setHandshakeAuth(provider)
+    client.connect('ws://test/ws', 'tok-1', { operatorSecret: 's3' })
+    const ws = FakeWebSocket.instances.at(-1)!
+    ws.serverOpen()
+    ws.serverSend({
+      type: 'event',
+      event: 'connect.challenge',
+      payload: { nonce: 'n-1', gatewayId: 'gw-1' },
+    })
+    // Nothing goes out until the provider has answered.
+    expect(ws.sent).toEqual([])
+    await vi.waitFor(() => expect(ws.sent).toHaveLength(1))
+    expect(provider).toHaveBeenCalledWith({
+      nonce: 'n-1',
+      gatewayId: 'gw-1',
+      url: 'ws://test/ws',
+    })
+    expect(JSON.parse(ws.sent[0]!).params.auth).toEqual({
+      device: { deviceId: 'dev-1', signature: 'sig:gw-1:n-1' },
+      operatorSecret: 's3',
+      token: 'tok-1',
+    })
+    client.disconnect()
+  })
+
+  it('connects without the extra auth when the provider has none or fails', async () => {
+    vi.useRealTimers()
+    for (const provider of [async () => null, async () => Promise.reject(new Error('no key'))]) {
+      const client = new WsRpcClient({
+        WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
+      })
+      client.setHandshakeAuth(provider)
+      client.connect('ws://test/ws', 'tok-1')
+      const ws = FakeWebSocket.instances.at(-1)!
+      ws.serverOpen()
+      ws.serverSend({ type: 'event', event: 'connect.challenge', payload: { nonce: 'n-1' } })
+      await vi.waitFor(() => expect(ws.sent).toHaveLength(1))
+      expect(JSON.parse(ws.sent[0]!).params.auth).toEqual({ token: 'tok-1' })
+      client.disconnect()
+    }
+  })
+
+  it('drops a provider answer that arrives after its socket was replaced', async () => {
+    vi.useRealTimers()
+    const client = new WsRpcClient({ WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket })
+    let release: (value: Record<string, unknown>) => void = () => {}
+    client.setHandshakeAuth(() => new Promise((resolve) => (release = resolve)))
+    client.connect('ws://test/ws', 'tok-1')
+    const first = FakeWebSocket.instances.at(-1)!
+    first.serverOpen()
+    first.serverSend({ type: 'event', event: 'connect.challenge', payload: { nonce: 'n-1' } })
+    client.connect('ws://test/ws', 'tok-1')
+    const second = FakeWebSocket.instances.at(-1)!
+    release({ device: { deviceId: 'dev-1', signature: 'for-n-1' } })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(first.sent).toEqual([])
+    expect(second.sent).toEqual([])
+    client.disconnect()
+  })
+
+  it('connects at once when the answer outlived the socket it was for', async () => {
+    // The user was at a Touch ID sheet longer than the gateway waits for a
+    // handshake: the socket closed, and the client is sitting out a backoff.
+    vi.useRealTimers()
+    const client = new WsRpcClient({ WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket })
+    let release: (value: Record<string, unknown> | null) => void = () => {}
+    const provider = vi.fn(
+      () => new Promise<Record<string, unknown> | null>((resolve) => (release = resolve)),
+    )
+    client.setHandshakeAuth(provider)
+    client.connect('ws://test/ws', 'tok-1')
+    const first = FakeWebSocket.instances.at(-1)!
+    first.serverOpen()
+    first.serverSend({ type: 'event', event: 'connect.challenge', payload: { nonce: 'n-1' } })
+    first.close()
+    const opened = FakeWebSocket.instances.length
+    release({ device: { deviceId: 'dev-1', signature: 'for-n-1' } })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(first.sent).toEqual([])
+    expect(FakeWebSocket.instances).toHaveLength(opened + 1)
+
+    // With nothing to present there is nothing to hurry for.
+    const second = FakeWebSocket.instances.at(-1)!
+    second.serverOpen()
+    second.serverSend({ type: 'event', event: 'connect.challenge', payload: { nonce: 'n-2' } })
+    second.close()
+    const after = FakeWebSocket.instances.length
+    release(null)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(FakeWebSocket.instances).toHaveLength(after)
+    client.disconnect()
+  })
+
   it('sends a caller-supplied client block, updatable before the next handshake', () => {
     const client = new WsRpcClient({
       WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,

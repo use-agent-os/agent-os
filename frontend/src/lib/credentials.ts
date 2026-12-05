@@ -40,6 +40,57 @@ export function storeToken(token: string | null | undefined): void {
   }
 }
 
+/** The header a paired device's session travels in (gateway/devices.py). */
+export const DEVICE_SESSION_HEADER = 'x-agentos-device-session'
+
+// A device session stands for this machine's paired key on plain HTTP
+// requests, which cannot answer a challenge. It lives in memory only: the
+// client takes a new one after every handshake its device key signed.
+let deviceSession = ''
+// Set between a handshake this machine's key signed and the answer to the
+// request for a session: an HTTP request made in that gap would go out
+// without one and be refused.
+let awaited: { promise: Promise<void>; settle: () => void } | null = null
+
+export function readDeviceSession(): string {
+  return deviceSession
+}
+
+/** Keep (or, with an empty value, forget) the device session for this page. */
+export function storeDeviceSession(session: string | null | undefined): void {
+  deviceSession = session || ''
+  awaited?.settle()
+  awaited = null
+}
+
+/** A device session is on its way: `storeDeviceSession` says when it came, or did not. */
+export function expectDeviceSession(): void {
+  deviceSession = ''
+  if (awaited) return
+  let settle = () => {}
+  const promise = new Promise<void>((resolve) => {
+    settle = resolve
+  })
+  awaited = { promise, settle }
+}
+
+/**
+ * Resolves once the device session that is on its way has arrived (or been
+ * refused), at once when none is, and after `timeoutMs` at the latest: a
+ * request is then sent without one and the gateway answers what it answers.
+ */
+export function deviceSessionReady(timeoutMs = 5000): Promise<void> {
+  const pending = awaited
+  if (!pending) return Promise.resolve()
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, timeoutMs)
+    void pending.promise.then(() => {
+      clearTimeout(timer)
+      resolve()
+    })
+  })
+}
+
 export function readStoredWsUrl(): string {
   try {
     return localStorage.getItem(WS_URL_KEY) || ''
