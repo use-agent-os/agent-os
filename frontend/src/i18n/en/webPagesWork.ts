@@ -1,6 +1,6 @@
 import { defineNamespace } from '../registry'
 
-/** Copy of the rebuilt console's work pages: Sessions, Projects and Automations. */
+/** Copy of the rebuilt console's work pages: Sessions, Projects and Scheduled jobs. */
 export const webPagesWork = defineNamespace('webPagesWork', {
   // Shared
   cancel: 'Cancel',
@@ -200,7 +200,8 @@ export const webPagesWork = defineNamespace('webPagesWork', {
   filterMenu: 'Filter by {label}',
   colContext: 'Agent and project',
   sessionsEmptyLead: 'Your conversations will land here',
-  sessionsEmptyHint: 'Web chat, Telegram, Discord, Slack and automations all show up in one list.',
+  sessionsEmptyHint:
+    'Web chat, Telegram, Discord, Slack and scheduled jobs all show up in one list.',
   projectsCount_one: '{count} project',
   projectsCount_other: '{count} projects',
   projectsNewCard: 'Group sessions and share knowledge',
@@ -219,17 +220,17 @@ export const webPagesWork = defineNamespace('webPagesWork', {
   projectSessionsEmptyHint: 'Start a chat here, or move sessions in from Sessions.',
   projectPreview: 'Preview',
 
-  // Automations
-  automationsTitle: 'Automations',
+  // Scheduled jobs
+  automationsTitle: 'Scheduled jobs',
   automationsSubtitle: 'Scheduled reminders, agent tasks and scripts that run on their own.',
-  automationsNew: 'New automation',
-  automationsLoading: 'Loading automations…',
-  automationsLoadFailed: 'Couldn’t load automations',
-  automationsEmpty: 'No automations yet',
+  automationsNew: 'New job',
+  automationsLoading: 'Loading jobs…',
+  automationsLoadFailed: 'Couldn’t load jobs',
+  automationsEmpty: 'No jobs yet',
   automationsEmptyBody:
-    'Scheduled jobs appear here: reminders, agent tasks and scripts that run on their own, on a schedule or once.',
-  automationsSearch: 'Search automations',
-  automationsNoMatch: 'No automations match your search.',
+    'Jobs appear here: reminders, agent tasks and scripts that run on their own, on a schedule or once.',
+  automationsSearch: 'Search jobs',
+  automationsNoMatch: 'No jobs match your search.',
   templateStandupName: 'Daily standup nudge',
   templateStandupMessage: 'Good morning! Time for standup.',
   templateStandupHint: 'A reminder in chat before the team meets.',
@@ -245,7 +246,7 @@ export const webPagesWork = defineNamespace('webPagesWork', {
   upNext: 'Up next',
   upNextThen: 'Then',
   upNextNone: 'Nothing scheduled',
-  upNextNoneBody: 'Every automation is paused. Resume one to see when it runs next.',
+  upNextNoneBody: 'Every job is paused. Resume one to see when it runs next.',
   next24: 'Next 24 hours',
   next24Runs_one: '{count} run',
   next24Runs_other: '{count} runs',
@@ -255,8 +256,8 @@ export const webPagesWork = defineNamespace('webPagesWork', {
   timelineNow: 'Now',
   legendReminder: 'Reminders and scripts',
   legendAgent: 'Agent tasks',
-  summaryTotal_one: '{count} automation',
-  summaryTotal_other: '{count} automations',
+  summaryTotal_one: '{count} job',
+  summaryTotal_other: '{count} jobs',
   summaryActive: '{count} active',
   summaryPaused: '{count} paused',
   summaryFailing: '{count} failing',
@@ -284,7 +285,7 @@ export const webPagesWork = defineNamespace('webPagesWork', {
   cardNextRun: 'Next run',
   cardLastRun: 'Last run',
   cardTarget: 'Target',
-  copiedId: 'Automation ID copied',
+  copiedId: 'Job ID copied',
   copyFailed: 'Couldn’t copy: {message}',
   cardOverlap: 'Overlap',
   runNow: 'Run now',
@@ -304,11 +305,11 @@ export const webPagesWork = defineNamespace('webPagesWork', {
   runRefused: 'Didn’t run: {reason}',
   paused: 'Paused',
   resumed: 'Resumed',
-  automationCreated: 'Automation created',
-  automationUpdated: 'Automation updated',
+  automationCreated: 'Job created',
+  automationUpdated: 'Job updated',
   automationSaveFailed: 'Couldn’t save: {message}',
-  automationDeleted: 'Automation deleted',
-  automationDeleteFailed: 'Couldn’t delete the automation: {message}',
+  automationDeleted: 'Job deleted',
+  automationDeleteFailed: 'Couldn’t delete the job: {message}',
   deleteAutomationTitle: 'Delete “{name}”?',
   deleteAutomationBody: 'It stops running and its run history is removed. This can’t be undone.',
 
@@ -333,11 +334,11 @@ export const webPagesWork = defineNamespace('webPagesWork', {
   runOutputLoading: 'Loading the full output…',
   runOutputFailed: 'Couldn’t load the full output; showing the preview.',
 
-  // Automation editor
-  createTitle: 'New automation',
-  editTitle: 'Edit automation',
+  // Job editor
+  createTitle: 'New job',
+  editTitle: 'Edit job',
   editorBody: 'When it runs, what it does, and where the result goes.',
-  createAutomation: 'Create automation',
+  createAutomation: 'Create job',
   saveChanges: 'Save changes',
   fieldName: 'Name',
   fieldNamePlaceholder: 'Daily report',

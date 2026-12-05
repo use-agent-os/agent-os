@@ -53,7 +53,7 @@ export const webPalette = defineNamespace('webPalette', {
   navSessions: 'Go to Sessions',
   navProjects: 'Go to Projects',
   navUsage: 'Go to Usage',
-  navAutomations: 'Go to Automations',
+  navAutomations: 'Go to Scheduled jobs',
   navSettings: 'Go to Settings',
   navChannels: 'Go to Channels settings',
   navMcp: 'Go to MCP settings',

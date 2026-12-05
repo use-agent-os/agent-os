@@ -139,7 +139,7 @@ The console is chat-first. On screens wider than 768 px it has three columns:
   status menu (connection state, theme, keyboard shortcuts, Settings).
 - **List pane**: the Sessions list or the Pages catalog. The catalog is a
   compact list in two groups (Overview: Home, Usage, Trading, Inbox; Work: Sessions,
-  Projects, Automations) with Settings at the foot; Sessions shows the session
+  Projects, Scheduled jobs) with Settings at the foot; Sessions shows the session
   count (with a live dot while one runs) and Inbox how many items wait. Arrow
   keys, Home and End move between its links. Activate the selected
   view's button again, or press Ctrl+B (⌘B on macOS), to collapse it. Drag its
@@ -243,7 +243,7 @@ deep links, through reload and browser history.
 | `/projects/<project>` | One project. |
 | `/usage` | Usage. |
 | `/trading` | Trading (read-only). |
-| `/automations` | Automations (scheduled jobs). |
+| `/automations` | Scheduled jobs (cron). |
 | `/inbox` | Inbox. |
 | `/settings` | Settings. |
 | `/settings/<section>` | One Settings section. |
@@ -292,12 +292,12 @@ Chat is the center of the console; everything else is a page in the rail's
 | Page | Route | Use it for |
 | --- | --- | --- |
 | Chat | `/chat/…` | Run and resume sessions, follow tool activity, read artifacts and cards, compact. |
-| Home | `/home` | A dashboard under a greeting and a readiness pill: readiness (checks passing as a ring; when not ready, the findings that need attention, each leading to Health), provider and route, uptime, usage (today's tokens and spend, plus how many sessions were active today) with a chart of tokens per session, sessions by channel and when they were last active over the past day, a countdown to the next automation run, and a live event feed. Each figure loads on its own and links to its detail. |
+| Home | `/home` | A dashboard under a greeting and a readiness pill: readiness (checks passing as a ring; when not ready, the findings that need attention, each leading to Health), provider and route, uptime, usage (today's tokens and spend, plus how many sessions were active today) with a chart of tokens per session, sessions by channel and when they were last active over the past day, a countdown to the next scheduled job run, and a live event feed. Each figure loads on its own and links to its detail. |
 | Sessions | `/sessions` | Every session in one list: a summary line (the total, an open/completed/failed/aborted breakdown and how many are executing now), search and filter menus for agent, project and status, a lifecycle chip per row, inline rename, a row menu with Open chat and Open in new tab, bulk delete, move to a project, a new-session dialog that can create an agent, orphan flags. |
 | Projects | `/projects` | A gallery of projects; group sessions, edit each project's shared knowledge (injected into every member session), and start a new chat inside a project at once, under the project's agent. A project's page switches to another project from its breadcrumb. |
 | Usage | `/usage` | Spend in a range as the lead figure, with sessions, the average and the token mix (input, output, cache read, cache write) as one stacked bar; spend by day for a dated range; the top sessions charted beside spend by model (a ring and a ranked list); the sessions table; CSV export. The sessions table fits its card: a narrower one drops the cache columns, a phone-width one shows each session as a card of labelled values. |
 | Trading | `/trading` | The trading engine's wallets, read-only: an overview (total value, 24h change, unrealized and realized PnL, gas, the allocation across tokens and each wallet with its networks), holdings with a price chart, orders with DCA plans, price triggers and brackets, the ledger history with PnL, the markets a token trades in, and liquidity positions as a list. A **Hide amounts** switch masks balances, values and PnL (market prices stay visible) and is remembered in this browser. It says why nothing shows when trading is off, no vault exists, the vault is locked or there is no wallet, and where to change that. It has no fund-moving or state-changing actions: swaps, sends, approvals, order changes and every wallet or vault action stay in the desktop app and the CLI. |
-| Automations | `/automations` | What runs next and the next 24 hours as lanes, then scheduled jobs and their run health; create (blank or from a template), edit, run now, pause, delete, run history. |
+| Scheduled jobs | `/automations` | What runs next and the next 24 hours as lanes, then scheduled jobs and their run health; create (blank or from a template), edit, run now, pause, delete, run history. |
 | Inbox | `/inbox` | Everything waiting on you, grouped into approvals, agent questions and runtime issues, answered in place. |
 
 **Home** shows today's tokens and spend (since local midnight) from the
@@ -661,7 +661,7 @@ Press `g`, then a destination key within **1.5 seconds**:
 | `g s` | Sessions |
 | `g p` | Projects |
 | `g u` | Usage |
-| `g r` | Automations |
+| `g r` | Scheduled jobs |
 | `g ,` | Settings |
 | `g n` | Settings › Channels |
 | `g m` | Settings › MCP |
@@ -1358,18 +1358,19 @@ the console and its shortcuts stay usable. Deciding several approvals in quick
 succession sends every decision. The [attention inbox](#attention-inbox) lists
 the same approvals next to agent questions and runtime issues.
 
-## Automations
+## Scheduled jobs
 
-**Automations** (`/automations`, `g r`) is the former Cron view. It opens with
+**Scheduled jobs** (`/automations`, `g r`) is the former Cron view; the desktop
+app and the CLI (`agentos cron`) use the same name. It opens with
 **Up next** (the job that runs soonest, with a countdown that ticks every
 second, and the next few jobs after it) beside **Next 24 hours**, one lane per
 enabled job with a mark for every run. Each job is a row led by its schedule in
 words (the editor adds a plain-language explanation with the next runs, worked
 out in the job's timezone, UTC when it has none, and shown in local time), with
 the cron expression, the next-run countdown, the last run, delivery target,
-payload and run health. **New automation** opens the editor, which also sets the
+payload and run health. **New job** opens the editor, which also sets the
 failure destination; an empty page explains that scheduled jobs appear there
-and offers **New automation** and three templates, each opening the editor
+and offers **New job** and three templates, each opening the editor
 filled in. Rows offer **Run now**, **Pause**/**Resume**, the run history with a
 summary of the last runs and each run's output, **Edit**, and in the row menu
 **Copy ID**, the overlap policy and **Delete** (confirmed first). **Run now**
@@ -1377,7 +1378,7 @@ reports a run that failed, or that did not start (busy, disabled, blocked), as
 a failure. Rows refresh live when
 a run finishes (`cron.run.finished`) and the page subscribes again after a
 reconnect; the job list is also re-read every 60 seconds while the page is
-visible. Automations covers scheduled jobs only: DCA mandates, price triggers,
+visible. Scheduled jobs covers cron jobs only: DCA mandates, price triggers,
 brackets and missions are not shown there (see
 [Not in the web console](#not-in-the-web-console)).
 
@@ -1428,7 +1429,7 @@ The rebuilt console leaves out a few things the previous one had, on purpose:
   read may record which tokens it hides, the liquidity book refreshes in the
   background while the Liquidity view is open, and a Markets search queries
   GeckoTerminal.
-- **Engine-run objects in Automations.** Automations covers scheduled jobs
+- **Engine-run objects in Scheduled jobs.** Scheduled jobs covers cron jobs
   only. DCA mandates, price triggers, brackets and missions are managed from
   the desktop app or the CLI (`agentos trade …`).
 - **The Home recent-sessions panel.** The Sessions list in the rail shows the

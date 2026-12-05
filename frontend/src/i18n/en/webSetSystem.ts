@@ -77,7 +77,7 @@ export const webSetSystem = defineNamespace('webSetSystem', {
   restart: 'Restart gateway',
   restartTitle: 'Restart the gateway?',
   restartBody:
-    'Running sessions and automations are interrupted. The console reconnects when the gateway is back.',
+    'Running sessions and scheduled jobs are interrupted. The console reconnects when the gateway is back.',
   restartConfirm: 'Restart',
   restartRequested: 'Restart requested. The console reconnects when the gateway is back.',
   restartFailed: 'Could not restart the gateway: {message}',

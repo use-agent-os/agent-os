@@ -27,7 +27,7 @@ describe('docs/web-ui.md page facts', () => {
     expect(doc).toContain('drawn as "Not recorded"')
   })
 
-  it('states the session list limit and the Automations poll', () => {
+  it('states the session list limit and the Scheduled jobs poll', () => {
     expect(doc).toContain(`"Showing the newest ${SESSIONS_LIST_LIMIT} of N"`)
     expect(doc).toContain(`re-read every ${JOBS_POLL_MS / 1000} seconds`)
   })
@@ -36,11 +36,7 @@ describe('docs/web-ui.md page facts', () => {
     const start = doc.indexOf('## Not in the web console')
     expect(start).toBeGreaterThanOrEqual(0)
     const section = doc.slice(start, doc.indexOf('\n## ', start + 1))
-    for (const item of [
-      'read-only',
-      'Automations covers scheduled jobs',
-      'recent-sessions panel',
-    ]) {
+    for (const item of ['read-only', 'Scheduled jobs covers cron jobs', 'recent-sessions panel']) {
       expect(section).toContain(item)
     }
   })

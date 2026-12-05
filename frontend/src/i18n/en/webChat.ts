@@ -44,7 +44,7 @@ export const webChat = defineNamespace('webChat', {
   restartRecovery: 'The gateway restarted during this reply; the agent picked it up again.',
   warning: 'Warning: {text}',
   errorItem: 'Error: {text}',
-  cronResult: 'Automation result: {summary}',
+  cronResult: 'Scheduled job result: {summary}',
   routerDecision: 'Routed to {model}',
   notSent: 'Not sent',
   retrySend: 'Retry',

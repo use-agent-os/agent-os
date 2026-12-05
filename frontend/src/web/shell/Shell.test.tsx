@@ -141,12 +141,12 @@ describe('pages and titles', () => {
         .getAllByRole('link')
         .map((l) => l.querySelector('[data-page-label]')?.textContent)
     expect(group('Overview')).toEqual(['Home', 'Usage', 'Trading', 'Inbox'])
-    expect(group('Work')).toEqual(['Sessions', 'Projects', 'Automations'])
+    expect(group('Work')).toEqual(['Sessions', 'Projects', 'Scheduled jobs'])
     expect(within(pages).getAllByRole('link').at(-1)).toHaveAccessibleName('Settings')
     // The description is no longer a second line of text: it is the link's
     // accessible description.
     expect(within(pages).queryByText('Scheduled jobs and their runs')).not.toBeVisible()
-    expect(within(pages).getByRole('link', { name: 'Automations' })).toHaveAccessibleDescription(
+    expect(within(pages).getByRole('link', { name: 'Scheduled jobs' })).toHaveAccessibleDescription(
       'Scheduled jobs and their runs',
     )
     // Arrow keys move between the links.
@@ -157,10 +157,10 @@ describe('pages and titles', () => {
     expect(within(pages).getByRole('link', { name: 'Settings' })).toHaveFocus()
     await user.keyboard('{ArrowDown}')
     expect(within(pages).getByRole('link', { name: 'Home' })).toHaveFocus()
-    await user.click(within(pages).getByRole('link', { name: /Automations/ }))
+    await user.click(within(pages).getByRole('link', { name: /Scheduled jobs/ }))
     expect(router.state.location.pathname).toBe('/automations')
     await waitFor(() =>
-      expect(within(pages).getByRole('link', { name: /Automations/ })).toHaveAttribute(
+      expect(within(pages).getByRole('link', { name: /Scheduled jobs/ })).toHaveAttribute(
         'aria-current',
         'page',
       ),
