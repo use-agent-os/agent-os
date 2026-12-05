@@ -590,7 +590,113 @@ class DeviceSessionStore:
             return len(self._sessions)
 
 
+class WrongVaultPasswordError(ValueError):
+    """The vault password given to :func:`forget_all_devices_offline` did not open the vault."""
+
+
+def forget_all_devices_offline(password: Callable[[], str], state_dir: Path | None = None) -> bool:
+    """Delete the paired-devices file of a gateway that is not running.
+
+    For ``agentos devices reset``. The vault password is asked (through
+    *password*, only when there is something to delete and a vault to check
+    it against): the file is the gateway's list of who else is the owner, and
+    deleting it is not something a process that merely runs as the user
+    should do unasked. Returns whether a file was removed. The next gateway
+    start makes a new gateway id, so every machine has to be paired again.
+    """
+    from agentos.trading.vault import Vault
+
+    path = default_devices_path(state_dir)
+    if not path.exists():
+        return False
+    vault = Vault()
+    if vault.initialized:
+        try:
+            vault.verify_password(password())
+        except Exception as exc:  # noqa: BLE001 - whatever the vault says, the answer is no
+            raise WrongVaultPasswordError("wrong vault password") from exc
+    path.unlink()
+    return True
+
+
+#: How long a pairing code can be redeemed.
+PAIRING_CODE_TTL_S = 120.0
+PAIRING_CODE_CHARS = 8
+#: Wrong codes, from anywhere, after which the live code is void.
+PAIRING_MAX_WRONG = 5
+_CODE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+
+
+def normalize_pairing_code(value: Any) -> str:
+    """A typed code as it is compared: upper case, no spaces or dashes."""
+    if not isinstance(value, str):
+        return ""
+    return "".join(ch for ch in value.upper() if ch in _CODE_ALPHABET)[:64]
+
+
+class PairingCodes:
+    """The one pairing code a gateway has out at a time. Only its digest is kept.
+
+    A code is 8 base32 characters (40 bits), redeemable once within
+    :data:`PAIRING_CODE_TTL_S`. Minting a new one voids the old one. Wrong
+    guesses are counted for the gateway as a whole, not per client address:
+    after :data:`PAIRING_MAX_WRONG` the live code is void, so 40 bits are
+    never guessed at more than five times.
+    """
+
+    def __init__(self, *, clock: Callable[[], float] | None = None) -> None:
+        self._clock = clock or time.monotonic
+        self._lock = threading.Lock()
+        self._digest: str | None = None
+        self._label = ""
+        self._expires_at = 0.0
+        self._wrong = 0
+
+    def reset(self) -> None:
+        with self._lock:
+            self._digest = None
+            self._wrong = 0
+
+    def mint(self, label: Any = None) -> tuple[str, float]:
+        """A new code and how many seconds it lasts; the previous one is void."""
+        code = "".join(secrets.choice(_CODE_ALPHABET) for _ in range(PAIRING_CODE_CHARS))
+        with self._lock:
+            self._digest = hashlib.sha256(code.encode("ascii")).hexdigest()
+            self._label = clean_label(label) if label else "Device"
+            self._expires_at = self._clock() + PAIRING_CODE_TTL_S
+            self._wrong = 0
+        return code, PAIRING_CODE_TTL_S
+
+    def redeem(self, presented: Any) -> str | None:
+        """Spend the live code; returns the label it was minted for, or ``None``."""
+        code = normalize_pairing_code(presented)
+        with self._lock:
+            if self._digest is None:
+                return None
+            if self._clock() >= self._expires_at:
+                self._digest = None
+                return None
+            candidate = hashlib.sha256(code.encode("ascii")).hexdigest()
+            if len(code) != PAIRING_CODE_CHARS or not hmac.compare_digest(candidate, self._digest):
+                self._wrong += 1
+                if self._wrong >= PAIRING_MAX_WRONG:
+                    self._digest = None
+                    log.warning("devices.pairing_code_voided", wrong=self._wrong)
+                return None
+            self._digest = None
+            return self._label
+
+    def live(self) -> bool:
+        with self._lock:
+            return self._digest is not None and self._clock() < self._expires_at
+
+
 _registry = DeviceRegistry()
+_pairing = PairingCodes()
+
+
+def get_pairing_codes() -> PairingCodes:
+    return _pairing
 
 
 def get_device_registry() -> DeviceRegistry:
@@ -642,11 +748,15 @@ __all__ = [
     "DeviceRegistry",
     "DeviceRegistryLockedError",
     "DeviceSessionStore",
+    "PairingCodes",
+    "WrongVaultPasswordError",
     "connect_message",
     "default_devices_path",
     "device_id_for",
     "devices_required",
+    "forget_all_devices_offline",
     "get_device_registry",
+    "get_pairing_codes",
     "is_local_request",
     "verify_p256",
 ]

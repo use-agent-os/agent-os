@@ -1,0 +1,232 @@
+"""``agentos devices`` and the CLI's device key."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import contextlib
+import socket
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+import uvicorn
+from typer.testing import CliRunner
+
+from agentos.cli import device_key
+from agentos.cli.devices_cmd import app
+from agentos.cli.gateway_client import AGENT_TOKEN_ENV, GatewayClient
+from agentos.gateway.agent_surface import get_agent_surface
+from agentos.gateway.app import create_gateway_app
+from agentos.gateway.config import AuthConfig, DevicesConfig, GatewayConfig
+from agentos.gateway.devices import (
+    DeviceRegistry,
+    connect_message,
+    get_device_registry,
+    get_pairing_codes,
+    verify_p256,
+)
+from agentos.gateway.protocol import MAX_PAYLOAD_BYTES
+from agentos.gateway.ws_transport import GatewayWebSocketProtocol
+
+_TOKEN = "correct-horse-battery-staple-0123456789"
+runner = CliRunner()
+
+
+@pytest.fixture(autouse=True)
+def _key_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    path = tmp_path / "client" / "wallets" / "cli-device.json"
+    monkeypatch.setattr(device_key, "key_path", lambda: path)
+    monkeypatch.delenv(AGENT_TOKEN_ENV, raising=False)
+    monkeypatch.setattr("agentos.cli.gateway_client.agent_session_marker", lambda: None)
+    return path
+
+
+def test_the_key_is_made_once_and_kept_private(_key_home: Path) -> None:
+    first = device_key.ensure_key()
+    assert _key_home.stat().st_mode & 0o777 == 0o600
+    assert device_key.ensure_key()["private_key"] == first["private_key"]
+    raw = base64.b64decode(device_key.public_key_b64(first))
+    assert len(raw) == 65 and raw[0] == 0x04
+    assert len(device_key.device_id(first)) == 16
+
+
+def test_the_cli_signs_only_for_a_gateway_that_paired_it() -> None:
+    key = device_key.ensure_key()
+    assert device_key.connect_proof("gw-1", "nonce") is None
+    device_key.remember_gateway("gw-1", url="wss://box.example/ws", epoch=2)
+    proof = device_key.connect_proof("gw-1", "nonce")
+    assert proof is not None and proof["deviceId"] == device_key.device_id(key)
+    signature = base64.urlsafe_b64decode(proof["signature"] + "==")
+    public = base64.b64decode(device_key.public_key_b64(key))
+    assert verify_p256(public, connect_message("gw-1", "nonce"), signature)
+    assert not verify_p256(public, connect_message("gw-2", "nonce"), signature)
+    assert device_key.connect_proof("gw-2", "nonce") is None
+    assert device_key.connect_proof("gw-1", "") is None
+    assert device_key.forget_gateway("gw-1") is True
+    assert device_key.connect_proof("gw-1", "nonce") is None
+
+
+def test_the_cli_never_signs_from_an_agents_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    device_key.ensure_key()
+    device_key.remember_gateway("gw-1", url="wss://box.example/ws", epoch=0)
+    monkeypatch.setenv(AGENT_TOKEN_ENV, "agent-token")
+    assert device_key.connect_proof("gw-1", "nonce") is None
+    monkeypatch.delenv(AGENT_TOKEN_ENV)
+    monkeypatch.setattr("agentos.cli.gateway_client.agent_session_marker", lambda: "agent:main")
+    assert device_key.connect_proof("gw-1", "nonce") is None
+
+
+def test_an_epoch_that_goes_back_is_noticed() -> None:
+    device_key.ensure_key()
+    device_key.remember_gateway("gw-1", url="wss://box.example/ws", epoch=3)
+    assert device_key.note_epoch("gw-1", 3) is None
+    assert device_key.note_epoch("gw-1", 5) is None
+    assert device_key.paired_gateways()["gw-1"]["epoch"] == 5
+    assert device_key.note_epoch("gw-1", 4) == 5
+    assert device_key.note_epoch("unknown", 1) is None
+
+
+def test_enroll_refuses_the_gateways_own_machine(_key_home: Path) -> None:
+    result = runner.invoke(
+        app, ["enroll", "--code", "ABCD-EFGH", "--gateway-url", "ws://127.0.0.1:18789/ws"]
+    )
+    assert result.exit_code == 1
+    assert "needs no pairing" in result.output
+    assert not _key_home.exists()  # no key is made for a refusal
+
+
+@pytest.mark.parametrize("command", [["pair"], ["revoke", "abc"], ["reset"]])
+def test_changing_who_is_paired_is_for_the_gateways_own_terminal(command: list[str]) -> None:
+    result = runner.invoke(app, [*command, "--gateway-url", "wss://box.example/ws"])
+    assert result.exit_code == 1
+    assert "machine that runs the gateway" in result.output
+
+
+def test_nothing_is_done_from_an_agents_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("agentos.cli.gateway_client.agent_session_marker", lambda: "agent:main")
+    for command in (["pair"], ["revoke", "abc"], ["enroll", "--code", "x"]):
+        result = runner.invoke(app, [*command, "--gateway-url", "ws://127.0.0.1:18789/ws"])
+        assert result.exit_code == 1
+        assert "agent's session" in result.output
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+@contextlib.asynccontextmanager
+async def _gateway() -> AsyncIterator[str]:
+    port = _free_port()
+    config = GatewayConfig(
+        auth=AuthConfig(mode="token", token=_TOKEN, devices=DevicesConfig(mode="required"))
+    )
+    server = uvicorn.Server(
+        uvicorn.Config(
+            create_gateway_app(config),
+            host="127.0.0.1",
+            port=port,
+            log_level="warning",
+            lifespan="off",
+            ws=GatewayWebSocketProtocol,
+            ws_max_size=MAX_PAYLOAD_BYTES,
+            proxy_headers=False,
+        )
+    )
+    setattr(server, "capture_signals", contextlib.nullcontext)
+    task = asyncio.create_task(server.serve())
+    while not server.started:
+        await asyncio.sleep(0.01)
+    try:
+        yield f"ws://127.0.0.1:{port}/ws"
+    finally:
+        server.should_exit = True
+        await asyncio.wait_for(task, timeout=10)
+
+
+@pytest.fixture
+def registry(tmp_path: Path) -> Any:
+    registry = get_device_registry()
+    registry.reset()
+    registry.configure(
+        path=tmp_path / "gw" / "wallets" / "devices.json", seal_key=lambda: b"s" * 32
+    )
+    get_agent_surface().reset()
+    get_pairing_codes().reset()
+    yield registry
+    registry.reset()
+    get_agent_surface().reset()
+    get_pairing_codes().reset()
+
+
+async def test_the_client_signs_the_challenge_and_takes_a_session(
+    registry: DeviceRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("agentos.cli.gateway_client.read_operator_secret", lambda: None)
+    key = device_key.ensure_key()
+    public = base64.b64decode(device_key.public_key_b64(key))
+    async with _gateway() as url:
+        # Not paired yet: the client presents the token alone.
+        client = GatewayClient(auto_reconnect=False)
+        await client.connect(url, token=_TOKEN)
+        try:
+            assert client.operator_proved is False
+            assert await client.device_session_headers() == {}
+        finally:
+            await client.close()
+
+        device = registry.add(label="laptop", pubkey=public)
+        device_key.remember_gateway(registry.gateway_id(), url=url, epoch=0)
+        client = GatewayClient(auto_reconnect=False)
+        await client.connect(url, token=_TOKEN)
+        try:
+            assert client.operator_proved is True
+            assert client.devices == {"mode": "required", "epoch": 0, "enroll": False}
+            headers = await client.device_session_headers()
+            session = headers["x-agentos-device-session"]
+            found = registry.resolve_session(session)
+            assert found is not None and found[0].device_id == device.device_id
+            assert await client.device_session_headers() == headers  # kept, not minted again
+        finally:
+            await client.close()
+
+
+def test_reset_needs_the_gateway_stopped_and_the_vault_password(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentos.gateway import devices as gateway_devices
+
+    path = tmp_path / "gw" / "wallets" / "devices.json"
+    path.parent.mkdir(parents=True)
+    path.write_text("{}")
+    monkeypatch.setattr(gateway_devices, "default_devices_path", lambda state_dir=None: path)
+
+    class _Vault:
+        initialized = True
+
+        def verify_password(self, password: str) -> None:
+            if password != "hunter2":
+                raise ValueError("wrong")
+
+    monkeypatch.setattr("agentos.trading.vault.Vault", _Vault)
+    local = ["reset", "--gateway-url", "ws://127.0.0.1:1/ws"]
+
+    monkeypatch.setattr("agentos.cli.console_cmd._gateway_listening", lambda *_a, **_k: True)
+    running = runner.invoke(app, local)
+    assert running.exit_code == 1 and "Stop the gateway first" in running.output
+    assert path.exists()
+
+    monkeypatch.setattr("agentos.cli.console_cmd._gateway_listening", lambda *_a, **_k: False)
+    monkeypatch.setenv("AGENTOS_WALLET_PASSWORD", "nope")
+    wrong = runner.invoke(app, local)
+    assert wrong.exit_code == 1 and "Wrong vault password" in wrong.output
+    assert path.exists()
+
+    monkeypatch.setenv("AGENTOS_WALLET_PASSWORD", "hunter2")
+    done = runner.invoke(app, local)
+    assert done.exit_code == 0, done.output
+    assert not path.exists()
+    assert "No paired devices" in runner.invoke(app, local).output

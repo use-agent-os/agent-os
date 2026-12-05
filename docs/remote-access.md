@@ -254,9 +254,9 @@ also set `[tls] certfile` and `keyfile`.
 
 ## Paired Devices
 
-> Pairing a device is not shipped yet. Until it is, `required` refuses every
-> client on another machine: leave the mode `off` unless you only use the
-> gateway from its own host.
+> A browser cannot be paired yet. With `required`, the web console opened from
+> another machine (a phone included) is refused; the desktop app and the CLI
+> on a paired machine work. Pair your machines **before** you turn it on.
 
 ```toml
 [auth.devices]
@@ -301,6 +301,50 @@ gateway started, that seal is unchecked, and a paired device ranks with the
 on-disk operator secret (an agent's running shell outranks it) until you
 unlock. A file that fails the check admits no device at all and raises
 `trading.integrity.alert`.
+
+### Pairing a machine
+
+1. On the gateway's machine, in your own terminal (not an agent's), with the
+   vault unlocked:
+
+   ```bash
+   agentos devices pair --label "Work laptop"
+   ```
+
+   It asks for the vault password and prints a code: 8 characters, good for
+   one device and 120 seconds. Asking again voids the previous code, and five
+   wrong guesses, from anywhere, void the live one.
+
+2. On the machine being paired:
+
+   ```bash
+   agentos devices enroll --code ABCD-EFGH --gateway-url wss://box.tail1234.ts.net/ws
+   ```
+
+   The CLI makes a P-256 key in `~/.agentos/wallets/cli-device.json` (mode
+   0600), sends the public half with the code, and from then on signs that
+   gateway's connect challenge on every command. The private key is never
+   sent. `enroll` refuses a gateway on the same machine.
+
+With `required`, a remote connection that holds the gateway token but no
+paired key is admitted to a pairing-only surface: it can redeem a code
+(`devices.enroll.complete`) and nothing else, and is sent no events.
+
+`agentos devices list` shows the paired devices. A paired device cannot pair
+or revoke another one yet: both are done on the gateway's machine.
+
+### Losing a device
+
+1. On the gateway's machine: `agentos devices revoke <deviceId>`. Its open
+   connections close and its sessions end at once; this works while the vault
+   is locked.
+2. Rotate the gateway token ([Rotating the Token](#rotating-the-token)): the
+   lost machine held it too.
+3. If the machine was on your tailnet, remove the node there.
+
+`agentos devices reset` (gateway stopped, vault password) forgets every
+device and gives the gateway a new identity; each machine is then paired
+again.
 
 `agentos doctor` warns (`gateway.devices_owner_dm`) when the mode is
 `required` while `permissions.owner_dm_mode` is not `off`: a turn started from

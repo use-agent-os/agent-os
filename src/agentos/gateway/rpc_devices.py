@@ -1,17 +1,166 @@
-"""RPC for paired devices (``gateway.devices``).
-
-Only the session exchange lives here so far: pairing, listing and revoking
-arrive with the pairing codes.
-"""
+"""RPC for paired devices (``gateway.devices``): pairing codes, the list, sessions."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from agentos.gateway.devices import DEVICE_SESSION_HEADER, get_device_registry
+from agentos.gateway.access import ConnectionSurface
+from agentos.gateway.agent_surface import agent_binding
+from agentos.gateway.devices import (
+    DEVICE_SESSION_HEADER,
+    DeviceRegistryLockedError,
+    _b64decode,
+    get_device_registry,
+    get_pairing_codes,
+)
 from agentos.gateway.rpc.registry import RpcContext, RpcHandlerError, get_dispatcher
 
 _dispatcher = get_dispatcher()
+
+#: Proofs that came from the gateway's own machine. A paired device may mint a
+#: code only with a signed request, which nothing checks yet
+#: (``rpc.device_classes``); the token from another machine never may.
+_HOST_PROOFS = frozenset({"desktop", "file", "proof"})
+
+
+def _require_host_operator(ctx: RpcContext, what: str) -> str:
+    """The proof of the operator on the gateway's own machine, or a refusal."""
+    access = ctx.access
+    via = access.operator_via
+    if (
+        not access.admitted
+        or access.surface is not ConnectionSurface.CONTROL
+        or agent_binding(ctx) is not None
+        or via not in _HOST_PROOFS
+    ):
+        raise RpcHandlerError(
+            "devices.operator_required",
+            f"{what} is for the gateway's owner, on the machine that runs the gateway: "
+            "use the desktop app there, or `agentos devices` in your own terminal.",
+        )
+    return str(via)
+
+
+def _vault() -> Any:
+    try:
+        from agentos.trading import get_trading_service
+
+        return get_trading_service().vault
+    except Exception as exc:  # noqa: BLE001 - no trading service: no vault to ask
+        raise RpcHandlerError(
+            "devices.vault_required", "Set up the wallet vault before pairing a device."
+        ) from exc
+
+
+@_dispatcher.method("devices.pair.mint")
+async def _devices_pair_mint(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
+    """A pairing code for one new device, shown to the owner on the gateway's machine.
+
+    The desktop app that spawned the gateway proved a secret no other process
+    holds, and needs nothing more. Any other proof from this machine (the
+    operator file, a console session) is one a process on the host could have
+    read, so the vault password is asked on top, and only from a connection
+    that came from this machine with no proxy in between: without it,
+    whoever can read ``operator.secret`` could pair a device that outranks
+    the file it was read from.
+    """
+    body = params if isinstance(params, dict) else {}
+    via = _require_host_operator(ctx, "Pairing a device")
+    vault = _vault()
+    if via != "desktop":
+        if ctx.access.local is not True:
+            raise RpcHandlerError(
+                "devices.local_required",
+                "A pairing code is only given to a connection from the gateway's own machine.",
+            )
+        password = body.get("password")
+        if not isinstance(password, str) or not password:
+            raise RpcHandlerError(
+                "devices.password_required", "The vault password is needed to pair a device."
+            )
+        try:
+            vault.verify_password(password)
+        except Exception as exc:  # noqa: BLE001 - whatever the vault says, the answer is no
+            raise RpcHandlerError("devices.password_wrong", "Wrong vault password.") from exc
+    if get_device_registry().state() != "verified" or vault.ledger_seal_key() is None:
+        raise RpcHandlerError(
+            "devices.vault_locked",
+            "Unlock the vault first: the list of devices is sealed with its key.",
+        )
+    code, ttl_s = get_pairing_codes().mint(body.get("label"))
+    return {"code": code, "expiresInMs": int(ttl_s * 1000)}
+
+
+@_dispatcher.method(
+    "devices.enroll.complete",
+    audiences=frozenset({ConnectionSurface.CONTROL, ConnectionSurface.ENROLL}),
+)
+async def _devices_enroll_complete(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
+    """Spend a pairing code: the caller's public key becomes a paired device.
+
+    The one method a connection waiting to be paired may call. The code is
+    the proof; who is asking does not matter, which is also why an agent's
+    connection is refused outright instead of being asked for one.
+    """
+    body = params if isinstance(params, dict) else {}
+    binding = agent_binding(ctx)
+    if binding is not None and binding.recognized:
+        raise RpcHandlerError("devices.operator_required", "An agent cannot pair a device.")
+    key_format = body.get("keyFormat") or "p256-raw"
+    if key_format != "p256-raw":
+        raise RpcHandlerError("devices.key_format", "Only p256-raw keys can be paired.")
+    pubkey = _b64decode(body.get("pubkey"))
+    if pubkey is None or len(pubkey) != 65 or pubkey[0] != 0x04:
+        raise RpcHandlerError(
+            "devices.key_format", "pubkey must be 65 bytes of uncompressed P-256, base64."
+        )
+    label = get_pairing_codes().redeem(body.get("code"))
+    if label is None:
+        raise RpcHandlerError(
+            "devices.code_invalid",
+            "That pairing code is wrong, used or expired. Ask for a new one on the "
+            "gateway's machine (`agentos devices pair`).",
+        )
+    registry = get_device_registry()
+    try:
+        device = registry.add(label=body.get("label") or label, pubkey=pubkey)
+    except DeviceRegistryLockedError as exc:
+        raise RpcHandlerError("devices.vault_locked", str(exc)) from exc
+    return {
+        "deviceId": device.device_id,
+        "label": device.label,
+        "gatewayId": registry.gateway_id(),
+        "epoch": registry.epoch,
+    }
+
+
+@_dispatcher.method("devices.list")
+async def _devices_list(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
+    if agent_binding(ctx) is not None or not ctx.access.operator_via:
+        raise RpcHandlerError(
+            "devices.operator_required", "Listing paired devices is for the gateway's owner."
+        )
+    registry = get_device_registry()
+    return {
+        "devices": registry.list(current=ctx.access.device_id),
+        "epoch": registry.epoch,
+        "state": registry.state(),
+    }
+
+
+@_dispatcher.method("devices.revoke")
+async def _devices_revoke(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
+    """End a device: its sessions and its open connections go with it. Works vault-locked."""
+    from agentos.gateway.websocket import revoke_device
+
+    body = params if isinstance(params, dict) else {}
+    _require_host_operator(ctx, "Revoking a device")
+    device_id = body.get("deviceId")
+    if not isinstance(device_id, str) or not device_id:
+        raise ValueError("deviceId is required")
+    if not await revoke_device(device_id):
+        raise RpcHandlerError("devices.unknown", f"No paired device {device_id!r}.")
+    return {"revoked": device_id, "epoch": get_device_registry().epoch}
 
 
 @_dispatcher.method("devices.session.create")

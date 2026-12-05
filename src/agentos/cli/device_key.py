@@ -1,0 +1,180 @@
+"""This machine's device key: what the CLI proves itself with to a gateway elsewhere.
+
+``agentos devices enroll`` makes a P-256 key here and pairs its public half
+with a gateway on another machine (``gateway.devices``). From then on the CLI
+signs that gateway's connect challenge with it, which is what makes a
+connection from this machine the owner's once the gateway requires paired
+devices.
+
+The private key never leaves this machine. It is kept in
+``<agentos home>/wallets/cli-device.json`` (0600): the wallets directory is
+on the sensitive-path floor, so an agent's file tools and sandboxed shell on
+this machine cannot read it, and the CLI never signs with it from an agent's
+session (:func:`connect_proof`). One key serves every gateway this machine
+is paired with; the signature names the gateway, so it is of no use against
+another one.
+"""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+import hashlib
+import json
+import os
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from agentos.paths import default_agentos_home
+
+KEY_FILENAME = "wallets/cli-device.json"
+_CONNECT_CONTEXT = b"agentos/device-connect/v1\x00"
+
+
+def key_path() -> Path:
+    return default_agentos_home() / KEY_FILENAME
+
+
+def _read() -> dict[str, Any] | None:
+    try:
+        data = json.loads(key_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and isinstance(data.get("private_key"), str) else None
+
+
+def _write(data: dict[str, Any]) -> None:
+    path = key_path()
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".cli-device-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, indent=2, sort_keys=True)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def _load_key(data: dict[str, Any]) -> Any:
+    from Crypto.PublicKey import ECC
+
+    return ECC.import_key(data["private_key"])
+
+
+def ensure_key() -> dict[str, Any]:
+    """This machine's key file, made on first use."""
+    data = _read()
+    if data is not None:
+        return data
+    from Crypto.PublicKey import ECC
+
+    key = ECC.generate(curve="P-256")
+    data = {"private_key": key.export_key(format="PEM"), "gateways": {}}
+    _write(data)
+    return data
+
+
+def public_key_b64(data: dict[str, Any]) -> str:
+    """The public half, uncompressed SEC1 (65 bytes), base64: what a gateway pairs."""
+    raw = _load_key(data).public_key().export_key(format="raw")
+    return base64.b64encode(raw).decode("ascii")
+
+
+def device_id(data: dict[str, Any]) -> str:
+    raw = _load_key(data).public_key().export_key(format="raw")
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def remember_gateway(gateway_id: str, *, url: str, epoch: int) -> None:
+    """Record that *gateway_id* paired this machine's key."""
+    data = ensure_key()
+    gateways = data.setdefault("gateways", {})
+    gateways[gateway_id] = {"url": url, "epoch": int(epoch)}
+    _write(data)
+
+
+def paired_gateways() -> dict[str, dict[str, Any]]:
+    data = _read()
+    gateways = data.get("gateways") if data else None
+    return dict(gateways) if isinstance(gateways, dict) else {}
+
+
+def forget_gateway(gateway_id: str) -> bool:
+    data = _read()
+    if data is None or gateway_id not in (data.get("gateways") or {}):
+        return False
+    del data["gateways"][gateway_id]
+    _write(data)
+    return True
+
+
+def connect_proof(gateway_id: Any, nonce: Any) -> dict[str, str] | None:
+    """``auth.device`` for a gateway this machine is paired with, or ``None``.
+
+    Nothing is signed for a gateway that never paired this key, and nothing
+    from an agent's session: the key is the owner's.
+    """
+    if not isinstance(gateway_id, str) or not gateway_id or not isinstance(nonce, str) or not nonce:
+        return None
+    data = _read()
+    if data is None or gateway_id not in (data.get("gateways") or {}):
+        return None
+    from agentos.cli.gateway_client import AGENT_TOKEN_ENV, agent_session_marker
+
+    if os.environ.get(AGENT_TOKEN_ENV, "").strip() or agent_session_marker() is not None:
+        return None
+    try:
+        from Crypto.Hash import SHA256
+        from Crypto.Signature import DSS
+
+        message = _CONNECT_CONTEXT + gateway_id.encode("utf-8") + b"\x00" + nonce.encode("utf-8")
+        signer = DSS.new(_load_key(data), "fips-186-3", encoding="binary")
+        signature = signer.sign(SHA256.new(message))
+    except (ValueError, TypeError):
+        return None
+    return {
+        "deviceId": device_id(data),
+        "signature": base64.urlsafe_b64encode(signature).decode("ascii").rstrip("="),
+    }
+
+
+def note_epoch(gateway_id: str, epoch: Any) -> int | None:
+    """Remember the highest epoch *gateway_id* has shown.
+
+    Returns the remembered epoch when the gateway now shows a lower one, else ``None``.
+
+    A gateway's epoch only ever goes up (it counts revocations). One lower
+    than this machine has seen means the gateway's device list was replaced
+    by an older one.
+    """
+    if not isinstance(epoch, int):
+        return None
+    data = _read()
+    entry = (data.get("gateways") or {}).get(gateway_id) if data else None
+    if data is None or not isinstance(entry, dict):
+        return None
+    seen = int(entry.get("epoch") or 0)
+    if epoch < seen:
+        return seen
+    if epoch > seen:
+        entry["epoch"] = epoch
+        _write(data)
+    return None
+
+
+__all__ = [
+    "KEY_FILENAME",
+    "connect_proof",
+    "device_id",
+    "ensure_key",
+    "forget_gateway",
+    "key_path",
+    "note_epoch",
+    "paired_gateways",
+    "public_key_b64",
+    "remember_gateway",
+]

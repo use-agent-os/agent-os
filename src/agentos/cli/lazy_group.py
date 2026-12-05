@@ -158,6 +158,11 @@ ROOT_COMMANDS: dict[str, LazyCommand | None] = {
         "app",
         "Manage the trading wallet vault (create, import, export, unlock).",
     ),
+    "devices": LazyCommand(
+        "agentos.cli.devices_cmd",
+        "app",
+        "Pair this machine or another one with a gateway, and list or revoke paired devices.",
+    ),
     "onboard": LazyCommand(
         "agentos.cli.onboard_cmd",
         "onboard_app",

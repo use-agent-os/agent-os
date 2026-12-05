@@ -297,6 +297,13 @@ def create_gateway_app(
                 if need_device and request is not None
                 else None
             )
+            if request is not None:
+                from dataclasses import replace
+
+                from agentos.gateway.devices import is_local_request
+
+                peer = request.client.host if request.client else None
+                access = replace(access, local=is_local_request(peer, request.headers))
             access = get_agent_surface().attach(
                 access,
                 agent_auth,
