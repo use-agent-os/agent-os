@@ -5,7 +5,8 @@ import { useRpc } from '@/app/providers'
 import { t } from '@/i18n'
 import '@/i18n/en/webSetConfig'
 import '@/i18n/en/webSettings'
-import { buildApplyPayload, objToYaml } from '@/views/config/logic'
+import { buildApplyPayload, buildYamlPatches, objToYaml } from '@/views/config/logic'
+import { useDeviceGate } from '@/lib/device-gate'
 import { cn } from '@/lib/utils'
 import { Button } from '@/web/components/ui/button'
 import { fieldVariants, Input } from '@/web/components/ui/input'
@@ -69,10 +70,27 @@ function YamlEditor({
     setBusy(true)
     setError(null)
     try {
-      const result = await rpc.call<{ restartRequired?: boolean }>('config.apply', {
-        ...buildApplyPayload(draft.text, draft.baseline),
-        ...(draft.revision ? { expectedRevision: draft.revision } : {}),
-      })
+      const revision = draft.revision ? { expectedRevision: draft.revision } : {}
+      let result: { restartRequired?: boolean } | null = null
+      if (useDeviceGate.getState().via !== 'device_session') {
+        result = await rpc.call('config.apply', {
+          ...buildApplyPayload(draft.text, draft.baseline),
+          ...revision,
+        })
+      } else {
+        // A paired browser signs each write, and its owner is shown every
+        // setting first: the gateway reads the text, and what is signed is
+        // the settings that changed, not YAML.
+        const read = await rpc.call<{ config?: unknown; baseline?: unknown }>(
+          'config.parse',
+          buildApplyPayload(draft.text, draft.baseline),
+        )
+        const patches = buildYamlPatches(read?.baseline, read?.config)
+        if (!patches) throw new Error(t('webSetConfig.yamlTopLevelRemoved'))
+        if (Object.keys(patches).length > 0) {
+          result = await rpc.call('config.patch', { patches, ...revision })
+        }
+      }
       onDraft(null)
       await afterConfigWrite(queryClient, result)
     } catch (e) {

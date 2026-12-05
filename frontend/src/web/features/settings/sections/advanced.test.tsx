@@ -3,6 +3,7 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { renderShell, resetShellState, shellRpc } from '@/test/web-shell'
+import { NO_DEVICE_GATE, useDeviceGate } from '@/lib/device-gate'
 import { useRestartNotice } from '../config-editor'
 
 // Settings › Advanced: the config.patch form and the config.apply YAML editor.
@@ -10,6 +11,7 @@ import { useRestartNotice } from '../config-editor'
 beforeEach(() => {
   resetShellState()
   useRestartNotice.getState().clear()
+  useDeviceGate.setState({ ...NO_DEVICE_GATE })
 })
 
 const CONFIG = {
@@ -62,6 +64,67 @@ async function open(rpc = advancedRpc()) {
 
 const yamlTab = () => screen.getByRole('tab', { name: 'YAML' })
 const yamlBox = () => screen.getByRole('textbox', { name: 'YAML' })
+
+describe('Advanced › YAML on a paired browser', () => {
+  const PARSED = {
+    baseline: CONFIG,
+    config: { ...CONFIG, mode: 'b', auth: { devices: { mode: 'off' } } },
+  }
+  const paired = () => {
+    useDeviceGate.setState({
+      required: true,
+      enroll: false,
+      sessionNotSent: false,
+      via: 'device_session',
+    })
+    return advancedRpc().handle('config.parse', PARSED)
+  }
+  const edit = async (rpc: ReturnType<typeof advancedRpc>) => {
+    const user = userEvent.setup()
+    await open(rpc)
+    await user.click(yamlTab())
+    const baseline = (yamlBox() as HTMLTextAreaElement).value
+    await user.type(yamlBox(), '\nextra: 1')
+    await user.click(screen.getByRole('button', { name: 'Apply' }))
+    return baseline
+  }
+
+  it('has the gateway read the text and sends the changed settings, never YAML', async () => {
+    const rpc = paired()
+    const baseline = await edit(rpc)
+    await waitFor(() =>
+      expect(rpc.callsTo('config.patch')).toEqual([
+        {
+          patches: { mode: 'b', auth: { devices: { mode: 'off' } } },
+          expectedRevision: 'rev-1',
+        },
+      ]),
+    )
+    expect(rpc.callsTo('config.parse')).toEqual([
+      { config_yaml: `${baseline}\nextra: 1`, baseline_yaml: baseline },
+    ])
+    expect(rpc.callsTo('config.apply')).toEqual([])
+    expect(JSON.stringify(rpc.callsTo('config.patch'))).not.toContain('yaml')
+  })
+
+  it('sends nothing for an edit that changes no setting', async () => {
+    const rpc = paired().handle('config.parse', { baseline: CONFIG, config: CONFIG })
+    await edit(rpc)
+    await waitFor(() => expect(rpc.callsTo('config.parse')).toHaveLength(1))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled())
+    expect(rpc.callsTo('config.patch')).toEqual([])
+    expect(rpc.callsTo('config.apply')).toEqual([])
+  })
+
+  it('says so, and sends nothing, when a top-level section was removed', async () => {
+    const rest = { llm: CONFIG.llm, routing: CONFIG.routing }
+    const rpc = paired().handle('config.parse', { baseline: CONFIG, config: rest })
+    await edit(rpc)
+    expect(await screen.findByText(/removes a whole top-level section/)).toBeInTheDocument()
+    expect(rpc.callsTo('config.patch')).toEqual([])
+    expect(rpc.callsTo('config.apply')).toEqual([])
+  })
+})
 
 describe('Advanced › YAML', () => {
   it('applies the edited YAML with its baseline and revision', async () => {
