@@ -624,7 +624,9 @@ shell, background process or `execute_code` run was going. That covers
 `exec.approvals.node.set`, `exec.approval.forget`, `channels.pairing.approve`,
 `POST /api/approvals/resolve`, `POST /api/approvals/settings` and
 `POST /api/elevated-mode`; an `elevated` or `permissionMode` hint on `chat.send` /
-`sessions.send` from such a connection is ignored. The desktop app (it holds
+`sessions.send` from such a connection is ignored. A paired browser's passkey
+session is held to the same for the mode: it cannot raise one by
+`POST /api/elevated-mode` or by a hint ([remote access](remote-access.md#signed-requests)). The desktop app (it holds
 its own owner secret) is never refused. A web console that connected while an
 agent's shell was running is: reload it once the shell has finished, or answer
 in the app. Setup proposals (`setup.proposals.approve|deny`) are stricter: they

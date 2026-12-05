@@ -1,9 +1,10 @@
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   CircleAlert,
   CircleCheck,
   Eye,
   EyeOff,
+  Fingerprint,
   KeyRound,
   Loader2,
   Plug,
@@ -19,6 +20,8 @@ import '@/i18n/en/webConnection'
 import '@/i18n/en/webSetSystem'
 import { resolveWsUrl } from '@/lib/bootstrap'
 import { readStoredWsUrl } from '@/lib/credentials'
+import { useDeviceGate } from '@/lib/device-gate'
+import { signOutDevice } from '@/lib/device-webauthn'
 import { gate, requireConnection } from '@/lib/disabled-reason'
 import type { RpcState } from '@/lib/ws-rpc'
 import { useConnection } from '@/stores/connection'
@@ -31,7 +34,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/web/components/ui/alert-dialog'
-import { StatusDot } from '@/web/components/ui/badge'
+import { Badge, StatusDot } from '@/web/components/ui/badge'
 import { Button } from '@/web/components/ui/button'
 import { Input } from '@/web/components/ui/input'
 import { connectGateway, useConnectAttempt } from '@/web/shell/connection-gate'
@@ -403,6 +406,180 @@ function Actions() {
   )
 }
 
+interface DeviceRow {
+  deviceId: string
+  label: string
+  keyFormat: string
+  lastUsedAt: number | null
+  current: boolean
+  synced: boolean | null
+}
+
+function parseDevices(raw: unknown): { devices: DeviceRow[]; state: string } {
+  const { devices, state } = (raw ?? {}) as { devices?: unknown; state?: unknown }
+  const rows = Array.isArray(devices) ? devices : []
+  return {
+    state: typeof state === 'string' ? state : '',
+    devices: rows.flatMap((item): DeviceRow[] => {
+      const d = (item ?? {}) as Record<string, unknown>
+      if (typeof d.deviceId !== 'string' || !d.deviceId) return []
+      return [
+        {
+          deviceId: d.deviceId,
+          label: typeof d.label === 'string' && d.label ? d.label : d.deviceId,
+          keyFormat: typeof d.keyFormat === 'string' ? d.keyFormat : '',
+          lastUsedAt: typeof d.lastUsedAt === 'number' ? d.lastUsedAt : null,
+          current: d.current === true,
+          synced: typeof d.synced === 'boolean' ? d.synced : null,
+        },
+      ]
+    }),
+  }
+}
+
+function deviceKind(device: DeviceRow): string {
+  if (device.keyFormat !== 'webauthn') return t('webConnection.devicesKindKey')
+  return device.synced
+    ? t('webConnection.devicesKindPasskeySynced')
+    : t('webConnection.devicesKindPasskey')
+}
+
+/**
+ * The devices the gateway accepts from the network, when it asks for them
+ * (`[auth.devices] mode = "required"`): who they are, revoking one, and
+ * signing this browser out. Pairing a new one starts on the gateway's
+ * machine, where the code is shown.
+ */
+function PairedDevices() {
+  const rpc = useRpc()
+  const queryClient = useQueryClient()
+  const connection = useDisplayedConnection()
+  const required = useDeviceGate((s) => s.required)
+  const [confirming, setConfirming] = useState<string | null>(null)
+  const [message, setMessage] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null)
+  const enabled = required && connection === 'connected'
+  const list = useQuery({
+    queryKey: ['devices', 'list'],
+    queryFn: async () => parseDevices(await rpc.call('devices.list', {})),
+    enabled,
+    retry: false,
+  })
+  const revoke = useMutation({
+    mutationFn: (deviceId: string) => rpc.call('devices.revoke', { deviceId }),
+    onSuccess: () => {
+      setConfirming(null)
+      setMessage({ tone: 'ok', text: t('webConnection.devicesRevoked') })
+      void queryClient.invalidateQueries({ queryKey: ['devices', 'list'] })
+    },
+    onError: (e) => {
+      setConfirming(null)
+      setMessage({
+        tone: 'error',
+        text: t('webConnection.devicesRevokeFailed', {
+          message: e instanceof Error ? e.message : String(e),
+        }),
+      })
+    },
+  })
+  if (!required) return null
+
+  const signOut = async () => {
+    await signOutDevice()
+    setMessage({ tone: 'ok', text: t('webConnection.devicesSignedOut') })
+    rpc.reconnect({ force: true })
+  }
+
+  const data = list.data
+  const here = data?.devices.find((d) => d.current && d.keyFormat === 'webauthn')
+  return (
+    <section aria-labelledby="gateway-devices" className="set-card px-0 pb-1">
+      <header className="flex flex-wrap items-start gap-3 px-5 pb-2">
+        <span
+          aria-hidden
+          className="grid size-8 shrink-0 place-items-center rounded-control bg-surface-2 text-text-muted shadow-highlight"
+        >
+          <Fingerprint className="size-4" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <h2 id="gateway-devices" className="set-card-title">
+            {t('webConnection.devicesTitle')}
+          </h2>
+          <p className="mt-0.5 text-small text-pretty text-text-muted">
+            {t('webConnection.devicesBody')}
+          </p>
+        </div>
+        {here ? (
+          <Button variant="secondary" size="sm" onClick={() => void signOut()}>
+            {t('webConnection.devicesSignOut')}
+          </Button>
+        ) : null}
+      </header>
+      {list.isError ? (
+        <p className="border-t border-border px-5 pt-2.5 pb-1.5 text-small text-text-muted">
+          {t('webConnection.devicesUnavailable')}
+        </p>
+      ) : data?.state === 'tampered' ? (
+        <p
+          role="alert"
+          className="border-t border-border px-5 pt-2.5 pb-1.5 text-small text-danger"
+        >
+          {t('webConnection.devicesTampered')}
+        </p>
+      ) : data && data.devices.length === 0 ? (
+        <p className="border-t border-border px-5 pt-2.5 pb-1.5 text-small text-text-muted">
+          {t('webConnection.devicesEmpty')}
+        </p>
+      ) : null}
+      <ul className="divide-y divide-border border-t border-border">
+        {(data?.devices ?? []).map((device) => (
+          <li
+            key={device.deviceId}
+            data-device-id={device.deviceId}
+            className="flex flex-wrap items-center gap-x-3 gap-y-2 px-5 py-2.5"
+          >
+            <div className="min-w-0 flex-1">
+              <p className="flex flex-wrap items-center gap-2">
+                <span className="truncate font-medium">{device.label}</span>
+                {device.current ? <Badge tone="ok">{t('webConnection.devicesThis')}</Badge> : null}
+              </p>
+              <p className="text-small text-text-muted">
+                {deviceKind(device)} · <span className="font-mono">{device.deviceId}</span> ·{' '}
+                {device.lastUsedAt
+                  ? t('webConnection.devicesLastUsed', {
+                      when: new Date(device.lastUsedAt).toLocaleString(),
+                    })
+                  : t('webConnection.devicesNeverUsed')}
+              </p>
+            </div>
+            <Button
+              variant={confirming === device.deviceId ? 'danger' : 'secondary'}
+              size="sm"
+              disabled={revoke.isPending}
+              onClick={() => {
+                if (confirming === device.deviceId) revoke.mutate(device.deviceId)
+                else setConfirming(device.deviceId)
+              }}
+              onBlur={() => setConfirming((id) => (id === device.deviceId ? null : id))}
+            >
+              {confirming === device.deviceId
+                ? t('webConnection.devicesRevokeConfirm', { label: device.label })
+                : t('webConnection.devicesRevoke')}
+            </Button>
+          </li>
+        ))}
+      </ul>
+      {message ? (
+        <p
+          role={message.tone === 'error' ? 'alert' : 'status'}
+          className={`px-5 pt-2.5 pb-1.5 text-small ${message.tone === 'error' ? 'text-danger' : 'text-text-muted'}`}
+        >
+          {message.text}
+        </p>
+      ) : null}
+    </section>
+  )
+}
+
 export function GatewaySection() {
   const rpc = useRpc()
   const bootstrap = useBootstrap()
@@ -422,6 +599,7 @@ export function GatewaySection() {
     <div className="anim-stagger flex flex-col gap-4">
       <ConnectionDetails url={url} />
       <Credentials url={url} defaultUrl={defaultUrl} />
+      <PairedDevices />
       <Actions />
     </div>
   )

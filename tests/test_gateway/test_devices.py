@@ -399,8 +399,10 @@ def test_only_device_connections_are_held_to_the_table() -> None:
     assert device_refusal("brand.new", "remote") is None
     assert device_refusal("health", "device") is None
     assert "not classified" in (device_refusal("brand.new", "device") or "")
-    # A browser session has no table yet: nothing is open to it.
-    assert "not classified" in (device_refusal("health", "device_session") or "")
+    # A browser session has its own table, and the same rule for what is in none.
+    assert device_refusal("health", "device_session") is None
+    assert device_refusal("wallet.unlock", "device_session") is None  # asked to sign instead
+    assert "not classified" in (device_refusal("brand.new", "device_session") or "")
 
 
 async def test_dispatch_refuses_an_unclassified_method_to_a_device_connection() -> None:
@@ -742,6 +744,14 @@ async def test_every_api_route_refuses_the_token_alone_from_another_machine(pair
         assert len(paths) > 20
         headers = {"authorization": f"Bearer {_TOKEN}", **_REMOTE}
         exempt = ("/api/v1/artifacts/download/", "/api/v1/hooks/")
+        # How a browser comes to hold a device session: past the token, before the
+        # device gate, and each refuses on its own (``test_webauthn_devices``).
+        pairing = {
+            "/api/v1/devices/enroll/complete",
+            "/api/v1/devices/session/begin",
+            "/api/v1/devices/session/complete",
+            "/api/v1/devices/session/end",
+        }
         async with httpx.AsyncClient(base_url=f"http://{host}") as http:
             let_through = []
             for method, path in paths:
@@ -750,9 +760,18 @@ async def test_every_api_route_refuses_the_token_alone_from_another_machine(pair
                 refused = response.status_code == 401 and "DEVICE_REQUIRED" in response.text
                 if path.startswith(exempt):
                     assert not refused, path  # self-authenticated: their own credential decides
+                elif path in pairing:
+                    pairing.discard(path)
+                    assert not refused, path
+                    # This gateway declares no public origin: no browser pairs or signs in.
+                    assert response.status_code == 409 or path.endswith("/session/end"), path
+                    assert "set-cookie" not in response.headers or "Max-Age=0" in str(
+                        response.headers["set-cookie"]
+                    )
                 elif not refused:
                     let_through.append((method, path, response.status_code))
             assert let_through == []
+            assert pairing == set()
             # The same request from this machine is past the device gate.
             local = await http.get("/api/approvals", headers={"authorization": f"Bearer {_TOKEN}"})
             assert "DEVICE_REQUIRED" not in local.text
@@ -763,8 +782,38 @@ async def test_every_api_route_refuses_the_token_alone_from_another_machine(pair
 _OPERATOR_MARKERS = ("_require_operator", "_operator_only", "operator_required", "env.agent_")
 
 #: Operator-only methods a browser session may call unsigned, each with its reason.
-#: Empty until the ``device_session`` table exists.
-_UNSIGNED_OPERATOR_METHODS: dict[str, str] = {}
+_SAFE = "the safe direction: it only takes permission or access away"
+_READS = "reads, and returns no secret"
+_WORKSPACE = "the operator's own flows: no key, no wallet money, no configuration"
+_UNSIGNED_OPERATOR_METHODS: dict[str, str] = {
+    "devices.list": _READS,
+    "operator.session.list": _READS,
+    "usage.cost": _READS,
+    "usage.daily": _READS,
+    "mcp.disconnect": _SAFE,
+    "operator.session.forget": _SAFE,
+    "operator.session.revoke": _SAFE,
+    "operator.session.revoke_all": _SAFE,
+    "trading.bracket.pause": _SAFE,
+    "trading.bracket.reject": _SAFE,
+    "trading.bracket.stop": _SAFE,
+    "trading.dca.pause": _SAFE,
+    "trading.dca.reject": _SAFE,
+    "trading.dca.stop": _SAFE,
+    "trading.orders.reject": _SAFE,
+    "trading.trigger.pause": _SAFE,
+    "trading.trigger.reject": _SAFE,
+    "trading.trigger.stop": _SAFE,
+    "wallet.lock": _SAFE,
+    "flows.create": _WORKSPACE,
+    "flows.delete": _WORKSPACE,
+    "flows.import_png": _WORKSPACE,
+    "flows.restore": _WORKSPACE,
+    "flows.run": _WORKSPACE,
+    "flows.save": _WORKSPACE,
+    "flows.stop": _WORKSPACE,
+    "flows.upload": _WORKSPACE,
+}
 
 
 def _operator_only_methods() -> set[str]:
@@ -798,17 +847,16 @@ def _operator_only_methods() -> set[str]:
 def test_operator_only_methods_are_signed_for_a_browser_session() -> None:
     """What an agent may never call, a browser session may call only with a signature.
 
-    The browser table arrives with signed requests; until then this pins what
-    the scan finds, so the rule is enforced the day the table exists.
+    The exceptions are named one by one, each with why
+    (``_UNSIGNED_OPERATOR_METHODS``); a new operator-only method is signed
+    for a browser until somebody argues otherwise there.
     """
     operator_only = _operator_only_methods()
     assert {"wallet.export", "wallet.unlock", "trading.orders.approve"} <= operator_only
     assert operator_only <= set(get_dispatcher().methods())
-    table = DEVICE_METHOD_CLASSES.get("device_session")
-    if table is None:
-        return
+    table = DEVICE_METHOD_CLASSES["device_session"]
     unsigned = {m for m in operator_only if table.get(m) not in {"signed", "refused"}}
-    assert unsigned <= set(_UNSIGNED_OPERATOR_METHODS)
+    assert unsigned == set(_UNSIGNED_OPERATOR_METHODS)
 
 
 def test_a_device_is_the_operator_origin_a_remote_token_was() -> None:

@@ -1108,6 +1108,7 @@ async def _handshake(
         devices_required,
         get_device_registry,
         is_local_request,
+        presented_device_cookie,
     )
 
     # With paired devices required, the challenge names this gateway: a device
@@ -1287,7 +1288,7 @@ async def _handshake(
     # A paired device: its key signed this connection's challenge. Read only
     # when devices are required; a connection from another machine that
     # proves none is refused (the gateway token alone is no longer the
-    # operator's, on any surface). A device *session* is not taken here: it
+    # operator's, on any surface). The session header is not taken here: it
     # exists for HTTP, which cannot answer a challenge, and a socket can. A
     # copied session would otherwise be the device's key for as long as it
     # lives, on the one surface that reaches the vault.
@@ -1297,6 +1298,15 @@ async def _handshake(
     if need_device:
         device = devices.verify_connect(auth_params.get("device"), nonce)
         device_signed = device is not None
+        if device is None:
+            # A browser's passkey cannot answer this challenge: it signed in
+            # over HTTP (a WebAuthn assertion) and holds the session as an
+            # HttpOnly cookie no script can read or copy. That cookie, on an
+            # upgrade request from one of this gateway's own origins, is the
+            # one session a socket takes, and only for a passkey device.
+            by_cookie = devices.resolve_session(presented_device_cookie(ws.headers, config))
+            if by_cookie is not None and by_cookie[0].key_format == "webauthn":
+                device = by_cookie
         alert = devices.take_alert()
         if alert is not None:
             await _registry.broadcast_control("trading.integrity.alert", alert)
