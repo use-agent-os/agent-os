@@ -254,9 +254,11 @@ also set `[tls] certfile` and `keyfile`.
 
 ## Paired Devices
 
-> A browser cannot be paired yet. With `required`, the web console opened from
-> another machine (a phone included) is refused; the desktop app and the CLI
-> on a paired machine work. Pair your machines **before** you turn it on.
+> Pair your machines **before** you turn it on. A browser pairs with a passkey
+> and needs the console served over https at `[gateway] public_origin`; see
+> [Pairing a browser](#pairing-a-browser). From a browser, the calls that need
+> a [signed request](#signed-requests) are refused for now: a phone can read,
+> chat and steer running work, but cannot approve an order or save settings.
 
 ```toml
 [auth.devices]
@@ -387,6 +389,52 @@ five minutes with nothing said. Any other `agentos` command from an unpaired
 machine fails with `DEVICE_NOT_PAIRED` and the two commands to run; the same
 error says so when the machine was paired and has been revoked since.
 
+### Pairing a browser
+
+A browser (a phone's included) pairs with a passkey: a WebAuthn credential the
+browser makes for this gateway, held by the device's secure hardware and
+unlocked with Face ID, Touch ID, a fingerprint or the screen lock.
+
+It needs `[gateway] public_origin` set to the **https** address the console is
+opened at (Tailscale Serve gives you one). The passkey belongs to that host
+name: change the address and the browsers must pair again. Without an https
+`public_origin` the pairing routes answer `409 devices.web_unavailable`.
+
+1. Mint a code as above (`agentos devices pair`, or Settings › Security in the
+   desktop app).
+2. Open the console on the phone, enter the gateway token, then the code on
+   the **Pair this browser** screen. The browser asks to create a passkey.
+3. Sign in with that passkey. The gateway answers with a session cookie
+   (`__Host-agentos-device`: `HttpOnly`, `Secure`, `SameSite=Strict`), which
+   the browser sends with the WebSocket handshake and every `/api/` request.
+
+The name you gave the code (`agentos devices pair --label`) is the browser's
+name in the list; the browser names itself only when you gave none. A passkey
+that cannot be paired is refused without spending the code, so the same code
+still works for the next try within its two minutes: `devices.already_paired`
+(this passkey, or another key under the same credential id, is paired
+already; revoke it first), `devices.full`, `devices.vault_locked`,
+`devices.key_format` (not a P-256 passkey).
+
+A WebSocket takes a session only this way: the cookie of a passkey device, on
+a handshake from the gateway's own origin. The session header a desktop app
+or the CLI uses for HTTP is not accepted on a socket, in a cookie or
+otherwise; those prove their key in the handshake instead.
+
+The session ends like any device session (12 hours idle, 7 days, a gateway
+restart, revocation), and then the console asks for the passkey again.
+Settings › Gateway lists the paired devices, revokes one, and signs this
+browser out. A passkey that syncs to your other devices (iCloud Keychain,
+Google Password Manager) is listed as *Passkey (synced)*: it is as strong as
+the account that syncs it.
+
+The cookie is accepted only on a request whose `Origin` is the gateway's
+`public_origin` (or, with no `Origin`, one the browser marks
+`Sec-Fetch-Site: same-origin`), so another site cannot ride it. If the
+console says the browser did not send the device session, open it at the
+gateway's own https address rather than inside another app's embedded view,
+and allow its cookies.
+
 `agentos devices list` shows the paired devices. A paired device can revoke
 another one (`agentos devices revoke`), and can mint a pairing code when it
 signs the request: `agentos devices pair` from a paired machine does that and
@@ -402,6 +450,19 @@ itself signed by the device key: minting a pairing code, approving an order,
 approving, resuming or changing a DCA mandate, approving or resuming a trigger
 or a bracket, exporting a wallet key, and turning `[auth.devices] mode` back
 to `off`. Unsigned, these are refused with `device.signature_required`.
+
+A paired browser is asked for more: every trading and wallet write, and every
+change to settings, secrets, agents, skills and schedules. Passkey-signed
+requests are not accepted yet, so from a browser these calls are refused with
+the same code; use the desktop app or the CLI for them.
+
+The same holds over HTTP. A browser session cannot raise a chat's permission
+mode (`POST /api/elevated-mode` to anything but `default` answers `403
+device.signature_required`; lowering it is allowed), cannot ask for a raised
+turn with a `permissionMode` or `elevated` hint on `chat.send` (the hint is
+ignored and the turn runs at the session's own mode), and cannot run a tool
+outside a turn (`POST /api/v1/tools/invoke` answers `403`). Reading, chatting,
+uploads and downloads work on the session alone.
 
 The device asks for a nonce (`devices.challenge`), signs a statement naming
 the gateway, itself, the method, the hash of the exact params and that nonce,

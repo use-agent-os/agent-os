@@ -23,6 +23,7 @@ from agentos.gateway.approval_queue import get_approval_queue
 from agentos.gateway.auth_rate_limit import AuthGuard
 from agentos.gateway.config import GatewayConfig
 from agentos.gateway.control_ui import create_control_ui_routes
+from agentos.gateway.http_devices import device_pairing_routes
 from agentos.gateway.middleware import (
     AuthMiddleware,
     ErrorHandlingMiddleware,
@@ -30,6 +31,7 @@ from agentos.gateway.middleware import (
     LoopbackOriginMiddleware,
     RateLimitMiddleware,
     SecurityHeadersMiddleware,
+    request_client_ip,
 )
 from agentos.gateway.protocol import ErrorCode, error_category
 from agentos.gateway.readiness import readiness_payload, startup_payload
@@ -282,9 +284,9 @@ def create_gateway_app(
             # WebSocket handshake: nothing first-party sends it over HTTP, and
             # an agent's in-process HTTP tool could (gateway.agent_surface).
             from agentos.gateway.devices import (
-                DEVICE_SESSION_HEADER,
                 devices_required,
                 get_device_registry,
+                presented_device_session,
             )
 
             # The middleware has already refused a remote request without a
@@ -293,7 +295,9 @@ def create_gateway_app(
             # the device table.
             need_device = devices_required(config)
             device = (
-                get_device_registry().resolve_session(request.headers.get(DEVICE_SESSION_HEADER))
+                get_device_registry().resolve_session(
+                    presented_device_session(request.headers, config)
+                )
                 if need_device and request is not None
                 else None
             )
@@ -530,6 +534,16 @@ def create_gateway_app(
                     {"error": "mode must be off, on, bypass, or full"},
                     status_code=400,
                 )
+        if mode is not None:
+            # A browser's passkey session raises nothing by itself: the mode
+            # turns approvals off, and each approval takes its signature.
+            from agentos.gateway.rpc.device_classes import http_route_refusal
+
+            refusal = http_route_refusal("/api/elevated-mode", ctx.access.operator_via)
+            if refusal is not None:
+                return JSONResponse(
+                    {"error": refusal, "code": "device.signature_required"}, status_code=403
+                )
         queue = get_approval_queue()
         try:
             queue.set_elevated_mode(session_key, mode)
@@ -655,6 +669,12 @@ def create_gateway_app(
         Route("/api/approvals/resolve", api_approvals_resolve, methods=["POST"]),
         Route("/api/elevated-mode", api_elevated_mode, methods=["POST"]),
         Route("/api/v1/rpc", api_rpc, methods=["POST"]),
+        *device_pairing_routes(
+            config,
+            auth_guard,
+            client_ip=lambda request: request_client_ip(request, config),
+            is_agent=_http_peer_is_agent_process,
+        ),
         WebSocketRoute("/ws", ws_endpoint),
     ]
 

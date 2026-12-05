@@ -67,6 +67,8 @@ export const REQUIRED_METHODS: readonly string[] = [
   'cron.subscribe',
   'cron.unsubscribe',
   'cron.update',
+  'devices.list',
+  'devices.revoke',
   'doctor.status',
   'env.import',
   'env.list',

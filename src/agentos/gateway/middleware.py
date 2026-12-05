@@ -39,6 +39,18 @@ _PUBLIC_PATHS = frozenset({"/health", "/healthz", "/ready", "/readyz", "/startup
 # inbound webhooks take the separate ``[hooks] token`` (never the gateway token).
 _SELF_AUTHENTICATED_PREFIXES: tuple[str, ...] = ("/api/v1/artifacts/download/", "/api/v1/hooks/")
 
+# The routes a browser pairs and signs in through (``gateway.http_devices``):
+# past the gateway token like everything else, and exempt from the paired-device
+# gate, since they are how a device session comes to exist.
+_DEVICE_PAIRING_PATHS = frozenset(
+    {
+        "/api/v1/devices/enroll/complete",
+        "/api/v1/devices/session/begin",
+        "/api/v1/devices/session/complete",
+        "/api/v1/devices/session/end",
+    }
+)
+
 # The RPC/API surface the cross-origin guard exists to protect. A UI base_path
 # that overlaps this must NOT be trusted as an exemption prefix.
 _API_PREFIX = "/api"
@@ -363,7 +375,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
         With ``[auth.devices] mode = "required"``, a request under ``/api``
         (the root API and the Control UI's own ``{base_path}/api``) that did
         not come from this machine (``devices.is_local_request``) must carry
-        a live device session, whatever the auth mode let through above: the
+        a live device session (the header, or a browser's cookie from one of
+        this gateway's own origins), whatever the auth mode let through above: the
         gateway token is still needed, and is no longer enough. This covers
         the routes that reach an RPC and the ones that never do (uploads,
         artifacts, attachments, audio, ``/api/elevated-mode``) alike.
@@ -374,13 +387,18 @@ class AuthMiddleware(BaseHTTPMiddleware):
         ``/api`` and keep the admission they had.
         """
         from agentos.gateway.devices import (
-            DEVICE_SESSION_HEADER,
             devices_required,
             get_device_registry,
             is_local_request,
+            presented_device_session,
         )
 
         path = request.url.path
+        # Where a browser pairs its passkey and trades an assertion for the
+        # session: by definition before it has one. The gateway token got it
+        # here; each route checks the rest itself (``http_devices``).
+        if path in _DEVICE_PAIRING_PATHS:
+            return await call_next(request)  # type: ignore[no-any-return]
         gated = _is_under(_API_PREFIX, path) or (
             self._ui_prefix is not None and _is_under(self._ui_prefix + _API_PREFIX, path)
         )
@@ -390,7 +408,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if is_local_request(peer_ip, request.headers):
             return await call_next(request)  # type: ignore[no-any-return]
         registry = get_device_registry()
-        if registry.resolve_session(request.headers.get(DEVICE_SESSION_HEADER)) is None:
+        # The session header, or a browser's cookie when the request says it
+        # comes from one of this gateway's own pages (``cookie_request_allowed``).
+        presented = presented_device_session(request.headers, self._config)
+        if registry.resolve_session(presented) is None:
             return JSONResponse(
                 {
                     "error": "This gateway only accepts paired devices from another machine",
