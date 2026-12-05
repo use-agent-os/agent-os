@@ -213,6 +213,11 @@ export interface LpPlan {
   createdAtBlock?: number
 }
 
+/** What approving a proposed mandate, trigger or bracket binds to. */
+export interface StandingApproval {
+  digest: string
+}
+
 /**
  * What approving a parked order releases (the engine's `approval` block).
  * `digest` must be echoed as `approvalDigest` on `trading.orders.approve`: a
@@ -354,6 +359,8 @@ export interface MandateRun {
  */
 export interface Mandate {
   id: string
+  /** While it is proposed: the digest of its terms, echoed on approve. Null once decided. */
+  approval?: StandingApproval | null
   name: string
   status: MandateStatus
   statusReason: string | null
@@ -482,6 +489,8 @@ export interface TriggerFire {
  */
 export interface Trigger {
   id: string
+  /** While it is proposed: the digest of its terms, echoed on approve. Null once decided. */
+  approval?: StandingApproval | null
   name: string
   kind: TriggerKind
   status: TriggerStatus
@@ -603,6 +612,8 @@ export type BracketKind = 'sell' | 'alert'
  */
 export interface Bracket {
   id: string
+  /** While it is proposed: the digest of its terms, echoed on approve. Null once decided. */
+  approval?: StandingApproval | null
   name: string
   kind: BracketKind
   status: TriggerStatus

@@ -1,11 +1,12 @@
 """A harness in a managed worktree follows the turn's permission mode.
 
 ``[acp].owner_worktree_mode`` is unset by default. For a chain the owner
-started, the mode of a managed-worktree harness is then derived from the
-turn's own ``permissions.mode`` when it is read (``policy.derived_worktree_mode``):
-Ask keeps ``[acp].permission_mode`` (the prompts come to the owner), Auto and
-Bypass are ``approve-all``. Nothing derived is written to the config file, and
-an explicit ``[acp]`` value always wins.
+started, the mode of a harness in a managed worktree or an ``[acp].allowed_cwds``
+directory is then derived from the turn's own ``permissions.mode`` when it is
+read (``policy.derived_worktree_mode``): Ask keeps ``[acp].permission_mode`` (the
+prompts come to the owner), Auto is ``auto`` (only a command that cannot be taken
+back is asked about), Bypass is ``approve-all``. Nothing derived is written to
+the config file, and an explicit ``[acp]`` value always wins.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import pytest
 
 from agentos.acp.policy import (
     configured_permission_mode,
+    cwd_in_allowed_cwds,
     derived_worktree_mode,
     effective_permission_mode,
     follows_turn_mode,
@@ -35,16 +37,84 @@ from agentos.tools.types import CallerKind, InteractionMode, ToolAuthority, Tool
 
 @pytest.mark.parametrize(
     ("turn_mode", "expected"),
-    [("ask", "ask"), ("auto", "approve-all"), ("bypass", "approve-all"), (None, "approve-all")],
+    [("ask", "ask"), ("auto", "auto"), ("bypass", "approve-all"), (None, "approve-all")],
 )
-def test_an_unset_worktree_mode_follows_the_turn(turn_mode: str | None, expected: str) -> None:
+@pytest.mark.parametrize("place", ["owner_worktree", "owner_allowed_cwd"])
+def test_an_unset_worktree_mode_follows_the_turn(
+    turn_mode: str | None, expected: str, place: str
+) -> None:
     config = AcpConfig()
     assert config.owner_worktree_mode is None and follows_turn_mode(config)
+    where: dict[str, Any] = {place: True}
 
-    mode = configured_permission_mode(config, "main", owner_worktree=True, turn_mode=turn_mode)
+    mode = configured_permission_mode(config, "main", turn_mode=turn_mode, **where)
 
     assert mode == expected
-    assert effective_permission_mode(config, owner_worktree=True, turn_mode=turn_mode) == expected
+    assert effective_permission_mode(config, turn_mode=turn_mode, **where) == expected
+    assert (
+        turn_permission_mode(
+            config, saved="approve-all", owner_agent="main", turn_mode=turn_mode, **where
+        )
+        == expected
+    )
+
+
+@pytest.mark.parametrize(
+    ("gateway", "turn_mode", "expected"),
+    [
+        ("approve-all", "auto", "approve-all"),
+        ("auto", "auto", "auto"),
+        ("auto", "ask", "auto"),
+        ("auto", "bypass", "approve-all"),
+        ("approve-reads", "auto", "auto"),
+    ],
+)
+def test_following_the_turn_never_makes_a_harness_stricter_than_the_gateway_mode(
+    gateway: str, turn_mode: str, expected: str
+) -> None:
+    config = AcpConfig(permission_mode=gateway)  # type: ignore[arg-type]
+    for where in ({"owner_worktree": True}, {"owner_allowed_cwd": True}):
+        assert configured_permission_mode(config, "main", turn_mode=turn_mode, **where) == expected
+
+
+def test_an_owner_worktree_mode_of_your_own_leaves_allowed_cwds_on_the_gateway_mode() -> None:
+    """The key is about managed worktrees: set, it is what it always was."""
+    for value in ("approve-all", "ask", "approve-reads"):
+        config = AcpConfig(owner_worktree_mode=value)  # type: ignore[arg-type]
+        for turn_mode in ("ask", "auto", "bypass", None):
+            assert (
+                configured_permission_mode(
+                    config, "main", owner_allowed_cwd=True, turn_mode=turn_mode
+                )
+                == "ask"
+            )
+
+
+def test_an_agents_entry_wins_in_an_allowed_cwd_too() -> None:
+    config = AcpConfig(agent_permission_modes={"main": "approve-reads", "dev": "auto"})
+    for turn_mode in ("ask", "auto", "bypass", None):
+        assert (
+            configured_permission_mode(config, "main", owner_allowed_cwd=True, turn_mode=turn_mode)
+            == "approve-reads"
+        )
+        assert configured_permission_mode(config, "dev", turn_mode=turn_mode) == "auto"
+
+
+def test_a_directory_counts_only_while_it_is_on_the_list(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    (project / "src").mkdir(parents=True)
+    (tmp_path / "project-two").mkdir()
+    (tmp_path / "link").symlink_to(project, target_is_directory=True)
+    config = AcpConfig(allowed_cwds=[str(project)])
+
+    assert cwd_in_allowed_cwds(config, str(project))
+    assert cwd_in_allowed_cwds(config, project / "src")
+    assert cwd_in_allowed_cwds(config, tmp_path / "link" / "src")
+    assert not cwd_in_allowed_cwds(config, tmp_path)
+    assert not cwd_in_allowed_cwds(config, tmp_path / "project-two")  # a prefix, not inside
+    assert not cwd_in_allowed_cwds(config, project / ".." / "project-two")
+    assert not cwd_in_allowed_cwds(config, None) and not cwd_in_allowed_cwds(config, " ")
+    assert not cwd_in_allowed_cwds(AcpConfig(), str(project))
 
 
 def test_under_ask_the_worktree_follows_the_gateway_wide_mode() -> None:
@@ -59,10 +129,10 @@ def test_under_ask_the_worktree_follows_the_gateway_wide_mode() -> None:
 
 
 @pytest.mark.parametrize("turn_mode", ["ask", "auto", "bypass", None])
-def test_the_turn_mode_never_changes_a_harness_outside_a_managed_worktree(
+def test_the_turn_mode_never_changes_a_harness_in_the_live_workspace(
     turn_mode: str | None,
 ) -> None:
-    """Live workspace and ``allowed_cwds``: ``[acp].permission_mode``, Bypass included."""
+    """Not a worktree, not ``allowed_cwds``: ``[acp].permission_mode``, Bypass included."""
     config = AcpConfig()
     assert configured_permission_mode(config, "main", turn_mode=turn_mode) == "ask"
     assert effective_permission_mode(config, turn_mode=turn_mode) == "ask"
@@ -180,8 +250,7 @@ def test_saving_the_config_does_not_write_a_worktree_mode(tmp_path: Path) -> Non
     again = GatewayConfig.load_from_toml(path)
     assert follows_turn_mode(again.acp)
     assert (
-        configured_permission_mode(again.acp, "main", owner_worktree=True, turn_mode="ask")
-        == "ask"
+        configured_permission_mode(again.acp, "main", owner_worktree=True, turn_mode="ask") == "ask"
     )
 
 

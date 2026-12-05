@@ -653,20 +653,52 @@ async def test_your_harness_in_a_managed_worktree_runs_approve_all(ops: Ops) -> 
         team = ok(await _spawn_harness(worktree=True))
 
     for spawned in (own, team):
-        assert spawned["permission_mode"] == "approve-all"
+        # The console runs at Auto, so the session does too; the row keeps the
+        # loosest mode and each turn reads its own (``_turn_mode`` passes none).
+        assert spawned["permission_mode"] == "auto"
         assert await _turn_mode(ops, spawned) == "approve-all"
 
 
-async def test_your_harness_in_the_live_workspace_or_an_allowed_cwd_still_asks(ops: Ops) -> None:
+async def test_your_harness_in_the_live_workspace_still_asks(ops: Ops) -> None:
     _git_project(ops)
 
     with acting(console(ops)):
         live = ok(await _spawn_harness())
-        allowed = ok(await _spawn_harness(cwd=str(ops.repo)))
 
-    for spawned in (live, allowed):
-        assert spawned["permission_mode"] == "ask"
-        assert await _turn_mode(ops, spawned) == "ask"
+    assert live["permission_mode"] == "ask"
+    assert await _turn_mode(ops, live) == "ask"
+
+
+async def test_your_harness_in_an_allowed_cwd_follows_your_mode(ops: Ops) -> None:
+    """A directory you listed in ``[acp].allowed_cwds`` is yours to work in, as a worktree is."""
+    _git_project(ops)
+    manager = ops.rig.manager
+
+    with acting(console(ops)):  # the console runs at Auto
+        spawned = ok(await _spawn_harness(cwd=str(ops.repo)))
+    assert spawned["permission_mode"] == "auto"
+    row = await ops.rig.sessions.get_session(spawned["session_key"])
+    origin = dict(row.origin)
+    key = spawned["session_key"]
+
+    def turn(turn_mode: str | None, *, owner_rooted: bool = True) -> str | None:
+        return manager.turn_permission_mode(
+            key, origin, owner_rooted=owner_rooted, turn_mode=turn_mode
+        )
+
+    assert turn("auto") == "auto"
+    assert turn("bypass") == "approve-all"
+    assert turn("ask") == "ask"
+    # A turn anyone else queued on the row is held to [acp].permission_mode.
+    assert turn("auto", owner_rooted=False) == "ask"
+
+    # Off the list, or with an [acp].owner_worktree_mode of your own: the
+    # gateway-wide mode again, on the session's next turn.
+    ops.rig.config.acp.allowed_cwds = []
+    assert turn("auto") == "ask"
+    ops.rig.config.acp.allowed_cwds = [str(ops.repo)]
+    ops.rig.config.acp.owner_worktree_mode = "approve-all"
+    assert turn("auto") == "ask"
 
 
 @pytest.mark.parametrize(
@@ -777,8 +809,8 @@ async def test_a_turn_anyone_else_sends_to_your_worktree_harness_asks(
         spawned = ok(await _spawn_harness(worktree=True))
     key = spawned["session_key"]
     await ops.rig.task_runtime.wait(spawned["task_id"], timeout=5)
-    # Your spawn and its turn: nobody is asked.
-    assert bound and set(bound) == {"approve-all"}
+    # Your spawn and its turn, at Auto: nobody is asked about an edit.
+    assert bound and set(bound) == {"auto"}
     row = await ops.rig.sessions.get_session(key)
     assert row.origin["managed_worktree"] is True and row.origin["owner_root"]
 
@@ -793,7 +825,7 @@ async def test_a_turn_anyone_else_sends_to_your_worktree_harness_asks(
     # Your own follow-up is not asked; whoever comes after it is, again.
     del bound[:]
     await _yours()
-    assert bound and set(bound) == {"approve-all"}
+    assert bound and set(bound) == {"auto"}
     del bound[:]
     await _rpc_send(ops, key, agent=agent)
     assert bound == ["ask"]
@@ -818,7 +850,7 @@ async def test_only_a_worktree_the_gateway_recorded_runs_approve_all(ops: Ops) -
 
         for cwd in (recorded, recorded / "src"):
             again = ok(await _spawn_harness(cwd=str(cwd)))
-            assert again["permission_mode"] == "approve-all", cwd
+            assert again["permission_mode"] == "auto", cwd
             assert await _turn_mode(ops, again) == "approve-all"
 
 

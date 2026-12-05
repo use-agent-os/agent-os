@@ -261,7 +261,9 @@ def create_gateway_app(
         access = (
             resolve_http_auth(config, request)
             if request is not None
-            else resolve_auth(config, auth_params={}, client_kind="control", peer_ip=None)
+            else resolve_auth(
+                config, auth_params={}, client_kind="control", peer_ip=None, transport=None
+            )
         )
         if access is None:
             access = denied_access()

@@ -81,6 +81,8 @@ the command line:
   `twine upload`, `gem push`.
 - **Sending funds from a command line:** `cast send`, `solana transfer`,
   `bitcoin-cli send…`.
+- **A command too long to read:** over 16,000 characters. It is asked about
+  without being checked against the list.
 - **Anything on a warnlist you wrote** (`AGENTOS_SAFE_BIN_WARN`). The built-in
   warnlist does not add to this list for your own turns: the entries above
   cover what it names, without its false alarms (`docker run --rm`, a commit
@@ -350,8 +352,8 @@ backed up first (`config.toml.backup.<timestamp>`), then rewritten:
   removed. Those releases wrote them into every saved config as defaults. Your
   direct message then follows `mode`, never above `auto`, which is what the
   old `on` did (it asked only about warned commands; kept, it would read as
-  Ask and ask about every change). A worktree harness follows the turn's mode,
-  the same as `approve-all` under Auto and Bypass. The file's `version` is set
+  Ask and ask about every change). A worktree harness follows the turn's mode:
+  `auto` under Auto, `approve-all` under Bypass. The file's `version` is set
   to the running release, so the same value set again later is kept.
 
 Any other value, and anything in a file saved by 2026.12.5 or later, is your
@@ -718,19 +720,23 @@ How a harness prompt is answered depends on `[acp].permission_mode`:
 | --- | --- |
 | `ask` (default) | Every prompt waits in the approval queue for up to `[acp].approval_timeout_s` (default 900 s); no answer rejects it. |
 | `approve-reads` | Reads, searches, fetches and thinking are allowed without asking; anything else is asked as above. |
+| `auto` | Everything is allowed without asking, except a command that cannot be taken back ([what Auto asks about](#what-auto-asks-about)) and the harness changing its own session mode: those are asked as above, or rejected when nobody can answer. |
 | `approve-all` | Everything is allowed without asking. |
 | `deny-all` | Everything is rejected without asking. |
 
 A harness has its own shell and file tools, so the table under
 [Permission Modes](#permission-modes) does not decide its calls one by one;
-`[acp]` does. One case follows your permission mode: a harness working in a
-managed git worktree for a chain you started yourself, with
-`[acp].owner_worktree_mode` unset (the default), is `approve-all` when that
-turn runs at Auto or Bypass and runs under `[acp].permission_mode` (your
-prompts) when it runs at Ask. That is read from the turn each time and never
-saved, and a value you set in `[acp]` always wins. A harness in the live
-workspace or an `allowed_cwds` directory keeps `[acp].permission_mode` under
-every mode, Bypass included ([ACP agents](acp-agents.md#permission-modes)).
+`[acp]` does. A harness of a chain you started yourself follows your permission
+mode when it works in a managed git worktree or in a directory you listed in
+`[acp].allowed_cwds`, with `[acp].owner_worktree_mode` unset (the default): at
+Auto it is `auto` (it edits and runs commands, and a command that cannot be
+taken back comes to you, as with the turn's own shell), at Bypass it is
+`approve-all`, and at Ask it runs under `[acp].permission_mode` (your prompts).
+That is read from the turn each time and never saved, and a value you set in
+`[acp]` always wins. A harness in the live workspace keeps
+`[acp].permission_mode` under every mode, Bypass included, and so does every
+harness of a chain you did not start
+([ACP agents](acp-agents.md#permission-modes)).
 
 A spawn may pick a stricter mode than the configured one, never a looser one.
 When nobody can answer (an unattended cron run, or a chat that is not

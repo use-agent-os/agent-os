@@ -314,9 +314,19 @@ Trading** pane has a *Test key* button (`trading.probe`).
   RPC responses (other than `wallet.export` and `wallet.exportBatch`), or
   the ledger. `wallet.exportBatch` serves only a batch `wallet.createBatch`
   made in the last 15 minutes, only while the vault is unlocked, and only
-  with the vault password or `touchId: true` — the desktop sends that after
-  its own Touch ID prompt, the same renderer-side gate that stands in front
-  of every vault write. An empty password is refused, not read as either.
+  with the vault password. `touchId: true` stands in for the password only
+  from the desktop app that started this gateway (its spawn secret), which
+  sends it after its own Touch ID prompt, the same renderer-side gate that
+  stands in front of every vault write; any other client, a desktop
+  connected to an external gateway included, gets `wallet.password_required`
+  and sends the password. An empty password is refused, not read as either.
+- A vault password or private key is not accepted over a connection the
+  network can read: `wallet.setup`, `unlock`, `setUnlockMode`,
+  `changePassword`, `import`, `importBatch`, `export`, `exportBatch`,
+  `remove` and `removeBatch` are refused with `wallet.insecure_transport`
+  unless the client reaches the gateway through loopback, its own TLS, a
+  declared trusted proxy or the tailnet bind. See
+  [Remote access](../remote-access.md#token-on-a-lan-or-public-bind).
 - The engine reads a private key in one place, and only for a signature
   someone's authority stands behind: your approval of that order, your
   approval of the mandate or trigger that made it, the agent's guardrail

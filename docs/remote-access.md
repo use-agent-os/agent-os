@@ -23,7 +23,8 @@ Whatever you choose, run `agentos doctor` afterwards: it reports the risky
 combinations (`gateway.bind_no_auth`, `gateway.allowed_origins_wildcard`,
 `gateway.cors_wildcard_with_credentials`, `gateway.trusted_proxy_unset`,
 `gateway.auth_rate_limit_off`,
-`gateway.rate_limit_loopback_exempt_behind_proxy`, `gateway.token_short`)
+`gateway.rate_limit_loopback_exempt_behind_proxy`, `gateway.token_short`,
+`gateway.wallet_secrets_plaintext`)
 with the command that fixes each. It finds the token on its own
 (`AGENTOS_GATEWAY_TOKEN`, then `auth.token` in the config, or `--token`), and
 when no gateway answers it checks the config file instead.
@@ -220,6 +221,23 @@ from the gateway's own localhost, and from declared origins; anything else is
 refused before auth. To open it under a DNS name, declare that origin:
 `agentos config set gateway.public_origin https://agent.example.com --config
 ~/.agentos/config.toml`. See [Gateway → Browser origins](gateway.md#browser-origins).
+
+A bind beyond loopback without TLS carries everything in the clear, so the
+gateway refuses the wallet commands that send a vault password or a private
+key over it (`wallet.insecure_transport`): setup, unlock, unlock mode, change
+password, import, export and remove. Balances, chat and trading are not
+affected. To manage the vault from another machine, use a transport that
+encrypts: `--bind-mode tailnet` (WireGuard), [Tailscale Serve](#tailscale-serve)
+or an [SSH tunnel](#ssh-tunnel) (the gateway sees a loopback peer), a declared
+trusted proxy, or the gateway's own `[tls]`. `agentos doctor` reports a plain
+bind as `gateway.wallet_secrets_plaintext`.
+
+The gateway judges only its own socket. Naming a proxy in `auth.trusted_proxy`
+is your statement that the hop from that proxy to the gateway is private (the
+same host, a container network); it is not checked. Likewise a proxy on the
+gateway host reaches it from loopback whatever it accepted from the network:
+if it takes plain HTTP from clients, the vault password crosses that hop in
+the clear. Terminate TLS at the proxy.
 
 A token is generated at startup when none is set. Clients send it as
 `Authorization: Bearer <token>` (HTTP) or in the WebSocket `connect`

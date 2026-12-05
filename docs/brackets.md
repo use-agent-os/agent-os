@@ -310,7 +310,7 @@ Owner-only (`@_operator_only`):
 
 | method | params | returns |
 |---|---|---|
-| `trading.bracket.approve` | `bracketId` | payload (now `armed`) |
+| `trading.bracket.approve` | `bracketId`, `approvalDigest?` | payload (now `armed`). `approvalDigest` (optional): the `approval.digest` the proposal was shown with; when it no longer matches the terms, the approve is refused with `trading.approval_changed` |
 | `trading.bracket.reject` | `bracketId`, `reason?` | payload |
 | `trading.bracket.pause` / `resume` / `stop` | `bracketId`, `reason?` (stop) | payload |
 | `trading.bracket.fire` | `bracketId`, `leg?` (`tp` / `sl`), `wait?` | payload + `fire` |

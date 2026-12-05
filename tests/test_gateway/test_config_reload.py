@@ -125,6 +125,24 @@ class TestReloadFromDisk:
         assert running.port == 18804
         assert "port" not in result.changed_paths
 
+    def test_a_tailnet_bind_stays_a_tailnet_listener(self, tmp_path: Path) -> None:
+        """``bind = "tailnet"`` resolves ``host`` at boot; the file keeps its own.
+
+        Admission reads ``config.host`` to recognise the tailnet listener
+        (``auth.transport_is_private``). A reload that fell back to the
+        file's loopback host would refuse every vault command from then on.
+        """
+        from agentos.gateway.auth import transport_is_private
+
+        path, running = _running(tmp_path)
+        set_runtime_overrides({"port": None, "host": None, "debug": None})
+        running.host = "100.101.102.103"  # what the tailnet bind resolved at boot
+        _edit(path, gateway={"bind": "tailnet"}, trading={"daily_cap_usd": 75.0})
+        ctx = _ctx(running)
+        reload_config_from_disk(ctx)
+        assert ctx.config.host == "100.101.102.103"
+        assert transport_is_private(ctx.config, peer_ip="100.70.1.2", server_host="100.101.102.103")
+
     def test_runtime_only_secret_survives(self, tmp_path: Path) -> None:
         path, running = _running(tmp_path)
         running.auth = running.auth.model_copy(update={"mode": "token", "token": "boot-token"})

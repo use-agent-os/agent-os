@@ -8,6 +8,7 @@ token is reduced to its length.
 
 from __future__ import annotations
 
+import ipaddress
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -39,6 +40,13 @@ def effective_config_path(config: Any) -> str:
     return str(default_agentos_home() / "config.toml")
 
 
+def _is_tailnet_address(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host) in ipaddress.ip_network("100.64.0.0/10")
+    except ValueError:
+        return False
+
+
 def gateway_security_payload(config: Any) -> dict[str, Any]:
     auth = getattr(config, "auth", None)
     rate_limit = getattr(auth, "rate_limit", None)
@@ -63,6 +71,11 @@ def gateway_security_payload(config: Any) -> dict[str, Any]:
         "corsAllowedOrigins": list(getattr(cors, "allowed_origins", []) or []),
         "corsAllowCredentials": bool(getattr(cors, "allow_credentials", False)),
         "configPath": effective_config_path(config),
+        "tlsEnabled": bool(
+            getattr(getattr(config, "tls", None), "keyfile", "")
+            and getattr(getattr(config, "tls", None), "certfile", "")
+        ),
+        "tailnetBind": _is_tailnet_address(host),
     }
 
 
