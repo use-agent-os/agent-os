@@ -553,10 +553,15 @@ def create_gateway_app(
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
         resolved_pending = 0
-        if mode == "full":
+        if mode == "full" and ctx.access.operator_via != "device_session":
             # Bypass answers what is waiting. Auto does not: what it still asks
             # about (a command that cannot be undone, a protected file) is
             # exactly what is waiting.
+            #
+            # Not for a browser's passkey session, even on a gateway whose own
+            # mode is Bypass: answering what waits is approving each of them,
+            # which that session signs one by one (exec.approval.resolve), and
+            # this route takes no signature. The mode is set; what waits, waits.
             resolved_pending = queue.resolve_pending_for_session(
                 session_key,
                 approved=True,

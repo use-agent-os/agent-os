@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { describeRequest, isApproval, SECRET_PARAM_NAMES } from './sign-terms'
+import { describeRequest, exactNumber, isApproval, SECRET_PARAM_NAMES } from './sign-terms'
 
 // The cases live with the desktop's main process, which reads the same file
 // (`desktop/src/main/request-signing.test.ts`). Here: what the web console
@@ -16,6 +16,29 @@ describe('sign-terms', () => {
     expect(source).not.toMatch(/\brequire\(/)
     for (const global of ['window', 'document', 'crypto', 'process', 'Buffer'])
       expect(source, global).not.toMatch(new RegExp(`\\b${global}\\.`))
+  })
+
+  it('prints a number exactly: plain decimal, no exponent, no rounding', () => {
+    const cases: [number, string][] = [
+      [0, '0'],
+      [2500, '2,500'],
+      [1234567.5, '1,234,567.5'],
+      [0.0149, '0.0149'],
+      [0.0051, '0.0051'],
+      [0.00001234, '0.00001234'],
+      [1e-7, '0.0000001'],
+      [1.5e-9, '0.0000000015'],
+      [0.1 + 0.2, '0.30000000000000004'],
+      [49.99999999, '49.99999999'],
+      [1e21, '1,000,000,000,000,000,000,000'],
+      [1.25e22, '12,500,000,000,000,000,000,000'],
+      [-0.5, '-0.5'],
+    ]
+    for (const [value, shown] of cases) {
+      expect(exactNumber(value), String(value)).toBe(shown)
+      // What is shown names the same number.
+      expect(Number(shown.replaceAll(',', ''))).toBe(value)
+    }
   })
 
   it('knows the four approvals', () => {
