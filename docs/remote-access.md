@@ -492,7 +492,14 @@ your yes.
    Addresses are shown whole, never shortened, and without symbols: the
    gateway signs addresses, not names. A bridge says in words the chain and
    token the money arrives as, the least that arrives, and through which
-   bridge; a liquidity order shows its plan as the gateway stored it, whole.
+   bridge; a liquidity order says what is done to which position (open, add,
+   remove a share or all, collect), the pool by its two token addresses, fee
+   and hook (a hook contract is called out), the range in ticks, the most
+   that can be spent or the least that comes back per token, and every
+   allowance the order grants. A plan with a field the dialog does not know
+   is not signed. Prices, dollar amounts and percentages are shown to their
+   last digit, never rounded: `$0.0149` and `$0.0051` do not both read
+   `$0.01`.
    A config write lists every setting it changes, in either shape the
    gateway takes, and says so in capitals when it turns paired devices off.
    Cancel is the default button.
