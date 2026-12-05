@@ -81,6 +81,11 @@ def gateway_security_payload(config: Any) -> dict[str, Any]:
         "ownerDmMode": str(
             getattr(getattr(config, "permissions", None), "owner_dm_mode", None) or "unset"
         ),
+        "chatCompletions": bool(
+            getattr(
+                getattr(getattr(config, "gateway", None), "http", None), "chat_completions", False
+            )
+        ),
     }
 
 

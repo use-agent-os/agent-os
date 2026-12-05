@@ -367,7 +367,9 @@ async def _post(client: httpx.AsyncClient, path: str, body: dict[str, Any], **he
     return await client.post(f"/api/v1/devices/{path}", json=body, headers={**_PAGE, **headers})
 
 
-async def _pair(client: httpx.AsyncClient, passkey: Passkey, code: str) -> httpx.Response:
+async def _pair(
+    client: httpx.AsyncClient, passkey: Passkey, code: str, label: str = "Phone"
+) -> httpx.Response:
     begun = (await _post(client, "session/begin", {})).json()
     assert begun["rpId"] == RP_ID
     challenge = base64.urlsafe_b64decode(begun["challenge"] + "==")
@@ -380,7 +382,7 @@ async def _pair(client: httpx.AsyncClient, passkey: Passkey, code: str) -> httpx
             "credentialId": passkey.credential_id,
             "challenge": begun["challenge"],
             "clientDataJSON": _b64url(passkey.client_data("webauthn.create", challenge, ORIGIN)),
-            "label": "Phone",
+            "label": label,
         },
     )
 
@@ -476,6 +478,32 @@ async def test_a_phone_pairs_signs_in_and_is_admitted_on_its_cookie(registry: An
                     hello["auth"]["devices"]["enroll"] is True
                 )
 
+        # The session raises no permission mode by itself, over any door: the
+        # mode route, a tool run outside a turn. Lowering is never refused.
+        raised = await client.post(
+            "/api/elevated-mode",
+            json={"sessionKey": "agent:main:main", "permissionMode": "bypass"},
+            headers=page,
+        )
+        assert raised.status_code == 403, raised.text
+        assert raised.json()["code"] == "device.signature_required"
+        older = await client.post(
+            "/api/elevated-mode",
+            json={"sessionKey": "agent:main:main", "mode": "full"},
+            headers=page,
+        )
+        assert older.status_code == 403
+        lowered = await client.post(
+            "/api/elevated-mode",
+            json={"sessionKey": "agent:main:main", "permissionMode": "default"},
+            headers=page,
+        )
+        assert lowered.status_code == 200, lowered.text
+        tool = await client.post(
+            "/api/v1/tools/invoke", json={"tool": "read_file", "args": {}}, headers=page
+        )
+        assert tool.status_code == 403, tool.text
+
         ended = await _post(client, "session/end", {}, Cookie=cookie)
         assert ended.json() == {"ended": True}
         assert "Max-Age=0" in ended.headers["set-cookie"]
@@ -530,6 +558,107 @@ async def test_pairing_and_signing_in_refuse_what_is_not_theirs(registry: Any) -
         assert (await _sign_in(client, passkey, origin=NEIGHBOUR)).status_code == 401
         assert (await _sign_in(client, passkey, flags=UP)).status_code == 401
         assert (await _sign_in(client, passkey)).status_code == 200
+
+
+async def test_a_passkey_that_cannot_be_paired_does_not_spend_the_code(registry: Any) -> None:
+    passkey = Passkey()
+    async with _gateway(_config()) as host, httpx.AsyncClient(base_url=f"http://{host}") as client:
+        code, _ = get_pairing_codes().mint("Mum's phone")
+        first = await _pair(client, passkey, code, label="Phone")
+        # The name the owner gave the code is the device's, not the browser's.
+        assert first.status_code == 200 and first.json()["label"] == "Mum's phone"
+
+        code, _ = get_pairing_codes().mint("")
+        again = await _pair(client, passkey, code)
+        assert again.status_code == 409 and again.json()["code"] == "devices.already_paired"
+        # Another key under a credential id that already names a device.
+        twin = Passkey()
+        twin.credential_id = passkey.credential_id
+        shadow = await _pair(client, twin, code)
+        assert shadow.status_code == 409 and shadow.json()["code"] == "devices.already_paired"
+        nameless = Passkey()
+        nameless.credential_id = ""
+        assert (await _pair(client, nameless, code)).json()["code"] == "devices.key_format"
+        assert len(registry.list()) == 1
+        # None of that spent the code, and with no name from the owner the
+        # browser's own is used.
+        assert get_pairing_codes().live()
+        second = await _pair(client, Passkey(), code, label="Tablet")
+        assert second.status_code == 200 and second.json()["label"] == "Tablet"
+        assert not get_pairing_codes().live()
+
+        # The passkey still signs in as the one device its credential id names.
+        signed_in = await _sign_in(client, passkey)
+        assert signed_in.status_code == 200
+        assert signed_in.json()["deviceId"] == first.json()["deviceId"]
+
+
+async def test_a_socket_takes_a_session_only_from_a_passkeys_cookie(registry: Any) -> None:
+    """A desktop or CLI device's session is for HTTP; a socket has it prove its key."""
+    from Crypto.PublicKey import ECC as _ECC
+
+    key = _ECC.generate(curve="P-256")
+    raw = key.public_key().export_key(format="SEC1", compress=False)
+    device = registry.add(label="Laptop", pubkey=raw)
+    value, _ = registry.sessions.mint(device.device_id)
+    async with _gateway(_config()) as host:
+        for headers in (
+            {"Cookie": f"{DEVICE_COOKIE}={value}"},
+            {devices_mod.DEVICE_SESSION_HEADER: value},
+        ):
+            ws_headers = {**_REMOTE, "Origin": ORIGIN, "Host": RP_ID, **headers}
+            async with websockets.connect(f"ws://{host}/ws", additional_headers=ws_headers) as ws:
+                _challenge, hello = await _connect(ws)
+                # The token alone: the pairing surface, nothing else.
+                assert hello["type"] == "hello-ok", hello
+                assert hello["auth"]["devices"]["enroll"] is True
+
+
+def test_every_http_route_under_api_is_classed_for_a_browser_session() -> None:
+    from starlette.routing import Route
+
+    from agentos.gateway.rpc.device_classes import HTTP_ROUTE_CLASSES, http_route_refusal
+
+    app = create_gateway_app(_config())
+    served = {
+        route.path
+        for route in app.router.routes
+        if isinstance(route, Route) and (route.path == "/api" or route.path.startswith("/api/"))
+    }
+    assert served == set(HTTP_ROUTE_CLASSES), (
+        "class every /api route for a browser session in "
+        "gateway/rpc/device_classes.py: HTTP_ROUTE_CLASSES"
+    )
+    # A session by itself raises no permission mode and runs no tool.
+    assert HTTP_ROUTE_CLASSES["/api/elevated-mode"] == "signed"
+    assert HTTP_ROUTE_CLASSES["/api/v1/tools/invoke"] == "signed"
+    for route, route_class in HTTP_ROUTE_CLASSES.items():
+        refused = http_route_refusal(route, "device_session") is not None
+        assert refused == (route_class == "signed"), route
+        # The table is about browser sessions and no other connection.
+        assert http_route_refusal(route, "device") is None
+        assert http_route_refusal(route, None) is None
+    assert http_route_refusal("/api/new-thing", "device_session") is not None
+
+
+def test_a_browser_session_cannot_ask_for_a_raised_turn() -> None:
+    from types import SimpleNamespace
+
+    from agentos.gateway.access import ConnectionSurface
+    from agentos.gateway.rpc_sessions import _trusted_elevated_hint
+
+    def ctx(via: str | None, signed: Any = None) -> Any:
+        access = SimpleNamespace(
+            admitted=True,
+            surface=ConnectionSurface.CONTROL,
+            operator_via=via,
+            agent=None,
+        )
+        return SimpleNamespace(access=access, signed=signed)
+
+    for hint in ({"elevated": "full"}, {"permissionMode": "bypass"}, {"permissionMode": "auto"}):
+        assert _trusted_elevated_hint(ctx("device_session"), hint) is None
+        assert _trusted_elevated_hint(ctx("device"), hint) is not None
 
 
 async def test_a_gateway_with_no_public_origin_pairs_no_browser(registry: Any) -> None:

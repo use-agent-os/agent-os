@@ -107,6 +107,7 @@ class Device:
         secrets: dict[str, Any] | None = None,
         key: _Key | None = None,
         claims: dict[str, Any] | None = None,
+        sign_text: bool = True,
     ) -> dict[str, Any]:
         """A signed request: ``text`` overrides the params' JSON, ``claims`` the statement."""
         nonce, expires_at = signing.get_challenge_store().mint(self.id, method)
@@ -126,7 +127,8 @@ class Device:
         signed: dict[str, Any] = {
             "params": body,
             "statement": statement,
-            "signature": (key or self.key).sign(request_message(statement)),
+            # sign_text=False: a statement that is not UTF-8 has no bytes to sign.
+            "signature": (key or self.key).sign(request_message(statement if sign_text else "")),
         }
         if secrets is not None:
             signed["secrets"] = secrets
@@ -406,6 +408,51 @@ async def test_params_two_parsers_could_read_differently_are_refused(
     assert _approvals(stack) == []
 
 
+@pytest.mark.parametrize("where", ["params", "statement", "nonce"])
+async def test_text_that_is_not_utf8_is_a_bad_signature_not_a_crash(
+    ctx: RpcContext,  # noqa: F811
+    stack: dict[str, Any],  # noqa: F811
+    device: Device,
+    where: str,
+) -> None:
+    """JSON can spell a lone surrogate; the frame parses, and nothing can have signed it."""
+    lone = "\ud800"
+    request = device.envelope("trading.dca.approve", {"mandateId": "dca_1", "approvalDigest": "d"})
+    signed = request["signed"]
+    if where == "params":
+        signed["params"] = json.dumps({"mandateId": lone}, ensure_ascii=False)
+    elif where == "statement":
+        signed["statement"] = signed["statement"].replace("trading.dca.approve", lone)
+    else:
+        request = device.envelope(
+            "trading.dca.approve",
+            {"mandateId": "dca_1", "approvalDigest": "d"},
+            claims={"nonce": lone},
+            sign_text=False,
+        )
+    # The wire carries it as an escape; the gateway's parser makes the surrogate.
+    request = json.loads(json.dumps(request))
+    res = await call("trading.dca.approve", request, device.ctx)
+    assert res.ok is False and res.error.code == "device.signature_invalid", res.error
+    assert _approvals(stack) == []
+
+
+async def test_a_check_that_throws_is_a_refusal(
+    ctx: RpcContext,  # noqa: F811
+    stack: dict[str, Any],  # noqa: F811
+    device: Device,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def boom(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(signing, "verify_signed_request", boom)
+    request = device.envelope("trading.dca.approve", {"mandateId": "dca_1", "approvalDigest": "d"})
+    res = await call("trading.dca.approve", request, device.ctx)
+    assert res.ok is False and res.error.code == "device.signature_invalid"
+    assert _approvals(stack) == []
+
+
 def test_strict_json_object() -> None:
     assert strict_json_object('{"a":1,"b":{"c":[1.5,"x",null,true]}}') == {
         "a": 1,
@@ -473,6 +520,14 @@ async def test_a_password_inside_the_signed_params_is_refused(
     res = await call("wallet.unlock", request, device.ctx)
     assert res.ok is False and res.error.code == "device.secret_in_signed_params"
     assert (await call("wallet.status", {}, ctx)).payload["unlocked"] is False
+    assert _approvals(stack) == []
+    # At any depth: nested, it is hashed just the same.
+    for nested in (
+        {"options": {"password": PASSWORD}},
+        {"wallets": [{"address": "0x" + "1" * 40, "privateKey": "0x" + "2" * 64}]},
+    ):
+        res = await call("wallet.unlock", device.envelope("wallet.unlock", nested), device.ctx)
+        assert res.ok is False and res.error.code == "device.secret_in_signed_params", nested
     assert _approvals(stack) == []
     # And nothing but a password or key goes in the unsigned block.
     request = device.envelope("wallet.unlock", {}, secrets={"mandateId": "dca_1"})
@@ -640,22 +695,39 @@ def test_the_short_list_is_what_a_device_signs() -> None:
         assert table[method] == "signed", method
 
 
-def test_a_device_turns_the_devices_mode_off_only_with_a_signed_request() -> None:
+def test_who_may_stop_requiring_devices() -> None:
     required = GatewayConfig(auth=AuthConfig(devices=DevicesConfig(mode="required")))
     off = GatewayConfig()
 
-    def conn(via: str | None, signed: Any = None) -> Any:
-        return SimpleNamespace(access=SimpleNamespace(operator_via=via), signed=signed)
+    def conn(via: str | None, signed: Any = None, local: bool | None = True) -> Any:
+        return SimpleNamespace(access=SimpleNamespace(operator_via=via, local=local), signed=signed)
 
-    with pytest.raises(RpcHandlerError) as err:
-        require_signature_to_stop_requiring_devices(conn("device"), required, off)
-    assert err.value.code == "device.signature_required"
-    with pytest.raises(RpcHandlerError):
-        require_signature_to_stop_requiring_devices(conn("device_session"), required, off)
-    # Signed, it goes through; and so does every write that leaves the mode on.
+    def refused(caller: Any) -> str:
+        with pytest.raises(RpcHandlerError) as err:
+            require_signature_to_stop_requiring_devices(caller, required, off)
+        return err.value.code
+
+    # A paired device: only with a signed request.
+    assert refused(conn("device")) == "device.signature_required"
+    assert refused(conn("device_session")) == "device.signature_required"
     require_signature_to_stop_requiring_devices(conn("device", signed=object()), required, off)
-    require_signature_to_stop_requiring_devices(conn("device"), required, required)
-    require_signature_to_stop_requiring_devices(conn("device"), off, required)
-    # The operator on the gateway's own machine is not a device.
-    for via in ("desktop", "file", "proof", None):
+    # The operator on the gateway's own machine: the app that spawned it, or
+    # the operator file or a console proof from that machine itself.
+    require_signature_to_stop_requiring_devices(conn("desktop", local=None), required, off)
+    for via in ("file", "proof"):
         require_signature_to_stop_requiring_devices(conn(via), required, off)
+        for local in (False, None):
+            assert refused(conn(via, local=local)) == "devices.operator_required", (via, local)
+    # A connection that proved no operator, wherever it is, and a kind of
+    # proof nobody has listed here.
+    for via in (None, "remote", "token"):
+        assert refused(conn(via)) == "devices.operator_required", via
+    assert refused(conn(None, signed=object())) == "devices.operator_required"
+    # Every write that leaves the mode on, or turns it on, is nobody's business here.
+    for via in ("device", None, "file"):
+        require_signature_to_stop_requiring_devices(conn(via, local=False), required, required)
+        require_signature_to_stop_requiring_devices(conn(via, local=False), off, required)
+        require_signature_to_stop_requiring_devices(conn(via, local=False), off, off)
+    # The gateway's own code has no connection to ask.
+    require_signature_to_stop_requiring_devices(None, required, off)
+    require_signature_to_stop_requiring_devices(SimpleNamespace(), required, off)

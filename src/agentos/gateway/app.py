@@ -534,6 +534,16 @@ def create_gateway_app(
                     {"error": "mode must be off, on, bypass, or full"},
                     status_code=400,
                 )
+        if mode is not None:
+            # A browser's passkey session raises nothing by itself: the mode
+            # turns approvals off, and each approval takes its signature.
+            from agentos.gateway.rpc.device_classes import http_route_refusal
+
+            refusal = http_route_refusal("/api/elevated-mode", ctx.access.operator_via)
+            if refusal is not None:
+                return JSONResponse(
+                    {"error": refusal, "code": "device.signature_required"}, status_code=403
+                )
         queue = get_approval_queue()
         try:
             queue.set_elevated_mode(session_key, mode)
