@@ -235,10 +235,6 @@ const BRIDGE_ROUTE_FIELDS: ReadonlySet<string> = new Set([
   'tokenOut',
 ])
 
-/** An amount in base units as the gateway writes one: digits, in text. */
-const isRawAmount = (value: unknown): value is string =>
-  typeof value === 'string' && /^\d{1,80}$/.test(value)
-
 /** The top-level fields of a liquidity plan (`trading/lp_write.py`, where the plan is built). */
 const LP_PLAN_FIELDS: ReadonlySet<string> = new Set([
   'actions',
@@ -521,7 +517,7 @@ function planLines(kind: string, plan: unknown, wallet: unknown): string[] | nul
     }
     // The floor is what the approval is for: one that cannot be read is
     // not printed as a question mark and signed.
-    if (!isRawAmount(approved.minOutRaw) || !isRawAmount(approved.expectedOutRaw)) return null
+    if (units(approved.minOutRaw) === null || units(approved.expectedOutRaw) === null) return null
     return [
       `Arrives on chain: ${chain(route.destinationChainId)}`,
       `Arrives as: ${addr(route.tokenOut.address)}`,
