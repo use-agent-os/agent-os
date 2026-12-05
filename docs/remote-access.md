@@ -232,6 +232,13 @@ or an [SSH tunnel](#ssh-tunnel) (the gateway sees a loopback peer), a declared
 trusted proxy, or the gateway's own `[tls]`. `agentos doctor` reports a plain
 bind as `gateway.wallet_secrets_plaintext`.
 
+The gateway judges only its own socket. Naming a proxy in `auth.trusted_proxy`
+is your statement that the hop from that proxy to the gateway is private (the
+same host, a container network); it is not checked. Likewise a proxy on the
+gateway host reaches it from loopback whatever it accepted from the network:
+if it takes plain HTTP from clients, the vault password crosses that hop in
+the clear. Terminate TLS at the proxy.
+
 A token is generated at startup when none is set. Clients send it as
 `Authorization: Bearer <token>` (HTTP) or in the WebSocket `connect`
 request; it is never accepted in a query string. Wrong tokens are throttled

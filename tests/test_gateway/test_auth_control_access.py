@@ -14,6 +14,7 @@ def test_open_auth_loopback_admits_control_without_credentials() -> None:
         {},
         "control",
         peer_ip="127.0.0.1",
+        transport=None,
     )
 
     assert access is not None
@@ -28,6 +29,7 @@ def test_open_auth_public_listener_fails_even_for_loopback_peer() -> None:
         {},
         "control",
         peer_ip="127.0.0.1",
+        transport=None,
     )
 
     assert access is None
@@ -42,6 +44,7 @@ def test_token_auth_admits_complete_control_surface() -> None:
         {"token": "secret"},
         "control",
         peer_ip="203.0.113.7",
+        transport=None,
     )
 
     assert access is not None
@@ -53,7 +56,7 @@ def test_token_auth_admits_complete_control_surface() -> None:
 def test_token_auth_without_configured_token_fails_closed() -> None:
     config = GatewayConfig(auth=AuthConfig(mode="token", token=None))
 
-    assert resolve_auth(config, {}, "control", peer_ip="127.0.0.1") is None
+    assert resolve_auth(config, {}, "control", peer_ip="127.0.0.1", transport=None) is None
 
 
 def test_token_auth_rejects_wrong_token() -> None:
@@ -62,9 +65,15 @@ def test_token_auth_rejects_wrong_token() -> None:
         auth=AuthConfig(mode="token", token="secret"),
     )
 
-    assert resolve_auth(config, {"token": "nope"}, "control", peer_ip="203.0.113.7") is None
-    assert resolve_auth(config, {"token": 123}, "control", peer_ip="203.0.113.7") is None
-    assert resolve_auth(config, {}, "control", peer_ip="203.0.113.7") is None
+    assert (
+        resolve_auth(config, {"token": "nope"}, "control", peer_ip="203.0.113.7", transport=None)
+        is None
+    )
+    assert (
+        resolve_auth(config, {"token": 123}, "control", peer_ip="203.0.113.7", transport=None)
+        is None
+    )
+    assert resolve_auth(config, {}, "control", peer_ip="203.0.113.7", transport=None) is None
 
 
 def test_token_matches_accepts_equal_strings() -> None:

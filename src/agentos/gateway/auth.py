@@ -54,6 +54,11 @@ class AccessContext:
     private_transport: bool | None = None
 
 
+#: The two ends of a connection's socket: the transport peer (never an
+#: ``X-Forwarded-For`` claim; ``None`` when it could not be established) and
+#: the local address it arrived on.
+type TransportEnds = tuple[str | None, str | None]
+
 #: The shared address space tailnets assign from (``gateway.bind_modes``).
 _TAILNET_V4 = ipaddress.ip_network("100.64.0.0/10")
 
@@ -64,7 +69,9 @@ def _is_tailnet_listener(config: GatewayConfig, server_host: str | None) -> bool
     ``[gateway] bind = "tailnet"`` makes ``config.host`` the machine's
     ``tailscale ip -4``; a connection that arrived on it came over WireGuard.
     The check is on the local address, never the peer's: a peer inside
-    100.64.0.0/10 on another interface says nothing about encryption.
+    100.64.0.0/10 on another interface says nothing about encryption. A host
+    whose provider hands it a carrier-NAT address from that range, and which
+    binds exactly that address, is mistaken for a tailnet listener.
     """
     if not server_host or server_host != str(getattr(config, "host", "") or ""):
         return False
@@ -85,6 +92,13 @@ def transport_is_private(
     proxy, or when the connection arrived on the tailnet listener. *peer_ip*
     is the transport peer, never an ``X-Forwarded-For`` claim; ``None`` (the
     peer could not be established) earns nothing by itself.
+
+    Two of these rest on what the operator set up, not on what the gateway
+    can see. Declaring ``auth.trusted_proxy`` asserts that the hop from the
+    proxy to the gateway is private (the same host, a container network);
+    the gateway does not check it. And a loopback peer says nothing about
+    the hop before a local proxy: one that accepts plain HTTP from the
+    network still reaches the gateway from loopback.
     """
     tls = getattr(config, "tls", None)
     if getattr(tls, "keyfile", "") and getattr(tls, "certfile", ""):
@@ -131,8 +145,15 @@ def resolve_auth(
     client_kind: str | ConnectionSurface = ConnectionSurface.CONTROL,
     *,
     peer_ip: str | None = None,
+    transport: TransportEnds | None,
 ) -> AccessContext | None:
     """Authenticate one connection and return its fixed protocol surface.
+
+    *transport* is the socket's two ends, ``(transport peer, local address)``,
+    from which ``private_transport`` is decided; it has no default, so every
+    admission path says what it is. ``None`` is for a caller with no network
+    transport at all (an in-process context), never for a peer that could not
+    be established: that is ``(None, ...)``, which earns nothing.
 
     ``mode=none`` is accepted only when both the listener and peer are
     loopback. Token mode is all-or-nothing: a valid token admits the complete
@@ -148,6 +169,12 @@ def resolve_auth(
         log.warning("auth.failed", mode=config.auth.mode, error="unsupported client surface")
         return None
 
+    private = (
+        None
+        if transport is None
+        else transport_is_private(config, peer_ip=transport[0], server_host=transport[1])
+    )
+
     if config.auth.mode == "token":
         provided = (auth_params or {}).get("token")
         if not token_matches(provided, config.auth.token):
@@ -157,6 +184,7 @@ def resolve_auth(
             surface=surface,
             admitted=True,
             credential_verified=True,
+            private_transport=private,
         )
 
     if config.auth.mode == "none":
@@ -172,6 +200,7 @@ def resolve_auth(
             surface=surface,
             admitted=True,
             credential_verified=False,
+            private_transport=private,
         )
 
     if config.auth.mode == "trusted-proxy":
@@ -192,6 +221,7 @@ def resolve_auth(
             surface=surface,
             admitted=True,
             credential_verified=False,
+            private_transport=private,
         )
 
     log.warning("auth.unsupported_mode", mode=config.auth.mode)
@@ -218,11 +248,16 @@ def resolve_http_auth(config: GatewayConfig, request: Request) -> AccessContext 
     """
 
     token = extract_http_token(request)
+    server = request.scope.get("server")
     return resolve_auth(
         config,
         auth_params={"token": token} if token else {},
         client_kind=ConnectionSurface.CONTROL,
         peer_ip=request.client.host if request.client else None,
+        transport=(
+            request.client.host if request.client else None,
+            str(server[0]) if server else None,
+        ),
     )
 
 

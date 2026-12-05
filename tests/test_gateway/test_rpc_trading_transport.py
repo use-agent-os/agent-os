@@ -13,11 +13,14 @@ from typing import Any
 
 import pytest
 import websockets
-from starlette.testclient import TestClient
 
 from agentos.gateway.access import ConnectionSurface
-from agentos.gateway.app import create_gateway_app
-from agentos.gateway.auth import AccessContext, transport_is_private
+from agentos.gateway.auth import (
+    AccessContext,
+    resolve_auth,
+    resolve_http_auth,
+    transport_is_private,
+)
 from agentos.gateway.config import AuthConfig, GatewayConfig, TlsConfig
 from agentos.gateway.rpc import RpcContext
 from tests.test_gateway.test_agent_surface_transport import _TOKEN, _gateway
@@ -213,45 +216,89 @@ class TestExportBatchTouchId:
 
 
 class TestAdmissionDecidesIt:
-    """Both admission paths always record an answer; ``None`` is in-process only."""
+    """``resolve_auth`` decides it for every admission path; ``None`` is in-process only."""
 
-    async def test_websocket_handshake(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        import agentos.gateway.websocket as ws_module
+    @pytest.mark.parametrize(
+        "config",
+        [
+            _config(host="0.0.0.0"),
+            GatewayConfig(auth=AuthConfig(mode="none")),
+            _config(
+                host="0.0.0.0", auth=AuthConfig(mode="trusted-proxy", trusted_proxy="127.0.0.1")
+            ),
+        ],
+    )
+    def test_every_auth_mode_records_an_answer(self, config: GatewayConfig) -> None:
+        access = resolve_auth(
+            config,
+            {"token": _TOKEN},
+            "control",
+            peer_ip="127.0.0.1",
+            transport=("127.0.0.1", "127.0.0.1"),
+        )
+        assert access is not None and access.private_transport is True
+        # A peer that could not be established is an answer too: not private.
+        unknown = resolve_auth(
+            config, {"token": _TOKEN}, "control", peer_ip="127.0.0.1", transport=(None, None)
+        )
+        assert unknown is not None and unknown.private_transport is False
 
-        seen: list[tuple[str | None, str | None]] = []
+    def test_only_an_in_process_caller_leaves_it_undecided(self) -> None:
+        access = resolve_auth(_config(), {"token": _TOKEN}, "control", peer_ip=None, transport=None)
+        assert access is not None and access.private_transport is None
 
-        def spy(config: Any, *, peer_ip: str | None, server_host: str | None) -> bool:
-            seen.append((peer_ip, server_host))
-            return transport_is_private(config, peer_ip=peer_ip, server_host=server_host)
+    def test_http_request(self) -> None:
+        from starlette.requests import Request
 
-        monkeypatch.setattr(ws_module, "transport_is_private", spy)
-        async with _gateway() as url, websockets.connect(url) as ws:
-            await ws.recv()  # challenge
-            params = {"minProtocol": 3, "maxProtocol": 3, "auth": {"token": _TOKEN}}
-            await ws.send(
-                json.dumps({"type": "req", "id": "c", "method": "connect", "params": params})
+        def request(client: tuple[str, int], server: tuple[str, int]) -> Request:
+            return Request(
+                {
+                    "type": "http",
+                    "method": "POST",
+                    "path": "/api/v1/rpc",
+                    "headers": [(b"authorization", f"Bearer {_TOKEN}".encode())],
+                    "client": client,
+                    "server": server,
+                }
             )
-            assert json.loads(await ws.recv())["type"] == "hello-ok"
-        assert seen == [("127.0.0.1", "127.0.0.1")]
 
-    def test_http_rpc(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        config = _config(host="0.0.0.0")
+        lan = resolve_http_auth(config, request((_LAN_PEER, 50000), ("192.168.1.20", 18791)))
+        assert lan is not None and lan.private_transport is False
+        local = resolve_http_auth(config, request(("127.0.0.1", 50000), ("127.0.0.1", 18791)))
+        assert local is not None and local.private_transport is True
+
+    async def test_websocket_handshake_sees_the_socket_not_the_headers(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Tailscale Serve: a loopback peer that forwards a remote client's headers.
+
+        The transport peer comes from the gateway's protocol class
+        (``TRANSPORT_PEER_EXTENSION``), so the forwarding headers neither
+        hide the loopback hop nor let a remote claim one.
+        """
         import agentos.gateway.auth as auth_module
 
-        seen: list[tuple[str | None, str | None]] = []
+        seen: list[tuple[str | None, str | None, bool]] = []
         real = auth_module.transport_is_private
 
         def spy(config: Any, *, peer_ip: str | None, server_host: str | None) -> bool:
-            seen.append((peer_ip, server_host))
-            return real(config, peer_ip=peer_ip, server_host=server_host)
+            answer = real(config, peer_ip=peer_ip, server_host=server_host)
+            seen.append((peer_ip, server_host, answer))
+            return answer
 
         monkeypatch.setattr(auth_module, "transport_is_private", spy)
-        client = TestClient(
-            create_gateway_app(_config()), client=(_LAN_PEER, 50000), base_url="http://127.0.0.1"
-        )
-        res = client.post(
-            "/api/v1/rpc",
-            json={"method": "health", "params": {}},
-            headers={"Authorization": f"Bearer {_TOKEN}"},
-        )
-        assert res.status_code == 200
-        assert seen and seen[0][0] == _LAN_PEER
+        serve_headers = {
+            "X-Forwarded-For": "100.70.1.2",
+            "X-Forwarded-Proto": "https",
+            "X-Forwarded-Host": "gateway.tailnet.ts.net",
+        }
+        for headers in ({}, serve_headers):
+            async with _gateway() as url, websockets.connect(url, additional_headers=headers) as ws:
+                await ws.recv()  # challenge
+                params = {"minProtocol": 3, "maxProtocol": 3, "auth": {"token": _TOKEN}}
+                await ws.send(
+                    json.dumps({"type": "req", "id": "c", "method": "connect", "params": params})
+                )
+                assert json.loads(await ws.recv())["type"] == "hello-ok"
+        assert seen == [("127.0.0.1", "127.0.0.1", True)] * 2
