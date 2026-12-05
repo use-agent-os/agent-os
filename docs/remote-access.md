@@ -276,6 +276,16 @@ half the gateway paired.
   client reaches the gateway from loopback, and the proxy's headers are what
   tell it from the CLI on the host. An SSH tunnel (`ssh -L`) is loopback with
   no such header, so it counts as the host itself.
+
+  That makes `required` meaningful with `--bind-mode tailnet` (the peer is the
+  client's own address) and with Tailscale Serve in its HTTP(S) mode, which
+  adds `X-Forwarded-For` to every request. Anything that forwards raw TCP to
+  the gateway's loopback port, or proxies HTTP without a forwarding header,
+  makes every remote client look like this machine: `tailscale serve --tcp`
+  and `--tls-terminated-tcp`, `socat`, an nginx `stream` block, `ssh -R`, and
+  nginx `proxy_pass` without `proxy_set_header X-Forwarded-For`. Such a
+  client is not asked for a device. It still cannot turn the mode off (see
+  below), and it holds the gateway token and nothing more.
 - **The WebSocket.** A remote connection that proves no paired device is
   refused at the handshake: `UNAUTHORIZED` with
   `details.code = "DEVICE_REQUIRED"`.
@@ -285,8 +295,20 @@ half the gateway paired.
   on the WebSocket (`devices.session.create`) and sends it in the
   `x-agentos-device-session` header. A session ends 12 hours after its last
   use, 7 days after it was made, on a gateway restart, and when the device is
-  revoked. The health endpoints, the console shell, ticketed downloads,
-  inbound hooks and channel webhooks are admitted as before.
+  revoked. It is for HTTP only: a session does not open a WebSocket, which
+  must answer the challenge with the key. The health endpoints, the console
+  shell, ticketed downloads, inbound hooks and channel webhooks are admitted
+  as before.
+- **Outside `/api/`.** `/metrics` answers the gateway token alone. So do the
+  OpenAI-compatible endpoints (`/v1/models`, `/v1/chat/completions`) when
+  `[gateway.http] chat_completions` is on (default off): an API client has no
+  device key, and a turn it starts runs without the owner's standing.
+  `agentos doctor` warns when both are on (`gateway.devices_chat_completions`).
+- **Turning it off.** `auth.devices` changes only from a connection that
+  proved it is the gateway owner's: the CLI on the gateway's machine
+  (`agentos config set auth.devices.mode off`), the desktop app that started
+  the gateway, or a paired device. The gateway token alone, from loopback or
+  not, cannot change it.
 - **The gateway token is still required.** A device proof is asked on top of
   it, never instead.
 - **Connections from the gateway's own machine are not affected.** The
@@ -302,7 +324,15 @@ password cannot add a device. While the vault has been locked since the
 gateway started, that seal is unchecked, and a paired device ranks with the
 on-disk operator secret (an agent's running shell outranks it) until you
 unlock. A file that fails the check admits no device at all and raises
-`trading.integrity.alert`.
+`trading.integrity.alert`. The file holds public keys and a MAC, no secret;
+on Windows its permissions are whatever the folder gives it. The list of
+revoked devices is outside the seal: someone who can write the file on the
+gateway's machine can put back an older copy, as they could do anything else
+there.
+
+Revoking a device ends its connections and sessions at once. If the file
+cannot be written, the device is out only until the gateway restarts, and the
+gateway says so instead of reporting a revocation that will not last.
 
 ### Pairing a machine
 
@@ -315,7 +345,9 @@ unlock. A file that fails the check admits no device at all and raises
 
    It asks for the vault password and prints a code: 8 characters, good for
    one device and 120 seconds. Asking again voids the previous code, and five
-   wrong guesses, from anywhere, void the live one.
+   wrong guesses, from anywhere, void the live one. The label you give here
+   is the name the device has in `agentos devices list`; the machine being
+   paired names itself only when you gave none.
 
 2. On the machine being paired:
 
@@ -327,6 +359,27 @@ unlock. A file that fails the check admits no device at all and raises
    0600), sends the public half with the code, and from then on signs that
    gateway's connect challenge on every command. The private key is never
    sent. `enroll` refuses a gateway on the same machine.
+
+   The CLI's key is not encrypted: the file is owner-only (mode 0600; on
+   Windows an ACL for your user alone), so any program running as you on
+   that machine can read it and be that device. Pair a machine you would
+   trust with the gateway token, and revoke the device when the machine is
+   lost or given away.
+
+   The CLI signs only at the address it was paired at. If you reach the same
+   gateway under another host name (its tailnet IP instead of its MagicDNS
+   name, say), the key is not used and the command says so: connect at the
+   paired address, or revoke the machine and pair it again at the new one.
+   This is what stops a
+   server you were pointed at by mistake from relaying your gateway's
+   challenge and collecting a valid signature.
+
+A key that cannot be paired (already paired, revoked, not a P-256 key, or a
+list that is full at 32 devices) is refused with its own error and does not
+spend the code. A machine that is already paired has to be revoked before it
+can be paired again, and a revoked key is never paired again: the machine
+makes a new one with `agentos devices enroll --new-key --code …` (every other
+gateway that paired the old key has to pair the machine again).
 
 The desktop app does both ends without a terminal:
 
@@ -352,7 +405,11 @@ replaced by an older copy, which can bring back a device you revoked.
 
 With `required`, a remote connection that holds the gateway token but no
 paired key is admitted to a pairing-only surface: it can redeem a code
-(`devices.enroll.complete`) and nothing else, and is sent no events.
+(`devices.enroll.complete`) and nothing else, and is sent no events. Its
+hello carries no paths and no method list, and the connection is closed after
+five minutes with nothing said. Any other `agentos` command from an unpaired
+machine fails with `DEVICE_NOT_PAIRED` and the two commands to run; the same
+error says so when the machine was paired and has been revoked since.
 
 ### Pairing a browser
 
@@ -373,6 +430,19 @@ name: change the address and the browsers must pair again. Without an https
    (`__Host-agentos-device`: `HttpOnly`, `Secure`, `SameSite=Strict`), which
    the browser sends with the WebSocket handshake and every `/api/` request.
 
+The name you gave the code (`agentos devices pair --label`) is the browser's
+name in the list; the browser names itself only when you gave none. A passkey
+that cannot be paired is refused without spending the code, so the same code
+still works for the next try within its two minutes: `devices.already_paired`
+(this passkey, or another key under the same credential id, is paired
+already; revoke it first), `devices.full`, `devices.vault_locked`,
+`devices.key_format` (not a P-256 passkey).
+
+A WebSocket takes a session only this way: the cookie of a passkey device, on
+a handshake from the gateway's own origin. The session header a desktop app
+or the CLI uses for HTTP is not accepted on a socket, in a cookie or
+otherwise; those prove their key in the handshake instead.
+
 The session ends like any device session (12 hours idle, 7 days, a gateway
 restart, revocation), and then the console asks for the passkey again.
 Settings › Gateway lists the paired devices, revokes one, and signs this
@@ -390,7 +460,9 @@ and allow its cookies.
 `agentos devices list` shows the paired devices. A paired device can revoke
 another one (`agentos devices revoke`), and can mint a pairing code when it
 signs the request: `agentos devices pair` from a paired machine does that and
-asks no vault password.
+asks no vault password. On the gateway's machine both are done from a
+connection that came from that machine with no proxy in between: the
+operator file (`operator.secret`) presented from anywhere else does neither.
 
 ### Signed requests
 
@@ -428,6 +500,14 @@ cannot be framed, and on a gateway that requires devices connects to that
 gateway only. To have every agent trade wait for you, set
 `[trading] approval_threshold_usd = 0`.
 
+The same holds over HTTP. A browser session cannot raise a chat's permission
+mode (`POST /api/elevated-mode` to anything but `default` answers `403
+device.signature_required`; lowering it is allowed), cannot ask for a raised
+turn with a `permissionMode` or `elevated` hint on `chat.send` (the hint is
+ignored and the turn runs at the session's own mode), and cannot run a tool
+outside a turn (`POST /api/v1/tools/invoke` answers `403`). Reading, chatting,
+uploads and downloads work on the session alone.
+
 The device asks for a nonce (`devices.challenge`), signs a statement naming
 the gateway, itself, the method, the hash of the exact params and that nonce,
 and sends the two together. The nonce is good for one request to that method
@@ -435,11 +515,25 @@ for two minutes. Passwords and private keys travel beside the signed params
 and are never part of what is signed. An approval is bound to what the card
 showed: the request carries the card's digest, and a change on the gateway
 after the card was drawn makes the approval fail rather than apply to
-something else. Every accepted signed request is recorded in the trading
-ledger with its statement and signature.
+something else. A password or key is refused anywhere inside the signed
+params, nested or not.
 
-The `agentos` CLI signs by itself when the gateway asks. The gateway's own
-machine is not asked for a signature.
+Every signed request the gateway accepts is recorded in the trading ledger
+(`approvals`) with its statement and signature, before the command runs. The
+row says a valid signature for that request was received, not that the
+command then succeeded: an approval that fails afterwards (the order expired,
+the vault is locked) still has its row. Read the order, mandate or trigger
+for the outcome.
+
+Turning `[auth.devices] mode` back to `off` is the owner's alone: a paired
+device with a signed request, or the gateway's own machine (the desktop app
+that started the gateway, or `agentos config set` in your own terminal
+there). Any other connection is refused, the gateway token alone included.
+
+A paired `agentos` CLI signs these requests by itself, with the key file and
+without asking: on that machine the key file is the whole proof, so anything
+that can run `agentos` as you there can approve what a signature approves.
+The gateway's own machine is not asked for a signature.
 
 The desktop app signs in its main process, and asks for Touch ID every time,
 whatever Settings › Security says: the signature is what the gateway takes as
@@ -458,7 +552,10 @@ does for a connection.
 1. On the gateway's machine (or from another paired device):
    `agentos devices revoke <deviceId>`. Its open
    connections close and its sessions end at once; this works while the vault
-   is locked.
+   is locked. If the command fails with `devices.revoke_not_persisted`, the
+   device is cut off for now but the paired-devices file could not be
+   written, so it would be paired again after a restart: fix the file's
+   permissions (`<state_dir>/wallets/`) and revoke it again.
 2. Rotate the gateway token ([Rotating the Token](#rotating-the-token)): the
    lost machine held it too.
 3. If the machine was on your tailnet, remove the node there.

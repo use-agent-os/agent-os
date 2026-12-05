@@ -70,6 +70,53 @@ def test_the_cli_signs_only_for_a_gateway_that_paired_it() -> None:
     assert device_key.connect_proof("gw-1", "nonce") is None
 
 
+def test_the_cli_signs_only_at_the_address_it_was_paired_at() -> None:
+    """A server it was pointed at by mistake could relay the real gateway's challenge."""
+    device_key.ensure_key()
+    device_key.remember_gateway("gw-1", url="wss://Box.Example/ws", epoch=0)
+    assert device_key.paired_host("gw-1") == "box.example"
+    assert device_key.paired_host("gw-2") is None
+    assert device_key.connect_proof("gw-1", "nonce", url="ws://box.example:18789/ws") is not None
+    assert device_key.connect_proof("gw-1", "nonce", url="wss://evil.example/ws") is None
+    assert device_key.connect_proof("gw-1", "nonce", url="not a url") is None
+
+
+def test_the_key_file_is_owner_only_on_windows_before_it_has_its_name(
+    _key_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not run on Windows here: this checks the ACL is set on the temp file, and that
+    a key whose ACL cannot be set is never written under its real name."""
+    seen: list[tuple[Path, bool]] = []
+    monkeypatch.setattr(device_key, "_IS_WINDOWS", True)
+    monkeypatch.setattr(
+        device_key, "_restrict_windows_acl", lambda p: seen.append((p, _key_home.exists()))
+    )
+    device_key.ensure_key()
+    assert len(seen) == 1 and seen[0][0] != _key_home and seen[0][1] is False
+    assert _key_home.exists()
+
+    _key_home.unlink()
+
+    def refuse(_path: Path) -> None:
+        raise OSError("icacls failed")
+
+    monkeypatch.setattr(device_key, "_restrict_windows_acl", refuse)
+    with pytest.raises(OSError, match="icacls"):
+        device_key.ensure_key()
+    assert not _key_home.exists()
+    assert list(_key_home.parent.iterdir()) == []
+
+
+def test_a_new_key_replaces_a_revoked_one_and_its_pairings() -> None:
+    old = device_key.ensure_key()
+    device_key.remember_gateway("gw-1", url="wss://box.example/ws", epoch=0)
+    fresh, forgotten = device_key.new_key()
+    assert forgotten == 1
+    assert device_key.device_id(fresh) != device_key.device_id(old)
+    assert device_key.paired_gateways() == {}
+    assert device_key.ensure_key()["private_key"] == fresh["private_key"]
+
+
 def test_the_cli_never_signs_from_an_agents_session(monkeypatch: pytest.MonkeyPatch) -> None:
     device_key.ensure_key()
     device_key.remember_gateway("gw-1", url="wss://box.example/ws", epoch=0)
@@ -226,7 +273,7 @@ async def test_the_client_signs_the_challenge_and_takes_a_session(
 async def test_the_client_signs_a_request_the_gateway_asks_a_signature_for(
     registry: DeviceRegistry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``devices.pair.mint`` from a paired machine: refused unsigned, then sent again signed."""
+    """``devices.pair.mint`` from a paired machine is sent signed, once."""
     from types import SimpleNamespace
 
     from agentos.gateway import signed_requests
@@ -246,9 +293,22 @@ async def test_the_client_signs_a_request_the_gateway_asks_a_signature_for(
         client = GatewayClient(auto_reconnect=False)
         await client.connect(url, token=_TOKEN)
         try:
+            sent: list[tuple[str, Any]] = []
+            once = client._call_once
+
+            async def spy(method: str, params: dict | None = None) -> Any:
+                sent.append((method, params))
+                return await once(method, params)
+
+            monkeypatch.setattr(client, "_call_once", spy)
             # A password would never be part of what is signed.
             minted = await client.call("devices.pair.mint", {"label": "phone", "password": "pw"})
             assert len(minted["code"]) == 8
+            # Signed the first time: the password never went out in a request
+            # the gateway was going to refuse.
+            assert [method for method, _ in sent] == ["devices.challenge", "devices.pair.mint"]
+            assert set(sent[1][1] or {}) == {"signed"}
+            assert sent[1][1]["signed"]["secrets"] == {"password": "pw"}
             (signed,) = recorded
             assert signed.device_id == device.device_id and signed.method == "devices.pair.mint"
             assert signed.signed_params == {"label": "phone"}
@@ -258,6 +318,54 @@ async def test_the_client_signs_a_request_the_gateway_asks_a_signature_for(
             assert len(recorded) == 1
         finally:
             await client.close()
+
+
+_REMOTE = {"x-forwarded-for": "100.101.102.103"}
+
+
+async def test_an_unpaired_machine_is_told_how_to_pair(
+    registry: DeviceRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """From another machine the token alone only pairs: say so, not METHOD_NOT_FOUND."""
+    import websockets
+
+    from agentos.cli import gateway_client
+    from agentos.cli.gateway_client import GatewayRPCError
+
+    monkeypatch.setattr("agentos.cli.gateway_client.read_operator_secret", lambda: None)
+    monkeypatch.setattr(
+        gateway_client,
+        "open_websocket",
+        lambda url: websockets.connect(url, additional_headers=_REMOTE),
+    )
+    key = device_key.ensure_key()
+
+    async def refusal(url: str) -> str:
+        client = GatewayClient(auto_reconnect=False)
+        await client.connect(url, token=_TOKEN)
+        try:
+            assert client.devices.get("enroll") is True
+            with pytest.raises(GatewayRPCError) as refused:
+                await client._call("sessions.list")
+            assert refused.value.code == "DEVICE_NOT_PAIRED"
+            return str(refused.value)
+        finally:
+            await client.close()
+
+    async with _gateway() as url:
+        message = await refusal(url)
+        assert "is not paired" in message and "agentos devices enroll" in message
+
+        # Paired at another address: the key is not used here, and that is the reason given.
+        device_key.remember_gateway(registry.gateway_id(), url="wss://box.example/ws", epoch=0)
+        message = await refusal(url)
+        assert "paired with this gateway at box.example" in message
+
+        # Paired here once, and revoked since: the signature is refused.
+        device_key.remember_gateway(registry.gateway_id(), url=url, epoch=0)
+        message = await refusal(url)
+        assert "revoked" in message
+        assert key is not None
 
 
 def test_reset_needs_the_gateway_stopped_and_the_vault_password(

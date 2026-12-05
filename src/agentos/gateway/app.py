@@ -506,17 +506,6 @@ def create_gateway_app(
             # Elevating a session (and so auto-approving its pending rows) is
             # the user's decision, never the agent's (rpc_approvals.require_human).
             return JSONResponse({"error": "Not available to an agent"}, status_code=403)
-        if ctx.access.operator_via == "device_session":
-            # A browser's session alone does not switch approvals off: that
-            # is a signed request, and this route carries no signature.
-            return JSONResponse(
-                {
-                    "error": "Changing the permission mode from a paired browser needs a"
-                    " signed request, which this route does not take.",
-                    "code": "device.signature_required",
-                },
-                status_code=403,
-            )
         session_key = str(body.get("sessionKey") or body.get("session_key") or "").strip()
         if not session_key:
             return JSONResponse({"error": "sessionKey is required"}, status_code=400)
@@ -544,6 +533,16 @@ def create_gateway_app(
                 return JSONResponse(
                     {"error": "mode must be off, on, bypass, or full"},
                     status_code=400,
+                )
+        if mode is not None:
+            # A browser's passkey session raises nothing by itself: the mode
+            # turns approvals off, and each approval takes its signature.
+            from agentos.gateway.rpc.device_classes import http_route_refusal
+
+            refusal = http_route_refusal("/api/elevated-mode", ctx.access.operator_via)
+            if refusal is not None:
+                return JSONResponse(
+                    {"error": refusal, "code": "device.signature_required"}, status_code=403
                 )
         queue = get_approval_queue()
         try:

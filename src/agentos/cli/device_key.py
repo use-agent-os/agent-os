@@ -53,11 +53,34 @@ def _write(data: dict[str, Any]) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(data, handle, indent=2, sort_keys=True)
         os.chmod(tmp, 0o600)
+        if _IS_WINDOWS:
+            # Before the rename: the key never sits under its real name with
+            # the folder's inherited ACL. Raises OSError when it cannot be set.
+            _restrict_windows_acl(Path(tmp))
         os.replace(tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
+
+
+_IS_WINDOWS = os.name == "nt"
+
+
+def _restrict_windows_acl(path: Path) -> None:
+    from agentos.cli.wallet_cmd import _restrict_windows_acl as restrict
+
+    restrict(path)
+
+
+def url_host(url: Any) -> str:
+    """The host a gateway URL names, lowercased; empty when there is none."""
+    from urllib.parse import urlsplit
+
+    try:
+        return (urlsplit(str(url or "")).hostname or "").rstrip(".").lower()
+    except ValueError:
+        return ""
 
 
 def _load_key(data: dict[str, Any]) -> Any:
@@ -77,6 +100,21 @@ def ensure_key() -> dict[str, Any]:
     data = {"private_key": key.export_key(format="PEM"), "gateways": {}}
     _write(data)
     return data
+
+
+def new_key() -> tuple[dict[str, Any], int]:
+    """Replace this machine's key; returns it and how many pairings went with the old one.
+
+    For a key a gateway revoked: a revoked key is never paired again, so the
+    machine needs another one. Every gateway that paired the old key knows
+    nothing of the new one.
+    """
+    from Crypto.PublicKey import ECC
+
+    forgotten = len(paired_gateways())
+    data = {"private_key": ECC.generate(curve="P-256").export_key(format="PEM"), "gateways": {}}
+    _write(data)
+    return data, forgotten
 
 
 def public_key_b64(data: dict[str, Any]) -> str:
@@ -113,16 +151,29 @@ def forget_gateway(gateway_id: str) -> bool:
     return True
 
 
-def connect_proof(gateway_id: Any, nonce: Any) -> dict[str, str] | None:
+def paired_host(gateway_id: Any) -> str | None:
+    """The host *gateway_id* was paired at; ``None`` when it never paired this key."""
+    data = _read()
+    entry = (data.get("gateways") or {}).get(gateway_id) if data and gateway_id else None
+    return url_host(entry.get("url")) if isinstance(entry, dict) else None
+
+
+def connect_proof(gateway_id: Any, nonce: Any, *, url: Any = None) -> dict[str, str] | None:
     """``auth.device`` for a gateway this machine is paired with, or ``None``.
 
     Nothing is signed for a gateway that never paired this key, and nothing
-    from an agent's session: the key is the owner's.
+    from an agent's session: the key is the owner's. Nothing is signed
+    either for an address other than the one the gateway was paired at: the
+    gateway's id is in the challenge, which anyone who reaches the port can
+    read, so a server this machine was pointed at by mistake could otherwise
+    relay the real gateway's challenge and be handed a valid signature.
     """
     if not isinstance(gateway_id, str) or not gateway_id or not isinstance(nonce, str) or not nonce:
         return None
     data = _read()
     if data is None or gateway_id not in (data.get("gateways") or {}):
+        return None
+    if url is not None and url_host(url) != paired_host(gateway_id):
         return None
     from agentos.cli.gateway_client import AGENT_TOKEN_ENV, agent_session_marker
 
@@ -199,8 +250,11 @@ __all__ = [
     "ensure_key",
     "forget_gateway",
     "key_path",
+    "new_key",
     "note_epoch",
     "paired_gateways",
+    "paired_host",
     "public_key_b64",
     "remember_gateway",
+    "url_host",
 ]

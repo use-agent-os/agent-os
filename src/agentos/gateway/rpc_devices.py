@@ -8,7 +8,9 @@ from agentos.gateway.access import ConnectionSurface
 from agentos.gateway.agent_surface import agent_binding
 from agentos.gateway.devices import (
     DEVICE_SESSION_HEADER,
+    DevicePairingError,
     DeviceRegistryLockedError,
+    DeviceRegistryWriteError,
     _b64decode,
     get_device_registry,
     get_pairing_codes,
@@ -25,6 +27,10 @@ _HOST_PROOFS = frozenset({"desktop", "file", "proof"})
 def _require_host_operator(ctx: RpcContext, what: str, *, device: bool = False) -> str:
     """The proof of the operator on the gateway's own machine, or a refusal.
 
+    The desktop app's spawn secret is only ever on this machine. The operator
+    file and a console proof can be carried elsewhere, so they count only on
+    a connection that came from this machine with no proxy in between.
+
     With *device*, a paired device whose own key signed the connection
     counts too. The dispatcher has already held it to the method's class
     (``rpc.device_classes``): a signature on the request for ``signed``.
@@ -37,6 +43,7 @@ def _require_host_operator(ctx: RpcContext, what: str, *, device: bool = False) 
         or access.surface is not ConnectionSurface.CONTROL
         or agent_binding(ctx) is not None
         or via not in allowed
+        or (via in ("file", "proof") and access.local is not True)
     ):
         raise RpcHandlerError(
             "devices.operator_required",
@@ -80,11 +87,6 @@ async def _devices_pair_mint(params: dict | None, ctx: RpcContext) -> dict[str, 
                 "device.signature_required", "Pairing a device needs a signed request."
             )
     elif via != "desktop":
-        if ctx.access.local is not True:
-            raise RpcHandlerError(
-                "devices.local_required",
-                "A pairing code is only given to a connection from the gateway's own machine.",
-            )
         password = body.get("password")
         if not isinstance(password, str) or not password:
             raise RpcHandlerError(
@@ -122,22 +124,36 @@ async def _devices_enroll_complete(params: dict | None, ctx: RpcContext) -> dict
     if key_format != "p256-raw":
         raise RpcHandlerError("devices.key_format", "Only p256-raw keys can be paired.")
     pubkey = _b64decode(body.get("pubkey"))
-    if pubkey is None or len(pubkey) != 65 or pubkey[0] != 0x04:
+    if pubkey is None:
         raise RpcHandlerError(
             "devices.key_format", "pubkey must be 65 bytes of uncompressed P-256, base64."
         )
-    label = get_pairing_codes().redeem(body.get("code"))
-    if label is None:
-        raise RpcHandlerError(
-            "devices.code_invalid",
-            "That pairing code is wrong, used or expired. Ask for a new one on the "
-            "gateway's machine (`agentos devices pair`).",
-        )
     registry = get_device_registry()
+
+    # Everything that could refuse this key is checked once the code has
+    # matched and before it is spent. Not earlier: a wrong code is still a
+    # counted guess, and what is wrong with a key is not told to a caller
+    # who holds no code.
+    def pairable() -> None:
+        registry.check_pairable(pubkey)
+
     try:
-        device = registry.add(label=body.get("label") or label, pubkey=pubkey)
+        owner_label = get_pairing_codes().redeem(body.get("code"), before_spending=pairable)
+        if owner_label is None:
+            raise RpcHandlerError(
+                "devices.code_invalid",
+                "That pairing code is wrong, used or expired. Ask for a new one on the "
+                "gateway's machine (`agentos devices pair`).",
+            )
+        # The owner's name for the device wins: the list of devices is what
+        # they read to decide which one to revoke.
+        device = registry.add(label=owner_label or body.get("label") or "Device", pubkey=pubkey)
+    except DevicePairingError as exc:
+        raise RpcHandlerError(exc.code, str(exc)) from exc
     except DeviceRegistryLockedError as exc:
         raise RpcHandlerError("devices.vault_locked", str(exc)) from exc
+    except DeviceRegistryWriteError as exc:
+        raise RpcHandlerError("devices.not_saved", str(exc)) from exc
     return {
         "deviceId": device.device_id,
         "label": device.label,
@@ -171,8 +187,16 @@ async def _devices_revoke(params: dict | None, ctx: RpcContext) -> dict[str, Any
     device_id = body.get("deviceId")
     if not isinstance(device_id, str) or not device_id:
         raise ValueError("deviceId is required")
-    if not await revoke_device(device_id):
+    outcome = await revoke_device(device_id)
+    if outcome is None:
         raise RpcHandlerError("devices.unknown", f"No paired device {device_id!r}.")
+    if outcome == "not_persisted":
+        raise RpcHandlerError(
+            "devices.revoke_not_persisted",
+            f"Device {device_id} is cut off now, but the paired-devices file could not be "
+            "written: it will be paired again when the gateway restarts. Fix the file's "
+            "permissions on the gateway's machine and revoke it again.",
+        )
     return {"revoked": device_id, "epoch": get_device_registry().epoch}
 
 

@@ -627,6 +627,11 @@ def register_tools_invoke_route(
             # An unbound caller -- a script holding the gateway token -- is
             # who this endpoint is for.
             return _respond(403, ErrorCode.FORBIDDEN, "Not available to an agent")
+        from agentos.gateway.rpc.device_classes import http_route_refusal
+
+        refusal = http_route_refusal(INVOKE_PATH, access.operator_via)
+        if refusal is not None:
+            return _respond(403, ErrorCode.FORBIDDEN, refusal)
         try:
             body = await request.json()
         except Exception:

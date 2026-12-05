@@ -867,29 +867,49 @@ def operator_only_paths(paths: Iterable[str]) -> list[str]:
 
 
 def require_signature_to_stop_requiring_devices(ctx: Any, source: Any, new_config: Any) -> None:
-    """A paired device turns ``[auth.devices] mode`` off only with a signed request.
+    """Who may turn ``[auth.devices] mode`` from ``required`` back to ``off``.
 
     With the mode off, the gateway token alone is the operator again from
-    any machine. A device's connection may write the config (its method
-    table is by name, and ``config.set`` is one name), so this one change is
-    held to a signature here, on the computed result: whichever config RPC
-    made it, and whatever else the same write changes.
+    any machine, so this one change is the owner's and nobody else's:
+
+    * a paired device, with a signed request (its connection may write the
+      config: the method table is by name, and ``config.set`` is one name);
+    * the operator on the gateway's own machine: the desktop app that
+      spawned it, or the operator file or a console proof on a connection
+      that came from that machine with no proxy in between.
+
+    Every other connection is refused, one that proved no operator
+    included. It is decided here, on the computed result: whichever config
+    RPC made the change, and whatever else the same write changes. A caller
+    with no connection at all (the gateway's own code) is not asked.
     """
     from agentos.gateway.devices import devices_required
     from agentos.gateway.rpc.device_classes import DEVICE_VIAS
 
     access = getattr(ctx, "access", None)
-    if getattr(access, "operator_via", None) not in DEVICE_VIAS:
+    if access is None:
         return
     if not devices_required(source) or devices_required(new_config):
         return
-    if getattr(ctx, "signed", None) is not None:
-        return
     from agentos.gateway.rpc.registry import RpcHandlerError
 
+    via = getattr(access, "operator_via", None)
+    if via in DEVICE_VIAS:
+        if getattr(ctx, "signed", None) is not None:
+            return
+        raise RpcHandlerError(
+            "device.signature_required",
+            "Turning off [auth.devices] mode from a paired device needs a signed request.",
+        )
+    if via == "desktop":
+        return
+    if via in ("file", "proof") and getattr(access, "local", None) is True:
+        return
     raise RpcHandlerError(
-        "device.signature_required",
-        "Turning off [auth.devices] mode from a paired device needs a signed request.",
+        "devices.operator_required",
+        "Turning off [auth.devices] mode is for the gateway's owner: on the machine that "
+        "runs the gateway (the desktop app there, or `agentos config set` in your own "
+        "terminal), or from a paired device.",
     )
 
 

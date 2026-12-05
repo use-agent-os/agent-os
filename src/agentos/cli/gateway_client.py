@@ -29,6 +29,13 @@ from agentos.session.keys import canonicalize_session_key
 from agentos.session.terminal_reply import build_terminal_reply, sanitize_agent_error
 
 
+def _signed_for_a_device(method: str) -> bool:
+    """Whether the gateway takes *method* from a paired device only as a signed request."""
+    from agentos.gateway.rpc.device_classes import device_method_class
+
+    return device_method_class(method, "device") == "signed"
+
+
 class GatewayRPCError(Exception):
     """Operator-facing RPC failure raised by GatewayClient."""
 
@@ -313,6 +320,7 @@ class GatewayClient:
         self.operator_proved = False
         self._device_signed = False
         self._device_session: str | None = None
+        self._enroll_only: str | None = None
         self._seq = EventSeqTracker()
         self._subscriptions = SessionSubscriptions()
         self._ready: asyncio.Event | None = None
@@ -436,7 +444,7 @@ class GatewayClient:
             payload = challenge.get("payload") if isinstance(challenge.get("payload"), dict) else {}
             gateway_id = payload.get("gatewayId")
             proof = (
-                device_key.connect_proof(gateway_id, payload.get("nonce"))
+                device_key.connect_proof(gateway_id, payload.get("nonce"), url=self._url)
                 if "agentToken" not in auth
                 else None
             )
@@ -472,6 +480,7 @@ class GatewayClient:
         self.operator_proved = isinstance(standing, dict) and standing.get("proved") is True
         self._device_signed = proof is not None and self.operator_proved
         self._device_session = None
+        self._enroll_only = self._unpaired_reason(gateway_id, signed=proof is not None)
         if isinstance(gateway_id, str) and proof is not None:
             went_back = device_key.note_epoch(gateway_id, self.devices.get("epoch"))
             if went_back is not None:
@@ -639,13 +648,50 @@ class GatewayClient:
             raise ConnectionError("WebSocket is not connected")
         await target.send('{"type":"ping"}')
 
+    def _unpaired_reason(self, gateway_id: Any, *, signed: bool) -> str | None:
+        """Why this connection may only pair, in words for the person at the terminal."""
+        if self.devices.get("enroll") is not True:
+            return None
+        from agentos.cli import device_key
+
+        again = (
+            "run `agentos devices pair` on the gateway's machine, then "
+            "`agentos devices enroll --code CODE --gateway-url URL` here."
+        )
+        if signed:
+            return (
+                "This gateway did not accept this machine's device key: the device was "
+                "revoked, or the gateway's device list was reset. To pair again, "
+                + again
+                + " A revoked key is not paired again: add `--new-key` to `enroll`."
+            )
+        host = device_key.paired_host(gateway_id)
+        if host is not None and host != device_key.url_host(self._url):
+            return (
+                f"This machine paired with this gateway at {host}, not at "
+                f"{device_key.url_host(self._url) or self._url}, so its device key was not "
+                "used. Connect at the address it was paired at. To use this address "
+                "instead, revoke this machine on the gateway's machine "
+                "(`agentos devices revoke`), then " + again
+            )
+        return (
+            "This gateway only accepts paired devices from another machine, and this "
+            "machine is not paired with it. To pair it, " + again
+        )
+
     async def _call(self, method: str, params: dict | None = None) -> Any:
         """Send a JSON-RPC request and await its response.
 
-        When this machine's paired key signed the connection and the gateway
-        answers that the method needs a signed request, the same request is
-        sent once more, signed (:meth:`_call_signed`).
+        On a connection this machine's paired key signed, a method the
+        gateway only takes signed from a device goes out signed the first
+        time (:meth:`_call_signed`): sent plain it would be refused, and a
+        refusal that carries a vault password has sent it once for nothing.
+        A method this client does not know to be one of those (a newer
+        gateway, or a config write that turns paired devices off) is sent
+        plain and, when the gateway asks for a signature, once more signed.
         """
+        if self._device_signed and _signed_for_a_device(method):
+            return await self._call_signed(method, params)
         try:
             return await self._call_once(method, params)
         except GatewayRPCError as exc:
@@ -697,6 +743,8 @@ class GatewayClient:
         """Send one JSON-RPC request and await its response."""
         if self._connection_error is not None:
             raise self._connection_error
+        if self._enroll_only and method != "devices.enroll.complete":
+            raise GatewayRPCError(method, code="DEVICE_NOT_PAIRED", message=self._enroll_only)
         if self._ws is None:
             await self._await_reconnect()
         req_id = str(uuid.uuid4())

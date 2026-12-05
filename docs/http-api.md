@@ -104,7 +104,7 @@ against `[auth.rate_limit]` (`429 AUTH_RATE_LIMITED`).
 | Method | Path | Body | Result |
 | --- | --- | --- | --- |
 | `POST` | `/api/v1/devices/session/begin` | none | `{challenge, rpId, expiresAt}`: a single-use WebAuthn challenge (120 s) for either call below. |
-| `POST` | `/api/v1/devices/enroll/complete` | `code`, `challenge`, `pubkey` (the passkey's P-256 public key, SPKI DER), `clientDataJSON`, `credentialId`, `label?` | `{deviceId, label, gatewayId, epoch}`: spends the pairing code and pairs the passkey. Sets no cookie. `403 devices.code_invalid`, `400 devices.challenge_invalid`, `400 devices.key_format`, `409 devices.vault_locked`. |
+| `POST` | `/api/v1/devices/enroll/complete` | `code`, `challenge`, `pubkey` (the passkey's P-256 public key, SPKI DER), `clientDataJSON`, `credentialId`, `label?` | `{deviceId, label, gatewayId, epoch}`: spends the pairing code and pairs the passkey. Sets no cookie. `403 devices.code_invalid`, `400 devices.challenge_invalid`, `400 devices.key_format`, `409 devices.vault_locked`. The device's name is the label the code was minted with; `label` is used only when that was empty. A passkey that cannot be paired is refused once the code has matched and before it is spent: `409 devices.already_paired` (this key, or this `credentialId`, is paired already), `409 devices.key_revoked`, `409 devices.full`; `500 devices.not_saved` when the file could not be written. |
 | `POST` | `/api/v1/devices/session/complete` | `challenge`, `credentialId`, `authenticatorData`, `clientDataJSON`, `signature` | `{deviceId, label, expiresAt}` and `Set-Cookie: __Host-agentos-device` (`HttpOnly; Secure; SameSite=Strict`). The assertion must be user-verified. `401 devices.assertion_invalid`. |
 | `POST` | `/api/v1/devices/session/end` | none | `{ended}`: ends the cookie's session and clears the cookie. |
 
@@ -154,7 +154,7 @@ event, exit code `78`) is in [`gateway.md`](gateway.md#supervisor-contract).
 | `GET` | `/api/approvals` | Pending approvals + current mode/patterns. |
 | `POST` | `/api/approvals/settings` | Set mode (`prompt` / `auto-approve` / `auto-deny`). |
 | `POST` | `/api/approvals/resolve` | Approve or deny a pending item (optional `payload` object carries ACP form answers). |
-| `POST` | `/api/elevated-mode` | Set a session's [permission mode](approvals-and-permissions.md#permission-modes) (admitted Control connection only). Body: `sessionKey` and `permissionMode` (`ask`, `auto`, `bypass`; `default` or empty clears the session's mode so `permissions.mode` applies). Older clients send `mode` instead (`off`, `on`, `bypass`, `full`, where `on` is ask, `bypass` is auto and `full` is bypass); `permissionMode` wins when both are sent. Answers `{sessionKey, mode, permissionMode, resolvedPending}`: `permissionMode` is the mode's name or `default`, and `resolvedPending` counts the waiting prompts that setting `bypass` approved (`auto` leaves them waiting). |
+| `POST` | `/api/elevated-mode` | Set a session's [permission mode](approvals-and-permissions.md#permission-modes) (admitted Control connection only). Body: `sessionKey` and `permissionMode` (`ask`, `auto`, `bypass`; `default` or empty clears the session's mode so `permissions.mode` applies). Older clients send `mode` instead (`off`, `on`, `bypass`, `full`, where `on` is ask, `bypass` is auto and `full` is bypass); `permissionMode` wins when both are sent. Answers `{sessionKey, mode, permissionMode, resolvedPending}`: `permissionMode` is the mode's name or `default`, and `resolvedPending` counts the waiting prompts that setting `bypass` approved (`auto` leaves them waiting). A paired browser's passkey session may only clear the mode: anything else answers `403` with `code: device.signature_required`. |
 
 `GET /api/approvals` serializes every pending command and its arguments, so it
 is rate limited per client IP like the rest of `/api/*` — just in its own
@@ -274,7 +274,7 @@ deletes and approval decisions stay on the WebSocket. Any other method answers `
 ## Direct tool calls
 
 `POST /api/v1/tools/invoke` runs one tool without an LLM turn (bearer auth,
-Control surface):
+Control surface; refused with `403` to a paired browser's passkey session):
 
 ```sh
 curl -X POST -H "Authorization: Bearer $AGENTOS_TOKEN" \

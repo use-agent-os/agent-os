@@ -41,7 +41,9 @@ from agentos.gateway.auth_rate_limit import AuthGuard, retry_after_seconds
 from agentos.gateway.devices import (
     DEVICE_COOKIE,
     SESSION_MAX_MS,
+    DevicePairingError,
     DeviceRegistryLockedError,
+    DeviceRegistryWriteError,
     RelyingParty,
     _b64decode,
     _cookie_value,
@@ -180,27 +182,40 @@ def device_pairing_routes(
                 "devices.challenge_invalid",
                 "That took too long, or the passkey was made for another page. Try again.",
             )
-        label = get_pairing_codes().redeem(body.get("code"))
-        if label is None:
-            await _failed(request)
-            return _error(
-                403,
-                "devices.code_invalid",
-                "That pairing code is wrong, used or expired. Ask for a new one on the "
-                "gateway's machine (`agentos devices pair`).",
-            )
         registry = get_device_registry()
+        credential_id = body.get("credentialId")
+
+        def pairable() -> None:
+            registry.check_pairable(pubkey, "webauthn", credential_id)
+
+        # Whether this passkey can be paired is asked once the code has
+        # matched and before it is spent: a passkey that cannot be (already
+        # paired, the list full, the vault locked) does not cost the owner
+        # another trip to the gateway's machine for a new code.
         try:
+            owner_label = get_pairing_codes().redeem(body.get("code"), before_spending=pairable)
+            if owner_label is None:
+                await _failed(request)
+                return _error(
+                    403,
+                    "devices.code_invalid",
+                    "That pairing code is wrong, used or expired. Ask for a new one on the "
+                    "gateway's machine (`agentos devices pair`).",
+                )
+            # The name the owner gave the code is the device's name; the
+            # browser names itself only when the owner gave none.
             device = registry.add(
-                label=body.get("label") or label,
+                label=owner_label or body.get("label") or "Browser",
                 pubkey=pubkey,
                 key_format="webauthn",
-                credential_id=str(body.get("credentialId") or ""),
+                credential_id=credential_id,
             )
+        except DevicePairingError as exc:
+            return _error(400 if exc.code == "devices.key_format" else 409, exc.code, str(exc))
         except DeviceRegistryLockedError as exc:
             return _error(409, "devices.vault_locked", str(exc))
-        except ValueError as exc:
-            return _error(400, "devices.key_format", str(exc))
+        except DeviceRegistryWriteError as exc:
+            return _error(500, "devices.not_saved", str(exc))
         _passed(request)
         return JSONResponse(
             {

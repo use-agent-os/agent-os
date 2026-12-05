@@ -237,7 +237,7 @@ class ChallengeStore:
 
     def spend(self, nonce: Any, device_id: str, method: str, expires_at: Any) -> bool:
         """Use up *nonce*. True only for a live one given to this device for this method."""
-        if not isinstance(nonce, str) or not nonce or len(nonce) > 128:
+        if not isinstance(nonce, str) or not nonce or len(nonce) > 128 or not nonce.isascii():
             return False
         with self._lock:
             now = self._clock_ms()
@@ -296,6 +296,34 @@ def request_challenge(statement: str) -> bytes:
     draws at random), and a browser signs the same statement a raw key does.
     """
     return hashlib.sha256(request_message(statement)).digest()
+
+
+def _utf8(text: str, what: str) -> bytes:
+    """*text* as the bytes that were hashed or signed.
+
+    JSON can spell a lone surrogate (``"\\ud800"``), which is a Python string
+    and not UTF-8: nothing can have signed it, so it is a bad signature and
+    not a crash.
+    """
+    try:
+        return text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise _invalid(f"{what} is not valid UTF-8 text.") from exc
+
+
+def _secret_names(value: Any, found: set[str], depth: int = 0) -> set[str]:
+    """Every name from :data:`SECRET_PARAMS` used as a key anywhere inside *value*."""
+    if depth > 64:
+        raise _invalid("signed.params is nested too deeply")
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key in SECRET_PARAMS:
+                found.add(key)
+            _secret_names(item, found, depth + 1)
+    elif isinstance(value, list):
+        for item in value:
+            _secret_names(item, found, depth + 1)
+    return found
 
 
 def _secrets_block(raw: Any) -> dict[str, Any]:
@@ -360,7 +388,7 @@ def verify_signed_request(
         raise _invalid(f"signed.statement is not acceptable JSON: {exc}") from exc
     if set(claims) != _STATEMENT_KEYS:
         raise _invalid("signed.statement must have exactly " + ", ".join(sorted(_STATEMENT_KEYS)))
-    params_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    params_hash = hashlib.sha256(_utf8(text, "signed.params")).hexdigest()
     expires_at = claims["expiresAt"]
     if (
         claims["gatewayId"] != registry.gateway_id()
@@ -372,6 +400,8 @@ def verify_signed_request(
     ):
         raise _invalid("The signature is for another request.")
 
+    # What was signed, as bytes: a raw key signs it; a passkey answers its hash.
+    message = REQUEST_CONTEXT + _utf8(statement, "signed.statement")
     audit_signature = signature
     if device.key_format == "webauthn":
         authenticator_data = _b64decode(envelope.get("authenticatorData"), max_chars=2048)
@@ -387,7 +417,7 @@ def verify_signed_request(
             authenticator_data=authenticator_data,
             client_data_json=client_data,
             signature=signature_bytes,
-            challenge=request_challenge(statement),
+            challenge=hashlib.sha256(message).digest(),
             rp=rp,
         )
         if flags is None:
@@ -403,7 +433,7 @@ def verify_signed_request(
             separators=(",", ":"),
         )
     elif device.key_format != "p256-raw" or not verify_p256(
-        device.pubkey, request_message(statement), signature_bytes
+        device.pubkey, message, signature_bytes
     ):
         raise _invalid("The signature does not verify.")
 
@@ -411,7 +441,8 @@ def verify_signed_request(
         signed_params = strict_json_object(text)
     except ValueError as exc:
         raise _invalid(f"signed.params is not acceptable JSON: {exc}") from exc
-    leaked = sorted(SECRET_PARAMS & set(signed_params))
+    # At any depth: a password one level down is hashed just the same.
+    leaked = sorted(_secret_names(signed_params, set()))
     if leaked:
         raise SignedRequestError(
             "device.secret_in_signed_params",

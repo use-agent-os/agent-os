@@ -794,6 +794,79 @@ def device_refusal(method: str, operator_via: str | None) -> str | None:
     return f"Method {method} is not classified for paired devices"
 
 
+#: How a browser's passkey session meets each HTTP route under ``/api``.
+#:
+#: Most routes hand their work to an RPC method, and the dispatcher classes
+#: that method like any other call (``rpc``). The ones that do the work
+#: themselves never reach the dispatcher, so they are classed here, by the
+#: same rule as the method tables: ``session`` reads, chats or works in the
+#: operator's own workspace; ``signed`` is what a session alone must not do.
+#: No HTTP route takes a signed request yet, so a ``signed`` route is refused
+#: to a browser session outright. ``pairing`` is how a session comes to exist.
+#: ``own`` routes (webhooks, download tickets) are admitted on a credential of their own and
+#: never on a device session (``middleware``: the self-authenticated prefixes).
+#:
+#: A route under ``/api`` that is missing here fails
+#: ``tests/test_gateway/test_webauthn_devices.py``: a new route is classed
+#: before it ships, as a new RPC method is.
+HttpRouteClass = Literal["rpc", "session", "signed", "pairing", "own"]
+
+HTTP_ROUTE_CLASSES: dict[str, HttpRouteClass] = {
+    "/api/agents": "rpc",
+    "/api/approvals": "rpc",
+    "/api/approvals/resolve": "rpc",
+    "/api/approvals/settings": "rpc",
+    "/api/audio/transcribe": "session",
+    "/api/channels/logout": "rpc",
+    "/api/channels/status": "rpc",
+    "/api/chat": "rpc",
+    "/api/chat/history": "rpc",
+    "/api/config": "rpc",
+    "/api/cron": "rpc",
+    # Raising a session's permission mode turns its approvals off: the same
+    # decision as approving each of them (``exec.approval.resolve``, signed).
+    # Lowering it is the safe direction and is not refused.
+    "/api/elevated-mode": "signed",
+    "/api/sessions": "rpc",
+    "/api/system/status": "session",
+    "/api/usage": "rpc",
+    "/api/v1/artifacts/download/{conn_id}/{ticket}": "own",
+    "/api/v1/artifacts/{artifact_id}": "session",
+    "/api/v1/attachments/{sha256}": "session",
+    "/api/v1/devices/enroll/complete": "pairing",
+    "/api/v1/devices/session/begin": "pairing",
+    "/api/v1/devices/session/complete": "pairing",
+    "/api/v1/devices/session/end": "pairing",
+    "/api/v1/files/upload": "session",
+    "/api/v1/hooks/agent": "own",
+    "/api/v1/hooks/wake": "own",
+    "/api/v1/hooks/{name}": "own",
+    "/api/v1/rpc": "rpc",
+    # Runs a tool outside any turn, with the operator's reach.
+    "/api/v1/tools/invoke": "signed",
+}
+
+
+def http_route_refusal(route: str, operator_via: str | None) -> str | None:
+    """Why a browser session may not use the HTTP route *route*, or ``None``.
+
+    Only a passkey session (``device_session``) is refused here; *route* is
+    the route's path as registered. An unclassified route is refused.
+    """
+    if operator_via != "device_session":
+        return None
+    route_class = HTTP_ROUTE_CLASSES.get(route)
+    if route_class is None:
+        return f"{route} is not classified for a browser session"
+    if route_class == "signed":
+        return (
+            "A browser session cannot do this by itself: it takes a request signed by "
+            "the passkey, which this route does not accept. Use the desktop app, or "
+            "`agentos` on a paired machine."
+        )
+    return None
+
+
 class DeviceClassDriftError(RuntimeError):
     """A method table and the RPC registry disagree."""
 
@@ -818,8 +891,11 @@ __all__ = [
     "DEVICE_METHOD_CLASSES",
     "DEVICE_VIAS",
     "DeviceClassDriftError",
+    "HTTP_ROUTE_CLASSES",
+    "HttpRouteClass",
     "MethodClass",
     "device_method_class",
     "device_refusal",
+    "http_route_refusal",
     "validate_device_classes",
 ]
