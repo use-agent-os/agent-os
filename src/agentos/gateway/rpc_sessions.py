@@ -194,11 +194,16 @@ def _trusted_elevated_hint(ctx: RpcContext, source_hint: dict[str, Any]) -> str 
         and ctx.access.surface is ConnectionSurface.CONTROL
     ):
         if ctx.access.operator_via == "device_session" and ctx.signed is None:
-            # A browser's passkey session does not raise a turn's mode by
-            # asking: that is ``sessions.patch`` and ``/api/elevated-mode``,
-            # which it must sign for. The turn runs at the session's own mode.
-            log.warning("sessions.elevated_hint_refused", mode=value, via="device_session")
-            return None
+            # A browser's passkey session does not raise a turn above the
+            # owner's configured mode by asking: that is ``sessions.patch``,
+            # which it must sign for. At or below it (Ask on a gateway set to
+            # Auto) the choice is its own; a refused hint leaves the turn at
+            # ``permissions.mode``.
+            from agentos.permissions import within_owner_mode
+
+            if not within_owner_mode(value, ctx.config):
+                log.warning("sessions.elevated_hint_refused", mode=value, via="device_session")
+                return None
         binding = recognized_agent(ctx)
         if binding is not None:
             log.warning(

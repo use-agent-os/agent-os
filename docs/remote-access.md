@@ -459,7 +459,14 @@ that cannot be paired is refused without spending the code, so the same code
 still works for the next try within its two minutes: `devices.already_paired`
 (this passkey, or another key under the same credential id, is paired
 already; revoke it first), `devices.full`, `devices.vault_locked`,
-`devices.key_format` (not a P-256 passkey).
+`devices.key_format` (not a P-256 passkey), `devices.key_revoked` (delete
+the passkey in the device's password manager and pair again: the browser
+makes a new one). `devices.not_saved` is the one refusal that comes after the
+code is spent; ask for a new code once the gateway can write its file.
+
+The gateway does not check a passkey's attestation: any P-256 key a browser
+presents can be paired. What vouches for the device is the pairing code,
+which only you can make, not the make of the authenticator.
 
 A WebSocket takes a session only this way: the cookie of a passkey device, on
 a handshake from the gateway's own origin. The session header a desktop app
@@ -518,10 +525,8 @@ the terms hash to the approval digest, and signs that digest with the
 request. Terms that changed since the card was drawn, or that cannot be read
 back, are not signed: the sheet does not open and the console says why.
 
-One thing a paired browser cannot do yet: raise a chat's permission mode
-(the route that does it takes no signature and answers `403
-device.signature_required`; lowering it is allowed). The trading and wallet
-actions the web console does not have at all are not there to sign either.
+The trading and wallet actions the web console does not have at all are not
+there to sign either.
 
 A passkey's signature says that you, on your device, confirmed the request
 the page showed. It does not make the page itself trustworthy: a script
@@ -531,13 +536,18 @@ cannot be framed, and on a gateway that requires devices connects to that
 gateway only. To have every agent trade wait for you, set
 `[trading] approval_threshold_usd = 0`.
 
-Over HTTP, where nothing is signed, a browser session cannot raise a chat's
-permission mode (`POST /api/elevated-mode` to anything but `default` answers
-`403 device.signature_required`), cannot ask for a raised
-turn with a `permissionMode` or `elevated` hint on `chat.send` (the hint is
-ignored and the turn runs at the session's own mode), and cannot run a tool
-outside a turn (`POST /api/v1/tools/invoke` answers `403`). Reading, chatting,
-uploads and downloads work on the session alone.
+Permission modes follow one rule: a browser session never runs above the mode you configured (`[permissions] mode`)
+unless it signs, and at or below it the choice is its own. On a gateway set
+to Auto it can pick Ask, for a chat (`POST /api/elevated-mode`) or for one
+message (the `permissionMode` hint on `chat.send`); asking for Bypass
+answers `403 device.signature_required` on the route, and as a hint is
+ignored, so the turn runs at `[permissions] mode`. It cannot run a tool
+outside a turn (`POST /api/v1/tools/invoke` answers `403`).
+
+The session alone still does everything that is not in those lists: reading,
+chatting, uploads and downloads, and also deleting a chat session
+(`sessions.delete`), sending a message out through a channel (`send`), and
+revoking another paired device (`devices.revoke`).
 
 The device asks for a nonce (`devices.challenge`), signs a statement naming
 the gateway, itself, the method, the hash of the exact params and that nonce,

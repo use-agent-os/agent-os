@@ -106,6 +106,16 @@ describe('usePermissionMode', () => {
     expect(result.current.unavailable).toBe(true)
   })
 
+  it('a paired browser refused a mode above the gateway keeps the control and its choice', async () => {
+    stubFetch({ permissionMode: 'ask' })
+    const { result } = permissionMode({ permissions: { mode: 'auto' } })
+    await act(() => result.current.set('ask'))
+    stubFetch({ error: 'needs a signature', code: 'device.signature_required' }, 403)
+    await act(() => result.current.set('bypass'))
+    expect(result.current.choice).toBe('ask')
+    expect(result.current.unavailable).toBe(false)
+  })
+
   it('keeps the previous choice when the gateway does not take the new one', async () => {
     stubFetch({ error: 'boom' }, 500)
     const { result } = permissionMode({ permissions: { mode: 'auto' } })

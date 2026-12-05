@@ -27,6 +27,7 @@ from agentos.gateway.config import AuthConfig, DevicesConfig, GatewayConfig
 from agentos.gateway.devices import (
     DEVICE_COOKIE,
     DEVICE_SESSION_HEADER,
+    DevicePairingError,
     WebAuthnChallenges,
     cookie_request_allowed,
     get_device_registry,
@@ -493,8 +494,9 @@ async def test_a_phone_pairs_signs_in_and_is_admitted_on_its_cookie(registry: An
                     hello["auth"]["devices"]["enroll"] is True
                 )
 
-        # The session raises no permission mode by itself, over any door: the
-        # mode route, a tool run outside a turn. Lowering is never refused.
+        # The session never goes above the owner's mode (Auto, the default)
+        # by itself, over any door: the mode route, a tool run outside a
+        # turn. At or below it, the choice is its own.
         raised = await client.post(
             "/api/elevated-mode",
             json={"sessionKey": "agent:main:main", "permissionMode": "bypass"},
@@ -514,6 +516,11 @@ async def test_a_phone_pairs_signs_in_and_is_admitted_on_its_cookie(registry: An
             headers=page,
         )
         assert lowered.status_code == 200, lowered.text
+        for body in ({"permissionMode": "ask"}, {"mode": "on"}, {"permissionMode": "auto"}):
+            chosen = await client.post(
+                "/api/elevated-mode", json={"sessionKey": "agent:main:main", **body}, headers=page
+            )
+            assert chosen.status_code == 200, (body, chosen.text)
         tool = await client.post(
             "/api/v1/tools/invoke", json={"tool": "read_file", "args": {}}, headers=page
         )
@@ -601,6 +608,17 @@ async def test_a_passkey_that_cannot_be_paired_does_not_spend_the_code(registry:
         second = await _pair(client, Passkey(), code, label="Tablet")
         assert second.status_code == 200 and second.json()["label"] == "Tablet"
         assert not get_pairing_codes().live()
+        # A name that is not text is no name.
+        code, _ = get_pairing_codes().mint("")
+        unnamed = Passkey()
+        third = await _pair(client, unnamed, code, label={"a": 1})  # type: ignore[arg-type]
+        assert third.status_code == 200 and third.json()["label"] == "Browser"
+        # A revoked passkey is told what a passkey can do about it, not the CLI's flag.
+        registry.revoke(third.json()["deviceId"])
+        with pytest.raises(DevicePairingError) as revoked:
+            registry.check_pairable(unnamed.spki, "webauthn", "another-credential")
+        assert revoked.value.code == "devices.key_revoked"
+        assert "password manager" in str(revoked.value) and "--new-key" not in str(revoked.value)
 
         # The passkey still signs in as the one device its credential id names.
         signed_in = await _sign_in(client, passkey)
@@ -656,24 +674,74 @@ def test_every_http_route_under_api_is_classed_for_a_browser_session() -> None:
     assert http_route_refusal("/api/new-thing", "device_session") is not None
 
 
-def test_a_browser_session_cannot_ask_for_a_raised_turn() -> None:
+def test_a_browser_session_asks_for_no_turn_above_the_owners_mode() -> None:
     from types import SimpleNamespace
 
     from agentos.gateway.access import ConnectionSurface
     from agentos.gateway.rpc_sessions import _trusted_elevated_hint
+    from agentos.permissions import within_owner_mode
 
-    def ctx(via: str | None, signed: Any = None) -> Any:
+    def ctx(via: str | None, mode: str, signed: Any = None) -> Any:
         access = SimpleNamespace(
             admitted=True,
             surface=ConnectionSurface.CONTROL,
             operator_via=via,
             agent=None,
         )
-        return SimpleNamespace(access=access, signed=signed)
+        config = SimpleNamespace(permissions=SimpleNamespace(mode=mode))
+        return SimpleNamespace(access=access, signed=signed, config=config)
 
-    for hint in ({"elevated": "full"}, {"permissionMode": "bypass"}, {"permissionMode": "auto"}):
-        assert _trusted_elevated_hint(ctx("device_session"), hint) is None
-        assert _trusted_elevated_hint(ctx("device"), hint) is not None
+    ask, auto, bypass = {"permissionMode": "ask"}, {"permissionMode": "auto"}, {"elevated": "full"}
+    # The owner's mode is Auto: Ask and Auto are the browser's to pick, Bypass is not.
+    assert _trusted_elevated_hint(ctx("device_session", "auto"), ask) == "on"
+    assert _trusted_elevated_hint(ctx("device_session", "auto"), {"elevated": "on"}) == "on"
+    assert _trusted_elevated_hint(ctx("device_session", "auto"), auto) == "bypass"
+    assert _trusted_elevated_hint(ctx("device_session", "auto"), bypass) is None
+    assert (
+        _trusted_elevated_hint(ctx("device_session", "auto"), {"permissionMode": "bypass"}) is None
+    )
+    # The owner's mode is Ask: nothing above it.
+    assert _trusted_elevated_hint(ctx("device_session", "ask"), ask) == "on"
+    assert _trusted_elevated_hint(ctx("device_session", "ask"), auto) is None
+    assert _trusted_elevated_hint(ctx("device_session", "ask"), bypass) is None
+    # The owner's mode is Bypass: everything is at or below it.
+    assert _trusted_elevated_hint(ctx("device_session", "bypass"), bypass) == "full"
+    # Signed, or a key that signed its handshake: as any operator.
+    assert _trusted_elevated_hint(ctx("device_session", "ask", signed=object()), bypass) == "full"
+    for hint in (ask, auto, bypass):
+        assert _trusted_elevated_hint(ctx("device", "ask"), hint) is not None
+
+    # The rule itself, as the route and the hint both ask it.
+    config = SimpleNamespace(permissions=SimpleNamespace(mode="auto"))
+    assert within_owner_mode(None, config) and within_owner_mode("on", config)
+    assert within_owner_mode("bypass", config) and not within_owner_mode("full", config)
+    assert not within_owner_mode("nonsense", config)
+    # An older config that asked for the sandbox posture has no mode to be within.
+    legacy = SimpleNamespace(permissions=SimpleNamespace(mode=None, default_mode="off"))
+    assert within_owner_mode(None, legacy) and not within_owner_mode("on", legacy)
+
+
+async def test_a_gateway_set_to_ask_lets_a_browser_raise_nothing(
+    registry: Any,  # noqa: ARG001 (the fixture resets the registry)
+) -> None:
+    config = _config()
+    config.permissions.mode = "ask"
+    async with _gateway(config) as host, httpx.AsyncClient(base_url=f"http://{host}") as client:
+        passkey = Passkey()
+        code, _ = get_pairing_codes().mint("phone")
+        assert (await _pair(client, passkey, code)).status_code == 200
+        page = {**_PAGE, "Cookie": _cookie(await _sign_in(client, passkey))}
+        for body, status in (
+            ({"permissionMode": "ask"}, 200),
+            ({"permissionMode": "default"}, 200),
+            ({"permissionMode": "auto"}, 403),
+            ({"mode": "bypass"}, 403),
+            ({"permissionMode": "bypass"}, 403),
+        ):
+            answer = await client.post(
+                "/api/elevated-mode", json={"sessionKey": "agent:main:main", **body}, headers=page
+            )
+            assert answer.status_code == status, (body, answer.text)
 
 
 async def test_a_gateway_with_no_public_origin_pairs_no_browser(registry: Any) -> None:
