@@ -3,6 +3,7 @@ a signed ``config.apply`` carries settings, never YAML text."""
 
 from __future__ import annotations
 
+import time
 from dataclasses import replace
 
 import pytest
@@ -96,3 +97,66 @@ async def test_a_signed_apply_carries_no_yaml_text(params: dict) -> None:
 def test_a_browser_signs_the_apply_it_sends() -> None:
     assert DEVICE_METHOD_CLASSES["device_session"]["config.apply"] == "signed"
     assert DEVICE_METHOD_CLASSES["device_session"]["config.patch"] == "signed"
+
+
+def _bomb(levels: int) -> str:
+    lines = ["a0: &a0 [" + ", ".join(['"lol"'] * 9) + "]"]
+    for n in range(1, levels):
+        lines.append(f"a{n}: &a{n} [" + ", ".join([f"*a{n - 1}"] * 9) + "]")
+    return "\n".join(lines) + "\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("levels", [7, 9, 12])
+async def test_a_few_hundred_characters_of_aliases_are_refused_at_once(levels: int) -> None:
+    started = time.monotonic()
+    with pytest.raises(ValueError, match="too large"):
+        await _handle_config_parse({"config_yaml": _bomb(levels)}, _ctx())
+    assert time.monotonic() - started < 2
+    with pytest.raises(ValueError, match="too large"):
+        await _handle_config_parse(
+            {"config_yaml": "a: 1\n", "baseline_yaml": _bomb(levels)}, _ctx()
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a: &a [*a]\n",  # a list that holds itself
+        "a: &a {b: *a}\n",
+        "a: " + "[" * 5000 + "]" * 5000 + "\n",
+        "a: " + "[" * 80 + "]" * 80 + "\n",
+    ],
+)
+async def test_a_document_without_a_bottom_is_refused_as_one(text: str) -> None:
+    with pytest.raises(ValueError):
+        await _handle_config_parse({"config_yaml": text}, _ctx())
+
+
+@pytest.mark.asyncio
+async def test_a_config_of_ordinary_size_and_a_reused_anchor_still_read() -> None:
+    whole = GatewayConfig().model_dump(mode="json")
+    import yaml
+
+    out = await _handle_config_parse({"config_yaml": yaml.safe_dump(whole)}, _ctx())
+    assert out == {"config": whole}
+    shared = "base: &b {x: 1, y: [1, 2]}\none: *b\ntwo: *b\n"
+    out = await _handle_config_parse({"config_yaml": shared}, _ctx())
+    assert out["config"]["one"] == out["config"]["two"] == {"x": 1, "y": [1, 2]}
+    big = "\n".join(f"k{i}: {i}" for i in range(20_000)) + "\n"
+    assert len((await _handle_config_parse({"config_yaml": big}, _ctx()))["config"]) == 20_000
+
+
+@pytest.mark.asyncio
+async def test_a_whole_number_a_console_would_round_is_refused() -> None:
+    edge = 2**53 - 1
+    out = await _handle_config_parse({"config_yaml": f"a: {edge}\nb: -{edge}\n"}, _ctx())
+    assert out == {"config": {"a": edge, "b": -edge}}
+    for text in (f"a: {edge + 1}\n", f"a: -{edge + 1}\n", "a: 123456789012345678901234567890\n"):
+        with pytest.raises(ValueError, match="must be quoted"):
+            await _handle_config_parse({"config_yaml": text}, _ctx())
+    quoted = await _handle_config_parse(
+        {"config_yaml": 'a: "123456789012345678901234567890"\n'}, _ctx()
+    )
+    assert quoted == {"config": {"a": "123456789012345678901234567890"}}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 from typing import Any, cast
 
@@ -922,29 +923,47 @@ async def _handle_config_patch_safe(params: dict | None, ctx: RpcContext) -> dic
 
 
 _PARSE_MAX_CHARS = 1_000_000
+# Far above any real config (a full one is a few thousand values, a dozen
+# deep). The walk is what is bounded, not the text: YAML aliases let a few
+# hundred characters name billions of values.
+_PARSE_MAX_VALUES = 50_000
+_PARSE_MAX_DEPTH = 64
+# The largest whole number JavaScript reads back exactly (2**53 - 1).
+_PARSE_MAX_INT = 9_007_199_254_740_991
 
 
-def _plain_json(value: Any, where: str) -> Any:
+def _plain_json(value: Any, where: str, budget: list[int], depth: int = 0) -> Any:
     """``value`` if JSON can carry it exactly as YAML read it, else refuse.
 
     YAML reads more than JSON holds: dates, sets, keys that are not text
-    (``on:`` is the key ``True``). A value that would change on its way to
-    the console is not handed over as if it were the document.
+    (``on:`` is the key ``True``), whole numbers a console would round. A
+    value that would change on its way to the console is not handed over as
+    if it were the document. ``budget`` is the number of values still
+    allowed: an alias is copied each time it is used, so every copy counts.
     """
-    if value is None or isinstance(value, (bool, str, int)):
+    budget[0] -= 1
+    if budget[0] < 0 or depth > _PARSE_MAX_DEPTH:
+        raise ValueError("the document is too large or too deeply nested to be a config")
+    if value is None or isinstance(value, (bool, str)):
+        return value
+    if isinstance(value, int):
+        if abs(value) > _PARSE_MAX_INT:
+            raise ValueError(f"{where}: a whole number this large must be quoted")
         return value
     if isinstance(value, float):
         if value != value or value in (float("inf"), float("-inf")):
             raise ValueError(f"{where}: not a number JSON can carry")
         return value
     if isinstance(value, list):
-        return [_plain_json(item, f"{where}[{i}]") for i, item in enumerate(value)]
+        return [
+            _plain_json(item, f"{where}[{i}]", budget, depth + 1) for i, item in enumerate(value)
+        ]
     if isinstance(value, dict):
         out: dict[str, Any] = {}
         for key, item in value.items():
             if not isinstance(key, str):
                 raise ValueError(f"{where}: the key {key!r} is not text; quote it")
-            out[key] = _plain_json(item, f"{where}.{key}" if where else key)
+            out[key] = _plain_json(item, f"{where}.{key}" if where else key, budget, depth + 1)
         return out
     raise ValueError(f"{where}: a {type(value).__name__} is not a config value; quote it")
 
@@ -959,13 +978,15 @@ def _parse_config_text(params: dict[str, Any], name: str) -> dict[str, Any]:
         raise ValueError(f"params.{name} is too long")
     try:
         parsed = yaml.safe_load(text)
+        if parsed is None:
+            parsed = {}
+        if not isinstance(parsed, dict):
+            raise ValueError(f"params.{name} must be a mapping of settings")
+        return cast(dict[str, Any], _plain_json(parsed, "", [_PARSE_MAX_VALUES]))
     except yaml.YAMLError as exc:
         raise ValueError(f"params.{name} is not valid YAML: {exc}") from exc
-    if parsed is None:
-        parsed = {}
-    if not isinstance(parsed, dict):
-        raise ValueError(f"params.{name} must be a mapping of settings")
-    return cast(dict[str, Any], _plain_json(parsed, ""))
+    except RecursionError:
+        raise ValueError(f"params.{name} is not valid YAML: nested too deeply") from None
 
 
 @_d.method("config.parse")
@@ -978,9 +999,11 @@ async def _handle_config_parse(params: dict | None, ctx: RpcContext) -> dict[str
     """
     if not isinstance(params, dict):
         raise ValueError("params.config_yaml is required")
-    out = {"config": _parse_config_text(params, "config_yaml")}
+    # Off the event loop: reading a long document is not a reason for the
+    # gateway to stop answering.
+    out = {"config": await asyncio.to_thread(_parse_config_text, params, "config_yaml")}
     if "baseline_yaml" in params:
-        out["baseline"] = _parse_config_text(params, "baseline_yaml")
+        out["baseline"] = await asyncio.to_thread(_parse_config_text, params, "baseline_yaml")
     return out
 
 
