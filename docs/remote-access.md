@@ -534,13 +534,18 @@ itself. A send lists the token's address, the wallet, and every recipient's
 address whole with what it gets (more than 20 recipients are shown value by
 value instead). A bridge says what leaves, from which network to which, and
 that the request names no least amount: the gateway prices the bridge when
-it sends. A revoke names the spender and the token. For a swap:
+it sends. A revoke names the spender and the token. A standing order set up
+from the page (a recurring buy, a trigger, a bracket) starts without a
+second approval, so the sheet lists every term the request carries, and
+says in capitals what it does not carry: a recurring buy with no price
+guard reads "Price guard: NONE (buys at any price)". Buy now and Fire now
+name the order by its id. For a swap:
 the network, the address of the token sold and of the token bought, the
 wallet, the least amount that may come back (in the bought token's smallest
 unit) and the slippage limit. The form shows the same swap by symbol before
 that; the addresses in the sheet are the ones to check. The trading and
-wallet actions it does not have yet (automations, liquidity, wallet
-changes) are not there to sign either; use the desktop app for those.
+wallet actions it does not have yet (liquidity, wallet changes) are not
+there to sign either; use the desktop app for those.
 
 A passkey's signature says that you, on your device, confirmed the request
 the page showed. It does not make the page itself trustworthy: a script

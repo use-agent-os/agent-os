@@ -15,9 +15,8 @@ import {
   impactTone,
   parseAmount,
   sameAddress,
-  shortAddress,
 } from '@/views/trading/logic'
-import type { Order, Quote, SearchToken, Token, Wallet } from '@/views/trading/types'
+import type { Order, Quote, Token, Wallet } from '@/views/trading/types'
 import { Button } from '@/web/components/ui/button'
 import { Card, CardHeader } from '@/web/components/ui/card'
 import { Input } from '@/web/components/ui/input'
@@ -33,6 +32,7 @@ import {
   useDebounced,
   usePayer,
 } from './ticket'
+import { TokenField } from './TokenField'
 import { ask, isSignCancelled, useTradingWrite } from './writes'
 
 // A swap typed on a paired browser. The form reads a live price from the
@@ -41,9 +41,6 @@ import { ask, isSignCancelled, useTradingWrite } from './writes'
 // signed with the passkey: the sheet shows it from the request itself, by
 // address and smallest unit, after this form showed it by symbol.
 
-/** Characters of a search before the engine is asked. */
-const SEARCH_MIN = 2
-const SEARCH_MAX = 8
 /** The engine's own bounds on a typed slippage (percent). */
 const SLIPPAGE_MAX = 50
 
@@ -80,20 +77,6 @@ function useSwapQuote(request: SwapRequest | null) {
     staleTime: QUOTE_REFRESH_MS,
     gcTime: 0,
   })
-}
-
-function useTokenSearch(chainId: number | null, query: string) {
-  const rpc = useRpc()
-  const connected = useConnection((s) => s.state === 'connected')
-  const debounced = useDebounced(query.trim())
-  const result = useQuery<{ tokens?: SearchToken[] }>({
-    queryKey: ['web-trading-tokens', chainId, debounced.toLowerCase()],
-    enabled: connected && chainId !== null && debounced.length >= SEARCH_MIN,
-    queryFn: () => ask(rpc, 'trading.tokens.search', { chainId, query: debounced }),
-    staleTime: 30_000,
-    retry: false,
-  })
-  return { ...result, debounced }
 }
 
 function QuoteTerms({ quote }: { quote: Quote }) {
@@ -153,7 +136,6 @@ export function SwapView({
   const [sellKey, setSellKey] = useState('')
   const sell = holdings.find((h) => holdingKey(h) === sellKey) ?? null
   const [buy, setBuy] = useState<Token | null>(null)
-  const [search, setSearch] = useState('')
   const [amountText, setAmountText] = useState('')
   const [slippageText, setSlippageText] = useState('')
   const [problem, setProblem] = useState<string | null>(null)
@@ -184,10 +166,6 @@ export function SwapView({
   const settled = useDebounced(JSON.stringify(request))
   const asked = request && settled === JSON.stringify(request) ? request : null
   const quote = useSwapQuote(asked)
-  const found = useTokenSearch(buyHere ? null : chainId, search)
-  const hits = (found.data?.tokens ?? [])
-    .filter((token) => !sell || !sameAddress(token.address, sell.token.address))
-    .slice(0, SEARCH_MAX)
 
   const blocked = quote.data?.guard.decision === 'blocked_daily_cap'
   const ready = !!asked && !!quote.data && !quote.isFetching && !blocked && !write.isPending
@@ -263,82 +241,18 @@ export function SwapView({
         ) : null}
 
         {sell ? (
-          <div className="flex flex-col gap-1">
-            <label className="trd-note" htmlFor={`${id}-buy`}>
-              {t('webTrading.swapBuy')}
-            </label>
-            {buyHere ? (
-              <div className="flex items-center justify-between gap-2" data-testid="trd-swap-buy">
-                <span className="min-w-0">
-                  <span className="font-medium">{clampSym(buyHere.symbol)}</span>{' '}
-                  <span className="trd-note">{clampText(buyHere.name, 32)}</span>
-                  {/* Whole: the ends of an address are what a look-alike copies. */}
-                  <span className="trd-mono trd-note block break-all">{buyHere.address}</span>
-                </span>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    setBuy(null)
-                    setProblem(null)
-                  }}
-                >
-                  {t('webTrading.swapChange')}
-                </Button>
-              </div>
-            ) : (
-              <>
-                <Input
-                  id={`${id}-buy`}
-                  autoComplete="off"
-                  spellCheck={false}
-                  placeholder={t('webTrading.swapSearch')}
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                />
-                {found.debounced.length >= SEARCH_MIN ? (
-                  found.isPending ? (
-                    <p className="trd-note">{t('webTrading.swapSearching')}</p>
-                  ) : found.isError ? (
-                    <p role="alert" className="text-small text-danger">
-                      {errorText(found.error)}
-                    </p>
-                  ) : hits.length === 0 ? (
-                    <p className="trd-note">{t('webTrading.swapNoToken')}</p>
-                  ) : (
-                    <ul className="flex flex-col gap-1" aria-label={t('webTrading.swapResults')}>
-                      {hits.map((token) => (
-                        <li key={token.address}>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            className="h-auto w-full justify-between gap-3 py-1.5 text-left"
-                            onClick={() => {
-                              setBuy(token)
-                              setSearch('')
-                            }}
-                          >
-                            <span className="min-w-0">
-                              <span className="font-medium">{clampSym(token.symbol)}</span>{' '}
-                              <span className="trd-note">{clampText(token.name, 24)}</span>
-                              {token.verified ? null : (
-                                <span className="trd-note">
-                                  {' '}
-                                  · {t('webTrading.swapUnverified')}
-                                </span>
-                              )}
-                            </span>
-                            <span className="trd-mono trd-note">{shortAddress(token.address)}</span>
-                          </Button>
-                        </li>
-                      ))}
-                    </ul>
-                  )
-                ) : null}
-              </>
-            )}
-          </div>
+          <TokenField
+            id={`${id}-buy`}
+            label={t('webTrading.swapBuy')}
+            chainId={sell.chainId}
+            value={buyHere}
+            exclude={sell.token.address}
+            testId="trd-swap-buy"
+            onChange={(token) => {
+              setBuy(token)
+              setProblem(null)
+            }}
+          />
         ) : null}
 
         {sell && buyHere ? (

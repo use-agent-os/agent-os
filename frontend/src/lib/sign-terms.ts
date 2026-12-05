@@ -813,6 +813,220 @@ function bridgeLines(params: Row, used: Set<string>): string[] | null {
   return lines
 }
 
+const given = (value: unknown): boolean => value !== undefined && value !== null
+
+/**
+ * A price line as it is sent: a number is dollars, text is the gateway's own
+ * notation ("3800", "-10%": a percent is taken from the price when the
+ * request arrives) and is shown as written.
+ */
+function priceLine(value: unknown): string | null {
+  if (typeof value === 'number') return usd(value)
+  if (typeof value !== 'string' || !/^[+-]?\d+(\.\d+)?%?$/.test(value.trim())) return null
+  const v = value.trim()
+  return v.endsWith('%') ? `${v} from the price when this arrives` : `$${v}`
+}
+
+/** What every standing order may also carry: the wallet, slippage, how long it lasts, its name. */
+function standingTail(params: Row, used: Set<string>, lasts: boolean): string[] | null {
+  const lines: string[] = []
+  const from = oneWallet(params.wallet)
+  if (!from) return null
+  used.add('wallet')
+  lines.push(from)
+  if (given(params.slippagePct)) {
+    const slip = pct(params.slippagePct)
+    if (!slip) return null
+    used.add('slippagePct')
+    lines.push(`Slippage: up to ${slip}`)
+  }
+  if (lasts) {
+    if (given(params.validForSeconds)) {
+      const span = every(params.validForSeconds)
+      if (!span) return null
+      used.add('validForSeconds')
+      lines.push(`Valid for: ${span}`)
+    } else lines.push('Valid: until it fires or is stopped')
+  }
+  if (given(params.name)) {
+    if (typeof params.name !== 'string') return null
+    used.add('name')
+    if (params.name) lines.push(`Name: "${text(params.name, 80)}"`)
+  }
+  if (params.initiator === 'manual') used.add('initiator')
+  return lines
+}
+
+/** What the other side of a standing order is paid in, when the request names it. */
+function quoteLine(params: Row, used: Set<string>, word: string): string | null {
+  if (!given(params.quote)) return `${word}: not named (the gateway's default)`
+  if (typeof params.quote !== 'string') return null
+  used.add('quote')
+  return `${word}: ${token(params.quote)}`
+}
+
+/** A recurring buy created by the person: it starts buying without another approval. */
+function dcaCreateLines(params: Row, used: Set<string>): string[] | null {
+  if (chain(params.chainId) === '?' || typeof params.token !== 'string') return null
+  const each = usd(params.usdPerRun)
+  const span = every(params.everySeconds)
+  if (!each || !span) return null
+  if (!given(params.capUsd) && !given(params.runsMax)) return null
+  for (const key of ['chainId', 'token', 'usdPerRun', 'everySeconds']) used.add(key)
+  const pay = quoteLine(params, used, 'Pay with')
+  if (!pay) return null
+  const lines = [
+    `Start a recurring buy on chain ${chain(params.chainId)}`,
+    `Buy: ${token(params.token)}`,
+    pay,
+    `Each run: ${each}`,
+    `Every: ${span}`,
+  ]
+  if (given(params.capUsd)) {
+    const cap = usd(params.capUsd)
+    if (!cap) return null
+    used.add('capUsd')
+    lines.push(`Total cap: ${cap}`)
+  } else lines.push('Total cap: NONE (only the run limit ends it)')
+  if (given(params.runsMax)) {
+    const runs = params.runsMax
+    if (typeof runs !== 'number' || !Number.isSafeInteger(runs) || runs <= 0) return null
+    used.add('runsMax')
+    lines.push(`Run limit: ${runs}`)
+  }
+  if (given(params.maxPriceUsd)) {
+    const guard = usd(params.maxPriceUsd)
+    if (!guard) return null
+    used.add('maxPriceUsd')
+    lines.push(`Only below: ${guard}`)
+  } else lines.push('Price guard: NONE (buys at any price)')
+  if (given(params.startNow)) {
+    if (typeof params.startNow !== 'boolean') return null
+    used.add('startNow')
+  }
+  lines.push(params.startNow === false ? 'First buy: after one interval' : 'First buy: at once')
+  const tail = standingTail(params, used, false)
+  return tail && [...lines, ...tail]
+}
+
+/** How much a trigger or a bracket moves, from the one size the request names. */
+function standingSize(params: Row, used: Set<string>): string | null | undefined {
+  const sizes = (['amountUsd', 'amountPct', 'amount'] as const).filter((key) => given(params[key]))
+  if (sizes.length === 0) return undefined
+  const key = sizes[0]
+  if (sizes.length !== 1 || !key) return null
+  const size =
+    key === 'amountUsd'
+      ? usd(params.amountUsd) && `${usd(params.amountUsd)} worth`
+      : key === 'amountPct'
+        ? pct(params.amountPct) && `${pct(params.amountPct)} of the balance`
+        : decimal(params.amount)
+  if (!size) return null
+  used.add(key)
+  return size
+}
+
+const TRIGGER_WHEN: Readonly<Record<string, string>> = {
+  below: 'falls to or below',
+  above: 'rises to or above',
+}
+
+/** A price trigger created by the person: it is armed at once. */
+function triggerCreateLines(params: Row, used: Set<string>): string[] | null {
+  if (chain(params.chainId) === '?' || typeof params.token !== 'string') return null
+  const kind = params.kind
+  const direction = params.direction
+  if (kind !== 'sell' && kind !== 'buy' && kind !== 'alert') return null
+  let when: string
+  if (direction === 'trail') {
+    const trail = pct(params.trailPct)
+    if (!trail || kind === 'buy' || given(params.price)) return null
+    used.add('trailPct')
+    when = `falls ${trail} from its highest price since this is armed`
+  } else {
+    const word = typeof direction === 'string' ? TRIGGER_WHEN[direction] : undefined
+    const price = priceLine(params.price)
+    if (!word || !price || given(params.trailPct)) return null
+    used.add('price')
+    when = `${word} ${price}`
+  }
+  const size = standingSize(params, used)
+  if (size === null) return null
+  let then: string
+  if (kind === 'alert') {
+    if (size !== undefined) return null
+    then = 'Then: only notify (no order is sent)'
+  } else if (kind === 'buy') {
+    if (!size || !given(params.amountUsd)) return null
+    then = `Then: BUY ${size} of it`
+  } else {
+    if (!size) return null
+    then = `Then: SELL ${size} of it`
+  }
+  for (const key of ['chainId', 'token', 'kind', 'direction']) used.add(key)
+  const lines = [
+    `Arm a price trigger on chain ${chain(params.chainId)}`,
+    `When: the price of ${token(params.token)} ${when}`,
+    then,
+  ]
+  if (kind !== 'alert') {
+    const quote = quoteLine(params, used, kind === 'buy' ? 'Pay with' : 'Sell for')
+    if (!quote) return null
+    lines.push(quote)
+  }
+  const tail = standingTail(params, used, true)
+  return tail && [...lines, ...tail]
+}
+
+/** A bracket created by the person: a take-profit and a stop on one position, armed at once. */
+function bracketCreateLines(params: Row, used: Set<string>): string[] | null {
+  if (chain(params.chainId) === '?' || typeof params.token !== 'string') return null
+  const kind = given(params.kind) ? params.kind : 'sell'
+  if (kind !== 'sell' && kind !== 'alert') return null
+  const take = priceLine(params.takeProfit)
+  if (!take) return null
+  let stop: string
+  if (given(params.stopLoss)) {
+    const line = priceLine(params.stopLoss)
+    if (!line || given(params.trailPct)) return null
+    used.add('stopLoss')
+    stop = `Stop loss: at or below ${line}`
+  } else {
+    const trail = pct(params.trailPct)
+    if (!trail) return null
+    used.add('trailPct')
+    stop = `Stop loss: trailing, ${trail} below the highest price since this is armed`
+  }
+  const size = standingSize(params, used)
+  if (size === null) return null
+  for (const key of ['chainId', 'token', 'kind', 'takeProfit']) used.add(key)
+  const lines = [
+    `Arm a bracket on chain ${chain(params.chainId)} for ${token(params.token)}`,
+    `Take profit: at or above ${take}`,
+    stop,
+    'Whichever fires first cancels the other.',
+  ]
+  if (kind === 'alert') {
+    if (size !== undefined || given(params.tpPct)) return null
+    lines.push('Then: only notify (no order is sent)')
+  } else {
+    lines.push(
+      size ? `Then: SELL ${size}` : 'Then: SELL (no size is named: the gateway uses its default)',
+    )
+    if (given(params.tpPct)) {
+      const share = pct(params.tpPct)
+      if (!share) return null
+      used.add('tpPct')
+      lines.push(`Take-profit share (tpPct): ${share}`)
+    }
+    const quote = quoteLine(params, used, 'Sell for')
+    if (!quote) return null
+    lines.push(quote)
+  }
+  const tail = standingTail(params, used, true)
+  return tail && [...lines, ...tail]
+}
+
 /**
  * A signed request that is not an approval, from its own params. Null for a
  * method, or params, there are no words for here.
@@ -854,6 +1068,64 @@ function describeOther(method: string, params: Row): SignTerms | null {
         lines: [`Resume the bracket ${id('bracketId')}: it can fire again.`],
       }
       break
+    case 'trading.dca.create': {
+      const lines = dcaCreateLines(params, used)
+      if (!lines) return null
+      terms = {
+        reason: `start a recurring buy on chain ${chain(params.chainId)}, shown before this`,
+        lines,
+      }
+      break
+    }
+    case 'trading.trigger.create': {
+      const lines = triggerCreateLines(params, used)
+      if (!lines) return null
+      terms = {
+        reason: `arm a price trigger on chain ${chain(params.chainId)}, shown before this`,
+        lines,
+      }
+      break
+    }
+    case 'trading.bracket.create': {
+      const lines = bracketCreateLines(params, used)
+      if (!lines) return null
+      terms = {
+        reason: `arm a bracket on chain ${chain(params.chainId)}, shown before this`,
+        lines,
+      }
+      break
+    }
+    case 'trading.dca.run':
+      terms = {
+        reason: `run the recurring buy ${id('mandateId')} now`,
+        lines: [`Run the recurring buy ${id('mandateId')} now: one buy, at its terms.`],
+      }
+      break
+    case 'trading.trigger.fire':
+      terms = {
+        reason: `fire the trigger ${id('triggerId')} now`,
+        lines: [`Fire the trigger ${id('triggerId')} now, whatever the price is.`],
+      }
+      break
+    case 'trading.bracket.fire': {
+      // No leg named: the gateway fires the one nearest to the price.
+      const leg = !given(params.leg)
+        ? 'nearest'
+        : params.leg === 'tp'
+          ? 'take-profit'
+          : params.leg === 'sl'
+            ? 'stop-loss'
+            : null
+      if (!leg) return null
+      used.add('leg')
+      terms = {
+        reason: `fire the ${leg} leg of the bracket ${id('bracketId')} now`,
+        lines: [
+          `Fire the ${leg} leg of the bracket ${id('bracketId')} now, whatever the price is.`,
+        ],
+      }
+      break
+    }
     case 'trading.dca.update': {
       const changes: string[] = []
       for (const [key, say] of Object.entries(DCA_UPDATES)) {

@@ -3,18 +3,20 @@ import { t } from '@/i18n'
 import '@/i18n/en/webTrading'
 import type { Wallet } from '@/views/trading/types'
 import { SegmentedControl } from '@/web/components/ui/segmented-control'
+import { AutomateView } from './AutomateView'
 import { BridgeView } from './BridgeView'
 import { SendView } from './SendView'
 import { SwapView } from './SwapView'
 
 // The tickets of a paired browser: what it can type and send itself.
 
-type Ticket = 'swap' | 'send' | 'bridge'
+type Ticket = 'swap' | 'send' | 'bridge' | 'automate'
 
 const TICKETS: readonly { value: Ticket; key: Parameters<typeof t>[0] }[] = [
   { value: 'swap', key: 'webTrading.ticketSwap' },
   { value: 'send', key: 'webTrading.ticketSend' },
   { value: 'bridge', key: 'webTrading.ticketBridge' },
+  { value: 'automate', key: 'webTrading.ticketAutomate' },
 ]
 
 export function TradeView(props: {
@@ -37,6 +39,8 @@ export function TradeView(props: {
         <SendView {...props} />
       ) : ticket === 'bridge' ? (
         <BridgeView {...props} />
+      ) : ticket === 'automate' ? (
+        <AutomateView {...props} />
       ) : (
         <SwapView {...props} />
       )}
