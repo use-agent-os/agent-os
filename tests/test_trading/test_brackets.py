@@ -947,3 +947,95 @@ def test_a_sibling_stopped_by_the_user_is_named_in_the_reason() -> None:
         "done",
         "take-profit: sold 1 USDC for 0.0004 ETH at $1",
     )
+
+
+async def test_approve_binds_to_both_legs_as_shown(world: World) -> None:
+    """One digest covers the take-profit and the stop-loss; a changed leg refuses it."""
+    bracket = (await protect(world, initiator="agent", session_key="agent:desk:x"))["bracket"]
+    shown = bracket["approval"]["digest"]
+    assert len(shown) == 64
+    # A leg is never approved by itself, so it carries no digest of its own.
+    assert bracket["takeProfit"]["approval"] is None and bracket["stopLoss"]["approval"] is None
+    tp, sl = legs(world, bracket["id"])
+
+    # The stop-loss moves behind the card.
+    world.service.ledger.update_trigger(
+        sl["trigger_id"], now=world.service._now(), price_usd=float(sl["price_usd"]) / 2
+    )
+    with pytest.raises(TradingError) as err:
+        await world.service.bracket_approve(bracket["id"], approval_digest=shown)
+    assert err.value.code == "trading.approval_changed"
+    tp, sl = legs(world, bracket["id"])
+    assert tp["status"] == sl["status"] == "awaiting_approval"
+
+    fresh = (await world.service.bracket_get(bracket["id"]))["bracket"]["approval"]["digest"]
+    assert fresh != shown
+    approved = (await world.service.bracket_approve(bracket["id"], approval_digest=fresh))[
+        "bracket"
+    ]
+    assert approved["status"] == "armed" and approved["approval"] is None
+
+
+@pytest.mark.parametrize(
+    ("kind", "shown"),
+    [
+        ("trigger", ("expires_at", "name", "group_name")),
+        ("mandate", ("expires_at", "start_now", "name")),
+    ],
+)
+def test_standing_digest_covers_what_the_card_shows(kind: str, shown: tuple[str, ...]) -> None:
+    from agentos.trading import binding
+    from agentos.trading.integrity import TERMS
+
+    sealed = tuple(f for f in TERMS[kind] if f != "approved_at")
+    row = {name: f"v-{name}" for name in (*TERMS[kind], *shown)}
+    base = binding.standing_digest(kind, [row])
+    # The approval writes approved_at itself; it is not something it agrees to.
+    assert binding.standing_digest(kind, [row | {"approved_at": 99.0}]) == base
+    # Every other sealed term is, and so is what only the proposal carries:
+    # its deadline, its name, and whether a mandate's first buy fires at once.
+    for name in (*sealed, *shown):
+        assert binding.standing_digest(kind, [row | {name: "changed"}]) != base, name
+    assert binding.standing_digest("mandate", [row]) != binding.standing_digest("trigger", [row])
+
+
+def test_standing_digest_ignores_bookkeeping_and_orders_legs() -> None:
+    from agentos.trading import binding
+    from agentos.trading.integrity import TRIGGER_TERMS
+
+    row = {name: f"v-{name}" for name in TRIGGER_TERMS} | {"expires_at": 10.0}
+    base = binding.standing_digest("trigger", [row])
+    # Bookkeeping the engine moves on every tick is not.
+    assert binding.standing_digest("trigger", [row | {"last_price_usd": 1.0}]) == base
+    # A leg added, dropped or swapped changes it; so does the table.
+    other = row | {"leg": "sl"}
+    assert binding.standing_digest("trigger", [row, other]) != base
+    assert binding.standing_digest("trigger", [row, other]) != binding.standing_digest(
+        "trigger", [other, row]
+    )
+
+
+async def test_a_leg_changed_during_the_price_read_is_not_armed(world: World) -> None:
+    """The digest is checked again after the await, on the rows that get sealed."""
+    bracket = (await protect(world, initiator="agent", session_key="agent:desk:x"))["bracket"]
+    shown = bracket["approval"]["digest"]
+    _tp, sl = legs(world, bracket["id"])
+    service = world.service
+    real_price = service._dca_price
+
+    async def price_then_edit(*args: Any, **kwargs: Any) -> Any:
+        price = await real_price(*args, **kwargs)
+        service.ledger.update_trigger(
+            sl["trigger_id"], now=service._now(), price_usd=float(sl["price_usd"]) / 2
+        )
+        return price
+
+    service._dca_price = price_then_edit  # type: ignore[method-assign]
+    try:
+        with pytest.raises(TradingError) as err:
+            await service.bracket_approve(bracket["id"], approval_digest=shown)
+    finally:
+        service._dca_price = real_price  # type: ignore[method-assign]
+    assert err.value.code == "trading.approval_changed"
+    tp, sl = legs(world, bracket["id"])
+    assert tp["status"] == sl["status"] == "awaiting_approval"

@@ -28,6 +28,7 @@ available without `uv tool list` or `pip show`.
 | `agentos env` | Read or write `~/.agentos/.env` credentials (`list`/`get`/`set`/`import`/`unset`). |
 | `agentos gateway` | Run and manage the gateway server. |
 | `agentos console` | Print the web console's link; `--unlock` asks the running gateway for a single-use nonce (about two minutes) and carries only that in the link's fragment so the console can approve setup proposals; the browser it unlocks is remembered (30 days after its last use, never past 90 days after the unlock) so it needs no second unlock; `--unlock` never opens a browser (`--unlock --open` is refused: a browser's command line would expose the nonce): copy the printed link into your own browser. `--open` alone opens the plain link; `--lock-all` forgets every remembered browser (with the gateway stopped it deletes the stored proofs from the database instead). Local gateway and your own terminal only. |
+| `agentos devices` | Paired devices, for a gateway with `[auth.devices] mode = "required"` (see [remote access](remote-access.md#paired-devices)). On the gateway's own machine, in your own terminal: `pair [--label NAME]` asks the vault password and prints a single-use code (8 characters, 120 seconds; a new code voids the last, and five wrong guesses from anywhere void the live one); `list`; `revoke DEVICE_ID` ends a device, closing its connections and sessions (works with the vault locked; `devices.revoke_not_persisted` means it is cut off now but the file could not be written, so it returns at the next restart until that is fixed); `reset` forgets every device (gateway stopped; asks the vault password). On the machine being paired: `enroll --code CODE --gateway-url wss://… [--new-key]` makes this machine's P-256 key (`~/.agentos/wallets/cli-device.json`, 0600, never sent) and pairs its public half; it refuses a gateway on this same machine, and a key that is already paired, revoked or one too many is refused with its own error (`devices.already_paired`, `devices.key_revoked`, `devices.full`) without spending the code; `--new-key` replaces this machine's key first, which is how a machine whose key was revoked pairs again (pairings with other gateways made with the old key are lost). The label given to `pair` is the device's name; `enroll` names it only when `pair` gave none. Once paired, every `agentos` command signs that gateway's connect challenge with the key, but only at the host it was paired at (the key file is not encrypted: anything running as you can read it). From a machine that is not paired, or was revoked, every other command fails with `DEVICE_NOT_PAIRED` and says how to pair. `--json` on all but `reset`. |
 | `agentos chat` | Start interactive terminal chat. |
 | `agentos agent` | Run a single automation-friendly agent turn. |
 | `agentos sessions` | List, inspect, rename, pin, resume, abort, delete, or export sessions. |
@@ -637,6 +638,13 @@ table; removing the entry reaches existing harness sessions on their next turn:
 ```sh
 agentos config set acp.agent_permission_modes '{ researcher = "approve-all" }'
 ```
+
+`"auto"` in place of `"approve-all"` keeps one check: a command that cannot be
+taken back (`rm`, a force push, `git reset --hard`, ...) is asked about, or
+rejected when nobody can answer. A harness of a chain you started yourself
+needs no entry in a managed worktree or an `acp.allowed_cwds` directory: there
+it follows your permission mode (`auto` under Auto, `approve-all` under Bypass,
+your prompts under Ask).
 
 The in-turn compaction summary is an auxiliary side task (`compaction`, the
 router's cheapest text tier unless `[auxiliary.tasks.compaction]` names a
@@ -1306,20 +1314,20 @@ agentos trade markets <token> [--chain base|robinhood] [--side all|quote|base] [
 agentos trade dca create <token> --usd X --every 30m|2h|1d|1w|<seconds> (--cap X | --runs N | both) [--max-price X] [--quote <token>] [--chain base|robinhood] [--wallet <addr|label>] [--slippage 1] [--name <text>] [--start now|next] [--json] [--no-card]   # DCA mandate: the engine buys on schedule under a hard cap; from an agent it waits for approval
 agentos trade dca list [--all] [--wallet <addr|label>] [--json] [--no-card]   # live mandates (awaiting approval, active, paused); --all adds completed/stopped/rejected/expired
 agentos trade dca show <id> [--json] [--no-card]            # one mandate: schedule, progress, avg buy vs price now, recent runs
-agentos trade dca approve <id> [--yes] / reject <id> [--reason <text>] [--json] [--no-card]   # owner-only; approve shows the mandate (token contracts, wallet, slippage) and asks first; --yes skips it and is required with --json or when stdin is not a terminal (exit 2 otherwise)
+agentos trade dca approve <id> [--yes] / reject <id> [--reason <text>] [--json] [--no-card]   # owner-only; approve shows the mandate (token contracts, wallet, slippage) and asks first; the approve is refused (`trading.approval_changed`) if it changed after it was shown; --yes skips it and is required with --json or when stdin is not a terminal (exit 2 otherwise)
 agentos trade dca pause <id> / resume <id> / stop <id> [--reason <text>] [--json] [--no-card]   # owner-only; stop is final
 agentos trade dca run <id> [--wait] [--wait-seconds 1..900] [--json] [--no-card]   # buy now (owner-only); the next scheduled buy does not move
 agentos trade dca update <id> [--usd X] [--cap X] [--runs N] [--every 12h] [--max-price X] [--name <text>] [--json] [--no-card]   # owner-only; --runs 0 / --max-price 0 remove the limit
 agentos trade trigger create <token> (--below <price|pct%> | --above <price|pct%> | --trail <pct>) (--sell (--pct 50 | --amount 0.05 | --usd 100) | --buy --usd 50 | --alert) [--quote <token>] [--chain base|robinhood] [--wallet <addr|label>] [--slippage 1] [--name <text>] [--for 30m|2h|1d|1w|<seconds>] [--json] [--no-card]   # price trigger: the engine watches the price and fires once; from an agent it waits for approval; --quote defaults to the chain's USDC (the native coin when the token is USDC)
 agentos trade trigger list [--all] [--wallet <addr|label>] [--json] [--no-card]   # live triggers (awaiting approval, armed, triggered, paused); --all adds done/stopped/rejected/expired
 agentos trade trigger show <id> [--json] [--no-card]            # one trigger: condition, price now and distance, size, checks, recent fires, result
-agentos trade trigger approve <id> [--yes] / reject <id> [--reason <text>] [--json] [--no-card]   # owner-only; approve shows the trigger and asks first; --yes skips it and is required with --json or when stdin is not a terminal (exit 2 otherwise)
+agentos trade trigger approve <id> [--yes] / reject <id> [--reason <text>] [--json] [--no-card]   # owner-only; approve shows the trigger and asks first; the approve is refused (`trading.approval_changed`) if it changed after it was shown; --yes skips it and is required with --json or when stdin is not a terminal (exit 2 otherwise)
 agentos trade trigger pause <id> / resume <id> / stop <id> [--reason <text>] [--json] [--no-card]   # owner-only; stop is final
 agentos trade trigger fire <id> [--wait] [--wait-seconds 1..900] [--json] [--no-card]   # fire now whatever the price (owner-only)
 agentos trade protect <token> --tp <price|pct%> (--sl <price|pct%> | --trail <pct>) [--pct 100 | --amount 0.05 | --usd 100] [--tp-pct 50] [--alert] [--quote <token>] [--chain base|robinhood] [--wallet <addr|label>] [--slippage 1] [--name <text>] [--for 30m|2h|1d|1w|<seconds>] [--json] [--no-card]   # bracket: a take-profit and a stop-loss on one position, whichever fires first stops the other; default the whole position (--pct 100); from an agent it waits for one approval
 agentos trade bracket list [--all] [--wallet <addr|label>] [--json] [--no-card]   # live brackets (awaiting approval, armed, triggered, paused); --all adds done/stopped/rejected/expired
 agentos trade bracket show <id> [--json] [--no-card]            # one bracket: both lines with the price now between them, upside/downside, reward:risk, size, each leg's checks, fires, result
-agentos trade bracket approve <id> [--yes] / reject <id> [--reason <text>] [--json] [--no-card]   # owner-only; acts on both legs; approve shows the bracket and asks first; --yes skips it and is required with --json or when stdin is not a terminal (exit 2 otherwise)
+agentos trade bracket approve <id> [--yes] / reject <id> [--reason <text>] [--json] [--no-card]   # owner-only; acts on both legs; approve shows the bracket and asks first; the approve is refused (`trading.approval_changed`) if it changed after it was shown; --yes skips it and is required with --json or when stdin is not a terminal (exit 2 otherwise)
 agentos trade bracket pause <id> / resume <id> / stop <id> [--reason <text>] [--json] [--no-card]   # owner-only; both legs; stop is final
 agentos trade bracket fire <id> [--leg tp|sl] [--wait] [--wait-seconds 1..900] [--json] [--no-card]   # fire one leg now (default the nearer one), the other goes on hold (owner-only)
 agentos trade history [--wallet <addr>] [--chain base|robinhood] [--kind swap|deposit|withdraw|gas|approval|lp_collect|lp_remove|lp_add] [--limit N] [--hidden]
@@ -1917,6 +1925,11 @@ decide it with these RPCs. There is no CLI command for them yet.
 | `operator.session.revoke_all` | none | `{revoked}`: ends every session proof and unspent nonce; owner only (refused for any agent binding, unbound included). What `agentos console --lock-all` calls |
 | `operator.session.list` | `proof?` (marks the caller's own browser `current`) | `{sessions: [{id, label, createdAt, lastUsedAt, expiresAt, current}], lifetimeDays}`: the remembered browsers, never a proof; owner only (refused for every agent binding, unbound included) |
 | `operator.session.forget` | `id` | `{forgotten}`: ends one remembered browser by the id the list shows; owner only |
+| `devices.pair.mint` | `label?`, `password` (the vault password; not needed from the desktop app that spawned the gateway) | `{code, expiresInMs}`: a single-use pairing code. Owner on the gateway's own machine only (the desktop app's spawn secret, or the operator file or a console proof on a connection from that machine with no proxy in between); refused to a paired device, to the gateway token from another machine and to every agent binding. Needs the vault unlocked. What `agentos devices pair` calls |
+| `devices.enroll.complete` | `code`, `pubkey` (65-byte uncompressed P-256, base64), `keyFormat?` (`p256-raw`), `label?` | `{deviceId, label, gatewayId, epoch}`: spends the code and pairs the key. The label is the one the code was minted with; `label` here is used only when that was empty. A key that cannot be paired is refused once the code has matched and before it is spent: `devices.already_paired`, `devices.key_revoked`, `devices.key_format` (not a point on P-256), `devices.full`, `devices.vault_locked`; `devices.not_saved` when the file could not be written. The only method on the `enroll` surface. What `agentos devices enroll` calls |
+| `devices.list` | none | `{devices: [{deviceId, label, keyFormat, createdAt, lastUsedAt, current}], epoch, state}`; owner only |
+| `devices.revoke` | `deviceId` | `{revoked, epoch}`: ends the device, its sessions and its open connections; owner on the gateway's own machine only, as for `devices.pair.mint`. `devices.revoke_not_persisted`: cut off in this process, but the file could not be written and the device returns at the next restart |
+| `devices.session.create` | none | `{session, expiresAt, header}`: a bearer session for the device whose key signed this connection, sent as `x-agentos-device-session` on HTTP requests |
 | `operator.session.remember` | `label?` | `{proof, rememberedDays}`: mints a remembered proof for a console unlocked with the pasted secret; owner only |
 | `setup.proposals.revert` | `id` of an applied proposal | `{proposal, restartRequired}`: undoes it now by applying the inverse change, recorded as a proposal with `kind: "revert"` and `revertOf`; the original gets `revertedBy`. Refused with `setup.revert_conflict` (and `details.conflicts`, the paths) when the config changed since, `setup.not_revertable` (not applied, or itself an undo), `setup.already_reverted`. Owner only |
 | `setup.approvers.list` | none | `{codeChannels: [{channel, approvers}]}`: the channel entries that approve with a one-time code and who each may be given one (the console's code card; owner only) |
@@ -2482,7 +2495,9 @@ config. Its `gateway` findings cover network exposure: a non-loopback bind
 without auth, wildcard `control_ui.allowed_origins`, CORS `*` with
 credentials off loopback, `trusted-proxy` mode without `auth.trusted_proxy`,
 failed-auth rate limiting off, loopback exempt from the lockout behind a
-same-host proxy, and a token shorter than 24 characters. When no gateway
+same-host proxy, a token shorter than 24 characters, and
+`auth.devices.mode = "required"` while `permissions.owner_dm_mode` is not
+`off` (your own direct message is not held to a paired device). When no gateway
 answers (one that refuses to start, or admits nobody) they are read from the
 config file instead. Their fix commands write that file (`config set` with
 `--config <file>`); see

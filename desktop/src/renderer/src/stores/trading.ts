@@ -371,6 +371,18 @@ export function runToast(res: MandatePayload | null | undefined, mandate: Mandat
 }
 
 /**
+ * An approve carries the digest of the proposal as it was shown, so one that
+ * changed since is refused by the engine (`trading.approval_changed`).
+ */
+function approvalEcho(
+  action: string,
+  shown: { approval?: { digest: string } | null },
+): { approvalDigest?: string } {
+  const digest = action === 'approve' ? shown.approval?.digest : undefined
+  return digest ? { approvalDigest: digest } : {}
+}
+
+/**
  * The mandate controls the desk offers (the Missions rows, the approval
  * card, the DCA contract). Each write toasts its own outcome, keyed by the
  * mandate so a second click replaces the first toast instead of stacking.
@@ -419,7 +431,7 @@ export function useMandateActions(): MandateActions {
     (action: MandateAction, mandate: Mandate, extra: Record<string, unknown> = {}) =>
       write(
         `trading.dca.${action}`,
-        { mandateId: mandate.id, ...extra },
+        { mandateId: mandate.id, ...approvalEcho(action, mandate), ...extra },
         mandate.id,
         (res) => {
           const name = res?.mandate?.name || mandate.name
@@ -573,7 +585,7 @@ export function useTriggerActions(): TriggerActions {
       try {
         const res = await mutateAsync({
           method: `trading.trigger.${action}`,
-          params: { triggerId: trigger.id, ...extra },
+          params: { triggerId: trigger.id, ...approvalEcho(action, trigger), ...extra },
           id: trigger.id,
           ctx: { trigger },
         })
@@ -713,7 +725,7 @@ export function useBracketActions(): BracketActions {
       try {
         const res = await mutateAsync({
           method: `trading.bracket.${action}`,
-          params: { bracketId: bracket.id, ...extra },
+          params: { bracketId: bracket.id, ...approvalEcho(action, bracket), ...extra },
           id: bracket.id,
           ctx: { bracket },
         })

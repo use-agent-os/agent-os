@@ -33,6 +33,7 @@ from typing import Any
 
 from agentos.trading.chains import is_native
 from agentos.trading.evm import encode_approve, encode_transfer
+from agentos.trading.integrity import MANDATE_TERMS, TRIGGER_TERMS
 
 #: Bumped whenever :func:`leg_terms` changes shape, so an old digest never matches.
 DIGEST_VERSION = 1
@@ -106,6 +107,63 @@ def approval_digest(rows: Iterable[dict[str, Any]]) -> str:
     canonical = json.dumps(
         {"v": DIGEST_VERSION, "legs": [leg_terms(r) for r in rows]},
         sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+        default=str,
+    )
+    return hashlib.sha256(canonical.encode("ascii")).hexdigest()
+
+
+#: Bumped whenever :func:`standing_terms` changes shape.
+STANDING_DIGEST_VERSION = 1
+
+#: What approving a standing order agrees to, per ledger table: everything the
+#: proposal's card shows and everything the approve acts on, which is more
+#: than its seal covers (``trading.integrity`` seals what outlives the
+#: approval). So: the sealed terms without ``approved_at`` (the approval
+#: itself writes that); ``expires_at``, the proposal's deadline; the name the
+#: card is titled with; and, for a mandate, ``start_now`` -- whether the first
+#: buy fires on the next tick or one period later.
+_STANDING_TERMS: dict[str, tuple[str, ...]] = {
+    "mandate": (
+        *(f for f in MANDATE_TERMS if f != "approved_at"),
+        "expires_at",
+        "start_now",
+        "name",
+    ),
+    "trigger": (
+        *(f for f in TRIGGER_TERMS if f != "approved_at"),
+        "expires_at",
+        "name",
+        "group_name",
+    ),
+}
+
+
+def standing_terms(kind: str, row: dict[str, Any]) -> list[list[Any]]:
+    """One mandate or trigger row as an approval of it reads it."""
+    return [[name, row.get(name)] for name in _STANDING_TERMS[kind]]
+
+
+def standing_digest(kind: str, rows: Iterable[dict[str, Any]]) -> str:
+    """The sha256 (hex) of the standing order one approval starts.
+
+    *kind* is the ledger table: ``mandate`` (a DCA mandate, one row) or
+    ``trigger`` (a trigger, one row; a bracket, its take-profit then its
+    stop-loss). Shown beside a proposal (``approval.digest``) and echoed on
+    its approve: a row changed between the two is refused
+    (``trading.approval_changed``), as it is for an order.
+
+    *rows* are rows read back from the ledger, never a dict built before the
+    insert: values are hashed as SQLite hands them back, so the storage class
+    is settled and the digest at create equals the digest at the next read.
+    """
+    canonical = json.dumps(
+        {
+            "v": STANDING_DIGEST_VERSION,
+            "kind": kind,
+            "rows": [standing_terms(kind, r) for r in rows],
+        },
         separators=(",", ":"),
         ensure_ascii=True,
         default=str,

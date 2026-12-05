@@ -88,6 +88,7 @@ import {
 } from './logic'
 import type { ChatMessage, Role, StreamEventPayload } from './types'
 import { readStoredToken } from '@/lib/credentials'
+import { deviceSessionHeaders } from '@/lib/http-auth'
 
 // `getAuthToken` reads the connection token from sessionStorage
 // (providers.tsx uses the same key). The artifact renderer appends it to
@@ -105,8 +106,9 @@ function getAuthToken(): string {
  */
 export async function fetchChartPayload(url: string, tickets: TicketResolver): Promise<unknown> {
   const ticketUrl = await tickets.resolveUrl(url)
-  const headers: Record<string, string> = {}
-  // The URL can come from transcript markup: the token goes to the gateway only.
+  // The URL can come from transcript markup: the token and the device
+  // session go to the gateway only.
+  const headers: Record<string, string> = ticketUrl ? {} : deviceSessionHeaders(url)
   const token = ticketUrl || !isGatewayUrl(url) ? '' : getAuthToken()
   if (token) headers['Authorization'] = `Bearer ${token}`
   const response = await fetch(ticketUrl || url, {

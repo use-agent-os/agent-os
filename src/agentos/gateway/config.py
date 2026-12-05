@@ -92,6 +92,19 @@ class AuthRateLimitConfig(BaseSettings):
     exempt_loopback: bool = True
 
 
+class DevicesConfig(BaseModel):
+    """``[auth.devices]``: whether a connection from another machine must prove a paired device.
+
+    ``off`` (the default) changes nothing. ``required``: the gateway token
+    alone no longer makes a remote connection the operator's, on the
+    WebSocket or over HTTP; it also has to prove a device key the gateway
+    paired (``gateway.devices``). Connections from this machine are not
+    affected.
+    """
+
+    mode: Literal["off", "required"] = "off"
+
+
 class AuthConfig(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="AGENTOS_AUTH_", validate_assignment=True)
 
@@ -104,6 +117,7 @@ class AuthConfig(BaseSettings):
     # Comma-separated proxy addresses: IP literals or CIDR blocks.
     trusted_proxy: str | None = None
     rate_limit: AuthRateLimitConfig = Field(default_factory=AuthRateLimitConfig)
+    devices: DevicesConfig = Field(default_factory=DevicesConfig)
 
     @field_validator("mode")
     @classmethod
@@ -2762,7 +2776,7 @@ class AcpAgentOverride(BaseModel):
     """Extra environment for this harness only (merged last)."""
 
 
-AcpPermissionMode = Literal["ask", "approve-all", "approve-reads", "deny-all"]
+AcpPermissionMode = Literal["ask", "auto", "approve-all", "approve-reads", "deny-all"]
 
 
 class AcpConfig(BaseModel):
@@ -2773,24 +2787,29 @@ class AcpConfig(BaseModel):
     default_agent: str = "claude"
     allowed_agents: list[str] = Field(default_factory=lambda: ["*"])
     """Harness ids ``sessions_spawn(runtime="acp")`` may launch; ``*`` = any."""
-    permission_mode: Literal["ask", "approve-all", "approve-reads", "deny-all"] = "ask"
+    permission_mode: AcpPermissionMode = "ask"
     """``ask`` routes harness permission prompts to the operator approval
-    queue; the other values answer them without a human."""
+    queue; the other values answer them without a human, except ``auto``, which
+    still asks about a command that cannot be taken back (the ones a turn's own
+    shell asks about in Auto) and answers the rest."""
     agent_permission_modes: dict[str, AcpPermissionMode] = Field(default_factory=dict)
     """Per AgentOS agent id: the ``permission_mode`` of the harnesses that
     agent spawns, in place of ``permission_mode``. Owner-held like it. An agent
-    at ``approve-all`` must spawn with ``worktree = true`` or into an
+    at ``approve-all`` or ``auto`` must spawn with ``worktree = true`` or into an
     ``allowed_cwds`` directory."""
     owner_worktree_mode: AcpPermissionMode | None = None
     """The mode of a harness that works in a managed git worktree
     (``worktree = true``) for a chain you started yourself, at the console or in
     your own direct message, when the agent has no ``agent_permission_modes``
     entry. Owner-held. Unset (the default, never written by a config save) it
-    follows that turn's ``permissions.mode``: ``approve-all`` under Auto and
-    Bypass, ``permission_mode`` under Ask (``agentos.acp.policy.derived_worktree_mode``).
-    A value here always wins: ``ask`` brings back a prompt per edit and command,
-    ``approve-all`` never asks whatever the turn's mode. The live workspace and
-    ``allowed_cwds`` directories always use ``permission_mode``."""
+    follows that turn's ``permissions.mode``, and so does such a chain's harness
+    in an ``allowed_cwds`` directory: ``auto`` under Auto, ``approve-all`` under
+    Bypass, ``permission_mode`` under Ask
+    (``agentos.acp.policy.derived_worktree_mode``). A value here always wins for
+    managed worktrees (``ask`` brings back a prompt per edit and command,
+    ``approve-all`` never asks whatever the turn's mode) and puts ``allowed_cwds``
+    directories back on ``permission_mode``. The live workspace always uses
+    ``permission_mode``."""
     non_interactive_permissions: Literal["fail", "deny"] = "fail"
     """What ``ask`` does when no operator surface can answer (unattended run)."""
     approval_timeout_s: int = Field(default=900, ge=1)

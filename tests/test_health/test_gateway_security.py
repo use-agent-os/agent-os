@@ -12,7 +12,9 @@ from agentos.gateway.config import (
     AuthRateLimitConfig,
     ControlUiConfig,
     CorsConfig,
+    DevicesConfig,
     GatewayConfig,
+    PermissionsConfig,
     TlsConfig,
 )
 from agentos.gateway.exposure import gateway_security_payload
@@ -235,3 +237,29 @@ def test_offline_doctor_reports_exposure_from_the_config_file(
     ids = {item["id"] for item in report["findings"]}
     assert finding in ids
     assert "gateway.security.ok" not in ids
+
+
+def test_required_devices_with_an_owner_dm_that_is_not_off() -> None:
+    """A paired device is asked of consoles; a channel's owner DM goes around it."""
+    devices = AuthConfig(mode="token", token=_LONG_TOKEN, devices=DevicesConfig(mode="required"))
+    # Unset follows permissions.mode, which is not "off".
+    assert "gateway.devices_owner_dm" in _ids(GatewayConfig(auth=devices))
+    bypass = GatewayConfig(auth=devices, permissions=PermissionsConfig(owner_dm_mode="bypass"))
+    assert "gateway.devices_owner_dm" in _ids(bypass)
+    off = GatewayConfig(auth=devices, permissions=PermissionsConfig(owner_dm_mode="off"))
+    assert "gateway.devices_owner_dm" not in _ids(off)
+    assert "gateway.devices_owner_dm" not in _ids(
+        GatewayConfig(auth=AuthConfig(mode="token", token=_LONG_TOKEN))
+    )
+
+
+def test_devices_required_names_the_api_endpoint_that_takes_the_token_alone() -> None:
+    devices = AuthConfig(mode="token", token=_LONG_TOKEN, devices=DevicesConfig(mode="required"))
+    quiet = GatewayConfig(auth=devices)
+    assert "gateway.devices_chat_completions" not in _ids(quiet)
+    loud = GatewayConfig(auth=devices)
+    loud.gateway.http.chat_completions = True
+    assert "gateway.devices_chat_completions" in _ids(loud)
+    off = GatewayConfig(auth=AuthConfig(mode="token", token=_LONG_TOKEN))
+    off.gateway.http.chat_completions = True
+    assert "gateway.devices_chat_completions" not in _ids(off)

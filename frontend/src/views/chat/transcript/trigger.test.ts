@@ -80,6 +80,13 @@ function idOf(name: Name): string {
   return (fixture(name).trigger as Json).id as string
 }
 
+/** The digest a proposal fixture is shown with; the approve echoes it. */
+function digestOf(name: Name): string {
+  const digest = ((fixture(name).trigger as Json).approval as Json | null)?.digest
+  if (typeof digest !== 'string' || !digest) throw new Error(`${name} has no approval digest`)
+  return digest
+}
+
 /** The clock a fixture was taken at: its `fetchedAt`. */
 function fetchedAtOf(name: Name): number {
   const at = Date.parse(fixture(name).fetchedAt as string)
@@ -1367,6 +1374,7 @@ describe('control → RPC → payload swap', () => {
     await flush()
     expect(call).toHaveBeenCalledWith('trading.trigger.approve', {
       triggerId: idOf('trigger-awaiting'),
+      approvalDigest: digestOf('trigger-awaiting'),
     })
     expect(host.querySelector('.trigger-card')).toHaveAttribute('data-trigger-status', 'armed')
     mounter.destroyAll()
@@ -1813,6 +1821,7 @@ describe('live state over the artifact snapshot', () => {
     await flush()
     expect(act).toHaveBeenCalledWith('trading.trigger.approve', {
       triggerId: idOf('trigger-awaiting'),
+      approvalDigest: digestOf('trigger-awaiting'),
     })
     expect(read).toHaveBeenCalledTimes(2)
     const card = host.querySelector<HTMLElement>('.trigger-card')!

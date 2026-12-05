@@ -880,7 +880,8 @@ async def _yield_inline(ctx: ToolContext, timeout_seconds: int) -> str:
             "description": "runtime=acp: harness session mode id that keeps its prompts (e.g. "
             "'plan', 'read-only'). A mode that may stop it asking (acceptEdits, "
             "bypassPermissions, full-access, yolo, any unknown one) is refused unless the "
-            "session's permission mode is approve-all.",
+            "session's permission mode is approve-all (in a chain the owner started under "
+            "Auto it is 'auto', which is not).",
         },
         "resume_session_id": {
             "type": "string",
@@ -889,7 +890,7 @@ async def _yield_inline(ctx: ToolContext, timeout_seconds: int) -> str:
         },
         "permission_mode": {
             "type": "string",
-            "enum": ["approve-reads", "ask", "deny-all", "approve-all"],
+            "enum": ["approve-reads", "ask", "deny-all", "auto", "approve-all"],
             "description": "runtime=acp: who answers the harness's permission prompts, when "
             "stricter than the configured mode (e.g. deny-all for read-only work). A looser "
             "mode is refused: only the gateway owner can loosen it.",

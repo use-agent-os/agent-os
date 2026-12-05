@@ -7,6 +7,7 @@ import { desktopApi } from '~/lib/desktop-api'
 import { useSettings } from '~/stores/settings'
 import { Fingerprint, Hand, ShieldAlert } from 'lucide-react'
 import { Card, Choices, Head, Notice, Pill, Row } from '../parts'
+import { PairedDevicesCard } from './DevicePairing'
 
 const TEST_TONE = {
   ok: 'ok',
@@ -132,6 +133,8 @@ export function SecurityPane() {
           <Notice tone={TEST_TONE[outcomeKey]}>{t(`settings.security.test.${outcomeKey}`)}</Notice>
         ) : null}
       </Card>
+
+      <PairedDevicesCard />
     </>
   )
 }

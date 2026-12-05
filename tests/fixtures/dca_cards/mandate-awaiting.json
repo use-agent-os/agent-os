@@ -89,6 +89,9 @@
     "createdAt": "2026-09-27T09:10:00Z",
     "updatedAt": "2026-09-27T09:10:00Z",
     "approvedAt": null,
-    "expiresAt": "2026-09-28T09:10:00Z"
+    "expiresAt": "2026-09-28T09:10:00Z",
+    "approval": {
+      "digest": "0e4b0c9a5faebb1c1d3a94d9a571a0044f25fff29bcad44dcf23a79850d3107f"
+    }
   }
 }

@@ -27,7 +27,13 @@ outranks any proof an agent could have read.** The signals, strongest first:
    reading; it is never on disk afterwards, never in the environment, and
    no agent process can read it. A connection presenting it is the
    operator's, even while an agent shell runs, so the app keeps working.
-4. **The gateway token, from another machine** (rule "1b"). Neither secret
+   **A paired device** (``gateway.devices``) ranks here too: its key is on
+   another machine, out of an agent shell's reach. While the vault has been
+   locked since boot the device registry's seal is unchecked, and a device
+   ranks with the operator file (6) instead.
+4. **The gateway token, from another machine** (rule "1b"). Off when
+   ``[auth.devices] mode = "required"``: there a remote connection has to
+   prove a paired device, and the token alone is refused at admission. Neither secret
    can reach a gateway on another host (a container behind a reverse
    proxy): the desktop app in External mode, the web console and a remote
    CLI only hold the gateway's bearer token. A Control WebSocket that proved
@@ -437,6 +443,8 @@ class AgentSurface:
         remote_operator: bool = False,
         agent_process: bool = False,
         file_secret: bool = True,
+        device: str | None = None,
+        devices_required: bool = False,
     ) -> AgentBinding | None:
         """The binding for a connection presenting ``auth_params``.
 
@@ -448,6 +456,15 @@ class AgentSurface:
         exec window outranks the on-disk operator file; the file is honoured
         only when *file_secret* (the WebSocket handshake, never HTTP). A
         connection that proves nothing is ``via="unbound"``: agent rules.
+
+        *device* is the standing of the paired device the connection proved
+        (``gateway.devices``), if any. A ``verified`` device ranks with the
+        desktop's secret: its key is on another machine, where an agent shell
+        on this host cannot read it. A ``provisional`` one (the registry's
+        seal has not been checked since boot, because the vault is locked)
+        ranks with the operator file, below an exec window. With
+        *devices_required* the gateway token from another machine proves
+        nothing by itself.
         """
         params = auth_params if isinstance(auth_params, dict) else {}
         presented_token = params.get("agentToken")
@@ -463,13 +480,15 @@ class AgentSurface:
             window = self._window_binding()
             return AgentBinding(via="process", session_key=window.session_key if window else None)
         secret = params.get("operatorSecret")
-        if self._is_spawn_secret(secret):
+        if self._is_spawn_secret(secret) or device == "verified":
             return None
-        if remote_operator:
+        if remote_operator and not devices_required:
             return None
         window = self._window_binding()
         if window is not None:
             return window
+        if device == "provisional":
+            return None
         if file_secret and (
             self.is_operator(secret) or self.is_session_proof(params.get("operatorProof"))
         ):
@@ -482,13 +501,22 @@ class AgentSurface:
         *,
         remote_operator: bool,
         file_secret: bool,
+        device_via: str | None = None,
+        devices_required: bool = False,
     ) -> str | None:
-        """Which proof :meth:`bind` accepted, for a connection it found to be the operator's."""
+        """Which proof :meth:`bind` accepted, for a connection it found to be the operator's.
+
+        A paired device is named whenever it was proved, ahead of the file
+        secret or a session proof presented beside it: the method table for
+        device connections (``gateway.rpc.device_classes``) reads this.
+        """
         params = auth_params if isinstance(auth_params, dict) else {}
         secret = params.get("operatorSecret")
         if self._is_spawn_secret(secret):
             return "desktop"
-        if remote_operator:
+        if device_via is not None:
+            return device_via
+        if remote_operator and not devices_required:
             return "remote"
         if file_secret and self.is_operator(secret):
             return "file"
@@ -504,18 +532,37 @@ class AgentSurface:
         peer_ip: str | None = None,
         agent_process: bool = False,
         file_secret: bool = True,
+        device: Any = None,
+        device_signed: bool = False,
+        devices_required: bool = False,
     ) -> AccessContext:
         """Mark *access* with its binding.
+
+        *device* is what ``DeviceRegistry.verify_connect`` or
+        ``resolve_session`` answered for this connection, ``(device,
+        standing)``, or ``None``. *devices_required* is ``[auth.devices] mode
+        = "required"``. *device_signed* says the device's key signed this
+        connection (the WebSocket handshake), not a session of it.
 
         *peer_ip* is the transport peer (for rule 1b, WebSocket only);
         *agent_process* is :func:`gateway.peer_process.peer_is_descendant` for
         the connection; *file_secret* is false for HTTP requests.
         """
+        standing: str | None = None
+        device_via: str | None = None
+        if device is not None:
+            paired, standing = device
+            # A passkey's proof is always a session (the browser cannot sign a
+            # connect); a raw key's session is the same device as its signature.
+            device_via = "device" if paired.key_format == "p256-raw" else "device_session"
+            access = replace(access, device_id=paired.device_id, device_signed=device_signed)
         binding = self.bind(
             auth_params,
             remote_operator=_token_proved_remotely(access, peer_ip),
             agent_process=agent_process,
             file_secret=file_secret,
+            device=standing,
+            devices_required=devices_required,
         )
         if binding is None:
             return replace(
@@ -524,6 +571,8 @@ class AgentSurface:
                     auth_params,
                     remote_operator=_token_proved_remotely(access, peer_ip),
                     file_secret=file_secret,
+                    device_via=device_via,
+                    devices_required=devices_required,
                 ),
             )
         log.debug(

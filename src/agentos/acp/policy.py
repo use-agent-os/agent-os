@@ -10,6 +10,7 @@ session whose every permission prompt would fail.
 
 from __future__ import annotations
 
+import os
 import threading
 from collections.abc import Callable, Mapping
 from typing import Any, Literal, Protocol, cast
@@ -21,7 +22,7 @@ from agentos.acp.types import AcpAgentNotAllowedError, AcpError
 
 log = structlog.get_logger(__name__)
 
-PermissionMode = Literal["ask", "approve-all", "approve-reads", "deny-all"]
+PermissionMode = Literal["ask", "auto", "approve-all", "approve-reads", "deny-all"]
 
 
 class AcpConfig(Protocol):
@@ -34,18 +35,35 @@ class AcpConfig(Protocol):
 
     enabled: bool
     allowed_agents: list[str]
-    permission_mode: Literal["ask", "approve-all", "approve-reads", "deny-all"]
+    permission_mode: Literal["ask", "auto", "approve-all", "approve-reads", "deny-all"]
     non_interactive_permissions: Literal["fail", "deny"]
     approval_timeout_s: int
     max_concurrent: int
     agents: Any
 
 
-PERMISSION_MODES: tuple[PermissionMode, ...] = ("approve-all", "approve-reads", "ask", "deny-all")
+PERMISSION_MODES: tuple[PermissionMode, ...] = (
+    "approve-all",
+    "auto",
+    "approve-reads",
+    "ask",
+    "deny-all",
+)
 
 #: Higher = stricter. A per-spawn override may only move up this scale unless
 #: the caller is explicitly allowed to loosen it (an operator, not the agent).
-_STRICTNESS: dict[str, int] = {"approve-all": 0, "approve-reads": 1, "ask": 2, "deny-all": 3}
+#: ``auto`` answers everything ``approve-all`` does except a command that cannot
+#: be taken back (``agentos.acp.permissions.auto_asks``), which goes to a person.
+_STRICTNESS: dict[str, int] = {
+    "approve-all": 0,
+    "auto": 1,
+    "approve-reads": 2,
+    "ask": 3,
+    "deny-all": 4,
+}
+
+#: Modes under which a harness edits files and runs commands without asking.
+UNASKED_WRITE_MODES: frozenset[str] = frozenset({"approve-all", "auto"})
 
 
 class AcpConcurrencyLimitError(AcpError):
@@ -234,11 +252,13 @@ def owner_worktree_mode(config: AcpConfig) -> PermissionMode | None:
     return cast(PermissionMode, value) if value in _STRICTNESS else None
 
 
-#: ``permissions.mode`` names (``agentos.permission_modes.PUBLIC_MODES``) under
-#: which an unset ``[acp].owner_worktree_mode`` lets a managed-worktree harness of
-#: a chain the owner started work without asking. ``ask`` is not one: every change
-#: asks first there, so the harness is held to ``[acp].permission_mode``.
-_WORKTREE_FREE_TURN_MODES: frozenset[str] = frozenset({"auto", "bypass"})
+#: What an unset ``[acp].owner_worktree_mode`` gives a harness of a chain the
+#: owner started, in a managed worktree or an ``[acp].allowed_cwds`` directory,
+#: per ``permissions.mode`` name (``agentos.permission_modes.PUBLIC_MODES``) of
+#: the turn. The same as the turn's own tools: Auto runs everything but a command
+#: that cannot be taken back, Bypass asks nothing. ``ask`` is not here: every
+#: change asks first there, so the harness is held to ``[acp].permission_mode``.
+_TURN_MODE_HARNESS_MODES: dict[str, PermissionMode] = {"auto": "auto", "bypass": "approve-all"}
 
 
 def follows_turn_mode(config: AcpConfig) -> bool:
@@ -252,17 +272,44 @@ def follows_turn_mode(config: AcpConfig) -> bool:
 
 
 def derived_worktree_mode(gateway: PermissionMode, turn_mode: str | None) -> PermissionMode:
-    """The managed-worktree mode of an owner-started turn when the owner set none.
+    """The mode of an owner-started turn's harness when the owner set none.
 
+    For a harness in a managed worktree or an ``[acp].allowed_cwds`` directory.
     A pure function of the gateway-wide mode and the turn's ``permissions.mode``
     name (never stored): ``ask`` keeps *gateway* (``[acp].permission_mode``, so
-    the prompts come to the owner); ``auto``, ``bypass`` and a turn without a
-    mode (``None``) are ``approve-all``, what such a harness ran under before
-    the turn's mode was read.
+    the prompts come to the owner); ``auto`` is ``auto`` (only a command that
+    cannot be taken back is asked about) and ``bypass`` is ``approve-all``,
+    neither ever stricter than *gateway*. A turn without a mode (``None``) is
+    ``approve-all``: that is what a session row keeps, so that each turn's own
+    mode, read when the turn starts, is what decides.
     """
-    if turn_mode is None or turn_mode in _WORKTREE_FREE_TURN_MODES:
+    if turn_mode is None:
         return "approve-all"
-    return gateway
+    derived = _TURN_MODE_HARNESS_MODES.get(turn_mode)
+    if derived is None:
+        return gateway
+    return derived if _STRICTNESS[derived] <= _STRICTNESS[gateway] else gateway
+
+
+def cwd_in_allowed_cwds(config: AcpConfig, cwd: Any) -> bool:
+    """Whether *cwd* is one of ``[acp].allowed_cwds`` or a directory under one.
+
+    Read from *config* now, with symlinks resolved on both sides: a directory
+    the owner has since taken off the list no longer counts.
+    """
+    if not isinstance(cwd, (str, os.PathLike)) or not str(cwd).strip():
+        return False
+    path = os.path.realpath(os.path.expanduser(str(cwd).strip()))
+    for raw in getattr(config, "allowed_cwds", None) or []:
+        if not raw or not str(raw).strip():
+            continue
+        root = os.path.realpath(os.path.expanduser(str(raw).strip()))
+        try:
+            if os.path.commonpath([path, root]) == root:
+                return True
+        except ValueError:  # different drives
+            continue
+    return False
 
 
 def configured_permission_mode(
@@ -270,6 +317,7 @@ def configured_permission_mode(
     owner_agent: str | None,
     *,
     owner_worktree: bool = False,
+    owner_allowed_cwd: bool = False,
     turn_mode: str | None = None,
 ) -> PermissionMode:
     """The mode the owner set for ``owner_agent``'s harnesses, read from *config* now.
@@ -281,15 +329,20 @@ def configured_permission_mode(
     ``[acp].owner_worktree_mode`` instead of the gateway-wide one. When that key
     is unset it follows *turn_mode*, the ``permissions.mode`` name of the turn
     itself (:func:`derived_worktree_mode`); an explicit value always wins.
+    *owner_allowed_cwd*: the same chain's harness works in an
+    ``[acp].allowed_cwds`` directory. It follows *turn_mode* the same way while
+    ``[acp].owner_worktree_mode`` is unset; a value there is about managed
+    worktrees only and leaves such a directory on the gateway-wide mode.
     """
     gateway = config.permission_mode
     if gateway == "deny-all":
         return gateway
     entry = agent_permission_mode(config, owner_agent)
-    if entry is None and owner_worktree:
+    if entry is None and (owner_worktree or owner_allowed_cwd):
         if follows_turn_mode(config):
             return derived_worktree_mode(gateway, turn_mode)
-        return owner_worktree_mode(config) or gateway
+        if owner_worktree:
+            return owner_worktree_mode(config) or gateway
     return entry or gateway
 
 
@@ -329,6 +382,28 @@ def set_owner_root_resolver(resolver: Callable[[str], bool] | None) -> None:
     _owner_root_resolver = resolver
 
 
+def _row_owner_rooted(origin: Mapping[str, Any]) -> bool:
+    """Whether the sender that wrote *origin* last is in a live chain the owner started."""
+    ref = origin.get(OWNER_ROOT_ORIGIN_KEY)
+    if not isinstance(ref, str) or not ref or _owner_root_resolver is None:
+        return False
+    return _owner_root_resolver(ref) is True
+
+
+def row_owner_allowed_cwd(config: AcpConfig, origin: Mapping[str, Any] | None) -> bool:
+    """The row's side of following the turn's mode in an ``[acp].allowed_cwds`` directory.
+
+    The session's cwd is under a directory *config* lists now, and the sender
+    that wrote the row last is in a chain the gateway owner started, which the
+    gateway still holds in memory. Necessary, never enough, exactly as
+    :func:`row_owner_worktree`: the caller also requires the turn itself to be
+    the owner's.
+    """
+    if not isinstance(origin, Mapping) or not cwd_in_allowed_cwds(config, origin.get("cwd")):
+        return False
+    return _row_owner_rooted(origin)
+
+
 def row_owner_worktree(origin: Mapping[str, Any] | None) -> bool:
     """The row's side of ``[acp].owner_worktree_mode``: necessary, never enough.
 
@@ -343,10 +418,7 @@ def row_owner_worktree(origin: Mapping[str, Any] | None) -> bool:
     """
     if not isinstance(origin, Mapping) or origin.get(MANAGED_WORKTREE_ORIGIN_KEY) is not True:
         return False
-    ref = origin.get(OWNER_ROOT_ORIGIN_KEY)
-    if not isinstance(ref, str) or not ref or _owner_root_resolver is None:
-        return False
-    return _owner_root_resolver(ref) is True
+    return _row_owner_rooted(origin)
 
 
 def row_job_mode(origin: Mapping[str, Any] | None) -> str | None:
@@ -394,6 +466,7 @@ def turn_permission_mode(
     sender_agent: str | None = None,
     job_mode: str | None = None,
     owner_worktree: bool = False,
+    owner_allowed_cwd: bool = False,
     turn_mode: str | None = None,
 ) -> PermissionMode:
     """The mode one harness turn runs under: never looser than the owner allows now.
@@ -404,19 +477,28 @@ def turn_permission_mode(
     gateway-wide ``deny-all`` reaches a session on its next turn; a row can only
     make it stricter. *job_mode* is set for a turn that runs under a scheduled
     job's live grant (:func:`job_permission_mode` then gives the owner's side).
-    *owner_worktree* (:func:`row_owner_worktree`) reads both agents' side as
-    :func:`configured_permission_mode` does for it, with *turn_mode* (this very
+    *owner_worktree* (:func:`row_owner_worktree`) and *owner_allowed_cwd*
+    (:func:`row_owner_allowed_cwd`) read both agents' side as
+    :func:`configured_permission_mode` does for them, with *turn_mode* (this very
     turn's ``permissions.mode`` name, never one kept on the row).
     """
     if job_mode:
         owner = job_permission_mode(config, job_mode, owner_agent)
         return stricter_mode(saved, owner) or owner
     owner = configured_permission_mode(
-        config, owner_agent, owner_worktree=owner_worktree, turn_mode=turn_mode
+        config,
+        owner_agent,
+        owner_worktree=owner_worktree,
+        owner_allowed_cwd=owner_allowed_cwd,
+        turn_mode=turn_mode,
     )
     sender = (
         configured_permission_mode(
-            config, sender_agent, owner_worktree=owner_worktree, turn_mode=turn_mode
+            config,
+            sender_agent,
+            owner_worktree=owner_worktree,
+            owner_allowed_cwd=owner_allowed_cwd,
+            turn_mode=turn_mode,
         )
         if sender_agent and sender_agent != owner_agent
         else None
@@ -455,7 +537,11 @@ def check_harness_mode(agent_id: str, harness_mode: str | None, permission_mode:
 
 
 def _mode_source(
-    config: AcpConfig, owner_agent: str | None, *, owner_worktree: bool = False
+    config: AcpConfig,
+    owner_agent: str | None,
+    *,
+    owner_worktree: bool = False,
+    owner_allowed_cwd: bool = False,
 ) -> str:
     if config.permission_mode == "deny-all":
         return "[acp].permission_mode"
@@ -463,10 +549,11 @@ def _mode_source(
         return f"[acp].agent_permission_modes for agent {owner_agent!r}"
     if owner_worktree and owner_worktree_mode(config) is not None:
         return "[acp].owner_worktree_mode"
-    if owner_worktree and follows_turn_mode(config):
+    if (owner_worktree or owner_allowed_cwd) and follows_turn_mode(config):
         return (
-            "[acp].permission_mode, which a managed worktree follows while this turn's "
-            "permission mode is Ask and [acp].owner_worktree_mode is unset"
+            "this turn's permission mode, which a harness in a managed worktree or an "
+            "[acp].allowed_cwds directory follows while [acp].owner_worktree_mode is unset "
+            "(Ask keeps [acp].permission_mode, Auto is 'auto', Bypass is 'approve-all')"
         )
     return "[acp].permission_mode"
 
@@ -511,6 +598,7 @@ def effective_permission_mode(
     owner_agent: str | None = None,
     job_mode: str | None = None,
     owner_worktree: bool = False,
+    owner_allowed_cwd: bool = False,
     turn_mode: str | None = None,
 ) -> PermissionMode:
     """The permission mode a new session runs under.
@@ -521,14 +609,18 @@ def effective_permission_mode(
     example ``ask`` -> ``approve-all``) is only honoured with
     ``allow_loosen=True`` -- an operator choice, never one the agent makes for
     itself. With *job_mode* (a scheduled job's granted harness) the configured
-    mode is :func:`job_permission_mode`. *owner_worktree*, *turn_mode*: see
-    :func:`configured_permission_mode`.
+    mode is :func:`job_permission_mode`. *owner_worktree*, *owner_allowed_cwd*,
+    *turn_mode*: see :func:`configured_permission_mode`.
     """
     base = (
         job_permission_mode(config, job_mode, owner_agent)
         if job_mode
         else configured_permission_mode(
-            config, owner_agent, owner_worktree=owner_worktree, turn_mode=turn_mode
+            config,
+            owner_agent,
+            owner_worktree=owner_worktree,
+            owner_allowed_cwd=owner_allowed_cwd,
+            turn_mode=turn_mode,
         )
     )
     if override is None or not str(override).strip():
@@ -542,7 +634,12 @@ def effective_permission_mode(
         source = (
             "this scheduled job's coding-harness grant"
             if job_mode
-            else _mode_source(config, owner_agent, owner_worktree=owner_worktree)
+            else _mode_source(
+                config,
+                owner_agent,
+                owner_worktree=owner_worktree,
+                owner_allowed_cwd=owner_allowed_cwd,
+            )
         )
         raise AcpPermissionModeNotAllowedError(
             f"permission_mode {value!r} is looser than the configured {base!r} "
@@ -605,6 +702,7 @@ class AcpAdmission:
 
 __all__ = [
     "PERMISSION_MODES",
+    "UNASKED_WRITE_MODES",
     "AcpAdmission",
     "AcpConcurrencyLimitError",
     "AcpConfig",
@@ -616,6 +714,7 @@ __all__ = [
     "check_harness_mode",
     "check_spawn_allowed",
     "configured_permission_mode",
+    "cwd_in_allowed_cwds",
     "derived_worktree_mode",
     "effective_permission_mode",
     "follows_turn_mode",
@@ -626,6 +725,7 @@ __all__ = [
     "job_permission_mode",
     "owner_worktree_mode",
     "row_job_mode",
+    "row_owner_allowed_cwd",
     "row_owner_worktree",
     "set_job_mode_resolver",
     "set_owner_root_resolver",

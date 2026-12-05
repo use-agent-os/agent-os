@@ -6,6 +6,7 @@ import asyncio
 import ipaddress
 import json
 import os
+import sys
 import uuid
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
@@ -305,6 +306,14 @@ class GatewayClient:
         self._auth_token: str | None = None
         self._server_version: str | None = None
         self._url: str | None = None
+        # Paired devices (``gateway.devices``): what the handshake said about
+        # them, whether this machine's key signed it, and the session that
+        # carries the device on plain HTTP requests.
+        self.devices: dict[str, Any] = {}
+        self.operator_proved = False
+        self._device_signed = False
+        self._device_session: str | None = None
+        self._enroll_only: str | None = None
         self._seq = EventSeqTracker()
         self._subscriptions = SessionSubscriptions()
         self._ready: asyncio.Event | None = None
@@ -417,10 +426,23 @@ class GatewayClient:
 
             # Send connect request
             req_id = str(uuid.uuid4())
-            auth: dict[str, str] = {}
+            auth: dict[str, Any] = {}
             if self._auth_token:
                 auth["token"] = self._auth_token
             auth.update(agent_surface_auth(self._url))
+            # A gateway that requires paired devices names itself in the
+            # challenge; this machine's key signs it when that gateway paired it.
+            from agentos.cli import device_key
+
+            payload = challenge.get("payload") if isinstance(challenge.get("payload"), dict) else {}
+            gateway_id = payload.get("gatewayId")
+            proof = (
+                device_key.connect_proof(gateway_id, payload.get("nonce"), url=self._url)
+                if "agentToken" not in auth
+                else None
+            )
+            if proof is not None:
+                auth["device"] = proof
             params = build_connect_params(client_id="agentos-cli", mode="cli", auth=auth or None)
             await ws.send(
                 json.dumps(
@@ -444,6 +466,26 @@ class GatewayClient:
 
         self._ws = ws
         self._seq.reset()
+        hello_auth = hello.get("auth") if isinstance(hello.get("auth"), dict) else {}
+        devices = hello_auth.get("devices")
+        self.devices = dict(devices) if isinstance(devices, dict) else {}
+        standing = hello_auth.get("operator")
+        self.operator_proved = isinstance(standing, dict) and standing.get("proved") is True
+        self._device_signed = proof is not None and self.operator_proved
+        self._device_session = None
+        self._enroll_only = self._unpaired_reason(gateway_id, signed=proof is not None)
+        if isinstance(gateway_id, str) and proof is not None:
+            went_back = device_key.note_epoch(gateway_id, self.devices.get("epoch"))
+            if went_back is not None:
+                warning = (
+                    "This gateway's device list is older than the one this machine saw "
+                    f"(epoch {self.devices.get('epoch')} < {went_back}): a revoked device "
+                    "may be paired again. Check `agentos devices list` on the gateway."
+                )
+                if self.on_connection_status is None:
+                    print(f"warning: {warning}", file=sys.stderr)
+                else:
+                    self._report_status("warning", warning)
         # Capture the gateway's reported version from the handshake so callers
         # can detect version skew without a second RPC round-trip.
         server_info = hello.get("server") if isinstance(hello.get("server"), dict) else {}
@@ -479,6 +521,24 @@ class GatewayClient:
 
         return self._server_version
 
+    async def device_session_headers(self) -> dict[str, str]:
+        """The header that carries this machine's device on a plain HTTP request.
+
+        Empty unless this connection was signed with the device key: a gateway
+        that requires paired devices refuses a remote ``/api`` request without
+        a session (``devices.session.create``), so one is taken on first use
+        and kept for the connection's life.
+        """
+        if not self._device_signed:
+            return {}
+        if self._device_session is None:
+            answer = await self.call("devices.session.create", {})
+            session = answer.get("session") if isinstance(answer, dict) else None
+            if not isinstance(session, str) or not session:
+                return {}
+            self._device_session = session
+        return {"x-agentos-device-session": self._device_session}
+
     async def upload_file(
         self,
         path: Any,
@@ -510,6 +570,7 @@ class GatewayClient:
         headers: dict[str, str] = {}
         if self._auth_token:
             headers["Authorization"] = f"Bearer {self._auth_token}"
+        headers.update(await self.device_session_headers())
 
         with local.open("rb") as fh:
             files = {"file": (name, fh, mime)}
@@ -580,10 +641,43 @@ class GatewayClient:
             raise ConnectionError("WebSocket is not connected")
         await target.send('{"type":"ping"}')
 
+    def _unpaired_reason(self, gateway_id: Any, *, signed: bool) -> str | None:
+        """Why this connection may only pair, in words for the person at the terminal."""
+        if self.devices.get("enroll") is not True:
+            return None
+        from agentos.cli import device_key
+
+        again = (
+            "run `agentos devices pair` on the gateway's machine, then "
+            "`agentos devices enroll --code CODE --gateway-url URL` here."
+        )
+        if signed:
+            return (
+                "This gateway did not accept this machine's device key: the device was "
+                "revoked, or the gateway's device list was reset. To pair again, "
+                + again
+                + " A revoked key is not paired again: add `--new-key` to `enroll`."
+            )
+        host = device_key.paired_host(gateway_id)
+        if host is not None and host != device_key.url_host(self._url):
+            return (
+                f"This machine paired with this gateway at {host}, not at "
+                f"{device_key.url_host(self._url) or self._url}, so its device key was not "
+                "used. Connect at the address it was paired at. To use this address "
+                "instead, revoke this machine on the gateway's machine "
+                "(`agentos devices revoke`), then " + again
+            )
+        return (
+            "This gateway only accepts paired devices from another machine, and this "
+            "machine is not paired with it. To pair it, " + again
+        )
+
     async def _call(self, method: str, params: dict | None = None) -> Any:
         """Send a JSON-RPC request and await its response."""
         if self._connection_error is not None:
             raise self._connection_error
+        if self._enroll_only and method != "devices.enroll.complete":
+            raise GatewayRPCError(method, code="DEVICE_NOT_PAIRED", message=self._enroll_only)
         if self._ws is None:
             await self._await_reconnect()
         req_id = str(uuid.uuid4())

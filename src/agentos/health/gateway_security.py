@@ -288,6 +288,55 @@ def evaluate_gateway_security(payload: dict[str, Any]) -> list[HealthFinding]:
             )
         )
 
+    owner_dm_mode = str(payload.get("ownerDmMode") or "unset")
+    if payload.get("devicesMode") == "required" and owner_dm_mode != "off":
+        findings.append(
+            HealthFinding(
+                id="gateway.devices_owner_dm",
+                severity="warn",
+                surface=_SURFACE,
+                title="Your own direct message is not held to a paired device",
+                detail=(
+                    "auth.devices.mode is 'required', so a console on another machine has "
+                    "to prove a paired device. permissions.owner_dm_mode is "
+                    f"{owner_dm_mode!r} (unset follows permissions.mode): whoever can send "
+                    "from your account on a connected channel still starts turns with "
+                    "your standing there, with no device involved."
+                ),
+                evidence=evidence,
+                fix_steps=[
+                    FixStep(
+                        label="Treat your direct message like any other chat",
+                        command=_set("permissions.owner_dm_mode", "off", config_path),
+                    )
+                ],
+            )
+        )
+
+    if payload.get("devicesMode") == "required" and payload.get("chatCompletions"):
+        findings.append(
+            HealthFinding(
+                id="gateway.devices_chat_completions",
+                severity="warn",
+                surface=_SURFACE,
+                title="The OpenAI-compatible endpoint is not held to a paired device",
+                detail=(
+                    "auth.devices.mode is 'required', and gateway.http.chat_completions is on: "
+                    "/v1/chat/completions and /v1/models take the gateway token alone, from any "
+                    "machine, and run agent turns. An API client has no device key, so this is "
+                    "how the endpoint is meant to work; it is also a way around the device check."
+                ),
+                evidence=evidence,
+                fix_steps=[
+                    FixStep(
+                        label="Turn the endpoint off if nothing uses it",
+                        command=_set("gateway.http.chat_completions", "false", config_path),
+                    )
+                ],
+                restart_required=True,
+            )
+        )
+
     if not findings:
         findings.append(
             HealthFinding(

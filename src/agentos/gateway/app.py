@@ -281,11 +281,36 @@ def create_gateway_app(
             # The CLI's on-disk operator file proves the operator only on the
             # WebSocket handshake: nothing first-party sends it over HTTP, and
             # an agent's in-process HTTP tool could (gateway.agent_surface).
+            from agentos.gateway.devices import (
+                DEVICE_SESSION_HEADER,
+                devices_required,
+                get_device_registry,
+            )
+
+            # The middleware has already refused a remote request without a
+            # device session; this names the device so the request is the
+            # operator's (``operator_via``) and its methods are looked up in
+            # the device table.
+            need_device = devices_required(config)
+            device = (
+                get_device_registry().resolve_session(request.headers.get(DEVICE_SESSION_HEADER))
+                if need_device and request is not None
+                else None
+            )
+            if request is not None:
+                from dataclasses import replace
+
+                from agentos.gateway.devices import is_local_request
+
+                peer = request.client.host if request.client else None
+                access = replace(access, local=is_local_request(peer, request.headers))
             access = get_agent_surface().attach(
                 access,
                 agent_auth,
                 agent_process=_http_peer_is_agent_process(request),
                 file_secret=False,
+                device=device,
+                devices_required=need_device,
             )
         return _rpc_ctx(access)
 

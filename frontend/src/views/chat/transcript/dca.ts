@@ -131,6 +131,8 @@ export interface DcaBudget {
 
 export interface DcaMandate {
   id: string
+  /** While proposed: the digest of its terms, echoed on approve (`approval.digest`). */
+  approvalDigest?: string | null
   name: string
   status: DcaStatus
   statusReason: string | null
@@ -370,6 +372,7 @@ export function normalizeDcaMandate(value: unknown): DcaMandate | null {
 
   return {
     id,
+    approvalDigest: text(obj(row.approval)?.digest) || null,
     name: text(row.name) || `DCA ${token.symbol}`,
     status: normStatus(row.status),
     statusReason: textOrNull(row.statusReason),
@@ -1088,11 +1091,17 @@ function pairNode(mandate: DcaMandate, className: string): HTMLElement {
   return pair
 }
 
-function actionButton(action: DcaAction, id: string, compact: boolean): HTMLButtonElement {
+function actionButton(action: DcaAction, mandate: DcaMandate, compact: boolean): HTMLButtonElement {
+  const id = mandate.id
   const button = el('button', 'dca-action', actionLabel(action)) as HTMLButtonElement
   button.type = 'button'
   button.dataset.dcaAction = action
   button.dataset.dcaId = id
+  // The approve carries the digest of the proposal this card drew, so one
+  // that changed since is refused by the engine, not started.
+  if (action === 'approve' && mandate.approvalDigest) {
+    button.dataset.approvalDigest = mandate.approvalDigest
+  }
   button.title = actionTitle(action)
   if (action === 'approve') button.dataset.dcaTone = 'primary'
   else if (action === 'stop' || action === 'reject') button.dataset.dcaTone = 'danger'
@@ -1113,7 +1122,7 @@ function actionsRow(mandate: DcaMandate, compact: boolean): HTMLElement | null {
   row.setAttribute('role', 'group')
   row.setAttribute('aria-label', t('chat.dcaActionsLabel', { name: mandate.name }))
   const buttons = el('div', 'dca-actions__buttons')
-  actions.forEach((action) => buttons.append(actionButton(action, mandate.id, compact)))
+  actions.forEach((action) => buttons.append(actionButton(action, mandate, compact)))
   const error = el('p', 'dca-actions__error')
   error.setAttribute('role', 'alert')
   error.hidden = true
@@ -2454,7 +2463,11 @@ export function createDcaMounter(deps: DcaMounterDeps) {
     paintAll()
     diag('dca.action.start', { action, mandateId: id })
     try {
-      const raw = await actions.call(`trading.dca.${action}`, { mandateId: id })
+      const digest = action === 'approve' ? button.dataset.approvalDigest : undefined
+      const raw = await actions.call(`trading.dca.${action}`, {
+        mandateId: id,
+        ...(digest ? { approvalDigest: digest } : {}),
+      })
       const next = normalizeDcaPayload(raw)
       if (!next || next.kind !== 'mandate') throw new Error(t('chat.dcaUnreadable'))
       busy.delete(id)

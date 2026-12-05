@@ -314,13 +314,20 @@ class AcpSessionManager:
         very turn is in a chain you started (``authority.operator_root`` of the
         turn's own context, never read from the row); only then does a
         managed-worktree row read the config as ``policy.row_owner_worktree``
-        says. A turn anyone else queued on the row, by whatever route, is held
-        to the ordinary rules. *turn_mode*: this very turn's ``permissions.mode``
+        says, and a row whose cwd is under ``[acp].allowed_cwds`` as
+        ``policy.row_owner_allowed_cwd`` says. A turn anyone else queued on the
+        row, by whatever route, is held to the ordinary rules. *turn_mode*: this
+        very turn's ``permissions.mode``
         name (``ask`` / ``auto`` / ``bypass``, ``None`` without one), which an
         unset ``[acp].owner_worktree_mode`` follows; read only for a turn that is
         yours, and never kept on the row.
         """
-        from agentos.acp.policy import row_job_mode, row_owner_worktree, turn_permission_mode
+        from agentos.acp.policy import (
+            row_job_mode,
+            row_owner_allowed_cwd,
+            row_owner_worktree,
+            turn_permission_mode,
+        )
 
         config = acp_config if acp_config is not None else self._config
         if config is None or not hasattr(config, "permission_mode"):
@@ -335,6 +342,7 @@ class AcpSessionManager:
             sender_agent=sender if isinstance(sender, str) and sender else None,
             job_mode=row_job_mode(origin),
             owner_worktree=owner_rooted and row_owner_worktree(origin),
+            owner_allowed_cwd=owner_rooted and row_owner_allowed_cwd(config, origin),
             turn_mode=turn_mode if owner_rooted else None,
         )
 

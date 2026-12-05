@@ -7469,8 +7469,34 @@ class TradingService:
         mandates = [(await self._dca_build(row))[0] for row in rows]
         return dca.mandates_payload(mandates, fetched_at=self._now(), all=all, wallet=wallet)
 
-    async def dca_approve(self, mandate_id: str) -> dict[str, Any]:
-        """Start an agent's proposal; the first buy fires on the next tick (``startNow``)."""
+    @staticmethod
+    def _standing_approval(kind: str, rows: list[dict[str, Any]]) -> dict[str, Any] | None:
+        """``approval`` of a proposed mandate, trigger or bracket; ``None`` once decided."""
+        if any(row.get("status") != "awaiting_approval" for row in rows):
+            return None
+        return {"digest": binding.standing_digest(kind, rows)}
+
+    @staticmethod
+    def _check_standing_digest(
+        kind: str, rows: list[dict[str, Any]], given: str | None, what: str, ident: str
+    ) -> None:
+        """Refuse an approval whose digest is not of the rows as they are now."""
+        digest = (given or "").strip().lower() or None
+        if digest is not None and digest != binding.standing_digest(kind, rows):
+            raise TradingError(
+                "trading.approval_changed",
+                f"{what} {ident} is not what was shown when you approved it; review it again",
+                details={"id": ident},
+            )
+
+    async def dca_approve(
+        self, mandate_id: str, approval_digest: str | None = None
+    ) -> dict[str, Any]:
+        """Start an agent's proposal; the first buy fires on the next tick (``startNow``).
+
+        *approval_digest* is the ``approval.digest`` the proposal was shown
+        with; when given, a mandate that changed since is refused.
+        """
         row = self._dca_row(mandate_id)
         if row["status"] != "awaiting_approval":
             raise self._dca_bad_state(row, "approve")
@@ -7478,6 +7504,7 @@ class TradingService:
         if row.get("expires_at") is not None and float(row["expires_at"]) <= now:
             await self._dca_expire(row, now)
             raise self._dca_bad_state(self._dca_row(mandate_id), "approve")
+        self._check_standing_digest("mandate", [row], approval_digest, "mandate", mandate_id)
         self._require_seal("approve a DCA mandate")
         anchor, first = self._dca_schedule(now, int(row["every_seconds"]), bool(row["start_now"]))
         # Activation and seal land together: the terms sealed are the terms
@@ -8079,6 +8106,7 @@ class TradingService:
             daily_cap_usd=float(limits["dailyCapUsd"]),
             default_slippage_pct=getattr(self.config, "default_slippage_pct", None),
         )
+        mandate["approval"] = self._standing_approval("mandate", [row])
         balance = self.ledger.get_balance(chain.chain_id, str(row["wallet"]), str(row["token_in"]))
         balance_usd = (
             float(to_human(balance, int(quote.get("decimals", 18)))) * quote_price
@@ -8361,7 +8389,9 @@ class TradingService:
         built = [(await self._trigger_build(row))[0] for row in rows]
         return triggers.triggers_payload(built, fetched_at=self._now(), all=all, wallet=wallet)
 
-    async def trigger_approve(self, trigger_id: str) -> dict[str, Any]:
+    async def trigger_approve(
+        self, trigger_id: str, approval_digest: str | None = None
+    ) -> dict[str, Any]:
         """Arm an agent's proposal; it is checked from the next tick."""
         row = self._trigger_row(trigger_id)
         self._trigger_refuse_leg(row, "approve")
@@ -8371,9 +8401,15 @@ class TradingService:
         if row.get("expires_at") is not None and float(row["expires_at"]) <= now:
             await self._trigger_expire(row, now, "no decision within 24 h")
             raise self._trigger_bad_state(self._trigger_row(trigger_id), "approve")
+        self._check_standing_digest("trigger", [row], approval_digest, "trigger", trigger_id)
         self._require_seal("approve a trigger")
         chain = CHAINS[int(row["chain_id"])]
         current = await self._dca_price(chain, str(row["token"]))
+        # The price read yielded: what is armed and sealed below is the row as
+        # it is now, so it is held to the digest again, with no await between
+        # this check and the write.
+        row = self._trigger_row(trigger_id)
+        self._check_standing_digest("trigger", [row], approval_digest, "trigger", trigger_id)
         with self.ledger.transaction():
             updated = self.ledger.update_trigger(
                 row["trigger_id"],
@@ -9047,6 +9083,10 @@ class TradingService:
             daily_cap_usd=float(limits["dailyCapUsd"]),
             default_slippage_pct=getattr(self.config, "default_slippage_pct", None),
         )
+        # A bracket leg is never approved by itself: the bracket carries the digest.
+        trigger["approval"] = (
+            None if row.get("group_id") else self._standing_approval("trigger", [row])
+        )
         warnings = triggers.trigger_warnings(
             row,
             token_symbol=str(token.get("symbol") or ""),
@@ -9157,6 +9197,7 @@ class TradingService:
             tp_trigger, tp_warnings = await self._trigger_build(tp)
             sl_trigger, sl_warnings = await self._trigger_build(sl)
         bracket = triggers.bracket_json(tp_trigger, sl_trigger)
+        bracket["approval"] = self._standing_approval("trigger", [tp, sl])
         return bracket, triggers.bracket_warnings(tp_warnings, sl_warnings)
 
     async def _bracket_announce(
@@ -9411,7 +9452,9 @@ class TradingService:
             built.append((await self._bracket_build(tp, sl))[0])
         return triggers.brackets_payload(built, fetched_at=self._now(), all=all, wallet=wallet)
 
-    async def bracket_approve(self, bracket_id: str) -> dict[str, Any]:
+    async def bracket_approve(
+        self, bracket_id: str, approval_digest: str | None = None
+    ) -> dict[str, Any]:
         """Arm both legs of an agent's proposal at the price now."""
         tp, sl = self._bracket_legs(bracket_id)
         if tp["status"] != "awaiting_approval" or sl["status"] != "awaiting_approval":
@@ -9422,9 +9465,14 @@ class TradingService:
             for row in (tp, sl):
                 await self._trigger_expire(row, now, "no decision within 24 h")
             raise self._bracket_bad_state(bracket_id, "approve")
+        self._check_standing_digest("trigger", [tp, sl], approval_digest, "bracket", bracket_id)
         self._require_seal("approve a bracket")
         chain = CHAINS[int(tp["chain_id"])]
         current = await self._dca_price(chain, str(tp["token"]))
+        # As in ``trigger_approve``: both legs are read again after the price
+        # read and held to the digest, with no await before the write.
+        tp, sl = self._bracket_legs(bracket_id)
+        self._check_standing_digest("trigger", [tp, sl], approval_digest, "bracket", bracket_id)
         with self.ledger.transaction():
             self._bracket_move(
                 bracket_id,

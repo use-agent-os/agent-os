@@ -73,6 +73,7 @@ _HANDLER_MODULES: tuple[str, ...] = (
     "agentos.gateway.rpc_commands",
     "agentos.gateway.rpc_config",
     "agentos.gateway.rpc_cron",
+    "agentos.gateway.rpc_devices",
     "agentos.gateway.rpc_diagnostics",
     "agentos.gateway.rpc_doctor",
     "agentos.gateway.rpc_env",

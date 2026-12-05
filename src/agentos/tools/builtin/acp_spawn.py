@@ -237,20 +237,20 @@ def require_isolated_cwd(
 ) -> None:
     """Refuse an ``approve-all`` agent's spawn into a directory nobody set aside for it.
 
-    An agent whose ``[acp].agent_permission_modes`` entry is ``approve-all``
-    has harnesses that edit and run commands without asking, so they work in
+    An agent whose ``[acp].agent_permission_modes`` entry is ``approve-all`` or
+    ``auto`` has harnesses that edit and run commands without asking, so they work in
     a fresh managed worktree (``worktree=true``) or under an ``[acp]
     allowed_cwds`` directory the owner listed, never the agent workspace.
     A scheduled job's granted harness (*job_grant*) does too, whatever its
     mode: nobody watches it.
     """
-    from agentos.acp.policy import agent_permission_mode
+    from agentos.acp.policy import UNASKED_WRITE_MODES, agent_permission_mode
 
     if worktree:
         return
     if not job_grant and (
-        permission_mode != "approve-all"
-        or agent_permission_mode(acp_config, owner_agent) != "approve-all"
+        permission_mode not in UNASKED_WRITE_MODES
+        or agent_permission_mode(acp_config, owner_agent) not in UNASKED_WRITE_MODES
     ):
         return
     roots = [
@@ -269,7 +269,7 @@ def require_isolated_cwd(
         )
     raise ToolError(
         f"ACP_WORKTREE_REQUIRED: agent {owner_agent!r}'s harnesses run with permission mode "
-        "'approve-all' ([acp].agent_permission_modes), so they edit files and run commands "
+        f"{permission_mode!r} ([acp].agent_permission_modes), so they edit files and run commands "
         f"without asking. Spawn again with worktree=true (a managed git worktree of {cwd}) "
         "or with a cwd under [acp].allowed_cwds."
     )
@@ -576,9 +576,15 @@ async def spawn_acp_session(
     # A chain you started yourself, working in a managed worktree (a new one, or
     # one the gateway made and recorded before): its harness runs under
     # [acp].owner_worktree_mode. Unset, that follows the turn's own permission
-    # mode: approve-all under Auto and Bypass, [acp].permission_mode under Ask.
-    owner_worktree = operator_root(ctx) is not None and (
+    # mode: auto under Auto, approve-all under Bypass, [acp].permission_mode under
+    # Ask. Unset, the same chain's harness in an [acp].allowed_cwds directory
+    # follows the turn's mode too.
+    owner_rooted = operator_root(ctx) is not None
+    owner_worktree = owner_rooted and (
         bool(worktree) or _targets_managed_worktree(cwd, workspace_dir, state_dir)
+    )
+    owner_allowed_cwd = (
+        owner_rooted and not owner_worktree and _targets_allowed_cwd(cwd, workspace_dir, acp_cfg)
     )
     turn_mode = harness_turn_mode(ctx)
     try:
@@ -591,6 +597,7 @@ async def spawn_acp_session(
             owner_agent=owner_key,
             job_mode=grant.permission_mode if grant is not None else None,
             owner_worktree=owner_worktree,
+            owner_allowed_cwd=owner_allowed_cwd,
             turn_mode=turn_mode,
         )
         # What the row keeps is the mode without the turn's part: each turn reads
@@ -602,6 +609,7 @@ async def spawn_acp_session(
             owner_agent=owner_key,
             job_mode=grant.permission_mode if grant is not None else None,
             owner_worktree=owner_worktree,
+            owner_allowed_cwd=owner_allowed_cwd,
         )
         # A harness mode that may stop the harness asking needs approve-all.
         check_harness_mode(harness, harness_mode, session_permission_mode)
@@ -831,6 +839,20 @@ def _targets_managed_worktree(cwd: str | None, workspace_dir: Path | None, state
             return False
         raw = workspace_dir / raw
     return _registered_worktree(raw, state_dir)
+
+
+def _targets_allowed_cwd(cwd: str | None, workspace_dir: Path | None, acp_config: Any) -> bool:
+    """Whether a spawn's ``cwd`` (default: the workspace) is under ``[acp].allowed_cwds``."""
+    from agentos.acp.policy import cwd_in_allowed_cwds
+
+    if not cwd or not str(cwd).strip():
+        return workspace_dir is not None and cwd_in_allowed_cwds(acp_config, workspace_dir)
+    raw = Path(os.path.expanduser(str(cwd).strip()))
+    if not raw.is_absolute():
+        if workspace_dir is None:
+            return False
+        raw = workspace_dir / raw
+    return cwd_in_allowed_cwds(acp_config, raw)
 
 
 def _registered_worktree(path: Path, state_dir: Path) -> bool:
