@@ -936,6 +936,10 @@ const decimal = (value: unknown): string | null =>
 
 const NATIVE = '0x0000000000000000000000000000000000000000'
 
+/** Said of a send whose recipient is the zero address. */
+export const BURN =
+  'THIS SENDS TO THE ZERO ADDRESS (0x0000000000000000000000000000000000000000): NOBODY HOLDS IT, AND WHAT IS SENT THERE IS DESTROYED FOR GOOD.'
+
 /** A token by its address, whole; the zero address is the chain's own coin. */
 const token = (value: unknown): string =>
   typeof value === 'string' && value.toLowerCase() === NATIVE
@@ -1054,7 +1058,10 @@ function sendSize(row: Row): string | null {
  * request where a look-alike address is the whole attack.
  */
 function sendLines(params: Row, used: Set<string>): string[] | null {
-  if (chain(params.chainId) === '?' || typeof params.token !== 'string') return null
+  // The token by address, as the gateway takes a signed send: a symbol is
+  // a name, and whoever resolves it picks the contract after the signature.
+  if (chain(params.chainId) === '?') return null
+  if (typeof params.token !== 'string' || !ADDRESS.test(params.token)) return null
   const from = oneWallet(params.wallet)
   if (!from) return null
   let rows: unknown[]
@@ -1068,7 +1075,9 @@ function sendLines(params: Row, used: Set<string>): string[] | null {
     for (const key of ['to', 'amount', 'amountUsd']) used.add(key)
   }
   if (rows.length > MAX_RECIPIENTS) return null
-  const lines = [`Send on chain ${chain(params.chainId)}`, `Token: ${token(params.token)}`, from]
+  const sent = params.token.toLowerCase() === NATIVE ? token(params.token) : addr(params.token)
+  const lines = [`Send on chain ${chain(params.chainId)}`, `Token: ${sent}`, from]
+  let burns = false
   for (const row of rows) {
     if (!isRow(row) || typeof row.to !== 'string' || !ADDRESS.test(row.to)) return null
     // A recipient carries only what is worded here.
@@ -1076,7 +1085,11 @@ function sendLines(params: Row, used: Set<string>): string[] | null {
     const size = sendSize(row)
     if (!size) return null
     lines.push(`To ${addr(row.to)}: ${size}`)
+    burns = burns || row.to.toLowerCase() === NATIVE
   }
+  // Nobody holds the zero address: a send to it is a burn, typed on purpose
+  // or by a form that filled in nothing. Said in words of its own, last.
+  if (burns) lines.push('', BURN)
   for (const key of ['chainId', 'token', 'wallet']) used.add(key)
   if (params.initiator === 'manual') used.add('initiator')
   if (typeof params.note === 'string') {
@@ -1093,7 +1106,7 @@ function sendLines(params: Row, used: Set<string>): string[] | null {
  */
 function bridgeLines(params: Row, used: Set<string>): string[] | null {
   if (chain(params.chainId) === '?' || chain(params.toChainId) === '?') return null
-  if (typeof params.token !== 'string') return null
+  if (typeof params.token !== 'string' || !ADDRESS.test(params.token)) return null
   const sizes = (['amount', 'amountPct', 'amountUsd'] as const).filter(
     (key) => params[key] !== undefined && params[key] !== null,
   )
@@ -1226,7 +1239,12 @@ function describeOther(method: string, params: Row): SignTerms | null {
     case 'trading.send': {
       const lines = sendLines(params, used)
       if (!lines) return null
-      terms = { reason: `send tokens on chain ${chain(params.chainId)}, shown before this`, lines }
+      terms = {
+        reason: lines.includes(BURN)
+          ? `DESTROY tokens on chain ${chain(params.chainId)} by sending them to the zero address`
+          : `send tokens on chain ${chain(params.chainId)}, shown before this`,
+        lines,
+      }
       break
     }
     case 'trading.bridge.create': {

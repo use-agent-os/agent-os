@@ -535,7 +535,9 @@ revoking an allowance, and hiding or showing a token. These have no terms
 on the gateway to read back, so the sheet words each from the request
 itself. A send lists the token's address, the wallet, and every recipient's
 address whole with what it gets (more than 20 recipients are shown value by
-value instead). A bridge says what leaves, from which network to which, and
+value instead); a send to the zero address says in capitals that what is
+sent there is destroyed, and a send or a bridge that names its token by
+symbol instead of by address is not signed. A bridge says what leaves, from which network to which, and
 that the request names no least amount: the gateway prices the bridge when
 it sends. A revoke names the spender and the token. For a swap:
 the network, the address of the token sold and of the token bought, the

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { describeRequest, exactNumber, isApproval, SECRET_PARAM_NAMES } from './sign-terms'
+import { BURN, describeRequest, exactNumber, isApproval, SECRET_PARAM_NAMES } from './sign-terms'
 
 // The cases live with the desktop's main process, which reads the same file
 // (`desktop/src/main/request-signing.test.ts`). Here: what the web console
@@ -277,12 +277,42 @@ describe('sign-terms', () => {
         reason: 'send tokens on chain 8453, shown before this',
         lines: [
           'Send on chain 8453',
-          `Token: token ${T}`,
+          `Token: ${T}`,
           `From wallet: ${A}`,
           `To ${R1.toLowerCase()}: 10`,
           `To ${R2}: $25 worth`,
         ],
       })
+    })
+
+    it('says in capitals when a recipient is the zero address, in either form', () => {
+      const ZERO = `0x${'0'.repeat(40)}`
+      const { recipients: _list, ...rest } = send
+      void _list
+      for (const params of [
+        { ...rest, to: ZERO, amount: '5' },
+        {
+          ...send,
+          recipients: [
+            { to: R1, amount: '1' },
+            { to: ZERO, amountUsd: 2 },
+          ],
+        },
+      ]) {
+        const described = describeRequest('trading.send', params, null)
+        expect(described.ok && described.reason).toBe(
+          'DESTROY tokens on chain 8453 by sending them to the zero address',
+        )
+        const lines = described.ok ? described.lines : []
+        expect(lines.slice(-2)).toEqual(['', BURN])
+        expect(lines.some((l) => l.startsWith(`To ${ZERO}: `))).toBe(true)
+      }
+      expect(BURN).toMatch(/^THIS SENDS TO THE ZERO ADDRESS .*DESTROYED FOR GOOD\.$/)
+      // The chain's own coin is named by the same address as a token, and is not a burn.
+      const coin = describeRequest('trading.send', { ...send, token: ZERO }, null)
+      expect(coin.ok && coin.lines).toContain(`Token: the chain's own coin (${ZERO})`)
+      expect(coin.ok && coin.lines.join('\n')).not.toContain('ZERO ADDRESS')
+      expect(coin.ok && coin.reason).toBe('send tokens on chain 8453, shown before this')
     })
 
     it('reads the one-address form, and a list wins over it as on the gateway', () => {
@@ -306,6 +336,8 @@ describe('sign-terms', () => {
         'more recipients than fit',
         { recipients: Array.from({ length: 21 }, () => ({ to: R1, amount: '1' })) },
       ],
+      ['a token given by name', { token: 'USDC' }],
+      ['a token that is not a whole address', { token: '0x1234' }],
       ['a wallet that is not an address', { wallet: 'main' }],
       ['no chain', { chainId: undefined }],
     ])('has no words for %s', (_name, change) => {
@@ -341,7 +373,12 @@ describe('sign-terms', () => {
           'Least that arrives: NOT NAMED (the gateway prices the bridge when it sends)',
         ],
       })
-      for (const change of [{ toChainId: 'robinhood' }, { amountPct: 50 }, { amount: '1e3' }]) {
+      for (const change of [
+        { toChainId: 'robinhood' },
+        { amountPct: 50 },
+        { amount: '1e3' },
+        { token: 'USDC' },
+      ]) {
         expect(describeRequest('trading.bridge.create', { ...bridge, ...change }, null)).toEqual({
           ok: false,
           reason: 'unsupported',
