@@ -350,3 +350,34 @@ async def test_bad_params_are_trigger_invalid_naming_the_field(
     listed = await call("trading.trigger.list", {"all": True}, ctx)
     assert listed.ok, listed.error
     assert listed.payload["triggers"] == []
+
+
+async def test_approve_binds_to_the_trigger_as_shown(
+    ctx: RpcContext,  # noqa: F811
+    stack: dict[str, Any],  # noqa: F811
+) -> None:
+    """A proposal carries a digest; an approve echoing a stale one is refused."""
+    await _ready(ctx, stack)
+    agent = _agent_ctx(stack, "agent:trading:desk:1")
+    trigger = (await call("trading.trigger.create", CREATE, agent)).payload["trigger"]
+    shown = trigger["approval"]["digest"]
+    assert len(shown) == 64
+
+    # The row changes behind the card: half the balance became all of it.
+    service = stack["service"]
+    service.ledger.update_trigger(trigger["id"], now=service._now(), amount_pct=100.0)
+    stale = await call(
+        "trading.trigger.approve", {"triggerId": trigger["id"], "approvalDigest": shown}, ctx
+    )
+    assert stale.ok is False and stale.error.code == "trading.approval_changed"
+    again = await call("trading.trigger.get", {"triggerId": trigger["id"]}, ctx)
+    assert again.payload["trigger"]["status"] == "awaiting_approval"
+    fresh = again.payload["trigger"]["approval"]["digest"]
+    assert fresh != shown
+
+    approved = await call(
+        "trading.trigger.approve", {"triggerId": trigger["id"], "approvalDigest": fresh}, ctx
+    )
+    assert approved.ok, approved.error
+    assert approved.payload["trigger"]["status"] == "armed"
+    assert approved.payload["trigger"]["approval"] is None

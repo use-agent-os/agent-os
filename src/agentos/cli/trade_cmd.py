@@ -3466,10 +3466,13 @@ def _dca_simple(
     json_output: bool,
     no_card: bool,
     reason: str | None = None,
+    approval_digest: str | None = None,
 ) -> None:
     params: dict[str, Any] = {"mandateId": _dca_id(mandate_id, json_output=json_output)}
     if reason:
         params["reason"] = reason
+    if approval_digest:
+        params["approvalDigest"] = approval_digest
     result = _dca_call(method, params, json_output=json_output)
     _dca_emit(result, json_output=json_output, no_card=no_card)
 
@@ -3505,13 +3508,22 @@ def _confirm_automation(
     call: Callable[..., Any],
     emit: Callable[..., None],
     key: str,
-) -> None:
-    """Show the automation as the engine holds it, then ask before arming it."""
+) -> str | None:
+    """Show the automation as the engine holds it, then ask before arming it.
+
+    Returns the digest of what was shown, for the approve to carry: an
+    automation that changed in between is refused, not armed. ``None`` when
+    nothing was shown (``--json``).
+    """
+    digest: str | None = None
     if not json_output:
         shown = _dict(call(get_method, params, json_output=False))
         emit(shown, json_output=False, no_card=True)
-        _print_automation_terms(_dict(shown.get(key)))
+        item = _dict(shown.get(key))
+        _print_automation_terms(item)
+        digest = _dict(item.get("approval")).get("digest") or None
     confirm_or_exit(f"Approve {what}?", yes=yes, json_output=json_output)
+    return digest
 
 
 @dca_app.command("show")
@@ -3537,7 +3549,7 @@ def dca_approve(
     mark, the wallet, slippage, cap — and the command asks before it acts.
     """
     params = {"mandateId": _dca_id(mandate_id, json_output=json_output)}
-    _confirm_automation(
+    digest = _confirm_automation(
         "trading.dca.get",
         params,
         what=f"DCA mandate {params['mandateId']}",
@@ -3547,7 +3559,13 @@ def dca_approve(
         emit=_dca_emit,
         key="mandate",
     )
-    _dca_simple("trading.dca.approve", mandate_id, json_output=json_output, no_card=no_card)
+    _dca_simple(
+        "trading.dca.approve",
+        mandate_id,
+        json_output=json_output,
+        no_card=no_card,
+        approval_digest=digest,
+    )
 
 
 @dca_app.command("reject")
@@ -4208,10 +4226,13 @@ def _trigger_simple(
     json_output: bool,
     no_card: bool,
     reason: str | None = None,
+    approval_digest: str | None = None,
 ) -> None:
     params: dict[str, Any] = {"triggerId": _trigger_id(trigger_id, json_output=json_output)}
     if reason:
         params["reason"] = reason
+    if approval_digest:
+        params["approvalDigest"] = approval_digest
     result = _trigger_call(method, params, json_output=json_output)
     _trigger_emit(result, json_output=json_output, no_card=no_card)
 
@@ -4238,7 +4259,7 @@ def trigger_approve(
     The trigger is shown first and the command asks before it arms it.
     """
     params = {"triggerId": _trigger_id(trigger_id, json_output=json_output)}
-    _confirm_automation(
+    digest = _confirm_automation(
         "trading.trigger.get",
         params,
         what=f"trigger {params['triggerId']}",
@@ -4248,7 +4269,13 @@ def trigger_approve(
         emit=_trigger_emit,
         key="trigger",
     )
-    _trigger_simple("trading.trigger.approve", trigger_id, json_output=json_output, no_card=no_card)
+    _trigger_simple(
+        "trading.trigger.approve",
+        trigger_id,
+        json_output=json_output,
+        no_card=no_card,
+        approval_digest=digest,
+    )
 
 
 @trigger_app.command("reject")
@@ -4755,10 +4782,13 @@ def _bracket_simple(
     json_output: bool,
     no_card: bool,
     reason: str | None = None,
+    approval_digest: str | None = None,
 ) -> None:
     params: dict[str, Any] = {"bracketId": _bracket_id(bracket_id, json_output=json_output)}
     if reason:
         params["reason"] = reason
+    if approval_digest:
+        params["approvalDigest"] = approval_digest
     result = _bracket_call(method, params, json_output=json_output)
     _trigger_emit(result, json_output=json_output, no_card=no_card)
 
@@ -4785,7 +4815,7 @@ def bracket_approve(
     The bracket is shown first and the command asks before it arms both legs.
     """
     params = {"bracketId": _bracket_id(bracket_id, json_output=json_output)}
-    _confirm_automation(
+    digest = _confirm_automation(
         "trading.bracket.get",
         params,
         what=f"bracket {params['bracketId']} (both legs)",
@@ -4795,7 +4825,13 @@ def bracket_approve(
         emit=_trigger_emit,
         key="bracket",
     )
-    _bracket_simple("trading.bracket.approve", bracket_id, json_output=json_output, no_card=no_card)
+    _bracket_simple(
+        "trading.bracket.approve",
+        bracket_id,
+        json_output=json_output,
+        no_card=no_card,
+        approval_digest=digest,
+    )
 
 
 @bracket_app.command("reject")

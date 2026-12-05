@@ -121,7 +121,8 @@
         "approvedAt": null,
         "armedAt": null,
         "triggeredAt": null,
-        "expiresAt": "2026-09-21T09:01:50Z"
+        "expiresAt": "2026-09-21T09:01:50Z",
+        "approval": null
       },
       "stopLoss": {
         "id": "trg_00000008",
@@ -203,7 +204,8 @@
         "approvedAt": null,
         "armedAt": null,
         "triggeredAt": null,
-        "expiresAt": "2026-09-21T09:01:50Z"
+        "expiresAt": "2026-09-21T09:01:50Z",
+        "approval": null
       },
       "lines": {
         "takeProfitUsd": 2300.0,
@@ -250,7 +252,10 @@
       "updatedAt": "2026-09-20T09:01:50Z",
       "approvedAt": null,
       "armedAt": null,
-      "expiresAt": "2026-09-21T09:01:50Z"
+      "expiresAt": "2026-09-21T09:01:50Z",
+      "approval": {
+        "digest": "0c97efef55968726273a74e1d96877c77c2e48211aab811f0d9cad20ce7ffe73"
+      }
     },
     {
       "id": "brk_00000003",
@@ -359,7 +364,8 @@
         "approvedAt": "2026-09-20T09:00:00Z",
         "armedAt": "2026-09-20T09:00:00Z",
         "triggeredAt": null,
-        "expiresAt": null
+        "expiresAt": null,
+        "approval": null
       },
       "stopLoss": {
         "id": "trg_00000006",
@@ -437,7 +443,8 @@
         "approvedAt": "2026-09-20T09:00:00Z",
         "armedAt": "2026-09-20T09:00:00Z",
         "triggeredAt": null,
-        "expiresAt": null
+        "expiresAt": null,
+        "approval": null
       },
       "lines": {
         "takeProfitUsd": 2300.0,
@@ -480,7 +487,8 @@
       "updatedAt": "2026-09-20T09:01:30Z",
       "approvedAt": "2026-09-20T09:00:00Z",
       "armedAt": "2026-09-20T09:00:00Z",
-      "expiresAt": null
+      "expiresAt": null,
+      "approval": null
     },
     {
       "id": "brk_00000001",
@@ -593,7 +601,8 @@
         "approvedAt": "2026-09-20T09:00:00Z",
         "armedAt": "2026-09-20T09:00:00Z",
         "triggeredAt": null,
-        "expiresAt": null
+        "expiresAt": null,
+        "approval": null
       },
       "stopLoss": {
         "id": "trg_00000002",
@@ -675,7 +684,8 @@
         "approvedAt": "2026-09-20T09:00:00Z",
         "armedAt": "2026-09-20T09:00:00Z",
         "triggeredAt": null,
-        "expiresAt": null
+        "expiresAt": null,
+        "approval": null
       },
       "lines": {
         "takeProfitUsd": 2400.0,
@@ -722,7 +732,8 @@
       "updatedAt": "2026-09-20T09:01:30Z",
       "approvedAt": "2026-09-20T09:00:00Z",
       "armedAt": "2026-09-20T09:00:00Z",
-      "expiresAt": null
+      "expiresAt": null,
+      "approval": null
     }
   ],
   "totals": {
