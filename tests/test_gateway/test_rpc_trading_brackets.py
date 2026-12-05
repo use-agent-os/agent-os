@@ -115,8 +115,13 @@ class FakeBrackets:
             "totals": {"count": len(self.status)},
         }
 
-    async def bracket_approve(self, bracket_id: str) -> dict[str, Any]:
-        self.calls.append(("approve", {"bracket_id": bracket_id}))
+    async def bracket_approve(
+        self, bracket_id: str, approval_digest: str | None = None
+    ) -> dict[str, Any]:
+        call: dict[str, Any] = {"bracket_id": bracket_id}
+        if approval_digest is not None:
+            call["approval_digest"] = approval_digest
+        self.calls.append(("approve", call))
         return self._move(bracket_id, ("awaiting_approval",), "armed", "approve")
 
     async def bracket_reject(self, bracket_id: str, reason: str | None = None) -> dict[str, Any]:
@@ -197,6 +202,10 @@ async def test_agent_proposes_reads_and_cannot_write(
     assert approved.ok, approved.error
     assert approved.payload["bracket"]["status"] == "armed"
     assert fake.calls[-1] == ("approve", {"bracket_id": bracket_id})
+    # The digest the card showed reaches the engine as it was sent.
+    fake.status[bracket_id] = "awaiting_approval"
+    await call("trading.bracket.approve", {"bracketId": bracket_id, "approvalDigest": "ab12"}, ctx)
+    assert fake.calls[-1] == ("approve", {"bracket_id": bracket_id, "approval_digest": "ab12"})
 
 
 async def test_create_forwards_params_as_kwargs(

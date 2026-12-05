@@ -306,7 +306,7 @@ Owner-only (`@_operator_only`; an agent gets `trading.operator_required`):
 
 | method | params | returns |
 |---|---|---|
-| `trading.dca.approve` | `mandateId` | `mandate` payload (now `active`; the first buy fires on the next tick when `startNow`) |
+| `trading.dca.approve` | `mandateId`, `approvalDigest?` | `mandate` payload (now `active`; the first buy fires on the next tick when `startNow`). `approvalDigest` (optional): the `approval.digest` the proposal was shown with; when it no longer matches the terms, the approve is refused with `trading.approval_changed` |
 | `trading.dca.reject` | `mandateId`, `reason?` | payload |
 | `trading.dca.pause` / `resume` / `stop` | `mandateId`, `reason?` (stop) | payload |
 | `trading.dca.run` | `mandateId`, `wait?` | payload + `run` |

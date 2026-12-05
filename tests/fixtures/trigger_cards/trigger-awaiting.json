@@ -85,6 +85,9 @@
     "approvedAt": null,
     "armedAt": null,
     "triggeredAt": null,
-    "expiresAt": "2026-09-21T09:02:50Z"
+    "expiresAt": "2026-09-21T09:02:50Z",
+    "approval": {
+      "digest": "fff5897b805d759a6b8f076e8c9e1480b6fa57720d56b1b50e6c6906b53c48d3"
+    }
   }
 }

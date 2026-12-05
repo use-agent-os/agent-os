@@ -357,7 +357,7 @@ Owner-only (`@_operator_only`):
 
 | method | params | returns |
 |---|---|---|
-| `trading.trigger.approve` | `triggerId` | payload (now `armed`) |
+| `trading.trigger.approve` | `triggerId`, `approvalDigest?` | payload (now `armed`). `approvalDigest` (optional): the `approval.digest` the proposal was shown with; when it no longer matches the terms, the approve is refused with `trading.approval_changed` |
 | `trading.trigger.reject` | `triggerId`, `reason?` | payload |
 | `trading.trigger.pause` / `resume` / `stop` | `triggerId`, `reason?` (stop) | payload |
 | `trading.trigger.fire` | `triggerId`, `wait?` | payload + `fire` |

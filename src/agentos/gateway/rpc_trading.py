@@ -1530,10 +1530,11 @@ async def _trading_dca_list(params: dict | None, ctx: RpcContext) -> dict[str, A
 @_operator_only
 async def _trading_dca_approve(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     """Approve a pending mandate: it turns ``active`` (first buy on the next tick)."""
-    mandate_id = _dca_id(_params(params))
+    p = _params(params)
+    mandate_id = _dca_id(p)
     service = _service(ctx)
     try:
-        return await service.dca_approve(mandate_id)
+        return await service.dca_approve(mandate_id, approval_digest=_str(p, "approvalDigest"))
     except Exception as exc:
         raise _raise(exc) from exc
 
@@ -1856,10 +1857,11 @@ async def _trading_trigger_list(params: dict | None, ctx: RpcContext) -> dict[st
 @_operator_only
 async def _trading_trigger_approve(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     """Approve a pending trigger: it is ``armed`` and checked from the next tick."""
-    trigger_id = _trigger_id(_params(params))
+    p = _params(params)
+    trigger_id = _trigger_id(p)
     service = _service(ctx)
     try:
-        return await service.trigger_approve(trigger_id)
+        return await service.trigger_approve(trigger_id, approval_digest=_str(p, "approvalDigest"))
     except Exception as exc:
         raise _raise(exc) from exc
 
@@ -2130,10 +2132,11 @@ async def _trading_bracket_list(params: dict | None, ctx: RpcContext) -> dict[st
 @_operator_only
 async def _trading_bracket_approve(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     """Approve a proposed bracket: both legs are ``armed`` and checked from the next tick."""
-    bracket_id = _bracket_id(_params(params))
+    p = _params(params)
+    bracket_id = _bracket_id(p)
     service = _service(ctx)
     try:
-        return await service.bracket_approve(bracket_id)
+        return await service.bracket_approve(bracket_id, approval_digest=_str(p, "approvalDigest"))
     except Exception as exc:
         raise _raise(exc) from exc
 

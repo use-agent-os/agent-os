@@ -220,6 +220,11 @@ export interface LpPlan {
  * `trading.orders.batch`, beside every leg, and the engine refuses a batch
  * approval without it.
  */
+/** What approving a proposed mandate, trigger or bracket binds to. */
+export interface StandingApproval {
+  digest: string
+}
+
 export interface OrderApproval {
   digest: string | null
   batchId?: string | null
@@ -354,6 +359,8 @@ export interface MandateRun {
  */
 export interface Mandate {
   id: string
+  /** While it is proposed: the digest of its terms, echoed on approve. Null once decided. */
+  approval?: StandingApproval | null
   name: string
   status: MandateStatus
   statusReason: string | null
@@ -482,6 +489,8 @@ export interface TriggerFire {
  */
 export interface Trigger {
   id: string
+  /** While it is proposed: the digest of its terms, echoed on approve. Null once decided. */
+  approval?: StandingApproval | null
   name: string
   kind: TriggerKind
   status: TriggerStatus
@@ -603,6 +612,8 @@ export type BracketKind = 'sell' | 'alert'
  */
 export interface Bracket {
   id: string
+  /** While it is proposed: the digest of its terms, echoed on approve. Null once decided. */
+  approval?: StandingApproval | null
   name: string
   kind: BracketKind
   status: TriggerStatus

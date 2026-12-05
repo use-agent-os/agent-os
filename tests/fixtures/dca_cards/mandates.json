@@ -88,7 +88,10 @@
       "createdAt": "2026-09-27T09:10:00Z",
       "updatedAt": "2026-09-27T09:10:00Z",
       "approvedAt": null,
-      "expiresAt": "2026-09-28T09:10:00Z"
+      "expiresAt": "2026-09-28T09:10:00Z",
+      "approval": {
+        "digest": "8651be183b884e6b2cd8b6b4378f003021e41f73c5828827f05cf27b3ef57a3c"
+      }
     },
     {
       "id": "dca_1a2b3c4d",
@@ -313,7 +316,8 @@
       "createdAt": "2026-09-20T09:00:00Z",
       "updatedAt": "2026-09-27T09:01:30Z",
       "approvedAt": "2026-09-20T09:00:00Z",
-      "expiresAt": null
+      "expiresAt": null,
+      "approval": null
     },
     {
       "id": "dca_5e6f7a8b",
@@ -451,7 +455,8 @@
       "createdAt": "2026-09-20T10:00:00Z",
       "updatedAt": "2026-09-20T12:00:00Z",
       "approvedAt": "2026-09-20T10:00:00Z",
-      "expiresAt": null
+      "expiresAt": null,
+      "approval": null
     }
   ],
   "totals": {

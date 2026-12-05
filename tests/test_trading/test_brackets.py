@@ -947,3 +947,51 @@ def test_a_sibling_stopped_by_the_user_is_named_in_the_reason() -> None:
         "done",
         "take-profit: sold 1 USDC for 0.0004 ETH at $1",
     )
+
+
+async def test_approve_binds_to_both_legs_as_shown(world: World) -> None:
+    """One digest covers the take-profit and the stop-loss; a changed leg refuses it."""
+    bracket = (await protect(world, initiator="agent", session_key="agent:desk:x"))["bracket"]
+    shown = bracket["approval"]["digest"]
+    assert len(shown) == 64
+    # A leg is never approved by itself, so it carries no digest of its own.
+    assert bracket["takeProfit"]["approval"] is None and bracket["stopLoss"]["approval"] is None
+    tp, sl = legs(world, bracket["id"])
+
+    # The stop-loss moves behind the card.
+    world.service.ledger.update_trigger(
+        sl["trigger_id"], now=world.service._now(), price_usd=float(sl["price_usd"]) / 2
+    )
+    with pytest.raises(TradingError) as err:
+        await world.service.bracket_approve(bracket["id"], approval_digest=shown)
+    assert err.value.code == "trading.approval_changed"
+    tp, sl = legs(world, bracket["id"])
+    assert tp["status"] == sl["status"] == "awaiting_approval"
+
+    fresh = (await world.service.bracket_get(bracket["id"]))["bracket"]["approval"]["digest"]
+    assert fresh != shown
+    approved = (await world.service.bracket_approve(bracket["id"], approval_digest=fresh))[
+        "bracket"
+    ]
+    assert approved["status"] == "armed" and approved["approval"] is None
+
+
+def test_mandate_digest_covers_the_terms_an_approval_agrees_to() -> None:
+    from agentos.trading import binding
+    from agentos.trading.integrity import TRIGGER_TERMS
+
+    row = {name: f"v-{name}" for name in TRIGGER_TERMS} | {"expires_at": 10.0}
+    base = binding.mandate_digest("trigger", [row])
+    # The approval writes approved_at itself; it is not something it agrees to.
+    assert binding.mandate_digest("trigger", [row | {"approved_at": 99.0}]) == base
+    # Every other sealed term, and the proposal's deadline, is.
+    for name in (*(f for f in TRIGGER_TERMS if f != "approved_at"), "expires_at"):
+        assert binding.mandate_digest("trigger", [row | {name: "changed"}]) != base, name
+    # Bookkeeping the engine moves on every tick is not.
+    assert binding.mandate_digest("trigger", [row | {"last_price_usd": 1.0}]) == base
+    # A leg added, dropped or swapped changes it; so does the table.
+    other = row | {"leg": "sl"}
+    assert binding.mandate_digest("trigger", [row, other]) != base
+    assert binding.mandate_digest("trigger", [row, other]) != binding.mandate_digest(
+        "trigger", [other, row]
+    )

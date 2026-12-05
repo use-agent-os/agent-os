@@ -266,3 +266,36 @@ async def test_bad_params_are_dca_invalid_naming_the_field(
     assert res.error.code == "trading.dca.invalid", res.error
     assert field in res.error.message
     assert stack["service"].ledger.list_mandates() == []
+
+
+async def test_approve_binds_to_the_mandate_as_shown(
+    ctx: RpcContext,  # noqa: F811
+    stack: dict[str, Any],  # noqa: F811
+) -> None:
+    """A proposal carries a digest; an approve echoing a stale one is refused."""
+    await _ready(ctx, stack)
+    agent = _agent_ctx(stack, "agent:trading:desk:1")
+    mandate = (await call("trading.dca.create", CREATE, agent)).payload["mandate"]
+    shown = mandate["approval"]["digest"]
+    assert len(shown) == 64
+    got = await call("trading.dca.get", {"mandateId": mandate["id"]}, ctx)
+    assert got.payload["mandate"]["approval"] == {"digest": shown}
+
+    # The row changes behind the card: ten dollars a run became five hundred.
+    service = stack["service"]
+    service.ledger.update_mandate(mandate["id"], now=service._now(), usd_per_run=500.0)
+    stale = await call(
+        "trading.dca.approve", {"mandateId": mandate["id"], "approvalDigest": shown}, ctx
+    )
+    assert stale.ok is False and stale.error.code == "trading.approval_changed"
+    again = await call("trading.dca.get", {"mandateId": mandate["id"]}, ctx)
+    assert again.payload["mandate"]["status"] == "awaiting_approval"
+    fresh = again.payload["mandate"]["approval"]["digest"]
+    assert fresh != shown
+
+    approved = await call(
+        "trading.dca.approve", {"mandateId": mandate["id"], "approvalDigest": fresh.upper()}, ctx
+    )
+    assert approved.ok, approved.error
+    assert approved.payload["mandate"]["status"] == "active"
+    assert approved.payload["mandate"]["approval"] is None

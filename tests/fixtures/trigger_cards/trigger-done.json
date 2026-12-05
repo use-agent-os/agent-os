@@ -114,6 +114,7 @@
     "approvedAt": "2026-09-20T09:00:00Z",
     "armedAt": "2026-09-20T09:00:00Z",
     "triggeredAt": "2026-09-20T09:01:00Z",
-    "expiresAt": null
+    "expiresAt": null,
+    "approval": null
   }
 }
