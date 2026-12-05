@@ -68,6 +68,12 @@ DEVICES_FILENAME = "wallets/devices.json"
 CONNECT_CONTEXT = b"agentos/device-connect/v1\x00"
 #: The header a device session travels in on plain HTTP requests.
 DEVICE_SESSION_HEADER = "x-agentos-device-session"
+#: A browser's device session. ``__Host-``: only this exact host, only over
+#: TLS, never widened by a ``Domain``. The page's scripts cannot read it.
+DEVICE_COOKIE = "__Host-agentos-device"
+#: How long a WebAuthn challenge (pairing or signing in) stays good.
+WEBAUTHN_CHALLENGE_TTL_MS = 120_000
+MAX_WEBAUTHN_CHALLENGES = 256
 KEY_FORMATS = ("p256-raw", "webauthn")
 MAX_DEVICES = 32
 #: A device session ends this long after it was last used...
@@ -131,6 +137,184 @@ def verify_p256(pubkey: bytes, message: bytes, signature: bytes) -> bool:
     return True
 
 
+def import_passkey(spki_der: bytes) -> Any | None:
+    """The P-256 key in a passkey's SubjectPublicKeyInfo DER, or ``None``.
+
+    What ``AuthenticatorAttestationResponse.getPublicKey()`` hands the page:
+    no CBOR to parse and no attestation to trust, the pairing code is what
+    says this key is the owner's.
+    """
+    if not isinstance(spki_der, bytes) or not 60 <= len(spki_der) <= 256:
+        return None
+    try:
+        from Crypto.PublicKey import ECC
+
+        key = ECC.import_key(spki_der)
+    except (ValueError, TypeError, IndexError):
+        return None
+    if key.has_private() or key.curve not in ("NIST P-256", "p256", "P-256", "prime256v1"):
+        return None
+    return key
+
+
+#: Flags byte of WebAuthn authenticator data.
+_FLAG_UP = 0x01  # a person was present
+_FLAG_UV = 0x04  # and was verified (Face ID, fingerprint, PIN)
+_FLAG_BE = 0x08  # the credential may be synced
+_FLAG_BS = 0x10  # and currently is
+
+
+@dataclass(frozen=True)
+class RelyingParty:
+    """Where passkeys of this gateway live: the RP ID and the origins that may use them."""
+
+    rp_id: str
+    origins: frozenset[tuple[str, str, int | None]]
+
+    def allows(self, origin: Any) -> bool:
+        from agentos.gateway.origin_policy import origin_key
+
+        if not isinstance(origin, str) or not origin:
+            return False
+        key = origin_key(origin)
+        return key is not None and key in self.origins
+
+
+def relying_party(config: Any) -> RelyingParty | None:
+    """The WebAuthn relying party of *config*, or ``None`` when browsers cannot pair.
+
+    The RP ID is the host of ``[gateway] public_origin``, which must be
+    ``https``: a passkey is bound to a name, and the gateway has to be told
+    which name it is opened at. The origins are that one plus any
+    ``control_ui.allowed_origins`` entry on the same host or under it; a
+    browser refuses the RP ID from anywhere else.
+    """
+    from agentos.gateway.origin_policy import origin_key
+
+    public = str(getattr(getattr(config, "gateway", None), "public_origin", "") or "").strip()
+    key = origin_key(public) if public else None
+    if key is None or key[0] != "https":
+        return None
+    rp_id = key[1]
+    origins = {key}
+    control_ui = getattr(config, "control_ui", None)
+    for entry in getattr(control_ui, "allowed_origins", None) or []:
+        other = origin_key(str(entry))
+        if other is None or other[0] != "https":
+            continue
+        if other[1] == rp_id or other[1].endswith("." + rp_id):
+            origins.add(other)
+    return RelyingParty(rp_id=rp_id, origins=frozenset(origins))
+
+
+def _client_data(client_data_json: bytes, *, kind: str, challenge: bytes, rp: RelyingParty) -> bool:
+    """Whether ``clientDataJSON`` is *kind* for *challenge* from one of *rp*'s origins."""
+    if not isinstance(client_data_json, bytes) or len(client_data_json) > 4096:
+        return False
+    try:
+        data = json.loads(client_data_json.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return False
+    if not isinstance(data, dict) or data.get("type") != kind:
+        return False
+    if data.get("crossOrigin") is True or data.get("topOrigin") is not None:
+        return False
+    presented = _b64decode(data.get("challenge"), max_chars=1024)
+    if presented is None or not hmac.compare_digest(presented, challenge):
+        return False
+    return rp.allows(data.get("origin"))
+
+
+def verify_webauthn_registration(client_data_json: bytes, *, challenge: bytes, rp: Any) -> bool:
+    """A passkey's ``create()`` answered *challenge* at one of our origins.
+
+    This does not prove the public key that comes with it (there is no
+    attestation here); it keeps a pairing to a page of this gateway and a
+    challenge this gateway just gave.
+    """
+    return _client_data(client_data_json, kind="webauthn.create", challenge=challenge, rp=rp)
+
+
+def verify_webauthn_assertion(
+    spki_der: bytes,
+    *,
+    authenticator_data: bytes,
+    client_data_json: bytes,
+    signature: bytes,
+    challenge: bytes,
+    rp: RelyingParty,
+) -> int | None:
+    """The flags byte of a valid passkey assertion over *challenge*, or ``None``.
+
+    ES256, DER, over ``authenticatorData || SHA-256(clientDataJSON)``. Checked:
+    the client data's type, origin and challenge; the RP ID hash; that a
+    person was present **and verified**. The signature counter is not read:
+    a synced passkey reports zero.
+    """
+    key = import_passkey(spki_der)
+    if key is None or not isinstance(authenticator_data, bytes) or not isinstance(signature, bytes):
+        return None
+    if not 37 <= len(authenticator_data) <= 1024 or not 8 <= len(signature) <= 80:
+        return None
+    if not _client_data(client_data_json, kind="webauthn.get", challenge=challenge, rp=rp):
+        return None
+    expected = hashlib.sha256(rp.rp_id.encode("utf-8")).digest()
+    if not hmac.compare_digest(authenticator_data[:32], expected):
+        return None
+    flags = authenticator_data[32]
+    if not flags & _FLAG_UP or not flags & _FLAG_UV:
+        return None
+    try:
+        from Crypto.Hash import SHA256
+        from Crypto.Signature import DSS
+
+        signed = authenticator_data + hashlib.sha256(client_data_json).digest()
+        DSS.new(key, "fips-186-3", encoding="der").verify(SHA256.new(signed), signature)
+    except (ValueError, TypeError):
+        return None
+    return flags
+
+
+def passkey_synced(flags: int | None) -> bool | None:
+    """Whether authenticator-data *flags* say the passkey is backed up (synced)."""
+    if flags is None:
+        return None
+    return bool(flags & _FLAG_BE) and bool(flags & _FLAG_BS)
+
+
+class WebAuthnChallenges:
+    """Challenges handed to a browser before it uses a passkey: one use, short-lived."""
+
+    def __init__(self, *, clock_ms: Callable[[], int] | None = None) -> None:
+        self._clock_ms = clock_ms or (lambda: int(time.time() * 1000))
+        self._lock = threading.Lock()
+        self._live: dict[bytes, int] = {}
+
+    def reset(self) -> None:
+        with self._lock:
+            self._live.clear()
+
+    def mint(self) -> tuple[bytes, int]:
+        value = secrets.token_bytes(32)
+        now = self._clock_ms()
+        with self._lock:
+            for old in [c for c, at in self._live.items() if at <= now]:
+                del self._live[old]
+            while len(self._live) >= MAX_WEBAUTHN_CHALLENGES:
+                del self._live[min(self._live, key=lambda c: self._live[c])]
+            expires = now + WEBAUTHN_CHALLENGE_TTL_MS
+            self._live[value] = expires
+        return value, expires
+
+    def spend(self, challenge: Any) -> bool:
+        """Use *challenge* up; false when it was never given, was used, or is too old."""
+        if not isinstance(challenge, bytes):
+            return False
+        with self._lock:
+            expires = self._live.pop(challenge, None)
+        return expires is not None and expires > self._clock_ms()
+
+
 def _vault_seal_key() -> bytes | None:
     """The running gateway's ledger seal key; ``None`` while the vault is locked."""
     try:
@@ -150,16 +334,25 @@ class Device:
     key_format: str
     created_at: int
     last_used_at: int = 0
+    #: A passkey's credential id (base64url): how a browser names it at sign-in.
+    credential_id: str = ""
+    #: A passkey's backup state as its last assertion reported it; ``None``
+    #: until one did. Not sealed: the authenticator says it, and it can change.
+    synced: bool | None = None
 
     def sealed(self) -> dict[str, Any]:
-        """The fields the MAC covers (``last_used_at`` moves on its own)."""
-        return {
+        """The fields the MAC covers (``last_used_at`` and ``synced`` move on their own)."""
+        fields: dict[str, Any] = {
             "device_id": self.device_id,
             "label": self.label,
             "pubkey": base64.b64encode(self.pubkey).decode("ascii"),
             "key_format": self.key_format,
             "created_at": self.created_at,
         }
+        # Only a passkey has one, so a raw key's entry seals as it always did.
+        if self.credential_id:
+            fields["credential_id"] = self.credential_id
+        return fields
 
     def view(self, *, current: bool = False) -> dict[str, Any]:
         return {
@@ -169,6 +362,7 @@ class Device:
             "createdAt": self.created_at,
             "lastUsedAt": self.last_used_at or None,
             "current": current,
+            "synced": self.synced if self.key_format == "webauthn" else None,
         }
 
 
@@ -271,7 +465,7 @@ class DeviceRegistry:
         }
         devices: dict[str, Device] = {}
         for item in data.get("devices") or []:
-            pubkey = _b64decode(item["pubkey"])
+            pubkey = _b64decode(item["pubkey"], max_chars=1024)
             if pubkey is None or item.get("key_format") not in KEY_FORMATS:
                 raise ValueError("malformed device entry")
             device = Device(
@@ -281,6 +475,8 @@ class DeviceRegistry:
                 key_format=str(item["key_format"]),
                 created_at=int(item.get("created_at") or 0),
                 last_used_at=int(item.get("last_used_at") or 0),
+                credential_id=str(item.get("credential_id") or ""),
+                synced=item["synced"] if isinstance(item.get("synced"), bool) else None,
             )
             if device.device_id != device_id_for(pubkey):
                 raise ValueError("device id does not match its key")
@@ -411,6 +607,56 @@ class DeviceRegistry:
             device.last_used_at = self._clock_ms()
             return device, standing
 
+    def by_credential(self, credential_id: Any) -> Device | None:
+        """The passkey device a browser names by *credential_id* (base64 or base64url)."""
+        raw = _b64decode(credential_id, max_chars=1400)
+        if raw is None:
+            return None
+        wanted = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+        with self._lock:
+            self.load()
+            for device in self._devices.values():
+                if device.key_format == "webauthn" and hmac.compare_digest(
+                    device.credential_id, wanted
+                ):
+                    return device
+        return None
+
+    def verify_passkey(
+        self,
+        credential_id: Any,
+        *,
+        authenticator_data: bytes,
+        client_data_json: bytes,
+        signature: bytes,
+        challenge: bytes,
+        rp: RelyingParty,
+    ) -> tuple[Device, DeviceStanding] | None:
+        """The device whose passkey made this assertion over *challenge*, or ``None``."""
+        device = self.by_credential(credential_id)
+        if device is None:
+            return None
+        flags = verify_webauthn_assertion(
+            device.pubkey,
+            authenticator_data=authenticator_data,
+            client_data_json=client_data_json,
+            signature=signature,
+            challenge=challenge,
+            rp=rp,
+        )
+        if flags is None:
+            return None
+        with self._lock:
+            standing = self.standing(device.device_id)
+            if standing is None or self.get(device.device_id) is None:
+                return None
+            device.last_used_at = self._clock_ms()
+            synced = passkey_synced(flags)
+            if synced != device.synced:
+                device.synced = synced
+                self._write(None)
+            return device, standing
+
     def resolve_session(self, presented: Any) -> tuple[Device, DeviceStanding] | None:
         """The device a live session belongs to, or ``None``."""
         device_id = self.sessions.resolve(presented)
@@ -426,12 +672,32 @@ class DeviceRegistry:
 
     # ── Writing ──────────────────────────────────────────────────────────────
 
-    def add(self, *, label: Any, pubkey: bytes, key_format: str = "p256-raw") -> Device:
-        """Pair a device. Needs the vault unlocked: the new set is sealed at once."""
+    def add(
+        self,
+        *,
+        label: Any,
+        pubkey: bytes,
+        key_format: str = "p256-raw",
+        credential_id: str = "",
+    ) -> Device:
+        """Pair a device. Needs the vault unlocked: the new set is sealed at once.
+
+        A ``webauthn`` device is a passkey: *pubkey* is its SubjectPublicKeyInfo
+        DER and *credential_id* (base64url) is how a browser names it.
+        """
         if key_format not in KEY_FORMATS:
             raise ValueError(f"unknown key format: {key_format!r}")
         if key_format == "p256-raw" and (len(pubkey) != 65 or pubkey[0] != 0x04):
             raise ValueError("a p256-raw key is 65 bytes of uncompressed SEC1")
+        if key_format == "webauthn":
+            if import_passkey(pubkey) is None:
+                raise ValueError("a passkey's public key is a P-256 SubjectPublicKeyInfo")
+            raw_id = _b64decode(credential_id, max_chars=1400)
+            if raw_id is None or not 1 <= len(raw_id) <= 1023:
+                raise ValueError("a passkey needs its credential id")
+            credential_id = base64.urlsafe_b64encode(raw_id).decode("ascii").rstrip("=")
+        else:
+            credential_id = ""
         with self._lock:
             state = self.state()
             seal_key = self._seal_key()
@@ -454,6 +720,7 @@ class DeviceRegistry:
                 pubkey=pubkey,
                 key_format=key_format,
                 created_at=self._clock_ms(),
+                credential_id=credential_id,
             )
             self._devices[device_id] = device
             self._write(seal_key)
@@ -487,7 +754,11 @@ class DeviceRegistry:
             "gateway_id": self._gateway_id,
             "epoch": self._epoch,
             "devices": [
-                {**d.sealed(), "last_used_at": d.last_used_at}
+                {
+                    **d.sealed(),
+                    "last_used_at": d.last_used_at,
+                    **({"synced": d.synced} if d.synced is not None else {}),
+                }
                 for _id, d in sorted(self._devices.items())
             ],
             "mac": self._mac,
@@ -703,6 +974,65 @@ def get_device_registry() -> DeviceRegistry:
     return _registry
 
 
+_webauthn_challenges = WebAuthnChallenges()
+
+
+def get_webauthn_challenges() -> WebAuthnChallenges:
+    return _webauthn_challenges
+
+
+def _cookie_value(header: Any, name: str) -> str | None:
+    """One cookie out of a ``Cookie`` header; ``None`` when it is absent or named twice."""
+    if not isinstance(header, str) or not header or len(header) > 8192:
+        return None
+    found: list[str] = []
+    for part in header.split(";"):
+        key, sep, value = part.strip().partition("=")
+        if sep and key == name:
+            found.append(value.strip())
+    return found[0] if len(found) == 1 and found[0] else None
+
+
+def cookie_request_allowed(headers: Any, config: Any) -> bool:
+    """Whether a request may be admitted on the device cookie it carries.
+
+    A browser sends the cookie to this host from any page it considers
+    same-site, and another node of the same tailnet is same-site, so
+    ``SameSite`` is not what keeps other pages out. The request itself has to
+    say where it comes from: an ``Origin`` that is one of this gateway's own
+    (``relying_party``), or, when the browser sent none (a same-origin GET),
+    ``Sec-Fetch-Site: same-origin``, which a page cannot set. Neither: refused.
+    The "no Origin" leniency of ``OriginPolicy`` is for clients that are not
+    browsers, and those do not hold this cookie.
+    """
+    rp = relying_party(config)
+    if rp is None:
+        return False
+    origin = headers.get("origin")
+    if origin:
+        return rp.allows(origin)
+    return str(headers.get("sec-fetch-site") or "").strip().lower() == "same-origin"
+
+
+def presented_device_session(headers: Any, config: Any) -> str | None:
+    """The device session a request presents: the header, else an admissible cookie."""
+    header = headers.get(DEVICE_SESSION_HEADER)
+    if header:
+        return str(header)
+    cookie = _cookie_value(headers.get("cookie"), DEVICE_COOKIE)
+    if cookie is None or not cookie_request_allowed(headers, config):
+        return None
+    return cookie
+
+
+def device_cookie_header(value: str, *, max_age_s: int) -> str:
+    """``Set-Cookie`` for a device session; ``max_age_s`` of 0 removes it."""
+    return (
+        f"{DEVICE_COOKIE}={value}; Path=/; Max-Age={max(0, int(max_age_s))}; "
+        "HttpOnly; Secure; SameSite=Strict"
+    )
+
+
 def devices_required(config: Any) -> bool:
     """Whether ``[auth.devices] mode`` is ``required``."""
     devices = getattr(getattr(config, "auth", None), "devices", None)
@@ -742,7 +1072,19 @@ def is_local_request(peer_ip: str | None, headers: Any) -> bool:
 __all__ = [
     "CONNECT_CONTEXT",
     "DEVICES_FILENAME",
+    "DEVICE_COOKIE",
     "DEVICE_SESSION_HEADER",
+    "RelyingParty",
+    "WebAuthnChallenges",
+    "cookie_request_allowed",
+    "device_cookie_header",
+    "get_webauthn_challenges",
+    "import_passkey",
+    "passkey_synced",
+    "presented_device_session",
+    "relying_party",
+    "verify_webauthn_assertion",
+    "verify_webauthn_registration",
     "FORWARDING_HEADERS",
     "Device",
     "DeviceRegistry",

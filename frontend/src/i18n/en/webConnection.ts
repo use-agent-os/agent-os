@@ -55,6 +55,66 @@ export const webConnection = defineNamespace('webConnection', {
   updateApply: 'Update and restart',
   updateFailed: 'Update failed: {message}',
 
+  deviceTitle: 'Confirm this is your device',
+  deviceBody:
+    'This gateway only accepts paired devices from another machine. Sign in with the passkey this browser paired.',
+  deviceSignIn: 'Sign in with passkey',
+  deviceSigningIn: 'Waiting for the passkey…',
+  deviceNotPairedYet: 'This browser is not paired yet?',
+  deviceSwitchToPair: 'Pair it with a code',
+  deviceAlreadyPaired: 'Already paired?',
+  deviceSwitchToSignIn: 'Sign in instead',
+  devicePairTitle: 'Pair this browser',
+  devicePairBody:
+    'On the machine that runs the gateway, run “agentos devices pair” (or Settings › Security in the desktop app) and enter the code it shows. This browser then makes a passkey for this gateway.',
+  deviceCode: 'Pairing code',
+  deviceCodeHelp: 'Eight characters, good once, for two minutes.',
+  deviceLabel: 'Name for this browser',
+  deviceLabelDefault: 'My browser',
+  devicePairSubmit: 'Create passkey and pair',
+  devicePairing: 'Waiting for the passkey…',
+  devicePaired: 'Paired. Sign in with the passkey you just made to open the console.',
+  deviceSessionNotSent:
+    'The gateway accepted the passkey, but this browser did not send the device session with the connection. Open the console at the gateway’s own https address (not through another site or an embedded view), allow its cookies, and sign in again.',
+  deviceErrUnsupported:
+    'This browser cannot use a passkey here. Open the console over https in a current Safari, Chrome, Edge or Firefox.',
+  deviceErrCancelled: 'The passkey prompt was dismissed. Nothing was sent — tap again to retry.',
+  deviceErrUnavailable:
+    'This gateway cannot pair a browser yet: set [gateway] public_origin to the https address the console is opened at, then restart it.',
+  deviceErrOrigin:
+    'Open the console at the gateway’s public address to pair or sign in: a passkey only works on the address it was made for.',
+  deviceErrCode:
+    'That pairing code is wrong, used or expired. Ask for a new one on the gateway’s machine.',
+  deviceErrChallenge: 'That took too long. Tap again.',
+  deviceErrKeyFormat:
+    'This browser’s passkey is not one the gateway can verify. Use Face ID, Touch ID, Windows Hello or a phone passkey.',
+  deviceErrVaultLocked:
+    'The wallet vault on the gateway is locked. Unlock it on the gateway’s machine, then pair again with a new code.',
+  deviceErrNotPaired:
+    'That passkey is not paired with this gateway, or it did not confirm it is you. Pair this browser again if it was revoked.',
+  deviceErrRateLimited: 'Too many failed attempts. Wait a few minutes, then try again.',
+  deviceErrNetwork: 'Could not reach the gateway. Check the connection, then tap again.',
+  deviceErrFailed: 'That did not work. Tap again; if it keeps failing, pair this browser again.',
+  devicesTitle: 'Paired devices',
+  devicesBody:
+    'The machines and browsers this gateway accepts from the network. Revoking one ends its sessions and its open connections at once.',
+  devicesEmpty: 'No device is paired with this gateway.',
+  devicesUnavailable: 'The list of paired devices is not available on this connection.',
+  devicesTampered:
+    'The paired-devices file failed its integrity check: no device is accepted until it is reset on the gateway’s machine (“agentos devices reset”).',
+  devicesThis: 'This browser',
+  devicesKindPasskey: 'Passkey',
+  devicesKindPasskeySynced: 'Passkey (synced)',
+  devicesKindKey: 'App or CLI key',
+  devicesLastUsed: 'Last used {when}',
+  devicesNeverUsed: 'Never used',
+  devicesRevoke: 'Revoke',
+  devicesRevokeConfirm: 'Revoke {label}?',
+  devicesRevoked: 'Device revoked.',
+  devicesRevokeFailed: 'Could not revoke: {message}',
+  devicesSignOut: 'Sign this browser out',
+  devicesSignedOut: 'Signed out. Reconnecting…',
+
   disconnect: 'Disconnect',
   disconnected: 'Disconnected. Use Reconnect to connect again.',
   settingsTokenOptional: 'Optional: this gateway does not require a token.',

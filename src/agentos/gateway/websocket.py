@@ -1105,10 +1105,10 @@ async def _handshake(
     nonce = str(uuid.uuid4())
     conn.challenge_nonce = nonce
     from agentos.gateway.devices import (
-        DEVICE_SESSION_HEADER,
         devices_required,
         get_device_registry,
         is_local_request,
+        presented_device_session,
     )
 
     # With paired devices required, the challenge names this gateway: a device
@@ -1296,7 +1296,9 @@ async def _handshake(
         device = devices.verify_connect(auth_params.get("device"), nonce)
         device_signed = device is not None
         if device is None:
-            device = devices.resolve_session(ws.headers.get(DEVICE_SESSION_HEADER))
+            # A session: the header, or a browser's cookie on the upgrade
+            # request when its Origin is one of this gateway's own.
+            device = devices.resolve_session(presented_device_session(ws.headers, config))
         alert = devices.take_alert()
         if alert is not None:
             await _registry.broadcast_control("trading.integrity.alert", alert)

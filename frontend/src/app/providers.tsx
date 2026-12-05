@@ -13,6 +13,7 @@ import type { RpcState } from '@/lib/ws-rpc'
 import { KeyboardShortcutProvider, type ShortcutHelpRenderer } from '@/components/KeyboardShortcuts'
 import { readStoredToken, readStoredWsUrl } from '@/lib/credentials'
 import { bindGatewaySocket } from '@/lib/api-origin'
+import { bindDeviceGate } from '@/lib/device-webauthn'
 
 // Exported so an off-gateway host (the desktop shell) can supply its own
 // connected client to the same hooks and views.
@@ -56,6 +57,8 @@ export function AppProviders({
     // REST calls (approvals, uploads, artifacts) follow the gateway this
     // socket is connected to, which a switch can make another origin.
     const unbindHttp = bindGatewaySocket(rpc)
+    // Whether the gateway wants a paired device from this browser, and got one.
+    const unbindDevices = bindDeviceGate(rpc)
     // The truth badge and the attention inbox read what this connection sees:
     // frame age, refused handshakes, doctor/ready, presented ask_user questions.
     const unbindSignals = bindRuntimeSignals(rpc)
@@ -98,6 +101,7 @@ export function AppProviders({
     return () => {
       cancelled = true
       unsubscribe()
+      unbindDevices()
       unbindHttp()
       unbindSignals()
       unbindQuestions()

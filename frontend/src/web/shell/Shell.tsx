@@ -37,6 +37,9 @@ const SetupPrompt = lazy(async () => ({ default: (await import('./SetupPrompt'))
 const ConnectScreen = lazy(async () => ({
   default: (await import('./ConnectScreen')).ConnectScreen,
 }))
+const DeviceScreen = lazy(async () => ({
+  default: (await import('./DeviceScreen')).DeviceScreen,
+}))
 const GatewayUrlConfirmLazy = lazy(async () => ({
   default: (await import('./GatewayUrlConfirm')).GatewayUrlConfirm,
 }))
@@ -73,7 +76,7 @@ export function Shell() {
     return (
       <>
         <Suspense fallback={null}>
-          <ConnectScreen reason={gate} />
+          {gate === 'device_required' ? <DeviceScreen /> : <ConnectScreen reason={gate} />}
         </Suspense>
         <GatewayUrlConfirm />
         <ShellToaster />

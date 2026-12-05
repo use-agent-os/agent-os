@@ -89,6 +89,25 @@ ticketed downloads (`/api/v1/artifacts/download/...`, the ticket is the
 credential) and inbound webhooks (`/api/v1/hooks/...`, their own `[hooks]
 token`).
 
+## Device Pairing (browsers)
+
+With `[auth.devices] mode = "required"`, a browser on another machine pairs a
+passkey and takes a cookie session through these routes; see
+[Remote access → Pairing a browser](remote-access.md#pairing-a-browser). They
+take the gateway token like any `/api/` route, are exempt from the device
+check (they are how a browser passes it), and need `[gateway] public_origin`
+to be an https origin (`409 devices.web_unavailable` otherwise). The request
+`Origin` must be that origin (`403 devices.origin`). Binary fields are
+base64url. Errors are `{error, code}`; failed codes and assertions count
+against `[auth.rate_limit]` (`429 AUTH_RATE_LIMITED`).
+
+| Method | Path | Body | Result |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/devices/session/begin` | none | `{challenge, rpId, expiresAt}`: a single-use WebAuthn challenge (120 s) for either call below. |
+| `POST` | `/api/v1/devices/enroll/complete` | `code`, `challenge`, `pubkey` (the passkey's P-256 public key, SPKI DER), `clientDataJSON`, `credentialId`, `label?` | `{deviceId, label, gatewayId, epoch}`: spends the pairing code and pairs the passkey. Sets no cookie. `403 devices.code_invalid`, `400 devices.challenge_invalid`, `400 devices.key_format`, `409 devices.vault_locked`. |
+| `POST` | `/api/v1/devices/session/complete` | `challenge`, `credentialId`, `authenticatorData`, `clientDataJSON`, `signature` | `{deviceId, label, expiresAt}` and `Set-Cookie: __Host-agentos-device` (`HttpOnly; Secure; SameSite=Strict`). The assertion must be user-verified. `401 devices.assertion_invalid`. |
+| `POST` | `/api/v1/devices/session/end` | none | `{ended}`: ends the cookie's session and clears the cookie. |
+
 ## Liveness and Readiness
 
 | Method | Path | Purpose |

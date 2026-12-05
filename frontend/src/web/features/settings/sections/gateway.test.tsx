@@ -3,6 +3,7 @@ import { act, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readStoredToken, storeToken } from '@/lib/credentials'
+import { NO_DEVICE_GATE, useDeviceGate } from '@/lib/device-webauthn'
 import { useConnection } from '@/stores/connection'
 import { renderRoutes } from '@/test/render-web'
 import { resetShellState, shellRpc } from '@/test/web-shell'
@@ -11,6 +12,7 @@ import { cancelConnectAttempt, CONNECT_TIMEOUT_MS } from '@/web/shell/connection
 
 beforeEach(() => {
   resetShellState()
+  useDeviceGate.setState({ ...NO_DEVICE_GATE })
   cancelConnectAttempt()
 })
 afterEach(() => {
@@ -114,5 +116,70 @@ describe('Settings › Gateway connection', () => {
     expect(await screen.findByText(/Disconnected\. Use Reconnect/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Disconnect' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Reconnect' })).toBeEnabled()
+  })
+})
+
+describe('Settings › Gateway paired devices', () => {
+  const devices = [
+    {
+      deviceId: 'aaaa000011112222',
+      label: 'iPhone',
+      keyFormat: 'webauthn',
+      lastUsedAt: null,
+      current: true,
+      synced: true,
+    },
+    {
+      deviceId: 'bbbb000011112222',
+      label: 'Laptop',
+      keyFormat: 'p256',
+      lastUsedAt: null,
+      current: false,
+      synced: null,
+    },
+  ]
+
+  it('stays out of the way on a gateway that does not ask for devices', async () => {
+    gatewayPage('none')
+    await screen.findByLabelText('WebSocket URL')
+    expect(screen.queryByRole('heading', { name: 'Paired devices' })).not.toBeInTheDocument()
+  })
+
+  it('lists the devices and revokes one only after a second tap', async () => {
+    const user = userEvent.setup()
+    const rpc = shellRpc()
+    const revoked: unknown[] = []
+    rpc.handle('devices.list', { devices, state: 'ok' })
+    rpc.handle('devices.revoke', (params: unknown) => {
+      revoked.push(params)
+      return { revoked: true }
+    })
+    gatewayPage('none', rpc)
+    await screen.findByLabelText('WebSocket URL')
+    act(() => useDeviceGate.setState({ required: true, enroll: false, sessionNotSent: false }))
+
+    expect(await screen.findByText('iPhone')).toBeInTheDocument()
+    expect(screen.getByText('This browser')).toBeInTheDocument()
+    expect(screen.getByText(/Passkey \(synced\)/)).toBeInTheDocument()
+    expect(screen.getByText(/App or CLI key/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Sign this browser out' })).toBeInTheDocument()
+
+    const row = screen.getByText('Laptop').closest('li') as HTMLElement
+    const button = row.querySelector('button') as HTMLButtonElement
+    await user.click(button)
+    expect(revoked).toEqual([])
+    expect(button).toHaveTextContent('Revoke Laptop?')
+    await user.click(button)
+    expect(revoked).toEqual([{ deviceId: 'bbbb000011112222' }])
+    expect(await screen.findByText('Device revoked.')).toBeInTheDocument()
+  })
+
+  it('says so when the registry failed its integrity check', async () => {
+    const rpc = shellRpc()
+    rpc.handle('devices.list', { devices: [], state: 'tampered' })
+    gatewayPage('none', rpc)
+    await screen.findByLabelText('WebSocket URL')
+    act(() => useDeviceGate.setState({ required: true, enroll: false, sessionNotSent: false }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/failed its integrity check/)
   })
 })
