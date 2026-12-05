@@ -117,12 +117,26 @@ def approval_digest(rows: Iterable[dict[str, Any]]) -> str:
 #: Bumped whenever :func:`standing_terms` changes shape.
 STANDING_DIGEST_VERSION = 1
 
-#: What approving a standing order agrees to, per ledger table: the terms its
-#: seal covers (``trading.integrity``), without ``approved_at`` -- the approval
-#: itself writes that -- and with ``expires_at``, the deadline of the proposal.
+#: What approving a standing order agrees to, per ledger table: everything the
+#: proposal's card shows and everything the approve acts on, which is more
+#: than its seal covers (``trading.integrity`` seals what outlives the
+#: approval). So: the sealed terms without ``approved_at`` (the approval
+#: itself writes that); ``expires_at``, the proposal's deadline; the name the
+#: card is titled with; and, for a mandate, ``start_now`` -- whether the first
+#: buy fires on the next tick or one period later.
 _STANDING_TERMS: dict[str, tuple[str, ...]] = {
-    "mandate": (*(f for f in MANDATE_TERMS if f != "approved_at"), "expires_at"),
-    "trigger": (*(f for f in TRIGGER_TERMS if f != "approved_at"), "expires_at"),
+    "mandate": (
+        *(f for f in MANDATE_TERMS if f != "approved_at"),
+        "expires_at",
+        "start_now",
+        "name",
+    ),
+    "trigger": (
+        *(f for f in TRIGGER_TERMS if f != "approved_at"),
+        "expires_at",
+        "name",
+        "group_name",
+    ),
 }
 
 
@@ -131,7 +145,7 @@ def standing_terms(kind: str, row: dict[str, Any]) -> list[list[Any]]:
     return [[name, row.get(name)] for name in _STANDING_TERMS[kind]]
 
 
-def mandate_digest(kind: str, rows: Iterable[dict[str, Any]]) -> str:
+def standing_digest(kind: str, rows: Iterable[dict[str, Any]]) -> str:
     """The sha256 (hex) of the standing order one approval starts.
 
     *kind* is the ledger table: ``mandate`` (a DCA mandate, one row) or
@@ -139,6 +153,10 @@ def mandate_digest(kind: str, rows: Iterable[dict[str, Any]]) -> str:
     stop-loss). Shown beside a proposal (``approval.digest``) and echoed on
     its approve: a row changed between the two is refused
     (``trading.approval_changed``), as it is for an order.
+
+    *rows* are rows read back from the ledger, never a dict built before the
+    insert: values are hashed as SQLite hands them back, so the storage class
+    is settled and the digest at create equals the digest at the next read.
     """
     canonical = json.dumps(
         {

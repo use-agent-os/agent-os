@@ -299,3 +299,54 @@ async def test_approve_binds_to_the_mandate_as_shown(
     assert approved.ok, approved.error
     assert approved.payload["mandate"]["status"] == "active"
     assert approved.payload["mandate"]["approval"] is None
+
+
+async def test_the_digest_covers_the_name_and_the_first_buy(
+    ctx: RpcContext,  # noqa: F811
+    stack: dict[str, Any],  # noqa: F811
+) -> None:
+    """Renaming a proposal, or moving its first buy, is a change to what was shown."""
+    await _ready(ctx, stack)
+    agent = _agent_ctx(stack, "agent:trading:desk:1")
+    mandate = (await call("trading.dca.create", CREATE, agent)).payload["mandate"]
+    shown = mandate["approval"]["digest"]
+
+    renamed = await call(
+        "trading.dca.update", {"mandateId": mandate["id"], "name": "Totally different"}, ctx
+    )
+    assert renamed.ok, renamed.error
+    after_rename = renamed.payload["mandate"]["approval"]["digest"]
+    assert after_rename != shown
+
+    service = stack["service"]
+    row = service.ledger.get_mandate(mandate["id"])
+    service.ledger.update_mandate(
+        mandate["id"], now=service._now(), start_now=0 if row["start_now"] else 1
+    )
+    got = await call("trading.dca.get", {"mandateId": mandate["id"]}, ctx)
+    assert got.payload["mandate"]["approval"]["digest"] not in (shown, after_rename)
+
+    for stale in (shown, after_rename):
+        res = await call(
+            "trading.dca.approve", {"mandateId": mandate["id"], "approvalDigest": stale}, ctx
+        )
+        assert res.ok is False and res.error.code == "trading.approval_changed"
+
+
+async def test_an_empty_digest_is_not_an_absent_one(
+    ctx: RpcContext,  # noqa: F811
+    stack: dict[str, Any],  # noqa: F811
+) -> None:
+    await _ready(ctx, stack)
+    agent = _agent_ctx(stack, "agent:trading:desk:1")
+    mandate = (await call("trading.dca.create", CREATE, agent)).payload["mandate"]
+    for empty in ("", "   ", 7):
+        res = await call(
+            "trading.dca.approve", {"mandateId": mandate["id"], "approvalDigest": empty}, ctx
+        )
+        assert res.ok is False, empty
+        assert "approvalDigest" in res.error.message
+    got = await call("trading.dca.get", {"mandateId": mandate["id"]}, ctx)
+    assert got.payload["mandate"]["status"] == "awaiting_approval"
+    # A client that sends none (an older one) still approves.
+    assert (await call("trading.dca.approve", {"mandateId": mandate["id"]}, ctx)).ok

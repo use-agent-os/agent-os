@@ -213,6 +213,11 @@ export interface LpPlan {
   createdAtBlock?: number
 }
 
+/** What approving a proposed mandate, trigger or bracket binds to. */
+export interface StandingApproval {
+  digest: string
+}
+
 /**
  * What approving a parked order releases (the engine's `approval` block).
  * `digest` must be echoed as `approvalDigest` on `trading.orders.approve`: a
@@ -220,11 +225,6 @@ export interface LpPlan {
  * `trading.orders.batch`, beside every leg, and the engine refuses a batch
  * approval without it.
  */
-/** What approving a proposed mandate, trigger or bracket binds to. */
-export interface StandingApproval {
-  digest: string
-}
-
 export interface OrderApproval {
   digest: string | null
   batchId?: string | null

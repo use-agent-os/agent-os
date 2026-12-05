@@ -7474,7 +7474,7 @@ class TradingService:
         """``approval`` of a proposed mandate, trigger or bracket; ``None`` once decided."""
         if any(row.get("status") != "awaiting_approval" for row in rows):
             return None
-        return {"digest": binding.mandate_digest(kind, rows)}
+        return {"digest": binding.standing_digest(kind, rows)}
 
     @staticmethod
     def _check_standing_digest(
@@ -7482,7 +7482,7 @@ class TradingService:
     ) -> None:
         """Refuse an approval whose digest is not of the rows as they are now."""
         digest = (given or "").strip().lower() or None
-        if digest is not None and digest != binding.mandate_digest(kind, rows):
+        if digest is not None and digest != binding.standing_digest(kind, rows):
             raise TradingError(
                 "trading.approval_changed",
                 f"{what} {ident} is not what was shown when you approved it; review it again",
@@ -8405,6 +8405,11 @@ class TradingService:
         self._require_seal("approve a trigger")
         chain = CHAINS[int(row["chain_id"])]
         current = await self._dca_price(chain, str(row["token"]))
+        # The price read yielded: what is armed and sealed below is the row as
+        # it is now, so it is held to the digest again, with no await between
+        # this check and the write.
+        row = self._trigger_row(trigger_id)
+        self._check_standing_digest("trigger", [row], approval_digest, "trigger", trigger_id)
         with self.ledger.transaction():
             updated = self.ledger.update_trigger(
                 row["trigger_id"],
@@ -9464,6 +9469,10 @@ class TradingService:
         self._require_seal("approve a bracket")
         chain = CHAINS[int(tp["chain_id"])]
         current = await self._dca_price(chain, str(tp["token"]))
+        # As in ``trigger_approve``: both legs are read again after the price
+        # read and held to the digest, with no await before the write.
+        tp, sl = self._bracket_legs(bracket_id)
+        self._check_standing_digest("trigger", [tp, sl], approval_digest, "bracket", bracket_id)
         with self.ledger.transaction():
             self._bracket_move(
                 bracket_id,

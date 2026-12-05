@@ -188,6 +188,8 @@ export interface TriggerResult {
 
 export interface Trigger {
   id: string
+  /** While proposed: the digest of its terms, echoed on approve (`approval.digest`). */
+  approvalDigest?: string | null
   name: string
   kind: TriggerActionKind
   status: TriggerStatus
@@ -274,6 +276,8 @@ export interface BracketMarket {
 
 export interface Bracket {
   id: string
+  /** While proposed: the digest of its terms, echoed on approve (`approval.digest`). */
+  approvalDigest?: string | null
   name: string
   kind: BracketKind
   status: TriggerStatus
@@ -556,6 +560,7 @@ export function normalizeTrigger(value: unknown): Trigger | null {
 
   return {
     id,
+    approvalDigest: text(obj(row.approval)?.digest) || null,
     name: name || t('chat.triggerDefaultName', { token: token.symbol }),
     kind,
     status: normStatus(row.status),
@@ -665,6 +670,7 @@ export function normalizeBracket(value: unknown): Bracket | null {
   const name = text(row.name)
   return {
     id,
+    approvalDigest: text(obj(row.approval)?.digest) || null,
     name:
       name ||
       t(kind === 'alert' ? 'chat.bracketDefaultNameAlert' : 'chat.bracketDefaultName', {
@@ -1803,6 +1809,8 @@ interface ControlTarget {
   id: string
   name: string
   scope: 'trigger' | 'bracket'
+  /** The digest of the proposal the card drew; the approve echoes it. */
+  approvalDigest?: string | null
   label: (action: TriggerAction) => string
   title: (action: TriggerAction) => string
 }
@@ -1821,6 +1829,9 @@ function actionButton(
   button.type = 'button'
   button.dataset.triggerOp = action
   stampTarget(button, target)
+  if (action === 'approve' && target.approvalDigest) {
+    button.dataset.approvalDigest = target.approvalDigest
+  }
   button.title = target.title(action)
   if (action === 'approve') button.dataset.triggerTone = 'primary'
   else if (action === 'stop' || action === 'reject') button.dataset.triggerTone = 'danger'
@@ -1861,6 +1872,7 @@ function actionsRow(trigger: Trigger, compact: boolean): HTMLElement | null {
       id: trigger.id,
       name: trigger.name,
       scope: 'trigger',
+      approvalDigest: trigger.approvalDigest,
       label: (action) => triggerActionLabel(action, trigger.kind),
       title: actionTitle,
     },
@@ -1899,6 +1911,7 @@ function bracketActionsRow(bracket: Bracket, compact: boolean): HTMLElement | nu
       id: bracket.id,
       name: bracket.name,
       scope: 'bracket',
+      approvalDigest: bracket.approvalDigest,
       label: (action) => bracketActionLabel(action, bracket.kind),
       title: bracketActionTitle,
     },
@@ -3643,10 +3656,11 @@ export function createTriggerMounter(deps: TriggerMounterDeps) {
     paintAll()
     diag('trigger.action.start', { action, scope, id })
     try {
-      const raw = await actions.call(
-        `trading.${scope}.${action}`,
-        scope === 'bracket' ? { bracketId: id } : { triggerId: id },
-      )
+      const digest = action === 'approve' ? button.dataset.approvalDigest : undefined
+      const raw = await actions.call(`trading.${scope}.${action}`, {
+        ...(scope === 'bracket' ? { bracketId: id } : { triggerId: id }),
+        ...(digest ? { approvalDigest: digest } : {}),
+      })
       const next = normalizeTriggerPayload(raw)
       if (!next || next.kind !== (scope === 'bracket' ? 'bracket' : 'trigger')) {
         throw new Error(t('chat.triggerUnreadable'))

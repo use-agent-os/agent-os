@@ -1376,11 +1376,6 @@ export function runToast(res: MandatePayload | null | undefined, mandate: Mandat
 }
 
 /**
- * The mandate controls the desk offers (the Missions rows, the approval
- * card, the DCA contract). Each write toasts its own outcome, keyed by the
- * mandate so a second click replaces the first toast instead of stacking.
- */
-/**
  * An approve carries the digest of the proposal as it was shown, so one that
  * changed since is refused by the engine (`trading.approval_changed`).
  */
@@ -1392,6 +1387,11 @@ function approvalEcho(
   return digest ? { approvalDigest: digest } : {}
 }
 
+/**
+ * The mandate controls the desk offers (the Missions rows, the approval
+ * card, the DCA contract). Each write toasts its own outcome, keyed by the
+ * mandate so a second click replaces the first toast instead of stacking.
+ */
 export function useMandateActions(): MandateActions {
   const rpc = useRpc()
   const queryClient = useQueryClient()

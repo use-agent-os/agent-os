@@ -79,6 +79,13 @@ function idOf(name: One): string {
   return (fixture(name).bracket as Json).id as string
 }
 
+/** The digest a proposal fixture is shown with; the approve echoes it. */
+function digestOf(name: One): string {
+  const digest = ((fixture(name).bracket as Json).approval as Json | null)?.digest
+  if (typeof digest !== 'string' || !digest) throw new Error(`${name} has no approval digest`)
+  return digest
+}
+
 /** A fixture's raw body with its bracket patched. */
 function withBracket(name: One, patch: (bracket: Json) => void): Json {
   const raw = fixture(name)
@@ -955,6 +962,7 @@ describe('bracket control → RPC → payload swap', () => {
     await flush()
     expect(call).toHaveBeenCalledWith('trading.bracket.approve', {
       bracketId: idOf('bracket-awaiting'),
+      approvalDigest: digestOf('bracket-awaiting'),
     })
     expect(host.querySelector('.trigger-card')).toHaveAttribute('data-trigger-status', 'armed')
     mounter.destroyAll()
@@ -1080,7 +1088,13 @@ describe('bracket control → RPC → payload swap', () => {
         .click()
     }
     await flush()
-    expect(call).toHaveBeenCalledWith(`trading.bracket.${actionFor}`, { bracketId: target.id })
+    // A proposal's row approves with the digest the list showed for it.
+    expect(actionFor).toBe('approve')
+    expect(target.approvalDigest).toMatch(/^[0-9a-f]{64}$/)
+    expect(call).toHaveBeenCalledWith(`trading.bracket.${actionFor}`, {
+      bracketId: target.id,
+      approvalDigest: target.approvalDigest,
+    })
     expect(host.querySelector(`.trigger-row[data-bracket-id="${target.id}"]`)).toHaveAttribute(
       'data-trigger-status',
       'stopped',
