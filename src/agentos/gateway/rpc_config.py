@@ -922,10 +922,10 @@ async def _handle_config_patch_safe(params: dict | None, ctx: RpcContext) -> dic
     return cast(dict[str, Any], await _handle_config_patch(params, ctx))
 
 
-_PARSE_MAX_CHARS = 1_000_000
+# Ample for a config, and little enough that reading it is not seconds of work.
+_PARSE_MAX_CHARS = 262_144
 # Far above any real config (a full one is a few thousand values, a dozen
-# deep). The walk is what is bounded, not the text: YAML aliases let a few
-# hundred characters name billions of values.
+# deep).
 _PARSE_MAX_VALUES = 50_000
 _PARSE_MAX_DEPTH = 64
 # The largest whole number JavaScript reads back exactly (2**53 - 1).
@@ -977,7 +977,24 @@ def _parse_config_text(params: dict[str, Any], name: str) -> dict[str, Any]:
     if len(text) > _PARSE_MAX_CHARS:
         raise ValueError(f"params.{name} is too long")
     try:
-        parsed = yaml.safe_load(text)
+
+        class _NoAliasLoader(yaml.SafeLoader):
+            """``safe_load`` that reads no alias.
+
+            An alias makes a document name far more than its text holds (a
+            merge key expands inside the loader itself, a long string is
+            repeated for one value each). The console's own YAML has none,
+            so none is read: what comes back is linear in the text.
+            """
+
+            def compose_node(self, parent: Any, index: Any) -> Any:
+                if self.check_event(yaml.AliasEvent):
+                    raise yaml.YAMLError(
+                        "anchors and aliases are not read here; write the value out"
+                    )
+                return super().compose_node(parent, index)
+
+        parsed = yaml.load(text, Loader=_NoAliasLoader)  # noqa: S506 - a SafeLoader
         if parsed is None:
             parsed = {}
         if not isinstance(parsed, dict):

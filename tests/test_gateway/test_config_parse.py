@@ -61,7 +61,7 @@ async def test_it_wants_text_of_a_sane_length() -> None:
         with pytest.raises(ValueError):
             await _handle_config_parse(params, _ctx())
     with pytest.raises(ValueError, match="too long"):
-        await _handle_config_parse({"config_yaml": "#" * 1_000_001}, _ctx())
+        await _handle_config_parse({"config_yaml": "#" * 262_145}, _ctx())
 
 
 @pytest.mark.asyncio
@@ -110,10 +110,10 @@ def _bomb(levels: int) -> str:
 @pytest.mark.parametrize("levels", [7, 9, 12])
 async def test_a_few_hundred_characters_of_aliases_are_refused_at_once(levels: int) -> None:
     started = time.monotonic()
-    with pytest.raises(ValueError, match="too large"):
+    with pytest.raises(ValueError, match="aliases are not read"):
         await _handle_config_parse({"config_yaml": _bomb(levels)}, _ctx())
     assert time.monotonic() - started < 2
-    with pytest.raises(ValueError, match="too large"):
+    with pytest.raises(ValueError, match="aliases are not read"):
         await _handle_config_parse(
             {"config_yaml": "a: 1\n", "baseline_yaml": _bomb(levels)}, _ctx()
         )
@@ -135,15 +135,12 @@ async def test_a_document_without_a_bottom_is_refused_as_one(text: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_config_of_ordinary_size_and_a_reused_anchor_still_read() -> None:
+async def test_a_config_of_ordinary_size_still_reads() -> None:
     whole = GatewayConfig().model_dump(mode="json")
     import yaml
 
     out = await _handle_config_parse({"config_yaml": yaml.safe_dump(whole)}, _ctx())
     assert out == {"config": whole}
-    shared = "base: &b {x: 1, y: [1, 2]}\none: *b\ntwo: *b\n"
-    out = await _handle_config_parse({"config_yaml": shared}, _ctx())
-    assert out["config"]["one"] == out["config"]["two"] == {"x": 1, "y": [1, 2]}
     big = "\n".join(f"k{i}: {i}" for i in range(20_000)) + "\n"
     assert len((await _handle_config_parse({"config_yaml": big}, _ctx()))["config"]) == 20_000
 
@@ -160,3 +157,40 @@ async def test_a_whole_number_a_console_would_round_is_refused() -> None:
         {"config_yaml": 'a: "123456789012345678901234567890"\n'}, _ctx()
     )
     assert quoted == {"config": {"a": "123456789012345678901234567890"}}
+
+
+def _merge_bomb(levels: int) -> str:
+    lines = ["a0: &a0 {k: 1}"]
+    for n in range(1, levels):
+        lines += [f"a{n}: &a{n}", "  <<: [" + ", ".join([f"*a{n - 1}"] * 9) + "]", f"  k{n}: 1"]
+    return "\n".join(lines) + "\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("levels", [8, 12])
+async def test_merge_keys_cannot_expand_inside_the_reader(levels: int) -> None:
+    started = time.monotonic()
+    with pytest.raises(ValueError, match="aliases are not read"):
+        await _handle_config_parse({"config_yaml": _merge_bomb(levels)}, _ctx())
+    assert time.monotonic() - started < 2
+
+
+@pytest.mark.asyncio
+async def test_no_alias_is_read_and_the_answer_is_no_longer_than_its_text() -> None:
+    import json
+
+    long = 'a: &a "' + "x" * 100_000 + '"\nb: [' + ", ".join(["*a"] * 200) + "]\n"
+    for text in (long, "base: &b {x: 1}\none: *b\n", "a: &a 1\nb: *a\n"):
+        with pytest.raises(ValueError, match="write the value out"):
+            await _handle_config_parse({"config_yaml": text}, _ctx())
+    # An anchor nobody uses, and a merge written out in place, name nothing more.
+    out = await _handle_config_parse({"config_yaml": "a: &a {x: 1}\nb:\n  <<: {y: 2}\n"}, _ctx())
+    assert out == {"config": {"a": {"x": 1}, "b": {"y": 2}}}
+    for text in (
+        "\n".join(f"k{i}: {i}" for i in range(20_000)) + "\n",
+        "a: [" + ",".join(["0"] * 40_000) + "]\n",
+        "a: " + "x" * 200_000 + "\n",
+        "a: " + "{b: " * 60 + "1" + "}" * 60 + "\n",
+    ):
+        out = await _handle_config_parse({"config_yaml": text}, _ctx())
+        assert len(json.dumps(out)) < 3 * len(text) + 64
