@@ -13,7 +13,7 @@ import type { RpcState } from '@/lib/ws-rpc'
 import { KeyboardShortcutProvider, type ShortcutHelpRenderer } from '@/components/KeyboardShortcuts'
 import { readStoredToken, readStoredWsUrl } from '@/lib/credentials'
 import { bindGatewaySocket } from '@/lib/api-origin'
-import { bindDeviceGate } from '@/lib/device-webauthn'
+import { bindDeviceGate } from '@/lib/device-gate'
 
 // Exported so an off-gateway host (the desktop shell) can supply its own
 // connected client to the same hooks and views.

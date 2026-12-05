@@ -3,7 +3,8 @@ import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as webauthn from '@/lib/device-webauthn'
-import { DeviceAuthError, NO_DEVICE_GATE, useDeviceGate } from '@/lib/device-webauthn'
+import { NO_DEVICE_GATE, useDeviceGate } from '@/lib/device-gate'
+import { DeviceAuthError } from '@/lib/device-webauthn'
 import { renderShell, resetShellState, shellRpc } from '@/test/web-shell'
 
 // The screen a gateway that requires paired devices shows a browser it let

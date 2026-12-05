@@ -1,16 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { storeToken } from './credentials'
+import { bindDeviceGate, NO_DEVICE_GATE, noteSignedIn, useDeviceGate } from './device-gate'
 import {
-  bindDeviceGate,
   DeviceAuthError,
-  NO_DEVICE_GATE,
-  noteSignedIn,
   pairPasskey,
   passkeysSupported,
   prepareChallenge,
   signInWithPasskey,
   signOutDevice,
-  useDeviceGate,
   type PasskeyChallenge,
 } from './device-webauthn'
 

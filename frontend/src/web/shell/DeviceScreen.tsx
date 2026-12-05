@@ -3,14 +3,13 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { useRpc } from '@/app/providers'
 import { t, type MessageKey } from '@/i18n'
 import '@/i18n/en/webConnection'
+import { noteSignedIn, useDeviceGate } from '@/lib/device-gate'
 import {
   DeviceAuthError,
-  noteSignedIn,
   pairPasskey,
   passkeysSupported,
   prepareChallenge,
   signInWithPasskey,
-  useDeviceGate,
   type DeviceAuthCode,
   type PasskeyChallenge,
 } from '@/lib/device-webauthn'
