@@ -362,8 +362,7 @@ gateway says so instead of reporting a revocation that will not last.
    Windows an ACL for your user alone), so any program running as you on
    that machine can read it and be that device. Pair a machine you would
    trust with the gateway token, and revoke the device when the machine is
-   lost or given away. (The desktop app keeps its key in the Secure Enclave
-   instead.)
+   lost or given away.
 
    The CLI signs only at the address it was paired at. If you reach the same
    gateway under another host name (its tailnet IP instead of its MagicDNS
