@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { describeRequest, isApproval, SECRET_PARAM_NAMES } from './sign-terms'
+import { describeRequest, exactNumber, isApproval, SECRET_PARAM_NAMES } from './sign-terms'
 
 // The cases live with the desktop's main process, which reads the same file
 // (`desktop/src/main/request-signing.test.ts`). Here: what the web console
@@ -16,6 +16,29 @@ describe('sign-terms', () => {
     expect(source).not.toMatch(/\brequire\(/)
     for (const global of ['window', 'document', 'crypto', 'process', 'Buffer'])
       expect(source, global).not.toMatch(new RegExp(`\\b${global}\\.`))
+  })
+
+  it('prints a number exactly: plain decimal, no exponent, no rounding', () => {
+    const cases: [number, string][] = [
+      [0, '0'],
+      [2500, '2,500'],
+      [1234567.5, '1,234,567.5'],
+      [0.0149, '0.0149'],
+      [0.0051, '0.0051'],
+      [0.00001234, '0.00001234'],
+      [1e-7, '0.0000001'],
+      [1.5e-9, '0.0000000015'],
+      [0.1 + 0.2, '0.30000000000000004'],
+      [49.99999999, '49.99999999'],
+      [1e21, '1,000,000,000,000,000,000,000'],
+      [1.25e22, '12,500,000,000,000,000,000,000'],
+      [-0.5, '-0.5'],
+    ]
+    for (const [value, shown] of cases) {
+      expect(exactNumber(value), String(value)).toBe(shown)
+      // What is shown names the same number.
+      expect(Number(shown.replaceAll(',', ''))).toBe(value)
+    }
   })
 
   it('knows the four approvals', () => {
@@ -43,6 +66,21 @@ describe('sign-terms', () => {
         ok: false,
         reason: 'invalid',
       })
+  })
+
+  it('never describes a config sent as YAML text, so the sheet never offers one', () => {
+    const off = 'auth:\n  mode: token\n  devices:\n    mode: "off"\n'
+    for (const params of [
+      { config_yaml: off },
+      { config_yaml: off, baseline_yaml: '' },
+      { config: {}, baseline_yaml: off },
+    ])
+      expect(describeRequest('config.apply', params, null)).toEqual({
+        ok: false,
+        reason: 'invalid',
+      })
+    const patch = describeRequest('config.patch', { patches: { 'auth.devices.mode': 'off' } }, null)
+    expect(patch.ok && patch.lines.at(-1)).toContain('THIS TURNS OFF PAIRED DEVICES')
   })
 
   it('has no words for a method it does not know', () => {

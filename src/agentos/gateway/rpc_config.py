@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 from typing import Any, cast
 
@@ -921,10 +922,119 @@ async def _handle_config_patch_safe(params: dict | None, ctx: RpcContext) -> dic
     return cast(dict[str, Any], await _handle_config_patch(params, ctx))
 
 
+# Ample for a config, and little enough that reading it is not seconds of work.
+_PARSE_MAX_CHARS = 262_144
+# Far above any real config (a full one is a few thousand values, a dozen
+# deep).
+_PARSE_MAX_VALUES = 50_000
+_PARSE_MAX_DEPTH = 64
+# The largest whole number JavaScript reads back exactly (2**53 - 1).
+_PARSE_MAX_INT = 9_007_199_254_740_991
+
+
+def _plain_json(value: Any, where: str, budget: list[int], depth: int = 0) -> Any:
+    """``value`` if JSON can carry it exactly as YAML read it, else refuse.
+
+    YAML reads more than JSON holds: dates, sets, keys that are not text
+    (``on:`` is the key ``True``), whole numbers a console would round. A
+    value that would change on its way to the console is not handed over as
+    if it were the document. ``budget`` is the number of values still
+    allowed: an alias is copied each time it is used, so every copy counts.
+    """
+    budget[0] -= 1
+    if budget[0] < 0 or depth > _PARSE_MAX_DEPTH:
+        raise ValueError("the document is too large or too deeply nested to be a config")
+    if value is None or isinstance(value, (bool, str)):
+        return value
+    if isinstance(value, int):
+        if abs(value) > _PARSE_MAX_INT:
+            raise ValueError(f"{where}: a whole number this large must be quoted")
+        return value
+    if isinstance(value, float):
+        if value != value or value in (float("inf"), float("-inf")):
+            raise ValueError(f"{where}: not a number JSON can carry")
+        return value
+    if isinstance(value, list):
+        return [
+            _plain_json(item, f"{where}[{i}]", budget, depth + 1) for i, item in enumerate(value)
+        ]
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ValueError(f"{where}: the key {key!r} is not text; quote it")
+            out[key] = _plain_json(item, f"{where}.{key}" if where else key, budget, depth + 1)
+        return out
+    raise ValueError(f"{where}: a {type(value).__name__} is not a config value; quote it")
+
+
+def _parse_config_text(params: dict[str, Any], name: str) -> dict[str, Any]:
+    import yaml
+
+    text = params.get(name)
+    if not isinstance(text, str):
+        raise ValueError(f"params.{name} is required")
+    if len(text) > _PARSE_MAX_CHARS:
+        raise ValueError(f"params.{name} is too long")
+    try:
+
+        class _NoAliasLoader(yaml.SafeLoader):
+            """``safe_load`` that reads no alias.
+
+            An alias makes a document name far more than its text holds (a
+            merge key expands inside the loader itself, a long string is
+            repeated for one value each). The console's own YAML has none,
+            so none is read: what comes back is linear in the text.
+            """
+
+            def compose_node(self, parent: Any, index: Any) -> Any:
+                if self.check_event(yaml.AliasEvent):
+                    raise yaml.YAMLError(
+                        "anchors and aliases are not read here; write the value out"
+                    )
+                return super().compose_node(parent, index)
+
+        parsed = yaml.load(text, Loader=_NoAliasLoader)  # noqa: S506 - a SafeLoader
+        if parsed is None:
+            parsed = {}
+        if not isinstance(parsed, dict):
+            raise ValueError(f"params.{name} must be a mapping of settings")
+        return cast(dict[str, Any], _plain_json(parsed, "", [_PARSE_MAX_VALUES]))
+    except yaml.YAMLError as exc:
+        raise ValueError(f"params.{name} is not valid YAML: {exc}") from exc
+    except RecursionError:
+        raise ValueError(f"params.{name} is not valid YAML: nested too deeply") from None
+
+
+@_d.method("config.parse")
+async def _handle_config_parse(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
+    """Read config YAML into the object it names. Changes and reveals nothing.
+
+    A console whose writes are signed shows the owner each setting it is
+    about to change, so it cannot sign YAML text. It reads the text here,
+    with the reader ``config.apply`` uses, and signs the settings.
+    """
+    if not isinstance(params, dict):
+        raise ValueError("params.config_yaml is required")
+    # Off the event loop: reading a long document is not a reason for the
+    # gateway to stop answering.
+    out = {"config": await asyncio.to_thread(_parse_config_text, params, "config_yaml")}
+    if "baseline_yaml" in params:
+        out["baseline"] = await asyncio.to_thread(_parse_config_text, params, "baseline_yaml")
+    return out
+
+
 @_d.method("config.apply")
 async def _handle_config_apply(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     if not isinstance(params, dict):
         raise ValueError("params.config is required")
+    if ctx.signed is not None and ("config_yaml" in params or "baseline_yaml" in params):
+        # What a device signs is what its owner was shown, setting by
+        # setting. YAML text is one long string to the one who signs it.
+        raise ValueError(
+            "A signed config.apply carries params.config, not YAML text: "
+            "read the text with config.parse and sign the settings"
+        )
 
     from agentos.gateway.config import GatewayConfig
 

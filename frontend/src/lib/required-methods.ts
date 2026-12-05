@@ -54,6 +54,7 @@ export const REQUIRED_METHODS: readonly string[] = [
   'commands.list_for_surface',
   'config.apply',
   'config.get',
+  'config.parse',
   'config.patch',
   'config.patch.safe',
   'config.schema',
