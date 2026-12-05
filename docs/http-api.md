@@ -245,7 +245,7 @@ writes, secrets and environment variables, trading and wallets, restarts,
 deletes and approval decisions stay on the WebSocket. Any other method answers `403` with `error.code = "FORBIDDEN"` and
 `details.code = "METHOD_NOT_ALLOWED_OVER_HTTP"`. The full list is
 `HTTP_RPC_METHODS` in
-[`src/agentos/gateway/http_rpc.py`](../src/agentos/gateway/http_rpc.py).
+[`src/agentos/gateway/http_rpc.py`](https://github.com/use-agent-os/agent-os/blob/main/src/agentos/gateway/http_rpc.py).
 
 ## Direct tool calls
 
@@ -893,7 +893,7 @@ curl -H "Authorization: Bearer $AGENTOS_TOKEN" \
 ## Source
 
 The full route table is defined in `create_gateway_app`:
-[`src/agentos/gateway/app.py`](../src/agentos/gateway/app.py) (the `routes`
+[`src/agentos/gateway/app.py`](https://github.com/use-agent-os/agent-os/blob/main/src/agentos/gateway/app.py) (the `routes`
 list). File-and-media routes are registered just below it via
 `register_upload_routes`, `register_attachment_routes`,
 `register_artifact_routes`, `register_download_routes` and
