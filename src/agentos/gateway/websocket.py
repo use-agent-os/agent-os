@@ -1103,7 +1103,6 @@ async def _handshake(
     nonce = str(uuid.uuid4())
     conn.challenge_nonce = nonce
     from agentos.gateway.devices import (
-        DEVICE_SESSION_HEADER,
         devices_required,
         get_device_registry,
         is_local_request,
@@ -1283,17 +1282,18 @@ async def _handshake(
         if transport_addr is not None
         else False
     )
-    # A paired device: its key signed this connection's challenge, or the
-    # upgrade request carries one of its sessions. Read only when devices are
-    # required; a connection from another machine that proves none is refused
-    # (the gateway token alone is no longer the operator's, on any surface).
+    # A paired device: its key signed this connection's challenge. Read only
+    # when devices are required; a connection from another machine that
+    # proves none is refused (the gateway token alone is no longer the
+    # operator's, on any surface). A device *session* is not taken here: it
+    # exists for HTTP, which cannot answer a challenge, and a socket can. A
+    # copied session would otherwise be the device's key for as long as it
+    # lives, on the one surface that reaches the vault.
     device = None
     device_signed = False
     if need_device:
         device = devices.verify_connect(auth_params.get("device"), nonce)
         device_signed = device is not None
-        if device is None:
-            device = devices.resolve_session(ws.headers.get(DEVICE_SESSION_HEADER))
         alert = devices.take_alert()
         if alert is not None:
             await _registry.broadcast_control("trading.integrity.alert", alert)
@@ -1371,21 +1371,25 @@ async def _handshake(
     return hello
 
 
-async def revoke_device(device_id: str) -> bool:
+async def revoke_device(device_id: str) -> str | None:
     """Revoke a paired device and close every connection it holds.
 
     Works while the vault is locked. The device's sessions end with it
     (``DeviceRegistry.revoke``), so its next HTTP request is refused too.
+    Returns ``None`` for a device that is not paired, else the registry's
+    outcome: ``"not_persisted"`` means the device is out until the gateway
+    restarts and the caller must say so.
     """
     from agentos.gateway.devices import get_device_registry
 
-    if not get_device_registry().revoke(device_id):
-        return False
+    outcome = get_device_registry().revoke(device_id)
+    if outcome is None:
+        return None
     for conn in _registry.all():
         if conn.access.device_id == device_id:
             with contextlib.suppress(Exception):
                 await conn.close(code=WS_CLOSE_POLICY_VIOLATION, reason="device revoked")
-    return True
+    return outcome
 
 
 def _grant_operator(conn: WsConnection) -> None:

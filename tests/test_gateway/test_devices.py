@@ -33,6 +33,7 @@ from agentos.gateway.devices import (
     SESSION_MAX_MS,
     DeviceRegistry,
     DeviceRegistryLockedError,
+    DeviceRegistryWriteError,
     DeviceSessionStore,
     connect_message,
     get_device_registry,
@@ -209,12 +210,12 @@ def test_revoking_works_while_the_vault_is_locked_and_survives_a_restart(tmp_pat
     assert booted.resolve_session(session) is not None
     epoch = booted.epoch
 
-    assert booted.revoke(device.device_id) is True
+    assert booted.revoke(device.device_id) == "revoked"
     assert booted.epoch == epoch + 1
     assert booted.resolve_session(session) is None
     assert booted.verify_connect(key.proof(booted, "n", device.device_id), "n") is None
-    assert booted.revoke(device.device_id) is False
-    assert booted.revoke("nobody") is False
+    assert booted.revoke(device.device_id) is None
+    assert booted.revoke("nobody") is None
 
     # Still locked after a restart: the revocation list is read back.
     again = _registry(tmp_path, vault)
@@ -577,19 +578,19 @@ async def test_a_session_carries_the_device_over_http_and_ends_with_it(paired: A
                 )
                 assert tokenless.status_code == 401
 
-                # A session rides a WebSocket too, but cannot be traded for the next one.
+                # A session is for HTTP only: a socket has to answer the
+                # challenge with the key, so a copied session opens none.
                 async with websockets.connect(
                     f"ws://{host}/ws",
                     additional_headers={**_REMOTE, DEVICE_SESSION_HEADER: session},
                 ) as rider:
-                    _challenge, hello = await _connect(rider)
-                    assert hello["auth"]["operator"]["proved"] is True
-                    again = await _call(rider, "devices.session.create")
-                    assert again["error"]["code"] == "devices.proof_required"
+                    _challenge, refused = await _connect(rider)
+                    assert refused["ok"] is False
+                    assert refused["error"]["details"]["code"] == "DEVICE_REQUIRED"
 
                 # Revoked while the vault is locked: the socket closes, the session ends.
                 vault.unlocked = False
-                assert await revoke_device(device.device_id) is True
+                assert await revoke_device(device.device_id) == "revoked"
                 with pytest.raises(websockets.ConnectionClosed):
                     await asyncio.wait_for(ws.recv(), timeout=5)
                 gone = await http.post(
@@ -597,6 +598,53 @@ async def test_a_session_carries_the_device_over_http_and_ends_with_it(paired: A
                 )
                 assert (gone.status_code, gone.json()["code"]) == (401, "DEVICE_REQUIRED")
         assert registry.epoch == 1
+
+
+@pytest.mark.skipif(os.name == "nt", reason="directory modes are POSIX")
+def test_a_revocation_that_cannot_be_saved_says_so(tmp_path: Path) -> None:
+    """The device is out now, and back after a restart: the caller has to be told."""
+    vault = _Vault()
+    path = tmp_path / "wallets" / "devices.json"
+    registry = DeviceRegistry(path=path, seal_key=vault)
+    device = registry.add(label="lost phone", pubkey=_Key().public)
+    kept = registry.add(label="laptop", pubkey=_Key().public)
+    path.parent.chmod(0o500)
+    try:
+        assert registry.revoke(device.device_id) == "not_persisted"
+        assert registry.standing(device.device_id) is None  # out, in this process
+        # Pairing is all or nothing: a device that would vanish at restart is not paired.
+        with pytest.raises(DeviceRegistryWriteError):
+            registry.add(label="tablet", pubkey=_Key().public)
+        assert [d["deviceId"] for d in registry.list()] == [kept.device_id]
+    finally:
+        path.parent.chmod(0o700)
+    reloaded = DeviceRegistry(path=path, seal_key=vault)
+    assert reloaded.state() == "verified"
+    assert reloaded.standing(device.device_id) is not None  # which is why it must be said
+    assert registry.revoke(kept.device_id) == "revoked"
+
+
+async def test_a_connection_that_proved_no_operator_cannot_stop_requiring_devices(
+    paired: Any,
+) -> None:
+    """Loopback with the token only (what a TCP forwarder's clients look like)."""
+    async with _gateway() as (host, app):
+        async with websockets.connect(f"ws://{host}/ws") as ws:
+            _challenge, hello = await _connect(ws)
+            assert hello["auth"]["operator"]["proved"] is False
+            for method, params in (
+                ("config.set", {"path": "auth.devices.mode", "value": "off"}),
+                ("config.patch", {"patch": {"auth": {"devices": {"mode": "off"}}}}),
+                ("config.apply", {"config": {"auth": {"devices": {"mode": "off"}}}}),
+            ):
+                res = await _call(ws, method, params)
+                assert res["ok"] is False, (method, res)
+            read = await _call(ws, "config.get", {"path": "auth.devices.mode"})
+            assert "off" not in json.dumps(read.get("payload"))
+        # Still required: the token alone from another machine is refused.
+        async with websockets.connect(f"ws://{host}/ws", additional_headers=_REMOTE) as ws:
+            _challenge, refused = await _connect(ws)
+            assert refused["error"]["details"]["code"] == "DEVICE_REQUIRED"
 
 
 async def test_a_local_connection_cannot_take_a_device_session(paired: Any) -> None:

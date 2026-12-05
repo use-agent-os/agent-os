@@ -274,6 +274,16 @@ half the gateway paired.
   client reaches the gateway from loopback, and the proxy's headers are what
   tell it from the CLI on the host. An SSH tunnel (`ssh -L`) is loopback with
   no such header, so it counts as the host itself.
+
+  That makes `required` meaningful with `--bind-mode tailnet` (the peer is the
+  client's own address) and with Tailscale Serve in its HTTP(S) mode, which
+  adds `X-Forwarded-For` to every request. Anything that forwards raw TCP to
+  the gateway's loopback port, or proxies HTTP without a forwarding header,
+  makes every remote client look like this machine: `tailscale serve --tcp`
+  and `--tls-terminated-tcp`, `socat`, an nginx `stream` block, `ssh -R`, and
+  nginx `proxy_pass` without `proxy_set_header X-Forwarded-For`. Such a
+  client is not asked for a device. It still cannot turn the mode off (see
+  below), and it holds the gateway token and nothing more.
 - **The WebSocket.** A remote connection that proves no paired device is
   refused at the handshake: `UNAUTHORIZED` with
   `details.code = "DEVICE_REQUIRED"`.
@@ -283,8 +293,20 @@ half the gateway paired.
   on the WebSocket (`devices.session.create`) and sends it in the
   `x-agentos-device-session` header. A session ends 12 hours after its last
   use, 7 days after it was made, on a gateway restart, and when the device is
-  revoked. The health endpoints, the console shell, ticketed downloads,
-  inbound hooks and channel webhooks are admitted as before.
+  revoked. It is for HTTP only: a session does not open a WebSocket, which
+  must answer the challenge with the key. The health endpoints, the console
+  shell, ticketed downloads, inbound hooks and channel webhooks are admitted
+  as before.
+- **Outside `/api/`.** `/metrics` answers the gateway token alone. So do the
+  OpenAI-compatible endpoints (`/v1/models`, `/v1/chat/completions`) when
+  `[gateway.http] chat_completions` is on (default off): an API client has no
+  device key, and a turn it starts runs without the owner's standing.
+  `agentos doctor` warns when both are on (`gateway.devices_chat_completions`).
+- **Turning it off.** `auth.devices` changes only from a connection that
+  proved it is the gateway owner's: the CLI on the gateway's machine
+  (`agentos config set auth.devices.mode off`), the desktop app that started
+  the gateway, or a paired device. The gateway token alone, from loopback or
+  not, cannot change it.
 - **The gateway token is still required.** A device proof is asked on top of
   it, never instead.
 - **Connections from the gateway's own machine are not affected.** The
@@ -300,7 +322,15 @@ password cannot add a device. While the vault has been locked since the
 gateway started, that seal is unchecked, and a paired device ranks with the
 on-disk operator secret (an agent's running shell outranks it) until you
 unlock. A file that fails the check admits no device at all and raises
-`trading.integrity.alert`.
+`trading.integrity.alert`. The file holds public keys and a MAC, no secret;
+on Windows its permissions are whatever the folder gives it. The list of
+revoked devices is outside the seal: someone who can write the file on the
+gateway's machine can put back an older copy, as they could do anything else
+there.
+
+Revoking a device ends its connections and sessions at once. If the file
+cannot be written, the device is out only until the gateway restarts, and the
+gateway says so instead of reporting a revocation that will not last.
 
 `agentos doctor` warns (`gateway.devices_owner_dm`) when the mode is
 `required` while `permissions.owner_dm_mode` is not `off`: a turn started from
