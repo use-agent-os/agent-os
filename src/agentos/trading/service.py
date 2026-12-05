@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import math
 import re
@@ -3143,8 +3144,10 @@ class TradingService:
         """
         batch_id = row.get("batch_id")
         if not batch_id:
+            canonical = binding.approval_canonical([row])
             return {
-                "digest": binding.approval_digest([row]),
+                "digest": hashlib.sha256(canonical.encode("ascii")).hexdigest(),
+                "canonical": canonical,
                 "batchId": None,
                 "orderIds": [str(row["order_id"])],
                 "legCount": 1,
@@ -3160,8 +3163,10 @@ class TradingService:
             return None
         token = self._token_dict(int(legs[0]["chain_id"]), str(legs[0]["token_in"])) or {}
         decimals = int(token.get("decimals", 18))
+        canonical = binding.approval_canonical(legs)
         return {
-            "digest": binding.approval_digest(legs),
+            "digest": hashlib.sha256(canonical.encode("ascii")).hexdigest(),
+            "canonical": canonical,
             **self._batch_totals(legs),
             "legs": [
                 {
@@ -7594,7 +7599,11 @@ class TradingService:
         """``approval`` of a proposed mandate, trigger or bracket; ``None`` once decided."""
         if any(row.get("status") != "awaiting_approval" for row in rows):
             return None
-        return {"digest": binding.standing_digest(kind, rows)}
+        canonical = binding.standing_canonical(kind, rows)
+        return {
+            "digest": hashlib.sha256(canonical.encode("ascii")).hexdigest(),
+            "canonical": canonical,
+        }
 
     @staticmethod
     def _check_standing_digest(

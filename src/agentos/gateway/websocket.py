@@ -1410,10 +1410,12 @@ async def revoke_device(device_id: str) -> str | None:
     restarts and the caller must say so.
     """
     from agentos.gateway.devices import get_device_registry
+    from agentos.gateway.signed_requests import get_challenge_store
 
     outcome = get_device_registry().revoke(device_id)
     if outcome is None:
         return None
+    get_challenge_store().forget_device(device_id)
     for conn in _registry.all():
         if conn.access.device_id == device_id:
             with contextlib.suppress(Exception):

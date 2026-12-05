@@ -91,7 +91,8 @@
     "approvedAt": null,
     "expiresAt": "2026-09-28T09:10:00Z",
     "approval": {
-      "digest": "0e4b0c9a5faebb1c1d3a94d9a571a0044f25fff29bcad44dcf23a79850d3107f"
+      "digest": "0e4b0c9a5faebb1c1d3a94d9a571a0044f25fff29bcad44dcf23a79850d3107f",
+      "canonical": "{\"v\":1,\"kind\":\"mandate\",\"rows\":[[[\"mandate_id\",\"dca_9c0d1e2f\"],[\"kind\",\"dca\"],[\"chain_id\",8453],[\"wallet\",\"0xdb00079cad3e665853bf766efe26f4c38cdbdcda\"],[\"token_in\",\"0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\"],[\"token_out\",\"0x4200000000000000000000000000000000000006\"],[\"usd_per_run\",150.0],[\"cap_usd\",1500.0],[\"runs_max\",null],[\"every_seconds\",604800],[\"max_price_usd\",null],[\"slippage_pct\",null],[\"initiator\",\"agent\"],[\"created_at\",1790500200.0],[\"expires_at\",1790586600.0],[\"start_now\",1],[\"name\",\"Weekly ETH\"]]]}"
     }
   }
 }

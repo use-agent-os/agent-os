@@ -87,7 +87,8 @@
     "triggeredAt": null,
     "expiresAt": "2026-09-21T09:02:50Z",
     "approval": {
-      "digest": "61bc98565721dda5043bb7dcf58a4bc437a0238ecb337bdd5f72bba05beda512"
+      "digest": "61bc98565721dda5043bb7dcf58a4bc437a0238ecb337bdd5f72bba05beda512",
+      "canonical": "{\"v\":1,\"kind\":\"trigger\",\"rows\":[[[\"trigger_id\",\"trg_00000006\"],[\"kind\",\"buy\"],[\"chain_id\",8453],[\"wallet\",\"0xdb00079cad3e665853bf766efe26f4c38cdbdcda\"],[\"token\",\"0x4200000000000000000000000000000000000006\"],[\"quote\",\"0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\"],[\"direction\",\"below\"],[\"price_usd\",1840.5],[\"trail_pct\",null],[\"from_price_usd\",2045.0],[\"amount_usd\",150.0],[\"amount_pct\",null],[\"amount_raw\",null],[\"slippage_pct\",null],[\"confirm_ticks\",2],[\"valid_until\",null],[\"initiator\",\"agent\"],[\"created_at\",1789894970.0],[\"group_id\",null],[\"leg\",null],[\"expires_at\",1789981370.0],[\"name\",\"Buy WETH under $1,840.50\"],[\"group_name\",null]]]}"
     }
   }
 }

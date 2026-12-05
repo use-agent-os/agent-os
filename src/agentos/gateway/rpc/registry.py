@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Coroutine
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
+
+import structlog
 
 if TYPE_CHECKING:
     from agentos.engine.runtime import TurnRunner
@@ -29,11 +31,17 @@ from agentos.gateway.protocol import (
     make_error_res,
     make_ok_res,
 )
-from agentos.gateway.rpc.device_classes import device_refusal, validate_device_classes
+from agentos.gateway.rpc.device_classes import (
+    device_method_class,
+    device_refusal,
+    validate_device_classes,
+)
 from agentos.gateway.session_services import get_session_storage
 
 # Handler type: (params, context) -> payload or raises
 RpcHandlerFn = Callable[[Any, "RpcContext"], Coroutine[Any, Any, Any]]
+
+log = structlog.get_logger(__name__)
 
 
 @dataclass
@@ -74,6 +82,10 @@ class RpcContext:
     #: Gives the calling connection operator standing for the rest of its life
     #: (``operator.unlock.redeem``). ``None`` where there is no live connection.
     grant_operator: Callable[[], None] | None = None
+    #: The signed request this call arrived as, once its signature was checked
+    #: (``gateway.signed_requests.SignedRequest``). ``None`` for a plain call.
+    #: Set by the dispatcher, never by a caller.
+    signed: Any = None
 
 
 @dataclass
@@ -224,6 +236,45 @@ class RpcRegistry:
             return make_error_res(
                 req_id, ERROR_UNAUTHORIZED, refusal, details={"code": "DEVICE_METHOD_REFUSED"}
             )
+
+        # A paired device signs the requests that release money or a key
+        # (the ``signed`` class), and may sign any other. The signature is
+        # checked here, in one place, before any handler sees the params;
+        # the handler then gets the very text that was signed, parsed.
+        ctx = replace(ctx, signed=None) if ctx.signed is not None else ctx
+        via = ctx.access.operator_via
+        if device_method_class(method, via) is not None:
+            from agentos.gateway import signed_requests as signing
+            from agentos.gateway.devices import get_device_registry
+
+            needs_signature = device_method_class(method, via) == "signed"
+            if needs_signature or signing.is_signed_envelope(params):
+                try:
+                    signed = signing.verify_signed_request(
+                        get_device_registry(),
+                        signing.get_challenge_store(),
+                        device_id=ctx.access.device_id,
+                        method=method,
+                        params=params,
+                    )
+                except signing.SignedRequestError as exc:
+                    return make_error_res(req_id, exc.code, exc.message)
+                except Exception:  # noqa: BLE001 - a request that cannot be checked is not signed
+                    log.warning("rpc.signed_request_check_failed", method=method, exc_info=True)
+                    return make_error_res(
+                        req_id, "device.signature_invalid", "The signed request could not be read."
+                    )
+                try:
+                    signing.record_signed_request(signed)
+                except Exception:  # noqa: BLE001 - no audit row, no action
+                    return make_error_res(
+                        req_id,
+                        ERROR_UNAVAILABLE,
+                        "The signed request could not be recorded, so it was not carried out.",
+                        retryable=True,
+                    )
+                params = signed.params
+                ctx = replace(ctx, signed=signed)
 
         try:
             result = await entry.handler(params, ctx)

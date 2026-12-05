@@ -102,16 +102,26 @@ def leg_terms(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def approval_digest(rows: Iterable[dict[str, Any]]) -> str:
-    """The sha256 (hex) of every leg one approval releases, in the order given."""
-    canonical = json.dumps(
+def approval_canonical(rows: Iterable[dict[str, Any]]) -> str:
+    """The exact text :func:`approval_digest` hashes: every leg, in the order given.
+
+    Sent beside the digest (``approval.canonical``) so whoever signs an
+    approval can hash it themselves and read the terms from the very bytes
+    the digest covers, instead of trusting a card drawn from other fields.
+    ASCII only, so its bytes are the same in every client.
+    """
+    return json.dumps(
         {"v": DIGEST_VERSION, "legs": [leg_terms(r) for r in rows]},
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=True,
         default=str,
     )
-    return hashlib.sha256(canonical.encode("ascii")).hexdigest()
+
+
+def approval_digest(rows: Iterable[dict[str, Any]]) -> str:
+    """The sha256 (hex) of every leg one approval releases, in the order given."""
+    return hashlib.sha256(approval_canonical(rows).encode("ascii")).hexdigest()
 
 
 #: Bumped whenever :func:`standing_terms` changes shape.
@@ -145,6 +155,20 @@ def standing_terms(kind: str, row: dict[str, Any]) -> list[list[Any]]:
     return [[name, row.get(name)] for name in _STANDING_TERMS[kind]]
 
 
+def standing_canonical(kind: str, rows: Iterable[dict[str, Any]]) -> str:
+    """The exact text :func:`standing_digest` hashes (see :func:`approval_canonical`)."""
+    return json.dumps(
+        {
+            "v": STANDING_DIGEST_VERSION,
+            "kind": kind,
+            "rows": [standing_terms(kind, r) for r in rows],
+        },
+        separators=(",", ":"),
+        ensure_ascii=True,
+        default=str,
+    )
+
+
 def standing_digest(kind: str, rows: Iterable[dict[str, Any]]) -> str:
     """The sha256 (hex) of the standing order one approval starts.
 
@@ -158,17 +182,7 @@ def standing_digest(kind: str, rows: Iterable[dict[str, Any]]) -> str:
     insert: values are hashed as SQLite hands them back, so the storage class
     is settled and the digest at create equals the digest at the next read.
     """
-    canonical = json.dumps(
-        {
-            "v": STANDING_DIGEST_VERSION,
-            "kind": kind,
-            "rows": [standing_terms(kind, r) for r in rows],
-        },
-        separators=(",", ":"),
-        ensure_ascii=True,
-        default=str,
-    )
-    return hashlib.sha256(canonical.encode("ascii")).hexdigest()
+    return hashlib.sha256(standing_canonical(kind, rows).encode("ascii")).hexdigest()
 
 
 def expected_tx(row: dict[str, Any]) -> dict[str, Any] | None:
