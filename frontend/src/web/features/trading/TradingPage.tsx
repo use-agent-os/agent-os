@@ -24,6 +24,7 @@ import { LiquidityView } from './LiquidityView'
 import { MarketsView } from './MarketsView'
 import { OrdersView } from './OrdersView'
 import { OverviewView } from './OverviewView'
+import { SwapView } from './SwapView'
 import { clampText, useBalancePrivacy } from './safety'
 import { LockButton, UnlockForm } from './VaultAccess'
 import { useCanWrite } from './writes'
@@ -37,11 +38,13 @@ import { useCanWrite } from './writes'
 // what waits for the owner, each held to its passkey by the gateway. Every
 // read goes through `data.ts`, every write through `writes.ts`.
 
-export type TradingView = 'overview' | 'holdings' | 'orders' | 'history' | 'markets' | 'liquidity'
+export type TradingView =
+  'overview' | 'holdings' | 'swap' | 'orders' | 'history' | 'markets' | 'liquidity'
 
 const VIEWS: readonly { value: TradingView; key: Parameters<typeof t>[0] }[] = [
   { value: 'overview', key: 'webTrading.viewOverview' },
   { value: 'holdings', key: 'webTrading.viewHoldings' },
+  { value: 'swap', key: 'webTrading.viewSwap' },
   { value: 'orders', key: 'webTrading.viewOrders' },
   { value: 'history', key: 'webTrading.viewHistory' },
   { value: 'markets', key: 'webTrading.viewMarkets' },
@@ -185,7 +188,11 @@ export function TradingPage() {
             aria-label={t('webTrading.views')}
             value={view}
             onChange={setView}
-            options={VIEWS.map((v) => ({ value: v.value, label: t(v.key) }))}
+            // Swap is a write: it shows on a paired browser only.
+            options={VIEWS.filter((v) => v.value !== 'swap' || canWrite).map((v) => ({
+              value: v.value,
+              label: t(v.key),
+            }))}
             className="trd-views"
           />
           <label className="trd-picker" htmlFor={pickerId}>
@@ -206,7 +213,13 @@ export function TradingPage() {
             </select>
           </label>
         </div>
-        {view === 'orders' ? (
+        {view === 'swap' && canWrite ? (
+          <SwapView
+            wallets={wallets.wallets}
+            wallet={wallet || undefined}
+            onSubmitted={() => setView('orders')}
+          />
+        ) : view === 'orders' ? (
           <OrdersView wallet={wallet || undefined} />
         ) : view === 'history' ? (
           <HistoryView
@@ -230,7 +243,10 @@ export function TradingPage() {
           <OverviewView portfolio={portfolio.data} syncing={syncing} problems={problems} />
         ) : view === 'holdings' ? (
           <HoldingsView portfolio={portfolio.data} syncing={syncing} problems={problems} />
-        ) : null}
+        ) : (
+          // Swap on a connection that stopped being a paired browser's.
+          <OverviewView portfolio={portfolio.data} syncing={syncing} problems={problems} />
+        )}
       </>
     )
 

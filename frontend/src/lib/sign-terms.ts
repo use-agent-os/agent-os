@@ -626,6 +626,92 @@ const DCA_UPDATES: Readonly<Record<string, (value: unknown) => string | null>> =
   name: (v) => (typeof v === 'string' ? `Name: "${text(v, 80)}"` : null),
 }
 
+const NATIVE = '0x0000000000000000000000000000000000000000'
+
+/** A token by its address, whole; the zero address is the chain's own coin. */
+const token = (value: unknown): string =>
+  typeof value === 'string' && value.toLowerCase() === NATIVE
+    ? `the chain's own coin (${NATIVE})`
+    : `token ${addr(value)}`
+
+/** Whose money a swap spends: the wallets it names, every wallet, or none named. */
+function swapWallets(value: unknown): string[] | null {
+  if (value === undefined || value === null)
+    return ['From: no wallet is named (the gateway uses its primary wallet)']
+  if (value === 'all') return ['From: EVERY wallet, each selling this']
+  const list = typeof value === 'string' ? [value] : value
+  if (!Array.isArray(list) || list.length === 0) return null
+  if (!list.every((w) => typeof w === 'string' && ADDRESS.test(w))) return null
+  return list.length === 1
+    ? [`From wallet: ${addr(list[0])}`]
+    : [`From ${list.length} wallets, each selling this:`, ...list.map((w) => `  ${addr(w)}`)]
+}
+
+/**
+ * A swap typed by the person, from the request itself: what is sold, for
+ * what, from which wallet, and the least it may come back with. The request
+ * names tokens by address and the least amount in the bought token's
+ * smallest unit, and that is how they are shown: a symbol or a rounded
+ * figure here would be this page's word, not the request's.
+ */
+function swapLines(params: Row, used: Set<string>): string[] | null {
+  const sizes = (['amountIn', 'amountPct', 'amountUsd'] as const).filter(
+    (key) => params[key] !== undefined && params[key] !== null,
+  )
+  const key = sizes[0]
+  if (sizes.length !== 1 || !key) return null
+  let size: string | null
+  if (key === 'amountIn') {
+    const v = params.amountIn
+    size = typeof v === 'string' && /^\d+(\.\d+)?$/.test(v) && v.length <= 80 ? v : null
+  } else if (key === 'amountPct') {
+    size = pct(params.amountPct) && `${pct(params.amountPct)} of the balance`
+  } else {
+    size = usd(params.amountUsd) && `${usd(params.amountUsd)} worth`
+  }
+  if (!size) return null
+  if (chain(params.chainId) === '?') return null
+  if (typeof params.tokenIn !== 'string' || typeof params.tokenOut !== 'string') return null
+  // As the gateway reads it: `wallets` when the request has one (even an
+  // empty one), else `wallet`. The other, if sent, is shown with the rest.
+  const walletsKey = Object.hasOwn(params, 'wallets') ? 'wallets' : 'wallet'
+  const from = swapWallets(params[walletsKey])
+  if (!from) return null
+  for (const name of ['chainId', 'tokenIn', 'tokenOut', key, walletsKey]) used.add(name)
+  const lines = [
+    `Swap on chain ${chain(params.chainId)}`,
+    `Sell: ${size} of ${token(params.tokenIn)}`,
+    `Buy: ${token(params.tokenOut)}`,
+    ...from,
+  ]
+  const least = params.minOutRaw
+  if (least === undefined || least === null) {
+    lines.push('Receive at least: NOT NAMED (only the slippage limit holds the price)')
+  } else {
+    if (typeof least !== 'string' || !/^\d{1,80}$/.test(least)) return null
+    used.add('minOutRaw')
+    lines.push(`Receive at least: ${least} (in the bought token's smallest unit)`)
+  }
+  const quoted = params.expectedOutRaw
+  if (quoted !== undefined && quoted !== null) {
+    if (typeof quoted !== 'string' || !/^\d{1,80}$/.test(quoted)) return null
+    used.add('expectedOutRaw')
+    lines.push(`Quoted: ${quoted} (same unit); refused if the price is worse by now`)
+  }
+  if (params.slippagePct !== undefined && params.slippagePct !== null) {
+    const slip = pct(params.slippagePct)
+    if (!slip) return null
+    used.add('slippagePct')
+    lines.push(`Slippage: up to ${slip}`)
+  }
+  if (params.initiator === 'manual') used.add('initiator')
+  if (typeof params.note === 'string') {
+    used.add('note')
+    if (params.note) lines.push(`Note: "${remark(params.note)}"`)
+  }
+  return lines
+}
+
 /**
  * A signed request that is not an approval, from its own params. Null for a
  * method, or params, there are no words for here.
@@ -704,6 +790,12 @@ function describeOther(method: string, params: Row): SignTerms | null {
           `Export the PRIVATE KEYS and recovery phrases of every wallet in the batch just created (${batch}).`,
         ],
       }
+      break
+    }
+    case 'trading.swap': {
+      const lines = swapLines(params, used)
+      if (!lines) return null
+      terms = { reason: `swap on chain ${chain(params.chainId)}, shown before this`, lines }
       break
     }
     case 'config.set':
