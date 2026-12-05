@@ -410,11 +410,25 @@ for two minutes. Passwords and private keys travel beside the signed params
 and are never part of what is signed. An approval is bound to what the card
 showed: the request carries the card's digest, and a change on the gateway
 after the card was drawn makes the approval fail rather than apply to
-something else. Every accepted signed request is recorded in the trading
-ledger with its statement and signature.
+something else. A password or key is refused anywhere inside the signed
+params, nested or not.
 
-The `agentos` CLI signs by itself when the gateway asks. The gateway's own
-machine is not asked for a signature.
+Every signed request the gateway accepts is recorded in the trading ledger
+(`approvals`) with its statement and signature, before the command runs. The
+row says a valid signature for that request was received, not that the
+command then succeeded: an approval that fails afterwards (the order expired,
+the vault is locked) still has its row. Read the order, mandate or trigger
+for the outcome.
+
+Turning `[auth.devices] mode` back to `off` is the owner's alone: a paired
+device with a signed request, or the gateway's own machine (the desktop app
+that started the gateway, or `agentos config set` in your own terminal
+there). Any other connection is refused, the gateway token alone included.
+
+A paired `agentos` CLI signs these requests by itself, with the key file and
+without asking: on that machine the key file is the whole proof, so anything
+that can run `agentos` as you there can approve what a signature approves.
+The gateway's own machine is not asked for a signature.
 
 ### Losing a device
 

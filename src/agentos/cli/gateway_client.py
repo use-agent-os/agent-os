@@ -29,6 +29,13 @@ from agentos.session.keys import canonicalize_session_key
 from agentos.session.terminal_reply import build_terminal_reply, sanitize_agent_error
 
 
+def _signed_for_a_device(method: str) -> bool:
+    """Whether the gateway takes *method* from a paired device only as a signed request."""
+    from agentos.gateway.rpc.device_classes import device_method_class
+
+    return device_method_class(method, "device") == "signed"
+
+
 class GatewayRPCError(Exception):
     """Operator-facing RPC failure raised by GatewayClient."""
 
@@ -675,10 +682,16 @@ class GatewayClient:
     async def _call(self, method: str, params: dict | None = None) -> Any:
         """Send a JSON-RPC request and await its response.
 
-        When this machine's paired key signed the connection and the gateway
-        answers that the method needs a signed request, the same request is
-        sent once more, signed (:meth:`_call_signed`).
+        On a connection this machine's paired key signed, a method the
+        gateway only takes signed from a device goes out signed the first
+        time (:meth:`_call_signed`): sent plain it would be refused, and a
+        refusal that carries a vault password has sent it once for nothing.
+        A method this client does not know to be one of those (a newer
+        gateway, or a config write that turns paired devices off) is sent
+        plain and, when the gateway asks for a signature, once more signed.
         """
+        if self._device_signed and _signed_for_a_device(method):
+            return await self._call_signed(method, params)
         try:
             return await self._call_once(method, params)
         except GatewayRPCError as exc:

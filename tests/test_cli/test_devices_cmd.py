@@ -273,7 +273,7 @@ async def test_the_client_signs_the_challenge_and_takes_a_session(
 async def test_the_client_signs_a_request_the_gateway_asks_a_signature_for(
     registry: DeviceRegistry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``devices.pair.mint`` from a paired machine: refused unsigned, then sent again signed."""
+    """``devices.pair.mint`` from a paired machine is sent signed, once."""
     from types import SimpleNamespace
 
     from agentos.gateway import signed_requests
@@ -293,9 +293,22 @@ async def test_the_client_signs_a_request_the_gateway_asks_a_signature_for(
         client = GatewayClient(auto_reconnect=False)
         await client.connect(url, token=_TOKEN)
         try:
+            sent: list[tuple[str, Any]] = []
+            once = client._call_once
+
+            async def spy(method: str, params: dict | None = None) -> Any:
+                sent.append((method, params))
+                return await once(method, params)
+
+            monkeypatch.setattr(client, "_call_once", spy)
             # A password would never be part of what is signed.
             minted = await client.call("devices.pair.mint", {"label": "phone", "password": "pw"})
             assert len(minted["code"]) == 8
+            # Signed the first time: the password never went out in a request
+            # the gateway was going to refuse.
+            assert [method for method, _ in sent] == ["devices.challenge", "devices.pair.mint"]
+            assert set(sent[1][1] or {}) == {"signed"}
+            assert sent[1][1]["signed"]["secrets"] == {"password": "pw"}
             (signed,) = recorded
             assert signed.device_id == device.device_id and signed.method == "devices.pair.mint"
             assert signed.signed_params == {"label": "phone"}
