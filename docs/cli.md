@@ -638,6 +638,13 @@ table; removing the entry reaches existing harness sessions on their next turn:
 agentos config set acp.agent_permission_modes '{ researcher = "approve-all" }'
 ```
 
+`"auto"` in place of `"approve-all"` keeps one check: a command that cannot be
+taken back (`rm`, a force push, `git reset --hard`, ...) is asked about, or
+rejected when nobody can answer. A harness of a chain you started yourself
+needs no entry in a managed worktree or an `acp.allowed_cwds` directory: there
+it follows your permission mode (`auto` under Auto, `approve-all` under Bypass,
+your prompts under Ask).
+
 The in-turn compaction summary is an auxiliary side task (`compaction`, the
 router's cheapest text tier unless `[auxiliary.tasks.compaction]` names a
 model) bounded by `compaction.summary_timeout_seconds` (default 45):

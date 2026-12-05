@@ -1026,7 +1026,7 @@ async def test_removing_an_agents_approve_all_reaches_its_existing_harness(
     team: Team, tmp_path: Path
 ) -> None:
     researcher, harness_key = await _approve_all_harness(team, tmp_path)
-    team.rig.config.acp.agent_permission_modes = {}  # the owner takes it back
+    team.rig.config.acp.agent_permission_modes = {"researcher": "ask"}  # the owner takes it back
 
     sent = json.loads(await _send_as(team.turns.contexts[researcher], harness_key, "again"))
 
@@ -1035,6 +1035,20 @@ async def test_removing_an_agents_approve_all_reaches_its_existing_harness(
     team.queue.resolve(row["id"], False, resolved_by="operator")
     await team.rig.task_runtime.wait(sent["task_id"], timeout=5)
     assert team.harness.decisions == ["allow_once", "reject_once"]
+
+
+async def test_without_its_entry_a_harness_in_an_allowed_cwd_follows_your_mode(
+    team: Team, tmp_path: Path
+) -> None:
+    """No entry left: the chain you started at Auto is what decides, in a directory you listed."""
+    researcher, harness_key = await _approve_all_harness(team, tmp_path)
+    team.rig.config.acp.agent_permission_modes = {}
+
+    sent = json.loads(await _send_as(team.turns.contexts[researcher], harness_key, "again"))
+
+    await team.rig.task_runtime.wait(sent["task_id"], timeout=5)
+    assert team.harness.decisions == ["allow_once", "allow_once"]
+    assert team.queue.list_pending("acp") == []
 
 
 async def test_a_gateway_wide_deny_all_reaches_an_approve_all_harness(
@@ -1301,7 +1315,7 @@ async def test_your_teams_harness_in_a_managed_worktree_edits_without_a_prompt(
     _, out = await _team_spawn(team, worktree=True)
 
     spawned = _ok(out)
-    assert spawned["permission_mode"] == "approve-all"
+    assert spawned["permission_mode"] == "auto"
     assert spawned["worktree"]["path"] != str(project)
     await team.settle(lambda: any("permission: allow_once" in w for w in team.main_wakes))
     assert team.harness.decisions == ["allow_once"]

@@ -4,12 +4,15 @@ The runtime calls :meth:`ApprovalQueuePermissionBridge.decide` for every
 permission prompt a harness raises and answers it with the returned
 :data:`~agentos.acp.types.PermissionDecision`. Static modes answer without a
 human; ``ask`` puts the prompt on the operator approval queue (namespace
-``"acp"``) and waits for the Web UI / desktop / RPC to resolve it.
+``"acp"``) and waits for the Web UI / desktop / RPC to resolve it. ``auto`` is
+``approve-all`` except for what :func:`auto_asks` names (a command that cannot
+be taken back, the harness changing its own mode), which is asked like ``ask``.
 
 Semantics follow OpenClaw's ``extensions/acpx/src/harness-attempt.ts``
 (MIT, see ``THIRD_PARTY_NOTICES.md``): never widen the operator's grant --
-``allow_always`` is only ever returned under ``approve-all`` and only when the
-harness offers no ``allow_once`` -- and fail closed on timeout or error.
+``allow_always`` is only ever returned under ``approve-all`` (and under ``auto``
+for a prompt that is not a command) and only when the harness offers no
+``allow_once`` -- and fail closed on timeout or error.
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ from agentos.acp.types import (
     PermissionPromptUnavailableError,
     PermissionRequest,
 )
+from agentos.permission_modes import is_irreversible_command
 from agentos.util.bounded_registry import BoundedRegistry
 
 if TYPE_CHECKING:
@@ -461,6 +465,43 @@ def _has_command(raw_input: Any) -> bool:
     return isinstance(raw_input, dict) and any(k in raw_input for k in _COMMAND_KEYS)
 
 
+def _strings_of(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [text for item in value.values() for text in _strings_of(item)]
+    if isinstance(value, (list, tuple)):
+        return [text for item in value for text in _strings_of(item)]
+    return []
+
+
+def auto_asks(request: PermissionRequest) -> str | None:
+    """Why ``auto`` asks a person about *request*, or ``None`` when it answers it.
+
+    ``auto`` is what a turn's own tools do in Auto: edits, reads and ordinary
+    commands run, and a command that cannot be taken back is asked about
+    (``agentos.permission_modes.is_irreversible_command``: ``rm``, a force push,
+    ``git reset --hard``, ``curl ... | sh``, SQL that drops data, a command too
+    long to read, ...). The command is read from the harness's input, in whatever
+    shape it came, and from the title it shows; an ``execute`` prompt with neither
+    is asked about. A harness changing its own session mode is asked about too:
+    a mode that stops it asking would take every later command past this check.
+    """
+    kind = str(request.tool_kind or "other").lower()
+    if kind == "switch_mode":
+        return "switch_mode"
+    if kind != "execute" and not _has_command(request.raw_input):
+        return None
+    texts = [command_of(request.raw_input), str(request.title or "")]
+    if not texts[0]:
+        # No command under a key we know: read every string the harness sent.
+        texts += _strings_of(request.raw_input)
+    texts = [text for text in texts if text.strip()]
+    if not texts:
+        return "unreadable_command"
+    return "irreversible_command" if any(map(is_irreversible_command, texts)) else None
+
+
 def remember_key(request: PermissionRequest) -> tuple[str, str] | None:
     """``(tool_kind, prefix)`` for the per-session "always" memory.
 
@@ -676,6 +717,8 @@ class ApprovalQueuePermissionBridge:
             return self._log(request, mode, allow_decision(options, allow_always_fallback=True))
         if mode == "deny-all":
             return self._log(request, mode, reject_decision(options))
+        if mode == "auto":
+            return await self._decide_auto(request, kind, options)
         if mode == "approve-reads" and kind in READ_TOOL_KINDS:
             return self._log(request, mode, allow_decision(options))
         # ask (and approve-reads for anything that is not a read)
@@ -684,6 +727,38 @@ class ApprovalQueuePermissionBridge:
             return self._log(request, mode, allow_decision(options), source="remembered")
         if self.is_unattended(request.session_key):
             return self._no_surface(request, mode, options, reason="unattended")
+        return await self._ask_operator(request, mode, options)
+
+    async def _decide_auto(
+        self, request: PermissionRequest, kind: str, options: list[PermissionOptionInfo]
+    ) -> PermissionDecision:
+        """``auto``: answer the prompt, unless :func:`auto_asks` sends it to a person.
+
+        A command is only ever allowed once: an "always" would stop the harness
+        asking about that kind, and the next command would not be read here.
+        With nobody to ask, the one call is rejected and the harness goes on.
+        """
+        mode = "auto"
+        reason = auto_asks(request)
+        if reason is None:
+            is_command = kind == "execute" or _has_command(request.raw_input)
+            decision = allow_decision(options, allow_always_fallback=not is_command)
+            return self._log(request, mode, decision)
+        key = remember_key(request)
+        if key is not None and key in self.remembered(request.session_key):
+            return self._log(request, mode, allow_decision(options), source="remembered")
+        if self.is_unattended(request.session_key):
+            return self._log(
+                request, mode, reject_decision(options), source=f"no_surface:auto:{reason}"
+            )
+        log.info(
+            "acp.permission.auto_asks",
+            session_key=request.session_key,
+            agent_id=request.agent_id,
+            tool_kind=request.tool_kind,
+            tool_call_id=request.tool_call_id,
+            reason=reason,
+        )
         return await self._ask_operator(request, mode, options)
 
     def _no_surface(
@@ -867,6 +942,7 @@ __all__ = [
     "acp_approval_title",
     "agent_display_name",
     "allow_decision",
+    "auto_asks",
     "command_of",
     "command_prefix",
     "redact_raw_input",

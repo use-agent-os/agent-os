@@ -6,9 +6,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from agentos import permission_modes
 from agentos.gateway.config import PermissionsConfig
 from agentos.permission_modes import (
     DEFAULT_MODE,
+    MAX_CLASSIFIED_COMMAND_CHARS,
     PUBLIC_MODES,
     ActionClass,
     PermissionMode,
@@ -157,9 +159,7 @@ def test_mode_wins_over_an_older_default_mode() -> None:
     ("mode", "dm"),
     [("ask", "on"), ("auto", "bypass"), ("bypass", "bypass")],
 )
-def test_your_own_direct_message_follows_the_mode_but_never_above_auto(
-    mode: str, dm: str
-) -> None:
+def test_your_own_direct_message_follows_the_mode_but_never_above_auto(mode: str, dm: str) -> None:
     config = SimpleNamespace(permissions=PermissionsConfig(mode=mode))
     assert configured_owner_dm_mode(config) == dm
 
@@ -474,3 +474,52 @@ def test_a_quoted_pipe_is_an_argument_of_a_read_only_command(command: str) -> No
 def test_a_quoted_pipe_does_not_hide_what_its_command_does(command: str) -> None:
     assert not is_read_only_command(command), command
 
+
+# ── SQL that removes data, and commands too long to read ─────────────────────
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        # The client and the statement on one line, in either order.
+        ("git commit -m 'tidy'\npsql -c 'DROP TABLE t'", True),
+        ("echo 'DELETE FROM t' | sqlite3 a.db\necho done", True),
+        ("cat <<'SQL' | psql db\nselect 1;\nSQL\necho 'TRUNCATE t' | mysql db", True),
+        # A client on one line and the words on another: text, not a statement run.
+        ("psql -l\ngit commit -m 'DROP TABLE docs'", False),
+        ("git commit -m 'DROP TABLE a; DROP TABLE b'\nmysql --version", False),
+        # No client anywhere.
+        ("echo 'DROP TABLE t' > notes.txt", False),
+    ],
+)
+def test_sql_that_removes_data_needs_a_database_client_on_its_line(
+    command: str, expected: bool
+) -> None:
+    assert is_irreversible_command(command) is expected, command
+
+
+def test_a_command_too_long_to_read_is_asked_about() -> None:
+    """Not searched at all: the patterns run on the event loop (the lookahead
+    pattern this replaces took seconds on a long command with a client's name in it)."""
+    filler = "printf '%s' " + "a" * MAX_CLASSIFIED_COMMAND_CHARS
+    at_the_limit = filler[:MAX_CLASSIFIED_COMMAND_CHARS]
+
+    assert not is_irreversible_command(at_the_limit)
+    assert is_irreversible_command(at_the_limit + "a")
+    assert classify_command(filler, warned=False, mode=AUTO) is ActionClass.IRREVERSIBLE
+    assert decide(classify_command(filler, warned=False, mode=AUTO), AUTO) is Verdict.ASK
+
+
+def test_the_sql_check_reads_each_line_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Many statements on one line with no client: one client search, not one per statement."""
+    searched: list[tuple[int, int]] = []
+
+    class _Client:
+        def search(self, text: str, start: int, end: int) -> None:
+            searched.append((start, end))
+            return None
+
+    command = "echo " + "DROP TABLE t; " * 200 + "\necho " + "DELETE FROM t; " * 200
+    monkeypatch.setattr(permission_modes, "_SQL_CLIENT", _Client())
+    assert not permission_modes._sql_removes_data(command)
+    assert len(searched) == 2

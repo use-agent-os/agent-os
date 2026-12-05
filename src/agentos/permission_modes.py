@@ -225,6 +225,41 @@ _SQL_CLIENTS = (
     r"|clickhouse(?:-client)?|cockroach|snowsql|bq|turso|dbshell"
 )
 
+_SQL_CLIENT = re.compile(r"(?i)\b(?:" + _SQL_CLIENTS + r")\b")
+_SQL_REMOVES_DATA = re.compile(
+    r"(?i)\b(?:DROP\s+(?:TABLE|DATABASE|SCHEMA|INDEX|VIEW|COLUMN|USER|ROLE|TABLESPACE)\b"
+    r"|TRUNCATE\s+\S|DELETE\s+FROM\b)"
+)
+
+#: A command longer than this is asked about without being read. The patterns
+#: below are searched on the gateway's event loop, and several of them take time
+#: that grows with the square of a line's length on text built to make them (one
+#: line that repeats ``rm`` or ``git push`` thousands of times): about half a
+#: second at this length, where an ordinary command of this size takes a few
+#: milliseconds. Well above anything typed, or a heredoc that writes a source file.
+MAX_CLASSIFIED_COMMAND_CHARS = 16_000
+
+
+def _sql_removes_data(command: str) -> bool:
+    """SQL that removes data, on a line that runs a database client.
+
+    Before or after it: ``echo 'TRUNCATE t' | mysql db``. Without the client
+    this is text: a commit message, a ``grep`` for the words. Two searches a
+    line, not one pattern with two lookaheads: that one was tried again from
+    every character of the command.
+    """
+    checked_line = -1
+    for match in _SQL_REMOVES_DATA.finditer(command):
+        start = command.rfind("\n", 0, match.start()) + 1
+        if start == checked_line:
+            continue
+        checked_line = start
+        end = command.find("\n", match.start())
+        if _SQL_CLIENT.search(command, start, len(command) if end < 0 else end):
+            return True
+    return False
+
+
 _IRREVERSIBLE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
     re.compile(pattern)
     for pattern in (
@@ -236,12 +271,6 @@ _IRREVERSIBLE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
         r"\bgit\s+branch\b.*\s-D\b",
         r"\bsudo\b",
         r"\bfind\b.*\s-delete\b",
-        # SQL that removes data, on a line that runs a database client (before
-        # or after it: ``echo 'TRUNCATE t' | mysql db``). Without the client
-        # this is text: a commit message, a ``grep`` for the words.
-        r"(?i)(?=.*\b(?:" + _SQL_CLIENTS + r")\b)(?=.*\b(?:"
-        r"DROP\s+(?:TABLE|DATABASE|SCHEMA|INDEX|VIEW|COLUMN|USER|ROLE|TABLESPACE)\b"
-        r"|TRUNCATE\s+\S|DELETE\s+FROM\b))",
         r"\bshred\b",
         # Throwing away uncommitted work, or a remote branch.
         r"\bgit\s+(?:checkout|restore)\b.*(?:\s--\s|\s\.(?:\s|$))",
@@ -301,8 +330,17 @@ _IRREVERSIBLE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
 
 
 def is_irreversible_command(command: str) -> bool:
-    """Whether *command* is one Auto still asks about (:data:`_IRREVERSIBLE_PATTERNS`)."""
-    return any(pattern.search(command) for pattern in _IRREVERSIBLE_PATTERNS)
+    """Whether *command* is one Auto still asks about.
+
+    What :data:`_IRREVERSIBLE_PATTERNS` names, SQL that removes data
+    (:func:`_sql_removes_data`), and any command too long to read
+    (:data:`MAX_CLASSIFIED_COMMAND_CHARS`).
+    """
+    if len(command) > MAX_CLASSIFIED_COMMAND_CHARS:
+        return True
+    return _sql_removes_data(command) or any(
+        pattern.search(command) for pattern in _IRREVERSIBLE_PATTERNS
+    )
 
 
 #: Programs that only read, whatever their arguments (short of the breakers
@@ -368,8 +406,13 @@ def _segment_is_read_only(tokens: list[str]) -> bool:
                     return False
             elif "o" in token:
                 return False
-        if program == "tail" and token.startswith("-") and (
-            token.startswith("--follow") or (not token.startswith("--") and "f" in token.lower())
+        if (
+            program == "tail"
+            and token.startswith("-")
+            and (
+                token.startswith("--follow")
+                or (not token.startswith("--") and "f" in token.lower())
+            )
         ):
             # ``tail -f`` never ends.
             return False
@@ -470,6 +513,7 @@ def classify_command(
 
 __all__ = [
     "DEFAULT_MODE",
+    "MAX_CLASSIFIED_COMMAND_CHARS",
     "PUBLIC_MODES",
     "ActionClass",
     "PermissionMode",

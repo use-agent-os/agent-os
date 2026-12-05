@@ -6,7 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- **`auto`, a permission mode for coding harnesses that asks only before a
+  command that cannot be taken back.** `[acp] permission_mode`,
+  `agent_permission_modes` and `owner_worktree_mode` take `auto`: a harness
+  edits and runs commands without asking, and a command the turn's own shell
+  asks about in Auto (`rm`, a force push, `git reset --hard`, `curl ... | sh`,
+  SQL that drops data, ...) comes to you, as does the harness changing its own
+  session mode. With nobody to ask, that one command is rejected and the
+  harness goes on. See [ACP agents](docs/acp-agents.md#permission-modes).
+
 ### Changed
+- **A coding harness follows your permission mode in `[acp] allowed_cwds`
+  directories too, and Auto means Auto.** For a chain you started yourself,
+  with `[acp] owner_worktree_mode` unset, a harness whose `cwd` is under a
+  directory you listed in `allowed_cwds` now follows the turn's mode as a
+  managed worktree does. Before, it kept `[acp] permission_mode` and asked about
+  every edit, command and read while the turn itself ran at Auto. Under Auto
+  such a harness, and one in a managed worktree, now runs as `auto` where the
+  worktree was `approve-all`: it is asked about nothing but a command that
+  cannot be taken back. A `harness_mode` that stops the harness asking
+  (`bypassPermissions`, `full-access`, ...) therefore needs Bypass or an
+  `approve-all` of your own now. Bypass is `approve-all`, Ask keeps
+  `permission_mode`; the live workspace, a chain you did not start and an
+  `owner_worktree_mode` or `agent_permission_modes` entry you set are unchanged.
+
 - **An older config is moved onto the permission modes when it loads.** A
   config with `permissions.default_mode = "full"` or `"on"` and no `mode` gets
   the `mode` it already meant (`bypass`, `ask`). A file
@@ -22,6 +46,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   labelled Automations now uses the same name as the desktop app, the CLI
   (`agentos cron`) and the config (`[scheduler]`). The `/automations` URL is
   unchanged.
+
+### Fixed
+- **A long shell command no longer stalls the gateway while Auto decides
+  whether to ask.** The check for SQL that removes data was one pattern tried
+  again from every character of the command: about a second for an 8,000
+  character command and many seconds for a longer one, on the event loop. It
+  is two searches a line now, and a command over 16,000 characters is asked
+  about without being read.
 
 ## [2026.12.5] - 2026-12-05
 
