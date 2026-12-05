@@ -6,6 +6,7 @@ import asyncio
 import base64
 import contextlib
 import json
+import os
 import socket
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -107,7 +108,8 @@ def test_a_paired_device_proves_itself_with_its_key(tmp_path: Path) -> None:
     assert registry.verify_connect(other.proof(registry, "n", device.device_id), "n") is None
     assert registry.verify_connect({"deviceId": device.device_id, "signature": "!!"}, "n") is None
     assert registry.verify_connect(None, "n") is None
-    assert (tmp_path / "wallets" / "devices.json").stat().st_mode & 0o777 == 0o600
+    if os.name != "nt":  # Windows has no owner-only mode bits to read back
+        assert (tmp_path / "wallets" / "devices.json").stat().st_mode & 0o777 == 0o600
 
 
 def test_a_signature_for_another_gateway_is_refused(tmp_path: Path) -> None:
