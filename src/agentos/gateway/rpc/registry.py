@@ -7,6 +7,8 @@ from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
+import structlog
+
 if TYPE_CHECKING:
     from agentos.engine.runtime import TurnRunner
 
@@ -38,6 +40,8 @@ from agentos.gateway.session_services import get_session_storage
 
 # Handler type: (params, context) -> payload or raises
 RpcHandlerFn = Callable[[Any, "RpcContext"], Coroutine[Any, Any, Any]]
+
+log = structlog.get_logger(__name__)
 
 
 @dataclass
@@ -255,6 +259,11 @@ class RpcRegistry:
                     )
                 except signing.SignedRequestError as exc:
                     return make_error_res(req_id, exc.code, exc.message)
+                except Exception:  # noqa: BLE001 - a request that cannot be checked is not signed
+                    log.warning("rpc.signed_request_check_failed", method=method, exc_info=True)
+                    return make_error_res(
+                        req_id, "device.signature_invalid", "The signed request could not be read."
+                    )
                 try:
                     signing.record_signed_request(signed)
                 except Exception:  # noqa: BLE001 - no audit row, no action
