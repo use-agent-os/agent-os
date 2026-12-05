@@ -16,6 +16,7 @@ from typing import Any
 
 import tomli_w
 
+from agentos import __version__
 from agentos.paths import default_agentos_home
 from agentos.router_strategies import PILOT_STRATEGY_ID, V4_STRATEGY_ID
 from agentos.skills.injector import DEFAULT_MAX_SKILLS_PROMPT_CHARS
@@ -125,6 +126,24 @@ LEGACY_MAX_SKILLS_PROMPT_CHARS = 8000
 STALE_MAX_SKILLS_PROMPT_CHARS: frozenset[int] = frozenset(
     {LEGACY_MAX_SKILLS_PROMPT_CHARS, 24000, 26000, 28000}
 )
+
+#: The first release with one permission mode (``permissions.mode``: ask | auto |
+#: bypass). Configs saved before it carry the older keys, and two defaults of the
+#: releases just before it: ``permissions.owner_dm_mode = "on"`` (2026.12.1-.4)
+#: and ``acp.owner_worktree_mode = "approve-all"`` (2026.12.3-.4). Every save
+#: writes the whole config, so those were written whether or not anyone chose them.
+PERMISSION_MODES_VERSION: tuple[int, ...] = (2026, 12, 5)
+
+#: ``permissions.default_mode`` values that mean a mode other than the default,
+#: as ``permissions.mode``: the same translation
+#: ``agentos.permission_modes.mode_from_legacy_config`` makes at run time. Not here:
+#: ``bypass``, the key's own default, which every save still writes and which
+#: means Auto, what an unset ``mode`` is anyway; and ``off``, which with no
+#: ``mode`` keeps the sandboxed posture (``agentos sandbox on``) no mode names.
+LEGACY_DEFAULT_MODE_TO_MODE: dict[str, str] = {
+    "on": "ask",
+    "full": "bypass",
+}
 
 OPENROUTER_PROVIDER_ID = "openrouter"
 
@@ -706,6 +725,8 @@ def migrate_config_payload(data: dict[str, Any]) -> ConfigMigrationResult:
                 "AgentOS DEX, which needs no API key"
             )
 
+    _migrate_permission_modes(builder)
+
     # 2026-07: the skills-block budget default rose from 8000 to 24000 once the
     # block stopped emitting a filesystem path per skill. 8000 could not fit the
     # descriptions for the shipped set, so every install that saved a config was
@@ -730,6 +751,85 @@ def migrate_config_payload(data: dict[str, Any]) -> ConfigMigrationResult:
             )
 
     return builder.result()
+
+
+def _saved_before_permission_modes(payload: dict[str, Any]) -> bool:
+    """Whether the file was last saved by a release older than the permission modes.
+
+    Every save writes ``version`` (CalVer, ``2026.12.3`` or ``2026.12.3.post1``).
+    A file without one, or with one that does not start with a number, was written
+    by hand: nothing in it is taken for a stale default.
+    """
+    raw = payload.get("version")
+    if not isinstance(raw, str):
+        return False
+    release: list[int] = []
+    for part in raw.strip().split("."):
+        if not part.isdigit():
+            break
+        release.append(int(part))
+    return bool(release) and tuple(release) < PERMISSION_MODES_VERSION
+
+
+def _migrate_permission_modes(builder: _MigrationBuilder) -> None:
+    """Bring an older config's permission keys onto ``permissions.mode``.
+
+    Nothing here changes what a turn may do, except where noted:
+
+    - ``default_mode = "on"`` or ``"full"`` with no ``mode`` gets the ``mode`` it
+      already meant. The older key is kept: ``agentos sandbox`` still writes it,
+      and ``mode`` wins.
+    - ``owner_dm_mode = "on"`` from a config saved before the modes is dropped,
+      so your direct message follows ``mode`` (never above Auto). The old ``on``
+      asked only about warned commands, which is what Auto does now; kept, it
+      would read as Ask and ask about every file change and command.
+    - ``[acp] owner_worktree_mode = "approve-all"`` from such a config is dropped,
+      so a harness in a managed worktree follows the turn's mode. Under Auto and
+      Bypass that is the same; under Ask its prompts now come to you.
+
+    A value saved by this release or later, or a different value, was chosen and
+    is left alone.
+    """
+    payload = builder.payload
+    stale_defaults_dropped = False
+
+    permissions = payload.get("permissions")
+    if isinstance(permissions, dict):
+        legacy = permissions.get("default_mode")
+        if not permissions.get("mode") and isinstance(legacy, str):
+            mode = LEGACY_DEFAULT_MODE_TO_MODE.get(legacy.strip().lower())
+            if mode is not None:
+                permissions["mode"] = mode
+                builder.changes.append(
+                    f"permissions.mode: set to {mode} (what default_mode = {legacy} meant)"
+                )
+
+    if not _saved_before_permission_modes(payload):
+        return
+
+    if isinstance(permissions, dict) and permissions.get("owner_dm_mode") == "on":
+        permissions.pop("owner_dm_mode")
+        builder.removed_fields.append("permissions.owner_dm_mode")
+        builder.warnings.append(
+            'permissions.owner_dm_mode = "on" was the default an older release saved; '
+            "your direct message now follows permissions.mode, never above auto"
+        )
+        stale_defaults_dropped = True
+
+    acp = payload.get("acp")
+    if isinstance(acp, dict) and acp.get("owner_worktree_mode") == "approve-all":
+        acp.pop("owner_worktree_mode")
+        builder.removed_fields.append("acp.owner_worktree_mode")
+        builder.warnings.append(
+            'acp.owner_worktree_mode = "approve-all" was the default an older release saved; '
+            "a harness in a managed worktree now follows the turn's permission mode"
+        )
+        stale_defaults_dropped = True
+
+    if stale_defaults_dropped:
+        # Mark the file as saved by this release, so a value set by hand later is
+        # never taken for a stale default and dropped again.
+        payload["version"] = __version__
 
 
 def backup_and_write_migrated_config(
