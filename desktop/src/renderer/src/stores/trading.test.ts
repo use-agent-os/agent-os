@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { readdirSync, readFileSync } from 'node:fs'
+import { dirname, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, renderHook, waitFor } from '@testing-library/react'
@@ -20,6 +20,7 @@ import {
   TRADING_EVENTS,
   TRADING_KEYS,
   TRADING_WRITE_GATES,
+  TRADING_WRITES,
   useBracketActions,
   useBrackets,
   useMandateActions,
@@ -570,8 +571,36 @@ describe('TRADING_WRITE_GATES covers every write (WAL-16)', () => {
       expect(TRADING_WRITE_GATES[m], m).toBeTypeOf('function')
   })
 
+  it('classifies exactly the writes the shared store lists', () => {
+    // Which of them ask for Touch ID is this table's own business: the shared
+    // list carries names only.
+    expect(Object.keys(TRADING_WRITE_GATES).sort()).toEqual([...TRADING_WRITES].sort())
+  })
+
+  it('is the only desktop module that loads the shared store', () => {
+    // Loading `~/stores/trading` installs the Touch ID gate. A module that
+    // imported the shared file directly could run before any gate exists,
+    // and every write would then fail with "No write gate is installed".
+    const direct: string[] = []
+    const walk = (dir: string): void => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = resolve(dir, entry.name)
+        if (entry.isDirectory()) walk(path)
+        else if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)) {
+          if (/from\s+'@\/views\/trading\/store'/.test(readFileSync(path, 'utf8')))
+            direct.push(relative(src, path))
+        }
+      }
+    }
+    walk(src)
+    expect(direct).toEqual(['stores/trading.ts'])
+  })
+
   it('sends no gated write past gatedCall in the store or the chat cards', () => {
-    for (const file of ['stores/trading.ts', 'views/chat/ChatView.tsx']) {
+    // The store is two files since the shared half moved to the web source:
+    // the reads and mutations there, the desk's action hooks here.
+    const shared = '../../../../frontend/src/views/trading/store.ts'
+    for (const file of [shared, 'stores/trading.ts', 'views/chat/ChatView.tsx']) {
       const text = readFileSync(resolve(src, file), 'utf8')
       // A method built at runtime can only reach the RPC through gatedCall.
       const dynamic = [...text.matchAll(/\brpc\.call(?:<[^>]*>)?\(\s*([A-Za-z_][\w.]*)\s*[,)]/g)]
@@ -581,7 +610,8 @@ describe('TRADING_WRITE_GATES covers every write (WAL-16)', () => {
       const literal = [
         ...text.matchAll(/\brpc\.call(?:<(?:[^<>]|<[^<>]*>)*>)?\(\s*'([^']+)'/g),
       ].map((m) => m[1] as string)
-      expect(literal.length, file).toBeGreaterThan(0)
+      // The desktop half names no method itself: its hooks build one per action.
+      if (file !== 'stores/trading.ts') expect(literal.length, file).toBeGreaterThan(0)
       expect(
         literal.filter((m) => typeof TRADING_WRITE_GATES[m] === 'function'),
         file,
