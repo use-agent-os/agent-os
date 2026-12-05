@@ -36,13 +36,18 @@ describe('the write gate', () => {
 
 describe('the store sends every write through the gate', () => {
   const text = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), 'store.ts'), 'utf8')
+  const WRITES: ReadonlySet<string> = new Set(TRADING_WRITES)
+
+  it('lists each write once', () => {
+    expect(WRITES.size).toBe(TRADING_WRITES.length)
+  })
 
   it('names no write in a direct rpc.call', () => {
     const literal = [...text.matchAll(/\brpc\.call(?:<(?:[^<>]|<[^<>]*>)*>)?\(\s*'([^']+)'/g)].map(
       (m) => m[1] as string,
     )
     expect(literal.length).toBeGreaterThan(10)
-    expect(literal.filter((m) => Object.hasOwn(TRADING_WRITES, m))).toEqual([])
+    expect(literal.filter((m) => WRITES.has(m))).toEqual([])
   })
 
   it('builds no method at runtime outside the gate', () => {
@@ -58,6 +63,6 @@ describe('the store sends every write through the gate', () => {
       ...text.matchAll(/gatedCall<[\s\S]*?>\(\s*\(m, p\) => rpc\.call\(m, p\),\s*'([^']+)'/g),
     ].map((m) => m[1] as string)
     expect(gated.length).toBeGreaterThan(8)
-    expect(gated.filter((m) => !Object.hasOwn(TRADING_WRITES, m))).toEqual([])
+    expect(gated.filter((m) => !WRITES.has(m))).toEqual([])
   })
 })

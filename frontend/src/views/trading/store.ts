@@ -732,67 +732,67 @@ export interface WriteContext {
 export type RpcCall = (method: string, params: Record<string, unknown>) => Promise<unknown>
 
 /**
- * Every trading/wallet write a console sends, and whether it is one a person
- * confirms: `confirm` places, fills or fires a trade, grants (or re-grants) a
- * standing permission to spend, or takes a key or a wallet out of the vault;
- * `plain` only takes permission away, parks an order that is confirmed on
- * its own card, or changes nothing a trade follows from.
+ * Every trading/wallet write a console sends: the names, and nothing about
+ * them. Which of these a person confirms, and how, belongs to the surface
+ * that sends it and to the gateway: the desktop has its own Touch ID table
+ * (`stores/trading.ts`), and from a paired device the gateway asks for a
+ * signed request for the methods of its own `signed` class
+ * (`gateway/rpc/device_classes.py`). Nothing here says a write needs no
+ * confirmation.
  *
- * This table says which writes exist; how one is confirmed belongs to the
- * surface. The desktop's Touch ID table (`stores/trading.ts`) is typed
- * against these names, so a write added here does not compile there until
- * it is classified.
+ * The desktop's table is typed against these names, so a write added here
+ * does not compile there until it is classified.
  */
-export const TRADING_WRITES = {
-  'trading.orders.approve': 'confirm',
-  'trading.orders.reject': 'plain',
-  'trading.swap': 'confirm',
-  'trading.send': 'confirm',
-  'trading.bridge.create': 'confirm',
-  'trading.allowances.revoke': 'plain',
-  'trading.unwrap': 'plain',
-  'trading.sync': 'plain',
-  'trading.tokens.hide': 'plain',
-  'trading.probe': 'plain',
-  'trading.lp.collect': 'plain',
-  'trading.lp.remove': 'plain',
-  'trading.dca.create': 'confirm',
-  'trading.dca.update': 'confirm',
-  'trading.dca.approve': 'confirm',
-  'trading.dca.run': 'confirm',
-  'trading.dca.resume': 'confirm',
-  'trading.dca.reject': 'plain',
-  'trading.dca.pause': 'plain',
-  'trading.dca.stop': 'plain',
-  'trading.trigger.approve': 'confirm',
-  'trading.trigger.fire': 'confirm',
-  'trading.trigger.resume': 'confirm',
-  'trading.trigger.reject': 'plain',
-  'trading.trigger.pause': 'plain',
-  'trading.trigger.stop': 'plain',
-  'trading.bracket.approve': 'confirm',
-  'trading.bracket.fire': 'confirm',
-  'trading.bracket.resume': 'confirm',
-  'trading.bracket.reject': 'plain',
-  'trading.bracket.pause': 'plain',
-  'trading.bracket.stop': 'plain',
-  'wallet.export': 'confirm',
-  'wallet.remove': 'confirm',
-  'wallet.removeBatch': 'confirm',
-  'wallet.create': 'plain',
-  'wallet.createBatch': 'plain',
-  'wallet.exportBatch': 'confirm',
-  'wallet.import': 'plain',
-  'wallet.importBatch': 'plain',
-  'wallet.lock': 'plain',
-  'wallet.rename': 'plain',
-  'wallet.setPrimary': 'plain',
-  'wallet.setUnlockMode': 'plain',
-  'wallet.setup': 'plain',
-  'wallet.unlock': 'plain',
-} as const satisfies Record<string, 'confirm' | 'plain'>
+export const TRADING_WRITES = [
+  'trading.orders.approve',
+  'trading.orders.reject',
+  'trading.swap',
+  'trading.send',
+  'trading.bridge.create',
+  'trading.allowances.revoke',
+  'trading.unwrap',
+  'trading.sync',
+  'trading.tokens.hide',
+  'trading.probe',
+  'trading.lp.collect',
+  'trading.lp.remove',
+  'trading.dca.create',
+  'trading.dca.update',
+  'trading.dca.approve',
+  'trading.dca.run',
+  'trading.dca.resume',
+  'trading.dca.reject',
+  'trading.dca.pause',
+  'trading.dca.stop',
+  'trading.trigger.approve',
+  'trading.trigger.fire',
+  'trading.trigger.resume',
+  'trading.trigger.reject',
+  'trading.trigger.pause',
+  'trading.trigger.stop',
+  'trading.bracket.approve',
+  'trading.bracket.fire',
+  'trading.bracket.resume',
+  'trading.bracket.reject',
+  'trading.bracket.pause',
+  'trading.bracket.stop',
+  'wallet.export',
+  'wallet.remove',
+  'wallet.removeBatch',
+  'wallet.create',
+  'wallet.createBatch',
+  'wallet.exportBatch',
+  'wallet.import',
+  'wallet.importBatch',
+  'wallet.lock',
+  'wallet.rename',
+  'wallet.setPrimary',
+  'wallet.setUnlockMode',
+  'wallet.setup',
+  'wallet.unlock',
+] as const
 
-export type TradingWrite = keyof typeof TRADING_WRITES
+export type TradingWrite = (typeof TRADING_WRITES)[number]
 
 /**
  * How a surface sends one write: whatever stands in front of it first (the

@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { readdirSync, readFileSync } from 'node:fs'
+import { dirname, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, renderHook, waitFor } from '@testing-library/react'
@@ -571,10 +571,29 @@ describe('TRADING_WRITE_GATES covers every write (WAL-16)', () => {
       expect(TRADING_WRITE_GATES[m], m).toBeTypeOf('function')
   })
 
-  it('asks for exactly the writes the shared store marks as confirmed', () => {
-    for (const [method, kind] of Object.entries(TRADING_WRITES))
-      expect(typeof TRADING_WRITE_GATES[method] === 'function', method).toBe(kind === 'confirm')
-    expect(Object.keys(TRADING_WRITE_GATES).sort()).toEqual(Object.keys(TRADING_WRITES).sort())
+  it('classifies exactly the writes the shared store lists', () => {
+    // Which of them ask for Touch ID is this table's own business: the shared
+    // list carries names only.
+    expect(Object.keys(TRADING_WRITE_GATES).sort()).toEqual([...TRADING_WRITES].sort())
+  })
+
+  it('is the only desktop module that loads the shared store', () => {
+    // Loading `~/stores/trading` installs the Touch ID gate. A module that
+    // imported the shared file directly could run before any gate exists,
+    // and every write would then fail with "No write gate is installed".
+    const direct: string[] = []
+    const walk = (dir: string): void => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = resolve(dir, entry.name)
+        if (entry.isDirectory()) walk(path)
+        else if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)) {
+          if (/from\s+'@\/views\/trading\/store'/.test(readFileSync(path, 'utf8')))
+            direct.push(relative(src, path))
+        }
+      }
+    }
+    walk(src)
+    expect(direct).toEqual(['stores/trading.ts'])
   })
 
   it('sends no gated write past gatedCall in the store or the chat cards', () => {
