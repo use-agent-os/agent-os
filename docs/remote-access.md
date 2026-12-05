@@ -256,9 +256,9 @@ also set `[tls] certfile` and `keyfile`.
 
 > Pair your machines **before** you turn it on. A browser pairs with a passkey
 > and needs the console served over https at `[gateway] public_origin`; see
-> [Pairing a browser](#pairing-a-browser). From a browser, the calls that need
-> a [signed request](#signed-requests) are refused for now: a phone can read,
-> chat and steer running work, but cannot approve an order or save settings.
+> [Pairing a browser](#pairing-a-browser). From a browser, every call that
+> spends, reveals or reconfigures is a [signed request](#signed-requests): the
+> console shows what is being signed and asks the passkey each time.
 
 ```toml
 [auth.devices]
@@ -381,6 +381,45 @@ can be paired again, and a revoked key is never paired again: the machine
 makes a new one with `agentos devices enroll --new-key --code …` (every other
 gateway that paired the old key has to pair the machine again).
 
+The desktop app does both ends without a terminal:
+
+- **Giving a code.** On the gateway's machine, Settings › Security › Paired
+  devices › "Pair a device…" shows the code, lists the paired devices and
+  revokes one. This is for the app that started the gateway (Managed mode):
+  it proved a secret no other process holds, so it is not asked for the vault
+  password. An app that only connects to a gateway on its own machine
+  (External) is refused; use `agentos devices pair` there instead. A paired
+  Mac elsewhere can give a code too: it signs for it with Touch ID.
+- **Entering a code.** A desktop app in External mode, pointed at a gateway
+  that requires devices, says it is waiting to be paired; the code goes in
+  Settings › Gateway › "Pair this Mac". Its P-256 key is made in the main
+  process and sealed with the macOS keychain (`device-key.bin` in the app's
+  data folder); the window only ever gets the public half and signatures over
+  a connect challenge. Before the key signs a connection the app asks for
+  Touch ID, once every 12 hours and once per launch. A Mac with no usable
+  sensor (no Touch ID, or a laptop closed on a desk) is not asked: there the
+  key is protected by the login session alone.
+
+  Like the CLI, the app signs only at the address the gateway was paired at.
+  What the pane shows depends on why the gateway is holding the connection:
+  never paired, the code field; paired but Touch ID dismissed, a "Try again"
+  button and no code field (a new code would change nothing); paired at
+  another address, or paired and refused by the gateway (revoked there, or
+  its list was reset), the code field with that explanation. A Mac whose key
+  was revoked makes a new key when it is paired again; the same code is
+  used, and any other gateway paired with the old key has to pair the Mac
+  again. The app remembers a gateway only if the one that answers the code
+  is the one whose challenge the connection was opened on.
+
+  Pair with the installed app, not a development build (`npm run dev`): the
+  keychain entry that seals the key belongs to the signed app, so a
+  development build has a different one and cannot read the key the
+  installed app made, or the other way round.
+
+Both the CLI and the desktop app remember the highest epoch a paired gateway
+has shown and warn when it shows a lower one: the device list there was
+replaced by an older copy, which can bring back a device you revoked.
+
 With `required`, a remote connection that holds the gateway token but no
 paired key is admitted to a pairing-only surface: it can redeem a code
 (`devices.enroll.complete`) and nothing else, and is sent no events. Its
@@ -451,14 +490,44 @@ approving, resuming or changing a DCA mandate, approving or resuming a trigger
 or a bracket, exporting a wallet key, and turning `[auth.devices] mode` back
 to `off`. Unsigned, these are refused with `device.signature_required`.
 
-A paired browser is asked for more: every trading and wallet write, and every
-change to settings, secrets, agents, skills and schedules. Passkey-signed
-requests are not accepted yet, so from a browser these calls are refused with
-the same code; use the desktop app or the CLI for them.
+A paired browser is asked for more: every trading and wallet write, every
+change to settings, secrets, agents, skills, schedules, MCP servers and
+channels, and every answer to a tool approval. Reading, chatting, and the safe
+direction (reject, pause, stop, lock the vault, revoke a device) need no
+signature.
 
-The same holds over HTTP. A browser session cannot raise a chat's permission
-mode (`POST /api/elevated-mode` to anything but `default` answers `403
-device.signature_required`; lowering it is allowed), cannot ask for a raised
+The console signs these with the passkey. When the gateway asks, a sheet
+says what the request does in words (the same wording the desktop app's
+confirmation uses: the order's sides, amounts and wallet, a mandate's
+schedule, which key is exported) and, under it, every value being signed as
+plain text. **Confirm with passkey** then asks Face ID, Touch ID or the
+screen lock. That is one prompt per request, saving a settings page included.
+What is signed is exactly what the sheet lists; a vault password travels
+beside the signature and is never part of it. Dismissing the prompt signs
+nothing and sends nothing, and the sheet can be tapped again.
+
+An approval is held to its terms. Before the sheet opens the console reads
+the order, mandate, trigger or bracket again from the gateway, checks that
+the terms hash to the approval digest, and signs that digest with the
+request. Terms that changed since the card was drawn, or that cannot be read
+back, are not signed: the sheet does not open and the console says why.
+
+One thing a paired browser cannot do yet: raise a chat's permission mode
+(the route that does it takes no signature and answers `403
+device.signature_required`; lowering it is allowed). The trading and wallet
+actions the web console does not have at all are not there to sign either.
+
+A passkey's signature says that you, on your device, confirmed the request
+the page showed. It does not make the page itself trustworthy: a script
+injected into the console could show one thing and ask you to sign another.
+The console's Content-Security-Policy allows scripts from the gateway only,
+cannot be framed, and on a gateway that requires devices connects to that
+gateway only. To have every agent trade wait for you, set
+`[trading] approval_threshold_usd = 0`.
+
+Over HTTP, where nothing is signed, a browser session cannot raise a chat's
+permission mode (`POST /api/elevated-mode` to anything but `default` answers
+`403 device.signature_required`), cannot ask for a raised
 turn with a `permissionMode` or `elevated` hint on `chat.send` (the hint is
 ignored and the turn runs at the session's own mode), and cannot run a tool
 outside a turn (`POST /api/v1/tools/invoke` answers `403`). Reading, chatting,
@@ -490,6 +559,34 @@ A paired `agentos` CLI signs these requests by itself, with the key file and
 without asking: on that machine the key file is the whole proof, so anything
 that can run `agentos` as you there can approve what a signature approves.
 The gateway's own machine is not asked for a signature.
+
+The desktop app signs in its main process and confirms every request twice,
+whatever Settings › Security says: the signature is what the gateway takes as
+your yes.
+
+1. A dialog the main process draws by itself lists every term the signature
+   covers, written there from the request and never from text the window
+   hands over. For an approval the terms come from the exact text the digest
+   covers, and only after that text hashes to the digest being signed. An
+   order shows its kind, wallet, chain, both tokens, the raw amount and its
+   dollar value, the slippage, the least it may receive, and the recipient,
+   called out when it is not the paying wallet; a batch shows one line per
+   leg. A recurring buy shows wallet, tokens, the amount per run, the cap
+   (or that there is none), the period and the price guard; a trigger or a
+   bracket shows wallet, tokens, the price and the size of each side.
+   Addresses are shown whole, never shortened, and without symbols: the
+   gateway signs addresses, not names. A bridge or liquidity order also shows
+   its plan as the gateway stored it. Cancel is the default button.
+2. Then Touch ID, with a one-sentence summary.
+
+If the terms changed on the gateway after the card was drawn, nothing is
+signed. A request the app has no words for (a method it does not know, more
+than 40 legs, terms too long to show whole) is refused rather than signed
+blind. On a Mac with no usable sensor (no Touch ID, or a laptop closed on a
+desk) the dialog is the whole confirmation and is still required for every
+request; only the connection itself is made there without asking. The app
+signs requests only for the gateway address it last connected to as a paired
+device.
 
 ### Losing a device
 

@@ -1,0 +1,347 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { describeParams, SignCancelled, signWithPasskey } from './passkey-request'
+import { useSignPrompt } from './sign-prompt'
+
+const get = vi.fn<(options?: CredentialRequestOptions) => Promise<Credential | null>>()
+const bytes = (...values: number[]) => new Uint8Array(values).buffer
+
+interface Envelope {
+  params: string
+  statement: string
+  signature: string
+  authenticatorData: string
+  clientDataJSON: string
+}
+
+const CHALLENGE = {
+  nonce: 'nonce-1',
+  expiresAt: 9e15,
+  gatewayId: 'gw-1',
+  deviceId: 'dev-1',
+  method: 'config.patch',
+  credentialId: 'AQID',
+  rpId: 'box.example',
+}
+
+function assertion(): Credential {
+  return {
+    response: {
+      signature: bytes(9, 9),
+      authenticatorData: bytes(1, 2, 3),
+      clientDataJSON: bytes(4, 5),
+    },
+  } as unknown as Credential
+}
+
+function gateway(answers: unknown[] = [CHALLENGE]) {
+  const calls: [string, Record<string, unknown> | undefined][] = []
+  let n = 0
+  const call = async <T>(method: string, params?: Record<string, unknown>): Promise<T> => {
+    calls.push([method, params])
+    const next = answers[Math.min(n, answers.length - 1)]
+    n += 1
+    if (next instanceof Error) throw next
+    return next as T
+  }
+  return { call, calls }
+}
+
+async function hex(data: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(data))
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+/** Wait until the sheet reaches `phase`. */
+async function phase(want: 'preparing' | 'ready' | 'asking') {
+  await vi.waitFor(() => expect(useSignPrompt.getState().prompt?.phase).toBe(want))
+  return useSignPrompt.getState().prompt!
+}
+
+beforeEach(() => {
+  vi.stubGlobal('isSecureContext', true)
+  Object.defineProperty(navigator, 'credentials', { configurable: true, value: { get } })
+  get.mockReset()
+  useSignPrompt.setState({ prompt: null })
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+  useSignPrompt.getState().prompt?.cancel()
+})
+
+describe('describeParams', () => {
+  it('lists every value under the path it sits at', () => {
+    expect(
+      describeParams({
+        patch: { 'trading.enabled': true, limits: { perDay: 5 } },
+        tags: ['a', 'b'],
+        note: '<b>bold</b>',
+        none: null,
+        empty: {},
+        list: [],
+      }),
+    ).toEqual([
+      { path: 'patch.trading.enabled', value: 'true' },
+      { path: 'patch.limits.perDay', value: '5' },
+      { path: 'tags[0]', value: 'a' },
+      { path: 'tags[1]', value: 'b' },
+      { path: 'note', value: '<b>bold</b>' },
+      { path: 'none', value: 'null' },
+      { path: 'empty', value: '{}' },
+      { path: 'list', value: '[]' },
+    ])
+    expect(describeParams({})).toEqual([])
+  })
+})
+
+describe('signWithPasskey', () => {
+  it('shows what is signed, asks the passkey on the tap, and returns the envelope', async () => {
+    const { call, calls } = gateway()
+    get.mockResolvedValueOnce(assertion())
+    const params = { patch: { 'prompt_cache.mode': 'auto' } }
+    const signing = signWithPasskey('config.patch', params, call)
+
+    const prompt = await phase('ready')
+    expect(prompt.method).toBe('config.patch')
+    expect(prompt.rows).toEqual([{ path: 'patch.prompt_cache.mode', value: 'auto' }])
+    expect(prompt.lines).toEqual(['Change these gateway settings:', 'prompt_cache.mode = "auto"'])
+    expect(prompt.secrets).toEqual([])
+    // The nonce was fetched when the sheet opened; the passkey waits for the tap.
+    expect(calls).toEqual([['devices.challenge', { method: 'config.patch' }]])
+    expect(get).not.toHaveBeenCalled()
+
+    prompt.confirm()
+    // In the tap's own turn: nothing was awaited before the passkey was asked.
+    expect(get).toHaveBeenCalledTimes(1)
+
+    const { signed } = (await signing) as { signed: Envelope }
+    expect(useSignPrompt.getState().prompt).toBeNull()
+    expect(signed.params).toBe(JSON.stringify(params))
+    const statement = JSON.parse(signed.statement) as Record<string, unknown>
+    expect(statement).toEqual({
+      gatewayId: 'gw-1',
+      deviceId: 'dev-1',
+      method: 'config.patch',
+      paramsHash: await hex(signed.params),
+      nonce: 'nonce-1',
+      expiresAt: 9e15,
+    })
+    expect(signed.signature).toBe('CQk')
+    expect(signed.authenticatorData).toBe('AQID')
+    expect(signed.clientDataJSON).toBe('BAU')
+    expect(signed).not.toHaveProperty('secrets')
+
+    const options = get.mock.calls[0]![0]!.publicKey!
+    const challenge = Array.from(new Uint8Array(options.challenge as ArrayBuffer), (b) =>
+      b.toString(16).padStart(2, '0'),
+    ).join('')
+    expect(challenge).toBe(await hex(`agentos/device-request/v1\0${signed.statement}`))
+    expect(options.rpId).toBe('box.example')
+    expect(options.userVerification).toBe('required')
+    expect(options.allowCredentials).toHaveLength(1)
+    expect(Array.from(options.allowCredentials![0]!.id as Uint8Array)).toEqual([1, 2, 3])
+  })
+
+  it('sends a password beside the signature, never inside it', async () => {
+    const { call } = gateway([{ ...CHALLENGE, method: 'wallet.unlock' }])
+    get.mockResolvedValueOnce(assertion())
+    const signing = signWithPasskey(
+      'wallet.unlock',
+      { password: 'hunter2', address: '0xabc' },
+      call,
+    )
+    const prompt = await phase('ready')
+    expect(prompt.rows).toEqual([{ path: 'address', value: '0xabc' }])
+    expect(prompt.secrets).toEqual(['password'])
+    prompt.confirm()
+    const { signed } = (await signing) as { signed: Record<string, unknown> }
+    expect(signed.params).toBe('{"address":"0xabc"}')
+    expect(signed.secrets).toEqual({ password: 'hunter2' })
+    expect(String(signed.statement)).not.toContain('hunter2')
+  })
+
+  it('signs nothing and sends nothing when the sheet is cancelled', async () => {
+    const { call, calls } = gateway()
+    const signing = signWithPasskey('config.patch', { patch: {} }, call)
+    const prompt = await phase('ready')
+    prompt.cancel()
+    await expect(signing).rejects.toBeInstanceOf(SignCancelled)
+    expect(get).not.toHaveBeenCalled()
+    expect(useSignPrompt.getState().prompt).toBeNull()
+    expect(calls.map(([method]) => method)).toEqual(['devices.challenge'])
+  })
+
+  it('lets a dismissed prompt be tapped again, with a fresh nonce', async () => {
+    const { call, calls } = gateway([CHALLENGE, { ...CHALLENGE, nonce: 'nonce-2' }])
+    get.mockRejectedValueOnce(Object.assign(new Error('no'), { name: 'NotAllowedError' }))
+    get.mockResolvedValueOnce(assertion())
+    const signing = signWithPasskey('config.patch', { patch: {} }, call)
+    ;(await phase('ready')).confirm()
+
+    await vi.waitFor(() => expect(useSignPrompt.getState().prompt?.problem).toBe('dismissed'))
+    const again = await phase('ready')
+    expect(calls).toHaveLength(2)
+    again.confirm()
+    const { signed } = (await signing) as { signed: Envelope }
+    expect(JSON.parse(signed.statement).nonce).toBe('nonce-2')
+    expect(get).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not ask the passkey with a nonce that ran out', async () => {
+    const { call, calls } = gateway([{ ...CHALLENGE, expiresAt: Date.now() - 1 }, CHALLENGE])
+    get.mockResolvedValueOnce(assertion())
+    const signing = signWithPasskey('config.patch', { patch: {} }, call)
+    ;(await phase('ready')).confirm()
+    expect(get).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(calls).toHaveLength(2))
+    ;(await phase('ready')).confirm()
+    await expect(signing).resolves.toHaveProperty('signed')
+  })
+
+  it('takes one request at a time', async () => {
+    const { call } = gateway()
+    const first = signWithPasskey('config.patch', { patch: {} }, call)
+    await phase('ready')
+    await expect(signWithPasskey('env.set', { name: 'A' }, call)).rejects.toThrow(/Another change/)
+    useSignPrompt.getState().prompt!.cancel()
+    await expect(first).rejects.toBeInstanceOf(SignCancelled)
+  })
+
+  it('says so when the connection has no passkey or the gateway gives no nonce', async () => {
+    const raw = gateway([{ ...CHALLENGE, credentialId: undefined, rpId: undefined }])
+    await expect(signWithPasskey('config.patch', {}, raw.call)).rejects.toThrow(/no passkey/)
+    expect(useSignPrompt.getState().prompt).toBeNull()
+
+    const down = gateway([new Error('device.revoked')])
+    await expect(signWithPasskey('config.patch', {}, down.call)).rejects.toThrow('device.revoked')
+    expect(get).not.toHaveBeenCalled()
+  })
+
+  it('refuses outright where a passkey cannot be used', async () => {
+    vi.stubGlobal('isSecureContext', false)
+    const { call, calls } = gateway()
+    await expect(signWithPasskey('config.patch', {}, call)).rejects.toThrow(/cannot use a passkey/)
+    expect(calls).toEqual([])
+  })
+})
+
+describe('signing an approval', () => {
+  const WALLET = '0xb671955f2d7cb117e76b5307a2829dd4f49e9866'
+  const CANONICAL = JSON.stringify({
+    v: 1,
+    legs: [
+      {
+        orderId: 'ord_1',
+        kind: 'send',
+        chainId: 8453,
+        wallet: WALLET,
+        tokenIn: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913',
+        amountRaw: '25000000',
+        recipient: '0x1111111111111111111111111111111111112222',
+        valueUsd: 25,
+      },
+    ],
+  })
+
+  /** A gateway that answers each method from a table. */
+  function desk(table: Record<string, unknown>) {
+    const calls: string[] = []
+    const call = async <T>(method: string): Promise<T> => {
+      calls.push(method)
+      const answer = table[method]
+      if (answer === undefined) throw new Error(`unexpected ${method}`)
+      return answer as T
+    }
+    return { call, calls }
+  }
+
+  it('reads the terms from the gateway, holds them to the digest, and signs that digest', async () => {
+    const digest = await hex(CANONICAL)
+    const { call, calls } = desk({
+      'trading.orders.get': { order: { approval: { digest, canonical: CANONICAL } } },
+      'devices.challenge': { ...CHALLENGE, method: 'trading.orders.approve' },
+    })
+    get.mockResolvedValueOnce(assertion())
+    const signing = signWithPasskey('trading.orders.approve', { orderId: 'ord_1' }, call)
+    const prompt = await phase('ready')
+    expect(calls).toEqual(['trading.orders.get', 'devices.challenge'])
+    // Whole addresses, from the text the digest covers.
+    expect(prompt.lines).toContain(`Wallet: ${WALLET}`)
+    expect(prompt.lines).toContain('To: 0x1111111111111111111111111111111111112222')
+    expect(prompt.lines).toContain('Amount: 25000000 base units (about $25)')
+    prompt.confirm()
+    const { signed } = (await signing) as { signed: Envelope }
+    expect(JSON.parse(signed.params)).toEqual({ orderId: 'ord_1', approvalDigest: digest })
+  })
+
+  it('signs nothing when the text does not hash to its digest', async () => {
+    const { call, calls } = desk({
+      'trading.orders.get': {
+        order: { approval: { digest: 'ab'.repeat(32), canonical: CANONICAL } },
+      },
+    })
+    await expect(
+      signWithPasskey('trading.orders.approve', { orderId: 'ord_1' }, call),
+    ).rejects.toThrow(/changed on the gateway/)
+    expect(calls).toEqual(['trading.orders.get'])
+    expect(useSignPrompt.getState().prompt).toBeNull()
+    expect(get).not.toHaveBeenCalled()
+  })
+
+  it('signs nothing when the terms are not the ones the card showed', async () => {
+    const digest = await hex(CANONICAL)
+    const { call } = desk({
+      'trading.orders.get': { order: { approval: { digest, canonical: CANONICAL } } },
+    })
+    await expect(
+      signWithPasskey(
+        'trading.orders.approve',
+        { orderId: 'ord_1', approvalDigest: 'cd'.repeat(32) },
+        call,
+      ),
+    ).rejects.toThrow(/changed on the gateway/)
+    expect(useSignPrompt.getState().prompt).toBeNull()
+  })
+
+  it('signs nothing when the gateway shows no terms, or terms of another shape', async () => {
+    const none = desk({ 'trading.orders.get': { order: {} } })
+    await expect(
+      signWithPasskey('trading.orders.approve', { orderId: 'ord_1' }, none.call),
+    ).rejects.toThrow(/could not be read/)
+    // A mandate's text under an order's approval, digest and all.
+    const mandate = JSON.stringify({ v: 1, kind: 'mandate', rows: [[['mandate_id', 'dca_1']]] })
+    const other = desk({
+      'trading.orders.get': {
+        order: { approval: { digest: await hex(mandate), canonical: mandate } },
+      },
+    })
+    await expect(
+      signWithPasskey('trading.orders.approve', { orderId: 'ord_1' }, other.call),
+    ).rejects.toThrow(/changed on the gateway/)
+    expect(get).not.toHaveBeenCalled()
+  })
+
+  it('takes a batch leg to the digest of the whole batch', async () => {
+    const digest = await hex(CANONICAL)
+    const { call, calls } = desk({
+      'trading.orders.get': { order: { batchId: 'bat_1', approval: { digest: 'ee'.repeat(32) } } },
+      'trading.orders.batch': { approval: { digest, canonical: CANONICAL } },
+      'devices.challenge': { ...CHALLENGE, method: 'trading.orders.approve' },
+    })
+    void signWithPasskey('trading.orders.approve', { orderId: 'ord_1' }, call).catch(() => {})
+    const prompt = await phase('ready')
+    expect(calls).toEqual(['trading.orders.get', 'trading.orders.batch', 'devices.challenge'])
+    expect(prompt.lines?.[0]).toBe('Approve this order:')
+  })
+})
+
+describe('a request with no words of its own', () => {
+  it('is shown value by value', async () => {
+    const { call } = gateway([{ ...CHALLENGE, method: 'cron.remove' }])
+    void signWithPasskey('cron.remove', { id: 'job_1' }, call).catch(() => {})
+    const prompt = await phase('ready')
+    expect(prompt.lines).toBeNull()
+    expect(prompt.rows).toEqual([{ path: 'id', value: 'job_1' }])
+  })
+})

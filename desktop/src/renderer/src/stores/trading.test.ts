@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { readdirSync, readFileSync } from 'node:fs'
+import { dirname, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, renderHook, waitFor } from '@testing-library/react'
@@ -14,12 +14,14 @@ import { DESKTOP_REQUIRED_METHODS } from '~/lib/required-methods'
 import { REQUIRED_METHODS } from '@/lib/required-methods'
 import { order } from '~/views/trading/test-utils'
 import type { Bracket, Mandate, Trigger } from '~/views/trading/types'
+import { NO_DEVICE_ACCESS, useDeviceAccess } from './device-access'
 import { useSettings } from './settings'
 import {
   gatedCall,
   TRADING_EVENTS,
   TRADING_KEYS,
   TRADING_WRITE_GATES,
+  TRADING_WRITES,
   useBracketActions,
   useBrackets,
   useMandateActions,
@@ -540,6 +542,87 @@ describe('Touch ID in front of every approval and vault write', () => {
   })
 })
 
+describe('a paired connection to a gateway elsewhere signs instead of prompting here', () => {
+  const signRequest = vi.fn(async () => ({ ok: true as const, statement: 'S', signature: 'SIG' }))
+  let authenticate: MockInstance<(reason: string) => Promise<AuthResult>>
+  beforeEach(() => {
+    resetBiometricGateForTests()
+    signRequest.mockClear()
+    ;(desktopApi().device as { signRequest: unknown }).signRequest = signRequest
+    authenticate = vi.spyOn(desktopApi().app, 'authenticate')
+    useSettings.setState({
+      loaded: true,
+      settings: { ...structuredClone(DEFAULT_SETTINGS), security: { touchId: 'all' } },
+    })
+    useDeviceAccess.setState({ ...NO_DEVICE_ACCESS, required: true, proved: true, gatewayId: 'gw' })
+  })
+  afterEach(() => {
+    authenticate.mockRestore()
+    useDeviceAccess.setState({ ...NO_DEVICE_ACCESS })
+    useSettings.setState({
+      loaded: true,
+      settings: { ...structuredClone(DEFAULT_SETTINGS), security: { touchId: 'off' } },
+    })
+  })
+
+  it("sends an approval signed over the text the card held, with one sheet: main's", async () => {
+    const call = vi.fn(async (method: string) =>
+      method === 'devices.challenge'
+        ? { gatewayId: 'gw', deviceId: 'd', nonce: 'n', expiresAt: 1_800_000_060_000 }
+        : { order: {} },
+    )
+    const shown = order({ orderId: 'o9', valueUsd: 900 })
+    shown.approval = { digest: 'aa11', canonical: 'TERMS' }
+    await gatedCall(
+      call,
+      'trading.orders.approve',
+      { orderId: 'o9', approvalDigest: 'aa11' },
+      { order: shown },
+    )
+    expect(authenticate).not.toHaveBeenCalled()
+    expect(signRequest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: 'trading.orders.approve',
+        paramsText: '{"orderId":"o9","approvalDigest":"aa11"}',
+        canonical: 'TERMS',
+      }),
+    )
+    expect(call.mock.calls.at(-1)).toEqual([
+      'trading.orders.approve',
+      {
+        signed: {
+          params: '{"orderId":"o9","approvalDigest":"aa11"}',
+          statement: 'S',
+          signature: 'SIG',
+        },
+      },
+    ])
+  })
+
+  it("keeps this app's own prompt for a write the gateway does not want signed", async () => {
+    const call = vi.fn(async () => ({}))
+    authenticate.mockResolvedValueOnce({ ok: true } satisfies AuthResult)
+    await gatedCall(call, 'trading.swap', { chainId: 8453 }, { what: '1 ETH → USDC', valueUsd: 5 })
+    expect(authenticate).toHaveBeenCalledTimes(1)
+    expect(signRequest).not.toHaveBeenCalled()
+    expect(call).toHaveBeenCalledWith('trading.swap', { chainId: 8453 })
+  })
+
+  it("sends nothing when main's sheet is dismissed", async () => {
+    signRequest.mockResolvedValueOnce({ ok: false, reason: 'cancelled' } as never)
+    const call = vi.fn(async (method: string) =>
+      method === 'devices.challenge'
+        ? { gatewayId: 'gw', deviceId: 'd', nonce: 'n', expiresAt: 1_800_000_060_000 }
+        : {},
+    )
+    const err = await gatedCall(call, 'trading.dca.resume', { mandateId: 'm1' }).catch(
+      (e: unknown) => e,
+    )
+    expect(isTouchIdDeclined(err)).toBe(true)
+    expect(call).not.toHaveBeenCalledWith('trading.dca.resume', expect.anything())
+  })
+})
+
 describe('TRADING_WRITE_GATES covers every write (WAL-16)', () => {
   // What the renderer reads; everything else under trading.* / wallet.* is a
   // write and must say how Touch ID stands in front of it.
@@ -570,8 +653,36 @@ describe('TRADING_WRITE_GATES covers every write (WAL-16)', () => {
       expect(TRADING_WRITE_GATES[m], m).toBeTypeOf('function')
   })
 
+  it('classifies exactly the writes the shared store lists', () => {
+    // Which of them ask for Touch ID is this table's own business: the shared
+    // list carries names only.
+    expect(Object.keys(TRADING_WRITE_GATES).sort()).toEqual([...TRADING_WRITES].sort())
+  })
+
+  it('is the only desktop module that loads the shared store', () => {
+    // Loading `~/stores/trading` installs the Touch ID gate. A module that
+    // imported the shared file directly could run before any gate exists,
+    // and every write would then fail with "No write gate is installed".
+    const direct: string[] = []
+    const walk = (dir: string): void => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = resolve(dir, entry.name)
+        if (entry.isDirectory()) walk(path)
+        else if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)) {
+          if (/from\s+'@\/views\/trading\/store'/.test(readFileSync(path, 'utf8')))
+            direct.push(relative(src, path))
+        }
+      }
+    }
+    walk(src)
+    expect(direct).toEqual(['stores/trading.ts'])
+  })
+
   it('sends no gated write past gatedCall in the store or the chat cards', () => {
-    for (const file of ['stores/trading.ts', 'views/chat/ChatView.tsx']) {
+    // The store is two files since the shared half moved to the web source:
+    // the reads and mutations there, the desk's action hooks here.
+    const shared = '../../../../frontend/src/views/trading/store.ts'
+    for (const file of [shared, 'stores/trading.ts', 'views/chat/ChatView.tsx']) {
       const text = readFileSync(resolve(src, file), 'utf8')
       // A method built at runtime can only reach the RPC through gatedCall.
       const dynamic = [...text.matchAll(/\brpc\.call(?:<[^>]*>)?\(\s*([A-Za-z_][\w.]*)\s*[,)]/g)]
@@ -581,7 +692,8 @@ describe('TRADING_WRITE_GATES covers every write (WAL-16)', () => {
       const literal = [
         ...text.matchAll(/\brpc\.call(?:<(?:[^<>]|<[^<>]*>)*>)?\(\s*'([^']+)'/g),
       ].map((m) => m[1] as string)
-      expect(literal.length, file).toBeGreaterThan(0)
+      // The desktop half names no method itself: its hooks build one per action.
+      if (file !== 'stores/trading.ts') expect(literal.length, file).toBeGreaterThan(0)
       expect(
         literal.filter((m) => typeof TRADING_WRITE_GATES[m] === 'function'),
         file,

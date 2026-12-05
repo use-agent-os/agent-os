@@ -1400,7 +1400,24 @@ async def _handshake(
             "nonce": nonce,
             "operator": operator_standing(access, auth_params),
             **(
-                {"devices": {"mode": "required", "epoch": devices.epoch, "enroll": enrolling}}
+                {
+                    "devices": {
+                        "mode": "required",
+                        "epoch": devices.epoch,
+                        "enroll": enrolling,
+                        # How this connection is the operator's, when a device
+                        # proved it: "device" (a key that signed the
+                        # handshake) or "device_session" (a browser's passkey
+                        # session), and which device. A client reads it to
+                        # know which requests it has to sign.
+                        **(
+                            {"via": access.operator_via, "deviceId": access.device_id}
+                            if access.operator_via in ("device", "device_session")
+                            and access.device_id
+                            else {}
+                        ),
+                    }
+                }
                 if need_device
                 else {}
             ),

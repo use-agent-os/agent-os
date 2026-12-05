@@ -13,7 +13,7 @@ import type { RpcState } from '@/lib/ws-rpc'
 import { KeyboardShortcutProvider, type ShortcutHelpRenderer } from '@/components/KeyboardShortcuts'
 import { readStoredToken, readStoredWsUrl } from '@/lib/credentials'
 import { bindGatewaySocket } from '@/lib/api-origin'
-import { bindDeviceGate } from '@/lib/device-gate'
+import { bindDeviceGate, useDeviceGate } from '@/lib/device-gate'
 
 // Exported so an off-gateway host (the desktop shell) can supply its own
 // connected client to the same hooks and views.
@@ -59,6 +59,13 @@ export function AppProviders({
     const unbindHttp = bindGatewaySocket(rpc)
     // Whether the gateway wants a paired device from this browser, and got one.
     const unbindDevices = bindDeviceGate(rpc)
+    // A paired browser signs what the gateway refuses unsigned, with its
+    // passkey, after showing what is signed. Loaded when first needed.
+    rpc.setRequestSigner(async (method, params, call) => {
+      if (useDeviceGate.getState().via !== 'device_session') return null
+      const { signWithPasskey } = await import('@/lib/passkey-request')
+      return signWithPasskey(method, params, call)
+    })
     // The truth badge and the attention inbox read what this connection sees:
     // frame age, refused handshakes, doctor/ready, presented ask_user questions.
     const unbindSignals = bindRuntimeSignals(rpc)
@@ -102,6 +109,7 @@ export function AppProviders({
       cancelled = true
       unsubscribe()
       unbindDevices()
+      rpc.setRequestSigner(null)
       unbindHttp()
       unbindSignals()
       unbindQuestions()

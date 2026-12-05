@@ -1,4 +1,5 @@
 import type { AppInfo, AuthResult, BiometricsInfo, ChooseFileOptions } from './app'
+import type { DeviceConnectResult, DeviceInfo, DeviceSignRequest, DeviceSignResult } from './device'
 import type { GatewayStatus } from './gateway'
 import type { NotifyRequest, NotifyResult, NotifyTarget, SystemSound } from './notify'
 import type { InstalledPet, PetManifestEntry } from './pet'
@@ -39,6 +40,15 @@ export const IPC = {
     operatorSecret: 'gateway:operatorSecret',
     /** Main -> renderer: status transitions. */
     changed: 'gateway:changed',
+  },
+  device: {
+    info: 'device:info',
+    signConnect: 'device:signConnect',
+    signRequest: 'device:signRequest',
+    remember: 'device:remember',
+    forget: 'device:forget',
+    renew: 'device:renew',
+    noteEpoch: 'device:noteEpoch',
   },
   pets: {
     manifest: 'pets:manifest',
@@ -193,6 +203,44 @@ export interface DesktopApi {
      */
     operatorSecret(): Promise<string | null>
     onChanged(listener: (status: GatewayStatus) => void): () => void
+  }
+  /**
+   * This Mac's device key (main/device-key.ts): what a gateway on another
+   * machine pairs with. The private half never leaves main.
+   */
+  device: {
+    /** The public key, made on first use. Null when the keychain is unavailable. */
+    info(): Promise<DeviceInfo | null>
+    /**
+     * Sign one connect challenge of a gateway this key is paired with, at the
+     * address it was paired at (`url` is where the connection is being made);
+     * may put up the Touch ID sheet first. Says why when it signs nothing.
+     */
+    signConnect(gatewayId: string, nonce: string, url: string): Promise<DeviceConnectResult>
+    /**
+     * Sign one request to a gateway this key is paired with. Main words the
+     * Touch ID sheet from the request itself and asks every time; for an
+     * approval it first checks `canonical` against the digest in the params.
+     */
+    signRequest(request: DeviceSignRequest): Promise<DeviceSignResult>
+    /**
+     * Record that `gatewayId`, reached at `url`, paired this key (after
+     * `devices.enroll.complete`).
+     */
+    remember(gatewayId: string, epoch: number, url: string): Promise<boolean>
+    /**
+     * Replace this Mac's key with a new one, for a key a gateway revoked (a
+     * revoked key is never paired again). Every pairing made with the old
+     * key goes with it. Resolves to the new public half, or null.
+     */
+    renew(): Promise<DeviceInfo | null>
+    /** Drop a pairing the gateway no longer knows. */
+    forget(gatewayId: string): Promise<boolean>
+    /**
+     * Remember the highest epoch a paired gateway showed. Resolves to the
+     * remembered epoch when the gateway now shows a lower one, else null.
+     */
+    noteEpoch(gatewayId: string, epoch: number): Promise<number | null>
   }
   notify: {
     /** Whether this platform can post native notifications at all. */

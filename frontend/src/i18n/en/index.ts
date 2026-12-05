@@ -30,6 +30,7 @@ import { webSetSystem } from './webSetSystem'
 import { webSettings } from './webSettings'
 import { webSetup } from './webSetup'
 import { webShell } from './webShell'
+import { webSign } from './webSign'
 import { webTrading } from './webTrading'
 
 /**
@@ -80,5 +81,6 @@ export const en = {
   webSettings,
   webSetup,
   webShell,
+  webSign,
   webTrading,
 } as const

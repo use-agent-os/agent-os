@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { toast } from 'sonner'
 import { bindGatewaySocket } from '@/lib/api-origin'
+import { expectDeviceSession, storeDeviceSession } from '@/lib/credentials'
+import { NO_DEVICE_GATE, useDeviceGate } from '@/lib/device-gate'
 import {
   ApprovalMonitor,
   ELEVATED_MODE_KEY,
@@ -179,6 +181,40 @@ describe('approval-monitor service', () => {
         // Nothing went over HTTP, so B's token reached no other origin.
         expect(fetchMock).not.toHaveBeenCalled()
       } finally {
+        unbind()
+      }
+    })
+
+    it('answers over the socket from a paired browser, whose answers are signed requests', async () => {
+      const calls: Array<[string, Record<string, unknown> | undefined]> = []
+      const rpc = {
+        ...fakeRpc('connecting'),
+        currentUrl: `ws://${location.host}/ws`,
+        async call<T>(method: string, params?: Record<string, unknown>): Promise<T> {
+          calls.push([method, params])
+          if (method === 'approval.list') {
+            return { pending: [{ id: 'c1', namespace: 'exec' }], mode: 'prompt' } as T
+          }
+          return {} as T
+        },
+      }
+      const unbind = bindGatewaySocket(rpc)
+      useDeviceGate.setState({ required: true, enroll: false, via: 'device_session' })
+      try {
+        const mon = makeMonitor()
+        mon.start(rpc)
+        rpc.setState('connected')
+        await flush()
+        // The page's own gateway, reachable over HTTP, and still the socket:
+        // the HTTP approval routes carry no signature.
+        await mon.resolve({ id: 'c1', namespace: 'exec' }, 'once')
+        expect(calls).toContainEqual([
+          'exec.approval.resolve',
+          { id: 'c1', approved: true, allowAlways: false, rememberIntent: false },
+        ])
+        expect(fetchMock).not.toHaveBeenCalled()
+      } finally {
+        useDeviceGate.setState({ ...NO_DEVICE_GATE })
         unbind()
       }
     })
@@ -920,6 +956,32 @@ describe('approval-monitor service', () => {
       await mon.pollNow()
       const opts = fetchMock.mock.calls[0]![1]
       expect(opts.headers.Authorization).toBeUndefined()
+    })
+
+    it('waits for a paired device session that is on its way, and sends it', async () => {
+      // The first backfill starts as the socket opens; the session a signed
+      // handshake brings arrives a round trip later.
+      expectDeviceSession()
+      const mon = makeMonitor()
+      const polled = mon.pollNow()
+      await flush()
+      expect(fetchMock).not.toHaveBeenCalled()
+      storeDeviceSession('ds-1')
+      await polled
+      expect(fetchMock.mock.calls[0]![1].headers['x-agentos-device-session']).toBe('ds-1')
+      storeDeviceSession(null)
+    })
+
+    it('asks without a session when none came in five seconds', async () => {
+      expectDeviceSession()
+      const mon = makeMonitor()
+      const polled = mon.pollNow()
+      await vi.advanceTimersByTimeAsync(4999)
+      expect(fetchMock).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      await polled
+      expect(fetchMock.mock.calls[0]![1].headers['x-agentos-device-session']).toBeUndefined()
+      storeDeviceSession(null)
     })
   })
 })

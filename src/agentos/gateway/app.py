@@ -724,7 +724,9 @@ def create_gateway_app(
             config=config,
             control_ui_base_path=config.control_ui.base_path,
         ),
-        Middleware(SecurityHeadersMiddleware, path_prefix=config.control_ui.base_path),
+        Middleware(
+            SecurityHeadersMiddleware, path_prefix=config.control_ui.base_path, config=config
+        ),
         Middleware(
             AuthMiddleware,
             config=config,

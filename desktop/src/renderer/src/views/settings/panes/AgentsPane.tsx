@@ -12,6 +12,7 @@ import { agentDisplay, agentToForm, type AgentForm, type RawAgent } from '@/view
 import { sessionPath } from '~/components/sidebar/SessionRow'
 import { Button } from '~/components/ui/button'
 import { t, type MessageKey } from '~/i18n'
+import { useDeviceAccess } from '~/stores/device-access'
 import { useSettings } from '~/stores/settings'
 import { useUi } from '~/stores/ui'
 import {
@@ -61,7 +62,9 @@ export function AgentsPane() {
   const unproved = useOperatorStanding((s) => s.known && !s.proved)
   // A gateway that predates the standing only says so by refusing a write.
   const [refused, setRefused] = useState(false)
-  const readOnly = unproved || refused
+  // A connection waiting to be paired is refused everything; say why up front.
+  const pairing = useDeviceAccess((s) => s.enroll)
+  const readOnly = unproved || refused || pairing
   const lockReason = readOnly ? t('settings.agents.readOnly.reason') : null
 
   const [query, setQuery] = useState('')
@@ -221,7 +224,7 @@ export function AgentsPane() {
           <span className="stg-notice__title" data-testid="agents-readonly">
             {t('settings.agents.readOnly.title')}
           </span>
-          {t(`settings.agents.readOnly.${readOnlyAdvice(gateway)}`)}
+          {t(`settings.agents.readOnly.${readOnlyAdvice(gateway, pairing)}`)}
         </Notice>
       ) : null}
 

@@ -15,6 +15,7 @@ vi.mock('@/lib/ws-rpc', () => ({
     disconnect = vi.fn()
     on = onMock
     call = callMock
+    setRequestSigner = vi.fn()
     currentUrl = 'ws://127.0.0.1:18791/ws'
     methods = null
     state = 'connected'

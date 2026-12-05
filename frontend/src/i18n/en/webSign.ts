@@ -1,0 +1,25 @@
+import { defineNamespace } from '../registry'
+
+/** Copy of the sheet that asks a paired browser's passkey to sign one request. */
+export const webSign = defineNamespace('webSign', {
+  title: 'Confirm with your passkey',
+  body: 'This gateway takes this change from a browser only when your passkey signs it. Check what is below: it is exactly what gets signed.',
+  request: 'Request',
+  nothing: 'This request carries no values.',
+  secrets: 'Sent with it, not signed and not shown: {names}',
+  confirm: 'Confirm with passkey',
+  preparing: 'Getting ready…',
+  asking: 'Waiting for the passkey…',
+  cancel: 'Cancel',
+  dismissed: 'The passkey prompt was dismissed. Nothing was sent — tap again to retry.',
+  failed: 'The passkey did not sign. Nothing was sent — tap again to retry.',
+  cancelled: 'Cancelled: nothing was sent.',
+  unsupported: 'This browser cannot use a passkey here, so the change cannot be confirmed.',
+  notPasskey: 'This connection has no passkey to confirm with. Sign in with your passkey again.',
+  busy: 'Another change is waiting for your passkey. Confirm or cancel it first.',
+  noTerms:
+    'The terms of this approval could not be read from the gateway, so it was not signed. Reload and try again.',
+  changed:
+    'The terms changed on the gateway since they were shown here. Nothing was signed: review them again.',
+  exact: 'The exact values being signed',
+} as const)

@@ -226,13 +226,18 @@ describe('bindDeviceGate', () => {
       required: true,
       enroll: true,
       sessionNotSent: false,
+      via: null,
     })
-    rpc.hello({ mode: 'required', enroll: false })
+    rpc.hello({ mode: 'required', enroll: false, via: 'device_session', deviceId: 'abcd' })
     expect(useDeviceGate.getState()).toEqual({
       required: true,
       enroll: false,
       sessionNotSent: false,
+      via: 'device_session',
     })
+    // Anything else the gateway might say is not a way of signing.
+    rpc.hello({ mode: 'required', enroll: false, via: 'proof' })
+    expect(useDeviceGate.getState().via).toBeNull()
     off()
     expect(useDeviceGate.getState()).toEqual(NO_DEVICE_GATE)
   })

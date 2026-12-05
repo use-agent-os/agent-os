@@ -610,25 +610,55 @@ class ErrorHandlingMiddleware(BaseHTTPMiddleware):
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     """Inject security headers (CSP, X-Frame-Options, etc.) on Control UI routes."""
 
-    def __init__(self, app: ASGIApp, path_prefix: str = "/control") -> None:
+    def __init__(
+        self, app: ASGIApp, path_prefix: str = "/control", config: GatewayConfig | None = None
+    ) -> None:
         super().__init__(app)
         self._path_prefix = path_prefix
+        self._config = config
+
+    def _connect_src(self) -> str:
+        """Where the console's scripts may connect.
+
+        Remote gateway profiles are a supported operator feature: the browser
+        may connect to a bootstrap-provided endpoint or the explicit
+        ``agentos.wsUrl`` override. CSP cannot enumerate that user-selected
+        authority ahead of time, so by default the two WebSocket schemes are
+        permitted in addition to same-origin HTTP requests.
+
+        A gateway that asks for paired devices takes signed commands from
+        this console, so the console it serves talks to that gateway only: a
+        script that got into the page has nowhere else to send what it reads.
+        """
+        from agentos.gateway.devices import devices_required, relying_party
+
+        if self._config is None or not devices_required(self._config):
+            return "connect-src 'self' ws: wss:; "
+        rp = relying_party(self._config)
+        own = ""
+        for _scheme, host, port in sorted(rp.origins, key=str) if rp is not None else []:
+            name = f"[{host}]" if ":" in host else host
+            own += f" wss://{name}" if port in (None, 443) else f" wss://{name}:{port}"
+        return f"connect-src 'self'{own}; "
 
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         response: Response = await call_next(request)  # type: ignore[assignment]
         if request.url.path.startswith(self._path_prefix):
-            # Remote gateway profiles are a supported operator feature: the
-            # browser may connect to a bootstrap-provided endpoint or the
-            # explicit ``agentos.wsUrl`` override. CSP cannot enumerate that
-            # user-selected authority ahead of time, so permit only the two
-            # WebSocket schemes in addition to same-origin HTTP requests.
+            # The last four close what ``default-src`` does not cover: a
+            # ``<base>`` that re-points the page's relative URLs, plugins, a
+            # form posted to another site, and the console inside a frame
+            # (where a tap on a passkey prompt could be dressed up).
             response.headers["content-security-policy"] = (
                 "default-src 'self'; "
                 "script-src 'self'; "
                 "style-src 'self' 'unsafe-inline'; "
                 "img-src 'self' data: https://raw.githubusercontent.com; "
-                "connect-src 'self' ws: wss:; "
-                "font-src 'self';"
+                + self._connect_src()
+                + "font-src 'self'; "
+                "base-uri 'none'; "
+                "object-src 'none'; "
+                "form-action 'self'; "
+                "frame-ancestors 'none';"
             )
             response.headers["x-frame-options"] = "DENY"
             response.headers["x-content-type-options"] = "nosniff"
