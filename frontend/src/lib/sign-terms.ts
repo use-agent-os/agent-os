@@ -62,6 +62,28 @@ function ascii(value: string): string {
   )
 }
 
+/**
+ * JSON text in printable ASCII. JSON has already escaped every backslash and
+ * control character, so only what is outside ASCII is left to spell out.
+ */
+const jsonAscii = (json: string): string =>
+  json.replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
+
+/**
+ * Any value as one line of JSON, whole, in printable ASCII: a string keeps
+ * its quotes and escapes, so "5" and 5, "null" and null, or a string with a
+ * line break in it never look like something else.
+ */
+export function printable(value: unknown): string {
+  let json: string | undefined
+  try {
+    json = JSON.stringify(value)
+  } catch {
+    json = undefined
+  }
+  return jsonAscii(json ?? 'null')
+}
+
 /** A term, whole. One longer than `max` marks the request as not describable. */
 const text = (value: unknown, max = 200): string => {
   if (typeof value !== 'string') return ''
@@ -160,13 +182,10 @@ function when(value: unknown): string | null {
 
 /** JSON of a value for one line, ASCII, bounded. */
 function shown(value: unknown, max = 300): string {
-  let json: string
-  try {
-    json = JSON.stringify(value) ?? 'null'
-  } catch {
-    json = '?'
-  }
-  return text(json, max)
+  const json = printable(value)
+  if (json.length <= max) return json
+  cut = true
+  return `${json.slice(0, max)}… (${json.length - max} more)`
 }
 
 /** One sentence for a system prompt, and every term the signature covers. */
@@ -496,6 +515,9 @@ function planLines(kind: string, plan: unknown, wallet: unknown): string[] | nul
       cut = true
       return null
     }
+    // The floor is what the approval is for: one that cannot be read is
+    // not printed as a question mark and signed.
+    if (units(approved.minOutRaw) === null || units(approved.expectedOutRaw) === null) return null
     return [
       `Arrives on chain: ${chain(route.destinationChainId)}`,
       `Arrives as: ${addr(route.tokenOut.address)}`,
@@ -600,7 +622,12 @@ function legLine(leg: Row, index: number, named: boolean): string[] | null {
 
 function describeOrders(canonical: Row): SignTerms | null {
   const legs = canonical.legs
-  if (!Array.isArray(legs) || legs.length === 0 || legs.length > MAX_LEGS) return null
+  if (!Array.isArray(legs) || legs.length === 0) return null
+  if (legs.length > MAX_LEGS) {
+    // Nothing is wrong with it: it is longer than a sheet can show.
+    cut = true
+    return null
+  }
   const rows = legs.filter(isRow)
   if (rows.length !== legs.length) return null
   const leg = rows[0]
@@ -760,8 +787,8 @@ function describeStanding(
 const PLAIN_KEY = /^[A-Za-z_][A-Za-z0-9_-]*$/
 
 /** One more key on a path. A key that is not a plain name is quoted, so it cannot pass for a path. */
-const under = (path: string, key: string): string => {
-  const name = PLAIN_KEY.test(key) ? key : `[${ascii(JSON.stringify(key))}]`
+export const under = (path: string, key: string): string => {
+  const name = PLAIN_KEY.test(key) ? key : `[${jsonAscii(JSON.stringify(key))}]`
   return path && PLAIN_KEY.test(key) ? `${path}.${name}` : `${path}${name}`
 }
 
@@ -777,7 +804,7 @@ function flatten(value: unknown, path: string, out: string[]): void {
   out.push(`${path || '(everything)'} = ${shown(value)}`)
 }
 
-const DEVICES_OFF =
+export const DEVICES_OFF =
   'THIS TURNS OFF PAIRED DEVICES: the gateway token alone is then accepted from any machine.'
 
 const DEVICES_MODE = ['auth', 'devices', 'mode']
@@ -799,6 +826,34 @@ function turnsDevicesOff(segments: string[], value: unknown, merge: boolean): bo
     at = at[key]
   }
   return at !== 'required'
+}
+
+/**
+ * Whether a config write, in any shape the gateway takes, turns paired
+ * devices off. For a surface that shows a request it has no words for value
+ * by value: this one consequence is said in words whatever else is shown.
+ */
+export function configTurnsDevicesOff(method: string, params: Record<string, unknown>): boolean {
+  if (method === 'config.set') {
+    return (
+      typeof params.path === 'string' &&
+      turnsDevicesOff(params.path.split('.'), params.value, false)
+    )
+  }
+  if (method === 'config.patch') {
+    const { patch, patches } = params
+    return (
+      (isRow(patch) && Object.keys(patch).length > 0 && turnsDevicesOff([], patch, true)) ||
+      (isRow(patches) &&
+        Object.entries(patches).some(([path, value]) =>
+          turnsDevicesOff(path.split('.'), value, false),
+        ))
+    )
+  }
+  if (method === 'config.apply') {
+    return isRow(params.config) && turnsDevicesOff([], params.config, false)
+  }
+  return false
 }
 
 /**
@@ -990,6 +1045,8 @@ export type TermsRefusal = 'invalid' | 'mismatch' | 'unsupported'
 
 export type DescribedRequest = ({ ok: true } & SignTerms) | { ok: false; reason: TermsRefusal }
 
+const YAML_PARAMS = ['config_yaml', 'baseline_yaml'] as const
+
 /**
  * The terms of one request, or why it has none.
  *
@@ -1010,6 +1067,12 @@ export function describeRequest(
   cut = false
   for (const name of SECRET_PARAM_NAMES) {
     if (Object.hasOwn(params, name)) return { ok: false, reason: 'invalid' }
+  }
+  // YAML text is one long string to whoever reads the sheet, and what it
+  // turns off is not said: the gateway takes no signed YAML, so none is
+  // signed. A console reads the text first (`config.parse`).
+  if (method === 'config.apply' && YAML_PARAMS.some((name) => Object.hasOwn(params, name))) {
+    return { ok: false, reason: 'invalid' }
   }
   const approval = Object.hasOwn(APPROVALS, method) ? APPROVALS[method] : undefined
   let terms: SignTerms | null

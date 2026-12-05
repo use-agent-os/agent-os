@@ -256,9 +256,9 @@ also set `[tls] certfile` and `keyfile`.
 
 > Pair your machines **before** you turn it on. A browser pairs with a passkey
 > and needs the console served over https at `[gateway] public_origin`; see
-> [Pairing a browser](#pairing-a-browser). From a browser, the calls that need
-> a [signed request](#signed-requests) are refused for now: a phone can read,
-> chat and steer running work, but cannot approve an order or save settings.
+> [Pairing a browser](#pairing-a-browser). From a browser, every call that
+> spends, reveals or reconfigures is a [signed request](#signed-requests): the
+> console shows what is being signed and asks the passkey each time.
 
 ```toml
 [auth.devices]
@@ -503,13 +503,40 @@ approving, resuming or changing a DCA mandate, approving or resuming a trigger
 or a bracket, exporting a wallet key, and turning `[auth.devices] mode` back
 to `off`. Unsigned, these are refused with `device.signature_required`.
 
-A paired browser is asked for more: every trading and wallet write, and every
-change to settings, secrets, agents, skills and schedules. Passkey-signed
-requests are not accepted yet, so from a browser these calls are refused with
-the same code; use the desktop app or the CLI for them.
+A paired browser is asked for more: every trading and wallet write, every
+change to settings, secrets, agents, skills, schedules, MCP servers and
+channels, and every answer to a tool approval. Reading, chatting, and the safe
+direction (reject, pause, stop, lock the vault, revoke a device) need no
+signature.
 
-The same holds over HTTP, with one rule for permission modes: a browser
-session never runs above the mode you configured (`[permissions] mode`)
+The console signs these with the passkey. When the gateway asks, a sheet
+says what the request does in words (the same wording the desktop app's
+confirmation uses: the order's sides, amounts and wallet, a mandate's
+schedule, which key is exported) and, under it, every value being signed as
+plain text. **Confirm with passkey** then asks Face ID, Touch ID or the
+screen lock. That is one prompt per request, saving a settings page included.
+What is signed is exactly what the sheet lists; a vault password travels
+beside the signature and is never part of it. Dismissing the prompt signs
+nothing and sends nothing, and the sheet can be tapped again.
+
+An approval is held to its terms. Before the sheet opens the console reads
+the order, mandate, trigger or bracket again from the gateway, checks that
+the terms hash to the approval digest, and signs that digest with the
+request. Terms that changed since the card was drawn, or that cannot be read
+back, are not signed: the sheet does not open and the console says why.
+
+The trading and wallet actions the web console does not have at all are not
+there to sign either.
+
+A passkey's signature says that you, on your device, confirmed the request
+the page showed. It does not make the page itself trustworthy: a script
+injected into the console could show one thing and ask you to sign another.
+The console's Content-Security-Policy allows scripts from the gateway only,
+cannot be framed, and on a gateway that requires devices connects to that
+gateway only. To have every agent trade wait for you, set
+`[trading] approval_threshold_usd = 0`.
+
+Permission modes follow one rule: a browser session never runs above the mode you configured (`[permissions] mode`)
 unless it signs, and at or below it the choice is its own. On a gateway set
 to Auto it can pick Ask, for a chat (`POST /api/elevated-mode`) or for one
 message (the `permissionMode` hint on `chat.send`); asking for Bypass
@@ -579,6 +606,10 @@ your yes.
    `$0.01`.
    A config write lists every setting it changes, in either shape the
    gateway takes, and says so in capitals when it turns paired devices off.
+   A config sent as YAML text is never signed, and the gateway refuses a
+   signed `config.apply` that carries one: a console reads the text with
+   `config.parse` (a read; it changes nothing) and signs the settings.
+   A bridge whose least amount is not written as a whole number is refused.
    Cancel is the default button.
 2. Then Touch ID, with a one-sentence summary.
 

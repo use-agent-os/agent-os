@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { toast } from 'sonner'
 import { bindGatewaySocket } from '@/lib/api-origin'
 import { expectDeviceSession, storeDeviceSession } from '@/lib/credentials'
+import { NO_DEVICE_GATE, useDeviceGate } from '@/lib/device-gate'
 import {
   ApprovalMonitor,
   ELEVATED_MODE_KEY,
@@ -180,6 +181,40 @@ describe('approval-monitor service', () => {
         // Nothing went over HTTP, so B's token reached no other origin.
         expect(fetchMock).not.toHaveBeenCalled()
       } finally {
+        unbind()
+      }
+    })
+
+    it('answers over the socket from a paired browser, whose answers are signed requests', async () => {
+      const calls: Array<[string, Record<string, unknown> | undefined]> = []
+      const rpc = {
+        ...fakeRpc('connecting'),
+        currentUrl: `ws://${location.host}/ws`,
+        async call<T>(method: string, params?: Record<string, unknown>): Promise<T> {
+          calls.push([method, params])
+          if (method === 'approval.list') {
+            return { pending: [{ id: 'c1', namespace: 'exec' }], mode: 'prompt' } as T
+          }
+          return {} as T
+        },
+      }
+      const unbind = bindGatewaySocket(rpc)
+      useDeviceGate.setState({ required: true, enroll: false, via: 'device_session' })
+      try {
+        const mon = makeMonitor()
+        mon.start(rpc)
+        rpc.setState('connected')
+        await flush()
+        // The page's own gateway, reachable over HTTP, and still the socket:
+        // the HTTP approval routes carry no signature.
+        await mon.resolve({ id: 'c1', namespace: 'exec' }, 'once')
+        expect(calls).toContainEqual([
+          'exec.approval.resolve',
+          { id: 'c1', approved: true, allowAlways: false, rememberIntent: false },
+        ])
+        expect(fetchMock).not.toHaveBeenCalled()
+      } finally {
+        useDeviceGate.setState({ ...NO_DEVICE_GATE })
         unbind()
       }
     })

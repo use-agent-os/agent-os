@@ -2,6 +2,7 @@ import { Menu, Plus } from 'lucide-react'
 import { lazy, Suspense, useCallback, useEffect, useRef } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router'
 import { pendingGatewayUrlRequest } from '@/lib/credentials'
+import { useSignPrompt } from '@/lib/sign-prompt'
 import { t } from '@/i18n'
 import '@/i18n/en/webShell'
 import { listenForPushNavigation } from '@/services/web-push-navigation'
@@ -36,6 +37,9 @@ const SetupPrompt = lazy(async () => ({ default: (await import('./SetupPrompt'))
 // Rare screens: only fetched when a tab actually needs them.
 const ConnectScreen = lazy(async () => ({
   default: (await import('./ConnectScreen')).ConnectScreen,
+}))
+const SignRequestSheet = lazy(async () => ({
+  default: (await import('./SignRequestSheet')).SignRequestSheet,
 }))
 const DeviceScreen = lazy(async () => ({
   default: (await import('./DeviceScreen')).DeviceScreen,
@@ -83,7 +87,23 @@ export function Shell() {
       </>
     )
   }
-  return <Workspace />
+  return (
+    <>
+      <Workspace />
+      <SignRequestHost />
+    </>
+  )
+}
+
+/** The passkey confirmation sheet, loaded when a request first waits for one. */
+function SignRequestHost() {
+  const waiting = useSignPrompt((s) => s.prompt !== null)
+  if (!waiting) return null
+  return (
+    <Suspense fallback={null}>
+      <SignRequestSheet />
+    </Suspense>
+  )
 }
 
 function Workspace() {

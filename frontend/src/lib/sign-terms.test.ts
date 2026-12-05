@@ -68,6 +68,21 @@ describe('sign-terms', () => {
       })
   })
 
+  it('never describes a config sent as YAML text, so the sheet never offers one', () => {
+    const off = 'auth:\n  mode: token\n  devices:\n    mode: "off"\n'
+    for (const params of [
+      { config_yaml: off },
+      { config_yaml: off, baseline_yaml: '' },
+      { config: {}, baseline_yaml: off },
+    ])
+      expect(describeRequest('config.apply', params, null)).toEqual({
+        ok: false,
+        reason: 'invalid',
+      })
+    const patch = describeRequest('config.patch', { patches: { 'auth.devices.mode': 'off' } }, null)
+    expect(patch.ok && patch.lines.at(-1)).toContain('THIS TURNS OFF PAIRED DEVICES')
+  })
+
   it('has no words for a method it does not know', () => {
     expect(describeRequest('cron.remove', { id: 'job_1' }, null)).toEqual({
       ok: false,

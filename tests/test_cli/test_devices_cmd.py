@@ -306,7 +306,13 @@ async def test_the_client_signs_the_challenge_and_takes_a_session(
         await client.connect(url, token=_TOKEN)
         try:
             assert client.operator_proved is True
-            assert client.devices == {"mode": "required", "epoch": 0, "enroll": False}
+            assert client.devices == {
+                "mode": "required",
+                "epoch": 0,
+                "enroll": False,
+                "via": "device",
+                "deviceId": device.device_id,
+            }
             headers = await client.device_session_headers()
             session = headers["x-agentos-device-session"]
             found = registry.resolve_session(session)

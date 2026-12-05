@@ -174,6 +174,31 @@ describe('describeSignRequest', () => {
     expect(batch.lines).toContain(`   Arrives as: ${OTHER}`)
   })
 
+  it('does not approve a bridge whose floor it cannot read', () => {
+    const refused = (approved: unknown) =>
+      describeSignRequest(
+        ordersRequest([{ ...SWAP, kind: 'bridge', plan: { ...BRIDGE_PLAN, approved } }]),
+      )
+    const approved = BRIDGE_PLAN.approved
+    for (const bad of [
+      24650000,
+      null,
+      undefined,
+      '',
+      '24650000.5',
+      '-1',
+      '0x10',
+      ['1'],
+      { a: 1 },
+    ]) {
+      expect(refused({ ...approved, minOutRaw: bad }).ok, `min ${String(bad)}`).toBe(false)
+      expect(refused({ ...approved, expectedOutRaw: bad }).ok, `expected ${String(bad)}`).toBe(
+        false,
+      )
+    }
+    expect(refused(approved).ok).toBe(true)
+  })
+
   it('does not approve a plan it cannot show whole', () => {
     const refused = (leg: unknown, more: unknown[] = []) =>
       describeSignRequest(ordersRequest([...more, leg]))
@@ -261,9 +286,10 @@ describe('describeSignRequest', () => {
       describeSignRequest(
         approval('trading.orders.approve', JSON.stringify({ v: 1, legs }), { orderId: 'ord_1' }),
       )
+    // Too long to show is not "changed since you saw it": nothing is wrong with it.
     expect(refused(Array.from({ length: 9 }, () => SWAP))).toEqual({
       ok: false,
-      reason: 'mismatch',
+      reason: 'unsupported',
     })
     expect(refused([])).toEqual({ ok: false, reason: 'mismatch' })
     expect(refused([SWAP, 'x'])).toEqual({ ok: false, reason: 'mismatch' })
@@ -648,6 +674,28 @@ describe('describeSignRequest', () => {
     expect(config('config.apply', { config: { a: 1 } }).lines[0]).toBe(
       'REPLACE the whole gateway configuration with:',
     )
+  })
+
+  it('never signs a config as YAML text: nobody reads it, and it can turn devices off', () => {
+    const off = 'auth:\n  mode: token\n  devices:\n    mode: "off"\n'
+    for (const params of [
+      { config_yaml: off },
+      { config_yaml: off, baseline_yaml: 'auth:\n  mode: token\n' },
+      { config: { a: 1 }, config_yaml: off },
+      { config: { a: 1 }, baseline_yaml: off },
+      { config_yaml: 'a: 1\n' },
+    ]) {
+      expect(describeSignRequest(input({ method: 'config.apply', params }))).toEqual({
+        ok: false,
+        reason: 'invalid',
+      })
+    }
+    // The same edit as the settings that changed is read, and warned of.
+    const signed = terms(
+      input({ method: 'config.patch', params: { patches: { 'auth.devices.mode': 'off' } } }),
+    )
+    expect(signed.lines).toContain('auth.devices.mode = "off"')
+    expect(signed.lines.at(-1)).toContain('THIS TURNS OFF PAIRED DEVICES')
   })
 
   it('reads a config patch in both shapes the gateway takes, and everything else in it', () => {

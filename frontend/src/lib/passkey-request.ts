@@ -1,0 +1,328 @@
+/**
+ * A request signed by this browser's passkey.
+ *
+ * A gateway that asks for paired devices does not take a browser's session
+ * as a yes for anything that spends, reveals or reconfigures: it answers
+ * `device.signature_required`, and the request has to come back signed
+ * (`gateway/signed_requests.py`). For a passkey the signature is a WebAuthn
+ * assertion whose challenge is the hash of the statement:
+ *
+ *     statement = JSON { gatewayId, deviceId, method, paramsHash, nonce, expiresAt }
+ *     challenge = SHA-256("agentos/device-request/v1\0" + statement)
+ *
+ * The console first shows the user every value the signature covers
+ * (`useSignPrompt`, drawn by `SignRequestSheet`) and asks the passkey only on
+ * their tap. The nonce is fetched when the sheet opens, not on the tap: a
+ * browser may refuse `navigator.credentials` once a network round trip has
+ * come between the two. A dismissed prompt signs nothing, and the next tap
+ * uses a fresh nonce.
+ *
+ * Passwords and keys are never part of what is signed (a hash of them would
+ * be a way to test guesses): they travel beside the signature, in `secrets`.
+ */
+import { t } from '@/i18n'
+import '@/i18n/en/webSign'
+import { b64url, fromB64url } from './device-webauthn'
+import { useSignPrompt, type SignRow } from './sign-prompt'
+import {
+  configTurnsDevicesOff,
+  describeRequest,
+  DEVICES_OFF,
+  isApproval,
+  printable,
+  SECRET_PARAM_NAMES,
+  under,
+} from './sign-terms'
+
+type Call = <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>
+
+const REQUEST_CONTEXT = 'agentos/device-request/v1\0'
+/** A nonce is good for two minutes; a held one is replaced well before that. */
+const NONCE_REFRESH_MS = 90_000
+
+/** Sent beside the signed params, never inside them (`signed_requests.SECRET_PARAMS`). */
+export const SECRET_PARAMS = SECRET_PARAM_NAMES
+
+/** How each approval names its subject, and where its terms are read. */
+const APPROVAL_READS: Readonly<Record<string, { id: string; get: string; key: string }>> = {
+  'trading.orders.approve': { id: 'orderId', get: 'trading.orders.get', key: 'order' },
+  'trading.dca.approve': { id: 'mandateId', get: 'trading.dca.get', key: 'mandate' },
+  'trading.trigger.approve': { id: 'triggerId', get: 'trading.trigger.get', key: 'trigger' },
+  'trading.bracket.approve': { id: 'bracketId', get: 'trading.bracket.get', key: 'bracket' },
+}
+
+const str = (value: unknown): string => (typeof value === 'string' ? value : '')
+
+function held(approval: unknown): { digest: string; canonical: string } | null {
+  const { digest, canonical } = (approval ?? {}) as { digest?: unknown; canonical?: unknown }
+  return str(digest) && str(canonical)
+    ? { digest: str(digest).toLowerCase(), canonical: str(canonical) }
+    : null
+}
+
+/**
+ * The terms one approval agrees to, read from the gateway now: the canonical
+ * text and its digest. The text is checked against the digest here, so what
+ * the sheet shows is what the digest in the signed params covers. A digest
+ * the caller already sent (the one its card showed) must be this one: terms
+ * that changed since the card was drawn are not signed.
+ */
+async function approvalTerms(
+  call: Call,
+  method: string,
+  params: Record<string, unknown>,
+): Promise<{ digest: string; canonical: Record<string, unknown> }> {
+  const spec = APPROVAL_READS[method]
+  if (!spec) throw new Error(t('webSign.noTerms'))
+  const res = await call<Record<string, unknown>>(spec.get, { [spec.id]: params[spec.id] })
+  const subject = (res?.[spec.key] ?? {}) as { approval?: unknown; batchId?: unknown }
+  let read = held(subject.approval)
+  const batchId = str(subject.batchId)
+  if (method === 'trading.orders.approve' && batchId) {
+    // One approve runs every leg: the digest is the batch's.
+    const batch = await call<{ approval?: unknown }>('trading.orders.batch', { batchId })
+    read = held(batch?.approval)
+  }
+  if (!read) throw new Error(t('webSign.noTerms'))
+  const want = str(params.approvalDigest).toLowerCase()
+  if (want && want !== read.digest) throw new Error(t('webSign.changed'))
+  if (hex(await sha256(read.canonical)) !== read.digest) throw new Error(t('webSign.changed'))
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(read.canonical)
+  } catch {
+    throw new Error(t('webSign.noTerms'))
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+    throw new Error(t('webSign.noTerms'))
+  return { digest: read.digest, canonical: parsed as Record<string, unknown> }
+}
+
+/** The user closed the sheet: nothing was signed and nothing was sent. */
+export class SignCancelled extends Error {
+  constructor() {
+    super(t('webSign.cancelled'))
+    this.name = 'SignCancelled'
+  }
+}
+
+/**
+ * Every value in `params`, flattened to `path: value` rows. Two different
+ * params never give the same rows: a value is printed as the JSON it is
+ * (a string in its quotes, with its escapes), in printable ASCII, and a key
+ * that is not a plain name is quoted in brackets, so `{"a.b": 1}` and
+ * `{a: {b: 1}}` read differently and no string can pass for more rows.
+ */
+export function describeParams(params: unknown, path = ''): SignRow[] {
+  if (Array.isArray(params)) {
+    if (params.length === 0) return [{ path, value: '[]' }]
+    return params.flatMap((item, i) => describeParams(item, `${path}[${i}]`))
+  }
+  if (params && typeof params === 'object') {
+    const entries = Object.entries(params as Record<string, unknown>)
+    if (entries.length === 0) return path ? [{ path, value: '{}' }] : []
+    return entries.flatMap(([key, value]) => describeParams(value, under(path, key)))
+  }
+  return [{ path, value: printable(params) }]
+}
+
+async function sha256(data: string): Promise<ArrayBuffer> {
+  return crypto.subtle.digest('SHA-256', new TextEncoder().encode(data))
+}
+
+function hex(data: ArrayBuffer): string {
+  return Array.from(new Uint8Array(data), (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+interface Held {
+  statement: string
+  expiresAt: number
+  options: PublicKeyCredentialRequestOptions
+}
+
+/** A nonce for `method`, and the passkey question that answers it. */
+async function prepare(call: Call, method: string, paramsHash: string): Promise<Held> {
+  const res = await call<Record<string, unknown>>('devices.challenge', { method })
+  const { nonce, expiresAt, gatewayId, deviceId, credentialId, rpId } = res ?? {}
+  if (
+    typeof nonce !== 'string' ||
+    typeof expiresAt !== 'number' ||
+    typeof gatewayId !== 'string' ||
+    typeof deviceId !== 'string'
+  ) {
+    throw new Error(t('webSign.failed'))
+  }
+  if (typeof credentialId !== 'string' || !credentialId || typeof rpId !== 'string' || !rpId) {
+    throw new Error(t('webSign.notPasskey'))
+  }
+  const statement = JSON.stringify({ gatewayId, deviceId, method, paramsHash, nonce, expiresAt })
+  return {
+    statement,
+    expiresAt,
+    options: {
+      challenge: await sha256(REQUEST_CONTEXT + statement),
+      rpId,
+      allowCredentials: [{ type: 'public-key', id: fromB64url(credentialId) }],
+      userVerification: 'required',
+      timeout: 60_000,
+    },
+  }
+}
+
+/**
+ * The signed form of one request, `{ signed: … }`, to send in place of
+ * `params`. Opens the confirmation sheet and resolves once the passkey has
+ * signed. Rejects with `SignCancelled` when the user closes the sheet, and
+ * with an Error that says why when the request cannot be signed at all;
+ * nothing was sent either way.
+ */
+export async function signWithPasskey(
+  method: string,
+  params: Record<string, unknown>,
+  call: Call,
+): Promise<Record<string, unknown>> {
+  if (
+    typeof window === 'undefined' ||
+    window.isSecureContext !== true ||
+    typeof navigator.credentials?.get !== 'function'
+  ) {
+    throw new Error(t('webSign.unsupported'))
+  }
+  // One sheet at a time: a second request waiting behind it would be signed
+  // by a tap meant for the first.
+  if (useSignPrompt.getState().prompt) throw new Error(t('webSign.busy'))
+
+  const body: Record<string, unknown> = { ...params }
+  const secrets: Record<string, unknown> = {}
+  for (const name of SECRET_PARAMS) {
+    if (!Object.hasOwn(body, name)) continue
+    secrets[name] = body[name]
+    delete body[name]
+  }
+  // What the request does, in words. An approval names its terms by a
+  // digest, so they are read from the gateway and held to that digest first;
+  // an approval whose terms cannot be shown is not signed. Any other request
+  // without words of its own is shown value by value.
+  let canonical: Record<string, unknown> | null = null
+  if (isApproval(method)) {
+    const terms = await approvalTerms(call, method, body)
+    body.approvalDigest = terms.digest
+    canonical = terms.canonical
+  }
+  // The text that is signed is fixed here, and everything the sheet shows is
+  // read back from it: not from `params`, which its caller still holds and
+  // could change, and which may hold what JSON drops or rewrites.
+  const signedText = JSON.stringify(body)
+  const signed = JSON.parse(signedText) as Record<string, unknown>
+  const described = describeRequest(method, signed, canonical)
+  if (!described.ok && (isApproval(method) || described.reason === 'invalid')) {
+    throw new Error(t(described.reason === 'mismatch' ? 'webSign.changed' : 'webSign.noTerms'))
+  }
+  // A request with no words of its own is shown value by value. Turning
+  // paired devices off is said in words even then.
+  const lines = described.ok
+    ? described.lines
+    : configTurnsDevicesOff(method, signed)
+      ? [DEVICES_OFF]
+      : null
+  const rows = describeParams(signed)
+  // Checked again: the first check was before the terms were read.
+  if (useSignPrompt.getState().prompt) throw new Error(t('webSign.busy'))
+  const paramsHash = hex(await sha256(signedText))
+
+  return new Promise((resolve, reject) => {
+    let held: Held | null = null
+    let closed = false
+    const patch = (
+      change: Partial<NonNullable<ReturnType<typeof useSignPrompt.getState>['prompt']>>,
+    ) => useSignPrompt.setState((s) => (s.prompt ? { prompt: { ...s.prompt, ...change } } : s))
+    const finish = (settle: () => void) => {
+      if (closed) return
+      closed = true
+      clearInterval(timer)
+      useSignPrompt.setState({ prompt: null })
+      settle()
+    }
+    /** Fetch a nonce; the one held stays usable until the new one lands. */
+    const load = () => {
+      prepare(call, method, paramsHash).then(
+        (next) => {
+          if (closed) return
+          held = next
+          if (useSignPrompt.getState().prompt?.phase === 'preparing') patch({ phase: 'ready' })
+        },
+        (err: unknown) => {
+          // A refresh that failed while a good nonce is held changes nothing.
+          if (held && held.expiresAt > Date.now()) return
+          finish(() => reject(err instanceof Error ? err : new Error(String(err))))
+        },
+      )
+    }
+    const timer = setInterval(() => {
+      if (useSignPrompt.getState().prompt?.phase !== 'asking') load()
+    }, NONCE_REFRESH_MS)
+
+    const confirm = () => {
+      const now = held
+      if (closed || useSignPrompt.getState().prompt?.phase !== 'ready') return
+      held = null
+      if (!now || now.expiresAt <= Date.now()) {
+        patch({ phase: 'preparing' })
+        load()
+        return
+      }
+      patch({ phase: 'asking', problem: null })
+      let asked: Promise<Credential | null>
+      try {
+        // Called in the tap's own turn: nothing is awaited before it.
+        asked = navigator.credentials.get({ publicKey: now.options })
+      } catch (err) {
+        asked = Promise.reject(err instanceof Error ? err : new Error(String(err)))
+      }
+      asked
+        .then((credential) => {
+          const answer = (credential as PublicKeyCredential | null)?.response as
+            AuthenticatorAssertionResponse | undefined
+          if (!answer?.signature || !answer.authenticatorData || !answer.clientDataJSON) {
+            throw new Error('no assertion')
+          }
+          finish(() =>
+            resolve({
+              signed: {
+                params: signedText,
+                statement: now.statement,
+                signature: b64url(answer.signature),
+                authenticatorData: b64url(answer.authenticatorData),
+                clientDataJSON: b64url(answer.clientDataJSON),
+                ...(Object.keys(secrets).length ? { secrets } : {}),
+              },
+            }),
+          )
+        })
+        .catch((err: unknown) => {
+          if (closed) return
+          const name = (err as { name?: unknown } | null)?.name
+          // The nonce went into the prompt that failed: take a new one.
+          patch({
+            phase: 'preparing',
+            problem: name === 'NotAllowedError' || name === 'AbortError' ? 'dismissed' : 'failed',
+          })
+          load()
+        })
+    }
+
+    useSignPrompt.setState({
+      prompt: {
+        method,
+        lines,
+        rows,
+        secrets: Object.keys(secrets),
+        phase: 'preparing',
+        problem: null,
+        confirm,
+        cancel: () => finish(() => reject(new SignCancelled())),
+      },
+    })
+    load()
+  })
+}

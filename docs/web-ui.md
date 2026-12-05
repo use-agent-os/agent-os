@@ -746,7 +746,14 @@ describe is still editable, typed from its value. Each row is labelled with its
 dotted config path, the schema title beside it, and a filter box narrows the
 rows. Optional values offer a **Default** choice (booleans and enums) or are
 unset when emptied (text). A JSON value that does not parse is marked and
-blocks Save. The YAML view applies the whole document with `config.apply`; its
+blocks Save. The YAML view applies the whole document with `config.apply`. On a
+paired device, whose writes are signed, it instead has the gateway read the
+text (`config.parse`, which changes nothing) and signs a `config.patch` of only
+the settings that differ from what was loaded, so the confirmation lists each
+one; a removed key is sent as its whole enclosing section, and an edit that
+removes a top-level section is refused there. There the YAML view takes no
+anchors or aliases (`&name`, `*name`, `<<: *name`): write the value out. The
+gateway takes no signed YAML text. Its
 draft is kept when the configuration changes underneath it, with a notice. It
 cannot be applied while form edits are pending, and the form is read-only while
 a YAML draft is pending. **Reload** loads the current configuration (disabled
