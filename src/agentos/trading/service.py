@@ -5316,16 +5316,21 @@ class TradingService:
         * ``order_approval``: :meth:`approve` claimed this leg and
           :meth:`_check_approval_binding` found the row unchanged.
         * ``mandate_approval``: one of the engine's own loops made the leg for
-          a mandate or trigger that carries an approval (``approved_at``); its
-          seal was checked where the loop read it.
+          a mandate or trigger that carries an approval (``approved_at``)
+          under a seal that still holds. The seal is checked again here, at
+          the signature: the loop checked it before the quote, the token
+          lookups and the wait for the wallet's lock. The leg must also be
+          the mandate's or trigger's own: same wallet, same chain.
         * ``agent_policy``: an agent's order the guardrails let through
           without parking (under the threshold, inside the cap).
         * ``operator_session``: the operator's own order, placed on a
           connection that proved the operator.
 
-        An ``approved`` row with no held approval, a leg naming a mandate or
-        trigger that was never approved, and a row whose initiator is neither
-        the agent nor the operator have no authority and are not signed.
+        An ``approved`` row with no held approval, a parked row
+        (``awaiting_approval``) nobody approved, a leg naming a mandate or
+        trigger that was never approved or whose seal no longer holds, and a
+        row whose initiator is neither the agent nor the operator have no
+        authority and are not signed.
         """
         order_id = str(row.get("order_id") or "")
         bound = self._approval_bindings.get(order_id)
@@ -5342,18 +5347,42 @@ class TradingService:
                 f"order {order_id} is marked approved but no approval of it is held; "
                 "it is not signed",
             )
+        if str(row.get("status")) == "awaiting_approval":
+            # Parked for a decision nobody has made: whoever placed it, the
+            # guardrails did not let it through and no approval is held.
+            raise TradingError(
+                "trading.no_signing_authority",
+                f"order {order_id} is waiting for an approval nobody gave; it is not signed",
+            )
         mandate_id, trigger_id = row.get("mandate_id"), row.get("trigger_id")
         if mandate_id or trigger_id:
-            standing = (
-                self.ledger.get_mandate(str(mandate_id))
-                if mandate_id
-                else self.ledger.get_trigger(str(trigger_id))
-            )
+            kind = "mandate" if mandate_id else "trigger"
+            ident = str(mandate_id or trigger_id)
+            standing, verdict = self._check_sealed(kind, ident)
             if standing is None or standing.get("approved_at") is None:
                 raise TradingError(
                     "trading.no_signing_authority",
-                    f"order {order_id} names {mandate_id or trigger_id}, which was never "
-                    "approved; it is not signed",
+                    f"order {order_id} names {ident}, which was never approved; it is not signed",
+                )
+            if verdict is None:
+                raise TradingError("wallet.locked", "Wallet vault is locked")
+            if verdict != "ok":
+                # No alert from here: the loop that owns the mandate or
+                # trigger raises it, and stops it, at its next tick.
+                raise TradingError(
+                    "trading.no_signing_authority",
+                    f"order {order_id} names {ident}, whose approval no longer holds "
+                    "(it was changed since it was sealed); it is not signed",
+                    details={"kind": kind, "id": ident, "verdict": verdict},
+                )
+            same_wallet = (
+                str(row.get("wallet") or "").lower() == str(standing.get("wallet") or "").lower()
+            )
+            if not same_wallet or row.get("chain_id") != standing.get("chain_id"):
+                raise TradingError(
+                    "trading.no_signing_authority",
+                    f"order {order_id} is not {ident}'s own (another wallet or chain); "
+                    "it is not signed",
                 )
             return "mandate_approval"
         initiator = str(row.get("initiator") or "")
@@ -5379,6 +5408,12 @@ class TradingService:
         being executed; *standing* names the authority of the one signature
         that has no order (``unwrap``, the operator's own RPC).
         """
+        if row is not None and standing is not None:
+            # An order's authority is derived, never handed in beside it.
+            raise TradingError(
+                "trading.no_signing_authority",
+                "an order's signing authority cannot be given by its caller",
+            )
         authority = standing if row is None else self._signing_authority(row)
         if authority is None:
             raise TradingError("trading.no_signing_authority", "nothing authorises this signature")

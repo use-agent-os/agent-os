@@ -331,8 +331,11 @@ Trading** pane has a *Test key* button (`trading.probe`).
   someone's authority stands behind: your approval of that order, your
   approval of the mandate or trigger that made it, the agent's guardrail
   policy (an agent order under the threshold and inside the cap), or your
-  own order. An order marked approved with no approval held, a leg naming a
-  mandate or trigger that was never approved, and a row from no one are
+  own order. An order marked approved with no approval held, an order
+  parked for an approval nobody gave, a leg naming a mandate or trigger that
+  was never approved or whose seal no longer holds (checked again at the
+  signature, not only when the schedule read it), a leg on another wallet or
+  chain than the mandate or trigger it names, and a row from no one are
   refused (`trading.approval_changed`, `trading.no_signing_authority`) and
   not signed.
 - Removing a wallet stops every DCA mandate, trigger and bracket bound to it
