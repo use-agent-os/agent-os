@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import math
 import re
@@ -470,6 +471,10 @@ class _ApprovalBinding:
     digest: str
     tx: dict[str, Any] | None
     verified: bool = False
+
+
+#: On whose word a signature is made (``TradingService._signing_authority``).
+SigningAuthority = Literal["order_approval", "mandate_approval", "agent_policy", "operator_session"]
 
 
 @dataclass
@@ -1596,7 +1601,7 @@ class TradingService:
                     "trading.insufficient_balance",
                     f"{record.label} holds {format_amount(balance, meta.decimals)} WETH",
                 )
-            key = self.vault.private_key(record.address)
+            key = self._signing_key(record, None, standing="operator_session")
             tx = {
                 "to": checksum_address(weth),
                 "from": record.address,
@@ -3139,8 +3144,10 @@ class TradingService:
         """
         batch_id = row.get("batch_id")
         if not batch_id:
+            canonical = binding.approval_canonical([row])
             return {
-                "digest": binding.approval_digest([row]),
+                "digest": hashlib.sha256(canonical.encode("ascii")).hexdigest(),
+                "canonical": canonical,
                 "batchId": None,
                 "orderIds": [str(row["order_id"])],
                 "legCount": 1,
@@ -3156,8 +3163,10 @@ class TradingService:
             return None
         token = self._token_dict(int(legs[0]["chain_id"]), str(legs[0]["token_in"])) or {}
         decimals = int(token.get("decimals", 18))
+        canonical = binding.approval_canonical(legs)
         return {
-            "digest": binding.approval_digest(legs),
+            "digest": hashlib.sha256(canonical.encode("ascii")).hexdigest(),
+            "canonical": canonical,
             **self._batch_totals(legs),
             "legs": [
                 {
@@ -4161,7 +4170,7 @@ class TradingService:
         order_id = str(row["order_id"])
         chain = CHAINS[int(row["chain_id"])]
         record = self.vault.get(str(row["wallet"]))
-        key = self.vault.private_key(record.address)
+        key = self._signing_key(record, row)
         plan = self._lp_plan(row)
         plan.pop("settlement", None)
         evm = self.evm(chain)
@@ -5304,6 +5313,122 @@ class TradingService:
             return
         await self._execute(row["order_id"], quote, wait=wait)
 
+    def _signing_authority(self, row: dict[str, Any]) -> SigningAuthority:
+        """On whose word the key may sign for *row*; raises when on no one's.
+
+        Decided from what the engine itself holds, never from a parameter:
+
+        * ``order_approval``: :meth:`approve` claimed this leg and
+          :meth:`_check_approval_binding` found the row unchanged.
+        * ``mandate_approval``: one of the engine's own loops made the leg for
+          a mandate or trigger that carries an approval (``approved_at``)
+          under a seal that still holds. The seal is checked again here, at
+          the signature: the loop checked it before the quote, the token
+          lookups and the wait for the wallet's lock. The leg must also be
+          the mandate's or trigger's own: same wallet, same chain.
+        * ``agent_policy``: an agent's order the guardrails let through
+          without parking (under the threshold, inside the cap).
+        * ``operator_session``: the operator's own order, placed on a
+          connection that proved the operator.
+
+        An ``approved`` row with no held approval, a parked row
+        (``awaiting_approval``) nobody approved, a leg naming a mandate or
+        trigger that was never approved or whose seal no longer holds, and a
+        row whose initiator is neither the agent nor the operator have no
+        authority and are not signed.
+        """
+        order_id = str(row.get("order_id") or "")
+        bound = self._approval_bindings.get(order_id)
+        if bound is not None:
+            if not bound.verified:
+                raise TradingError(
+                    "trading.approval_changed",
+                    f"order {order_id} reached the signer without its approval being checked",
+                )
+            return "order_approval"
+        if str(row.get("status")) == "approved":
+            raise TradingError(
+                "trading.approval_changed",
+                f"order {order_id} is marked approved but no approval of it is held; "
+                "it is not signed",
+            )
+        if str(row.get("status")) == "awaiting_approval":
+            # Parked for a decision nobody has made: whoever placed it, the
+            # guardrails did not let it through and no approval is held.
+            raise TradingError(
+                "trading.no_signing_authority",
+                f"order {order_id} is waiting for an approval nobody gave; it is not signed",
+            )
+        mandate_id, trigger_id = row.get("mandate_id"), row.get("trigger_id")
+        if mandate_id or trigger_id:
+            kind = "mandate" if mandate_id else "trigger"
+            ident = str(mandate_id or trigger_id)
+            standing, verdict = self._check_sealed(kind, ident)
+            if standing is None or standing.get("approved_at") is None:
+                raise TradingError(
+                    "trading.no_signing_authority",
+                    f"order {order_id} names {ident}, which was never approved; it is not signed",
+                )
+            if verdict is None:
+                raise TradingError("wallet.locked", "Wallet vault is locked")
+            if verdict != "ok":
+                # No alert from here: the loop that owns the mandate or
+                # trigger raises it, and stops it, at its next tick.
+                raise TradingError(
+                    "trading.no_signing_authority",
+                    f"order {order_id} names {ident}, whose approval no longer holds "
+                    "(it was changed since it was sealed); it is not signed",
+                    details={"kind": kind, "id": ident, "verdict": verdict},
+                )
+            same_wallet = (
+                str(row.get("wallet") or "").lower() == str(standing.get("wallet") or "").lower()
+            )
+            if not same_wallet or row.get("chain_id") != standing.get("chain_id"):
+                raise TradingError(
+                    "trading.no_signing_authority",
+                    f"order {order_id} is not {ident}'s own (another wallet or chain); "
+                    "it is not signed",
+                )
+            return "mandate_approval"
+        initiator = str(row.get("initiator") or "")
+        if initiator == "agent":
+            return "agent_policy"
+        if initiator == "manual":
+            return "operator_session"
+        raise TradingError(
+            "trading.no_signing_authority",
+            f"order {order_id} has no one's authority behind it; it is not signed",
+        )
+
+    def _signing_key(
+        self,
+        record: WalletRecord,
+        row: dict[str, Any] | None,
+        *,
+        standing: SigningAuthority | None = None,
+    ) -> bytes:
+        """The wallet's key, for a signature someone's authority stands behind.
+
+        The only place the engine reads a private key. *row* is the order
+        being executed; *standing* names the authority of the one signature
+        that has no order (``unwrap``, the operator's own RPC).
+        """
+        if row is not None and standing is not None:
+            # An order's authority is derived, never handed in beside it.
+            raise TradingError(
+                "trading.no_signing_authority",
+                "an order's signing authority cannot be given by its caller",
+            )
+        authority = standing if row is None else self._signing_authority(row)
+        if authority is None:
+            raise TradingError("trading.no_signing_authority", "nothing authorises this signature")
+        log.debug(
+            "trading.signing_authority",
+            authority=authority,
+            order=None if row is None else row.get("order_id"),
+        )
+        return self.vault.private_key(record.address)
+
     def _check_approval_binding(self, order_id: str, row: dict[str, Any]) -> None:
         """The row about to be executed is the one its operator approved, unchanged.
 
@@ -5381,7 +5506,7 @@ class TradingService:
         meta_in = await self.token_meta(chain, str(row["token_in"]))
         meta_out = await self.token_meta(chain, str(row["token_out"]))
         amount_raw = int(row["amount_raw"])
-        key = self.vault.private_key(record.address)
+        key = self._signing_key(record, row)
         evm = self.evm(chain)
         provider = self.provider(str(row.get("provider") or ""))
         origin = _origin(str(row["initiator"]))
@@ -5581,7 +5706,7 @@ class TradingService:
         meta = await self.token_meta(chain, str(row["token_in"]))
         amount_raw = int(row["amount_raw"])
         recipient = checksum_address(str(row["recipient"]))
-        key = self.vault.private_key(record.address)
+        key = self._signing_key(record, row)
         evm = self.evm(chain)
         for token in {NATIVE_ADDRESS, meta.address}:
             await self.syncer.ensure_opening(record, chain, token, evm)
@@ -5669,7 +5794,7 @@ class TradingService:
         order_id = str(row["order_id"])
         chain = CHAINS[int(row["chain_id"])]
         record = self.vault.get(str(row["wallet"]))
-        key = self.vault.private_key(record.address)
+        key = self._signing_key(record, row)
         plan = self._bridge_plan(row)
         route = self._bridge_route_of(plan)
         meta_in = await self.token_meta(chain, str(row["token_in"]))
@@ -6179,7 +6304,7 @@ class TradingService:
         record = self.vault.get(str(row["wallet"]))
         meta = await self.token_meta(chain, str(row["token_in"]))
         spender = str(row["recipient"])
-        key = self.vault.private_key(record.address)
+        key = self._signing_key(record, row)
         evm = self.evm(chain)
         async with self._wallet_lock(record.key):
             tx = {
@@ -7474,7 +7599,11 @@ class TradingService:
         """``approval`` of a proposed mandate, trigger or bracket; ``None`` once decided."""
         if any(row.get("status") != "awaiting_approval" for row in rows):
             return None
-        return {"digest": binding.standing_digest(kind, rows)}
+        canonical = binding.standing_canonical(kind, rows)
+        return {
+            "digest": hashlib.sha256(canonical.encode("ascii")).hexdigest(),
+            "canonical": canonical,
+        }
 
     @staticmethod
     def _check_standing_digest(

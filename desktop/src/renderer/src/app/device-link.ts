@@ -3,6 +3,7 @@ import type { HandshakeAuthProvider, WsRpcClient } from '@/lib/ws-rpc'
 import type { DeviceConnectRefusal } from '@shared/device'
 import type { DesktopApi } from '@shared/ipc'
 import { desktopApi } from '~/lib/desktop-api'
+import { deviceRequestSigner } from '~/lib/signed-request'
 import { type DeviceHold, NO_DEVICE_ACCESS, useDeviceAccess } from '~/stores/device-access'
 
 /** A device session lasts 12 h idle; a long-lived connection takes a new one well inside that. */
@@ -140,6 +141,8 @@ export function bindDeviceLink(rpc: WsRpcClient): () => void {
   }
 
   rpc.setHandshakeAuth(provider)
+  // What the gateway refuses unsigned from a device is signed in main and sent again.
+  rpc.setRequestSigner(deviceRequestSigner)
   const offHello = rpc.on('_hello', onHello)
   const offState = rpc.on('_state', onState)
   return () => {
@@ -148,6 +151,7 @@ export function bindDeviceLink(rpc: WsRpcClient): () => void {
     offState()
     stopRefresh()
     rpc.setHandshakeAuth(null)
+    rpc.setRequestSigner(null)
     storeDeviceSession(null)
     useDeviceAccess.setState({ ...NO_DEVICE_ACCESS })
   }

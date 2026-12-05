@@ -4,7 +4,8 @@ Every RPC method is in exactly one class per kind of device connection:
 
 * ``session``: the device's proof at connect is enough.
 * ``signed``: each request must carry the device's signature over the request
-  itself. Nothing checks one yet, so a ``signed`` method is refused.
+  itself (``gateway.signed_requests``); the dispatcher checks it before the
+  handler runs.
 * ``refused``: never, from this kind of connection.
 
 The tables name every method. There are no wildcards and no defaults: a
@@ -107,7 +108,9 @@ _DEVICE_SESSION: frozenset[str] = frozenset(
         "cron.subscribe",
         "cron.unsubscribe",
         "cron.update",
+        "devices.challenge",
         "devices.list",
+        "devices.revoke",
         "devices.session.create",
         "diagnostics.set",
         "diagnostics.status",
@@ -269,30 +272,25 @@ _DEVICE_SESSION: frozenset[str] = frozenset(
         "tools.search_provider",
         "trading.allowances.list",
         "trading.allowances.revoke",
-        "trading.bracket.approve",
         "trading.bracket.create",
         "trading.bracket.fire",
         "trading.bracket.get",
         "trading.bracket.list",
         "trading.bracket.pause",
         "trading.bracket.reject",
-        "trading.bracket.resume",
         "trading.bracket.stop",
         "trading.bridge.create",
         "trading.bridge.quote",
         "trading.bridge.routes",
         "trading.bridge.status",
         "trading.chart",
-        "trading.dca.approve",
         "trading.dca.create",
         "trading.dca.get",
         "trading.dca.list",
         "trading.dca.pause",
         "trading.dca.reject",
-        "trading.dca.resume",
         "trading.dca.run",
         "trading.dca.stop",
-        "trading.dca.update",
         "trading.decode",
         "trading.history",
         "trading.limits",
@@ -307,7 +305,6 @@ _DEVICE_SESSION: frozenset[str] = frozenset(
         "trading.lp.remove",
         "trading.markets",
         "trading.network",
-        "trading.orders.approve",
         "trading.orders.batch",
         "trading.orders.get",
         "trading.orders.list",
@@ -323,14 +320,12 @@ _DEVICE_SESSION: frozenset[str] = frozenset(
         "trading.tokens.hide",
         "trading.tokens.resolve",
         "trading.tokens.search",
-        "trading.trigger.approve",
         "trading.trigger.create",
         "trading.trigger.fire",
         "trading.trigger.get",
         "trading.trigger.list",
         "trading.trigger.pause",
         "trading.trigger.reject",
-        "trading.trigger.resume",
         "trading.trigger.stop",
         "trading.unwrap",
         "updates.apply",
@@ -345,8 +340,6 @@ _DEVICE_SESSION: frozenset[str] = frozenset(
         "wallet.changePassword",
         "wallet.create",
         "wallet.createBatch",
-        "wallet.export",
-        "wallet.exportBatch",
         "wallet.import",
         "wallet.importBatch",
         "wallet.list",
@@ -366,10 +359,31 @@ _DEVICE_SESSION: frozenset[str] = frozenset(
     }
 )
 
-#: What a ``device`` connection may call only with a signed request: changing
-#: who the paired devices are. Until requests can be signed these are refused
-#: to a device, and done on the gateway's own machine.
-_DEVICE_SIGNED: frozenset[str] = frozenset({"devices.pair.mint", "devices.revoke"})
+#: Each request must carry the device's signature (``gateway.signed_requests``).
+#: These are the commands that release money or a key, or widen who may ask:
+#: approving a parked order or a proposed standing order, resuming or
+#: re-terming one that is running, exporting a private key, and pairing
+#: another device. The safe direction never needs a signature: reject,
+#: pause, stop, ``wallet.lock`` and revoking a device are ``session``, so a
+#: connection someone else got hold of can only interrupt.
+#:
+#: Orders typed at the desk (``trading.swap`` and the like) are ``session``
+#: here: the connection was proved by a key the window cannot reach.
+_DEVICE_SIGNED: frozenset[str] = frozenset(
+    {
+        "devices.pair.mint",
+        "trading.bracket.approve",
+        "trading.bracket.resume",
+        "trading.dca.approve",
+        "trading.dca.resume",
+        "trading.dca.update",
+        "trading.orders.approve",
+        "trading.trigger.approve",
+        "trading.trigger.resume",
+        "wallet.export",
+        "wallet.exportBatch",
+    }
+)
 
 #: Never from a device: it is paired already.
 _DEVICE_REFUSED: frozenset[str] = frozenset({"devices.enroll.complete"})
@@ -386,18 +400,30 @@ DEVICE_METHOD_CLASSES: dict[str, dict[str, MethodClass]] = {
 DEVICE_VIAS: frozenset[str] = frozenset({"device", "device_session"})
 
 
-def device_refusal(method: str, operator_via: str | None) -> str | None:
-    """Why *method* is refused to this connection, or ``None`` when it is not.
+def device_method_class(method: str, operator_via: str | None) -> MethodClass | None:
+    """The class of *method* for a paired device's connection.
 
-    Connections that are not a paired device's are never refused here.
+    ``None`` when the method is in no table for that kind of connection,
+    which the dispatcher treats as refused. Meaningless (and ``None``) for a
+    connection that is not a device's.
     """
     if operator_via not in DEVICE_VIAS:
         return None
-    method_class = DEVICE_METHOD_CLASSES.get(operator_via, {}).get(method)
-    if method_class == "session":
+    return DEVICE_METHOD_CLASSES.get(operator_via, {}).get(method)
+
+
+def device_refusal(method: str, operator_via: str | None) -> str | None:
+    """Why *method* is refused to this connection, or ``None`` when it is not.
+
+    Connections that are not a paired device's are never refused here. A
+    ``signed`` method is not refused either: the dispatcher asks for the
+    signature.
+    """
+    if operator_via not in DEVICE_VIAS:
         return None
-    if method_class == "signed":
-        return f"Method {method} needs a signed request, which this gateway cannot check yet"
+    method_class = device_method_class(method, operator_via)
+    if method_class in ("session", "signed"):
+        return None
     if method_class == "refused":
         return f"Method {method} is not available to a paired device"
     return f"Method {method} is not classified for paired devices"
@@ -428,6 +454,7 @@ __all__ = [
     "DEVICE_VIAS",
     "DeviceClassDriftError",
     "MethodClass",
+    "device_method_class",
     "device_refusal",
     "validate_device_classes",
 ]

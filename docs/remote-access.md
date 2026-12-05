@@ -385,8 +385,9 @@ The desktop app does both ends without a terminal:
   devices › "Pair a device…" shows the code, lists the paired devices and
   revokes one. This is for the app that started the gateway (Managed mode):
   it proved a secret no other process holds, so it is not asked for the vault
-  password. An app that only connects to a gateway (External) is refused;
-  use `agentos devices pair` on that machine instead.
+  password. An app that only connects to a gateway on its own machine
+  (External) is refused; use `agentos devices pair` there instead. A paired
+  Mac elsewhere can give a code too: it signs for it with Touch ID.
 - **Entering a code.** A desktop app in External mode, pointed at a gateway
   that requires devices, says it is waiting to be paired; the code goes in
   Settings › Gateway › "Pair this Mac". Its P-256 key is made in the main
@@ -413,10 +414,6 @@ The desktop app does both ends without a terminal:
   development build has a different one and cannot read the key the
   installed app made, or the other way round.
 
-  From a connection its key signed, the app lists the paired devices but
-  does not offer to pair or revoke one: both are done on the gateway's
-  machine for now.
-
 Both the CLI and the desktop app remember the highest epoch a paired gateway
 has shown and warn when it shows a lower one: the device list there was
 replaced by an older copy, which can bring back a device you revoked.
@@ -429,14 +426,81 @@ five minutes with nothing said. Any other `agentos` command from an unpaired
 machine fails with `DEVICE_NOT_PAIRED` and the two commands to run; the same
 error says so when the machine was paired and has been revoked since.
 
-`agentos devices list` shows the paired devices. A paired device cannot pair
-or revoke another one yet: both are done on the gateway's machine, from a
-connection that came from that machine with no proxy in between. The
+`agentos devices list` shows the paired devices. A paired device can revoke
+another one (`agentos devices revoke`), and can mint a pairing code when it
+signs the request: `agentos devices pair` from a paired machine does that and
+asks no vault password. On the gateway's machine both are done from a
+connection that came from that machine with no proxy in between: the
 operator file (`operator.secret`) presented from anywhere else does neither.
+
+### Signed requests
+
+A paired device's connection alone does not approve anything. For the calls
+that commit money or change who is trusted, the gateway wants the request
+itself signed by the device key: minting a pairing code, approving an order,
+approving, resuming or changing a DCA mandate, approving or resuming a trigger
+or a bracket, exporting a wallet key, and turning `[auth.devices] mode` back
+to `off`. Unsigned, these are refused with `device.signature_required`.
+
+The device asks for a nonce (`devices.challenge`), signs a statement naming
+the gateway, itself, the method, the hash of the exact params and that nonce,
+and sends the two together. The nonce is good for one request to that method
+for two minutes. Passwords and private keys travel beside the signed params
+and are never part of what is signed. An approval is bound to what the card
+showed: the request carries the card's digest, and a change on the gateway
+after the card was drawn makes the approval fail rather than apply to
+something else. A password or key is refused anywhere inside the signed
+params, nested or not.
+
+Every signed request the gateway accepts is recorded in the trading ledger
+(`approvals`) with its statement and signature, before the command runs. The
+row says a valid signature for that request was received, not that the
+command then succeeded: an approval that fails afterwards (the order expired,
+the vault is locked) still has its row. Read the order, mandate or trigger
+for the outcome.
+
+Turning `[auth.devices] mode` back to `off` is the owner's alone: a paired
+device with a signed request, or the gateway's own machine (the desktop app
+that started the gateway, or `agentos config set` in your own terminal
+there). Any other connection is refused, the gateway token alone included.
+
+A paired `agentos` CLI signs these requests by itself, with the key file and
+without asking: on that machine the key file is the whole proof, so anything
+that can run `agentos` as you there can approve what a signature approves.
+The gateway's own machine is not asked for a signature.
+
+The desktop app signs in its main process and confirms every request twice,
+whatever Settings › Security says: the signature is what the gateway takes as
+your yes.
+
+1. A dialog the main process draws by itself lists every term the signature
+   covers, written there from the request and never from text the window
+   hands over. For an approval the terms come from the exact text the digest
+   covers, and only after that text hashes to the digest being signed. An
+   order shows its kind, wallet, chain, both tokens, the raw amount and its
+   dollar value, the slippage, the least it may receive, and the recipient,
+   called out when it is not the paying wallet; a batch shows one line per
+   leg. A recurring buy shows wallet, tokens, the amount per run, the cap
+   (or that there is none), the period and the price guard; a trigger or a
+   bracket shows wallet, tokens, the price and the size of each side.
+   Addresses are shown whole, never shortened, and without symbols: the
+   gateway signs addresses, not names. A bridge or liquidity order also shows
+   its plan as the gateway stored it. Cancel is the default button.
+2. Then Touch ID, with a one-sentence summary.
+
+If the terms changed on the gateway after the card was drawn, nothing is
+signed. A request the app has no words for (a method it does not know, more
+than 40 legs, terms too long to show whole) is refused rather than signed
+blind. On a Mac with no usable sensor (no Touch ID, or a laptop closed on a
+desk) the dialog is the whole confirmation and is still required for every
+request; only the connection itself is made there without asking. The app
+signs requests only for the gateway address it last connected to as a paired
+device.
 
 ### Losing a device
 
-1. On the gateway's machine: `agentos devices revoke <deviceId>`. Its open
+1. On the gateway's machine (or from another paired device):
+   `agentos devices revoke <deviceId>`. Its open
    connections close and its sessions end at once; this works while the vault
    is locked. If the command fails with `devices.revoke_not_persisted`, the
    device is cut off for now but the paired-devices file could not be

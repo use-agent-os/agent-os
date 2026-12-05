@@ -12,6 +12,8 @@ import type { SafeStorageLike } from './gateway/vault-kek'
 
 /** What a device signs at connect, before the gateway's id and the nonce. */
 const CONNECT_CONTEXT = Buffer.from('agentos/device-connect/v1\0', 'utf8')
+/** What a device signs for one request, before the statement's JSON text. */
+const REQUEST_CONTEXT = Buffer.from('agentos/device-request/v1\0', 'utf8')
 const GATEWAY_ID_MAX = 128
 const NONCE_MAX = 256
 /** A gateway's id and a challenge nonce are printable ASCII without a NUL to split on. */
@@ -66,11 +68,12 @@ function sec1PublicKey(privateKeyPem: string): Buffer {
  * A P-256 key made on first use. The private half is sealed with
  * `safeStorage` (`device-key.bin`), whose own key is a keychain entry only
  * this signed app reads without the user being asked; it never crosses IPC.
- * The renderer gets the public key, and signatures over one fixed message
- * shape: the connect challenge of a gateway this key was paired with.
- * Nothing is signed for a gateway that is not on its list of pairings, and
- * the message starts with a context no other protocol uses, so a signature
- * made here is only ever a connect proof.
+ * The renderer gets the public key, and signatures over two fixed message
+ * shapes: the connect challenge of a gateway this key was paired with, and
+ * the statement of one request to it. Nothing is signed for a gateway that
+ * is not on its list of pairings, and each message starts with a context no
+ * other protocol uses, so a signature made here is only ever a connect
+ * proof or a request proof, never one read as the other.
  *
  * Nothing is signed either at an address other than the one the gateway was
  * paired at. A gateway's id is in its challenge, which anyone who reaches
@@ -132,6 +135,48 @@ export class DeviceKeyStore {
         dsaEncoding: 'ieee-p1363',
       })
       return { deviceId: info.deviceId, signature: base64url(signature) }
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * The statement and signature of one request to a gateway this key is
+   * paired with (`gateway/signed_requests.py`), else null. The statement is
+   * built here, from parts: the key never signs text handed to it whole.
+   * The caller (`request-signing.ts`) has checked the parts and asked.
+   */
+  signRequest(parts: {
+    gatewayId: string
+    method: string
+    paramsHash: string
+    nonce: string
+    expiresAt: number
+    /** Where the connection the request goes out on was opened. */
+    url: string
+  }): { statement: string; signature: string } | null {
+    if (!isToken(parts.gatewayId, GATEWAY_ID_MAX) || !isToken(parts.nonce, NONCE_MAX)) return null
+    if (!/^[0-9a-f]{64}$/.test(parts.paramsHash)) return null
+    if (!Number.isSafeInteger(parts.expiresAt)) return null
+    if (this.standing(parts.gatewayId, parts.url) !== 'paired') return null
+    const key = this.load(false)
+    const info = this.info()
+    if (!key || !info) return null
+    try {
+      const statement = JSON.stringify({
+        gatewayId: parts.gatewayId,
+        deviceId: info.deviceId,
+        method: parts.method,
+        paramsHash: parts.paramsHash,
+        nonce: parts.nonce,
+        expiresAt: parts.expiresAt,
+      })
+      const signature = sign(
+        'sha256',
+        Buffer.concat([REQUEST_CONTEXT, Buffer.from(statement, 'utf8')]),
+        { key: createPrivateKey(key.privateKey), dsaEncoding: 'ieee-p1363' },
+      )
+      return { statement, signature: base64url(signature) }
     } catch {
       return null
     }

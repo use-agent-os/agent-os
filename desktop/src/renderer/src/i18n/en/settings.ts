@@ -559,8 +559,6 @@ export const settings = {
     'The gateway that answered is not the one this connection was opened to. Nothing was saved on this Mac; check the gateway address.',
   'settings.devices.pair.alreadyPaired':
     'This Mac is already paired with this gateway. Revoke it on the gateway’s machine first to pair it again; the code was not used.',
-  'settings.devices.list.onGateway':
-    'Pairing a device and revoking one are done on the gateway’s machine for now: its desktop app, or `agentos devices` in a terminal there.',
   'settings.devices.pair.title': 'Pair this Mac',
   'settings.devices.pair.blurb':
     'This gateway only accepts paired devices from another machine. Ask for a pairing code where the gateway runs (the desktop app there, or `agentos devices pair`) and enter it here. A code works once and lasts two minutes.',

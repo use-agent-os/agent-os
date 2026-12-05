@@ -181,6 +181,47 @@ describe('DeviceKeyStore', () => {
   })
 })
 
+describe('DeviceKeyStore.signRequest', () => {
+  const statement = {
+    gatewayId: 'gw-1',
+    method: 'trading.dca.approve',
+    paramsHash: 'ab'.repeat(32),
+    nonce: 'nonce-1',
+    expiresAt: 1_800_000_060_000,
+  }
+  const parts = { ...statement, url: PAIRED_AT }
+
+  it('signs a statement it built itself, under the request context', () => {
+    const store = new DeviceKeyStore(tmpFile(), fakeStorage())
+    const info = store.info()!
+    expect(store.signRequest(parts)).toBeNull() // not paired yet
+    store.remember('gw-1', 0, PAIRED_AT)
+    const signed = store.signRequest(parts)!
+    expect(JSON.parse(signed.statement)).toEqual({ ...statement, deviceId: info.deviceId })
+    const key = publicKeyOf(Buffer.from(info.publicKey, 'base64url'))
+    const message = (context: string) =>
+      Buffer.concat([Buffer.from(context, 'utf8'), Buffer.from(signed.statement, 'utf8')])
+    const signature = Buffer.from(signed.signature, 'base64url')
+    const check = (context: string) =>
+      verify('sha256', message(context), { key, dsaEncoding: 'ieee-p1363' }, signature)
+    expect(check('agentos/device-request/v1\0')).toBe(true)
+    // Never readable as a connect proof.
+    expect(check('agentos/device-connect/v1\0')).toBe(false)
+  })
+
+  it('refuses parts that are not a challenge of a paired gateway', () => {
+    const store = new DeviceKeyStore(tmpFile(), fakeStorage())
+    store.remember('gw-1', 0, PAIRED_AT)
+    expect(store.signRequest({ ...parts, gatewayId: 'gw-2' })).toBeNull()
+    // Paired at one address, asked to sign for another: nothing.
+    expect(store.signRequest({ ...parts, url: 'wss://elsewhere.example/ws' })).toBeNull()
+    expect(store.signRequest({ ...parts, url: '' })).toBeNull()
+    expect(store.signRequest({ ...parts, paramsHash: 'xyz' })).toBeNull()
+    expect(store.signRequest({ ...parts, nonce: 'a b' })).toBeNull()
+    expect(store.signRequest({ ...parts, expiresAt: 1.5 })).toBeNull()
+  })
+})
+
 describe('ConnectGate', () => {
   function gate(available = true, answers: boolean[] = [true]) {
     let now = 1_000

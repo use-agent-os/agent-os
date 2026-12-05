@@ -193,18 +193,6 @@ describe('PairedDevicesCard', () => {
     await waitFor(() => expect(call).toHaveBeenCalledWith('devices.revoke', { deviceId: 'bbbb' }))
   })
 
-  it('lists and changes nothing from a connection a paired device signed', async () => {
-    // The gateway refuses a device both calls until requests are signed:
-    // no button that can only fail.
-    useDeviceAccess.setState({ required: true, proved: true, gatewayId: 'gw-1' })
-    call.mockResolvedValue({ devices, state: 'verified', epoch: 1 })
-    mount(<PairedDevicesCard />)
-    expect(await screen.findByText('Old laptop')).toBeInTheDocument()
-    expect(screen.getByTestId('device-list-on-gateway')).toBeInTheDocument()
-    expect(screen.queryByTestId('device-mint')).toBeNull()
-    expect(screen.queryByTestId('device-revoke-bbbb')).toBeNull()
-  })
-
   it('shows a pairing code, asking for the vault password only when the gateway wants it', async () => {
     call.mockImplementation(async (method, params) => {
       if (method === 'devices.list') return { devices: [], state: 'verified' }

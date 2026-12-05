@@ -357,8 +357,31 @@ def test_every_registered_method_is_classified_for_device_connections() -> None:
     validate_device_classes(methods)
     table = DEVICE_METHOD_CLASSES["device"]
     assert set(table) == set(methods)
-    # Only what changes who the paired devices are is held back from a device.
-    assert {m for m, c in table.items() if c == "signed"} == {"devices.pair.mint", "devices.revoke"}
+    # What releases money or a key, or pairs another device, needs a signed request.
+    assert {m for m, c in table.items() if c == "signed"} == {
+        "devices.pair.mint",
+        "trading.bracket.approve",
+        "trading.bracket.resume",
+        "trading.dca.approve",
+        "trading.dca.resume",
+        "trading.dca.update",
+        "trading.orders.approve",
+        "trading.trigger.approve",
+        "trading.trigger.resume",
+        "wallet.export",
+        "wallet.exportBatch",
+    }
+    # The safe direction never does.
+    for method in (
+        "devices.revoke",
+        "trading.orders.reject",
+        "trading.dca.pause",
+        "trading.dca.stop",
+        "trading.trigger.reject",
+        "trading.bracket.stop",
+        "wallet.lock",
+    ):
+        assert table[method] == "session", method
     assert {m for m, c in table.items() if c == "refused"} == {"devices.enroll.complete"}
 
 
@@ -936,10 +959,14 @@ async def test_pairing_end_to_end(host: Any) -> None:
             mine = [d for d in listed["payload"]["devices"] if d["current"]]
             assert [d["deviceId"] for d in mine] == [device_id]
             assert len(listed["payload"]["devices"]) == 2
-            # Changing who is paired is not a device's to do without a signature.
-            for method in ("devices.pair.mint", "devices.revoke", "devices.enroll.complete"):
-                refused = await _call(ws, method, {"deviceId": device_id})
-                assert refused["error"]["details"] == {"code": "DEVICE_METHOD_REFUSED"}, method
+            # Pairing another device takes a signed request; a paired device never enrolls.
+            unsigned = await _call(ws, "devices.pair.mint", {"label": "tablet"})
+            assert unsigned["error"]["code"] == "device.signature_required"
+            refused = await _call(ws, "devices.enroll.complete", {"deviceId": device_id})
+            assert refused["error"]["details"] == {"code": "DEVICE_METHOD_REFUSED"}
+            # Revoking only takes access away, so it needs no signature.
+            unknown = await _call(ws, "devices.revoke", {"deviceId": "0" * 16})
+            assert unknown["error"]["code"] == "devices.unknown"
 
             # The host revokes it: its socket closes.
             async with websockets.connect(f"ws://{addr}/ws") as cli:
