@@ -65,14 +65,14 @@ const SERVER_CODES: Record<string, DeviceAuthCode> = {
   AUTH_RATE_LIMITED: 'rate_limited',
 }
 
-function b64url(data: ArrayBuffer | Uint8Array): string {
+export function b64url(data: ArrayBuffer | Uint8Array): string {
   const bytes = data instanceof Uint8Array ? data : new Uint8Array(data)
   let text = ''
   for (const byte of bytes) text += String.fromCharCode(byte)
   return btoa(text).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
-function fromB64url(text: string): Uint8Array<ArrayBuffer> {
+export function fromB64url(text: string): Uint8Array<ArrayBuffer> {
   const raw = atob(text.replace(/-/g, '+').replace(/_/g, '/'))
   const bytes = new Uint8Array(new ArrayBuffer(raw.length))
   for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i)

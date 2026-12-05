@@ -108,6 +108,11 @@ against `[auth.rate_limit]` (`429 AUTH_RATE_LIMITED`).
 | `POST` | `/api/v1/devices/session/complete` | `challenge`, `credentialId`, `authenticatorData`, `clientDataJSON`, `signature` | `{deviceId, label, expiresAt}` and `Set-Cookie: __Host-agentos-device` (`HttpOnly; Secure; SameSite=Strict`). The assertion must be user-verified. `401 devices.assertion_invalid`. |
 | `POST` | `/api/v1/devices/session/end` | none | `{ended}`: ends the cookie's session and clears the cookie. |
 
+A browser's cookie session does not carry a signature. `POST
+/api/approvals/resolve` and `POST /api/elevated-mode` therefore refuse it
+(`device.signature_required`); the console answers approvals over the
+WebSocket, as signed requests.
+
 ## Liveness and Readiness
 
 | Method | Path | Purpose |

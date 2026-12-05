@@ -23,6 +23,7 @@
  */
 import { create } from 'zustand'
 import { apiUrl, gatewayHttpReachable } from '@/lib/api-origin'
+import { useDeviceGate } from '@/lib/device-gate'
 import { authenticatedHeaders } from '@/lib/http-auth'
 import { toast } from 'sonner'
 
@@ -151,7 +152,10 @@ let socketRpc: ApprovalEventSource | null = null
 
 /** The RPC call to use instead of HTTP, or null when HTTP reaches the gateway. */
 function socketRoute(): RpcCall | null {
-  if (gatewayHttpReachable()) return null
+  // A paired browser's answers are signed requests, which travel on the
+  // socket (the HTTP routes carry no signature and are refused).
+  const signs = useDeviceGate.getState().via === 'device_session'
+  if (gatewayHttpReachable() && !signs) return null
   const rpc = socketRpc
   return rpc?.call ? (method, params) => rpc.call!(method, params) : null
 }

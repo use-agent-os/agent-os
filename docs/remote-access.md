@@ -256,9 +256,9 @@ also set `[tls] certfile` and `keyfile`.
 
 > Pair your machines **before** you turn it on. A browser pairs with a passkey
 > and needs the console served over https at `[gateway] public_origin`; see
-> [Pairing a browser](#pairing-a-browser). From a browser, the calls that need
-> a [signed request](#signed-requests) are refused for now: a phone can read,
-> chat and steer running work, but cannot approve an order or save settings.
+> [Pairing a browser](#pairing-a-browser). From a browser, every call that
+> spends, reveals or reconfigures is a [signed request](#signed-requests): the
+> console shows what is being signed and asks the passkey each time.
 
 ```toml
 [auth.devices]
@@ -401,10 +401,32 @@ approving, resuming or changing a DCA mandate, approving or resuming a trigger
 or a bracket, exporting a wallet key, and turning `[auth.devices] mode` back
 to `off`. Unsigned, these are refused with `device.signature_required`.
 
-A paired browser is asked for more: every trading and wallet write, and every
-change to settings, secrets, agents, skills and schedules. Passkey-signed
-requests are not accepted yet, so from a browser these calls are refused with
-the same code; use the desktop app or the CLI for them.
+A paired browser is asked for more: every trading and wallet write, every
+change to settings, secrets, agents, skills, schedules, MCP servers and
+channels, and every answer to a tool approval. Reading, chatting, and the safe
+direction (reject, pause, stop, lock the vault, revoke a device) need no
+signature.
+
+The console signs these with the passkey. When the gateway asks, a sheet
+lists the request and every value in it, as plain text, and **Confirm with
+passkey** asks Face ID, Touch ID or the screen lock. That is one prompt per
+request, saving a settings page included. What is signed is exactly what the
+sheet lists; a vault password travels beside the signature and is never part
+of it. Dismissing the prompt signs nothing and sends nothing, and the sheet
+can be tapped again.
+
+Two things a paired browser cannot do yet: switch a chat's permission mode
+(the route that does it takes no signature and answers `403
+device.signature_required`), and the trading and wallet actions the web
+console does not have at all.
+
+A passkey's signature says that you, on your device, confirmed the request
+the page showed. It does not make the page itself trustworthy: a script
+injected into the console could show one thing and ask you to sign another.
+The console's Content-Security-Policy allows scripts from the gateway only,
+cannot be framed, and on a gateway that requires devices connects to that
+gateway only. To have every agent trade wait for you, set
+`[trading] approval_threshold_usd = 0`.
 
 The device asks for a nonce (`devices.challenge`), signs a statement naming
 the gateway, itself, the method, the hash of the exact params and that nonce,

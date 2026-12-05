@@ -20,9 +20,20 @@ export interface DeviceGate {
    * the connection.
    */
   sessionNotSent: boolean
+  /**
+   * How this connection is the operator's when a device proved it: a key
+   * that signed the handshake (`device`) or this browser's passkey session
+   * (`device_session`), whose writes each need the passkey. Null otherwise.
+   */
+  via: 'device' | 'device_session' | null
 }
 
-export const NO_DEVICE_GATE: DeviceGate = { required: false, enroll: false, sessionNotSent: false }
+export const NO_DEVICE_GATE: DeviceGate = {
+  required: false,
+  enroll: false,
+  sessionNotSent: false,
+  via: null,
+}
 
 export const useDeviceGate = create<DeviceGate>(() => ({ ...NO_DEVICE_GATE }))
 
@@ -35,11 +46,16 @@ export function noteSignedIn(now: number = Date.now()): void {
   signedInAt = now
 }
 
-function readHello(hello: unknown): { required: boolean; enroll: boolean } {
+function readHello(hello: unknown): Pick<DeviceGate, 'required' | 'enroll' | 'via'> {
   const devices = (hello as { auth?: { devices?: unknown } } | null)?.auth?.devices
-  if (!devices || typeof devices !== 'object') return { required: false, enroll: false }
-  const { mode, enroll } = devices as { mode?: unknown; enroll?: unknown }
-  return { required: mode === 'required', enroll: mode === 'required' && enroll === true }
+  if (!devices || typeof devices !== 'object') return { required: false, enroll: false, via: null }
+  const { mode, enroll, via } = devices as { mode?: unknown; enroll?: unknown; via?: unknown }
+  const required = mode === 'required'
+  return {
+    required,
+    enroll: required && enroll === true,
+    via: required && (via === 'device' || via === 'device_session') ? via : null,
+  }
 }
 
 /** Keep `useDeviceGate` in step with the connection. Returns the undo. */
@@ -48,10 +64,10 @@ export function bindDeviceGate(
   now: () => number = Date.now,
 ): () => void {
   const offHello = rpc.on('_hello', (hello) => {
-    const { required, enroll } = readHello(hello)
+    const { required, enroll, via } = readHello(hello)
     const sessionNotSent = enroll && signedInAt > 0 && now() - signedInAt < SIGN_IN_GRACE_MS
     if (!enroll) signedInAt = 0
-    useDeviceGate.setState({ required, enroll, sessionNotSent })
+    useDeviceGate.setState({ required, enroll, sessionNotSent, via })
   })
   return () => {
     offHello()

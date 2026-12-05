@@ -1,0 +1,72 @@
+import '@/test/web'
+import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { useSignPrompt, type SignPrompt } from '@/lib/sign-prompt'
+import { SignRequestSheet } from './SignRequestSheet'
+
+function open(change: Partial<SignPrompt> = {}) {
+  const prompt: SignPrompt = {
+    method: 'config.patch',
+    rows: [{ path: 'patch.prompt_cache.mode', value: 'auto' }],
+    secrets: [],
+    phase: 'ready',
+    problem: null,
+    confirm: vi.fn(),
+    cancel: vi.fn(),
+    ...change,
+  }
+  useSignPrompt.setState({ prompt })
+  render(<SignRequestSheet />)
+  return prompt
+}
+
+afterEach(() => useSignPrompt.setState({ prompt: null }))
+
+describe('SignRequestSheet', () => {
+  it('renders nothing while no request waits', () => {
+    render(<SignRequestSheet />)
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  })
+
+  it('shows the method and every signed value, and asks on the tap', async () => {
+    const user = userEvent.setup()
+    const prompt = open()
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument()
+    expect(screen.getByText('config.patch')).toBeInTheDocument()
+    expect(screen.getByText('patch.prompt_cache.mode')).toBeInTheDocument()
+    expect(screen.getByText('auto')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Confirm with passkey' }))
+    expect(prompt.confirm).toHaveBeenCalledTimes(1)
+    expect(prompt.cancel).not.toHaveBeenCalled()
+  })
+
+  it('shows a value an agent wrote as characters, never as markup', () => {
+    open({
+      rows: [{ path: 'note', value: '<img src=x onerror=alert(1)> **bold** [x](javascript:1)' }],
+    })
+    const rows = screen.getByTestId('sign-rows')
+    expect(rows.querySelector('img, a, strong, b')).toBeNull()
+    expect(rows).toHaveTextContent('<img src=x onerror=alert(1)> **bold** [x](javascript:1)')
+  })
+
+  it('cannot be confirmed before a nonce is held or while the passkey is asked', () => {
+    open({ phase: 'preparing' })
+    expect(screen.getByRole('button', { name: 'Getting ready…' })).toBeDisabled()
+  })
+
+  it('names the secrets sent beside the signature without showing them', () => {
+    open({ rows: [], secrets: ['password'] })
+    expect(screen.getByText(/not signed and not shown: password/)).toBeInTheDocument()
+    expect(screen.getByText('This request carries no values.')).toBeInTheDocument()
+  })
+
+  it('says why the last tap signed nothing and lets Cancel send nothing', async () => {
+    const user = userEvent.setup()
+    const prompt = open({ problem: 'dismissed' })
+    expect(screen.getByRole('alert')).toHaveTextContent(/dismissed\. Nothing was sent/)
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(prompt.cancel).toHaveBeenCalledTimes(1)
+    expect(prompt.confirm).not.toHaveBeenCalled()
+  })
+})
