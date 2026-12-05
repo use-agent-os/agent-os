@@ -327,6 +327,17 @@ Trading** pane has a *Test key* button (`trading.probe`).
   unless the client reaches the gateway through loopback, its own TLS, a
   declared trusted proxy or the tailnet bind. See
   [Remote access](../remote-access.md#token-on-a-lan-or-public-bind).
+- The engine reads a private key in one place, and only for a signature
+  someone's authority stands behind: your approval of that order, your
+  approval of the mandate or trigger that made it, the agent's guardrail
+  policy (an agent order under the threshold and inside the cap), or your
+  own order. An order marked approved with no approval held, an order
+  parked for an approval nobody gave, a leg naming a mandate or trigger that
+  was never approved or whose seal no longer holds (checked again at the
+  signature, not only when the schedule read it), a leg on another wallet or
+  chain than the mandate or trigger it names, and a row from no one are
+  refused (`trading.approval_changed`, `trading.no_signing_authority`) and
+  not signed.
 - Removing a wallet stops every DCA mandate, trigger and bracket bound to it
   (`wallet removed`) and rejects what they parked. Importing the same key
   again is a new wallet as far as approvals go: nothing comes back.
