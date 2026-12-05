@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.5] - 2026-12-05
+
 ### Added
 - **One permission mode: `ask`, `auto` or `bypass`.** `permissions.mode` is the
   one permission setting, and one table decides every gated tool call. Ask asks
