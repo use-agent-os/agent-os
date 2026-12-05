@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import os
 import socket
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -45,7 +46,8 @@ def _key_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def test_the_key_is_made_once_and_kept_private(_key_home: Path) -> None:
     first = device_key.ensure_key()
-    assert _key_home.stat().st_mode & 0o777 == 0o600
+    if os.name != "nt":  # Windows has no owner-only mode bits to read back
+        assert _key_home.stat().st_mode & 0o777 == 0o600
     assert device_key.ensure_key()["private_key"] == first["private_key"]
     raw = base64.b64decode(device_key.public_key_b64(first))
     assert len(raw) == 65 and raw[0] == 0x04
