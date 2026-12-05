@@ -1,7 +1,7 @@
 // Wallets and the vault on a paired browser: what each form sends, that a
 // password or key leaves the page as it is sent, and that a closed signing
 // sheet says nothing.
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import '@/test/web'
@@ -11,7 +11,14 @@ import { useConnection } from '@/stores/connection'
 import { WALLET_A, WALLET_B, tradingRpc, vaultStatus, wallet } from '@/test/web-trading'
 import { reloadBalancePrivacy } from './safety'
 import { TradingPage } from './TradingPage'
-import { importSummary, keyRows, newPassword, wholeCount } from './WalletsView'
+import {
+  WALLET_REMOVE_MAX,
+  WALLET_SECRET_SHOWN_MS,
+  importSummary,
+  keyRows,
+  newPassword,
+  wholeCount,
+} from './WalletsView'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
@@ -57,7 +64,28 @@ beforeEach(() => {
   })
 })
 
-afterEach(() => useDeviceGate.setState({ ...NO_DEVICE_GATE }))
+afterEach(() => {
+  useDeviceGate.setState({ ...NO_DEVICE_GATE })
+  vi.useRealTimers()
+  seen('visible')
+})
+
+/** What the browser says of the page: on screen, or not. */
+function seen(state: 'visible' | 'hidden') {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
+}
+
+async function showKey(rpc: ReturnType<typeof twoWallets>): Promise<HTMLElement> {
+  renderWeb(<TradingPage />, { rpc })
+  await openWallets()
+  const row = rowOf('Spare')
+  fireEvent.click(within(row).getByRole('button', { name: 'Export' }))
+  fireEvent.change(within(row).getByLabelText('Export as'), { target: { value: 'privateKey' } })
+  fireEvent.change(within(row).getByLabelText('Vault password'), { target: { value: 'hunter22' } })
+  fireEvent.click(within(row).getByRole('button', { name: 'Show' }))
+  expect(await within(row).findByLabelText('Private key')).toHaveValue(KEY)
+  return row
+}
 
 describe('the wallets view', () => {
   it('does not exist off a paired browser, and no form stands in the empty states', async () => {
@@ -158,6 +186,72 @@ describe('the wallets view', () => {
     expect(document.body.innerHTML).not.toContain('hunter22')
     fireEvent.click(within(row).getByRole('button', { name: 'Hide' }))
     expect(document.body.innerHTML).not.toContain(KEY)
+  })
+
+  it('takes a shown key off the screen when the page is left', async () => {
+    const row = await showKey(twoWallets().handle('wallet.export', { privateKey: KEY }))
+    expect(within(row).getByText(/hidden after two minutes/)).toBeInTheDocument()
+    expect(within(row).getByText(/clipboard, which other apps can read/)).toBeInTheDocument()
+    // Still on screen while the page is: the event alone hides nothing.
+    act(() => void document.dispatchEvent(new Event('visibilitychange')))
+    expect(document.body.innerHTML).toContain(KEY)
+    seen('hidden')
+    act(() => void document.dispatchEvent(new Event('visibilitychange')))
+    expect(document.body.innerHTML).not.toContain(KEY)
+  })
+
+  it('takes a shown key off the screen when the page is unloaded or kept', async () => {
+    const row = await showKey(twoWallets().handle('wallet.export', { privateKey: KEY }))
+    act(() => void window.dispatchEvent(new Event('pagehide')))
+    expect(within(row).queryByLabelText('Private key')).toBeNull()
+    expect(document.body.innerHTML).not.toContain(KEY)
+  })
+
+  it('takes a shown key off the screen after two minutes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    await showKey(twoWallets().handle('wallet.export', { privateKey: KEY }))
+    act(() => void vi.advanceTimersByTime(WALLET_SECRET_SHOWN_MS - 1000))
+    expect(document.body.innerHTML).toContain(KEY)
+    act(() => void vi.advanceTimersByTime(1000))
+    expect(document.body.innerHTML).not.toContain(KEY)
+  })
+
+  it('removes no more wallets at once than the signing sheet can name', async () => {
+    expect(WALLET_REMOVE_MAX).toBe(20)
+    const many = Array.from({ length: WALLET_REMOVE_MAX + 1 }, (_, i) =>
+      wallet(`0x${i.toString(16).padStart(40, '0')}`, `W${i}`, i === 0),
+    )
+    const rpc = tradingRpc()
+      .handle('wallet.list', { wallets: many, primary: many[0]!.address })
+      .handle('wallet.removeBatch', { removed: [] })
+    renderWeb(<TradingPage />, { rpc })
+    const view = await openWallets()
+    for (const w of many) fireEvent.click(within(view).getByLabelText(`Select ${w.label}`))
+    fireEvent.click(within(view).getByRole('button', { name: 'Remove 21 wallets' }))
+    const form = await screen.findByTestId('trd-wallet-remove')
+    expect(form).toHaveTextContent('At most 20 wallets in one removal')
+    fireEvent.change(within(form).getByLabelText('Vault password'), {
+      target: { value: 'hunter22' },
+    })
+    const submit = within(form).getByRole('button', { name: 'Remove 21 wallets' })
+    expect(submit).toBeDisabled()
+    fireEvent.submit(form)
+    expect(rpc.callsTo('wallet.removeBatch')).toEqual([])
+
+    // One fewer is within what the sheet names, and goes.
+    fireEvent.click(within(form).getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(within(view).getByLabelText('Select W20'))
+    fireEvent.click(within(view).getByRole('button', { name: 'Remove 20 wallets' }))
+    const fits = await screen.findByTestId('trd-wallet-remove')
+    expect(fits.textContent).not.toContain('At most')
+    fireEvent.change(within(fits).getByLabelText('Vault password'), {
+      target: { value: 'hunter22' },
+    })
+    fireEvent.click(within(fits).getByRole('button', { name: 'Remove 20 wallets' }))
+    await waitFor(() => expect(rpc.callsTo('wallet.removeBatch')).toHaveLength(1))
+    expect(
+      (rpc.callsTo('wallet.removeBatch')[0] as { addresses: string[] }).addresses,
+    ).toHaveLength(20)
   })
 
   it('a closed signing sheet on an export says nothing; a wrong password is shown', async () => {
@@ -328,6 +422,13 @@ describe('the wallets view', () => {
     })
     const change = within(password).getByRole('button', { name: 'Change the password' })
     expect(change).toBeDisabled()
+    // A password manager fills the one that exists and offers to make the new one.
+    expect(within(password).getByLabelText('Current vault password')).toHaveAttribute(
+      'autocomplete',
+      'current-password',
+    )
+    for (const label of ['New vault password', 'Repeat the new password'])
+      expect(within(password).getByLabelText(label)).toHaveAttribute('autocomplete', 'new-password')
     for (const label of ['New vault password', 'Repeat the new password'])
       fireEvent.change(within(password).getByLabelText(label), {
         target: { value: 'new-pass-22' },

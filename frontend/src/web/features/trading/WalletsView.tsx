@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webTrading'
@@ -22,7 +22,14 @@ import { isSignCancelled, useVaultWrite, type TradingWriteMethod } from './write
 /** The gateway's own limits (`trading/service.py`). */
 export const WALLET_BATCH_MAX = 30
 export const WALLET_IMPORT_MAX = 100
-export const WALLET_REMOVE_MAX = 100
+/**
+ * The gateway removes up to 100 at once; the signing sheet names every
+ * wallet it removes by its whole address, and has room for this many. More
+ * are removed in more than one go, each one read and signed.
+ */
+export const WALLET_REMOVE_MAX = 20
+/** A key on screen is taken off it after this long, and when the page is left. */
+export const WALLET_SECRET_SHOWN_MS = 120_000
 /** The vault refuses a shorter password. */
 export const VAULT_PASSWORD_MIN = 8
 
@@ -85,6 +92,7 @@ function Secret({
   onChange,
   bad,
   hint,
+  fresh,
 }: {
   id: string
   label: string
@@ -92,13 +100,15 @@ function Secret({
   onChange: (text: string) => void
   bad?: boolean
   hint?: string
+  /** A password being chosen, not one that exists: a manager offers to make one, not to fill one. */
+  fresh?: boolean
 }) {
   return (
     <Labeled id={id} label={label} hint={hint}>
       <Input
         id={id}
         type="password"
-        autoComplete="off"
+        autoComplete={fresh ? 'new-password' : 'current-password'}
         value={value}
         aria-invalid={bad || undefined}
         onChange={(e) => onChange(e.target.value)}
@@ -138,6 +148,27 @@ function Area({
 /** A key or keystore that came back: on screen until hidden, and nowhere else. */
 function Revealed({ label, text, onHide }: { label: string; text: string; onHide: () => void }) {
   const id = useId()
+  // A key is not left on a screen nobody is looking at: it goes when the
+  // page is hidden (another tab, another app, a locked phone) and after two
+  // minutes. Showing it again is signed again.
+  const hide = useRef(onHide)
+  useEffect(() => {
+    hide.current = onHide
+  })
+  useEffect(() => {
+    const gone = () => hide.current()
+    const left = () => {
+      if (document.visibilityState === 'hidden') gone()
+    }
+    const timer = window.setTimeout(gone, WALLET_SECRET_SHOWN_MS)
+    document.addEventListener('visibilitychange', left)
+    window.addEventListener('pagehide', gone)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', left)
+      window.removeEventListener('pagehide', gone)
+    }
+  }, [])
   return (
     <div className="flex flex-col gap-2" data-testid="trd-wallet-secret">
       <Warning>{t('webTrading.walletSecretWarning')}</Warning>
@@ -228,6 +259,7 @@ export function VaultSetupForm() {
       <Secret
         id={`${id}-pw`}
         label={t('webTrading.vaultNewPassword')}
+        fresh
         value={first}
         onChange={setFirst}
         bad={first !== '' && first.length < VAULT_PASSWORD_MIN}
@@ -236,6 +268,7 @@ export function VaultSetupForm() {
       <Secret
         id={`${id}-pw2`}
         label={t('webTrading.vaultRepeatPassword')}
+        fresh
         value={second}
         onChange={setSecond}
         bad={second !== '' && second !== first}
@@ -802,6 +835,7 @@ function ChangePasswordForm() {
       <Secret
         id={`${id}-new`}
         label={t('webTrading.vaultNewPassword')}
+        fresh
         value={first}
         onChange={setFirst}
         bad={first !== '' && first.length < VAULT_PASSWORD_MIN}
@@ -810,6 +844,7 @@ function ChangePasswordForm() {
       <Secret
         id={`${id}-new2`}
         label={t('webTrading.vaultRepeatPassword')}
+        fresh
         value={second}
         onChange={setSecond}
         bad={second !== '' && second !== first}

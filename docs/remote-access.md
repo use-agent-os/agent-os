@@ -563,9 +563,15 @@ shown as 0.05% and `100` as 0.01%, and a range left empty or a bare `above`
 or `below` is shown as the 20% it defaults to) and says that it only creates an order: nothing moves
 until that order is approved, which is signed separately. A wallet or
 vault request says what it does in a line or two: a removal names every
-wallet by its whole address, in capitals; an export says whether it is the
-keystore or the PRIVATE KEY; creating the vault and changing the unlock
-mode say which mode and what it means. A vault password, a private key and
+wallet by its whole address, in capitals (each once, however it is written;
+the Wallets view removes at most 20 at a time so that all of them fit), and
+says that their recurring buys, triggers and brackets end with them; an
+export names the wallet and says whether it is the keystore or the PRIVATE
+KEY; creating the vault and changing the unlock mode say which mode and
+what it means, and a vault created with no mode named says that this is
+automatic unless the gateway's `[trading] unlock_mode` is manual. A request
+for more new wallets than the gateway makes at once (30) has no wording and
+is shown value by value. A vault password, a private key and
 a keystore are never in the signed text: the sheet lists by name what is
 sent beside the signature.
 

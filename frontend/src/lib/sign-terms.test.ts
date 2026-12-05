@@ -448,7 +448,7 @@ describe('sign-terms', () => {
       expect(lines('trading.dca.create', dca)).toEqual([
         'Start a recurring buy on chain 8453',
         `Buy: token ${T}`,
-        "Pay with: NOT NAMED (the gateway uses the chain's USDC, or the chain's own coin when the token is that USDC)",
+        "Pay with: NOT NAMED (the gateway uses the chain's USDC)",
         'Each run: $50',
         'Every: 86400 s (1 day)',
         'Total cap: NONE (only the run limit ends it)',
@@ -613,7 +613,7 @@ describe('sign-terms', () => {
         'Unlock mode: manual (the password is asked again after each gateway start)',
       ])
       expect(lines('wallet.setup', {})?.[1]).toBe(
-        "Unlock mode: not named (the gateway's own setting decides)",
+        "Unlock mode: NOT NAMED, so auto (the gateway keeps the password on its disk and unlocks by itself) unless the gateway's [trading] unlock_mode is manual",
       )
       expect(lines('wallet.setUnlockMode', { mode: 'auto' })).toEqual([
         'Change how the wallet vault unlocks.',
@@ -660,17 +660,53 @@ describe('sign-terms', () => {
       ])
     })
 
-    it('a removal names every wallet whole, in capitals', () => {
+    it('a removal names every wallet whole, in capitals, and what ends with it', () => {
       expect(lines('wallet.remove', { address: A })).toEqual([
         'REMOVE one wallet from the vault:',
         A,
         'Its key is deleted from this gateway. Without a backup of the key, what that wallet holds cannot be moved again.',
+        'Its recurring buys, triggers and brackets end with it.',
       ])
       const both = lines('wallet.removeBatch', { addresses: [A, T] })
       expect(both?.slice(0, 3)).toEqual(['REMOVE 2 wallets from the vault:', A, T])
+      expect(both?.at(-1)).toBe('Their recurring buys, triggers and brackets end with them.')
       expect(lines('wallet.removeBatch', { addresses: [] })).toBeNull()
       expect(lines('wallet.removeBatch', { addresses: [A, 'Main'] })).toBeNull()
       expect(lines('wallet.remove', {})).toBeNull()
+    })
+
+    it('counts a wallet written twice once, and has no words for more than it can name', () => {
+      const twice = lines('wallet.removeBatch', {
+        addresses: [A, A.toUpperCase().replace('0X', '0x'), T, A],
+      })
+      expect(twice?.slice(0, 3)).toEqual(['REMOVE 2 wallets from the vault:', A, T])
+      expect(twice).toHaveLength(5)
+      const one = lines('wallet.removeBatch', { addresses: [A, A] })
+      expect(one?.[0]).toBe('REMOVE one wallet from the vault:')
+      const many = (n: number) =>
+        Array.from({ length: n }, (_, i) => `0x${i.toString(16).padStart(40, '0')}`)
+      expect(lines('wallet.removeBatch', { addresses: many(20) })).toHaveLength(23)
+      for (const n of [21, 28, 100])
+        expect(
+          describeRequest('wallet.removeBatch', { addresses: many(n) }, null),
+          String(n),
+        ).toEqual({ ok: false, reason: 'unsupported' })
+    })
+
+    it('has no words for an export that names no wallet, or more new wallets than the gateway makes', () => {
+      expect(lines('wallet.export', { address: A, format: 'privateKey' })).toEqual([
+        `Export the PRIVATE KEY of wallet ${A}.`,
+      ])
+      for (const params of [{}, { format: 'privateKey' }, { address: 'Main' }, { address: null }])
+        expect(lines('wallet.export', params)).toBeNull()
+      expect(lines('wallet.exportBatch', { batchId: 'b_1' })).not.toBeNull()
+      for (const batchId of [undefined, null, '', 7])
+        expect(lines('wallet.exportBatch', { batchId })).toBeNull()
+      expect(lines('wallet.createBatch', { count: 30 })?.[0]).toBe(
+        'Create 30 new wallets in the vault.',
+      )
+      for (const count of [31, 100, 0, 1.5, '3'])
+        expect(lines('wallet.createBatch', { count })).toBeNull()
     })
 
     it('a deposit names the token, the size, the range and the wallet', () => {

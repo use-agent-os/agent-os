@@ -11,8 +11,14 @@ import { useConnection } from '@/stores/connection'
 import { ETH, order, tradingRpc, vaultStatus } from '@/test/web-trading'
 import { reloadBalancePrivacy } from './safety'
 import { WsRpcClient } from '@/lib/ws-rpc'
+import { SECRET_PARAMS } from '@/lib/passkey-request'
 import { TradingPage } from './TradingPage'
-import { TRADING_UNSIGNED_WRITES, TRADING_WRITE_METHODS, write } from './writes'
+import {
+  TRADING_UNSIGNED_WRITES,
+  TRADING_WRITE_METHODS,
+  write,
+  type TradingWriteMethod,
+} from './writes'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
@@ -222,7 +228,11 @@ describe('what is signed before it is sent', () => {
     expect(writesOf(rpc)).toEqual([])
   })
 
-  it('puts a vault password on the wire once, in the signed frame', async () => {
+  // A real client on a socket that answers yes: every frame it sends is kept.
+  // The signer splits a request as the passkey signer does, by the same list
+  // of names, so what is asserted is where the page's own write path puts a
+  // secret, not what a test double was told to do.
+  async function wire(method: string, params: Record<string, unknown>): Promise<string[]> {
     const sent: string[] = []
     class Socket {
       static OPEN = 1
@@ -236,34 +246,84 @@ describe('what is signed before it is sent', () => {
       }
       send(frame: string) {
         sent.push(frame)
-        const { id, method } = JSON.parse(frame) as { id: string; method: string }
-        if (method === 'wallet.unlock')
-          queueMicrotask(() =>
-            this.onmessage?.({
-              data: JSON.stringify({ type: 'res', id, ok: true, payload: { unlocked: true } }),
-            }),
-          )
+        const { id } = JSON.parse(frame) as { id: string }
+        queueMicrotask(() =>
+          this.onmessage?.({
+            data: JSON.stringify({ type: 'res', id, ok: true, payload: { done: true } }),
+          }),
+        )
       }
       close() {}
     }
     const client = new WsRpcClient({ WebSocketImpl: Socket as unknown as typeof WebSocket })
     client.waitForConnection = () => Promise.resolve()
-    client.setRequestSigner(async (_method, params) => {
-      const { password, ...rest } = params
-      return { signed: { params: JSON.stringify(rest), signature: 'SIG', secrets: { password } } }
+    client.setRequestSigner(async (_method, all) => {
+      const rest: Record<string, unknown> = { ...all }
+      const secrets: Record<string, unknown> = {}
+      for (const name of SECRET_PARAMS)
+        if (name in rest) {
+          secrets[name] = rest[name]
+          delete rest[name]
+        }
+      return { signed: { params: JSON.stringify(rest), signature: 'SIG', secrets } }
     })
     client.connect('ws://test/ws', null)
     await new Promise((resolve) => setTimeout(resolve, 0))
-    await expect(write(client, 'wallet.unlock', { password: 'hunter2' })).resolves.toEqual({
-      unlocked: true,
-    })
-    const withSecret = sent.filter((frame) => frame.includes('hunter2'))
-    expect(withSecret).toHaveLength(1)
-    expect(JSON.parse(withSecret[0]!).params).toEqual({
-      signed: { params: '{}', signature: 'SIG', secrets: { password: 'hunter2' } },
+    await expect(write(client, method as TradingWriteMethod, params)).resolves.toEqual({
+      done: true,
     })
     client.disconnect()
-  })
+    return sent
+  }
+
+  const KEY_1 = `0x${'11'.repeat(32)}`
+  const KEY_2 = `0x${'22'.repeat(32)}`
+  it.each([
+    ['wallet.unlock', { password: 'hunter2-pw' }, {}, ['hunter2-pw']],
+    ['wallet.import', { privateKey: KEY_1, label: 'In' }, { label: 'In' }, [KEY_1]],
+    [
+      'wallet.import',
+      {
+        keystoreJson: '{"version":3,"crypto":"KS-BODY"}',
+        keystorePassword: 'ks-pass-9',
+        label: '',
+      },
+      { label: '' },
+      ['KS-BODY', 'ks-pass-9'],
+    ],
+    [
+      'wallet.importBatch',
+      { privateKeys: [KEY_1, KEY_2], label: '' },
+      { label: '' },
+      [KEY_1, KEY_2],
+    ],
+    [
+      'wallet.changePassword',
+      { password: 'old-pass-1', newPassword: 'new-pass-22' },
+      {},
+      ['old-pass-1', 'new-pass-22'],
+    ],
+  ] as const)(
+    'puts what %s carries on the wire once, in the signed frame',
+    async (method, params, signedParams, secrets) => {
+      const sent = await wire(method, params)
+      // One frame in all: nothing went out bare first to be refused.
+      expect(sent).toHaveLength(1)
+      const frame = JSON.parse(sent[0]!) as {
+        method: string
+        params: { signed: { params: string; secrets: Record<string, unknown> } }
+      }
+      expect(frame.method).toBe(method)
+      expect(Object.keys(frame.params)).toEqual(['signed'])
+      expect(JSON.parse(frame.params.signed.params)).toEqual(signedParams)
+      // Each secret is in that frame once, beside the signed text and not in it.
+      for (const secret of secrets) {
+        expect(sent[0]!.split(secret)).toHaveLength(2)
+        expect(frame.params.signed.params).not.toContain(secret)
+        expect(JSON.stringify(frame.params.signed.secrets)).toContain(secret)
+      }
+    },
+  )
 })
 
 describe('the vault on a paired browser', () => {

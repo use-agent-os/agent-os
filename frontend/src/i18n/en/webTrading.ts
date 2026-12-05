@@ -75,7 +75,7 @@ export const webTrading = defineNamespace('webTrading', {
   walletBatchSkip: 'Not now',
   walletBatchKeys: 'Address, private key and recovery phrase of each wallet',
   walletSecretWarning:
-    'Anyone who sees this can take everything the wallet holds. Store it somewhere safe, then hide it.',
+    'Anyone who sees this can take everything the wallet holds. Store it somewhere safe, then hide it. It is hidden after two minutes and when you leave this page. Copy puts it on your clipboard, which other apps can read and which Apple devices signed in to the same account share.',
   walletCopy: 'Copy',
   walletCopied: 'Copied',
   walletCopyFailed: 'Could not copy',
@@ -120,7 +120,8 @@ export const webTrading = defineNamespace('webTrading', {
   walletRemoveTitle_other: 'Remove {count} wallets from the vault',
   walletRemoveWarning:
     'The key is deleted from the gateway. Without a backup of it, what the wallet holds cannot be moved again.',
-  walletRemoveTooMany: 'At most {max} wallets in one removal.',
+  walletRemoveTooMany:
+    'At most {max} wallets in one removal: each one is named in full before you sign. Remove these in more than one go.',
   walletRemoved_one: '{count} wallet removed',
   walletRemoved_other: '{count} wallets removed',
 
