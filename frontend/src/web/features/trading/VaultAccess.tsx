@@ -47,7 +47,7 @@ export function UnlockForm() {
       <Input
         id={id}
         type="password"
-        autoComplete="off"
+        autoComplete="current-password"
         value={password}
         aria-invalid={problem ? true : undefined}
         aria-describedby={problem ? `${id}-problem` : undefined}

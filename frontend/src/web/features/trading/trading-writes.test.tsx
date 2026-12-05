@@ -10,7 +10,9 @@ import { NO_DEVICE_GATE, useDeviceGate } from '@/lib/device-gate'
 import { useConnection } from '@/stores/connection'
 import { ETH, order, tradingRpc, vaultStatus } from '@/test/web-trading'
 import { reloadBalancePrivacy } from './safety'
+import { WsRpcClient } from '@/lib/ws-rpc'
 import { TradingPage } from './TradingPage'
+import { TRADING_UNSIGNED_WRITES, TRADING_WRITE_METHODS, write } from './writes'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
@@ -196,6 +198,74 @@ describe('approving and rejecting on a paired browser', () => {
   })
 })
 
+describe('what is signed before it is sent', () => {
+  it('signs every write but the safe direction, and sends each once', async () => {
+    const rpc = tradingRpc()
+    for (const method of TRADING_WRITE_METHODS) rpc.handle(method, {})
+    for (const method of TRADING_WRITE_METHODS) await write(rpc, method, {})
+    const unsigned = new Set<string>(TRADING_UNSIGNED_WRITES)
+    expect(rpc.signedCalls).toEqual(TRADING_WRITE_METHODS.filter((m) => !unsigned.has(m)))
+    expect([...unsigned].sort()).toEqual(
+      TRADING_WRITE_METHODS.filter((m) => /\.reject$|^wallet\.lock$/.test(m)).sort(),
+    )
+    const listed = new Set<string>(TRADING_WRITE_METHODS)
+    expect(rpc.calls.filter((c) => listed.has(c.method)).map((c) => c.method)).toEqual([
+      ...TRADING_WRITE_METHODS,
+    ])
+  })
+
+  it('never sends a password or a key on a request that is not signed', async () => {
+    const rpc = tradingRpc().handle('wallet.lock', {})
+    await expect(write(rpc, 'wallet.lock', { password: 'hunter2' })).rejects.toThrow(
+      /does not carry password/,
+    )
+    expect(writesOf(rpc)).toEqual([])
+  })
+
+  it('puts a vault password on the wire once, in the signed frame', async () => {
+    const sent: string[] = []
+    class Socket {
+      static OPEN = 1
+      readyState = 1
+      onopen: (() => void) | null = null
+      onmessage: ((event: { data: string }) => void) | null = null
+      onclose: (() => void) | null = null
+      onerror: (() => void) | null = null
+      constructor() {
+        queueMicrotask(() => this.onopen?.())
+      }
+      send(frame: string) {
+        sent.push(frame)
+        const { id, method } = JSON.parse(frame) as { id: string; method: string }
+        if (method === 'wallet.unlock')
+          queueMicrotask(() =>
+            this.onmessage?.({
+              data: JSON.stringify({ type: 'res', id, ok: true, payload: { unlocked: true } }),
+            }),
+          )
+      }
+      close() {}
+    }
+    const client = new WsRpcClient({ WebSocketImpl: Socket as unknown as typeof WebSocket })
+    client.waitForConnection = () => Promise.resolve()
+    client.setRequestSigner(async (_method, params) => {
+      const { password, ...rest } = params
+      return { signed: { params: JSON.stringify(rest), signature: 'SIG', secrets: { password } } }
+    })
+    client.connect('ws://test/ws', null)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await expect(write(client, 'wallet.unlock', { password: 'hunter2' })).resolves.toEqual({
+      unlocked: true,
+    })
+    const withSecret = sent.filter((frame) => frame.includes('hunter2'))
+    expect(withSecret).toHaveLength(1)
+    expect(JSON.parse(withSecret[0]!).params).toEqual({
+      signed: { params: '{}', signature: 'SIG', secrets: { password: 'hunter2' } },
+    })
+    client.disconnect()
+  })
+})
+
 describe('the vault on a paired browser', () => {
   it('unlocks with the password, which leaves the field as it is sent', async () => {
     let unlocked = false
@@ -215,6 +285,8 @@ describe('the vault on a paired browser', () => {
     fireEvent.change(field, { target: { value: 'hunter2' } })
     fireEvent.click(submit)
     await waitFor(() => expect(rpc.callsTo('wallet.unlock')).toEqual([{ password: 'hunter2' }]))
+    // Signed before it was sent: the password went out once, not bare first.
+    expect(rpc.signedCalls).toEqual(['wallet.unlock'])
     expect(field).toHaveValue('')
     // The page opens once the vault says it is unlocked.
     expect(await screen.findByRole('radiogroup', { name: /views/i })).toBeInTheDocument()

@@ -175,6 +175,23 @@ export class WsRpcClient {
     })
   }
 
+  /**
+   * Sign a request first and send only its signed form: for a request the
+   * caller knows the gateway holds to a signature. `call` would send it
+   * bare once, to be refused, and a password or a key in it would have gone
+   * out with nothing signed around it. Here nothing leaves before the
+   * signature, and one frame carries the request. Throws when this
+   * connection has no signer, or its signer declines.
+   */
+  async callSigned<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+    const signer = this.requestSigner
+    const signed = signer ? await signer(method, params, (m, p) => this.send(m, p)) : null
+    if (!signed || !Object.hasOwn(signed, 'signed')) {
+      throw new Error(`${method} is sent only signed, and this connection cannot sign`)
+    }
+    return this.send<T>(method, signed)
+  }
+
   private send<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       if (!this.ws || this.ws.readyState !== this.WebSocketImpl.OPEN) {

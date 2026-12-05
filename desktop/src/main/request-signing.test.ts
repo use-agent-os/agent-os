@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { AuthResult } from '@shared/app'
 import {
@@ -172,6 +174,31 @@ describe('describeSignRequest', () => {
     expect(batch.lines).toContain(`   Arrives as: ${OTHER}`)
   })
 
+  it('does not approve a bridge whose floor it cannot read', () => {
+    const refused = (approved: unknown) =>
+      describeSignRequest(
+        ordersRequest([{ ...SWAP, kind: 'bridge', plan: { ...BRIDGE_PLAN, approved } }]),
+      )
+    const approved = BRIDGE_PLAN.approved
+    for (const bad of [
+      24650000,
+      null,
+      undefined,
+      '',
+      '24650000.5',
+      '-1',
+      '0x10',
+      ['1'],
+      { a: 1 },
+    ]) {
+      expect(refused({ ...approved, minOutRaw: bad }).ok, `min ${String(bad)}`).toBe(false)
+      expect(refused({ ...approved, expectedOutRaw: bad }).ok, `expected ${String(bad)}`).toBe(
+        false,
+      )
+    }
+    expect(refused(approved).ok).toBe(true)
+  })
+
   it('does not approve a plan it cannot show whole', () => {
     const refused = (leg: unknown, more: unknown[] = []) =>
       describeSignRequest(ordersRequest([...more, leg]))
@@ -188,10 +215,13 @@ describe('describeSignRequest', () => {
         reason: 'unsupported',
       })
     }
-    // Any other plan is printed as it is, and refused when that does not fit.
+    // A liquidity plan is worded field by field: one that is not of its shape is refused.
     const lp = { ...SWAP, kind: 'lp_add', plan: { tokenId: '7', lastField: 'x' } }
-    expect(orders([lp]).lines).toContain('Plan: {"tokenId":"7","lastField":"x"}')
-    expect(refused({ ...lp, plan: { pad: 'p'.repeat(1700), lastField: 'x' } })).toEqual({
+    expect(refused(lp)).toEqual({ ok: false, reason: 'unsupported' })
+    // Any other plan is printed as it is, and refused when that does not fit.
+    const other = { ...SWAP, kind: 'stake', plan: { tokenId: '7', lastField: 'x' } }
+    expect(orders([other]).lines).toContain('Plan: {"tokenId":"7","lastField":"x"}')
+    expect(refused({ ...other, plan: { pad: 'p'.repeat(1700), lastField: 'x' } })).toEqual({
       ok: false,
       reason: 'unsupported',
     })
@@ -256,9 +286,10 @@ describe('describeSignRequest', () => {
       describeSignRequest(
         approval('trading.orders.approve', JSON.stringify({ v: 1, legs }), { orderId: 'ord_1' }),
       )
+    // Too long to show is not "changed since you saw it": nothing is wrong with it.
     expect(refused(Array.from({ length: 9 }, () => SWAP))).toEqual({
       ok: false,
-      reason: 'mismatch',
+      reason: 'unsupported',
     })
     expect(refused([])).toEqual({ ok: false, reason: 'mismatch' })
     expect(refused([SWAP, 'x'])).toEqual({ ok: false, reason: 'mismatch' })
@@ -335,6 +366,207 @@ describe('describeSignRequest', () => {
     expect(two.lines).toContain('Fires: at $4,000')
     expect(two.lines).toContain('Fires: at $1,800')
     expect(two.lines.filter((line) => line === `Wallet: ${WALLET}`)).toHaveLength(2)
+  })
+
+  it('prints a price to its last digit: two lines that differ never read the same', () => {
+    const row = (leg: string, price: number) => [
+      ['trigger_id', `t_${leg}`],
+      ['kind', leg],
+      ['wallet', WALLET],
+      ['chain_id', 8453],
+      ['token', WETH],
+      ['quote', USDC],
+      ['price_usd', price],
+      ['amount_pct', 99.99999999],
+      ['slippage_pct', 0.50000001],
+      ['group_id', 'b1'],
+    ]
+    const bracket = JSON.stringify({
+      v: 1,
+      kind: 'trigger',
+      rows: [row('take_profit', 0.0149), row('stop_loss', 0.0051)],
+    })
+    const two = terms(approval('trading.bracket.approve', bracket, { bracketId: 'b1' }))
+    expect(two.reason).toBe(
+      'approve the bracket at $0.0149 and at $0.0051, 99.99999999% of the holding on chain 8453 shown before this',
+    )
+    expect(two.lines).toContain('Fires: at $0.0149')
+    expect(two.lines).toContain('Fires: at $0.0051')
+    expect(two.lines).toContain('Size: 99.99999999% of the holding')
+    expect(two.lines).toContain('Slippage: up to 0.50000001%')
+
+    const guarded = MANDATE.replace(
+      '["usd_per_run",10],',
+      '["usd_per_run",0.004],["max_price_usd",0.00001234],',
+    )
+    const dca = terms(approval('trading.dca.approve', guarded, { mandateId: 'dca_1' }))
+    expect(dca.lines).toContain('Each run: $0.004')
+    expect(dca.lines).toContain('Only below a price of: $0.00001234')
+    expect(dca.reason).toContain('recurring buy of $0.004 per run')
+
+    const { lines } = terms(
+      input({
+        method: 'trading.dca.update',
+        params: { mandateId: 'dca_1', usdPerRun: 0.1 + 0.2, maxPriceUsd: 1e-7, capUsd: 1e21 },
+      }),
+    )
+    // No exponent and no rounding: the shortest decimal that is exactly this number.
+    expect(lines).toContain('Each run: $0.30000000000000004')
+    expect(lines).toContain('Only below: $0.0000001')
+    expect(lines).toContain('Total cap: $1,000,000,000,000,000,000,000')
+  })
+
+  describe('a liquidity order, from the approval text the engine writes', () => {
+    // Produced by the engine and held to it by
+    // tests/test_trading/test_lp_approval_terms.py: not written by hand.
+    const engine = (name: string): string =>
+      readFileSync(
+        resolve(__dirname, '../../../tests/fixtures/lp_approvals', `${name}.json`),
+        'utf8',
+      ).trim()
+    type Leg = Record<string, unknown> & { orderId: string; plan: Record<string, unknown> }
+    const leg = (name: string): Leg => (JSON.parse(engine(name)) as { legs: Leg[] }).legs[0]!
+    const says = (canonical: string) => {
+      const id = (JSON.parse(canonical) as { legs: Leg[] }).legs[0]!.orderId
+      return describeSignRequest(approval('trading.orders.approve', canonical, { orderId: id }))
+    }
+    const one = (changed: Leg) => says(JSON.stringify({ legs: [changed], v: 1 }))
+    const T0 = '0x4200000000000000000000000000000000000006'
+    const T1 = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913'
+
+    it('a new position: the pool, the range, the most spent and every allowance', () => {
+      const add = says(engine('add'))
+      expect(add.ok).toBe(true)
+      if (!add.ok) return
+      expect(add.lines.slice(9)).toEqual([
+        'Liquidity: OPEN a new position',
+        `Pool token 0: ${T0}`,
+        `Pool token 1: ${T1}`,
+        'Pool fee: 500 (0.05%), tick spacing 10',
+        'Pool hook: none',
+        'Pool id: 0x90333bb05c258fe0dddb2840ef66f1a05165aa7dac6815d24e807cc6ebd943a0',
+        'Range: ticks -201370 to -199350 (asked as pct:10)',
+        `Spend at most: 24055344800029127 base units of ${T0} (expected 23817173069335769)`,
+        `Spend at most: 52889309 base units of ${T1} (expected 52365652)`,
+        `Allowance granted: 24055344800029127 base units of ${T0} to Permit2`,
+        `Allowance granted: 24055344800029127 base units of ${T0}, through Permit2, to the position manager`,
+        `Allowance granted: 52889309 base units of ${T1} to Permit2`,
+        `Allowance granted: 52889309 base units of ${T1}, through Permit2, to the position manager`,
+        'Position manager: 0x7c5f5a4bbd8fd63184577525326123b519429bdc',
+      ])
+      // A liquidity order has no "pay with" and "receive" of its own.
+      expect(add.lines.some((line) => line.startsWith('Pay with'))).toBe(false)
+      expect(add.lines).toContain('Slippage: up to 1%')
+    })
+
+    it('adding to, taking from, closing and collecting name the position', () => {
+      const first = (name: string) => {
+        const said = says(engine(name))
+        expect(said.ok, name).toBe(true)
+        return said.ok ? said.lines : []
+      }
+      expect(first('top_up')).toContain('Liquidity: ADD to the position #7001')
+      expect(first('top_up')).toContain('Range: ticks -201320 to -199320 (asked as position:7001)')
+      const remove = first('remove')
+      expect(remove).toContain('Liquidity: REMOVE 50% of the position #7001')
+      expect(remove).toContain(
+        `Receive at least: 53504842124272281 base units of ${T0} (expected 55045295075022507)`,
+      )
+      expect(remove.some((line) => line.startsWith('Allowance granted'))).toBe(false)
+      expect(first('burn')).toContain('Liquidity: REMOVE ALL of the position #7001 and close it')
+      const collect = first('collect')
+      expect(collect).toContain('Liquidity: COLLECT the fees of the position #7001')
+      expect(collect).toContain(
+        `Receive at least: 0 base units of ${T0} (expected 1000000000000000)`,
+      )
+      expect(collect).toContain('Slippage: not set')
+    })
+
+    it('calls out a hook, a failed simulation and a warning', () => {
+      const add = leg('add')
+      const pool = add.plan.pool as Record<string, unknown>
+      const key = pool.poolKey as Record<string, unknown>
+      const hooked = one({
+        ...add,
+        plan: {
+          ...add.plan,
+          pool: { ...pool, poolKey: { ...key, hooks: OTHER } },
+          simulation: { gasUsed: 0, method: 'eth_simulateV1', ok: false, revert: 'SlippageCheck' },
+          warnings: ['thin pool'],
+        },
+      })
+      expect(hooked.ok).toBe(true)
+      if (!hooked.ok) return
+      expect(hooked.lines).toContain(
+        `POOL HOOK, a contract that runs on every change to this pool: ${OTHER}`,
+      )
+      expect(hooked.lines).toContain('SIMULATION DID NOT PASS: SlippageCheck')
+      expect(hooked.lines).toContain('Warning: thin pool')
+    })
+
+    it('refuses a plan it cannot word whole', () => {
+      const add = leg('add')
+      const remove = leg('remove')
+      const plan = (changes: Record<string, unknown>, from: Leg = add): Leg => ({
+        ...from,
+        plan: { ...from.plan, ...changes },
+      })
+      const refused: [string, Leg][] = [
+        ['a field nobody reads', plan({ recipient: OTHER })],
+        ['a pool field nobody reads', plan({ pool: { ...(add.plan.pool as object), extra: 1 } })],
+        ['another wallet in the plan', plan({ wallet: OTHER })],
+        ['a plan of another op', plan({ op: 'remove' })],
+        [
+          "a token that is not the pool's",
+          plan({ token: { ...(add.plan.token as object), address: OTHER } }),
+        ],
+        ['a bound that is not a whole amount', plan({ bounds: { base: '1.5', quote: '1' } })],
+        ['a bound that is a number', plan({ bounds: { base: 5, quote: '1' } })],
+        [
+          'ticks that are not whole',
+          plan({ range: { ...(add.plan.range as object), tickLower: -1.5 } }),
+        ],
+        [
+          'an allowance step it does not know',
+          plan({
+            approvals: [
+              { amountRaw: '1', needed: true, step: 'erc20->router', symbol: 'X', token: T0 },
+            ],
+          }),
+        ],
+        [
+          'an allowance for another token',
+          plan({
+            approvals: [
+              { amountRaw: '1', needed: true, step: 'erc20->permit2', symbol: 'X', token: OTHER },
+            ],
+          }),
+        ],
+        ['an allowance on a removal', plan({ approvals: add.plan.approvals }, remove)],
+        ['a removal of more than all', plan({ pct: 150 }, remove)],
+        ['a burn that is not 100%', plan({ burn: true }, remove)],
+        ['no plan at all', { ...add, plan: null as unknown as Record<string, unknown> }],
+        ['a plan that is text', { ...add, plan: 'add' as unknown as Record<string, unknown> }],
+      ]
+      for (const [why, changed] of refused)
+        expect(one(changed), why).toEqual({ ok: false, reason: 'unsupported' })
+    })
+
+    it('words a liquidity leg inside a batch, and refuses a batch too long to read', () => {
+      const collect = leg('collect')
+      const mixed = JSON.stringify({ legs: [SWAP, { ...collect, wallet: collect.wallet }], v: 1 })
+      const said = describeSignRequest(
+        approval('trading.orders.approve', mixed, { orderId: 'ord_1' }),
+      )
+      expect(said.ok).toBe(true)
+      if (!said.ok) return
+      expect(said.lines).toContain('   Liquidity: COLLECT the fees of the position #7001')
+      expect(said.lines.find((line) => line.startsWith('2. lp_collect'))).toMatch(
+        /^2\. lp_collect to .* from .* on chain 8453 \(about \$4\) slippage not set through uniswap_v4$|^2\. lp_collect from /,
+      )
+      // Three liquidity legs are more lines than a confirmation shows.
+      expect(says(engine('batch'))).toEqual({ ok: false, reason: 'unsupported' })
+    })
   })
 
   it('refuses an approval whose text is missing, changed, or of another shape', () => {
@@ -442,6 +674,28 @@ describe('describeSignRequest', () => {
     expect(config('config.apply', { config: { a: 1 } }).lines[0]).toBe(
       'REPLACE the whole gateway configuration with:',
     )
+  })
+
+  it('never signs a config as YAML text: nobody reads it, and it can turn devices off', () => {
+    const off = 'auth:\n  mode: token\n  devices:\n    mode: "off"\n'
+    for (const params of [
+      { config_yaml: off },
+      { config_yaml: off, baseline_yaml: 'auth:\n  mode: token\n' },
+      { config: { a: 1 }, config_yaml: off },
+      { config: { a: 1 }, baseline_yaml: off },
+      { config_yaml: 'a: 1\n' },
+    ]) {
+      expect(describeSignRequest(input({ method: 'config.apply', params }))).toEqual({
+        ok: false,
+        reason: 'invalid',
+      })
+    }
+    // The same edit as the settings that changed is read, and warned of.
+    const signed = terms(
+      input({ method: 'config.patch', params: { patches: { 'auth.devices.mode': 'off' } } }),
+    )
+    expect(signed.lines).toContain('auth.devices.mode = "off"')
+    expect(signed.lines.at(-1)).toContain('THIS TURNS OFF PAIRED DEVICES')
   })
 
   it('reads a config patch in both shapes the gateway takes, and everything else in it', () => {

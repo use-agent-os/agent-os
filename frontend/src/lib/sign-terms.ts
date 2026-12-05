@@ -114,15 +114,41 @@ function addr(value: unknown): string {
   return text(value, 80) || '?'
 }
 
+/**
+ * A number as the gateway will read it back: every digit, in plain decimal.
+ * `String` gives the shortest decimal that names exactly this number; an
+ * exponent is written out (1e-7 is 0.0000001) and nothing is rounded, so two
+ * prices that differ never print the same. Thousands are grouped in the
+ * whole part only.
+ */
+export function exactNumber(value: number): string {
+  let digits = String(Math.abs(value))
+  const exp = /^(\d)(?:\.(\d+))?e([+-])(\d+)$/.exec(digits)
+  if (exp) {
+    const mantissa = `${exp[1]}${exp[2] ?? ''}`
+    const power = Number(exp[4])
+    digits =
+      exp[3] === '-' ? `0.${'0'.repeat(power - 1)}${mantissa}` : mantissa.padEnd(power + 1, '0')
+  }
+  const [whole = '0', fraction] = digits.split('.')
+  const grouped = whole.replace(/\B(?=(\d{3})+$)/g, ',')
+  const sign = value < 0 ? '-' : ''
+  return `${sign}${grouped}${fraction ? `.${fraction}` : ''}`
+}
+
+/** Dollars or a price in dollars, to the last digit: $0.0149 is not $0.01. */
 function usd(value: unknown): string | null {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null
+  return `$${exactNumber(value)}`
+}
+
+/** A total this file added up itself: rounded, and always worded as "about". */
+function aboutUsd(value: number): string {
   return `$${value.toLocaleString('en-US', { maximumFractionDigits: 2 })}`
 }
 
 const num = (value: unknown): string | null =>
-  typeof value === 'number' && Number.isFinite(value)
-    ? value.toLocaleString('en-US', { maximumFractionDigits: 6 })
-    : null
+  typeof value === 'number' && Number.isFinite(value) ? exactNumber(value) : null
 
 /** A chain id as the number it is: no grouping, so 8453 is not read as 8.453. */
 const chain = (value: unknown): string =>
@@ -209,6 +235,251 @@ const BRIDGE_ROUTE_FIELDS: ReadonlySet<string> = new Set([
   'tokenOut',
 ])
 
+/** The top-level fields of a liquidity plan (`trading/lp_write.py`, where the plan is built). */
+const LP_PLAN_FIELDS: ReadonlySet<string> = new Set([
+  'actions',
+  'approvals',
+  'bounds',
+  'burn',
+  'chain',
+  'createdAtBlock',
+  'expected',
+  'fees',
+  'gasUsd',
+  'increase',
+  'liquidity',
+  'oneSided',
+  'op',
+  'pct',
+  'planHash',
+  'pool',
+  'positionManager',
+  'positionValueUsd',
+  'quote',
+  'range',
+  'rangeDefaulted',
+  'rangeSpec',
+  'simulation',
+  'slippagePct',
+  'status',
+  'token',
+  'tokenId',
+  'value',
+  'wallet',
+  'warnings',
+])
+const LP_POOL_FIELDS: ReadonlySet<string> = new Set([
+  'feePct',
+  'hook',
+  'liquidity',
+  'poolId',
+  'poolKey',
+  'sqrtPriceX96',
+  'tick',
+  'tickSpacing',
+])
+const LP_POOL_KEY_FIELDS: ReadonlySet<string> = new Set([
+  'currency0',
+  'currency1',
+  'fee',
+  'hooks',
+  'tickSpacing',
+])
+const LP_RANGE_FIELDS: ReadonlySet<string> = new Set([
+  'mcapLower',
+  'mcapUpper',
+  'priceLower',
+  'priceUpper',
+  'tickLower',
+  'tickUpper',
+])
+const LP_APPROVAL_FIELDS: ReadonlySet<string> = new Set([
+  'amountRaw',
+  'needed',
+  'step',
+  'symbol',
+  'token',
+])
+const LP_TOKEN_FIELDS: ReadonlySet<string> = new Set(['address', 'decimals', 'priceUsd', 'symbol'])
+const LP_SIDES_FIELDS: ReadonlySet<string> = new Set(['base', 'quote', 'usd'])
+const LP_AMOUNT_FIELDS: ReadonlySet<string> = new Set(['human', 'raw', 'usd'])
+const LP_SIMULATION_FIELDS: ReadonlySet<string> = new Set(['gasUsed', 'method', 'ok', 'revert'])
+
+/** The plan's op for each order kind; a plan of another op is not this order's. */
+const LP_OPS: Readonly<Record<string, string>> = {
+  lp_add: 'add',
+  lp_remove: 'remove',
+  lp_collect: 'collect',
+}
+const LP_MAX_WARNINGS = 6
+const ZERO_ADDRESS = /^0x0{40}$/
+
+const only = (row: Row, fields: ReadonlySet<string>): boolean =>
+  Object.keys(row).every((key) => fields.has(key))
+
+/** A whole amount in a token's smallest unit, as the engine writes it: digits only. */
+const units = (value: unknown): string | null =>
+  typeof value === 'string' && /^\d{1,80}$/.test(value) ? value : null
+
+const whole = (value: unknown): number | null =>
+  typeof value === 'number' && Number.isSafeInteger(value) ? value : null
+
+const address = (value: unknown): string | null =>
+  typeof value === 'string' && ADDRESS.test(value) ? value.toLowerCase() : null
+
+/** Both sides of a liquidity amount, in base units; null unless both are whole. */
+function lpSides(value: unknown, read: (side: unknown) => unknown): [string, string] | null {
+  if (!isRow(value) || !only(value, LP_SIDES_FIELDS)) return null
+  const base = units(read(value.base))
+  const quote = units(read(value.quote))
+  return base !== null && quote !== null ? [base, quote] : null
+}
+
+const lpAmountRaw = (side: unknown): unknown =>
+  isRow(side) && only(side, LP_AMOUNT_FIELDS) ? side.raw : null
+
+/**
+ * A liquidity order's plan, in words. It is several thousand characters of
+ * JSON, so it is never printed: what decides where the money goes is said
+ * line by line (what is done to which position, the pool by its two tokens,
+ * fee and hook, the range, the most that can be spent or the least that
+ * comes back, and every allowance the order grants). Null when a field is
+ * missing, of another shape, or one this does not know.
+ */
+function lpPlanLines(kind: string, plan: unknown, wallet: unknown): string[] | null {
+  if (!isRow(plan) || !only(plan, LP_PLAN_FIELDS) || plan.op !== LP_OPS[kind]) return null
+  const { pool, range, simulation, quote } = plan
+  const first = plan.token
+  if (!isRow(pool) || !only(pool, LP_POOL_FIELDS)) return null
+  const key = pool.poolKey
+  if (!isRow(key) || !only(key, LP_POOL_KEY_FIELDS)) return null
+  if (!isRow(range) || !only(range, LP_RANGE_FIELDS)) return null
+  if (!isRow(first) || !only(first, LP_TOKEN_FIELDS)) return null
+  if (!isRow(quote) || !only(quote, LP_TOKEN_FIELDS)) return null
+  const owner = address(plan.wallet)
+  if (!owner || owner !== address(wallet)) return null
+  const base = address(first.address)
+  const paired = address(quote.address)
+  const currency0 = address(key.currency0)
+  const currency1 = address(key.currency1)
+  const hooks = address(key.hooks)
+  const manager = address(plan.positionManager)
+  const fee = whole(key.fee)
+  const spacing = whole(key.tickSpacing)
+  const lower = whole(range.tickLower)
+  const upper = whole(range.tickUpper)
+  const poolId = typeof pool.poolId === 'string' && /^0x[0-9a-fA-F]{64}$/.test(pool.poolId)
+  if (!base || !paired || !currency0 || !currency1 || !hooks || !manager || !poolId) return null
+  if (fee === null || spacing === null || lower === null || upper === null) return null
+  // The two tokens the order names are the pool's two, in either order.
+  const pair = [currency0, currency1]
+  if (base === paired || !pair.includes(base) || !pair.includes(paired)) return null
+  if (typeof plan.burn !== 'boolean' || typeof plan.increase !== 'boolean') return null
+
+  const position =
+    plan.tokenId == null ? null : typeof plan.tokenId === 'string' ? units(plan.tokenId) : null
+  if (plan.tokenId != null && (position === null || position === '0')) return null
+  const op = plan.op
+  const lines: string[] = []
+  if (op === 'add') {
+    if (plan.burn || plan.increase !== (position !== null)) return null
+    lines.push(
+      position === null
+        ? 'Liquidity: OPEN a new position'
+        : `Liquidity: ADD to the position #${position}`,
+    )
+  } else if (op === 'remove') {
+    if (position === null || plan.increase) return null
+    const share = plan.pct
+    if (typeof share !== 'number' || !(share > 0 && share <= 100)) return null
+    if (plan.burn !== (share === 100)) return null
+    lines.push(
+      plan.burn
+        ? `Liquidity: REMOVE ALL of the position #${position} and close it`
+        : `Liquidity: REMOVE ${exactNumber(share)}% of the position #${position}`,
+    )
+  } else {
+    if (position === null || plan.burn || plan.increase || plan.pct != null) return null
+    lines.push(`Liquidity: COLLECT the fees of the position #${position}`)
+  }
+
+  lines.push(`Pool token 0: ${currency0}`)
+  lines.push(`Pool token 1: ${currency1}`)
+  const label = text(pool.feePct, 20)
+  lines.push(
+    `Pool fee: ${exactNumber(fee)}${label ? ` (${label})` : ''}, tick spacing ${exactNumber(spacing)}`,
+  )
+  lines.push(
+    ZERO_ADDRESS.test(hooks)
+      ? 'Pool hook: none'
+      : `POOL HOOK, a contract that runs on every change to this pool: ${hooks}`,
+  )
+  lines.push(`Pool id: ${String(pool.poolId).toLowerCase()}`)
+  let asked = ''
+  if (plan.rangeSpec != null) {
+    if (typeof plan.rangeSpec !== 'string' || text(plan.rangeSpec, 60) !== plan.rangeSpec)
+      return null
+    asked =
+      plan.rangeDefaulted === true
+        ? ` (the gateway's default, ${plan.rangeSpec})`
+        : ` (asked as ${plan.rangeSpec})`
+  }
+  if (plan.rangeDefaulted != null && typeof plan.rangeDefaulted !== 'boolean') return null
+  lines.push(`Range: ticks ${lower} to ${upper}${asked}`)
+
+  const bounds = lpSides(plan.bounds, (side) => side)
+  const expected = lpSides(plan.expected, lpAmountRaw)
+  if (!bounds || !expected) return null
+  const sides: [string, string, string][] = [
+    [bounds[0], expected[0], base],
+    [bounds[1], expected[1], paired],
+  ]
+  for (const [bound, hoped, which] of sides) {
+    lines.push(
+      op === 'add'
+        ? `Spend at most: ${bound} base units of ${which} (expected ${hoped})`
+        : `Receive at least: ${bound} base units of ${which} (expected ${hoped})`,
+    )
+  }
+  const sent = units(plan.value)
+  if (sent === null) return null
+  if (sent !== '0') lines.push(`Sent with it: ${sent} base units of the chain's own coin`)
+
+  if (!Array.isArray(plan.approvals)) return null
+  for (const grant of plan.approvals) {
+    if (!isRow(grant) || !only(grant, LP_APPROVAL_FIELDS) || typeof grant.needed !== 'boolean')
+      return null
+    const amount = units(grant.amountRaw)
+    const granted = address(grant.token)
+    if (amount === null || !granted || !pair.includes(granted)) return null
+    if (grant.step !== 'erc20->permit2' && grant.step !== 'permit2->posm') return null
+    // One already in place is not granted by this order.
+    if (!grant.needed) continue
+    lines.push(
+      grant.step === 'erc20->permit2'
+        ? `Allowance granted: ${amount} base units of ${granted} to Permit2`
+        : `Allowance granted: ${amount} base units of ${granted}, through Permit2, to the position manager`,
+    )
+  }
+  if (op !== 'add' && plan.approvals.some((grant) => isRow(grant) && grant.needed)) return null
+  lines.push(`Position manager: ${manager}`)
+
+  if (plan.oneSided != null) {
+    if (plan.oneSided !== 'base' && plan.oneSided !== 'quote') return null
+    lines.push(`One-sided: all in ${plan.oneSided === 'base' ? base : paired}`)
+  }
+  if (!isRow(simulation) || !only(simulation, LP_SIMULATION_FIELDS)) return null
+  if (simulation.ok !== true)
+    lines.push(`SIMULATION DID NOT PASS: ${text(simulation.revert, 120) || 'no reason given'}`)
+  const warnings = plan.warnings
+  if (!Array.isArray(warnings) || warnings.length > LP_MAX_WARNINGS) return null
+  for (const warning of warnings) {
+    if (typeof warning !== 'string' || !warning) return null
+    lines.push(`Warning: ${remark(warning)}`)
+  }
+  return lines
+}
+
 /**
  * The terms an order keeps in its plan (a bridge, a liquidity order). Null
  * when they cannot be shown whole: the order is then not described.
@@ -217,10 +488,17 @@ const BRIDGE_ROUTE_FIELDS: ReadonlySet<string> = new Set([
  * fees), so what decides where the money goes is said in words: the chain
  * and token it arrives as, the least that arrives, and through which
  * bridge. A plan with a field this does not know is refused, since a field
- * nobody reads here could be the one that matters. Any other plan is
- * printed as it is, whole.
+ * nobody reads here could be the one that matters. A liquidity plan is
+ * worded the same way (`lpPlanLines`). Any other plan is printed as it is,
+ * whole.
  */
-function planLines(kind: string, plan: unknown): string[] | null {
+function planLines(kind: string, plan: unknown, wallet: unknown): string[] | null {
+  if (kind in LP_OPS) {
+    const lines = lpPlanLines(kind, plan, wallet)
+    // Not shown whole is not signed: `unsupported`, not a changed order.
+    if (!lines) cut = true
+    return lines
+  }
   if (kind === 'bridge') {
     if (!isRow(plan)) {
       cut = true
@@ -237,6 +515,9 @@ function planLines(kind: string, plan: unknown): string[] | null {
       cut = true
       return null
     }
+    // The floor is what the approval is for: one that cannot be read is
+    // not printed as a question mark and signed.
+    if (units(approved.minOutRaw) === null || units(approved.expectedOutRaw) === null) return null
     return [
       `Arrives on chain: ${chain(route.destinationChainId)}`,
       `Arrives as: ${addr(route.tokenOut.address)}`,
@@ -266,6 +547,15 @@ function legLines(leg: Row): string[] | null {
     lines.push(`Token: ${addr(leg.tokenIn)}`)
     lines.push(`Amount: ${raw(leg.amountRaw)} base units${worth ? ` (about ${worth})` : ''}`)
     lines.push(`To: ${addr(leg.recipient)}`)
+  } else if (kind in LP_OPS) {
+    // What moves is in the plan, worded below: a liquidity order has no
+    // "pay with" and "receive" of its own.
+    const slippage = pct(leg.slippagePct)
+    lines.push(slippage ? `Slippage: up to ${slippage}` : 'Slippage: not set')
+    if (worth) lines.push(`Value: about ${worth}`)
+    if (leg.recipient && addr(leg.recipient) !== wallet) {
+      lines.push(`RECEIVED BY ANOTHER ADDRESS, not the paying wallet: ${addr(leg.recipient)}`)
+    }
   } else {
     lines.push(`Pay with: ${addr(leg.tokenIn)}`)
     if (leg.tokenOut) lines.push(`Receive: ${addr(leg.tokenOut)}`)
@@ -288,8 +578,8 @@ function legLines(leg: Row): string[] | null {
   if (until) lines.push(`Approval open until: ${until}`)
   if (leg.note) lines.push(`Note: ${remark(leg.note)}`)
   // A bridge or a liquidity order keeps its terms in its plan.
-  if (PLANNED(kind) && leg.plan != null) {
-    const plan = planLines(kind, leg.plan)
+  if (PLANNED(kind) && (leg.plan != null || kind in LP_OPS)) {
+    const plan = planLines(kind, leg.plan, leg.wallet)
     if (!plan) return null
     lines.push(...plan)
   }
@@ -304,19 +594,26 @@ function legLines(leg: Row): string[] | null {
 function legLine(leg: Row, index: number, named: boolean): string[] | null {
   const kind = text(leg.kind, 24) || 'order'
   const worth = usd(leg.valueUsd)
-  const parts = [`${index + 1}. ${kind} ${raw(leg.amountRaw)} of ${addr(leg.tokenIn)}`]
-  if (kind !== 'send' && kind !== 'revoke' && leg.tokenOut) parts.push(`for ${addr(leg.tokenOut)}`)
-  if (leg.recipient) parts.push(`to ${addr(leg.recipient)}`)
+  const liquidity = kind in LP_OPS
+  const parts = liquidity
+    ? [`${index + 1}. ${kind}`]
+    : [`${index + 1}. ${kind} ${raw(leg.amountRaw)} of ${addr(leg.tokenIn)}`]
+  if (!liquidity && kind !== 'send' && kind !== 'revoke' && leg.tokenOut)
+    parts.push(`for ${addr(leg.tokenOut)}`)
+  if (leg.recipient && !(liquidity && addr(leg.recipient) === addr(leg.wallet)))
+    parts.push(`to ${addr(leg.recipient)}`)
   parts.push(`from ${addr(leg.wallet)} on chain ${chain(leg.chainId)}`)
   parts.push(worth ? `(about ${worth})` : '(not priced)')
-  if (kind !== 'send' && kind !== 'revoke') {
+  if (liquidity) {
+    parts.push(`slippage ${pct(leg.slippagePct) ?? 'not set'}`)
+  } else if (kind !== 'send' && kind !== 'revoke') {
     parts.push(`slippage ${pct(leg.slippagePct) ?? 'not set'}, at least ${raw(leg.minOutRaw)}`)
   }
   if (leg.provider) parts.push(`through ${text(leg.provider, 40)}`)
   if (named && leg.initiator) parts.push(`proposed by ${text(leg.initiator, 40)}`)
   const lines = [parts.join(' ')]
-  if (PLANNED(kind) && leg.plan != null) {
-    const plan = planLines(kind, leg.plan)
+  if (PLANNED(kind) && (leg.plan != null || kind in LP_OPS)) {
+    const plan = planLines(kind, leg.plan, leg.wallet)
     if (!plan) return null
     lines.push(...plan.map((line) => `   ${line}`))
   }
@@ -325,7 +622,12 @@ function legLine(leg: Row, index: number, named: boolean): string[] | null {
 
 function describeOrders(canonical: Row): SignTerms | null {
   const legs = canonical.legs
-  if (!Array.isArray(legs) || legs.length === 0 || legs.length > MAX_LEGS) return null
+  if (!Array.isArray(legs) || legs.length === 0) return null
+  if (legs.length > MAX_LEGS) {
+    // Nothing is wrong with it: it is longer than a sheet can show.
+    cut = true
+    return null
+  }
   const rows = legs.filter(isRow)
   if (rows.length !== legs.length) return null
   const leg = rows[0]
@@ -346,7 +648,7 @@ function describeOrders(canonical: Row): SignTerms | null {
     if (typeof row.valueUsd === 'number' && Number.isFinite(row.valueUsd)) total += row.valueUsd
     else priced = false
   }
-  const worth = priced ? `worth about ${usd(total)}` : 'some without a dollar price'
+  const worth = priced ? `worth about ${aboutUsd(total)}` : 'some without a dollar price'
   // Who proposed them, once when it is one source, on each leg otherwise.
   const sources = new Set(
     rows.map((row) => (typeof row.initiator === 'string' ? row.initiator : '')),
@@ -634,6 +936,10 @@ const decimal = (value: unknown): string | null =>
 
 const NATIVE = '0x0000000000000000000000000000000000000000'
 
+/** Said of a send whose recipient is the zero address. */
+export const BURN =
+  'THIS SENDS TO THE ZERO ADDRESS (0x0000000000000000000000000000000000000000): NOBODY HOLDS IT, AND WHAT IS SENT THERE IS DESTROYED FOR GOOD.'
+
 /** A token by its address, whole; the zero address is the chain's own coin. */
 const token = (value: unknown): string =>
   typeof value === 'string' && value.toLowerCase() === NATIVE
@@ -676,7 +982,10 @@ function swapLines(params: Row, used: Set<string>): string[] | null {
   }
   if (!size) return null
   if (chain(params.chainId) === '?') return null
-  if (typeof params.tokenIn !== 'string' || typeof params.tokenOut !== 'string') return null
+  // By address only, as the gateway takes a signed swap: "USDC" is a name,
+  // and whoever resolves it picks the contract after the signature.
+  if (typeof params.tokenIn !== 'string' || !ADDRESS.test(params.tokenIn)) return null
+  if (typeof params.tokenOut !== 'string' || !ADDRESS.test(params.tokenOut)) return null
   // As the gateway reads it: `wallets` when the request has one (even an
   // empty one), else `wallet`. The other, if sent, is shown with the rest.
   const walletsKey = Object.hasOwn(params, 'wallets') ? 'wallets' : 'wallet'
@@ -691,7 +1000,7 @@ function swapLines(params: Row, used: Set<string>): string[] | null {
   ]
   const least = params.minOutRaw
   if (least === undefined || least === null) {
-    lines.push('Receive at least: NOT NAMED (only the slippage limit holds the price)')
+    lines.push('Receive at least: NOT NAMED (only the slippage below holds the price)')
   } else {
     if (typeof least !== 'string' || !/^\d{1,80}$/.test(least)) return null
     used.add('minOutRaw')
@@ -708,6 +1017,12 @@ function swapLines(params: Row, used: Set<string>): string[] | null {
     if (!slip) return null
     used.add('slippagePct')
     lines.push(`Slippage: up to ${slip}`)
+  } else {
+    // Not in the request, so not a term of it: the gateway's own setting
+    // decides, whatever it is when the swap runs.
+    lines.push(
+      "Slippage: NOT NAMED (the gateway's default applies: [trading] default_slippage_pct)",
+    )
   }
   if (params.initiator === 'manual') used.add('initiator')
   if (typeof params.note === 'string') {
@@ -743,7 +1058,10 @@ function sendSize(row: Row): string | null {
  * request where a look-alike address is the whole attack.
  */
 function sendLines(params: Row, used: Set<string>): string[] | null {
-  if (chain(params.chainId) === '?' || typeof params.token !== 'string') return null
+  // The token by address, as the gateway takes a signed send: a symbol is
+  // a name, and whoever resolves it picks the contract after the signature.
+  if (chain(params.chainId) === '?') return null
+  if (typeof params.token !== 'string' || !ADDRESS.test(params.token)) return null
   const from = oneWallet(params.wallet)
   if (!from) return null
   let rows: unknown[]
@@ -757,7 +1075,9 @@ function sendLines(params: Row, used: Set<string>): string[] | null {
     for (const key of ['to', 'amount', 'amountUsd']) used.add(key)
   }
   if (rows.length > MAX_RECIPIENTS) return null
-  const lines = [`Send on chain ${chain(params.chainId)}`, `Token: ${token(params.token)}`, from]
+  const sent = params.token.toLowerCase() === NATIVE ? token(params.token) : addr(params.token)
+  const lines = [`Send on chain ${chain(params.chainId)}`, `Token: ${sent}`, from]
+  let burns = false
   for (const row of rows) {
     if (!isRow(row) || typeof row.to !== 'string' || !ADDRESS.test(row.to)) return null
     // A recipient carries only what is worded here.
@@ -765,7 +1085,11 @@ function sendLines(params: Row, used: Set<string>): string[] | null {
     const size = sendSize(row)
     if (!size) return null
     lines.push(`To ${addr(row.to)}: ${size}`)
+    burns = burns || row.to.toLowerCase() === NATIVE
   }
+  // Nobody holds the zero address: a send to it is a burn, typed on purpose
+  // or by a form that filled in nothing. Said in words of its own, last.
+  if (burns) lines.push('', BURN)
   for (const key of ['chainId', 'token', 'wallet']) used.add(key)
   if (params.initiator === 'manual') used.add('initiator')
   if (typeof params.note === 'string') {
@@ -782,7 +1106,7 @@ function sendLines(params: Row, used: Set<string>): string[] | null {
  */
 function bridgeLines(params: Row, used: Set<string>): string[] | null {
   if (chain(params.chainId) === '?' || chain(params.toChainId) === '?') return null
-  if (typeof params.token !== 'string') return null
+  if (typeof params.token !== 'string' || !ADDRESS.test(params.token)) return null
   const sizes = (['amount', 'amountPct', 'amountUsd'] as const).filter(
     (key) => params[key] !== undefined && params[key] !== null,
   )
@@ -1142,6 +1466,19 @@ function describeOther(method: string, params: Row): SignTerms | null {
       }
       break
     }
+    case 'wallet.unlock':
+      // The password is not in what is signed (it travels beside it), so
+      // an unlock has no params at all: one that carries any is not this.
+      if (Object.keys(params).length > 0) return null
+      terms = {
+        reason: 'unlock the wallet vault on your AgentOS gateway',
+        lines: [
+          'Unlock the wallet vault on your AgentOS gateway.',
+          'While it is unlocked, orders you approve can be signed with its wallets.',
+          'The vault password you typed is sent with this request. It is not part of what is signed.',
+        ],
+      }
+      break
     case 'wallet.export': {
       used.add('format')
       const what = params.format === 'privateKey' ? 'PRIVATE KEY' : 'keystore'
@@ -1174,7 +1511,12 @@ function describeOther(method: string, params: Row): SignTerms | null {
     case 'trading.send': {
       const lines = sendLines(params, used)
       if (!lines) return null
-      terms = { reason: `send tokens on chain ${chain(params.chainId)}, shown before this`, lines }
+      terms = {
+        reason: lines.includes(BURN)
+          ? `DESTROY tokens on chain ${chain(params.chainId)} by sending them to the zero address`
+          : `send tokens on chain ${chain(params.chainId)}, shown before this`,
+        lines,
+      }
       break
     }
     case 'trading.bridge.create': {
@@ -1257,6 +1599,8 @@ export type TermsRefusal = 'invalid' | 'mismatch' | 'unsupported'
 
 export type DescribedRequest = ({ ok: true } & SignTerms) | { ok: false; reason: TermsRefusal }
 
+const YAML_PARAMS = ['config_yaml', 'baseline_yaml'] as const
+
 /**
  * The terms of one request, or why it has none.
  *
@@ -1277,6 +1621,12 @@ export function describeRequest(
   cut = false
   for (const name of SECRET_PARAM_NAMES) {
     if (Object.hasOwn(params, name)) return { ok: false, reason: 'invalid' }
+  }
+  // YAML text is one long string to whoever reads the sheet, and what it
+  // turns off is not said: the gateway takes no signed YAML, so none is
+  // signed. A console reads the text first (`config.parse`).
+  if (method === 'config.apply' && YAML_PARAMS.some((name) => Object.hasOwn(params, name))) {
+    return { ok: false, reason: 'invalid' }
   }
   const approval = Object.hasOwn(APPROVALS, method) ? APPROVALS[method] : undefined
   let terms: SignTerms | null

@@ -517,7 +517,10 @@ plain text. **Confirm with passkey** then asks Face ID, Touch ID or the
 screen lock. That is one prompt per request, saving a settings page included.
 What is signed is exactly what the sheet lists; a vault password travels
 beside the signature and is never part of it. Dismissing the prompt signs
-nothing and sends nothing, and the sheet can be tapped again.
+nothing and sends nothing, and the sheet can be tapped again. The Trading
+page does not wait to be asked: it signs each of its writes before sending
+it, so a request that carries the vault password leaves the browser once,
+as its signed form, and never bare.
 
 An approval is held to its terms. Before the sheet opens the console reads
 the order, mandate, trigger or bracket again from the gateway, checks that
@@ -532,7 +535,9 @@ revoking an allowance, and hiding or showing a token. These have no terms
 on the gateway to read back, so the sheet words each from the request
 itself. A send lists the token's address, the wallet, and every recipient's
 address whole with what it gets (more than 20 recipients are shown value by
-value instead). A bridge says what leaves, from which network to which, and
+value instead); a send to the zero address says in capitals that what is
+sent there is destroyed, and a send or a bridge that names its token by
+symbol instead of by address is not signed. A bridge says what leaves, from which network to which, and
 that the request names no least amount: the gateway prices the bridge when
 it sends. A revoke names the spender and the token. A standing order set up
 from the page (a recurring buy, a trigger, a bracket) starts without a
@@ -542,8 +547,11 @@ guard reads "Price guard: NONE (buys at any price)". Buy now and Fire now
 name the order by its id. For a swap:
 the network, the address of the token sold and of the token bought, the
 wallet, the least amount that may come back (in the bought token's smallest
-unit) and the slippage limit. The form shows the same swap by symbol before
-that; the addresses in the sheet are the ones to check. The trading and
+unit) and the slippage limit, or, when the request names none, that the
+gateway's own default applies (`[trading] default_slippage_pct`). A swap
+that names a token by symbol instead of by address is not signed. The form
+shows the same swap by symbol before that; the addresses in the sheet are
+the ones to check. The trading and
 wallet actions it does not have yet (liquidity, wallet changes) are not
 there to sign either; use the desktop app for those.
 
@@ -560,7 +568,10 @@ unless it signs, and at or below it the choice is its own. On a gateway set
 to Auto it can pick Ask, for a chat (`POST /api/elevated-mode`) or for one
 message (the `permissionMode` hint on `chat.send`); asking for Bypass
 answers `403 device.signature_required` on the route, and as a hint is
-ignored, so the turn runs at `[permissions] mode`. It cannot run a tool
+ignored, so the turn runs at `[permissions] mode`. Where it may pick
+Bypass (a gateway set to Bypass), doing so sets the mode but answers nothing
+that is already waiting for approval: each of those is approved one by one,
+with a signature. It cannot run a tool
 outside a turn (`POST /api/v1/tools/invoke` answers `403`).
 
 The session alone still does everything that is not in those lists: reading,
@@ -612,9 +623,20 @@ your yes.
    Addresses are shown whole, never shortened, and without symbols: the
    gateway signs addresses, not names. A bridge says in words the chain and
    token the money arrives as, the least that arrives, and through which
-   bridge; a liquidity order shows its plan as the gateway stored it, whole.
+   bridge; a liquidity order says what is done to which position (open, add,
+   remove a share or all, collect), the pool by its two token addresses, fee
+   and hook (a hook contract is called out), the range in ticks, the most
+   that can be spent or the least that comes back per token, and every
+   allowance the order grants. A plan with a field the dialog does not know
+   is not signed. Prices, dollar amounts and percentages are shown to their
+   last digit, never rounded: `$0.0149` and `$0.0051` do not both read
+   `$0.01`.
    A config write lists every setting it changes, in either shape the
    gateway takes, and says so in capitals when it turns paired devices off.
+   A config sent as YAML text is never signed, and the gateway refuses a
+   signed `config.apply` that carries one: a console reads the text with
+   `config.parse` (a read; it changes nothing) and signs the settings.
+   A bridge whose least amount is not written as a whole number is refused.
    Cancel is the default button.
 2. Then Touch ID, with a one-sentence summary.
 
