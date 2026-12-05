@@ -367,7 +367,8 @@ gateway says so instead of reporting a revocation that will not last.
    The CLI signs only at the address it was paired at. If you reach the same
    gateway under another host name (its tailnet IP instead of its MagicDNS
    name, say), the key is not used and the command says so: connect at the
-   paired address, or pair again for the new one. This is what stops a
+   paired address, or revoke the machine and pair it again at the new one.
+   This is what stops a
    server you were pointed at by mistake from relaying your gateway's
    challenge and collecting a valid signature.
 

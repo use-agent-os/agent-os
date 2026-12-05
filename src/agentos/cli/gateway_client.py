@@ -663,8 +663,9 @@ class GatewayClient:
             return (
                 f"This machine paired with this gateway at {host}, not at "
                 f"{device_key.url_host(self._url) or self._url}, so its device key was not "
-                "used. Connect at the address it was paired at, or pair again for this one: "
-                + again
+                "used. Connect at the address it was paired at. To use this address "
+                "instead, revoke this machine on the gateway's machine "
+                "(`agentos devices revoke`), then " + again
             )
         return (
             "This gateway only accepts paired devices from another machine, and this "
