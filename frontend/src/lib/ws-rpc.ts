@@ -46,6 +46,8 @@ function startupRetryAfterMs(err: unknown): number | null {
 export interface HandshakeChallenge {
   nonce: string | null
   gatewayId: string | null
+  /** The address this connection was opened at. */
+  url: string
 }
 
 /**
@@ -268,10 +270,17 @@ export class WsRpcClient {
         const socket = this.ws
         const nonce = this.challengeNonce
         const gatewayId = typeof challenge.gatewayId === 'string' ? challenge.gatewayId : null
-        void provider({ nonce, gatewayId })
+        void provider({ nonce, gatewayId, url: this.url })
           .catch(() => null)
           .then((computed) => {
-            if (this.ws !== socket || this.challengeNonce !== nonce) return
+            if (this.ws !== socket || this.challengeNonce !== nonce) {
+              // The answer took longer than the gateway waits (the user was
+              // at a Touch ID sheet) and the socket is gone. With something
+              // to present and no connection in the making, connect now
+              // instead of sitting out the backoff.
+              if (computed && !this.ws && this.autoReconnect) this.reconnect()
+              return
+            }
             this.sendConnect(computed)
           })
         return

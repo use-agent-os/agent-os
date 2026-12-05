@@ -1,5 +1,5 @@
 import type { AppInfo, AuthResult, BiometricsInfo, ChooseFileOptions } from './app'
-import type { DeviceConnectProof, DeviceInfo } from './device'
+import type { DeviceConnectResult, DeviceInfo } from './device'
 import type { GatewayStatus } from './gateway'
 import type { NotifyRequest, NotifyResult, NotifyTarget, SystemSound } from './notify'
 import type { InstalledPet, PetManifestEntry } from './pet'
@@ -46,6 +46,7 @@ export const IPC = {
     signConnect: 'device:signConnect',
     remember: 'device:remember',
     forget: 'device:forget',
+    renew: 'device:renew',
     noteEpoch: 'device:noteEpoch',
   },
   pets: {
@@ -210,12 +211,22 @@ export interface DesktopApi {
     /** The public key, made on first use. Null when the keychain is unavailable. */
     info(): Promise<DeviceInfo | null>
     /**
-     * Sign one connect challenge of a gateway this key is paired with; may
-     * put up the Touch ID sheet first. Null when not paired, or not confirmed.
+     * Sign one connect challenge of a gateway this key is paired with, at the
+     * address it was paired at (`url` is where the connection is being made);
+     * may put up the Touch ID sheet first. Says why when it signs nothing.
      */
-    signConnect(gatewayId: string, nonce: string): Promise<DeviceConnectProof | null>
-    /** Record that `gatewayId` paired this key (after `devices.enroll.complete`). */
-    remember(gatewayId: string, epoch: number): Promise<boolean>
+    signConnect(gatewayId: string, nonce: string, url: string): Promise<DeviceConnectResult>
+    /**
+     * Record that `gatewayId`, reached at `url`, paired this key (after
+     * `devices.enroll.complete`).
+     */
+    remember(gatewayId: string, epoch: number, url: string): Promise<boolean>
+    /**
+     * Replace this Mac's key with a new one, for a key a gateway revoked (a
+     * revoked key is never paired again). Every pairing made with the old
+     * key goes with it. Resolves to the new public half, or null.
+     */
+    renew(): Promise<DeviceInfo | null>
     /** Drop a pairing the gateway no longer knows. */
     forget(gatewayId: string): Promise<boolean>
     /**

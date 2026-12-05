@@ -21,8 +21,24 @@ interface StoredKey {
   v: 1
   /** PKCS#8 PEM of the P-256 private key. */
   privateKey: string
-  /** The gateways this key was paired with, and the highest epoch each showed. */
-  gateways: Record<string, { epoch: number }>
+  /**
+   * The gateways this key was paired with: the highest epoch each showed,
+   * and the host it was reached at when it paired.
+   */
+  gateways: Record<string, { epoch: number; host: string }>
+}
+
+/** Whether, and where, this key is paired with a gateway. */
+export type PairingStanding = 'paired' | 'not_paired' | 'host_mismatch'
+
+/** The host a gateway address names, lowercased; empty when it names none. */
+export function hostOf(url: unknown): string {
+  if (typeof url !== 'string' || !url || url.length > 2048) return ''
+  try {
+    return new URL(url).hostname.replace(/\.$/, '').toLowerCase()
+  } catch {
+    return ''
+  }
 }
 
 function isToken(value: unknown, max: number): value is string {
@@ -55,6 +71,12 @@ function sec1PublicKey(privateKeyPem: string): Buffer {
  * Nothing is signed for a gateway that is not on its list of pairings, and
  * the message starts with a context no other protocol uses, so a signature
  * made here is only ever a connect proof.
+ *
+ * Nothing is signed either at an address other than the one the gateway was
+ * paired at. A gateway's id is in its challenge, which anyone who reaches
+ * the port can read: a server this app was pointed at by mistake could
+ * otherwise relay the real gateway's challenge and be handed a signature
+ * that gateway accepts.
  */
 export class DeviceKeyStore {
   private cached: StoredKey | null = null
@@ -79,17 +101,22 @@ export class DeviceKeyStore {
     }
   }
 
-  /** Whether this key was paired with `gatewayId`. */
-  isPaired(gatewayId: unknown): boolean {
-    if (!isToken(gatewayId, GATEWAY_ID_MAX)) return false
+  /** Whether this key was paired with `gatewayId`, and at the host `url` names. */
+  standing(gatewayId: unknown, url: unknown): PairingStanding {
+    if (!isToken(gatewayId, GATEWAY_ID_MAX)) return 'not_paired'
     const key = this.load(false)
-    return !!key && Object.hasOwn(key.gateways, gatewayId)
+    if (!key || !Object.hasOwn(key.gateways, gatewayId)) return 'not_paired'
+    const host = hostOf(url)
+    return host && key.gateways[gatewayId]?.host === host ? 'paired' : 'host_mismatch'
   }
 
-  /** `auth.device` for one challenge of a gateway this key is paired with, else null. */
-  signConnect(gatewayId: unknown, nonce: unknown): DeviceConnectProof | null {
+  /**
+   * `auth.device` for one challenge of a gateway this key is paired with,
+   * being connected to at the address it was paired at; else null.
+   */
+  signConnect(gatewayId: unknown, nonce: unknown, url: unknown): DeviceConnectProof | null {
     if (!isToken(gatewayId, GATEWAY_ID_MAX) || !isToken(nonce, NONCE_MAX)) return null
-    if (!this.isPaired(gatewayId)) return null
+    if (this.standing(gatewayId, url) !== 'paired') return null
     const key = this.load(false)
     const info = this.info()
     if (!key || !info) return null
@@ -110,17 +137,32 @@ export class DeviceKeyStore {
     }
   }
 
-  /** Record that `gatewayId` paired this key. False when it could not be stored. */
-  remember(gatewayId: unknown, epoch: unknown): boolean {
+  /**
+   * Record that `gatewayId`, reached at `url`, paired this key. False when
+   * it could not be stored, or the address names no host.
+   */
+  remember(gatewayId: unknown, epoch: unknown, url: unknown): boolean {
     if (!isToken(gatewayId, GATEWAY_ID_MAX)) return false
+    const host = hostOf(url)
+    if (!host) return false
     const key = this.load(true)
     if (!key) return false
     const seen = key.gateways[gatewayId]?.epoch ?? 0
     const shown = typeof epoch === 'number' && Number.isSafeInteger(epoch) && epoch > 0 ? epoch : 0
     return this.write({
       ...key,
-      gateways: { ...key.gateways, [gatewayId]: { epoch: Math.max(seen, shown) } },
+      gateways: { ...key.gateways, [gatewayId]: { epoch: Math.max(seen, shown), host } },
     })
+  }
+
+  /**
+   * Replace the key with a new one: a gateway that revoked the old key never
+   * pairs it again. The pairings made with the old key go with it. Null when
+   * the new key could not be stored (the old one is then kept).
+   */
+  renew(): DeviceInfo | null {
+    if (!this.load(true)) return null
+    return this.create() ? this.info() : null
   }
 
   /** Forget a pairing (the gateway no longer knows this key). */
@@ -147,7 +189,7 @@ export class DeviceKeyStore {
     if (!key || !entry) return null
     if (epoch < entry.epoch) return entry.epoch
     if (epoch > entry.epoch) {
-      this.write({ ...key, gateways: { ...key.gateways, [gatewayId]: { epoch } } })
+      this.write({ ...key, gateways: { ...key.gateways, [gatewayId]: { ...entry, epoch } } })
     }
     return null
   }
@@ -178,8 +220,13 @@ export class DeviceKeyStore {
       if (gateways && typeof gateways === 'object') {
         for (const [id, entry] of Object.entries(gateways)) {
           if (!isToken(id, GATEWAY_ID_MAX)) continue
-          const epoch = Number((entry as { epoch?: unknown } | null)?.epoch)
-          known[id] = { epoch: Number.isSafeInteger(epoch) && epoch > 0 ? epoch : 0 }
+          const { epoch: rawEpoch, host } = (entry ?? {}) as { epoch?: unknown; host?: unknown }
+          const epoch = Number(rawEpoch)
+          known[id] = {
+            epoch: Number.isSafeInteger(epoch) && epoch > 0 ? epoch : 0,
+            // A pairing with no host on record signs nowhere until it is made again.
+            host: typeof host === 'string' ? host : '',
+          }
         }
       }
       return { v: 1, privateKey, gateways: known }

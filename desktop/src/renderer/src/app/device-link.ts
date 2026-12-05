@@ -1,8 +1,9 @@
-import { storeDeviceSession } from '@/lib/credentials'
+import { expectDeviceSession, storeDeviceSession } from '@/lib/credentials'
 import type { HandshakeAuthProvider, WsRpcClient } from '@/lib/ws-rpc'
+import type { DeviceConnectRefusal } from '@shared/device'
 import type { DesktopApi } from '@shared/ipc'
 import { desktopApi } from '~/lib/desktop-api'
-import { NO_DEVICE_ACCESS, useDeviceAccess } from '~/stores/device-access'
+import { type DeviceHold, NO_DEVICE_ACCESS, useDeviceAccess } from '~/stores/device-access'
 
 /** A device session lasts 12 h idle; a long-lived connection takes a new one well inside that. */
 const SESSION_REFRESH_MS = 6 * 60 * 60 * 1000
@@ -42,20 +43,30 @@ export function deviceBridge(): DesktopApi['device'] | null {
  */
 export function bindDeviceLink(rpc: WsRpcClient): () => void {
   // What the last challenge was answered with; the hello that follows reads it.
-  let challenged: { gatewayId: string | null; proved: boolean } = { gatewayId: null, proved: false }
+  let challenged: {
+    gatewayId: string | null
+    proved: boolean
+    reason: DeviceConnectRefusal | null
+  } = { gatewayId: null, proved: false, reason: null }
   let refresh: ReturnType<typeof setInterval> | null = null
   // Bumped on every hello and every drop: a late answer for an earlier
   // connection is dropped instead of becoming this one's session.
   let generation = 0
 
-  const provider: HandshakeAuthProvider = async ({ nonce, gatewayId }) => {
-    challenged = { gatewayId, proved: false }
+  const provider: HandshakeAuthProvider = async ({ nonce, gatewayId, url }) => {
+    challenged = { gatewayId, proved: false, reason: null }
     const bridge = deviceBridge()
     if (!bridge || !nonce || !gatewayId) return null
-    const proof = await bridge.signConnect(gatewayId, nonce).catch(() => null)
-    if (!proof) return null
-    challenged = { gatewayId, proved: true }
-    return { device: proof }
+    const answer = await bridge.signConnect(gatewayId, nonce, url).catch(() => null)
+    if (!answer?.proof) {
+      challenged = { gatewayId, proved: false, reason: answer?.reason ?? 'failed' }
+      return null
+    }
+    challenged = { gatewayId, proved: true, reason: null }
+    // HTTP requests made from here on wait for the session this handshake
+    // will bring (the first approvals backfill starts as the socket opens).
+    expectDeviceSession()
+    return { device: answer.proof }
   }
 
   const stopRefresh = () => {
@@ -77,9 +88,9 @@ export function bindDeviceLink(rpc: WsRpcClient): () => void {
   const onHello = (hello: unknown) => {
     const mine = ++generation
     stopRefresh()
-    storeDeviceSession(null)
     const devices = helloDevices(hello)
     if (!devices) {
+      storeDeviceSession(null)
       useDeviceAccess.setState({ ...NO_DEVICE_ACCESS, gatewayId: challenged.gatewayId })
       return
     }
@@ -87,14 +98,24 @@ export function bindDeviceLink(rpc: WsRpcClient): () => void {
     // The gateway decides: a signature it did not accept leaves the
     // connection waiting to be paired, whatever this side sent.
     const proved = challenged.proved && !devices.enroll
+    const hold: DeviceHold | null = !devices.enroll
+      ? null
+      : challenged.proved
+        ? 'rejected'
+        : (challenged.reason ?? 'not_paired')
     useDeviceAccess.setState({
       required: true,
       enroll: devices.enroll,
+      hold,
       proved,
       gatewayId,
       rolledBackFrom: null,
     })
-    if (!proved || !gatewayId) return
+    if (!proved || !gatewayId) {
+      // No session is coming: whoever waited for one goes on without.
+      storeDeviceSession(null)
+      return
+    }
     const bridge = deviceBridge()
     if (bridge && devices.epoch !== null) {
       void bridge
@@ -132,23 +153,46 @@ export function bindDeviceLink(rpc: WsRpcClient): () => void {
   }
 }
 
+function rpcErrorCode(err: unknown): string {
+  const code = (err as { code?: unknown } | null)?.code
+  return typeof code === 'string' ? code : ''
+}
+
 /**
  * Spend a pairing code: this Mac's key becomes one of the gateway's paired
  * devices, and the connection is made again so the key can sign it. Throws
  * what the gateway answered (`devices.code_invalid`, `devices.vault_locked`…).
+ *
+ * A key the gateway revoked is never paired again, and the gateway says so
+ * without spending the code: the key is replaced and the code tried once
+ * more. The gateway that answers has to be the one whose challenge this
+ * connection was opened on, or nothing is remembered.
  */
 export async function pairThisDevice(rpc: WsRpcClient, code: string, label: string): Promise<void> {
   const bridge = deviceBridge()
-  const info = bridge ? await bridge.info() : null
+  let info = bridge ? await bridge.info() : null
   if (!bridge || !info) throw new Error('NO_DEVICE_KEY')
-  const res = await rpc.call<{ gatewayId?: unknown; epoch?: unknown }>('devices.enroll.complete', {
-    code,
-    pubkey: info.publicKey,
-    keyFormat: 'p256-raw',
-    ...(label.trim() ? { label: label.trim() } : {}),
-  })
+  const url = rpc.currentUrl
+  const enroll = (publicKey: string) =>
+    rpc.call<{ gatewayId?: unknown; epoch?: unknown }>('devices.enroll.complete', {
+      code,
+      pubkey: publicKey,
+      keyFormat: 'p256-raw',
+      ...(label.trim() ? { label: label.trim() } : {}),
+    })
+  let res: { gatewayId?: unknown; epoch?: unknown }
+  try {
+    res = await enroll(info.publicKey)
+  } catch (err) {
+    if (rpcErrorCode(err) !== 'devices.key_revoked') throw err
+    info = typeof bridge.renew === 'function' ? await bridge.renew() : null
+    if (!info) throw new Error('NO_DEVICE_KEY')
+    res = await enroll(info.publicKey)
+  }
   const gatewayId = typeof res?.gatewayId === 'string' ? res.gatewayId : ''
   const epoch = typeof res?.epoch === 'number' ? res.epoch : 0
-  if (!gatewayId || !(await bridge.remember(gatewayId, epoch))) throw new Error('NOT_REMEMBERED')
+  const challenged = useDeviceAccess.getState().gatewayId
+  if (!gatewayId || !challenged || gatewayId !== challenged) throw new Error('GATEWAY_MISMATCH')
+  if (!(await bridge.remember(gatewayId, epoch, url))) throw new Error('NOT_REMEMBERED')
   rpc.reconnect({ force: true })
 }

@@ -1,5 +1,5 @@
 import { ipcMain } from 'electron'
-import type { DeviceConnectProof, DeviceInfo } from '@shared/device'
+import type { DeviceConnectResult, DeviceInfo } from '@shared/device'
 import { IPC } from '@shared/ipc'
 import { ConnectGate, type DeviceKeyStore } from '../device-key'
 import { authenticate, biometricsAvailable } from '../security'
@@ -23,17 +23,24 @@ export function registerDeviceIpc(deviceKey: DeviceKeyStore): void {
 
   ipcMain.handle(
     IPC.device.signConnect,
-    async (_e, gatewayId: unknown, nonce: unknown): Promise<DeviceConnectProof | null> => {
-      // Not paired with this gateway: nothing to sign, and no sheet either.
-      if (!deviceKey.isPaired(gatewayId)) return null
-      if (!(await gate.allow())) return null
-      return deviceKey.signConnect(gatewayId, nonce)
+    async (_e, gatewayId: unknown, nonce: unknown, url: unknown): Promise<DeviceConnectResult> => {
+      // Not paired with this gateway, or not at this address: nothing to
+      // sign, and no sheet either.
+      const standing = deviceKey.standing(gatewayId, url)
+      if (standing !== 'paired') return { proof: null, reason: standing }
+      if (!(await gate.allow())) return { proof: null, reason: 'not_confirmed' }
+      const proof = deviceKey.signConnect(gatewayId, nonce, url)
+      return proof ? { proof, reason: null } : { proof: null, reason: 'failed' }
     },
   )
 
-  ipcMain.handle(IPC.device.remember, (_e, gatewayId: unknown, epoch: unknown): boolean =>
-    deviceKey.remember(gatewayId, epoch),
+  ipcMain.handle(
+    IPC.device.remember,
+    (_e, gatewayId: unknown, epoch: unknown, url: unknown): boolean =>
+      deviceKey.remember(gatewayId, epoch, url),
   )
+
+  ipcMain.handle(IPC.device.renew, (): DeviceInfo | null => deviceKey.renew())
 
   ipcMain.handle(IPC.device.forget, (_e, gatewayId: unknown): boolean =>
     deviceKey.forget(gatewayId),

@@ -6,6 +6,19 @@ export interface DeviceInfo {
   publicKey: string
 }
 
+/**
+ * Why this Mac's key signed nothing for a connect challenge:
+ * - `not_paired`: the key was never paired with that gateway;
+ * - `host_mismatch`: it was, at another address than the one being connected to;
+ * - `not_confirmed`: the Touch ID sheet was dismissed or did not match;
+ * - `failed`: the key could not be read or used.
+ */
+export type DeviceConnectRefusal = 'not_paired' | 'host_mismatch' | 'not_confirmed' | 'failed'
+
+/** The answer to one connect challenge: a proof, or why there is none. */
+export type DeviceConnectResult =
+  { proof: DeviceConnectProof; reason: null } | { proof: null; reason: DeviceConnectRefusal }
+
 /** `auth.device` in the gateway handshake: one signed connect challenge. */
 export interface DeviceConnectProof {
   deviceId: string

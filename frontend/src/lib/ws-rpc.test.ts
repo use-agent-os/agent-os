@@ -127,7 +127,11 @@ describe('handshake', () => {
     // Nothing goes out until the provider has answered.
     expect(ws.sent).toEqual([])
     await vi.waitFor(() => expect(ws.sent).toHaveLength(1))
-    expect(provider).toHaveBeenCalledWith({ nonce: 'n-1', gatewayId: 'gw-1' })
+    expect(provider).toHaveBeenCalledWith({
+      nonce: 'n-1',
+      gatewayId: 'gw-1',
+      url: 'ws://test/ws',
+    })
     expect(JSON.parse(ws.sent[0]!).params.auth).toEqual({
       device: { deviceId: 'dev-1', signature: 'sig:gw-1:n-1' },
       operatorSecret: 's3',
@@ -168,6 +172,39 @@ describe('handshake', () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(first.sent).toEqual([])
     expect(second.sent).toEqual([])
+    client.disconnect()
+  })
+
+  it('connects at once when the answer outlived the socket it was for', async () => {
+    // The user was at a Touch ID sheet longer than the gateway waits for a
+    // handshake: the socket closed, and the client is sitting out a backoff.
+    vi.useRealTimers()
+    const client = new WsRpcClient({ WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket })
+    let release: (value: Record<string, unknown> | null) => void = () => {}
+    const provider = vi.fn(
+      () => new Promise<Record<string, unknown> | null>((resolve) => (release = resolve)),
+    )
+    client.setHandshakeAuth(provider)
+    client.connect('ws://test/ws', 'tok-1')
+    const first = FakeWebSocket.instances.at(-1)!
+    first.serverOpen()
+    first.serverSend({ type: 'event', event: 'connect.challenge', payload: { nonce: 'n-1' } })
+    first.close()
+    const opened = FakeWebSocket.instances.length
+    release({ device: { deviceId: 'dev-1', signature: 'for-n-1' } })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(first.sent).toEqual([])
+    expect(FakeWebSocket.instances).toHaveLength(opened + 1)
+
+    // With nothing to present there is nothing to hurry for.
+    const second = FakeWebSocket.instances.at(-1)!
+    second.serverOpen()
+    second.serverSend({ type: 'event', event: 'connect.challenge', payload: { nonce: 'n-2' } })
+    second.close()
+    const after = FakeWebSocket.instances.length
+    release(null)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(FakeWebSocket.instances).toHaveLength(after)
     client.disconnect()
   })
 

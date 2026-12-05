@@ -130,8 +130,9 @@ function createFallbackApi(): DesktopApi {
     // A browser tab has no keychain: no device key, nothing signed.
     device: {
       info: async () => null,
-      signConnect: async () => null,
+      signConnect: async () => ({ proof: null, reason: 'not_paired' }),
       remember: async () => false,
+      renew: async () => null,
       forget: async () => false,
       noteEpoch: async () => null,
     },
