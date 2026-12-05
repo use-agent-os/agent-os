@@ -329,7 +329,10 @@ def _policy(config: GatewayConfig | None) -> dict[str, str]:
 
 def test_the_console_cannot_be_framed_rebased_or_posted_elsewhere() -> None:
     policy = _policy(None)
-    assert policy["base-uri"] == "'none'"
+    # 'self', not 'none': the console's own page carries a <base> for its
+    # mount path (frontend/index.html), which 'none' would make the browser
+    # drop along with every relative asset URL.
+    assert policy["base-uri"] == "'self'"
     assert policy["object-src"] == "'none'"
     assert policy["form-action"] == "'self'"
     assert policy["frame-ancestors"] == "'none'"

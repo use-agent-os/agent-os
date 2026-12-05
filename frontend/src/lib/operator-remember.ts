@@ -10,6 +10,7 @@ import {
   storeOperatorProof,
   storeOperatorSecret,
 } from '@/lib/operator-proof'
+import { useDeviceGate } from '@/lib/device-gate'
 import type { WsRpcClient } from '@/lib/ws-rpc'
 
 type RememberRpc = Pick<WsRpcClient, 'call'>
@@ -59,6 +60,10 @@ export function browserLabel(ua: string = navigator.userAgent, platform = ''): s
  */
 export async function rememberThisBrowser(rpc: RememberRpc): Promise<boolean> {
   if (!readOperatorSecret() || readOperatorProof()) return false
+  // A paired browser would have to sign this, and nobody tapped anything:
+  // a signing sheet that opens by itself is not shown. Its passkey is its
+  // standing; it needs no remembered proof.
+  if (useDeviceGate.getState().via === 'device_session') return false
   try {
     const res = await rpc.call<{ proof?: string }>('operator.session.remember', {
       label: browserLabel(),

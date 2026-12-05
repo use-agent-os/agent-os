@@ -645,7 +645,9 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response: Response = await call_next(request)  # type: ignore[assignment]
         if request.url.path.startswith(self._path_prefix):
             # The last four close what ``default-src`` does not cover: a
-            # ``<base>`` that re-points the page's relative URLs, plugins, a
+            # ``<base>`` that re-points the page's relative URLs at another
+            # origin (the console's own ``<base>``, for its mount path, is
+            # same-origin and must keep working), plugins, a
             # form posted to another site, and the console inside a frame
             # (where a tap on a passkey prompt could be dressed up).
             response.headers["content-security-policy"] = (
@@ -655,7 +657,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
                 "img-src 'self' data: https://raw.githubusercontent.com; "
                 + self._connect_src()
                 + "font-src 'self'; "
-                "base-uri 'none'; "
+                "base-uri 'self'; "
                 "object-src 'none'; "
                 "form-action 'self'; "
                 "frame-ancestors 'none';"

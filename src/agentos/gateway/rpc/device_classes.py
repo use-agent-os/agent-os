@@ -416,6 +416,11 @@ _BROWSER_SESSION: frozenset[str] = frozenset(
         "approval.list",
         "artifacts.download",
         "auth.status",
+        # Polls a login that ``auth.xai.login.start`` began, and that one is
+        # signed. A poll every few seconds must not put a signing sheet in
+        # front of the user each time: a sheet nobody asked for teaches
+        # tapping Confirm.
+        "auth.xai.login.poll",
         "auth.xai.logout",
         "browser.history",
         "browser.navigate",
@@ -636,9 +641,9 @@ _BROWSER_SESSION: frozenset[str] = frozenset(
 #: Everything else a browser may do needs the passkey for that one request:
 #: every trading write and ``wallet.unlock``, vault administration, reads that
 #: return a secret, configuration, credentials, agents, skills, schedules,
-#: and each approval of something an agent asked for. The signature a passkey
-#: makes over a request is verified from PR 3c on; until then these answer
-#: ``device.signature_required`` to a browser, which is the closed side.
+#: and each approval of something an agent asked for. Unsigned, these answer
+#: ``device.signature_required`` to a browser; signed with the passkey, they
+#: are verified in ``signed_requests.py``.
 _BROWSER_SIGNED: frozenset[str] = frozenset(
     {
         "agents.bindings.add",
@@ -647,7 +652,6 @@ _BROWSER_SIGNED: frozenset[str] = frozenset(
         "agents.delete",
         "agents.files.set",
         "agents.update",
-        "auth.xai.login.poll",
         "auth.xai.login.start",
         "channels.pairing.approve",
         "channels.restart",

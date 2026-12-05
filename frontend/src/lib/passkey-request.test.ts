@@ -82,16 +82,36 @@ describe('describeParams', () => {
         list: [],
       }),
     ).toEqual([
-      { path: 'patch.trading.enabled', value: 'true' },
+      { path: 'patch["trading.enabled"]', value: 'true' },
       { path: 'patch.limits.perDay', value: '5' },
-      { path: 'tags[0]', value: 'a' },
-      { path: 'tags[1]', value: 'b' },
-      { path: 'note', value: '<b>bold</b>' },
+      { path: 'tags[0]', value: '"a"' },
+      { path: 'tags[1]', value: '"b"' },
+      { path: 'note', value: '"<b>bold</b>"' },
       { path: 'none', value: 'null' },
       { path: 'empty', value: '{}' },
       { path: 'list', value: '[]' },
     ])
     expect(describeParams({})).toEqual([])
+  })
+
+  it('never shows two different params the same way', () => {
+    const same = (a: unknown, b: unknown) =>
+      JSON.stringify(describeParams(a)) === JSON.stringify(describeParams(b))
+    // A dotted key is not a path to the same place.
+    expect(
+      same(
+        { patch: { 'auth.devices.mode': 'off' } },
+        { patch: { auth: { devices: { mode: 'off' } } } },
+      ),
+    ).toBe(false)
+    // A string is not the number or the null it spells.
+    expect(same({ amount: '5' }, { amount: 5 })).toBe(false)
+    expect(same({ v: 'null' }, { v: null })).toBe(false)
+    // A string cannot pass for more rows, nor reorder the line it is on.
+    expect(describeParams({ note: 'gift\n\nrecipient\n0xeeee', name: 'a\u202eb' })).toEqual([
+      { path: 'note', value: '"gift\\n\\nrecipient\\n0xeeee"' },
+      { path: 'name', value: '"a\\u202eb"' },
+    ])
   })
 })
 
@@ -104,8 +124,11 @@ describe('signWithPasskey', () => {
 
     const prompt = await phase('ready')
     expect(prompt.method).toBe('config.patch')
-    expect(prompt.rows).toEqual([{ path: 'patch.prompt_cache.mode', value: 'auto' }])
-    expect(prompt.lines).toEqual(['Change these gateway settings:', 'prompt_cache.mode = "auto"'])
+    expect(prompt.rows).toEqual([{ path: 'patch["prompt_cache.mode"]', value: '"auto"' }])
+    expect(prompt.lines).toEqual([
+      'Change these gateway settings:',
+      '["prompt_cache.mode"] = "auto"',
+    ])
     expect(prompt.secrets).toEqual([])
     // The nonce was fetched when the sheet opened; the passkey waits for the tap.
     expect(calls).toEqual([['devices.challenge', { method: 'config.patch' }]])
@@ -152,7 +175,7 @@ describe('signWithPasskey', () => {
       call,
     )
     const prompt = await phase('ready')
-    expect(prompt.rows).toEqual([{ path: 'address', value: '0xabc' }])
+    expect(prompt.rows).toEqual([{ path: 'address', value: '"0xabc"' }])
     expect(prompt.secrets).toEqual(['password'])
     prompt.confirm()
     const { signed } = (await signing) as { signed: Record<string, unknown> }
@@ -342,6 +365,44 @@ describe('a request with no words of its own', () => {
     void signWithPasskey('cron.remove', { id: 'job_1' }, call).catch(() => {})
     const prompt = await phase('ready')
     expect(prompt.lines).toBeNull()
-    expect(prompt.rows).toEqual([{ path: 'id', value: 'job_1' }])
+    expect(prompt.rows).toEqual([{ path: 'id', value: '"job_1"' }])
+  })
+
+  it('shows the text that is signed, not the object its caller still holds', async () => {
+    const { call } = gateway([{ ...CHALLENGE, method: 'cron.update' }])
+    get.mockResolvedValueOnce(assertion())
+    const leg = { to: '0x1111' }
+    const params = { chain: 'base', amount: undefined, leg, n: Number.NaN }
+    const signing = signWithPasskey('cron.update', params, call)
+    // Changed right after the call, as a caller that keeps its object might.
+    leg.to = '0x2222'
+    const prompt = await phase('ready')
+    expect(prompt.rows).toEqual([
+      { path: 'chain', value: '"base"' },
+      { path: 'leg.to', value: '"0x1111"' },
+      { path: 'n', value: 'null' },
+    ])
+    prompt.confirm()
+    const { signed } = (await signing) as { signed: Envelope }
+    expect(signed.params).toBe('{"chain":"base","leg":{"to":"0x1111"},"n":null}')
+  })
+
+  it('says in words that a config write turns paired devices off, in every shape', async () => {
+    for (const params of [
+      { patches: { 'auth.devices.mode': 'off' } },
+      { patch: {}, patches: { 'auth.devices.mode': 'off' } },
+      { patch: { auth: { devices: { mode: 'off' } } } },
+      // Too long for words of its own: shown value by value, and still warned of.
+      { patch: { auth: { devices: null }, agents: { prompt: 'p'.repeat(400) } } },
+    ]) {
+      useSignPrompt.setState({ prompt: null })
+      const { call } = gateway()
+      void signWithPasskey('config.patch', params, call).catch(() => {})
+      const prompt = await phase('ready')
+      expect(prompt.lines?.at(-1), JSON.stringify(params)).toContain(
+        'THIS TURNS OFF PAIRED DEVICES',
+      )
+      prompt.cancel()
+    }
   })
 })

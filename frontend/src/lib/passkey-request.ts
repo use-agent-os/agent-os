@@ -24,7 +24,15 @@ import { t } from '@/i18n'
 import '@/i18n/en/webSign'
 import { b64url, fromB64url } from './device-webauthn'
 import { useSignPrompt, type SignRow } from './sign-prompt'
-import { describeRequest, isApproval, SECRET_PARAM_NAMES } from './sign-terms'
+import {
+  configTurnsDevicesOff,
+  describeRequest,
+  DEVICES_OFF,
+  isApproval,
+  printable,
+  SECRET_PARAM_NAMES,
+  under,
+} from './sign-terms'
 
 type Call = <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>
 
@@ -98,11 +106,13 @@ export class SignCancelled extends Error {
   }
 }
 
-function text(value: unknown): string {
-  return typeof value === 'string' ? value : JSON.stringify(value)
-}
-
-/** Every value in `params`, flattened to `path: value` rows of plain text. */
+/**
+ * Every value in `params`, flattened to `path: value` rows. Two different
+ * params never give the same rows: a value is printed as the JSON it is
+ * (a string in its quotes, with its escapes), in printable ASCII, and a key
+ * that is not a plain name is quoted in brackets, so `{"a.b": 1}` and
+ * `{a: {b: 1}}` read differently and no string can pass for more rows.
+ */
 export function describeParams(params: unknown, path = ''): SignRow[] {
   if (Array.isArray(params)) {
     if (params.length === 0) return [{ path, value: '[]' }]
@@ -111,9 +121,9 @@ export function describeParams(params: unknown, path = ''): SignRow[] {
   if (params && typeof params === 'object') {
     const entries = Object.entries(params as Record<string, unknown>)
     if (entries.length === 0) return path ? [{ path, value: '{}' }] : []
-    return entries.flatMap(([key, value]) => describeParams(value, path ? `${path}.${key}` : key))
+    return entries.flatMap(([key, value]) => describeParams(value, under(path, key)))
   }
-  return [{ path, value: text(params) }]
+  return [{ path, value: printable(params) }]
 }
 
 async function sha256(data: string): Promise<ArrayBuffer> {
@@ -199,13 +209,25 @@ export async function signWithPasskey(
     body.approvalDigest = terms.digest
     canonical = terms.canonical
   }
-  const described = describeRequest(method, body, canonical)
+  // The text that is signed is fixed here, and everything the sheet shows is
+  // read back from it: not from `params`, which its caller still holds and
+  // could change, and which may hold what JSON drops or rewrites.
+  const signedText = JSON.stringify(body)
+  const signed = JSON.parse(signedText) as Record<string, unknown>
+  const described = describeRequest(method, signed, canonical)
   if (!described.ok && (isApproval(method) || described.reason === 'invalid')) {
     throw new Error(t(described.reason === 'mismatch' ? 'webSign.changed' : 'webSign.noTerms'))
   }
+  // A request with no words of its own is shown value by value. Turning
+  // paired devices off is said in words even then.
+  const lines = described.ok
+    ? described.lines
+    : configTurnsDevicesOff(method, signed)
+      ? [DEVICES_OFF]
+      : null
+  const rows = describeParams(signed)
   // Checked again: the first check was before the terms were read.
   if (useSignPrompt.getState().prompt) throw new Error(t('webSign.busy'))
-  const signedText = JSON.stringify(body)
   const paramsHash = hex(await sha256(signedText))
 
   return new Promise((resolve, reject) => {
@@ -292,8 +314,8 @@ export async function signWithPasskey(
     useSignPrompt.setState({
       prompt: {
         method,
-        lines: described.ok ? described.lines : null,
-        rows: describeParams(body),
+        lines,
+        rows,
         secrets: Object.keys(secrets),
         phase: 'preparing',
         problem: null,
