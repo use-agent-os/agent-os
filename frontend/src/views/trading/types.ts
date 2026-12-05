@@ -216,6 +216,8 @@ export interface LpPlan {
 /** What approving a proposed mandate, trigger or bracket binds to. */
 export interface StandingApproval {
   digest: string
+  /** The exact text `digest` hashes: what a signing device reads the terms from. */
+  canonical?: string | null
 }
 
 /**
@@ -227,6 +229,8 @@ export interface StandingApproval {
  */
 export interface OrderApproval {
   digest: string | null
+  /** The exact text `digest` hashes: what a signing device reads the terms from. */
+  canonical?: string | null
   batchId?: string | null
   orderIds?: string[]
   legCount?: number

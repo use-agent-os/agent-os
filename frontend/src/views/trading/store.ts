@@ -727,6 +727,11 @@ export interface WriteContext {
   valueUsd?: number | null
   /** The wallet's name, for a vault write. */
   label?: string
+  /**
+   * A batch's approval block: the digest and the text it hashes, for a
+   * surface that signs the approval (a paired desktop) to bind to.
+   */
+  approval?: { digest?: string | null; canonical?: string | null } | null
 }
 
 export type RpcCall = (method: string, params: Record<string, unknown>) => Promise<unknown>
@@ -882,7 +887,7 @@ export function useOrderDecision() {
         (m, p) => rpc.call(m, p),
         'trading.orders.approve',
         digest ? { orderId, approvalDigest: digest } : { orderId },
-        { order, legs: legs?.length ? legs : cached },
+        { order, legs: legs?.length ? legs : cached, approval: batchId ? batch?.approval : null },
       )
     },
     onSettled: () => invalidateTrading(queryClient),

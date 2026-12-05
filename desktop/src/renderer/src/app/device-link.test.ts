@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { deviceSessionReady, readDeviceSession, storeDeviceSession } from '@/lib/credentials'
-import type { HandshakeAuthProvider, WsRpcClient } from '@/lib/ws-rpc'
+import type { HandshakeAuthProvider, RequestSigner, WsRpcClient } from '@/lib/ws-rpc'
 import type { DesktopApi } from '@shared/ipc'
 import { NO_DEVICE_ACCESS, useDeviceAccess } from '~/stores/device-access'
 import { bindDeviceLink, helloDevices, pairThisDevice } from './device-link'
@@ -20,6 +20,10 @@ class FakeRpc {
   setHandshakeAuth(provider: HandshakeAuthProvider | null) {
     this.provider = provider
   }
+  signer: RequestSigner | null = null
+  setRequestSigner(signer: RequestSigner | null) {
+    this.signer = signer
+  }
   on(event: string, handler: Handler) {
     if (!this.listeners.has(event)) this.listeners.set(event, new Set())
     this.listeners.get(event)!.add(handler)
@@ -38,6 +42,7 @@ function installBridge(device: Partial<DesktopApi['device']>): DesktopApi['devic
   const bridge: DesktopApi['device'] = {
     info: vi.fn(async () => ({ deviceId: 'dev-1', publicKey: 'PUB' })),
     signConnect: vi.fn(async () => ({ proof: null, reason: 'not_paired' as const })),
+    signRequest: vi.fn(async () => ({ ok: false as const, reason: 'failed' as const })),
     remember: vi.fn(async () => true),
     forget: vi.fn(async () => true),
     renew: vi.fn(async () => ({ deviceId: 'dev-2', publicKey: 'PUB2' })),

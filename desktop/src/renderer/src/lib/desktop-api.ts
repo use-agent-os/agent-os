@@ -131,6 +131,7 @@ function createFallbackApi(): DesktopApi {
     device: {
       info: async () => null,
       signConnect: async () => ({ proof: null, reason: 'not_paired' }),
+      signRequest: async () => ({ ok: false, reason: 'unavailable' }),
       remember: async () => false,
       renew: async () => null,
       forget: async () => false,

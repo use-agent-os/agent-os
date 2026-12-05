@@ -59,7 +59,23 @@ export type HandshakeAuthProvider = (
   challenge: HandshakeChallenge,
 ) => Promise<Record<string, unknown> | null>
 
+/** What a gateway answers a device whose request must be signed (`gateway/signed_requests.py`). */
+export const SIGNATURE_REQUIRED = 'device.signature_required'
+
+/**
+ * Turns a refused request into its signed form. Gets the method, the params
+ * as they were sent, and a `call` that goes straight to the gateway; returns
+ * the params to send instead (`{ signed: … }`), or null to leave the refusal
+ * as it is. What it throws is what the caller of `call` sees.
+ */
+export type RequestSigner = (
+  method: string,
+  params: Record<string, unknown>,
+  call: <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>,
+) => Promise<Record<string, unknown> | null>
+
 export class WsRpcClient {
+  private requestSigner: RequestSigner | null = null
   private ws: WebSocket | null = null
   private reqId = 0
   private pending = new Map<string, Pending>()
@@ -138,7 +154,28 @@ export class WsRpcClient {
     return this.url
   }
 
+  /**
+   * Sign the requests the gateway refuses unsigned (`SIGNATURE_REQUIRED`) and
+   * send them once more. Null removes it. Without one the refusal is the answer.
+   */
+  setRequestSigner(signer: RequestSigner | null): void {
+    this.requestSigner = signer
+  }
+
   call<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+    const sent = this.send<T>(method, params)
+    const signer = this.requestSigner
+    // A request that is already an envelope was signed by its caller.
+    if (!signer || Object.hasOwn(params, 'signed')) return sent
+    return sent.catch(async (err: unknown) => {
+      if (!(err instanceof RpcError) || err.code !== SIGNATURE_REQUIRED) throw err
+      const signed = await signer(method, params, (m, p) => this.send(m, p))
+      if (!signed) throw err
+      return this.send<T>(method, signed)
+    })
+  }
+
+  private send<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       if (!this.ws || this.ws.readyState !== this.WebSocketImpl.OPEN) {
         reject(new Error('Not connected'))

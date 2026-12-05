@@ -102,19 +102,32 @@ def ensure_key() -> dict[str, Any]:
     return data
 
 
-def new_key() -> tuple[dict[str, Any], int]:
-    """Replace this machine's key; returns it and how many pairings went with the old one.
+def fresh_key() -> dict[str, Any]:
+    """A new key, in memory only: nothing on disk changes until :func:`adopt`.
 
     For a key a gateway revoked: a revoked key is never paired again, so the
-    machine needs another one. Every gateway that paired the old key knows
-    nothing of the new one.
+    machine needs another one. It is kept apart from the key file until a
+    gateway has paired it, so a mistyped or expired code costs nothing.
     """
     from Crypto.PublicKey import ECC
 
+    return {"private_key": ECC.generate(curve="P-256").export_key(format="PEM"), "gateways": {}}
+
+
+def adopt(data: dict[str, Any]) -> int:
+    """Make *data* this machine's key; returns how many pairings went with the old one.
+
+    Every gateway that paired the old key knows nothing of the new one.
+    """
     forgotten = len(paired_gateways())
-    data = {"private_key": ECC.generate(curve="P-256").export_key(format="PEM"), "gateways": {}}
-    _write(data)
-    return data, forgotten
+    _write({"private_key": data["private_key"], "gateways": {}})
+    return forgotten
+
+
+def new_key() -> tuple[dict[str, Any], int]:
+    """Replace this machine's key at once; returns it and how many pairings it cost."""
+    data = fresh_key()
+    return data, adopt(data)
 
 
 def public_key_b64(data: dict[str, Any]) -> str:
@@ -250,6 +263,8 @@ __all__ = [
     "ensure_key",
     "forget_gateway",
     "key_path",
+    "adopt",
+    "fresh_key",
     "new_key",
     "note_epoch",
     "paired_gateways",

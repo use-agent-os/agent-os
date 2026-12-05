@@ -117,6 +117,52 @@ def test_a_new_key_replaces_a_revoked_one_and_its_pairings() -> None:
     assert device_key.ensure_key()["private_key"] == fresh["private_key"]
 
 
+def test_a_fresh_key_touches_nothing_until_it_is_adopted() -> None:
+    old = device_key.ensure_key()
+    device_key.remember_gateway("gw-1", url="wss://box.example/ws", epoch=0)
+    fresh = device_key.fresh_key()
+    assert device_key.device_id(fresh) != device_key.device_id(old)
+    assert device_key.ensure_key()["private_key"] == old["private_key"]
+    assert set(device_key.paired_gateways()) == {"gw-1"}
+    assert device_key.adopt(fresh) == 1
+    assert device_key.ensure_key()["private_key"] == fresh["private_key"]
+    assert device_key.paired_gateways() == {}
+
+
+def test_enroll_with_a_new_key_keeps_the_old_one_until_the_gateway_pairs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import typer
+
+    from agentos.cli import devices_cmd
+
+    old = device_key.ensure_key()
+    device_key.remember_gateway("gw-other", url="wss://other.example/ws", epoch=0)
+    sent: list[str] = []
+    answer: dict[str, Any] = {}
+
+    def call(method: str, params: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        sent.append(params["pubkey"])
+        if not answer:
+            # As `_call` does when the gateway refuses (a wrong or expired code).
+            raise typer.Exit(1)
+        return answer
+
+    monkeypatch.setattr(devices_cmd, "_call", call)
+    args = ["enroll", "--new-key", "--code", "ABCD-EFGH", "--gateway-url", "wss://box.example/ws"]
+    assert runner.invoke(app, args).exit_code == 1
+    assert sent[0] != device_key.public_key_b64(old)
+    assert device_key.ensure_key()["private_key"] == old["private_key"]
+    assert set(device_key.paired_gateways()) == {"gw-other"}
+
+    answer.update({"gatewayId": "gw-1", "deviceId": "d1", "label": "laptop", "epoch": 2})
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert device_key.public_key_b64(device_key.ensure_key()) == sent[1] != sent[0]
+    assert device_key.paired_gateways() == {"gw-1": {"url": "wss://box.example/ws", "epoch": 2}}
+    assert "1 other pairing(s)" in result.output
+
+
 def test_the_cli_never_signs_from_an_agents_session(monkeypatch: pytest.MonkeyPatch) -> None:
     device_key.ensure_key()
     device_key.remember_gateway("gw-1", url="wss://box.example/ws", epoch=0)
