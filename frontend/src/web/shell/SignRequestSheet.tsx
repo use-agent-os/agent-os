@@ -40,20 +40,42 @@ export function SignRequestSheet() {
             {t('webSign.request')}{' '}
             <span className="font-mono break-all text-text">{prompt.method}</span>
           </p>
-          {prompt.rows.length === 0 ? (
-            <p className="text-text-muted">{t('webSign.nothing')}</p>
-          ) : (
-            <dl
-              data-testid="sign-rows"
+          {prompt.lines ? (
+            // The terms in words: every address whole, every leg, nothing an
+            // agent wrote rendered as anything but characters.
+            <ul
+              data-testid="sign-terms"
               className="max-h-[40vh] overflow-auto rounded-control border border-border bg-surface-1 px-3 py-2"
             >
-              {prompt.rows.map((row, i) => (
-                <div key={`${row.path}:${i}`} className="py-1">
-                  <dt className="font-mono text-caption break-all text-text-muted">{row.path}</dt>
-                  <dd className="font-mono break-all whitespace-pre-wrap">{row.value}</dd>
-                </div>
+              {prompt.lines.map((line, i) => (
+                <li key={i} className="min-h-4 py-0.5 font-mono break-all whitespace-pre-wrap">
+                  {line}
+                </li>
               ))}
-            </dl>
+            </ul>
+          ) : null}
+          {prompt.rows.length === 0 ? (
+            prompt.lines ? null : (
+              <p className="text-text-muted">{t('webSign.nothing')}</p>
+            )
+          ) : (
+            <>
+              {prompt.lines ? <p className="text-text-muted">{t('webSign.exact')}</p> : null}
+              <dl
+                data-testid="sign-rows"
+                className={
+                  (prompt.lines ? 'max-h-[16vh]' : 'max-h-[40vh]') +
+                  ' overflow-auto rounded-control border border-border bg-surface-1 px-3 py-2'
+                }
+              >
+                {prompt.rows.map((row, i) => (
+                  <div key={`${row.path}:${i}`} className="py-1">
+                    <dt className="font-mono text-caption break-all text-text-muted">{row.path}</dt>
+                    <dd className="font-mono break-all whitespace-pre-wrap">{row.value}</dd>
+                  </div>
+                ))}
+              </dl>
+            </>
           )}
           {prompt.secrets.length > 0 ? (
             <p className="text-text-muted">

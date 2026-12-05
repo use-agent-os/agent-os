@@ -497,17 +497,25 @@ direction (reject, pause, stop, lock the vault, revoke a device) need no
 signature.
 
 The console signs these with the passkey. When the gateway asks, a sheet
-lists the request and every value in it, as plain text, and **Confirm with
-passkey** asks Face ID, Touch ID or the screen lock. That is one prompt per
-request, saving a settings page included. What is signed is exactly what the
-sheet lists; a vault password travels beside the signature and is never part
-of it. Dismissing the prompt signs nothing and sends nothing, and the sheet
-can be tapped again.
+says what the request does in words (the same wording the desktop app's
+confirmation uses: the order's sides, amounts and wallet, a mandate's
+schedule, which key is exported) and, under it, every value being signed as
+plain text. **Confirm with passkey** then asks Face ID, Touch ID or the
+screen lock. That is one prompt per request, saving a settings page included.
+What is signed is exactly what the sheet lists; a vault password travels
+beside the signature and is never part of it. Dismissing the prompt signs
+nothing and sends nothing, and the sheet can be tapped again.
 
-Two things a paired browser cannot do yet: switch a chat's permission mode
+An approval is held to its terms. Before the sheet opens the console reads
+the order, mandate, trigger or bracket again from the gateway, checks that
+the terms hash to the approval digest, and signs that digest with the
+request. Terms that changed since the card was drawn, or that cannot be read
+back, are not signed: the sheet does not open and the console says why.
+
+One thing a paired browser cannot do yet: raise a chat's permission mode
 (the route that does it takes no signature and answers `403
-device.signature_required`), and the trading and wallet actions the web
-console does not have at all.
+device.signature_required`; lowering it is allowed). The trading and wallet
+actions the web console does not have at all are not there to sign either.
 
 A passkey's signature says that you, on your device, confirmed the request
 the page showed. It does not make the page itself trustworthy: a script
@@ -517,9 +525,9 @@ cannot be framed, and on a gateway that requires devices connects to that
 gateway only. To have every agent trade wait for you, set
 `[trading] approval_threshold_usd = 0`.
 
-The same holds over HTTP. A browser session cannot raise a chat's permission
-mode (`POST /api/elevated-mode` to anything but `default` answers `403
-device.signature_required`; lowering it is allowed), cannot ask for a raised
+Over HTTP, where nothing is signed, a browser session cannot raise a chat's
+permission mode (`POST /api/elevated-mode` to anything but `default` answers
+`403 device.signature_required`), cannot ask for a raised
 turn with a `permissionMode` or `elevated` hint on `chat.send` (the hint is
 ignored and the turn runs at the session's own mode), and cannot run a tool
 outside a turn (`POST /api/v1/tools/invoke` answers `403`). Reading, chatting,

@@ -17,7 +17,14 @@ export interface SignRow {
 export interface SignPrompt {
   /** The RPC method the signature is for. */
   method: string
-  /** Every value the signature covers. Text, never markup. */
+  /**
+   * The terms in words, one per line, when the console has words for this
+   * request (`sign-terms.ts`): an approval's order, mandate or trigger read
+   * from the text its digest covers, a pairing code, a key export. Null for
+   * a request it has none for; `rows` are shown then.
+   */
+  lines: string[] | null
+  /** Every value the signature covers, as sent. Text, never markup. */
   rows: SignRow[]
   /** Names of the passwords or keys sent beside the signature: not signed, not shown. */
   secrets: string[]

@@ -105,6 +105,7 @@ describe('signWithPasskey', () => {
     const prompt = await phase('ready')
     expect(prompt.method).toBe('config.patch')
     expect(prompt.rows).toEqual([{ path: 'patch.prompt_cache.mode', value: 'auto' }])
+    expect(prompt.lines).toEqual(['Change these gateway settings:', 'prompt_cache.mode = "auto"'])
     expect(prompt.secrets).toEqual([])
     // The nonce was fetched when the sheet opened; the passkey waits for the tap.
     expect(calls).toEqual([['devices.challenge', { method: 'config.patch' }]])
@@ -222,5 +223,125 @@ describe('signWithPasskey', () => {
     const { call, calls } = gateway()
     await expect(signWithPasskey('config.patch', {}, call)).rejects.toThrow(/cannot use a passkey/)
     expect(calls).toEqual([])
+  })
+})
+
+describe('signing an approval', () => {
+  const WALLET = '0xb671955f2d7cb117e76b5307a2829dd4f49e9866'
+  const CANONICAL = JSON.stringify({
+    v: 1,
+    legs: [
+      {
+        orderId: 'ord_1',
+        kind: 'send',
+        chainId: 8453,
+        wallet: WALLET,
+        tokenIn: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913',
+        amountRaw: '25000000',
+        recipient: '0x1111111111111111111111111111111111112222',
+        valueUsd: 25,
+      },
+    ],
+  })
+
+  /** A gateway that answers each method from a table. */
+  function desk(table: Record<string, unknown>) {
+    const calls: string[] = []
+    const call = async <T>(method: string): Promise<T> => {
+      calls.push(method)
+      const answer = table[method]
+      if (answer === undefined) throw new Error(`unexpected ${method}`)
+      return answer as T
+    }
+    return { call, calls }
+  }
+
+  it('reads the terms from the gateway, holds them to the digest, and signs that digest', async () => {
+    const digest = await hex(CANONICAL)
+    const { call, calls } = desk({
+      'trading.orders.get': { order: { approval: { digest, canonical: CANONICAL } } },
+      'devices.challenge': { ...CHALLENGE, method: 'trading.orders.approve' },
+    })
+    get.mockResolvedValueOnce(assertion())
+    const signing = signWithPasskey('trading.orders.approve', { orderId: 'ord_1' }, call)
+    const prompt = await phase('ready')
+    expect(calls).toEqual(['trading.orders.get', 'devices.challenge'])
+    // Whole addresses, from the text the digest covers.
+    expect(prompt.lines).toContain(`Wallet: ${WALLET}`)
+    expect(prompt.lines).toContain('To: 0x1111111111111111111111111111111111112222')
+    expect(prompt.lines).toContain('Amount: 25000000 base units (about $25)')
+    prompt.confirm()
+    const { signed } = (await signing) as { signed: Envelope }
+    expect(JSON.parse(signed.params)).toEqual({ orderId: 'ord_1', approvalDigest: digest })
+  })
+
+  it('signs nothing when the text does not hash to its digest', async () => {
+    const { call, calls } = desk({
+      'trading.orders.get': {
+        order: { approval: { digest: 'ab'.repeat(32), canonical: CANONICAL } },
+      },
+    })
+    await expect(
+      signWithPasskey('trading.orders.approve', { orderId: 'ord_1' }, call),
+    ).rejects.toThrow(/changed on the gateway/)
+    expect(calls).toEqual(['trading.orders.get'])
+    expect(useSignPrompt.getState().prompt).toBeNull()
+    expect(get).not.toHaveBeenCalled()
+  })
+
+  it('signs nothing when the terms are not the ones the card showed', async () => {
+    const digest = await hex(CANONICAL)
+    const { call } = desk({
+      'trading.orders.get': { order: { approval: { digest, canonical: CANONICAL } } },
+    })
+    await expect(
+      signWithPasskey(
+        'trading.orders.approve',
+        { orderId: 'ord_1', approvalDigest: 'cd'.repeat(32) },
+        call,
+      ),
+    ).rejects.toThrow(/changed on the gateway/)
+    expect(useSignPrompt.getState().prompt).toBeNull()
+  })
+
+  it('signs nothing when the gateway shows no terms, or terms of another shape', async () => {
+    const none = desk({ 'trading.orders.get': { order: {} } })
+    await expect(
+      signWithPasskey('trading.orders.approve', { orderId: 'ord_1' }, none.call),
+    ).rejects.toThrow(/could not be read/)
+    // A mandate's text under an order's approval, digest and all.
+    const mandate = JSON.stringify({ v: 1, kind: 'mandate', rows: [[['mandate_id', 'dca_1']]] })
+    const other = desk({
+      'trading.orders.get': {
+        order: { approval: { digest: await hex(mandate), canonical: mandate } },
+      },
+    })
+    await expect(
+      signWithPasskey('trading.orders.approve', { orderId: 'ord_1' }, other.call),
+    ).rejects.toThrow(/changed on the gateway/)
+    expect(get).not.toHaveBeenCalled()
+  })
+
+  it('takes a batch leg to the digest of the whole batch', async () => {
+    const digest = await hex(CANONICAL)
+    const { call, calls } = desk({
+      'trading.orders.get': { order: { batchId: 'bat_1', approval: { digest: 'ee'.repeat(32) } } },
+      'trading.orders.batch': { approval: { digest, canonical: CANONICAL } },
+      'devices.challenge': { ...CHALLENGE, method: 'trading.orders.approve' },
+    })
+    void signWithPasskey('trading.orders.approve', { orderId: 'ord_1' }, call).catch(() => {})
+    const prompt = await phase('ready')
+    expect(calls).toEqual(['trading.orders.get', 'trading.orders.batch', 'devices.challenge'])
+    expect(prompt.lines?.[0]).toBe('Approve this order:')
+  })
+})
+
+describe('a request with no words of its own', () => {
+  it('is shown value by value', async () => {
+    const { call } = gateway([{ ...CHALLENGE, method: 'cron.remove' }])
+    void signWithPasskey('cron.remove', { id: 'job_1' }, call).catch(() => {})
+    const prompt = await phase('ready')
+    expect(prompt.lines).toBeNull()
+    expect(prompt.rows).toEqual([{ path: 'id', value: 'job_1' }])
   })
 })

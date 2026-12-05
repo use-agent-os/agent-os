@@ -24,6 +24,7 @@ import { t } from '@/i18n'
 import '@/i18n/en/webSign'
 import { b64url, fromB64url } from './device-webauthn'
 import { useSignPrompt, type SignRow } from './sign-prompt'
+import { describeRequest, isApproval, SECRET_PARAM_NAMES } from './sign-terms'
 
 type Call = <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>
 
@@ -32,14 +33,62 @@ const REQUEST_CONTEXT = 'agentos/device-request/v1\0'
 const NONCE_REFRESH_MS = 90_000
 
 /** Sent beside the signed params, never inside them (`signed_requests.SECRET_PARAMS`). */
-export const SECRET_PARAMS = [
-  'password',
-  'newPassword',
-  'privateKey',
-  'privateKeys',
-  'keystoreJson',
-  'keystorePassword',
-] as const
+export const SECRET_PARAMS = SECRET_PARAM_NAMES
+
+/** How each approval names its subject, and where its terms are read. */
+const APPROVAL_READS: Readonly<Record<string, { id: string; get: string; key: string }>> = {
+  'trading.orders.approve': { id: 'orderId', get: 'trading.orders.get', key: 'order' },
+  'trading.dca.approve': { id: 'mandateId', get: 'trading.dca.get', key: 'mandate' },
+  'trading.trigger.approve': { id: 'triggerId', get: 'trading.trigger.get', key: 'trigger' },
+  'trading.bracket.approve': { id: 'bracketId', get: 'trading.bracket.get', key: 'bracket' },
+}
+
+const str = (value: unknown): string => (typeof value === 'string' ? value : '')
+
+function held(approval: unknown): { digest: string; canonical: string } | null {
+  const { digest, canonical } = (approval ?? {}) as { digest?: unknown; canonical?: unknown }
+  return str(digest) && str(canonical)
+    ? { digest: str(digest).toLowerCase(), canonical: str(canonical) }
+    : null
+}
+
+/**
+ * The terms one approval agrees to, read from the gateway now: the canonical
+ * text and its digest. The text is checked against the digest here, so what
+ * the sheet shows is what the digest in the signed params covers. A digest
+ * the caller already sent (the one its card showed) must be this one: terms
+ * that changed since the card was drawn are not signed.
+ */
+async function approvalTerms(
+  call: Call,
+  method: string,
+  params: Record<string, unknown>,
+): Promise<{ digest: string; canonical: Record<string, unknown> }> {
+  const spec = APPROVAL_READS[method]
+  if (!spec) throw new Error(t('webSign.noTerms'))
+  const res = await call<Record<string, unknown>>(spec.get, { [spec.id]: params[spec.id] })
+  const subject = (res?.[spec.key] ?? {}) as { approval?: unknown; batchId?: unknown }
+  let read = held(subject.approval)
+  const batchId = str(subject.batchId)
+  if (method === 'trading.orders.approve' && batchId) {
+    // One approve runs every leg: the digest is the batch's.
+    const batch = await call<{ approval?: unknown }>('trading.orders.batch', { batchId })
+    read = held(batch?.approval)
+  }
+  if (!read) throw new Error(t('webSign.noTerms'))
+  const want = str(params.approvalDigest).toLowerCase()
+  if (want && want !== read.digest) throw new Error(t('webSign.changed'))
+  if (hex(await sha256(read.canonical)) !== read.digest) throw new Error(t('webSign.changed'))
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(read.canonical)
+  } catch {
+    throw new Error(t('webSign.noTerms'))
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+    throw new Error(t('webSign.noTerms'))
+  return { digest: read.digest, canonical: parsed as Record<string, unknown> }
+}
 
 /** The user closed the sheet: nothing was signed and nothing was sent. */
 export class SignCancelled extends Error {
@@ -140,6 +189,22 @@ export async function signWithPasskey(
     secrets[name] = body[name]
     delete body[name]
   }
+  // What the request does, in words. An approval names its terms by a
+  // digest, so they are read from the gateway and held to that digest first;
+  // an approval whose terms cannot be shown is not signed. Any other request
+  // without words of its own is shown value by value.
+  let canonical: Record<string, unknown> | null = null
+  if (isApproval(method)) {
+    const terms = await approvalTerms(call, method, body)
+    body.approvalDigest = terms.digest
+    canonical = terms.canonical
+  }
+  const described = describeRequest(method, body, canonical)
+  if (!described.ok && (isApproval(method) || described.reason === 'invalid')) {
+    throw new Error(t(described.reason === 'mismatch' ? 'webSign.changed' : 'webSign.noTerms'))
+  }
+  // Checked again: the first check was before the terms were read.
+  if (useSignPrompt.getState().prompt) throw new Error(t('webSign.busy'))
   const signedText = JSON.stringify(body)
   const paramsHash = hex(await sha256(signedText))
 
@@ -227,6 +292,7 @@ export async function signWithPasskey(
     useSignPrompt.setState({
       prompt: {
         method,
+        lines: described.ok ? described.lines : null,
         rows: describeParams(body),
         secrets: Object.keys(secrets),
         phase: 'preparing',

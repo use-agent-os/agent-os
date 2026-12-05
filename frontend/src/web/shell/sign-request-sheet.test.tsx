@@ -8,6 +8,7 @@ import { SignRequestSheet } from './SignRequestSheet'
 function open(change: Partial<SignPrompt> = {}) {
   const prompt: SignPrompt = {
     method: 'config.patch',
+    lines: null,
     rows: [{ path: 'patch.prompt_cache.mode', value: 'auto' }],
     secrets: [],
     phase: 'ready',
@@ -48,6 +49,21 @@ describe('SignRequestSheet', () => {
     const rows = screen.getByTestId('sign-rows')
     expect(rows.querySelector('img, a, strong, b')).toBeNull()
     expect(rows).toHaveTextContent('<img src=x onerror=alert(1)> **bold** [x](javascript:1)')
+  })
+
+  it('shows the terms in words, whole, above the exact values', () => {
+    const wallet = '0xb671955f2d7cb117e76b5307a2829dd4f49e9866'
+    open({
+      method: 'trading.orders.approve',
+      lines: ['Approve this order:', `Wallet: ${wallet}`, '<b>Note</b>: [x](javascript:1)'],
+      rows: [{ path: 'orderId', value: 'ord_1' }],
+    })
+    const terms = screen.getByTestId('sign-terms')
+    expect(terms).toHaveTextContent(`Wallet: ${wallet}`)
+    expect(terms.querySelector('b, a')).toBeNull()
+    expect(terms).toHaveTextContent('<b>Note</b>: [x](javascript:1)')
+    expect(screen.getByText('The exact values being signed')).toBeInTheDocument()
+    expect(screen.getByTestId('sign-rows')).toHaveTextContent('ord_1')
   })
 
   it('cannot be confirmed before a nonce is held or while the passkey is asked', () => {
