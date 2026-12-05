@@ -13,6 +13,7 @@ from agentos.gateway.config import (
     ControlUiConfig,
     CorsConfig,
     GatewayConfig,
+    TlsConfig,
 )
 from agentos.gateway.exposure import gateway_security_payload
 from agentos.health.gateway_security import MIN_TOKEN_CHARS, evaluate_gateway_security
@@ -35,7 +36,20 @@ def test_default_loopback_gateway_is_clean() -> None:
 
 
 def test_well_configured_public_gateway_is_clean() -> None:
-    assert _ids(_public()) == {"gateway.security.ok"}
+    tls = TlsConfig(keyfile="key.pem", certfile="cert.pem")
+    assert _ids(_public(tls=tls)) == {"gateway.security.ok"}
+
+
+def test_wallet_secrets_plaintext() -> None:
+    """A token bind beyond loopback without TLS cannot carry vault secrets."""
+    findings = evaluate_gateway_security(gateway_security_payload(_public()))
+    assert [(f.id, f.severity) for f in findings] == [("gateway.wallet_secrets_plaintext", "info")]
+    # The tailnet listener is encrypted by WireGuard; loopback never leaves the host.
+    tailnet = GatewayConfig(
+        host="100.101.102.103", auth=AuthConfig(mode="token", token=_LONG_TOKEN)
+    )
+    assert "gateway.wallet_secrets_plaintext" not in _ids(tailnet)
+    assert "gateway.wallet_secrets_plaintext" not in _ids(GatewayConfig())
 
 
 def test_bind_no_auth() -> None:
@@ -122,6 +136,7 @@ def test_every_finding_has_a_fix_step() -> None:
         "gateway.cors_wildcard_with_credentials",
         "gateway.auth_rate_limit_off",
         "gateway.token_short",
+        "gateway.wallet_secrets_plaintext",
     }
     assert all(f.fix_steps and all(step.command for step in f.fix_steps) for f in findings)
 

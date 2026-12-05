@@ -17,7 +17,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
 
 from agentos import __version__
 from agentos.gateway.access import ConnectionSurface, resolve_client_ip
-from agentos.gateway.auth import AccessContext
+from agentos.gateway.auth import AccessContext, transport_is_private
 from agentos.gateway.auth_rate_limit import TOKEN_SCOPE, AuthGuard
 from agentos.gateway.config import GatewayConfig
 from agentos.gateway.origin_policy import (
@@ -1269,6 +1269,14 @@ async def _handshake(
     )
     access = get_agent_surface().attach(
         access, auth_params, peer_ip=transport_peer, agent_process=agent_process
+    )
+    access = replace(
+        access,
+        private_transport=transport_is_private(
+            config,
+            peer_ip=transport_peer,
+            server_host=server_addr[0] if server_addr is not None else None,
+        ),
     )
 
     # Step 5: Negotiate protocol version

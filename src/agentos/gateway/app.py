@@ -285,6 +285,20 @@ def create_gateway_app(
                 agent_process=_http_peer_is_agent_process(request),
                 file_secret=False,
             )
+            if request is not None:
+                from dataclasses import replace
+
+                from agentos.gateway.auth import transport_is_private
+
+                server = request.scope.get("server")
+                access = replace(
+                    access,
+                    private_transport=transport_is_private(
+                        config,
+                        peer_ip=request.client.host if request.client else None,
+                        server_host=str(server[0]) if server else None,
+                    ),
+                )
         return _rpc_ctx(access)
 
     def _http_peer_is_agent_process(request: Request | None) -> bool:

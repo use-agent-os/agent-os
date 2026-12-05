@@ -137,6 +137,31 @@ def _operator_only(fn: Callable[[dict | None, RpcContext], Awaitable[dict[str, A
     return wrapper
 
 
+def _private_transport_only(
+    fn: Callable[[dict | None, RpcContext], Awaitable[dict[str, Any]]],
+) -> Any:
+    """Refuse a vault password or private key sent over a network in the clear.
+
+    The handshake and the HTTP routes decide ``private_transport``
+    (``gateway.auth.transport_is_private``); a context with no network
+    transport leaves it ``None`` and passes.
+    """
+
+    @functools.wraps(fn)
+    async def wrapper(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
+        if ctx.access.private_transport is False:
+            raise RpcHandlerError(
+                "wallet.insecure_transport",
+                "This connection is not encrypted, so the vault password or key it "
+                "carries could be read on the network. Connect over TLS ([tls]), a "
+                "tunnel (SSH, Tailscale Serve) or the tailnet bind, or run the "
+                "command on the gateway host.",
+            )
+        return await fn(params, ctx)
+
+    return wrapper
+
+
 def _initiator(ctx: RpcContext, p: dict[str, Any]) -> tuple[str, str | None]:
     """Who is asking, decided server-side.
 
@@ -312,6 +337,7 @@ async def _wallet_status(params: dict | None, ctx: RpcContext) -> dict[str, Any]
 
 @_d.method("wallet.setup")
 @_operator_only
+@_private_transport_only
 async def _wallet_setup(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     p = _params(params)
     password = _str(p, "password", required=True) or ""
@@ -331,6 +357,7 @@ async def _wallet_setup(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
 
 @_d.method("wallet.unlock")
 @_operator_only
+@_private_transport_only
 async def _wallet_unlock(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     p = _params(params)
     password = _str(p, "password", required=True) or ""
@@ -355,6 +382,7 @@ async def _wallet_lock(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
 
 @_d.method("wallet.setUnlockMode")
 @_operator_only
+@_private_transport_only
 async def _wallet_set_unlock_mode(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     p = _params(params)
     mode = _str(p, "mode", required=True) or ""
@@ -372,6 +400,7 @@ async def _wallet_set_unlock_mode(params: dict | None, ctx: RpcContext) -> dict[
 
 @_d.method("wallet.changePassword")
 @_operator_only
+@_private_transport_only
 async def _wallet_change_password(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     p = _params(params)
     password = _str(p, "password", required=True) or ""
@@ -424,18 +453,29 @@ async def _wallet_create_batch(params: dict | None, ctx: RpcContext) -> dict[str
 
 @_d.method("wallet.exportBatch")
 @_operator_only
+@_private_transport_only
 async def _wallet_export_batch(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     """The keys and recovery phrases of a batch ``wallet.createBatch`` just made.
 
-    Needs the vault password, or ``touchId: true`` from a client that has just
-    had the operator confirm with Touch ID (the desktop's gate, as in front
-    of every vault write). Never an empty password standing in for either.
+    Needs the vault password, or ``touchId: true`` from the desktop app that
+    started this gateway, which has just had the operator confirm with Touch
+    ID (its gate, as in front of every vault write). ``touchId`` is the
+    client's own word, so only the connection that proved the spawn secret
+    may stand on it; every other operator sends the password. Never an empty
+    password standing in for either.
     """
     p = _params(params)
     batch_id = _str(p, "batchId", required=True) or ""
     password = _str(p, "password")
-    if password is None and p.get("touchId") is not True:
-        raise ValueError("params.password is required")
+    if password is None:
+        if p.get("touchId") is not True:
+            raise ValueError("params.password is required")
+        if ctx.access.operator_via != "desktop":
+            raise RpcHandlerError(
+                "wallet.password_required",
+                "Touch ID stands in for the vault password only in the desktop app "
+                "that runs this gateway. Enter the vault password.",
+            )
     service = _service(ctx)
     try:
         rows = service.minted_secrets(batch_id, password)
@@ -446,6 +486,7 @@ async def _wallet_export_batch(params: dict | None, ctx: RpcContext) -> dict[str
 
 @_d.method("wallet.importBatch")
 @_operator_only
+@_private_transport_only
 async def _wallet_import_batch(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     """Import many raw private keys; each row's outcome comes back by its index."""
     p = _params(params)
@@ -462,6 +503,7 @@ async def _wallet_import_batch(params: dict | None, ctx: RpcContext) -> dict[str
 
 @_d.method("wallet.import")
 @_operator_only
+@_private_transport_only
 async def _wallet_import(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     p = _params(params)
     label = _str(p, "label") or ""
@@ -485,6 +527,7 @@ async def _wallet_import(params: dict | None, ctx: RpcContext) -> dict[str, Any]
 
 @_d.method("wallet.export")
 @_operator_only
+@_private_transport_only
 async def _wallet_export(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     p = _params(params)
     address = _str(p, "address", required=True) or ""
@@ -519,6 +562,7 @@ async def _wallet_rename(params: dict | None, ctx: RpcContext) -> dict[str, Any]
 
 @_d.method("wallet.remove")
 @_operator_only
+@_private_transport_only
 async def _wallet_remove(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     p = _params(params)
     address = _str(p, "address", required=True) or ""
@@ -533,6 +577,7 @@ async def _wallet_remove(params: dict | None, ctx: RpcContext) -> dict[str, Any]
 
 @_d.method("wallet.removeBatch")
 @_operator_only
+@_private_transport_only
 async def _wallet_remove_batch(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     """Remove several wallets under one password check; all or none."""
     p = _params(params)

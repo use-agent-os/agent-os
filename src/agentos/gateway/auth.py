@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import ipaddress
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -45,6 +46,55 @@ class AccessContext:
     # proof, or an unlock just redeemed) or ``remote`` (the gateway token from
     # another machine). Set by ``AgentSurface.attach``; ``None`` when not proved.
     operator_via: str | None = None
+    # Whether what this connection sends is kept from the network between the
+    # client and the gateway (:func:`transport_is_private`). ``None`` for a
+    # context that has no network transport (an in-process caller); the
+    # WebSocket handshake and the HTTP routes always decide it. Read by the
+    # RPCs that carry a vault password or a private key.
+    private_transport: bool | None = None
+
+
+#: The shared address space tailnets assign from (``gateway.bind_modes``).
+_TAILNET_V4 = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _is_tailnet_listener(config: GatewayConfig, server_host: str | None) -> bool:
+    """Whether the socket's local address is the tailnet address the gateway bound.
+
+    ``[gateway] bind = "tailnet"`` makes ``config.host`` the machine's
+    ``tailscale ip -4``; a connection that arrived on it came over WireGuard.
+    The check is on the local address, never the peer's: a peer inside
+    100.64.0.0/10 on another interface says nothing about encryption.
+    """
+    if not server_host or server_host != str(getattr(config, "host", "") or ""):
+        return False
+    try:
+        return ipaddress.ip_address(server_host) in _TAILNET_V4
+    except ValueError:
+        return False
+
+
+def transport_is_private(
+    config: GatewayConfig, *, peer_ip: str | None, server_host: str | None
+) -> bool:
+    """Whether a secret sent on this connection stays off the network in the clear.
+
+    True when the transport peer is loopback (a local client, an SSH tunnel,
+    or a TLS-terminating proxy on this host such as Tailscale Serve), when the
+    gateway terminates TLS itself, when the peer is the declared trusted
+    proxy, or when the connection arrived on the tailnet listener. *peer_ip*
+    is the transport peer, never an ``X-Forwarded-For`` claim; ``None`` (the
+    peer could not be established) earns nothing by itself.
+    """
+    tls = getattr(config, "tls", None)
+    if getattr(tls, "keyfile", "") and getattr(tls, "certfile", ""):
+        return True
+    if peer_ip and is_loopback_address(peer_ip):
+        return True
+    auth = getattr(config, "auth", None)
+    if peer_ip and peer_is_trusted_proxy(getattr(auth, "trusted_proxy", None), peer_ip):
+        return True
+    return _is_tailnet_listener(config, server_host)
 
 
 def denied_access(surface: ConnectionSurface = ConnectionSurface.CONTROL) -> AccessContext:
@@ -183,4 +233,5 @@ __all__ = [
     "resolve_auth",
     "resolve_http_auth",
     "token_matches",
+    "transport_is_private",
 ]
