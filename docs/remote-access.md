@@ -252,6 +252,60 @@ until some of them finish.
 Only do this on a network you trust. The traffic is plain HTTP unless you
 also set `[tls] certfile` and `keyfile`.
 
+## Paired Devices
+
+> Pairing a device is not shipped yet. Until it is, `required` refuses every
+> client on another machine: leave the mode `off` unless you only use the
+> gateway from its own host.
+
+```toml
+[auth.devices]
+mode = "required"   # default: "off"
+```
+
+With `off`, nothing changes. With `required`, the gateway token alone no
+longer makes a connection from another machine yours. The connection also has
+to prove a **device key**: a P-256 key that stays on the client, whose public
+half the gateway paired.
+
+- **What counts as another machine.** A connection whose socket peer is not
+  loopback, or that carries a forwarding header (`X-Forwarded-For`,
+  `Forwarded`, `X-Real-IP`). Behind Tailscale Serve or a reverse proxy every
+  client reaches the gateway from loopback, and the proxy's headers are what
+  tell it from the CLI on the host. An SSH tunnel (`ssh -L`) is loopback with
+  no such header, so it counts as the host itself.
+- **The WebSocket.** A remote connection that proves no paired device is
+  refused at the handshake: `UNAUTHORIZED` with
+  `details.code = "DEVICE_REQUIRED"`.
+- **HTTP.** Every route under `/api/` (and the console's own
+  `<base_path>/api/`) refuses a remote request that carries no device session
+  with `401` and `code: "DEVICE_REQUIRED"`. A paired device takes a session
+  on the WebSocket (`devices.session.create`) and sends it in the
+  `x-agentos-device-session` header. A session ends 12 hours after its last
+  use, 7 days after it was made, on a gateway restart, and when the device is
+  revoked. The health endpoints, the console shell, ticketed downloads,
+  inbound hooks and channel webhooks are admitted as before.
+- **The gateway token is still required.** A device proof is asked on top of
+  it, never instead.
+- **Connections from the gateway's own machine are not affected.** The
+  desktop app in Managed mode, the CLI on the host and a console on
+  `localhost` connect as they do today. Do not pair the gateway host itself:
+  a device ranks above an agent's exec window because its key is on a machine
+  the agent's shell cannot read, and that is only true of another machine.
+
+The paired set lives in `<state_dir>/wallets/devices.json` (mode 0600). The
+gateway reads it once, at start, and seals it with a key derived from the
+vault's: a process that can write the file but does not know the vault
+password cannot add a device. While the vault has been locked since the
+gateway started, that seal is unchecked, and a paired device ranks with the
+on-disk operator secret (an agent's running shell outranks it) until you
+unlock. A file that fails the check admits no device at all and raises
+`trading.integrity.alert`.
+
+`agentos doctor` warns (`gateway.devices_owner_dm`) when the mode is
+`required` while `permissions.owner_dm_mode` is not `off`: a turn started from
+your own direct message on a channel is not held to a paired device.
+
 ## Rotating the Token
 
 Generate a new token, restart, then update every client:

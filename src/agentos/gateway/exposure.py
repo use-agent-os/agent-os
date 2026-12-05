@@ -76,6 +76,11 @@ def gateway_security_payload(config: Any) -> dict[str, Any]:
             and getattr(getattr(config, "tls", None), "certfile", "")
         ),
         "tailnetBind": _is_tailnet_address(host),
+        "devicesMode": str(getattr(getattr(auth, "devices", None), "mode", "off") or "off"),
+        # Unset follows ``permissions.mode`` (never above Auto): not ``off``.
+        "ownerDmMode": str(
+            getattr(getattr(config, "permissions", None), "owner_dm_mode", None) or "unset"
+        ),
     }
 
 

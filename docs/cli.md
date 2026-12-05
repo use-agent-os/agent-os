@@ -2489,7 +2489,9 @@ config. Its `gateway` findings cover network exposure: a non-loopback bind
 without auth, wildcard `control_ui.allowed_origins`, CORS `*` with
 credentials off loopback, `trusted-proxy` mode without `auth.trusted_proxy`,
 failed-auth rate limiting off, loopback exempt from the lockout behind a
-same-host proxy, and a token shorter than 24 characters. When no gateway
+same-host proxy, a token shorter than 24 characters, and
+`auth.devices.mode = "required"` while `permissions.owner_dm_mode` is not
+`off` (your own direct message is not held to a paired device). When no gateway
 answers (one that refuses to start, or admits nobody) they are read from the
 config file instead. Their fix commands write that file (`config set` with
 `--config <file>`); see

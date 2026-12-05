@@ -28,6 +28,7 @@ from agentos.gateway.protocol import (
     make_error_res,
     make_ok_res,
 )
+from agentos.gateway.rpc.device_classes import device_refusal, validate_device_classes
 from agentos.gateway.session_services import get_session_storage
 
 # Handler type: (params, context) -> payload or raises
@@ -217,6 +218,12 @@ class RpcRegistry:
                 f"Method {method} is unavailable on the {ctx.access.surface.value} surface",
             )
 
+        refusal = device_refusal(method, ctx.access.operator_via)
+        if refusal is not None:
+            return make_error_res(
+                req_id, ERROR_UNAUTHORIZED, refusal, details={"code": "DEVICE_METHOD_REFUSED"}
+            )
+
         try:
             result = await entry.handler(params, ctx)
             return make_ok_res(req_id, result)
@@ -394,4 +401,5 @@ def validate_classification(registry: RpcRegistry | None = None) -> None:
         if has_node != (name in NODE_RPC_METHODS):
             raise AudienceDriftError(f"{name!r} node audience disagrees with NODE_RPC_METHODS")
     if registry is None:
+        validate_device_classes(target.methods())
         target.lock_registration()

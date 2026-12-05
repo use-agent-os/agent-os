@@ -288,6 +288,31 @@ def evaluate_gateway_security(payload: dict[str, Any]) -> list[HealthFinding]:
             )
         )
 
+    owner_dm_mode = str(payload.get("ownerDmMode") or "unset")
+    if payload.get("devicesMode") == "required" and owner_dm_mode != "off":
+        findings.append(
+            HealthFinding(
+                id="gateway.devices_owner_dm",
+                severity="warn",
+                surface=_SURFACE,
+                title="Your own direct message is not held to a paired device",
+                detail=(
+                    "auth.devices.mode is 'required', so a console on another machine has "
+                    "to prove a paired device. permissions.owner_dm_mode is "
+                    f"{owner_dm_mode!r} (unset follows permissions.mode): whoever can send "
+                    "from your account on a connected channel still starts turns with "
+                    "your standing there, with no device involved."
+                ),
+                evidence=evidence,
+                fix_steps=[
+                    FixStep(
+                        label="Treat your direct message like any other chat",
+                        command=_set("permissions.owner_dm_mode", "off", config_path),
+                    )
+                ],
+            )
+        )
+
     if not findings:
         findings.append(
             HealthFinding(
