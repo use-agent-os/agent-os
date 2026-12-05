@@ -269,19 +269,19 @@ to prove a **device key**: a P-256 key that stays on the client, whose public
 half the gateway paired.
 
 - **What counts as another machine.** A connection whose socket peer is not
-  loopback, or that carries a forwarding header (`X-Forwarded-For`,
-  `Forwarded`, `X-Real-IP`). Behind Tailscale Serve or a reverse proxy every
+  loopback, or that carries a forwarding header (`X-Forwarded-Host`,
+  `X-Forwarded-For`, `Forwarded`, `X-Real-IP`). Behind Tailscale Serve or a reverse proxy every
   client reaches the gateway from loopback, and the proxy's headers are what
   tell it from the CLI on the host. An SSH tunnel (`ssh -L`) is loopback with
   no such header, so it counts as the host itself.
 
   That makes `required` meaningful with `--bind-mode tailnet` (the peer is the
   client's own address) and with Tailscale Serve in its HTTP(S) mode, which
-  adds `X-Forwarded-For` to every request. Anything that forwards raw TCP to
+  puts a forwarding header (`X-Forwarded-Host`) on every request. Anything that forwards raw TCP to
   the gateway's loopback port, or proxies HTTP without a forwarding header,
   makes every remote client look like this machine: `tailscale serve --tcp`
   and `--tls-terminated-tcp`, `socat`, an nginx `stream` block, `ssh -R`, and
-  nginx `proxy_pass` without `proxy_set_header X-Forwarded-For`. Such a
+  nginx `proxy_pass` with no forwarding header at all. Such a
   client is not asked for a device. It still cannot turn the mode off (see
   below), and it holds the gateway token and nothing more.
 - **The WebSocket.** A remote connection that proves no paired device is
@@ -376,8 +376,14 @@ A key that cannot be paired (already paired, revoked, not a P-256 key, or a
 list that is full at 32 devices) is refused with its own error and does not
 spend the code. A machine that is already paired has to be revoked before it
 can be paired again, and a revoked key is never paired again: the machine
-makes a new one with `agentos devices enroll --new-key --code …` (every other
-gateway that paired the old key has to pair the machine again).
+makes a new one with `agentos devices enroll --new-key --code …`. The CLI
+replaces its key file only once the gateway has paired the new key, so a
+wrong or expired code costs nothing; after that, every other gateway that
+paired the old key has to pair the machine again. The desktop app makes its
+new key before it tries the code again, and only when the gateway answered
+`devices.key_revoked`: if that second try fails, the old key and its other
+pairings are already gone. The app's window can also ask for a new key or
+forget a pairing at any time, which costs availability and nothing else.
 
 The desktop app does both ends without a terminal:
 

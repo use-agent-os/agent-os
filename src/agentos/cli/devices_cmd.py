@@ -187,8 +187,9 @@ def enroll_command(
     new_key: bool = typer.Option(
         False,
         "--new-key",
-        help="Make a new key for this machine first: needed after a gateway revoked the old "
-        "one. Other gateways paired with the old key have to pair this machine again.",
+        help="Pair with a new key for this machine: needed after a gateway revoked the old "
+        "one. The old key is replaced only once the gateway has paired the new one; other "
+        "gateways paired with the old key then have to pair this machine again.",
     ),
     gateway_url: str | None = _GATEWAY_URL,
     config_path: Path | None = _CONFIG,
@@ -211,16 +212,9 @@ def enroll_command(
             "and app are the owner's already. Pair the machines you reach it from."
         )
         raise typer.Exit(1)
-    if new_key:
-        key, forgotten = device_key.new_key()
-        if forgotten and not json_output:
-            typer.echo(
-                f"New key made. {forgotten} other pairing(s) used the old key and are gone: "
-                "pair this machine with those gateways again.",
-                err=True,
-            )
-    else:
-        key = device_key.ensure_key()
+    # A new key stays in memory until the gateway has paired it: a mistyped or
+    # expired code must not cost the old key and every pairing made with it.
+    key = device_key.fresh_key() if new_key else device_key.ensure_key()
     params: dict[str, Any] = {
         "code": code,
         "pubkey": device_key.public_key_b64(key),
@@ -239,10 +233,17 @@ def enroll_command(
     if not isinstance(gateway_id, str) or not gateway_id:
         emit_error("The gateway did not confirm the pairing.", json_output=json_output)
         raise typer.Exit(1)
+    forgotten = device_key.adopt(key) if new_key else 0
     device_key.remember_gateway(gateway_id, url=url, epoch=int(payload.get("epoch") or 0))
     if json_output:
         typer.echo(json.dumps({"deviceId": payload.get("deviceId"), "gatewayId": gateway_id}))
         return
+    if forgotten:
+        typer.echo(
+            f"{forgotten} other pairing(s) used the old key and are gone: "
+            "pair this machine with those gateways again.",
+            err=True,
+        )
     typer.echo(f"Paired as {payload.get('label')} ({payload.get('deviceId')}).")
     typer.echo(f"This machine's key is in {device_key.key_path()}; it never leaves it.")
 
