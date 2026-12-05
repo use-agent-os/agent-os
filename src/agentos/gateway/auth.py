@@ -54,6 +54,9 @@ class AccessContext:
     # Whether that device's own key signed this connection's challenge, as
     # opposed to the connection presenting one of the device's sessions.
     device_signed: bool = False
+    # Whether the connection came from this machine with no proxy in between
+    # (``devices.is_local_request``). ``None`` where nothing decided it.
+    local: bool | None = None
     # Whether what this connection sends is kept from the network between the
     # client and the gateway (:func:`transport_is_private`). ``None`` for a
     # context that has no network transport (an in-process caller); the

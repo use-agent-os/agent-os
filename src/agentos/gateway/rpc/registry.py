@@ -15,6 +15,7 @@ from agentos.gateway.access import (
     CHANNEL_RPC_METHODS,
     CONTROL_AND_CHANNEL,
     CONTROL_ONLY,
+    ENROLL_RPC_METHODS,
     NODE_RPC_METHODS,
     ConnectionSurface,
     normalize_audiences,
@@ -400,6 +401,9 @@ def validate_classification(registry: RpcRegistry | None = None) -> None:
             )
         if has_node != (name in NODE_RPC_METHODS):
             raise AudienceDriftError(f"{name!r} node audience disagrees with NODE_RPC_METHODS")
+        has_enroll = ConnectionSurface.ENROLL in entry.audiences
+        if has_enroll != (name in ENROLL_RPC_METHODS):
+            raise AudienceDriftError(f"{name!r} enroll audience disagrees with ENROLL_RPC_METHODS")
     if registry is None:
         validate_device_classes(target.methods())
         target.lock_registration()

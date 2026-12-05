@@ -710,7 +710,9 @@ class ConnectionRegistry:
 
     async def broadcast(self, event: str, payload: Any = None) -> None:
         for conn in self.all():
-            if conn.authenticated:
+            # A connection waiting to be paired is sent nothing.
+            surface = getattr(getattr(conn, "access", None), "surface", None)
+            if conn.authenticated and surface != ConnectionSurface.ENROLL:
                 try:
                     await conn.send_event(event, payload)
                 except Exception:
@@ -1272,7 +1274,7 @@ async def _handshake(
         limiter.record_success(client_ip, TOKEN_SCOPE, origin=origin)
     # An agent's connection is marked as such for its whole life: the trading
     # handlers read this instead of trusting an ``initiator`` param.
-    from agentos.gateway.agent_surface import get_agent_surface, operator_standing
+    from agentos.gateway.agent_surface import AgentBinding, get_agent_surface, operator_standing
     from agentos.gateway.peer_process import peer_is_descendant
 
     # Which process holds the other end, where the kernel can say: one the
@@ -1291,13 +1293,31 @@ async def _handshake(
     # lives, on the one surface that reaches the vault.
     device = None
     device_signed = False
+    enrolling = False
     if need_device:
         device = devices.verify_connect(auth_params.get("device"), nonce)
         device_signed = device is not None
         alert = devices.take_alert()
         if alert is not None:
             await _registry.broadcast_control("trading.integrity.alert", alert)
-        if device is None and not is_local_request(transport_peer, ws.headers):
+        remote = not is_local_request(transport_peer, ws.headers)
+        # The gateway token from another machine, and no device: enough to
+        # redeem a pairing code and nothing else. The agent surface is not
+        # asked: nothing on this surface depends on who is asking.
+        if (
+            device is None
+            and remote
+            and access.credential_verified
+            and access.surface == ConnectionSurface.CONTROL
+        ):
+            enrolling = True
+            access = replace(
+                access,
+                surface=ConnectionSurface.ENROLL,
+                local=False,
+                agent=AgentBinding(via="unbound"),
+            )
+        elif device is None and remote:
             log.warning("auth.device_required", conn_id=conn.conn_id, client_ip=client_ip)
             await conn.send_res(
                 make_error_res(
@@ -1309,15 +1329,16 @@ async def _handshake(
             )
             await conn.close(code=WS_CLOSE_POLICY_VIOLATION)
             return None
-    access = get_agent_surface().attach(
-        access,
-        auth_params,
-        peer_ip=transport_peer,
-        agent_process=agent_process,
-        device=device,
-        device_signed=device_signed,
-        devices_required=need_device,
-    )
+    if not enrolling:
+        access = get_agent_surface().attach(
+            replace(access, local=is_local_request(transport_peer, ws.headers)),
+            auth_params,
+            peer_ip=transport_peer,
+            agent_process=agent_process,
+            device=device,
+            device_signed=device_signed,
+            devices_required=need_device,
+        )
 
     # Step 5: Negotiate protocol version
     negotiated = negotiate_protocol(params.min_protocol, params.max_protocol)
@@ -1339,8 +1360,12 @@ async def _handshake(
     hello = HelloOk(
         protocol=negotiated,
         server=ServerInfo(version=__version__, conn_id=conn.conn_id),
-        features=_build_features(dispatcher),
-        snapshot=SnapshotInfo(
+        # A connection that may only pair is told what it may call and
+        # nothing about this machine: no paths, no method list.
+        features=_build_features(dispatcher, enroll_only=enrolling),
+        snapshot=SnapshotInfo(uptime_ms=int(time.time() * 1000), auth_mode=config.auth.mode)
+        if enrolling
+        else SnapshotInfo(
             uptime_ms=int(time.time() * 1000),
             config_path=config.config_path,
             state_dir=config.state_dir,
@@ -1364,7 +1389,11 @@ async def _handshake(
         auth={
             "nonce": nonce,
             "operator": operator_standing(access, auth_params),
-            **({"devices": {"mode": "required", "epoch": devices.epoch}} if need_device else {}),
+            **(
+                {"devices": {"mode": "required", "epoch": devices.epoch, "enroll": enrolling}}
+                if need_device
+                else {}
+            ),
         },
     )
     await ws.send_text(hello.model_dump_json())
@@ -1752,6 +1781,14 @@ async def _receive_loop(
 ) -> None:
     ws = conn.ws
     keepalive_timeout = max(0.0, float(getattr(config, "client_ws_keepalive_timeout_s", 0.0)))
+    if conn.access.surface == ConnectionSurface.ENROLL:
+        # A connection that may only pair has one thing to say, and a code
+        # lasts two minutes: it is not kept open to wait for the next one.
+        keepalive_timeout = (
+            min(keepalive_timeout, ENROLL_IDLE_TIMEOUT_S)
+            if keepalive_timeout > 0.0
+            else ENROLL_IDLE_TIMEOUT_S
+        )
     while True:
         try:
             if keepalive_timeout > 0.0:
@@ -1871,9 +1908,17 @@ async def _receive_loop(
             )
 
 
-def _build_features(dispatcher: RpcDispatcher) -> Any:
+#: How long a connection that may only pair is kept with nothing said on it.
+ENROLL_IDLE_TIMEOUT_S = 300.0
+
+
+def _build_features(dispatcher: RpcDispatcher, *, enroll_only: bool = False) -> Any:
     from agentos.gateway.protocol import FeaturesInfo
 
+    if enroll_only:
+        from agentos.gateway.access import ENROLL_RPC_METHODS
+
+        return FeaturesInfo(methods=sorted(ENROLL_RPC_METHODS), events=[], capabilities=[])
     methods = dispatcher.list_methods()
     events = [
         "connect.challenge",

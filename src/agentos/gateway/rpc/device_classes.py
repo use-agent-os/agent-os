@@ -16,7 +16,9 @@ registry and a table disagree.
 ``device`` is a desktop app or a CLI that signed the handshake with its own
 key (``operator_via == "device"``). It stands where the gateway token from
 another machine stood before devices were required, so it may call what
-that connection could: everything is ``session``. ``device_session`` (a
+that connection could: everything that existed then is ``session``. The
+methods that change who the paired devices are came with devices, and are
+``signed`` or ``refused``. ``device_session`` (a
 browser holding a passkey session) has no table yet, which refuses it every
 method.
 
@@ -105,6 +107,7 @@ _DEVICE_SESSION: frozenset[str] = frozenset(
         "cron.subscribe",
         "cron.unsubscribe",
         "cron.update",
+        "devices.list",
         "devices.session.create",
         "diagnostics.set",
         "diagnostics.status",
@@ -363,8 +366,20 @@ _DEVICE_SESSION: frozenset[str] = frozenset(
     }
 )
 
+#: What a ``device`` connection may call only with a signed request: changing
+#: who the paired devices are. Until requests can be signed these are refused
+#: to a device, and done on the gateway's own machine.
+_DEVICE_SIGNED: frozenset[str] = frozenset({"devices.pair.mint", "devices.revoke"})
+
+#: Never from a device: it is paired already.
+_DEVICE_REFUSED: frozenset[str] = frozenset({"devices.enroll.complete"})
+
 DEVICE_METHOD_CLASSES: dict[str, dict[str, MethodClass]] = {
-    "device": dict.fromkeys(sorted(_DEVICE_SESSION), "session"),
+    "device": {
+        **dict.fromkeys(sorted(_DEVICE_SESSION), "session"),
+        **dict.fromkeys(sorted(_DEVICE_SIGNED), "signed"),
+        **dict.fromkeys(sorted(_DEVICE_REFUSED), "refused"),
+    },
 }
 
 #: ``operator_via`` values that are a paired device's.

@@ -29,14 +29,20 @@ from agentos.gateway.auth import AccessContext
 from agentos.gateway.config import AuthConfig, DevicesConfig, GatewayConfig
 from agentos.gateway.devices import (
     DEVICE_SESSION_HEADER,
+    MAX_DEVICES,
+    PAIRING_CODE_TTL_S,
+    PAIRING_MAX_WRONG,
     SESSION_IDLE_MS,
     SESSION_MAX_MS,
+    DevicePairingError,
     DeviceRegistry,
     DeviceRegistryLockedError,
     DeviceRegistryWriteError,
     DeviceSessionStore,
+    PairingCodes,
     connect_message,
     get_device_registry,
+    get_pairing_codes,
     is_local_request,
 )
 from agentos.gateway.protocol import MAX_PAYLOAD_BYTES
@@ -333,9 +339,11 @@ def test_attach_names_the_device_and_how_it_proved(tmp_path: Path) -> None:
 def test_every_registered_method_is_classified_for_device_connections() -> None:
     methods = get_dispatcher().methods()
     validate_device_classes(methods)
-    assert set(DEVICE_METHOD_CLASSES["device"]) == set(methods)
-    # Until requests can be signed, a device connection calls with its proof alone.
-    assert set(DEVICE_METHOD_CLASSES["device"].values()) == {"session"}
+    table = DEVICE_METHOD_CLASSES["device"]
+    assert set(table) == set(methods)
+    # Only what changes who the paired devices are is held back from a device.
+    assert {m for m, c in table.items() if c == "signed"} == {"devices.pair.mint", "devices.revoke"}
+    assert {m for m, c in table.items() if c == "refused"} == {"devices.enroll.complete"}
 
 
 def test_a_method_missing_from_the_table_or_gone_from_the_registry_is_drift() -> None:
@@ -400,8 +408,10 @@ def paired(tmp_path: Path) -> Any:
     key = _Key()
     device = registry.add(label="laptop", pubkey=key.public)
     get_agent_surface().reset()
+    get_pairing_codes().reset()
     yield registry, key, device, vault
     registry.reset()
+    get_pairing_codes().reset()
     get_agent_surface().reset()
 
 
@@ -473,21 +483,42 @@ async def test_off_changes_nothing_on_the_wire(paired: Any) -> None:
             assert "devices" not in hello["auth"]
 
 
-async def test_the_token_alone_from_another_machine_is_refused_on_the_websocket(
+async def test_the_token_alone_from_another_machine_can_only_redeem_a_code(
     paired: Any,
 ) -> None:
+    from agentos.gateway.websocket import get_registry
+
+    _registry_, key, device, _vault = paired
+    # A wrong signature, or a device nobody paired, is the token alone too.
+    for sign in (None, _signer(_Key(), device.device_id), _signer(key, "0" * 16)):
+        async with _gateway() as (host, _app):
+            async with websockets.connect(f"ws://{host}/ws", additional_headers=_REMOTE) as ws:
+                challenge, hello = await _connect(ws, sign=sign)
+                assert challenge["gatewayId"]
+                assert hello["type"] == "hello-ok", hello
+                assert hello["auth"]["devices"] == {"mode": "required", "epoch": 0, "enroll": True}
+                assert hello["auth"]["operator"]["proved"] is False
+                for method in ("health", "config.get", "devices.list", "devices.pair.mint"):
+                    refused = await _call(ws, method)
+                    assert refused["error"]["code"] == "UNAUTHORIZED", method
+                    assert "enroll surface" in refused["error"]["message"]
+                # It is sent no events, not even the ones every connection gets.
+                await get_registry().broadcast("trading.changed", {"x": 1})
+                await get_registry().broadcast_control("approvals.changed", {"x": 1})
+                with pytest.raises(TimeoutError):
+                    await asyncio.wait_for(ws.recv(), timeout=0.3)
+
+
+async def test_a_wrong_gateway_token_is_not_admitted_to_pairing(paired: Any) -> None:
     async with _gateway() as (host, _app):
         async with websockets.connect(f"ws://{host}/ws", additional_headers=_REMOTE) as ws:
-            challenge, refused = await _connect(ws)
-            assert challenge["gatewayId"]
-            assert refused["ok"] is False
-            assert refused["error"]["details"] == {"code": "DEVICE_REQUIRED"}
-        # A wrong signature, or a device nobody paired, is the token alone.
-        _registry_, key, device, _vault = paired
-        for sign in (_signer(_Key(), device.device_id), _signer(key, "0" * 16)):
-            async with websockets.connect(f"ws://{host}/ws", additional_headers=_REMOTE) as ws:
-                _challenge, refused = await _connect(ws, sign=sign)
-                assert refused["error"]["details"] == {"code": "DEVICE_REQUIRED"}
+            json.loads(await ws.recv())
+            params = {"minProtocol": 3, "maxProtocol": 3, "auth": {"token": "wrong"}}
+            await ws.send(
+                json.dumps({"type": "req", "id": "c", "method": "connect", "params": params})
+            )
+            refused = json.loads(await ws.recv())
+            assert refused["ok"] is False and refused["error"]["code"] == "UNAUTHORIZED"
 
 
 async def test_a_local_connection_needs_no_device(paired: Any) -> None:
@@ -495,7 +526,7 @@ async def test_a_local_connection_needs_no_device(paired: Any) -> None:
         async with websockets.connect(f"ws://{host}/ws") as ws:
             _challenge, hello = await _connect(ws)
             assert hello["type"] == "hello-ok"
-            assert hello["auth"]["devices"] == {"mode": "required", "epoch": 0}
+            assert hello["auth"]["devices"] == {"mode": "required", "epoch": 0, "enroll": False}
             # As before devices: no secret, so not the operator.
             assert hello["auth"]["operator"]["proved"] is False
 
@@ -584,9 +615,12 @@ async def test_a_session_carries_the_device_over_http_and_ends_with_it(paired: A
                     f"ws://{host}/ws",
                     additional_headers={**_REMOTE, DEVICE_SESSION_HEADER: session},
                 ) as rider:
-                    _challenge, refused = await _connect(rider)
-                    assert refused["ok"] is False
-                    assert refused["error"]["details"]["code"] == "DEVICE_REQUIRED"
+                    _challenge, hello = await _connect(rider)
+                    # The token still lets it redeem a pairing code; the
+                    # session made it nobody.
+                    assert hello["auth"]["devices"]["enroll"] is True
+                    assert hello["auth"]["operator"]["proved"] is False
+                    assert (await _call(rider, "devices.list"))["ok"] is False
 
                 # Revoked while the vault is locked: the socket closes, the session ends.
                 vault.unlocked = False
@@ -643,8 +677,8 @@ async def test_a_connection_that_proved_no_operator_cannot_stop_requiring_device
             assert "off" not in json.dumps(read.get("payload"))
         # Still required: the token alone from another machine is refused.
         async with websockets.connect(f"ws://{host}/ws", additional_headers=_REMOTE) as ws:
-            _challenge, refused = await _connect(ws)
-            assert refused["error"]["details"]["code"] == "DEVICE_REQUIRED"
+            _challenge, hello = await _connect(ws)
+            assert hello["auth"]["devices"] == {"mode": "required", "epoch": 0, "enroll": True}
 
 
 async def test_a_local_connection_cannot_take_a_device_session(paired: Any) -> None:
@@ -778,3 +812,320 @@ def test_an_unlock_does_not_take_a_device_out_of_its_method_table() -> None:
     assert granted(None) == "proof"
     assert granted("device") == "device"
     assert granted("device_session") == "device_session"
+
+
+# ── Pairing (codes, the enroll surface, the RPCs) ────────────────────────────
+
+
+def test_a_pairing_code_is_spent_once_and_expires() -> None:
+    now = [100.0]
+    codes = PairingCodes(clock=lambda: now[0])
+    code, ttl = codes.mint("  My  phone ")
+    assert (len(code), ttl) == (8, PAIRING_CODE_TTL_S)
+    # Typed the way a person types it.
+    assert codes.redeem(f" {code[:4].lower()}-{code[4:].lower()} ") == "My phone"
+    assert codes.redeem(code) is None
+
+    late, _ = codes.mint()
+    now[0] += PAIRING_CODE_TTL_S
+    assert codes.redeem(late) is None
+
+    first, _ = codes.mint("a")
+    second, _ = codes.mint("b")
+    assert codes.redeem(first) is None  # a new code voids the old one
+    assert codes.redeem(second) == "b"
+    assert codes.redeem(None) is None
+
+
+def test_five_wrong_codes_void_the_live_one_whoever_typed_them() -> None:
+    codes = PairingCodes()
+    code, _ = codes.mint()
+    for _ in range(PAIRING_MAX_WRONG - 1):
+        assert codes.redeem("AAAAAAAA" if code != "AAAAAAAA" else "BBBBBBBB") is None
+    assert codes.live()
+    assert codes.redeem("too-short") is None
+    assert not codes.live()
+    assert codes.redeem(code) is None
+
+
+class _FakeVault:
+    def __init__(self, vault: _Vault) -> None:
+        self._vault = vault
+
+    def verify_password(self, password: str) -> None:
+        if password != "hunter2":
+            raise ValueError("wrong password")
+
+    def ledger_seal_key(self) -> bytes | None:
+        return self._vault()
+
+
+@pytest.fixture
+def host(paired: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A gateway whose host terminal holds the operator file, and whose app the spawn secret."""
+    from agentos.gateway import rpc_devices
+
+    registry, key, device, vault = paired
+    monkeypatch.setattr(rpc_devices, "_vault", lambda: _FakeVault(vault))
+    surface = get_agent_surface()
+    surface.set_operator_secret("spawn-secret")
+    surface.add_operator_secret("file-secret")
+    return registry, key, device, vault
+
+
+async def test_pairing_end_to_end(host: Any) -> None:
+    registry, _key, _device, _vault = host
+    new = _Key()
+    pubkey = base64.b64encode(new.public).decode()
+    async with _gateway() as (addr, _app):
+        # The owner's terminal on the host asks for a code, with the vault password.
+        async with websockets.connect(f"ws://{addr}/ws") as cli:
+            _c, hello = await _connect(cli, {"operatorSecret": "file-secret"})
+            assert hello["auth"]["operator"]["proved"] is True
+            for params, code in (
+                ({"label": "phone"}, "devices.password_required"),
+                ({"label": "phone", "password": "nope"}, "devices.password_wrong"),
+            ):
+                assert (await _call(cli, "devices.pair.mint", params))["error"]["code"] == code
+            minted = await _call(
+                cli, "devices.pair.mint", {"label": "phone", "password": "hunter2"}
+            )
+            assert minted["ok"] is True, minted
+            code = minted["payload"]["code"]
+            assert minted["payload"]["expiresInMs"] == int(PAIRING_CODE_TTL_S * 1000)
+
+        # The new device, somewhere else, with the gateway token and the code.
+        async with websockets.connect(f"ws://{addr}/ws", additional_headers=_REMOTE) as ws:
+            _c, hello = await _connect(ws)
+            assert hello["auth"]["devices"]["enroll"] is True
+            wrong = await _call(
+                ws, "devices.enroll.complete", {"code": "AAAAAAAA", "pubkey": pubkey}
+            )
+            assert wrong["error"]["code"] == "devices.code_invalid"
+            bad_key = await _call(ws, "devices.enroll.complete", {"code": code, "pubkey": "AAAA"})
+            assert bad_key["error"]["code"] == "devices.key_format"
+            done = await _call(ws, "devices.enroll.complete", {"code": code, "pubkey": pubkey})
+            assert done["ok"] is True, done
+            device_id = done["payload"]["deviceId"]
+            assert done["payload"]["gatewayId"] == registry.gateway_id()
+            assert done["payload"]["label"] == "phone"
+            again = await _call(ws, "devices.enroll.complete", {"code": code, "pubkey": pubkey})
+            assert again["error"]["code"] == "devices.code_invalid"
+
+        # It connects again and signs: the operator, from another machine.
+        async with websockets.connect(f"ws://{addr}/ws", additional_headers=_REMOTE) as ws:
+            _c, hello = await _connect(ws, sign=_signer(new, device_id))
+            assert hello["auth"]["operator"]["proved"] is True
+            listed = await _call(ws, "devices.list")
+            mine = [d for d in listed["payload"]["devices"] if d["current"]]
+            assert [d["deviceId"] for d in mine] == [device_id]
+            assert len(listed["payload"]["devices"]) == 2
+            # Changing who is paired is not a device's to do without a signature.
+            for method in ("devices.pair.mint", "devices.revoke", "devices.enroll.complete"):
+                refused = await _call(ws, method, {"deviceId": device_id})
+                assert refused["error"]["details"] == {"code": "DEVICE_METHOD_REFUSED"}, method
+
+            # The host revokes it: its socket closes.
+            async with websockets.connect(f"ws://{addr}/ws") as cli:
+                await _connect(cli, {"operatorSecret": "file-secret"})
+                gone = await _call(cli, "devices.revoke", {"deviceId": device_id})
+                assert gone["payload"] == {"revoked": device_id, "epoch": 1}
+                missing = await _call(cli, "devices.revoke", {"deviceId": device_id})
+                assert missing["error"]["code"] == "devices.unknown"
+            with pytest.raises(websockets.ConnectionClosed):
+                await asyncio.wait_for(ws.recv(), timeout=5)
+
+
+async def test_the_desktop_app_mints_without_the_password_and_nobody_else_does(host: Any) -> None:
+    async with _gateway() as (addr, _app):
+        async with websockets.connect(f"ws://{addr}/ws") as app:
+            await _connect(app, {"operatorSecret": "spawn-secret"})
+            assert (await _call(app, "devices.pair.mint", {"label": "phone"}))["ok"] is True
+        # No secret: unbound, so not the owner.
+        async with websockets.connect(f"ws://{addr}/ws") as anon:
+            await _connect(anon)
+            for method in ("devices.pair.mint", "devices.list", "devices.revoke"):
+                refused = await _call(anon, method, {"password": "hunter2", "deviceId": "x"})
+                assert refused["error"]["code"] == "devices.operator_required", method
+        # An agent's shell is running: the operator file no longer proves the owner.
+        with get_agent_surface().exec_window("agent:main:s1"):
+            async with websockets.connect(f"ws://{addr}/ws") as shell:
+                await _connect(shell, {"operatorSecret": "file-secret"})
+                refused = await _call(shell, "devices.pair.mint", {"password": "hunter2"})
+                assert refused["error"]["code"] == "devices.operator_required"
+
+
+async def test_a_code_is_not_minted_while_the_vault_is_locked(host: Any) -> None:
+    _registry_, _key, _device, vault = host
+    vault.unlocked = False
+    async with _gateway() as (addr, _app):
+        async with websockets.connect(f"ws://{addr}/ws") as app:
+            await _connect(app, {"operatorSecret": "spawn-secret"})
+            refused = await _call(app, "devices.pair.mint", {})
+            assert refused["error"]["code"] == "devices.vault_locked"
+
+
+async def test_a_device_can_be_paired_before_devices_are_required(host: Any) -> None:
+    """Pair first, turn the mode on after: with ``off`` the remote token is still Control."""
+    new = _Key()
+    async with _gateway(mode="off") as (addr, _app):
+        async with websockets.connect(f"ws://{addr}/ws") as app:
+            await _connect(app, {"operatorSecret": "spawn-secret"})
+            code = (await _call(app, "devices.pair.mint", {}))["payload"]["code"]
+        async with websockets.connect(f"ws://{addr}/ws", additional_headers=_REMOTE) as ws:
+            await _connect(ws)
+            done = await _call(
+                ws,
+                "devices.enroll.complete",
+                {"code": code, "pubkey": base64.b64encode(new.public).decode()},
+            )
+            assert done["ok"] is True, done
+
+
+async def test_the_owners_name_for_a_device_wins(host: Any) -> None:
+    """The list is what the owner reads to pick a device to revoke: they name it."""
+
+    async def pair(minted: dict[str, Any], asked: dict[str, Any]) -> str:
+        async with _gateway() as (addr, _app):
+            async with websockets.connect(f"ws://{addr}/ws") as app:
+                await _connect(app, {"operatorSecret": "spawn-secret"})
+                code = (await _call(app, "devices.pair.mint", minted))["payload"]["code"]
+            async with websockets.connect(f"ws://{addr}/ws", additional_headers=_REMOTE) as ws:
+                await _connect(ws)
+                pubkey = base64.b64encode(_Key().public).decode()
+                done = await _call(
+                    ws, "devices.enroll.complete", {"code": code, "pubkey": pubkey, **asked}
+                )
+                return str(done["payload"]["label"])
+
+    assert await pair({"label": "Ana's phone"}, {"label": "Owner's MacBook"}) == "Ana's phone"
+    assert await pair({}, {"label": "work laptop"}) == "work laptop"
+    assert await pair({}, {}) == "Device"
+
+
+async def test_a_key_that_cannot_be_paired_does_not_spend_the_code(host: Any) -> None:
+    registry, key, _device, _vault = host
+    revoked = _Key()
+    registry.revoke(registry.add(label="old", pubkey=revoked.public).device_id)
+    off_curve = b"\x04" + b"\x01" * 64
+
+    def b64(raw: bytes) -> str:
+        return base64.b64encode(raw).decode()
+
+    async with _gateway() as (addr, _app):
+        async with websockets.connect(f"ws://{addr}/ws") as app:
+            await _connect(app, {"operatorSecret": "spawn-secret"})
+            code = (await _call(app, "devices.pair.mint", {"label": "phone"}))["payload"]["code"]
+        async with websockets.connect(f"ws://{addr}/ws", additional_headers=_REMOTE) as ws:
+            await _connect(ws)
+            for pubkey, expected in (
+                (key.public, "devices.already_paired"),
+                (revoked.public, "devices.key_revoked"),
+                (off_curve, "devices.key_format"),
+            ):
+                refused = await _call(
+                    ws, "devices.enroll.complete", {"code": code, "pubkey": b64(pubkey)}
+                )
+                assert refused["error"]["code"] == expected
+            # Without the code, nothing is said about the key: a wrong guess, counted.
+            blind = await _call(
+                ws, "devices.enroll.complete", {"code": "AAAAAAAA", "pubkey": b64(key.public)}
+            )
+            assert blind["error"]["code"] == "devices.code_invalid"
+            # The code is still good for a key that can be paired.
+            done = await _call(
+                ws, "devices.enroll.complete", {"code": code, "pubkey": b64(_Key().public)}
+            )
+            assert done["ok"] is True, done
+            assert done["payload"]["label"] == "phone"
+
+
+def test_a_full_list_or_a_locked_vault_does_not_spend_the_code(tmp_path: Path) -> None:
+    vault = _Vault()
+    registry = DeviceRegistry(path=tmp_path / "wallets" / "devices.json", seal_key=vault)
+    for index in range(MAX_DEVICES):
+        registry.add(label=f"d{index}", pubkey=_Key().public)
+    codes = PairingCodes()
+    code, _ = codes.mint()
+    new = _Key()
+
+    def check() -> None:
+        registry.check_pairable(new.public)
+
+    with pytest.raises(DevicePairingError) as full:
+        codes.redeem(code, before_spending=check)
+    assert full.value.code == "devices.full"
+    vault.unlocked = False
+    with pytest.raises(DeviceRegistryLockedError):
+        codes.redeem(code, before_spending=check)
+    assert codes.live()
+    assert codes.redeem(code) == ""
+
+
+async def test_a_connection_that_may_only_pair_is_told_nothing_about_the_machine(
+    host: Any,
+) -> None:
+    async with _gateway() as (addr, _app):
+        async with websockets.connect(f"ws://{addr}/ws", additional_headers=_REMOTE) as ws:
+            _c, hello = await _connect(ws)
+            payload = hello["payload"] if "payload" in hello else hello
+            assert payload["auth"]["devices"]["enroll"] is True
+            assert payload["features"] == {
+                "methods": ["devices.enroll.complete"],
+                "events": [],
+                "capabilities": [],
+            }
+            assert payload["snapshot"]["config_path"] is None
+            assert payload["snapshot"]["state_dir"] is None
+        async with websockets.connect(f"ws://{addr}/ws") as local:
+            _c, hello = await _connect(local, {"operatorSecret": "spawn-secret"})
+            payload = hello["payload"] if "payload" in hello else hello
+            assert len(payload["features"]["methods"]) > 10
+
+
+async def test_the_operator_file_counts_only_on_the_gateways_machine(host: Any) -> None:
+    """A copied ``operator.secret`` from another machine neither mints nor revokes."""
+    _registry_, _key, device, _vault = host
+    async with _gateway(mode="off") as (addr, _app):
+        async with websockets.connect(f"ws://{addr}/ws", additional_headers=_REMOTE) as far:
+            await _connect(far, {"operatorSecret": "file-secret"})
+            for method, params in (
+                ("devices.pair.mint", {"password": "hunter2"}),
+                ("devices.revoke", {"deviceId": device.device_id}),
+            ):
+                refused = await _call(far, method, params)
+                assert refused["error"]["code"] == "devices.operator_required", method
+        async with websockets.connect(f"ws://{addr}/ws") as near:
+            await _connect(near, {"operatorSecret": "file-secret"})
+            gone = await _call(near, "devices.revoke", {"deviceId": device.device_id})
+            assert gone["ok"] is True, gone
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs POSIX mode bits to make the write fail")
+async def test_a_revocation_that_was_not_saved_is_an_error_to_the_caller(host: Any) -> None:
+    registry, _key, device, _vault = host
+    folder = registry._path.parent
+    async with _gateway() as (addr, _app):
+        async with websockets.connect(f"ws://{addr}/ws") as app:
+            await _connect(app, {"operatorSecret": "spawn-secret"})
+            folder.chmod(0o500)
+            try:
+                gone = await _call(app, "devices.revoke", {"deviceId": device.device_id})
+            finally:
+                folder.chmod(0o700)
+            assert gone["error"]["code"] == "devices.revoke_not_persisted"
+            assert "restarts" in gone["error"]["message"]
+    assert registry.standing(device.device_id) is None
+
+
+def test_only_the_enroll_method_has_the_enroll_audience() -> None:
+    from agentos.gateway.access import ENROLL_RPC_METHODS
+    from agentos.gateway.access import ConnectionSurface as Surface
+
+    registry = get_dispatcher()
+    enroll = {
+        name
+        for name in registry.methods()
+        if Surface.ENROLL in registry.get_entry(name).audiences  # type: ignore[union-attr]
+    }
+    assert enroll == set(ENROLL_RPC_METHODS) == {"devices.enroll.complete"}
