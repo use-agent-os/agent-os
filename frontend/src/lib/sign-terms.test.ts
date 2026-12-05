@@ -699,6 +699,16 @@ describe('sign-terms', () => {
       ])
       for (const params of [{}, { format: 'privateKey' }, { address: 'Main' }, { address: null }])
         expect(lines('wallet.export', params)).toBeNull()
+      // The format is one of two words exactly, or not named (the keystore).
+      for (const format of [undefined, null, 'keystore'])
+        expect(lines('wallet.export', { address: A, format })).toEqual([
+          `Export the keystore of wallet ${A}.`,
+        ])
+      for (const format of ['privateKey ', ' privateKey', 'privatekey', 'PRIVATEKEY', '', 5, true])
+        expect(
+          describeRequest('wallet.export', { address: A, format }, null),
+          JSON.stringify(format),
+        ).toEqual({ ok: false, reason: 'unsupported' })
       expect(lines('wallet.exportBatch', { batchId: 'b_1' })).not.toBeNull()
       for (const batchId of [undefined, null, '', 7])
         expect(lines('wallet.exportBatch', { batchId })).toBeNull()

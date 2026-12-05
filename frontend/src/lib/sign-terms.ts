@@ -1824,8 +1824,14 @@ function describeOther(method: string, params: Row): SignTerms | null {
       }
       break
     case 'wallet.export': {
+      // As the gateway reads it: nothing named is the keystore. What is
+      // named must be one of the two words exactly: the gateway trims what
+      // is written, so a "privateKey " read loosely here would be worded as
+      // a keystore and answered with the key.
+      const format = params.format ?? 'keystore'
+      if (format !== 'keystore' && format !== 'privateKey') return null
       used.add('format')
-      const what = params.format === 'privateKey' ? 'PRIVATE KEY' : 'keystore'
+      const what = format === 'privateKey' ? 'PRIVATE KEY' : 'keystore'
       if (typeof params.address !== 'string' || !ADDRESS.test(params.address)) return null
       used.add('address')
       terms = {

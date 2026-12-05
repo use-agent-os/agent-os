@@ -391,6 +391,8 @@ describe('the wallets view', () => {
       target: { value: '{"version":3}' },
     })
     expect(submit).toBeDisabled()
+    // A keystore's password is not this site's: no manager fills or saves it.
+    expect(within(form).getByLabelText('Keystore password')).toHaveAttribute('autocomplete', 'off')
     fireEvent.change(within(form).getByLabelText('Keystore password'), {
       target: { value: 'kpw' },
     })

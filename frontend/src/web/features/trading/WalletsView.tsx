@@ -93,6 +93,7 @@ function Secret({
   bad,
   hint,
   fresh,
+  foreign,
 }: {
   id: string
   label: string
@@ -102,13 +103,15 @@ function Secret({
   hint?: string
   /** A password being chosen, not one that exists: a manager offers to make one, not to fill one. */
   fresh?: boolean
+  /** Not this site's password (a keystore file's): a manager neither fills nor saves it. */
+  foreign?: boolean
 }) {
   return (
     <Labeled id={id} label={label} hint={hint}>
       <Input
         id={id}
         type="password"
-        autoComplete={fresh ? 'new-password' : 'current-password'}
+        autoComplete={foreign ? 'off' : fresh ? 'new-password' : 'current-password'}
         value={value}
         aria-invalid={bad || undefined}
         onChange={(e) => onChange(e.target.value)}
@@ -512,6 +515,7 @@ export function ImportWalletForm() {
           <Secret
             id={`${id}-kpw`}
             label={t('webTrading.walletKeystorePassword')}
+            foreign
             value={keystorePassword}
             onChange={setKeystorePassword}
           />
