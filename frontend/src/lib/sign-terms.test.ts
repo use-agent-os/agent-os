@@ -152,6 +152,7 @@ describe('sign-terms', () => {
           `From wallet: ${A}`,
           "Receive at least: 2488000000000000000000 (in the bought token's smallest unit)",
           'Quoted: 2500500000000000000000 (same unit); refused if the price is worse by now',
+          "Slippage: NOT NAMED (the gateway's default applies: [trading] default_slippage_pct)",
           'Also in the request:',
           'quoteId = "q1"',
         ],
@@ -172,10 +173,43 @@ describe('sign-terms', () => {
         "Sell: 100 of the chain's own coin (0x0000000000000000000000000000000000000000)",
       )
       expect(lines).toContain(
-        'Receive at least: NOT NAMED (only the slippage limit holds the price)',
+        'Receive at least: NOT NAMED (only the slippage below holds the price)',
       )
       expect(lines).toContain('Slippage: up to 1.5%')
+      expect(lines.join('\n')).not.toContain('default')
       expect(lines).toContain('Note: "rent"')
+    })
+
+    it('says it is the gateway default when neither a least amount nor a slippage is named', () => {
+      const rest: Record<string, unknown> = { ...swap }
+      for (const key of ['minOutRaw', 'expectedOutRaw']) delete rest[key]
+      for (const params of [rest, { ...rest, slippagePct: null }]) {
+        const described = describeRequest('trading.swap', params, null)
+        const lines = described.ok ? described.lines : []
+        const at = lines.indexOf(
+          'Receive at least: NOT NAMED (only the slippage below holds the price)',
+        )
+        expect(at).toBeGreaterThan(0)
+        expect(lines[at + 1]).toBe(
+          "Slippage: NOT NAMED (the gateway's default applies: [trading] default_slippage_pct)",
+        )
+      }
+    })
+
+    it('has no words for a token given by name: whoever resolves it picks the contract', () => {
+      for (const change of [
+        { tokenIn: 'USDC' },
+        { tokenOut: 'USDC' },
+        { tokenOut: 'usdc.e' },
+        { tokenIn: '0x1234' },
+        { tokenOut: `${OUT}00` },
+        { tokenIn: ` ${IN}` },
+        { tokenOut: '' },
+      ])
+        expect(
+          describeRequest('trading.swap', { ...swap, ...change }, null),
+          JSON.stringify(change),
+        ).toEqual({ ok: false, reason: 'unsupported' })
     })
 
     it('says whose money it spends: one wallet, several, every one, or none named', () => {

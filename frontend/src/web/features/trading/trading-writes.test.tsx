@@ -208,7 +208,10 @@ describe('what is signed before it is sent', () => {
     expect([...unsigned].sort()).toEqual(
       TRADING_WRITE_METHODS.filter((m) => /\.reject$|^wallet\.lock$/.test(m)).sort(),
     )
-    expect(writesOf(rpc).map((c) => c.method)).toEqual([...TRADING_WRITE_METHODS])
+    const listed = new Set<string>(TRADING_WRITE_METHODS)
+    expect(rpc.calls.filter((c) => listed.has(c.method)).map((c) => c.method)).toEqual([
+      ...TRADING_WRITE_METHODS,
+    ])
   })
 
   it('never sends a password or a key on a request that is not signed', async () => {

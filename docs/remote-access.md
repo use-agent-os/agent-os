@@ -534,8 +534,11 @@ brackets), unlocking or locking the vault, and swapping. A swap has no terms
 on the gateway to read back, so the sheet words it from the request itself:
 the network, the address of the token sold and of the token bought, the
 wallet, the least amount that may come back (in the bought token's smallest
-unit) and the slippage limit. The form shows the same swap by symbol before
-that; the addresses in the sheet are the ones to check. The trading and
+unit) and the slippage limit, or, when the request names none, that the
+gateway's own default applies (`[trading] default_slippage_pct`). A swap
+that names a token by symbol instead of by address is not signed. The form
+shows the same swap by symbol before that; the addresses in the sheet are
+the ones to check. The trading and
 wallet actions it does not have yet (sends, bridges, automations, wallet
 changes) are not there to sign either; use the desktop app for those.
 

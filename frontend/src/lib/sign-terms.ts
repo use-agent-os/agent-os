@@ -973,7 +973,10 @@ function swapLines(params: Row, used: Set<string>): string[] | null {
   }
   if (!size) return null
   if (chain(params.chainId) === '?') return null
-  if (typeof params.tokenIn !== 'string' || typeof params.tokenOut !== 'string') return null
+  // By address only, as the gateway takes a signed swap: "USDC" is a name,
+  // and whoever resolves it picks the contract after the signature.
+  if (typeof params.tokenIn !== 'string' || !ADDRESS.test(params.tokenIn)) return null
+  if (typeof params.tokenOut !== 'string' || !ADDRESS.test(params.tokenOut)) return null
   // As the gateway reads it: `wallets` when the request has one (even an
   // empty one), else `wallet`. The other, if sent, is shown with the rest.
   const walletsKey = Object.hasOwn(params, 'wallets') ? 'wallets' : 'wallet'
@@ -988,7 +991,7 @@ function swapLines(params: Row, used: Set<string>): string[] | null {
   ]
   const least = params.minOutRaw
   if (least === undefined || least === null) {
-    lines.push('Receive at least: NOT NAMED (only the slippage limit holds the price)')
+    lines.push('Receive at least: NOT NAMED (only the slippage below holds the price)')
   } else {
     if (typeof least !== 'string' || !/^\d{1,80}$/.test(least)) return null
     used.add('minOutRaw')
@@ -1005,6 +1008,12 @@ function swapLines(params: Row, used: Set<string>): string[] | null {
     if (!slip) return null
     used.add('slippagePct')
     lines.push(`Slippage: up to ${slip}`)
+  } else {
+    // Not in the request, so not a term of it: the gateway's own setting
+    // decides, whatever it is when the swap runs.
+    lines.push(
+      "Slippage: NOT NAMED (the gateway's default applies: [trading] default_slippage_pct)",
+    )
   }
   if (params.initiator === 'manual') used.add('initiator')
   if (typeof params.note === 'string') {
