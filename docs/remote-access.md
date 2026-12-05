@@ -547,10 +547,13 @@ that; the addresses in the sheet are the ones to check. A liquidity
 request names the position by its number (or, for a new one, the token's
 address, the fee tier, the deposit and the range as written, with what the
 notation means) and says that it only creates an order: nothing moves
-until that order is approved, which is signed separately. The wallet
-actions it does not have yet (creating, importing, exporting, renaming or
-removing a wallet) are not there to sign either; use the desktop app for
-those.
+until that order is approved, which is signed separately. A wallet or
+vault request says what it does in a line or two: a removal names every
+wallet by its whole address, in capitals; an export says whether it is the
+keystore or the PRIVATE KEY; creating the vault and changing the unlock
+mode say which mode and what it means. A vault password, a private key and
+a keystore are never in the signed text: the sheet lists by name what is
+sent beside the signature.
 
 A passkey's signature says that you, on your device, confirmed the request
 the page showed. It does not make the page itself trustworthy: a script

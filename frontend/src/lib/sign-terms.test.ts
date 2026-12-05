@@ -474,6 +474,72 @@ describe('sign-terms', () => {
       expect(lines('trading.lp.collect', { tokenId: '77' })).toBeNull()
     })
 
+    it('a vault request says what it does; the password is never part of it', () => {
+      expect(lines('wallet.setup', { unlockMode: 'manual' })).toEqual([
+        'Create the wallet vault on this gateway, under the password sent with this.',
+        'Unlock mode: manual (the password is asked again after each gateway start)',
+      ])
+      expect(lines('wallet.setup', {})?.[1]).toBe(
+        "Unlock mode: not named (the gateway's own setting decides)",
+      )
+      expect(lines('wallet.setUnlockMode', { mode: 'auto' })).toEqual([
+        'Change how the wallet vault unlocks.',
+        'Unlock mode: auto (the gateway keeps the password on its disk and unlocks by itself)',
+      ])
+      expect(lines('wallet.setUnlockMode', {})).toBeNull()
+      expect(lines('wallet.setup', { unlockMode: 'sometimes' })).toBeNull()
+      expect(lines('wallet.changePassword', {})).toEqual([
+        'Change the password of the wallet vault.',
+        'Every wallet in it is encrypted again under the new password.',
+      ])
+    })
+
+    it('creating, importing, renaming and choosing the primary wallet', () => {
+      const kept = 'The keys are kept on this gateway. No money moves.'
+      expect(lines('wallet.create', { label: '' })).toEqual([
+        'Create one new wallet in the vault.',
+        kept,
+      ])
+      expect(lines('wallet.createBatch', { count: 3, label: 'Bot' })).toEqual([
+        'Create 3 new wallets in the vault.',
+        'Name: "Bot"',
+        kept,
+      ])
+      expect(lines('wallet.createBatch', { count: 0 })).toBeNull()
+      expect(lines('wallet.import', { label: 'In' })).toEqual([
+        'Import one wallet into the vault, from the key sent with this.',
+        'Name: "In"',
+        kept,
+      ])
+      expect(lines('wallet.importBatch', {})).toEqual([
+        'Import wallets into the vault, from the private keys sent with this.',
+        kept,
+      ])
+      expect(lines('wallet.rename', { address: A, label: 'Cold' })).toEqual([
+        `Rename wallet ${A}`,
+        'New name: "Cold"',
+        'No money moves.',
+      ])
+      expect(lines('wallet.rename', { address: 'Main', label: 'Cold' })).toBeNull()
+      expect(lines('wallet.setPrimary', { address: A })).toEqual([
+        `Make wallet ${A} the primary wallet.`,
+        'A request that names no wallet uses the primary one.',
+      ])
+    })
+
+    it('a removal names every wallet whole, in capitals', () => {
+      expect(lines('wallet.remove', { address: A })).toEqual([
+        'REMOVE one wallet from the vault:',
+        A,
+        'Its key is deleted from this gateway. Without a backup of the key, what that wallet holds cannot be moved again.',
+      ])
+      const both = lines('wallet.removeBatch', { addresses: [A, T] })
+      expect(both?.slice(0, 3)).toEqual(['REMOVE 2 wallets from the vault:', A, T])
+      expect(lines('wallet.removeBatch', { addresses: [] })).toBeNull()
+      expect(lines('wallet.removeBatch', { addresses: [A, 'Main'] })).toBeNull()
+      expect(lines('wallet.remove', {})).toBeNull()
+    })
+
     it('a deposit names the token, the size, the range and the wallet', () => {
       const waits = 'This creates an order. Nothing moves until that order is approved.'
       const add = { chainId: 8453, token: T, usd: 100, range: 'pct:15', wallet: A }

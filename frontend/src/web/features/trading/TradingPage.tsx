@@ -28,6 +28,7 @@ import { OverviewView } from './OverviewView'
 import { clampText, useBalancePrivacy } from './safety'
 import { TradeView } from './TradeView'
 import { LockButton, UnlockForm } from './VaultAccess'
+import { AddWallets, VaultSetupForm, WalletsView } from './WalletsView'
 import { useCanWrite } from './writes'
 
 // The Trading page: the engine's wallets, holdings, orders, history, markets
@@ -40,7 +41,15 @@ import { useCanWrite } from './writes'
 // read goes through `data.ts`, every write through `writes.ts`.
 
 export type TradingView =
-  'overview' | 'holdings' | 'swap' | 'orders' | 'history' | 'markets' | 'liquidity' | 'allowances'
+  | 'overview'
+  | 'holdings'
+  | 'swap'
+  | 'orders'
+  | 'history'
+  | 'markets'
+  | 'liquidity'
+  | 'allowances'
+  | 'wallets'
 
 const VIEWS: readonly { value: TradingView; key: Parameters<typeof t>[0] }[] = [
   { value: 'overview', key: 'webTrading.viewOverview' },
@@ -51,10 +60,11 @@ const VIEWS: readonly { value: TradingView; key: Parameters<typeof t>[0] }[] = [
   { value: 'markets', key: 'webTrading.viewMarkets' },
   { value: 'liquidity', key: 'webTrading.viewLiquidity' },
   { value: 'allowances', key: 'webTrading.viewAllowances' },
+  { value: 'wallets', key: 'webTrading.viewWallets' },
 ]
 
 /** Views that exist on a paired browser only. */
-const PAIRED_VIEWS: ReadonlySet<TradingView> = new Set(['swap', 'allowances'])
+const PAIRED_VIEWS: ReadonlySet<TradingView> = new Set(['swap', 'allowances', 'wallets'])
 
 function PrivacyToggle() {
   const hidden = useBalancePrivacy((s) => s.hidden)
@@ -156,7 +166,8 @@ export function TradingPage() {
       <Gate
         icon={<Vault />}
         title={t('webTrading.noVaultTitle')}
-        body={t('webTrading.noVaultBody')}
+        body={t(canWrite ? 'webTrading.noVaultBodyPaired' : 'webTrading.noVaultBody')}
+        action={canWrite ? <VaultSetupForm /> : undefined}
       />
     )
   else if (!vault.data.unlocked)
@@ -182,7 +193,8 @@ export function TradingPage() {
       <Gate
         icon={<WalletIcon />}
         title={t('webTrading.noWalletsTitle')}
-        body={t('webTrading.noWalletsBody')}
+        body={t(canWrite ? 'webTrading.noWalletsBodyPaired' : 'webTrading.noWalletsBody')}
+        action={canWrite ? <AddWallets /> : undefined}
       />
     )
   else
@@ -226,6 +238,8 @@ export function TradingPage() {
           />
         ) : view === 'allowances' && canWrite ? (
           <AllowancesView wallet={wallet || undefined} />
+        ) : view === 'wallets' && canWrite ? (
+          <WalletsView wallets={wallets.wallets} vault={vault.data} />
         ) : view === 'orders' ? (
           <OrdersView wallet={wallet || undefined} />
         ) : view === 'history' ? (
