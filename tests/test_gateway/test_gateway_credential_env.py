@@ -118,7 +118,9 @@ class TestBootScrub:
 
 def _verified_access(token: str) -> AccessContext:
     config = GatewayConfig(host="0.0.0.0", auth=AuthConfig(mode="token", token=_COMPOSE_TOKEN))
-    access = resolve_auth(config, auth_params={"token": token}, client_kind="control")
+    access = resolve_auth(
+        config, auth_params={"token": token}, client_kind="control", transport=None
+    )
     assert access is not None and access.credential_verified
     assert access.surface is ConnectionSurface.CONTROL
     return access

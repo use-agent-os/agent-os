@@ -1244,6 +1244,7 @@ async def _handshake(
         auth_params=auth_params,
         client_kind=params.client_kind,
         peer_ip=peer_ip,
+        transport=(transport_peer, server_addr[0] if server_addr is not None else None),
     )
     if access is None:
         if limiter is not None and presented:

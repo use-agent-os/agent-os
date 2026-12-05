@@ -55,6 +55,8 @@ def evaluate_gateway_security(payload: dict[str, Any]) -> list[HealthFinding]:
     cors_origins = list(payload.get("corsAllowedOrigins") or [])
     cors_credentials = bool(payload.get("corsAllowCredentials", False))
     config_path = str(payload.get("configPath") or "")
+    tls_enabled = bool(payload.get("tlsEnabled", False))
+    tailnet_bind = bool(payload.get("tailnetBind", False))
     evidence = {"host": host, "loopbackBind": loopback, "authMode": mode}
     if config_path:
         evidence["configPath"] = config_path
@@ -253,6 +255,33 @@ def evaluate_gateway_security(payload: dict[str, Any]) -> list[HealthFinding]:
                         label="Rotate to a long random token",
                         command=_set("auth.token", _NEW_TOKEN, config_path),
                         detail="Then restart the gateway and update every client's token.",
+                    )
+                ],
+                restart_required=True,
+            )
+        )
+
+    if mode == "token" and not loopback and not tls_enabled and not tailnet_bind:
+        findings.append(
+            HealthFinding(
+                id="gateway.wallet_secrets_plaintext",
+                severity="info",
+                surface=_SURFACE,
+                title="Wallet vault cannot be managed over this bind",
+                detail=(
+                    f"The gateway binds {host!r} without TLS. A vault password or private "
+                    "key sent by a client on another machine would cross the network in "
+                    "the clear, so the gateway refuses those commands "
+                    "(wallet.insecure_transport) unless the client connects through "
+                    "loopback: an SSH tunnel, Tailscale Serve, or a declared trusted "
+                    "proxy. Reading balances and chat are not affected."
+                ),
+                evidence=evidence,
+                fix_steps=[
+                    FixStep(
+                        label="Listen on the tailnet instead of every interface",
+                        command=_set("gateway.bind", "tailnet", config_path),
+                        detail=f"Or enable [tls]; see {_REMOTE_ACCESS_DOC}.",
                     )
                 ],
                 restart_required=True,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -975,6 +976,13 @@ class TestWalletBatchRpc:
             )
             assert exported.payload["privateKey"] == row["privateKey"]
         touch = await call("wallet.exportBatch", {"batchId": batch, "touchId": True}, ctx)
+        assert touch.ok is False and touch.error.code == "wallet.password_required"
+        desktop = RpcContext(
+            conn_id="desktop-conn",
+            access=replace(ctx.access, operator_via="desktop"),
+            config=ctx.config,
+        )
+        touch = await call("wallet.exportBatch", {"batchId": batch, "touchId": True}, desktop)
         assert touch.ok and touch.payload["wallets"] == rows
         listed = await call("wallet.list", {}, ctx)
         assert len(listed.payload["wallets"]) == 3
@@ -992,7 +1000,7 @@ class TestWalletBatchRpc:
         await call("wallet.unlock", {"password": PASSWORD}, ctx)
         gone = await call("wallet.exportBatch", {"batchId": batch, "password": PASSWORD}, ctx)
         assert gone.ok is False and gone.error.code == "wallet.batch_expired"
-        unknown = await call("wallet.exportBatch", {"batchId": "nope", "touchId": True}, ctx)
+        unknown = await call("wallet.exportBatch", {"batchId": "nope", "password": PASSWORD}, ctx)
         assert unknown.error.code == "wallet.batch_expired"
         await call("wallet.lock", {}, ctx)
         locked = await call("wallet.createBatch", {"count": 2}, ctx)
