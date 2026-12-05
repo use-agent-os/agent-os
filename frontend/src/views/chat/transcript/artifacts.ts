@@ -23,6 +23,7 @@
 // this module re-exports it from there so there is one definition (DRY).
 
 import { gatewayOrigin, isGatewayUrl, urlBase } from '@/lib/api-origin'
+import { deviceSessionHeaders } from '@/lib/http-auth'
 import {
   TICKET_SRC_ATTR,
   TICKET_VARIANT_ATTR,
@@ -753,6 +754,7 @@ export function createArtifactRenderer(deps: ArtifactRendererDeps) {
       if (token) headers['Authorization'] = `Bearer ${token}`
       if (sessionKey) headers['x-agentos-session-key'] = sessionKey
       downloadUrl = artifactAuthenticatedDownloadUrl(downloadUrl, { sessionKey, token })
+      Object.assign(headers, deviceSessionHeaders(downloadUrl))
     }
     let response: Response
     try {

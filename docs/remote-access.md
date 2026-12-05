@@ -381,6 +381,48 @@ can be paired again, and a revoked key is never paired again: the machine
 makes a new one with `agentos devices enroll --new-key --code …` (every other
 gateway that paired the old key has to pair the machine again).
 
+The desktop app does both ends without a terminal:
+
+- **Giving a code.** On the gateway's machine, Settings › Security › Paired
+  devices › "Pair a device…" shows the code, lists the paired devices and
+  revokes one. This is for the app that started the gateway (Managed mode):
+  it proved a secret no other process holds, so it is not asked for the vault
+  password. An app that only connects to a gateway (External) is refused;
+  use `agentos devices pair` on that machine instead.
+- **Entering a code.** A desktop app in External mode, pointed at a gateway
+  that requires devices, says it is waiting to be paired; the code goes in
+  Settings › Gateway › "Pair this Mac". Its P-256 key is made in the main
+  process and sealed with the macOS keychain (`device-key.bin` in the app's
+  data folder); the window only ever gets the public half and signatures over
+  a connect challenge. Before the key signs a connection the app asks for
+  Touch ID, once every 12 hours and once per launch. A Mac with no usable
+  sensor (no Touch ID, or a laptop closed on a desk) is not asked: there the
+  key is protected by the login session alone.
+
+  Like the CLI, the app signs only at the address the gateway was paired at.
+  What the pane shows depends on why the gateway is holding the connection:
+  never paired, the code field; paired but Touch ID dismissed, a "Try again"
+  button and no code field (a new code would change nothing); paired at
+  another address, or paired and refused by the gateway (revoked there, or
+  its list was reset), the code field with that explanation. A Mac whose key
+  was revoked makes a new key when it is paired again; the same code is
+  used, and any other gateway paired with the old key has to pair the Mac
+  again. The app remembers a gateway only if the one that answers the code
+  is the one whose challenge the connection was opened on.
+
+  Pair with the installed app, not a development build (`npm run dev`): the
+  keychain entry that seals the key belongs to the signed app, so a
+  development build has a different one and cannot read the key the
+  installed app made, or the other way round.
+
+  From a connection its key signed, the app lists the paired devices but
+  does not offer to pair or revoke one: both are done on the gateway's
+  machine for now.
+
+Both the CLI and the desktop app remember the highest epoch a paired gateway
+has shown and warn when it shows a lower one: the device list there was
+replaced by an older copy, which can bring back a device you revoked.
+
 With `required`, a remote connection that holds the gateway token but no
 paired key is admitted to a pairing-only surface: it can redeem a code
 (`devices.enroll.complete`) and nothing else, and is sent no events. Its

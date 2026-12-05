@@ -7,6 +7,7 @@ import type { SettingsSnapshot } from '@/views/settings/snapshot'
 import { Button } from '~/components/ui/button'
 import { Switch } from '~/components/ui/switch'
 import { t } from '~/i18n'
+import { useDeviceAccess } from '~/stores/device-access'
 import { useSettings } from '~/stores/settings'
 import { useProbe, useTradingStatus, useWalletMutation, useWalletStatus } from '~/stores/trading'
 import { errorText } from '~/views/trading/logic'
@@ -152,7 +153,9 @@ function TradingBody({
   const access = useTradingAccess()
   const gateway = useSettings((s) => s.settings.gateway)
   const [refused, setRefused] = useState(false)
-  const readOnly = access === 'agent' || refused
+  // A connection waiting to be paired is refused everything; say why up front.
+  const pairing = useDeviceAccess((s) => s.enroll)
+  const readOnly = access === 'agent' || refused || pairing
   const lockReason = readOnly
     ? t('settings.trading.readOnly.reason')
     : snapshot.writeBlocked
@@ -227,7 +230,7 @@ function TradingBody({
           <span className="stg-notice__title" data-testid="trading-readonly">
             {t('settings.trading.readOnly.title')}
           </span>
-          {t(`settings.trading.readOnly.${readOnlyAdvice(gateway)}`)}
+          {t(`settings.trading.readOnly.${readOnlyAdvice(gateway, pairing)}`)}
         </Notice>
       ) : snapshot.writeBlocked ? (
         <Notice tone="danger">{t('settings.writeBlocked')}</Notice>

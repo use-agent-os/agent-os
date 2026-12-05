@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { toast } from 'sonner'
 import { bindGatewaySocket } from '@/lib/api-origin'
+import { expectDeviceSession, storeDeviceSession } from '@/lib/credentials'
 import {
   ApprovalMonitor,
   ELEVATED_MODE_KEY,
@@ -920,6 +921,32 @@ describe('approval-monitor service', () => {
       await mon.pollNow()
       const opts = fetchMock.mock.calls[0]![1]
       expect(opts.headers.Authorization).toBeUndefined()
+    })
+
+    it('waits for a paired device session that is on its way, and sends it', async () => {
+      // The first backfill starts as the socket opens; the session a signed
+      // handshake brings arrives a round trip later.
+      expectDeviceSession()
+      const mon = makeMonitor()
+      const polled = mon.pollNow()
+      await flush()
+      expect(fetchMock).not.toHaveBeenCalled()
+      storeDeviceSession('ds-1')
+      await polled
+      expect(fetchMock.mock.calls[0]![1].headers['x-agentos-device-session']).toBe('ds-1')
+      storeDeviceSession(null)
+    })
+
+    it('asks without a session when none came in five seconds', async () => {
+      expectDeviceSession()
+      const mon = makeMonitor()
+      const polled = mon.pollNow()
+      await vi.advanceTimersByTimeAsync(4999)
+      expect(fetchMock).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      await polled
+      expect(fetchMock.mock.calls[0]![1].headers['x-agentos-device-session']).toBeUndefined()
+      storeDeviceSession(null)
     })
   })
 })

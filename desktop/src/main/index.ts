@@ -5,6 +5,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { gatewayUrl, type DesktopSettings } from '@shared/settings'
 import { GatewaySupervisor } from './gateway/supervisor'
+import { DeviceKeyStore } from './device-key'
 import { VaultKekStore } from './gateway/vault-kek'
 import { registerIpc } from './ipc'
 import { gatewayOriginFor, installGatewayCors } from './loopback-cors'
@@ -45,6 +46,13 @@ if (!app.requestSingleInstanceLock()) {
     logPath: path.join(app.getPath('logs'), 'gateway.log'),
     vaultKek: () => (app.isPackaged && app.isReady() ? vaultKek.load() : null),
   })
+  // This Mac's device key, for a gateway on another machine that asks for a
+  // paired device. A dev run seals it under the keychain entry every unsigned
+  // Electron app shares: fine for trying the flow, not a key to pair for real.
+  const deviceKey = new DeviceKeyStore(
+    path.join(app.getPath('userData'), 'device-key.bin'),
+    safeStorage,
+  )
   const pets = new PetStore(path.join(app.getPath('userData'), 'pets'))
   const engineUpdater = new EngineUpdater({
     getSettings: () => settings.get().gateway,
@@ -155,6 +163,7 @@ if (!app.requestSingleInstanceLock()) {
     registerIpc({
       settings,
       gateway,
+      deviceKey,
       pets,
       engineUpdater,
       appUpdater,
