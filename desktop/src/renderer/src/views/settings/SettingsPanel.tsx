@@ -29,7 +29,7 @@ import { useSettings } from '~/stores/settings'
 import { useUi } from '~/stores/ui'
 import { useSectionAttention } from './attention'
 import { useMemoryTab } from './memory/tab-store'
-import { registerJump } from './overview/jumps'
+import { cancelLanding, registerJump } from './overview/jumps'
 import { AboutPane } from './panes/AboutPane'
 import { AdvancedPane } from './panes/AdvancedPane'
 import { AgentsPane } from './panes/AgentsPane'
@@ -135,6 +135,9 @@ function SettingsBody({ titleId, onClose }: { titleId: string; onClose: () => vo
 
   // Re-read from disk on open: main may have mirrored OS state meanwhile.
   useEffect(() => void load(), [load])
+
+  // A jump lands its focus a moment later; not once Settings has closed.
+  useEffect(() => cancelLanding, [])
 
   // When the focused control is removed or disabled (a row deleted, a button
   // greyed out while saving) focus drops to <body>, outside every dialog, and
