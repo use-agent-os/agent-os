@@ -1,0 +1,538 @@
+"""A request a paired device signed: the command carries a signature over its own bytes.
+
+Proving a device at connect (``gateway.devices``) says whose connection it
+is. It does not say the person holding the device meant *this* command: a
+page or process that can write on the connection can call anything the
+connection may. For the methods in the ``signed`` class of
+``rpc.device_classes`` the device therefore signs each request::
+
+    signed = {
+        "params":    "<the params, as the JSON text the device signed>",
+        "statement": "<JSON: gatewayId, deviceId, method, paramsHash, nonce, expiresAt>",
+        "signature": "<base64: the device key over the statement's bytes>",
+        "secrets":   {...}   # optional; never hashed, stored or logged
+    }
+
+sent as the request's whole ``params`` (``{"signed": {...}}``).
+
+* The gateway hashes the bytes of ``params`` exactly as received, checks
+  them against ``paramsHash``, and then parses **that same string** as the
+  handler's params. Neither side re-serializes JSON, so there is no
+  canonical form to disagree about.
+* The parse is strict: a duplicate key, a number outside what a JavaScript
+  client can hold exactly, or ``NaN`` is a refusal, because those are the
+  inputs two JSON parsers read differently.
+* ``nonce`` is one the gateway handed out for this device and this method
+  (:class:`ChallengeStore`, ``devices.challenge``): one use, 120 seconds.
+* A vault password or private key never goes in ``params``. ``paramsHash``
+  would then be an unsalted single-round hash of the password inside a
+  guessable JSON frame, and with the stored statement a way to test guesses
+  offline, past the vault's own KDF. Such values travel in ``secrets``,
+  which is merged into the handler's params after the check and appears
+  nowhere else. Signing a password adds nothing: the password is its own
+  proof.
+
+The device signature is checked here, at the RPC, and goes no further: the
+trading signer keeps its own authorities (a sealed mandate, an in-memory
+order binding). An accepted request leaves one row in the ledger's
+``approvals`` table, which is an audit log and nothing reads it to decide.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+import secrets as _secrets
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+import structlog
+
+from agentos.gateway.devices import DeviceRegistry, _b64decode, verify_p256
+
+log = structlog.get_logger(__name__)
+
+#: What a device signs for one request, before the statement's bytes.
+REQUEST_CONTEXT = b"agentos/device-request/v1\x00"
+#: How long a challenge nonce can be spent.
+CHALLENGE_TTL_MS = 120_000
+#: Live challenges per device: a confirmation sheet takes one, a few may be open.
+MAX_CHALLENGES_PER_DEVICE = 16
+MAX_CHALLENGES = 512
+#: The largest signed ``params`` text taken, in characters.
+MAX_SIGNED_PARAMS_CHARS = 262_144
+MAX_STATEMENT_CHARS = 2_048
+#: The integers a JavaScript client holds exactly.
+MAX_SAFE_INTEGER = 2**53 - 1
+
+#: Param names that carry a vault password or key material. Refused inside
+#: ``signed.params``; the only names ``signed.secrets`` may hold.
+SECRET_PARAMS: frozenset[str] = frozenset(
+    {
+        "password",
+        "newPassword",
+        "privateKey",
+        "privateKeys",
+        "keystoreJson",
+        "keystorePassword",
+    }
+)
+
+#: Approvals: the request must name the digest of what it approves, so the
+#: signature covers the terms and not only an id.
+DIGEST_REQUIRED: frozenset[str] = frozenset(
+    {
+        "trading.orders.approve",
+        "trading.dca.approve",
+        "trading.trigger.approve",
+        "trading.bracket.approve",
+    }
+)
+
+_STATEMENT_KEYS = frozenset({"gatewayId", "deviceId", "method", "paramsHash", "nonce", "expiresAt"})
+_ENVELOPE_KEYS = frozenset({"params", "statement", "signature", "secrets"})
+_ADDRESS = re.compile(r"^0x[0-9a-fA-F]{40}$")
+
+
+class SignedRequestError(Exception):
+    """A signed request the gateway does not accept. ``code`` is the RPC error code."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def _required(message: str) -> SignedRequestError:
+    return SignedRequestError("device.signature_required", message)
+
+
+def _invalid(message: str) -> SignedRequestError:
+    return SignedRequestError("device.signature_invalid", message)
+
+
+# ── Strict JSON ──────────────────────────────────────────────────────────────
+
+
+def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate key {key!r}")
+        out[key] = value
+    return out
+
+
+def _safe_int(text: str) -> int:
+    value = int(text)
+    if abs(value) > MAX_SAFE_INTEGER:
+        raise ValueError(f"integer {text[:24]} is outside the range every client reads exactly")
+    return value
+
+
+def _safe_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value) or abs(value) > MAX_SAFE_INTEGER:
+        raise ValueError(f"number {text[:24]} is outside the range every client reads exactly")
+    return value
+
+
+def _no_constant(name: str) -> Any:
+    raise ValueError(f"{name} is not JSON")
+
+
+def strict_json_object(text: str) -> dict[str, Any]:
+    """Parse *text* as one JSON object, refusing what two parsers may read differently.
+
+    Raises :class:`ValueError` for a duplicate key at any depth, an integer
+    or float beyond ±(2**53 - 1), ``NaN``/``Infinity``, or anything that is
+    not an object at the top.
+    """
+    value = json.loads(
+        text,
+        object_pairs_hook=_no_duplicates,
+        parse_int=_safe_int,
+        parse_float=_safe_float,
+        parse_constant=_no_constant,
+    )
+    if not isinstance(value, dict):
+        raise ValueError("expected a JSON object")
+    return value
+
+
+# ── Challenges ───────────────────────────────────────────────────────────────
+
+
+@dataclass(slots=True)
+class _Challenge:
+    device_id: str
+    method: str
+    expires_at: int
+
+
+class ChallengeStore:
+    """One-use nonces for signed requests. In memory; only a digest of each is kept.
+
+    A nonce is bound to the device it was given to and the method it was
+    asked for, and lasts :data:`CHALLENGE_TTL_MS`. Spending removes it, so a
+    captured request cannot be sent twice; a gateway restart forgets them
+    all, which costs a client one retry.
+    """
+
+    def __init__(self, *, clock_ms: Callable[[], int] | None = None) -> None:
+        self._clock_ms = clock_ms or (lambda: int(time.time() * 1000))
+        self._lock = threading.Lock()
+        self._live: dict[str, _Challenge] = {}
+
+    @staticmethod
+    def _digest(nonce: str) -> str:
+        return hashlib.sha256(nonce.encode("utf-8")).hexdigest()
+
+    def now_ms(self) -> int:
+        return self._clock_ms()
+
+    def reset(self) -> None:
+        with self._lock:
+            self._live.clear()
+
+    def _prune(self, now: int) -> None:
+        for key in [k for k, c in self._live.items() if c.expires_at <= now]:
+            del self._live[key]
+
+    def mint(self, device_id: str, method: str) -> tuple[str, int]:
+        """A nonce for *device_id* to sign one *method* request with, and when it ends (ms)."""
+        nonce = _secrets.token_urlsafe(24)
+        with self._lock:
+            now = self._clock_ms()
+            self._prune(now)
+            mine = [k for k, c in self._live.items() if c.device_id == device_id]
+            # Oldest first out: dicts keep insertion order.
+            for key in mine[: max(0, len(mine) - MAX_CHALLENGES_PER_DEVICE + 1)]:
+                del self._live[key]
+            while len(self._live) >= MAX_CHALLENGES:
+                del self._live[next(iter(self._live))]
+            expires_at = now + CHALLENGE_TTL_MS
+            self._live[self._digest(nonce)] = _Challenge(device_id, method, expires_at)
+        return nonce, expires_at
+
+    def spend(self, nonce: Any, device_id: str, method: str, expires_at: Any) -> bool:
+        """Use up *nonce*. True only for a live one given to this device for this method."""
+        if not isinstance(nonce, str) or not nonce or len(nonce) > 128 or not nonce.isascii():
+            return False
+        with self._lock:
+            now = self._clock_ms()
+            self._prune(now)
+            key = self._digest(nonce)
+            challenge = self._live.get(key)
+            if (
+                challenge is None
+                or challenge.device_id != device_id
+                or challenge.method != method
+                or challenge.expires_at != expires_at
+            ):
+                return False
+            del self._live[key]
+            return True
+
+    def forget_device(self, device_id: str) -> None:
+        with self._lock:
+            for key in [k for k, c in self._live.items() if c.device_id == device_id]:
+                del self._live[key]
+
+
+# ── Verification ─────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True, slots=True)
+class SignedRequest:
+    """A request whose signature was checked. ``params`` already has the secrets merged in."""
+
+    device_id: str
+    method: str
+    #: What the handler receives: the signed params plus ``signed.secrets``.
+    params: dict[str, Any] = field(repr=False)
+    #: The signed params alone, for the audit row's subject. No secret is in it.
+    signed_params: dict[str, Any] = field(repr=False)
+    params_hash: str
+    statement: str
+    signature: str
+
+
+def is_signed_envelope(params: Any) -> bool:
+    """Whether a request's params are a signed envelope: ``{"signed": {...}}`` and nothing else."""
+    return isinstance(params, dict) and set(params) == {"signed"}
+
+
+def request_message(statement: str) -> bytes:
+    """What a ``p256-raw`` device signs for one request."""
+    return REQUEST_CONTEXT + statement.encode("utf-8")
+
+
+def _utf8(text: str, what: str) -> bytes:
+    """*text* as the bytes that were hashed or signed.
+
+    JSON can spell a lone surrogate (``"\\ud800"``), which is a Python string
+    and not UTF-8: nothing can have signed it, so it is a bad signature and
+    not a crash.
+    """
+    try:
+        return text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise _invalid(f"{what} is not valid UTF-8 text.") from exc
+
+
+def _secret_names(value: Any, found: set[str], depth: int = 0) -> set[str]:
+    """Every name from :data:`SECRET_PARAMS` used as a key anywhere inside *value*."""
+    if depth > 64:
+        raise _invalid("signed.params is nested too deeply")
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key in SECRET_PARAMS:
+                found.add(key)
+            _secret_names(item, found, depth + 1)
+    elif isinstance(value, list):
+        for item in value:
+            _secret_names(item, found, depth + 1)
+    return found
+
+
+def _secrets_block(raw: Any) -> dict[str, Any]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise _invalid("signed.secrets must be an object")
+    for key, value in raw.items():
+        if key not in SECRET_PARAMS:
+            raise _invalid(f"signed.secrets cannot carry {key!r}")
+        strings = value if isinstance(value, list) else [value]
+        if not all(isinstance(item, str) for item in strings):
+            raise _invalid(f"signed.secrets.{key} must be a string or a list of strings")
+    return dict(raw)
+
+
+def verify_signed_request(
+    registry: DeviceRegistry,
+    challenges: ChallengeStore,
+    *,
+    device_id: str | None,
+    method: str,
+    params: Any,
+) -> SignedRequest:
+    """Check a signed envelope for *method* from *device_id*; return what the handler gets.
+
+    Raises :class:`SignedRequestError`. The nonce is spent last, after the
+    signature has been checked, so a request that is not the device's cannot
+    use up a nonce the device is about to sign with.
+    """
+    if not is_signed_envelope(params):
+        raise _required(f"Method {method} needs a request signed by this device.")
+    envelope = params["signed"]
+    if not isinstance(envelope, dict) or not set(envelope) <= _ENVELOPE_KEYS:
+        raise _invalid("signed must be an object of params, statement, signature and secrets")
+    text = envelope.get("params")
+    statement = envelope.get("statement")
+    signature = envelope.get("signature")
+    if not isinstance(text, str) or len(text) > MAX_SIGNED_PARAMS_CHARS:
+        raise _invalid("signed.params must be the params as JSON text")
+    if not isinstance(statement, str) or not statement or len(statement) > MAX_STATEMENT_CHARS:
+        raise _invalid("signed.statement must be the statement as JSON text")
+    signature_bytes = _b64decode(signature, max_chars=2048)
+    if not isinstance(signature, str) or signature_bytes is None:
+        raise _invalid("signed.signature must be base64")
+    secret_values = _secrets_block(envelope.get("secrets"))
+
+    device = registry.get(device_id) if device_id else None
+    if not device_id or device is None or registry.standing(device_id) is None:
+        raise SignedRequestError("device.revoked", "This device is no longer paired.")
+
+    try:
+        claims = strict_json_object(statement)
+    except ValueError as exc:
+        raise _invalid(f"signed.statement is not acceptable JSON: {exc}") from exc
+    if set(claims) != _STATEMENT_KEYS:
+        raise _invalid("signed.statement must have exactly " + ", ".join(sorted(_STATEMENT_KEYS)))
+    params_hash = hashlib.sha256(_utf8(text, "signed.params")).hexdigest()
+    expires_at = claims["expiresAt"]
+    if (
+        claims["gatewayId"] != registry.gateway_id()
+        or claims["deviceId"] != device_id
+        or claims["method"] != method
+        or claims["paramsHash"] != params_hash
+        or not isinstance(expires_at, int)
+        or isinstance(expires_at, bool)
+    ):
+        raise _invalid("The signature is for another request.")
+
+    # A passkey signs a WebAuthn assertion over the statement (PR 3c).
+    if device.key_format != "p256-raw" or not verify_p256(
+        device.pubkey, REQUEST_CONTEXT + _utf8(statement, "signed.statement"), signature_bytes
+    ):
+        raise _invalid("The signature does not verify.")
+
+    try:
+        signed_params = strict_json_object(text)
+    except ValueError as exc:
+        raise _invalid(f"signed.params is not acceptable JSON: {exc}") from exc
+    # At any depth: a password one level down is hashed just the same.
+    leaked = sorted(_secret_names(signed_params, set()))
+    if leaked:
+        raise SignedRequestError(
+            "device.secret_in_signed_params",
+            "A password or key must not be part of what is signed: send "
+            + ", ".join(leaked)
+            + " in signed.secrets.",
+        )
+    if method in DIGEST_REQUIRED:
+        digest = signed_params.get("approvalDigest")
+        if not isinstance(digest, str) or not digest.strip():
+            raise _invalid(
+                "A signed approval must name what it approves: params.approvalDigest is required."
+            )
+    check_unambiguous(method, signed_params)
+
+    if challenges.now_ms() >= expires_at or not challenges.spend(
+        claims["nonce"], device_id, method, expires_at
+    ):
+        raise _invalid("The request's nonce is unknown, used or expired. Ask for a new one.")
+
+    return SignedRequest(
+        device_id=device_id,
+        method=method,
+        params={**signed_params, **secret_values},
+        signed_params=signed_params,
+        params_hash=params_hash,
+        statement=statement,
+        signature=signature,
+    )
+
+
+# ── What a signature must spell out ──────────────────────────────────────────
+
+#: Per trading write: the params that name a token or a counterparty, and
+#: whether the wallet must be named. In a signed request each must be an
+#: address: the engine resolves a symbol or a missing wallet itself, and the
+#: person would then have signed "USDC" while the engine picked the contract.
+_ADDRESS_PARAMS: dict[str, tuple[tuple[str, ...], bool]] = {
+    "trading.swap": (("tokenIn", "tokenOut"), True),
+    "trading.send": (("token", "to"), True),
+    "trading.bridge.create": (("token", "to"), True),
+    "trading.dca.create": (("token", "quote"), True),
+    "trading.trigger.create": (("token", "quote"), True),
+    "trading.bracket.create": (("token", "quote"), True),
+    "trading.lp.add": (("token", "quote"), True),
+    "trading.allowances.revoke": (("token", "spender"), True),
+}
+
+
+def _ambiguous(message: str) -> SignedRequestError:
+    return SignedRequestError("trading.signed_params_ambiguous", message)
+
+
+def check_unambiguous(method: str, params: dict[str, Any]) -> None:
+    """Refuse a signed trading write that leaves the engine something to pick.
+
+    Amounts as a share of the balance (``amountPct``), ``wallets: "all"`` and
+    a quote refreshed inside the signed slippage are fine: those are terms,
+    and they are in what was signed.
+    """
+    rule = _ADDRESS_PARAMS.get(method)
+    if rule is None:
+        return
+    names, wallet_required = rule
+    for name in names:
+        value = params.get(name)
+        if value is not None and not (isinstance(value, str) and _ADDRESS.match(value)):
+            raise _ambiguous(
+                f"params.{name} must be a contract address in a signed request, not a symbol."
+            )
+    wallet = params.get("wallet")
+    wallets = params.get("wallets")
+    if wallet_required and wallets is None:
+        if not (isinstance(wallet, str) and _ADDRESS.match(wallet)):
+            raise _ambiguous("params.wallet must name the wallet's address in a signed request.")
+    recipients = params.get("recipients")
+    if isinstance(recipients, list):
+        for item in recipients:
+            to = item.get("to") if isinstance(item, dict) else None
+            if not (isinstance(to, str) and _ADDRESS.match(to)):
+                raise _ambiguous(
+                    "Every recipient must be an address in a signed request, not a name."
+                )
+
+
+# ── Audit ────────────────────────────────────────────────────────────────────
+
+_SUBJECT_KEYS = (
+    ("order", "orderId"),
+    ("batch", "batchId"),
+    ("mandate", "mandateId"),
+    ("trigger", "triggerId"),
+    ("bracket", "bracketId"),
+    ("wallet", "address"),
+    ("device", "deviceId"),
+)
+
+
+def audit_subject(signed: SignedRequest) -> tuple[str, str]:
+    """``(subject_kind, subject_id)`` of a signed request, from its signed params."""
+    for kind, key in _SUBJECT_KEYS:
+        value = signed.signed_params.get(key)
+        if isinstance(value, str) and value:
+            return kind, value[:128]
+    generic = signed.signed_params.get("id")
+    if isinstance(generic, str) and generic:
+        return signed.method.rsplit(".", 1)[0], generic[:128]
+    return signed.method.rsplit(".", 1)[0], ""
+
+
+def record_signed_request(signed: SignedRequest) -> None:
+    """Write the audit row of an accepted signed request (ledger ``approvals``).
+
+    Raises when the ledger cannot be written: a signed request that leaves
+    no record is not carried out.
+    """
+    from agentos.trading import get_trading_service
+
+    kind, subject_id = audit_subject(signed)
+    digest = signed.signed_params.get("approvalDigest")
+    get_trading_service().ledger.record_approval(
+        device_id=signed.device_id,
+        method=signed.method,
+        subject_kind=kind,
+        subject_id=subject_id,
+        digest=digest if isinstance(digest, str) and digest else signed.params_hash,
+        statement=signed.statement,
+        signature=signed.signature,
+    )
+
+
+_challenges = ChallengeStore()
+
+
+def get_challenge_store() -> ChallengeStore:
+    return _challenges
+
+
+__all__ = [
+    "CHALLENGE_TTL_MS",
+    "DIGEST_REQUIRED",
+    "MAX_SAFE_INTEGER",
+    "REQUEST_CONTEXT",
+    "SECRET_PARAMS",
+    "ChallengeStore",
+    "SignedRequest",
+    "SignedRequestError",
+    "audit_subject",
+    "check_unambiguous",
+    "get_challenge_store",
+    "is_signed_envelope",
+    "record_signed_request",
+    "request_message",
+    "strict_json_object",
+    "verify_signed_request",
+]

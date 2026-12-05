@@ -253,7 +253,8 @@
     "armedAt": null,
     "expiresAt": "2026-09-21T09:01:50Z",
     "approval": {
-      "digest": "0c97efef55968726273a74e1d96877c77c2e48211aab811f0d9cad20ce7ffe73"
+      "digest": "0c97efef55968726273a74e1d96877c77c2e48211aab811f0d9cad20ce7ffe73",
+      "canonical": "{\"v\":1,\"kind\":\"trigger\",\"rows\":[[[\"trigger_id\",\"trg_00000007\"],[\"kind\",\"sell\"],[\"chain_id\",8453],[\"wallet\",\"0xdb00079cad3e665853bf766efe26f4c38cdbdcda\"],[\"token\",\"0x4200000000000000000000000000000000000006\"],[\"quote\",\"0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\"],[\"direction\",\"above\"],[\"price_usd\",2300.0],[\"trail_pct\",null],[\"from_price_usd\",2000.0],[\"amount_usd\",null],[\"amount_pct\",50.0],[\"amount_raw\",null],[\"slippage_pct\",null],[\"confirm_ticks\",2],[\"valid_until\",null],[\"initiator\",\"agent\"],[\"created_at\",1789894910.0],[\"group_id\",\"brk_00000004\"],[\"leg\",\"tp\"],[\"expires_at\",1789981310.0],[\"name\",\"Take-profit WETH\"],[\"group_name\",\"Protect WETH\"]],[[\"trigger_id\",\"trg_00000008\"],[\"kind\",\"sell\"],[\"chain_id\",8453],[\"wallet\",\"0xdb00079cad3e665853bf766efe26f4c38cdbdcda\"],[\"token\",\"0x4200000000000000000000000000000000000006\"],[\"quote\",\"0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\"],[\"direction\",\"trail\"],[\"price_usd\",null],[\"trail_pct\",10.0],[\"from_price_usd\",null],[\"amount_usd\",null],[\"amount_pct\",100.0],[\"amount_raw\",null],[\"slippage_pct\",null],[\"confirm_ticks\",2],[\"valid_until\",null],[\"initiator\",\"agent\"],[\"created_at\",1789894910.0],[\"group_id\",\"brk_00000004\"],[\"leg\",\"sl\"],[\"expires_at\",1789981310.0],[\"name\",\"Trailing stop WETH\"],[\"group_name\",\"Protect WETH\"]]]}"
     }
   }
 }

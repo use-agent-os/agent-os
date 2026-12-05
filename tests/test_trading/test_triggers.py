@@ -14,6 +14,7 @@ with::
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import itertools
 import json
 import os
@@ -433,6 +434,62 @@ async def test_approve_arms_at_the_price_then(world: World) -> None:
     with pytest.raises(TradingError) as err:
         await world.service.trigger_approve(proposal["id"])
     assert err.value.code == "trading.trigger.bad_state"
+
+
+async def test_approve_binds_to_the_trigger_as_shown(world: World) -> None:
+    """A trigger changed behind its card is not armed by the approval of the card."""
+    proposal = (await world.create(initiator="agent"))["trigger"]
+    shown = proposal["approval"]["digest"]
+    canonical = proposal["approval"]["canonical"]
+    assert hashlib.sha256(canonical.encode("ascii")).hexdigest() == shown
+    row = world.row(proposal["id"])
+    world.service.ledger.update_trigger(
+        proposal["id"], now=world.service._now(), price_usd=float(row["price_usd"]) / 2
+    )
+    with pytest.raises(TradingError) as err:
+        await world.service.trigger_approve(proposal["id"], approval_digest=shown)
+    assert err.value.code == "trading.approval_changed"
+    assert world.row(proposal["id"])["status"] == "awaiting_approval"
+
+
+async def test_a_trigger_changed_during_the_price_read_is_not_armed(world: World) -> None:
+    """``trigger_approve`` awaits a price between reading the row and arming it.
+
+    The digest is checked before that await and again after it, on the row
+    that gets armed and sealed, with no await between the second check and
+    the write. An edit that lands while the price is being read is refused.
+    """
+    proposal = (await world.create(initiator="agent"))["trigger"]
+    shown = proposal["approval"]["digest"]
+    service = world.service
+    real_price = service._dca_price
+    reads = 0
+
+    async def price_then_edit(*args: Any, **kwargs: Any) -> Any:
+        nonlocal reads
+        reads += 1
+        price = await real_price(*args, **kwargs)
+        row = world.row(proposal["id"])
+        service.ledger.update_trigger(
+            proposal["id"], now=service._now(), price_usd=float(row["price_usd"]) / 2
+        )
+        return price
+
+    service._dca_price = price_then_edit  # type: ignore[method-assign]
+    try:
+        with pytest.raises(TradingError) as err:
+            await service.trigger_approve(proposal["id"], approval_digest=shown)
+    finally:
+        service._dca_price = real_price  # type: ignore[method-assign]
+    assert reads == 1
+    assert err.value.code == "trading.approval_changed"
+    row = world.row(proposal["id"])
+    assert row["status"] == "awaiting_approval" and row["approved_at"] is None
+    # The digest of the row as it now stands does arm it.
+    current = (await service.trigger_get(proposal["id"]))["trigger"]["approval"]["digest"]
+    assert current != shown
+    armed = (await service.trigger_approve(proposal["id"], approval_digest=current))["trigger"]
+    assert armed["status"] == "armed"
 
 
 async def test_pending_trigger_expires_after_a_day(world: World) -> None:
@@ -1107,7 +1164,7 @@ def test_migration_v7_to_v8_keeps_orders_and_mandates(tmp_path: Path) -> None:
         version = conn.execute("SELECT version FROM schema_version").fetchone()[0]
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
         conn.close()
-        assert version == SCHEMA_VERSION == 9
+        assert version == SCHEMA_VERSION == 10
         assert {
             "triggers",
             "trigger_fires",

@@ -30,6 +30,7 @@ from agentos.paths import default_agentos_home
 
 KEY_FILENAME = "wallets/cli-device.json"
 _CONNECT_CONTEXT = b"agentos/device-connect/v1\x00"
+_REQUEST_CONTEXT = b"agentos/device-request/v1\x00"
 
 
 def key_path() -> Path:
@@ -178,19 +179,44 @@ def connect_proof(gateway_id: Any, nonce: Any, *, url: Any = None) -> dict[str, 
 
     if os.environ.get(AGENT_TOKEN_ENV, "").strip() or agent_session_marker() is not None:
         return None
+    message = _CONNECT_CONTEXT + gateway_id.encode("utf-8") + b"\x00" + nonce.encode("utf-8")
+    signature = _sign(data, message)
+    if signature is None:
+        return None
+    return {"deviceId": device_id(data), "signature": signature}
+
+
+def _sign(data: dict[str, Any], message: bytes) -> str | None:
+    """ECDSA P-256 / SHA-256 over *message*: ``r || s``, base64url. ``None`` for a bad key."""
     try:
         from Crypto.Hash import SHA256
         from Crypto.Signature import DSS
 
-        message = _CONNECT_CONTEXT + gateway_id.encode("utf-8") + b"\x00" + nonce.encode("utf-8")
         signer = DSS.new(_load_key(data), "fips-186-3", encoding="binary")
         signature = signer.sign(SHA256.new(message))
     except (ValueError, TypeError):
         return None
-    return {
-        "deviceId": device_id(data),
-        "signature": base64.urlsafe_b64encode(signature).decode("ascii").rstrip("="),
-    }
+    return base64.urlsafe_b64encode(signature).decode("ascii").rstrip("=")
+
+
+def request_proof(gateway_id: Any, statement: str) -> str | None:
+    """This machine's signature over one request's statement, or ``None``.
+
+    The statement is the JSON text the gateway will check, byte for byte
+    (``gateway.signed_requests``). Like :func:`connect_proof`, nothing is
+    signed for a gateway that never paired this key, or from an agent's
+    session.
+    """
+    if not isinstance(gateway_id, str) or not gateway_id or not statement:
+        return None
+    data = _read()
+    if data is None or gateway_id not in (data.get("gateways") or {}):
+        return None
+    from agentos.cli.gateway_client import AGENT_TOKEN_ENV, agent_session_marker
+
+    if os.environ.get(AGENT_TOKEN_ENV, "").strip() or agent_session_marker() is not None:
+        return None
+    return _sign(data, _REQUEST_CONTEXT + statement.encode("utf-8"))
 
 
 def note_epoch(gateway_id: str, epoch: Any) -> int | None:

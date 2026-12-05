@@ -19,27 +19,31 @@ from agentos.gateway.rpc.registry import RpcContext, RpcHandlerError, get_dispat
 
 _dispatcher = get_dispatcher()
 
-#: Proofs that came from the gateway's own machine. A paired device may mint a
-#: code only with a signed request, which nothing checks yet
-#: (``rpc.device_classes``); the token from another machine never may.
+#: Proofs that came from the gateway's own machine. The token from another
+#: machine alone never changes who the devices are.
 _HOST_PROOFS = frozenset({"desktop", "file", "proof"})
 
 
-def _require_host_operator(ctx: RpcContext, what: str) -> str:
+def _require_host_operator(ctx: RpcContext, what: str, *, device: bool = False) -> str:
     """The proof of the operator on the gateway's own machine, or a refusal.
 
     The desktop app's spawn secret is only ever on this machine. The operator
     file and a console proof can be carried elsewhere, so they count only on
     a connection that came from this machine with no proxy in between.
+
+    With *device*, a paired device whose own key signed the connection
+    counts too. The dispatcher has already held it to the method's class
+    (``rpc.device_classes``): a signature on the request for ``signed``.
     """
     access = ctx.access
     via = access.operator_via
+    allowed = _HOST_PROOFS | ({"device"} if device else set())
     if (
         not access.admitted
         or access.surface is not ConnectionSurface.CONTROL
         or agent_binding(ctx) is not None
-        or via not in _HOST_PROOFS
-        or (via != "desktop" and access.local is not True)
+        or via not in allowed
+        or (via in ("file", "proof") and access.local is not True)
     ):
         raise RpcHandlerError(
             "devices.operator_required",
@@ -73,9 +77,16 @@ async def _devices_pair_mint(params: dict | None, ctx: RpcContext) -> dict[str, 
     the file it was read from.
     """
     body = params if isinstance(params, dict) else {}
-    via = _require_host_operator(ctx, "Pairing a device")
+    via = _require_host_operator(ctx, "Pairing a device", device=True)
     vault = _vault()
-    if via != "desktop":
+    if via == "device":
+        # The request itself is signed by a paired key (the dispatcher checked
+        # it): that is a stronger proof than a password typed into a session.
+        if ctx.signed is None:
+            raise RpcHandlerError(
+                "device.signature_required", "Pairing a device needs a signed request."
+            )
+    elif via != "desktop":
         password = body.get("password")
         if not isinstance(password, str) or not password:
             raise RpcHandlerError(
@@ -171,7 +182,8 @@ async def _devices_revoke(params: dict | None, ctx: RpcContext) -> dict[str, Any
     from agentos.gateway.websocket import revoke_device
 
     body = params if isinstance(params, dict) else {}
-    _require_host_operator(ctx, "Revoking a device")
+    # No signature asked of a paired device: revoking only ever takes access away.
+    _require_host_operator(ctx, "Revoking a device", device=True)
     device_id = body.get("deviceId")
     if not isinstance(device_id, str) or not device_id:
         raise ValueError("deviceId is required")
@@ -186,6 +198,38 @@ async def _devices_revoke(params: dict | None, ctx: RpcContext) -> dict[str, Any
             "permissions on the gateway's machine and revoke it again.",
         )
     return {"revoked": device_id, "epoch": get_device_registry().epoch}
+
+
+@_dispatcher.method("devices.challenge")
+async def _devices_challenge(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
+    """A nonce for this device to sign one request for ``method`` with.
+
+    One use, 120 seconds, bound to the device and the method. The client
+    builds the statement from what comes back, so it signs the gateway's id
+    and its own device id as the gateway knows them.
+    """
+    from agentos.gateway.signed_requests import get_challenge_store
+
+    body = params if isinstance(params, dict) else {}
+    access = ctx.access
+    if access.operator_via not in ("device", "device_session") or not access.device_id:
+        raise RpcHandlerError(
+            "devices.proof_required", "Only a paired device's connection signs requests."
+        )
+    method = body.get("method")
+    if not isinstance(method, str) or _dispatcher.get_entry(method) is None:
+        raise ValueError("method must name an RPC method")
+    registry = get_device_registry()
+    if registry.standing(access.device_id) is None:
+        raise RpcHandlerError("device.revoked", "This device is no longer paired.")
+    nonce, expires_at = get_challenge_store().mint(access.device_id, method)
+    return {
+        "nonce": nonce,
+        "expiresAt": expires_at,
+        "gatewayId": registry.gateway_id(),
+        "deviceId": access.device_id,
+        "method": method,
+    }
 
 
 @_dispatcher.method("devices.session.create")

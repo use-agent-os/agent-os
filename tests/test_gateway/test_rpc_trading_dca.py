@@ -10,6 +10,7 @@ code for "change the input". An unsupported chain stays
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 
 import pytest
@@ -279,7 +280,10 @@ async def test_approve_binds_to_the_mandate_as_shown(
     shown = mandate["approval"]["digest"]
     assert len(shown) == 64
     got = await call("trading.dca.get", {"mandateId": mandate["id"]}, ctx)
-    assert got.payload["mandate"]["approval"] == {"digest": shown}
+    approval = got.payload["mandate"]["approval"]
+    # The digest is the hash of the text a signing device shows and signs.
+    assert approval["digest"] == shown
+    assert hashlib.sha256(approval["canonical"].encode()).hexdigest() == shown
 
     # The row changes behind the card: ten dollars a run became five hundred.
     service = stack["service"]
