@@ -921,10 +921,80 @@ async def _handle_config_patch_safe(params: dict | None, ctx: RpcContext) -> dic
     return cast(dict[str, Any], await _handle_config_patch(params, ctx))
 
 
+_PARSE_MAX_CHARS = 1_000_000
+
+
+def _plain_json(value: Any, where: str) -> Any:
+    """``value`` if JSON can carry it exactly as YAML read it, else refuse.
+
+    YAML reads more than JSON holds: dates, sets, keys that are not text
+    (``on:`` is the key ``True``). A value that would change on its way to
+    the console is not handed over as if it were the document.
+    """
+    if value is None or isinstance(value, (bool, str, int)):
+        return value
+    if isinstance(value, float):
+        if value != value or value in (float("inf"), float("-inf")):
+            raise ValueError(f"{where}: not a number JSON can carry")
+        return value
+    if isinstance(value, list):
+        return [_plain_json(item, f"{where}[{i}]") for i, item in enumerate(value)]
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ValueError(f"{where}: the key {key!r} is not text; quote it")
+            out[key] = _plain_json(item, f"{where}.{key}" if where else key)
+        return out
+    raise ValueError(f"{where}: a {type(value).__name__} is not a config value; quote it")
+
+
+def _parse_config_text(params: dict[str, Any], name: str) -> dict[str, Any]:
+    import yaml
+
+    text = params.get(name)
+    if not isinstance(text, str):
+        raise ValueError(f"params.{name} is required")
+    if len(text) > _PARSE_MAX_CHARS:
+        raise ValueError(f"params.{name} is too long")
+    try:
+        parsed = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"params.{name} is not valid YAML: {exc}") from exc
+    if parsed is None:
+        parsed = {}
+    if not isinstance(parsed, dict):
+        raise ValueError(f"params.{name} must be a mapping of settings")
+    return cast(dict[str, Any], _plain_json(parsed, ""))
+
+
+@_d.method("config.parse")
+async def _handle_config_parse(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
+    """Read config YAML into the object it names. Changes and reveals nothing.
+
+    A console whose writes are signed shows the owner each setting it is
+    about to change, so it cannot sign YAML text. It reads the text here,
+    with the reader ``config.apply`` uses, and signs the settings.
+    """
+    if not isinstance(params, dict):
+        raise ValueError("params.config_yaml is required")
+    out = {"config": _parse_config_text(params, "config_yaml")}
+    if "baseline_yaml" in params:
+        out["baseline"] = _parse_config_text(params, "baseline_yaml")
+    return out
+
+
 @_d.method("config.apply")
 async def _handle_config_apply(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     if not isinstance(params, dict):
         raise ValueError("params.config is required")
+    if ctx.signed is not None and ("config_yaml" in params or "baseline_yaml" in params):
+        # What a device signs is what its owner was shown, setting by
+        # setting. YAML text is one long string to the one who signs it.
+        raise ValueError(
+            "A signed config.apply carries params.config, not YAML text: "
+            "read the text with config.parse and sign the settings"
+        )
 
     from agentos.gateway.config import GatewayConfig
 

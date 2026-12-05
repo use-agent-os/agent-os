@@ -209,6 +209,10 @@ const BRIDGE_ROUTE_FIELDS: ReadonlySet<string> = new Set([
   'tokenOut',
 ])
 
+/** An amount in base units as the gateway writes one: digits, in text. */
+const isRawAmount = (value: unknown): value is string =>
+  typeof value === 'string' && /^\d{1,80}$/.test(value)
+
 /**
  * The terms an order keeps in its plan (a bridge, a liquidity order). Null
  * when they cannot be shown whole: the order is then not described.
@@ -237,6 +241,9 @@ function planLines(kind: string, plan: unknown): string[] | null {
       cut = true
       return null
     }
+    // The floor is what the approval is for: one that cannot be read is
+    // not printed as a question mark and signed.
+    if (!isRawAmount(approved.minOutRaw) || !isRawAmount(approved.expectedOutRaw)) return null
     return [
       `Arrives on chain: ${chain(route.destinationChainId)}`,
       `Arrives as: ${addr(route.tokenOut.address)}`,
@@ -325,7 +332,12 @@ function legLine(leg: Row, index: number, named: boolean): string[] | null {
 
 function describeOrders(canonical: Row): SignTerms | null {
   const legs = canonical.legs
-  if (!Array.isArray(legs) || legs.length === 0 || legs.length > MAX_LEGS) return null
+  if (!Array.isArray(legs) || legs.length === 0) return null
+  if (legs.length > MAX_LEGS) {
+    // Nothing is wrong with it: it is longer than a sheet can show.
+    cut = true
+    return null
+  }
   const rows = legs.filter(isRow)
   if (rows.length !== legs.length) return null
   const leg = rows[0]
@@ -743,6 +755,8 @@ export type TermsRefusal = 'invalid' | 'mismatch' | 'unsupported'
 
 export type DescribedRequest = ({ ok: true } & SignTerms) | { ok: false; reason: TermsRefusal }
 
+const YAML_PARAMS = ['config_yaml', 'baseline_yaml'] as const
+
 /**
  * The terms of one request, or why it has none.
  *
@@ -763,6 +777,12 @@ export function describeRequest(
   cut = false
   for (const name of SECRET_PARAM_NAMES) {
     if (Object.hasOwn(params, name)) return { ok: false, reason: 'invalid' }
+  }
+  // YAML text is one long string to whoever reads the sheet, and what it
+  // turns off is not said: the gateway takes no signed YAML, so none is
+  // signed. A console reads the text first (`config.parse`).
+  if (method === 'config.apply' && YAML_PARAMS.some((name) => Object.hasOwn(params, name))) {
+    return { ok: false, reason: 'invalid' }
   }
   const approval = Object.hasOwn(APPROVALS, method) ? APPROVALS[method] : undefined
   let terms: SignTerms | null

@@ -492,6 +492,62 @@ export function buildApplyPayload(
   return { config_yaml: configYaml, baseline_yaml: baselineYaml }
 }
 
+type Plain = Record<string, unknown>
+
+const isPlain = (value: unknown): value is Plain =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return (
+      Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((item, i) => sameValue(item, b[i]))
+    )
+  }
+  if (!isPlain(a) || !isPlain(b)) return false
+  const keys = Object.keys(a)
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every((key) => Object.hasOwn(b, key) && sameValue(a[key], b[key]))
+  )
+}
+
+/** Null when this section has to be sent whole by the one above it. */
+function sectionPatches(old: Plain, next: Plain, path: string): Plain | null {
+  const patches: Plain = {}
+  for (const key of new Set([...Object.keys(old), ...Object.keys(next)])) {
+    if (Object.hasOwn(old, key) && Object.hasOwn(next, key) && sameValue(old[key], next[key]))
+      continue
+    if (!Object.hasOwn(next, key) || key === '' || key.includes('.')) return null
+    const at = path ? `${path}.${key}` : key
+    const before = old[key]
+    const after = next[key]
+    const inner = isPlain(before) && isPlain(after) ? sectionPatches(before, after, at) : null
+    if (inner) Object.assign(patches, inner)
+    else patches[at] = after
+  }
+  return patches
+}
+
+/**
+ * The edit a YAML Save makes, as `config.patch` dot paths: only what differs
+ * from the baseline the operator was shown. For a connection whose writes
+ * are signed, where the sheet shows each setting (`config.apply` would be
+ * the whole config, too long to read, or YAML text, which is not signed).
+ *
+ * A dot path cannot say "remove this key" or name a key with a dot in it,
+ * so where either happens the nearest section above is sent whole, which
+ * says both. Null when that section would be the whole document: a
+ * top-level key was removed, or has a dot in its name.
+ */
+export function buildYamlPatches(baseline: unknown, config: unknown): Plain | null {
+  if (!isPlain(baseline) || !isPlain(config)) return null
+  return sectionPatches(baseline, config, '')
+}
+
 const SECRET_KEY_RE = /token|key|secret|password/i
 const STR_TRUNC = 40
 

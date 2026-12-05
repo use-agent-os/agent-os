@@ -596,6 +596,10 @@ your yes.
    bridge; a liquidity order shows its plan as the gateway stored it, whole.
    A config write lists every setting it changes, in either shape the
    gateway takes, and says so in capitals when it turns paired devices off.
+   A config sent as YAML text is never signed, and the gateway refuses a
+   signed `config.apply` that carries one: a console reads the text with
+   `config.parse` (a read; it changes nothing) and signs the settings.
+   A bridge whose least amount is not written as a whole number is refused.
    Cancel is the default button.
 2. Then Touch ID, with a one-sentence summary.
 
