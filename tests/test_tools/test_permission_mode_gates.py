@@ -183,6 +183,29 @@ async def test_auto_asks_before_a_command_that_cannot_be_undone(
     assert [row["params"]["command"] for row in _pending()] == [command]
 
 
+async def test_a_prompt_records_the_mode_it_was_raised_under(
+    layout: dict[str, Path],
+) -> None:
+    """Approval surfaces read ``permissionMode`` to leave out "Allow and switch to
+    Auto" when the session is already in Auto; a turn the owner did not start
+    carries none."""
+    ws = layout["workspace"]
+
+    for elevated, expected in ((AUTO, "auto"), (ASK, "ask")):
+        reset_approval_queue()
+        with _as(elevated, ws):
+            out = await shell.exec_command("rm -rf build", workdir=str(ws))
+        assert _asked(out), out
+        assert [row["params"].get("permissionMode") for row in _pending()] == [expected]
+
+    reset_approval_queue()
+    with _as(ASK, ws):
+        out = await patch.apply_patch(patch=_add_file(ws / "patched.txt"))
+    assert _asked(out), out
+    rows = get_approval_queue().list_pending()
+    assert [row["params"].get("permissionMode") for row in rows] == ["ask"]
+
+
 async def test_auto_edits_the_project_and_outside_it_without_asking(
     layout: dict[str, Path],
 ) -> None:

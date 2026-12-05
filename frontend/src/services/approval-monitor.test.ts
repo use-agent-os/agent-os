@@ -738,6 +738,15 @@ describe('approval-monitor service', () => {
       expect(fetchMock.mock.calls[1]![0]).toBe('/api/approvals')
     })
 
+    it('offers switching to Auto only when the prompt was not raised under Auto or Bypass', () => {
+      const exec: Approval = { id: 'e1', namespace: 'exec', command: 'rm -rf build' }
+      expect(canBypass({ ...exec, permissionMode: 'ask' })).toBe(true)
+      expect(canBypass({ ...exec, permissionMode: '' })).toBe(true)
+      expect(canBypass(exec)).toBe(true)
+      expect(canBypass({ ...exec, permissionMode: 'auto' })).toBe(false)
+      expect(canBypass({ ...exec, permissionMode: 'bypass' })).toBe(false)
+    })
+
     it('never sends "always" or an elevation for a once-only spend approval', async () => {
       fetchMock
         .mockResolvedValueOnce(okResponse({ ok: true }))

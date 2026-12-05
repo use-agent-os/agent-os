@@ -103,6 +103,9 @@ def approval_display_item(pending: dict[str, Any], *, mode: str) -> dict[str, An
         "actionKind": params.get("action_kind", ""),
         "argv": argv if isinstance(argv, list) else [],
         "mode": params.get("mode", mode),
+        # The owner's permission mode the prompt was raised under ("ask",
+        # "auto", "bypass"); "" when the owner did not start the turn.
+        "permissionMode": str(params.get("permissionMode") or ""),
         "params": params,
         "title": approval_display_title(str(pending["namespace"]), params),
     }

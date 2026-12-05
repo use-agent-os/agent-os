@@ -1349,7 +1349,10 @@ browser for every new approval, even with the console closed (HTTPS or
 
 Every approval card (the tray, the card docked above the composer, Settings ›
 Approvals and the Inbox) names the requesting agent when the request says
-which, and offers **Copy command** for a command. While the gateway connection
+which, and offers **Copy command** for a command. **Allow and switch to Auto** is
+offered only for a request raised under Ask: under Auto or Bypass permissions
+it would change nothing, since Auto still asks before what cannot be undone
+and before secret files. While the gateway connection
 is down the cards stay listed, with their buttons disabled and the reason
 shown, since an answer could not be delivered. A pending approval from another
 session waits in the approval tray at the bottom right of every page; it can

@@ -2203,6 +2203,10 @@ async def _check_exec_approval(
 
     elevated_mode = "" if human_only else _context_elevated_mode()
     mode = mode_for_elevation(elevated_mode)
+    if mode is not None:
+        # The mode the prompt was raised under, so an approval surface can
+        # leave out "Allow and switch to Auto" when that would change nothing.
+        params["permissionMode"] = mode.value
     if human_only:
         action = ActionClass.MONEY
     # What a mode asks about, a person answers: neither the queue's

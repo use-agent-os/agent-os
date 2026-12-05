@@ -126,7 +126,7 @@ for the open session:
 
 | Control | What it does |
 | --- | --- |
-| Permission mode | Default, Ask, Auto or Bypass permissions for this session. Default follows `permissions.mode` and names it. |
+| Permission mode | Default, Ask, Auto or Bypass permissions for this session, each with what it does written under it. Default follows `permissions.mode` and names it ("Default (Auto)"); picking Auto itself pins the session to Auto even if the setting changes later. |
 | Pilot Router | Turns [model routing](features/agentos-router.md) on or off for this session. |
 | Usage | The session's token usage so far. |
 

@@ -123,8 +123,12 @@ describe('ChatView · Run modes', () => {
     expect(
       within(modes)
         .getAllByRole('radio')
-        .map((r) => r.textContent),
+        .map((r) => r.querySelector('.chat-mode-option-label')?.textContent),
     ).toEqual(['Default (Auto)', 'Ask', 'Auto', 'Bypass permissions'])
+    // Each choice says what it does, as the web console's menu does.
+    expect(within(modes).getByRole('radio', { name: 'Auto' })).toHaveAccessibleDescription(
+      /cannot be undone/,
+    )
     expect(within(modes).getByRole('radio', { name: 'Default (Auto)' })).toBeChecked()
     expect(popover).not.toHaveTextContent(/elevated|execution mode/i)
     const router = await within(popover).findByRole('checkbox', { name: 'Pilot Router' })

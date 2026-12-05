@@ -91,12 +91,11 @@ describe('Toolbar', () => {
     render(<Toolbar sessionKey={SESSION} />)
     // The setting is unset in this config, so Default follows Auto.
     expect(await screen.findByRole('radio', { name: 'Default (Auto)' })).toBeChecked()
-    expect(screen.getAllByRole('radio').map((pill) => pill.textContent)).toEqual([
-      'Default (Auto)',
-      'Ask',
-      'Auto',
-      'Bypass permissions',
-    ])
+    expect(
+      screen
+        .getAllByRole('radio')
+        .map((pill) => pill.querySelector('.chat-mode-option-label')?.textContent),
+    ).toEqual(['Default (Auto)', 'Ask', 'Auto', 'Bypass permissions'])
   })
 
   it('picking Ask POSTs permissionMode to /api/elevated-mode without a confirm', async () => {

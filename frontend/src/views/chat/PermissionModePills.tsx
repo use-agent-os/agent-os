@@ -1,3 +1,4 @@
+import { useId } from 'react'
 import type { PermissionChoice, PermissionMode } from '@/services/approval-monitor'
 import { permissionChoiceOptions } from '@/views/approvals/logic'
 import { t } from '@/i18n'
@@ -14,10 +15,12 @@ export interface PermissionModePillsProps {
 }
 
 /**
- * The permission-mode control of the composer toolbar: one pill per choice
- * (Default, Ask, Auto, Bypass permissions), the chosen one `is-active`. Bypass
- * permissions carries the design-system danger tone (`tone-danger`); lime
- * stays signal-only.
+ * The permission-mode control of the run-modes popover: one row per choice
+ * (Default, Ask, Auto, Bypass permissions), each with its label and what it
+ * does written out under it, the chosen one `is-active` with a check, as the
+ * web console's composer menu shows them. Bypass permissions carries the
+ * danger tone (`tone-danger`) on its description and when chosen; lime stays
+ * signal-only.
  */
 export function PermissionModePills({
   choice,
@@ -25,16 +28,14 @@ export function PermissionModePills({
   unavailable,
   onSelect,
 }: PermissionModePillsProps) {
+  const idBase = useId()
   return (
-    <div
-      role="radiogroup"
-      aria-label={t('chat.toolbarPermissionMode')}
-      className="chat-pill-group"
-      style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 4 }}
-    >
+    <div role="radiogroup" aria-label={t('chat.toolbarPermissionMode')} className="chat-mode-list">
       {permissionChoiceOptions(inherited).map((option) => {
         const checked = option.value === choice
         const tone = option.value === 'bypass' ? ' tone-danger' : ''
+        const labelId = `${idBase}-${option.value}-label`
+        const descId = `${idBase}-${option.value}-desc`
         return (
           <button
             key={option.value}
@@ -42,13 +43,38 @@ export function PermissionModePills({
             role="radio"
             aria-checked={checked}
             aria-disabled={unavailable || undefined}
-            className={`chat-pill${tone}${checked ? ' is-active' : ''}${
-              unavailable ? ' chat-pill--disabled' : ''
+            aria-labelledby={labelId}
+            aria-describedby={descId}
+            className={`chat-mode-option${tone}${checked ? ' is-active' : ''}${
+              unavailable ? ' chat-mode-option--disabled' : ''
             }`}
-            title={unavailable ? t('chat.permissionModeUnavailable') : option.desc}
+            title={unavailable ? t('chat.permissionModeUnavailable') : undefined}
             onClick={() => onSelect(option.value)}
           >
-            {option.label}
+            <span className="chat-mode-option-text">
+              <span id={labelId} className="chat-mode-option-label">
+                {option.label}
+              </span>
+              <span id={descId} className="chat-mode-option-desc">
+                {option.desc}
+              </span>
+            </span>
+            <svg
+              className="chat-mode-option-check"
+              viewBox="0 0 16 16"
+              width="14"
+              height="14"
+              aria-hidden="true"
+            >
+              <path
+                d="M3.5 8.5l3 3 6-7"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
           </button>
         )
       })}

@@ -53,6 +53,12 @@ export interface Approval {
   args?: unknown
   params?: unknown
   mode?: string
+  /**
+   * The owner's permission mode the prompt was raised under (`ask`, `auto`,
+   * `bypass`); empty or missing when the owner did not start the turn, or
+   * the gateway predates it.
+   */
+  permissionMode?: string
   created_at?: number
   title?: string
 }
@@ -341,9 +347,15 @@ export function canAlwaysAllow(item: Approval): boolean {
  */
 export const ONCE_ONLY_NAMESPACES: ReadonlySet<string> = new Set(['flow'])
 
-/** Whether "Bypass approvals" / "Stop asking" may be offered for `item`. */
+/**
+ * Whether "Allow and switch to Auto" / "Stop asking" may be offered for
+ * `item`. Not for a once-only namespace, and not for a prompt raised under
+ * Auto or Bypass permissions: switching to Auto there changes nothing (Auto
+ * still asks about what cannot be undone) or lowers the mode.
+ */
 export function canBypass(item: Approval): boolean {
-  return !ONCE_ONLY_NAMESPACES.has(item.namespace || 'exec')
+  if (ONCE_ONLY_NAMESPACES.has(item.namespace || 'exec')) return false
+  return item.permissionMode !== 'auto' && item.permissionMode !== 'bypass'
 }
 
 export type ApprovalAction = 'once' | 'always' | 'bypass' | 'deny'
