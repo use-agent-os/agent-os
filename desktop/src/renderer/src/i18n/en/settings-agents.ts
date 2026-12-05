@@ -44,6 +44,8 @@ export const agents = {
     'This window is connected to a gateway the app did not start, and the gateway takes changes to agents only from the app that started it. To change them here, stop that gateway and let the app run it: Settings › Gateway › Managed.',
   'settings.agents.readOnly.remote':
     'A gateway on another machine takes changes to agents only from a connection that proves its auth token. Add that token in Settings › Gateway (the gateway needs token auth on).',
+  'settings.agents.readOnly.pair':
+    'This gateway only takes changes from a paired device, and this Mac is not paired with it yet. Enter a pairing code in Settings › Gateway.',
   'settings.agents.readOnly.open': 'Open Gateway settings',
   'settings.agents.readOnly.reason':
     'Read-only: the gateway does not take changes to agents from this window.',

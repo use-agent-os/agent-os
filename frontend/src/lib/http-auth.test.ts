@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { bindGatewaySocket } from './api-origin'
-import { authenticatedHeaders, sessionAuthToken } from './http-auth'
+import { storeDeviceSession } from './credentials'
+import { authenticatedHeaders, deviceSessionHeaders, sessionAuthToken } from './http-auth'
 
 afterEach(() => {
   sessionStorage.clear()
+  storeDeviceSession(null)
   vi.restoreAllMocks()
 })
 
@@ -43,6 +45,24 @@ describe('gateway REST authentication', () => {
       expect(authenticatedHeaders('/api/approvals')).toEqual({})
       expect(authenticatedHeaders(`${window.location.origin}/api/approvals`)).toEqual({})
       expect(authenticatedHeaders('https://elsewhere.example/api')).toEqual({})
+    } finally {
+      unbind()
+    }
+  })
+
+  it('sends a paired device session to the connected gateway and nowhere else', () => {
+    sessionStorage.setItem('agentos.wsToken', 'token-B')
+    storeDeviceSession('ds-1')
+    const unbind = bindGatewaySocket({ currentUrl: 'ws://127.0.0.1:28812/ws' })
+    try {
+      expect(authenticatedHeaders('http://127.0.0.1:28812/api/approvals')).toEqual({
+        Authorization: 'Bearer token-B',
+        'x-agentos-device-session': 'ds-1',
+      })
+      expect(deviceSessionHeaders('https://elsewhere.example/api/approvals')).toEqual({})
+      expect(authenticatedHeaders('https://elsewhere.example/api/approvals')).toEqual({})
+      storeDeviceSession(null)
+      expect(deviceSessionHeaders('http://127.0.0.1:28812/api/approvals')).toEqual({})
     } finally {
       unbind()
     }

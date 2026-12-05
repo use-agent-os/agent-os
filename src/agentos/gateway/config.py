@@ -92,6 +92,19 @@ class AuthRateLimitConfig(BaseSettings):
     exempt_loopback: bool = True
 
 
+class DevicesConfig(BaseModel):
+    """``[auth.devices]``: whether a connection from another machine must prove a paired device.
+
+    ``off`` (the default) changes nothing. ``required``: the gateway token
+    alone no longer makes a remote connection the operator's, on the
+    WebSocket or over HTTP; it also has to prove a device key the gateway
+    paired (``gateway.devices``). Connections from this machine are not
+    affected.
+    """
+
+    mode: Literal["off", "required"] = "off"
+
+
 class AuthConfig(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="AGENTOS_AUTH_", validate_assignment=True)
 
@@ -104,6 +117,7 @@ class AuthConfig(BaseSettings):
     # Comma-separated proxy addresses: IP literals or CIDR blocks.
     trusted_proxy: str | None = None
     rate_limit: AuthRateLimitConfig = Field(default_factory=AuthRateLimitConfig)
+    devices: DevicesConfig = Field(default_factory=DevicesConfig)
 
     @field_validator("mode")
     @classmethod

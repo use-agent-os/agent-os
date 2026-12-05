@@ -43,9 +43,20 @@ class AccessContext:
     agent: AgentBinding | None = None
     # How a connection with no agent binding proved the operator: ``desktop`` (the
     # spawn secret), ``file`` (the operator file), ``proof`` (a console session
-    # proof, or an unlock just redeemed) or ``remote`` (the gateway token from
-    # another machine). Set by ``AgentSurface.attach``; ``None`` when not proved.
+    # proof, or an unlock just redeemed), ``remote`` (the gateway token from
+    # another machine), ``device`` (a paired device's key, signed at connect) or
+    # ``device_session`` (a paired device's bearer session). Set by
+    # ``AgentSurface.attach``; ``None`` when not proved.
     operator_via: str | None = None
+    # The paired device this connection proved (``gateway.devices``), whatever
+    # that proof earned it: an agent binding outranks it. ``None`` for none.
+    device_id: str | None = None
+    # Whether that device's own key signed this connection's challenge, as
+    # opposed to the connection presenting one of the device's sessions.
+    device_signed: bool = False
+    # Whether the connection came from this machine with no proxy in between
+    # (``devices.is_local_request``). ``None`` where nothing decided it.
+    local: bool | None = None
     # Whether what this connection sends is kept from the network between the
     # client and the gateway (:func:`transport_is_private`). ``None`` for a
     # context that has no network transport (an in-process caller); the

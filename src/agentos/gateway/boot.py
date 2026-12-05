@@ -3411,6 +3411,11 @@ async def start_gateway_server(
         ensure_operator_file()
     except OSError as exc:
         log.warning("gateway.operator_file_unwritable", error=str(exc))
+    # The paired devices are read here, once: what the file says later is not
+    # (``gateway.devices``).
+    from agentos.gateway.devices import get_device_registry
+
+    get_device_registry().load()
 
     # Gateway-specific: ensure auth token exists
     if config.auth.mode == "token" and not config.auth.token:
