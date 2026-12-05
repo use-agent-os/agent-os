@@ -685,6 +685,9 @@ def _patch_approval_plan(
         "agent": ctx.agent_id if ctx is not None else "",
         "mode": "patch",
     }
+    if mode is not None:
+        # The mode the prompt was raised under (see shell's approval params).
+        params["permissionMode"] = mode.value
     return None, _PatchApprovalPlan(command=command, args=args, params=params, warning=warning)
 
 

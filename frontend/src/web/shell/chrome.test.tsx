@@ -225,6 +225,16 @@ describe('approval tray', () => {
     expect(within(tray).getByRole('button', { name: 'Allow once' })).toBeInTheDocument()
   })
 
+  it('does not offer switching to Auto for a prompt raised under Auto', async () => {
+    renderShell('/usage')
+    act(() => useApprovals.getState().upsert(approval({ permissionMode: 'auto' })))
+    const tray = await screen.findByRole('complementary', { name: 'Pending approvals' })
+    expect(within(tray).getByRole('button', { name: 'Allow once' })).toBeInTheDocument()
+    expect(
+      within(tray).queryByRole('button', { name: 'Allow and switch to Auto' }),
+    ).not.toBeInTheDocument()
+  })
+
   it('leaves the open session’s request to the chat dock', async () => {
     renderShell('/chat/main/webchat/a')
     act(() => useApprovals.getState().upsert(approval()))
