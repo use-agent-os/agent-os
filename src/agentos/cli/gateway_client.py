@@ -654,7 +654,9 @@ class GatewayClient:
         if signed:
             return (
                 "This gateway did not accept this machine's device key: the device was "
-                "revoked, or the gateway's device list was reset. To pair again, " + again
+                "revoked, or the gateway's device list was reset. To pair again, "
+                + again
+                + " A revoked key is not paired again: add `--new-key` to `enroll`."
             )
         host = device_key.paired_host(gateway_id)
         if host is not None and host != device_key.url_host(self._url):

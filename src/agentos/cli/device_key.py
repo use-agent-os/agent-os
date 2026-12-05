@@ -101,6 +101,21 @@ def ensure_key() -> dict[str, Any]:
     return data
 
 
+def new_key() -> tuple[dict[str, Any], int]:
+    """Replace this machine's key; returns it and how many pairings went with the old one.
+
+    For a key a gateway revoked: a revoked key is never paired again, so the
+    machine needs another one. Every gateway that paired the old key knows
+    nothing of the new one.
+    """
+    from Crypto.PublicKey import ECC
+
+    forgotten = len(paired_gateways())
+    data = {"private_key": ECC.generate(curve="P-256").export_key(format="PEM"), "gateways": {}}
+    _write(data)
+    return data, forgotten
+
+
 def public_key_b64(data: dict[str, Any]) -> str:
     """The public half, uncompressed SEC1 (65 bytes), base64: what a gateway pairs."""
     raw = _load_key(data).public_key().export_key(format="raw")
@@ -209,6 +224,7 @@ __all__ = [
     "ensure_key",
     "forget_gateway",
     "key_path",
+    "new_key",
     "note_epoch",
     "paired_gateways",
     "paired_host",

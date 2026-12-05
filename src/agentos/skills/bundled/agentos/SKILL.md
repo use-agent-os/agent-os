@@ -1103,7 +1103,7 @@ agentos console --lock-all # forget every remembered console browser (owner only
 # on top of the gateway token). The owner's own terminal only; never run these for the user from
 # an agent session (they are refused there).
 agentos devices pair [--label NAME]      # on the gateway's machine: asks the vault password, prints a code (120 s, one device); NAME is the device's name in the list
-agentos devices enroll --code CODE --gateway-url wss://HOST/ws   # on the machine being paired; refuses a gateway on this machine; an already-paired or revoked key is refused without spending the code
+agentos devices enroll --code CODE --gateway-url wss://HOST/ws [--new-key]   # on the machine being paired; refuses a gateway on this machine; an already-paired or revoked key is refused without spending the code; --new-key replaces a revoked key (other gateways must pair this machine again)
 # Once paired the CLI signs only at the host it was paired at. Any other command from an unpaired or
 # revoked machine fails with DEVICE_NOT_PAIRED (pair + enroll again).
 agentos devices list                     # paired devices

@@ -107,6 +107,16 @@ def test_the_key_file_is_owner_only_on_windows_before_it_has_its_name(
     assert list(_key_home.parent.iterdir()) == []
 
 
+def test_a_new_key_replaces_a_revoked_one_and_its_pairings() -> None:
+    old = device_key.ensure_key()
+    device_key.remember_gateway("gw-1", url="wss://box.example/ws", epoch=0)
+    fresh, forgotten = device_key.new_key()
+    assert forgotten == 1
+    assert device_key.device_id(fresh) != device_key.device_id(old)
+    assert device_key.paired_gateways() == {}
+    assert device_key.ensure_key()["private_key"] == fresh["private_key"]
+
+
 def test_the_cli_never_signs_from_an_agents_session(monkeypatch: pytest.MonkeyPatch) -> None:
     device_key.ensure_key()
     device_key.remember_gateway("gw-1", url="wss://box.example/ws", epoch=0)
