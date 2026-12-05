@@ -7,6 +7,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Changed
+- **An older config is moved onto the permission modes when it loads.** A
+  config with `permissions.default_mode = "full"` or `"on"` and no `mode` gets
+  the `mode` it already meant (`bypass`, `ask`). A file
+  last saved by 2026.12.4 or earlier also loses `permissions.owner_dm_mode =
+  "on"` and `[acp] owner_worktree_mode = "approve-all"`, the defaults those
+  releases wrote into every saved config: your direct message follows `mode`
+  again (never above `auto`, as the old `on` behaved), and a worktree harness
+  follows the turn's mode. Without this, the old `on` read as Ask and asked
+  about every file change and command in your DM. The file is backed up before
+  it is rewritten. See
+  [Approvals and permissions](docs/approvals-and-permissions.md#migrating-from-the-older-settings).
 - **The web console calls scheduled jobs "Scheduled jobs".** The page that was
   labelled Automations now uses the same name as the desktop app, the CLI
   (`agentos cron`) and the config (`[scheduler]`). The `/automations` URL is

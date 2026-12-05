@@ -713,11 +713,18 @@ security_grading = false
 # wall_seconds = 60
 
 [permissions]
-# Interactive Control default permission mode. The shipped default is "bypass",
-# which runs interactive Control tool execution on the host while still blocking sensitive
-# paths. Use `agentos sandbox on|bypass|full|reset` to update this together
-# with the sandbox section.
-default_mode = "bypass"                 # off | on | bypass | full
+# Your permission mode, for work you start (console, desktop, CLI, your own DM,
+# jobs you create): "ask" asks before every file change and command, "auto"
+# runs ordinary work and asks before commands that cannot be undone and secret
+# files, "bypass" asks only before moving money. Unset, it is "auto".
+# See docs/approvals-and-permissions.md.
+mode = "auto"                           # ask | auto | bypass
+
+# Older key, still read when `mode` is unset (on -> ask, bypass -> auto,
+# full -> bypass). `agentos sandbox on` sets it to "off" and clears `mode` for
+# the sandboxed posture. A config with "on" or "full" here and no `mode` gets
+# the matching `mode` written when it loads.
+# default_mode = "bypass"               # off | on | bypass | full
 
 # Elevates no scheduled run: an agent_turn job gets no shell and no file
 # writes unless you give that job `--elevated` (or `--elevated-mode`).

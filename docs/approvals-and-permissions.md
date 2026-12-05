@@ -336,6 +336,27 @@ Older configs, flags and scripts keep loading. What they mean now:
 
 `mode` wins when both `mode` and `default_mode` are present.
 
+**Your config file is brought up to date when AgentOS loads it.** The file is
+backed up first (`config.toml.backup.<timestamp>`), then rewritten:
+
+- `default_mode = "on"` or `"full"` with no `mode` gets the `mode` it already
+  meant (`ask`, `bypass`). `default_mode` stays, because `agentos sandbox`
+  still writes it. `default_mode = "bypass"` (what every save writes) already
+  means `auto`, the same as no `mode`, so nothing is added for it, and
+  `default_mode = "off"` with no `mode` is the sandboxed posture and is left as
+  it is.
+- In a file last saved before 2026.12.5 (its `version` line says which),
+  `owner_dm_mode = "on"` and `[acp] owner_worktree_mode = "approve-all"` are
+  removed. Those releases wrote them into every saved config as defaults. Your
+  direct message then follows `mode`, never above `auto`, which is what the
+  old `on` did (it asked only about warned commands; kept, it would read as
+  Ask and ask about every change). A worktree harness follows the turn's mode,
+  the same as `approve-all` under Auto and Bypass. The file's `version` is set
+  to the running release, so the same value set again later is kept.
+
+Any other value, and anything in a file saved by 2026.12.5 or later, is your
+choice and is not touched. `cron_default_mode` stays as it is.
+
 **Breaking: `--permissions bypass` changed meaning.** `agentos agent
 --permissions bypass` (and `AGENTOS_AGENT_PERMISSIONS=bypass`, and `/permissions
 bypass` in the terminal) used to mean "run without asking, but keep secret files
