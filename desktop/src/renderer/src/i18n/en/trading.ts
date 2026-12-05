@@ -1327,6 +1327,8 @@ export const trading = {
   'trading.sign.expired':
     'That took too long and the request expired. Nothing was sent — try again.',
   'trading.sign.failed': 'This Mac could not sign the request. Nothing was sent.',
+  'trading.sign.unsupported':
+    'This version of the app cannot show what this request does, so it did not sign it. Nothing was sent. Do it on the gateway’s machine, or update the app.',
   // Markets (docs/markets.md): every pool a token trades in, on every DEX
   'trading.markets.title': 'Markets',
   'trading.markets.search': 'Symbol or address — NVDA, 0x…',

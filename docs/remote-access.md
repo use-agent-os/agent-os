@@ -395,7 +395,24 @@ The desktop app does both ends without a terminal:
   data folder); the window only ever gets the public half and signatures over
   a connect challenge. Before the key signs a connection the app asks for
   Touch ID, once every 12 hours and once per launch. A Mac with no usable
-  sensor is not asked.
+  sensor (no Touch ID, or a laptop closed on a desk) is not asked: there the
+  key is protected by the login session alone.
+
+  Like the CLI, the app signs only at the address the gateway was paired at.
+  What the pane shows depends on why the gateway is holding the connection:
+  never paired, the code field; paired but Touch ID dismissed, a "Try again"
+  button and no code field (a new code would change nothing); paired at
+  another address, or paired and refused by the gateway (revoked there, or
+  its list was reset), the code field with that explanation. A Mac whose key
+  was revoked makes a new key when it is paired again; the same code is
+  used, and any other gateway paired with the old key has to pair the Mac
+  again. The app remembers a gateway only if the one that answers the code
+  is the one whose challenge the connection was opened on.
+
+  Pair with the installed app, not a development build (`npm run dev`): the
+  keychain entry that seals the key belongs to the signed app, so a
+  development build has a different one and cannot read the key the
+  installed app made, or the other way round.
 
 Both the CLI and the desktop app remember the highest epoch a paired gateway
 has shown and warn when it shows a lower one: the device list there was
@@ -452,17 +469,33 @@ without asking: on that machine the key file is the whole proof, so anything
 that can run `agentos` as you there can approve what a signature approves.
 The gateway's own machine is not asked for a signature.
 
-The desktop app signs in its main process, and asks for Touch ID every time,
+The desktop app signs in its main process and confirms every request twice,
 whatever Settings › Security says: the signature is what the gateway takes as
-your yes. The words in the Touch ID sheet are written there from the request
-itself. For an approval they come from the exact text the digest covers, and
-only after that text hashes to the digest being signed: the kind of order,
-its dollar value, the chain and, for a send, the recipient; for a recurring
-buy, the amount per run and the cap; for a trigger or a bracket, the price
-and the size. Token and wallet addresses are shown shortened, without
-symbols. If the terms changed on the gateway after the card was drawn,
-nothing is signed. A Mac with no usable sensor signs without asking, as it
-does for a connection.
+your yes.
+
+1. A dialog the main process draws by itself lists every term the signature
+   covers, written there from the request and never from text the window
+   hands over. For an approval the terms come from the exact text the digest
+   covers, and only after that text hashes to the digest being signed. An
+   order shows its kind, wallet, chain, both tokens, the raw amount and its
+   dollar value, the slippage, the least it may receive, and the recipient,
+   called out when it is not the paying wallet; a batch shows one line per
+   leg. A recurring buy shows wallet, tokens, the amount per run, the cap
+   (or that there is none), the period and the price guard; a trigger or a
+   bracket shows wallet, tokens, the price and the size of each side.
+   Addresses are shown whole, never shortened, and without symbols: the
+   gateway signs addresses, not names. A bridge or liquidity order also shows
+   its plan as the gateway stored it. Cancel is the default button.
+2. Then Touch ID, with a one-sentence summary.
+
+If the terms changed on the gateway after the card was drawn, nothing is
+signed. A request the app has no words for (a method it does not know, more
+than 40 legs, terms too long to show whole) is refused rather than signed
+blind. On a Mac with no usable sensor (no Touch ID, or a laptop closed on a
+desk) the dialog is the whole confirmation and is still required for every
+request; only the connection itself is made there without asking. The app
+signs requests only for the gateway address it last connected to as a paired
+device.
 
 ### Losing a device
 

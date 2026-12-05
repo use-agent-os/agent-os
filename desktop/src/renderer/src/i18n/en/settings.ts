@@ -541,6 +541,24 @@ export const settings = {
   // Security
   'settings.devices.enroll.toast':
     'This gateway only accepts paired devices. Pair this Mac to use it.',
+  'settings.devices.enroll.toast.notConfirmed':
+    'This Mac is paired with the gateway, but Touch ID was not confirmed, so its key did not sign the connection.',
+  'settings.devices.enroll.toast.rejected':
+    'The gateway no longer accepts this Mac’s key. Pair this Mac again to use it.',
+  'settings.devices.enroll.toast.hostMismatch':
+    'This Mac is paired with this gateway at another address, and its key signs only there.',
+  'settings.devices.confirm.title': 'Touch ID was not confirmed',
+  'settings.devices.confirm.blurb':
+    'This Mac is paired with the gateway. Its key signs a connection only after Touch ID, and the last prompt was dismissed or did not match. No new pairing code is needed.',
+  'settings.devices.confirm.retry': 'Try again',
+  'settings.devices.hold.rejected':
+    'This Mac was paired with this gateway, and the gateway did not accept its key: the device was revoked there, or the gateway’s list of devices was reset. Enter a new pairing code. If the key was revoked, this Mac makes a new one.',
+  'settings.devices.hold.hostMismatch':
+    'This Mac is paired with this gateway at another address, and its key signs only at the address it was paired at. Connect at that address, or revoke this Mac on the gateway’s machine and pair it again here.',
+  'settings.devices.pair.mismatch':
+    'The gateway that answered is not the one this connection was opened to. Nothing was saved on this Mac; check the gateway address.',
+  'settings.devices.pair.alreadyPaired':
+    'This Mac is already paired with this gateway. Revoke it on the gateway’s machine first to pair it again; the code was not used.',
   'settings.devices.pair.title': 'Pair this Mac',
   'settings.devices.pair.blurb':
     'This gateway only accepts paired devices from another machine. Ask for a pairing code where the gateway runs (the desktop app there, or `agentos devices pair`) and enter it here. A code works once and lasts two minutes.',
