@@ -204,8 +204,9 @@ def device_pairing_routes(
                 )
             # The name the owner gave the code is the device's name; the
             # browser names itself only when the owner gave none.
+            own_label = body.get("label")
             device = registry.add(
-                label=owner_label or body.get("label") or "Browser",
+                label=owner_label or (own_label if isinstance(own_label, str) else "") or "Browser",
                 pubkey=pubkey,
                 key_format="webauthn",
                 credential_id=credential_id,

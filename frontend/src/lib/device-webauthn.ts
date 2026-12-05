@@ -31,6 +31,10 @@ export type DeviceAuthCode =
   | 'code_invalid'
   | 'challenge'
   | 'key_format'
+  | 'already_paired'
+  | 'key_revoked'
+  | 'full'
+  | 'not_saved'
   | 'vault_locked'
   | 'not_paired'
   | 'rate_limited'
@@ -60,6 +64,10 @@ const SERVER_CODES: Record<string, DeviceAuthCode> = {
   'devices.code_invalid': 'code_invalid',
   'devices.challenge_invalid': 'challenge',
   'devices.key_format': 'key_format',
+  'devices.already_paired': 'already_paired',
+  'devices.key_revoked': 'key_revoked',
+  'devices.full': 'full',
+  'devices.not_saved': 'not_saved',
   'devices.vault_locked': 'vault_locked',
   'devices.assertion_invalid': 'not_paired',
   AUTH_RATE_LIMITED: 'rate_limited',

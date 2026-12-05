@@ -851,7 +851,11 @@ def http_route_refusal(route: str, operator_via: str | None) -> str | None:
     """Why a browser session may not use the HTTP route *route*, or ``None``.
 
     Only a passkey session (``device_session``) is refused here; *route* is
-    the route's path as registered. An unclassified route is refused.
+    the route's path as registered. An unclassified route is refused, for the
+    routes that ask here: the ones that do their own work instead of going
+    through the dispatcher. A new route nobody classified is caught by the
+    drift test (``tests/test_gateway/test_webauthn_devices.py``), not at run
+    time.
     """
     if operator_via != "device_session":
         return None

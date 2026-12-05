@@ -371,6 +371,26 @@ def configured_default_elevated(config: Any) -> str | None:
     return elevation_for_mode(configured_mode(permissions))
 
 
+#: How far each elevation token goes, lowest first (Ask < Auto < Bypass).
+_ELEVATION_RANK: dict[str, int] = {"on": 1, "bypass": 2, "full": 3}
+
+
+def within_owner_mode(elevated: str | None, config: Any) -> bool:
+    """Whether *elevated* asks for no more than the owner's configured mode.
+
+    The rule for a connection that may lower a turn's permission mode but
+    not raise it (a browser's passkey session, unsigned): it never runs above
+    ``permissions.mode``; anything at or below it is its to choose. ``None``
+    (no mode of its own) is the owner's mode itself.
+    """
+    if elevated is None:
+        return True
+    rank = _ELEVATION_RANK.get(elevated)
+    if rank is None:
+        return False
+    return rank <= _ELEVATION_RANK.get(configured_default_elevated(config) or "", 0)
+
+
 def configured_cron_default_elevated(config: Any) -> str | None:
     permissions = getattr(config, "permissions", None)
     if permissions is None:

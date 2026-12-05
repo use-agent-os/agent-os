@@ -117,6 +117,14 @@ export function usePermissionMode(sessionKey: string) {
           body: JSON.stringify({ sessionKey, permissionMode }),
         })
         if (resp.status === 403) {
+          const refusal = (await resp.json().catch(() => ({}))) as { code?: unknown }
+          if (refusal?.code === 'device.signature_required') {
+            // A paired browser may not go above the gateway's own mode. The
+            // modes at or below it stay its to pick: keep the control.
+            setBrowserPermissionChoice(previous)
+            toast.error(t('webChat.permissionModeAboveGateway'))
+            return
+          }
           setUnavailable(true)
           setBrowserPermissionChoice('default')
           return

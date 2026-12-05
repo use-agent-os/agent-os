@@ -88,6 +88,14 @@ export const webConnection = defineNamespace('webConnection', {
   deviceErrChallenge: 'That took too long. Tap again.',
   deviceErrKeyFormat:
     'This browser’s passkey is not one the gateway can verify. Use Face ID, Touch ID, Windows Hello or a phone passkey.',
+  deviceErrAlreadyPaired:
+    'This passkey is already paired with the gateway. Sign in with it, or revoke it on the gateway first to pair it again.',
+  deviceErrKeyRevoked:
+    'This passkey was revoked and is never paired again. Delete it in this device’s password manager, then pair with the same code: the browser makes a new one.',
+  deviceErrFull:
+    'The gateway already has as many paired devices as it takes. Revoke one on the gateway, then pair again.',
+  deviceErrNotSaved:
+    'The gateway could not save the pairing, and the code is spent. Fix it on the gateway’s machine, then ask for a new code.',
   deviceErrVaultLocked:
     'The wallet vault on the gateway is locked. Unlock it on the gateway’s machine, then pair again with a new code.',
   deviceErrNotPaired:

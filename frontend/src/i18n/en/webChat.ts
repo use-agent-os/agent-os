@@ -90,6 +90,8 @@ export const webChat = defineNamespace('webChat', {
   capabilities: 'Capabilities',
   permissionMode: 'Permission mode',
   permissionModeOtherGateway: 'Only on the gateway that served this page',
+  permissionModeAboveGateway:
+    'A paired browser cannot go above the gateway’s own permission mode. Pick that mode or a lower one here, or change it from the desktop app.',
   pilotRouter: 'Pilot Router',
   visualEffects: 'Visual effects',
   route: 'Model route',

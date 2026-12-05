@@ -534,9 +534,12 @@ def create_gateway_app(
                     {"error": "mode must be off, on, bypass, or full"},
                     status_code=400,
                 )
-        if mode is not None:
-            # A browser's passkey session raises nothing by itself: the mode
-            # turns approvals off, and each approval takes its signature.
+        from agentos.permissions import within_owner_mode
+
+        if not within_owner_mode(mode, ctx.config):
+            # A browser's passkey session never runs above the mode the owner
+            # configured unless it signs, and this route takes no signature.
+            # At or below that mode the choice is its own.
             from agentos.gateway.rpc.device_classes import http_route_refusal
 
             refusal = http_route_refusal("/api/elevated-mode", ctx.access.operator_via)

@@ -749,8 +749,17 @@ class DeviceRegistry:
             if device_id in self._revoked:
                 raise DevicePairingError(
                     "devices.key_revoked",
-                    "This device key was revoked and is never paired again. Make a new key "
-                    "for the device (`agentos devices enroll --new-key`), then use this code.",
+                    (
+                        "This passkey was revoked and is never paired again. Delete it in "
+                        "the device's password manager so the browser makes a new one, "
+                        "then use this code."
+                    )
+                    if key_format == "webauthn"
+                    else (
+                        "This device key was revoked and is never paired again. Make a new "
+                        "key for the device (`agentos devices enroll --new-key`), then use "
+                        "this code."
+                    ),
                 )
             if device_id in self._devices or (
                 credential
@@ -805,7 +814,9 @@ class DeviceRegistry:
                 del self._devices[device_id]
                 self._mac = previous_mac
                 raise DeviceRegistryWriteError(
-                    "The paired-devices file could not be written, so the device was not paired."
+                    "The paired-devices file could not be written, so the device was not "
+                    "paired. The code is spent: fix the file's directory, then ask for a "
+                    "new code."
                 )
             log.info("devices.paired", device_id=device_id, key_format=key_format)
             return device
