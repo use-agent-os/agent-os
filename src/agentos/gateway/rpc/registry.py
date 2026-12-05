@@ -241,7 +241,7 @@ class RpcRegistry:
         via = ctx.access.operator_via
         if device_method_class(method, via) is not None:
             from agentos.gateway import signed_requests as signing
-            from agentos.gateway.devices import get_device_registry
+            from agentos.gateway.devices import get_device_registry, relying_party
 
             needs_signature = device_method_class(method, via) == "signed"
             if needs_signature or signing.is_signed_envelope(params):
@@ -252,6 +252,7 @@ class RpcRegistry:
                         device_id=ctx.access.device_id,
                         method=method,
                         params=params,
+                        rp=relying_party(ctx.config) if via == "device_session" else None,
                     )
                 except signing.SignedRequestError as exc:
                     return make_error_res(req_id, exc.code, exc.message)

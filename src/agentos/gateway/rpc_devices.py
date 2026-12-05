@@ -182,7 +182,8 @@ async def _devices_challenge(params: dict | None, ctx: RpcContext) -> dict[str, 
 
     One use, 120 seconds, bound to the device and the method. The client
     builds the statement from what comes back, so it signs the gateway's id
-    and its own device id as the gateway knows them.
+    and its own device id as the gateway knows them. A browser also gets its
+    passkey's ``credentialId`` and the ``rpId`` to ask the passkey with.
     """
     from agentos.gateway.signed_requests import get_challenge_store
 
@@ -198,6 +199,18 @@ async def _devices_challenge(params: dict | None, ctx: RpcContext) -> dict[str, 
     registry = get_device_registry()
     if registry.standing(access.device_id) is None:
         raise RpcHandlerError("device.revoked", "This device is no longer paired.")
+    device = registry.get(access.device_id)
+    passkey: dict[str, Any] = {}
+    if device is not None and device.key_format == "webauthn":
+        from agentos.gateway.devices import relying_party
+
+        rp = relying_party(ctx.config)
+        if rp is None:
+            raise RpcHandlerError(
+                "devices.web_unavailable",
+                "This gateway has no https [gateway] public_origin, so a passkey cannot sign.",
+            )
+        passkey = {"credentialId": device.credential_id, "rpId": rp.rp_id}
     nonce, expires_at = get_challenge_store().mint(access.device_id, method)
     return {
         "nonce": nonce,
@@ -205,6 +218,7 @@ async def _devices_challenge(params: dict | None, ctx: RpcContext) -> dict[str, 
         "gatewayId": registry.gateway_id(),
         "deviceId": access.device_id,
         "method": method,
+        **passkey,
     }
 
 

@@ -456,6 +456,8 @@ async def test_a_phone_pairs_signs_in_and_is_admitted_on_its_cookie(registry: An
             _challenge, hello = await _connect(ws)
             assert hello["type"] == "hello-ok", hello
             assert hello["auth"]["devices"]["enroll"] is False
+            assert hello["auth"]["devices"]["via"] == "device_session"
+            assert hello["auth"]["devices"]["deviceId"] == device_id
             listed = await _call(ws, "devices.list")
             assert listed["ok"] is True, listed
             (row,) = listed["payload"]["devices"]
@@ -466,6 +468,19 @@ async def test_a_phone_pairs_signs_in_and_is_admitted_on_its_cookie(registry: An
             unlock = await _call(ws, "wallet.unlock", {"password": "pw"})
             assert unlock["ok"] is False
             assert unlock["error"]["code"] == "device.signature_required"
+
+        # Over HTTP too, the session alone approves nothing and elevates nothing.
+        approve = await client.post(
+            "/api/approvals/resolve", json={"id": "apr-1", "approved": True}, headers=page
+        )
+        assert approve.status_code >= 400 and "signed by this device" in approve.json()["error"]
+        elevate = await client.post(
+            "/api/elevated-mode",
+            json={"sessionKey": "agent:main:web:1", "permissionMode": "bypass"},
+            headers=page,
+        )
+        assert elevate.status_code == 403
+        assert elevate.json()["code"] == "device.signature_required"
 
         # From a neighbour's page the socket gets the pairing surface at most.
         neighbour = {**_REMOTE, "Origin": NEIGHBOUR, "Cookie": cookie, "Host": RP_ID}

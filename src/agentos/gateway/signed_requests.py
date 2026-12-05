@@ -15,6 +15,13 @@ connection may. For the methods in the ``signed`` class of
 
 sent as the request's whole ``params`` (``{"signed": {...}}``).
 
+A browser's passkey cannot sign arbitrary bytes, only a WebAuthn assertion
+over a challenge. Its envelope carries two more fields, ``authenticatorData``
+and ``clientDataJSON``, and the challenge it answers is
+:func:`request_challenge`: the SHA-256 of exactly what a raw key would have
+signed. The assertion must come from the gateway's own origin, with the
+person verified (Face ID, a fingerprint, the screen lock), for every request.
+
 * The gateway hashes the bytes of ``params`` exactly as received, checks
   them against ``paramsHash``, and then parses **that same string** as the
   handler's params. Neither side re-serializes JSON, so there is no
@@ -53,7 +60,13 @@ from typing import Any
 
 import structlog
 
-from agentos.gateway.devices import DeviceRegistry, _b64decode, verify_p256
+from agentos.gateway.devices import (
+    DeviceRegistry,
+    RelyingParty,
+    _b64decode,
+    verify_p256,
+    verify_webauthn_assertion,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -95,7 +108,9 @@ DIGEST_REQUIRED: frozenset[str] = frozenset(
 )
 
 _STATEMENT_KEYS = frozenset({"gatewayId", "deviceId", "method", "paramsHash", "nonce", "expiresAt"})
-_ENVELOPE_KEYS = frozenset({"params", "statement", "signature", "secrets"})
+_ENVELOPE_KEYS = frozenset(
+    {"params", "statement", "signature", "secrets", "authenticatorData", "clientDataJSON"}
+)
 _ADDRESS = re.compile(r"^0x[0-9a-fA-F]{40}$")
 
 
@@ -273,6 +288,16 @@ def request_message(statement: str) -> bytes:
     return REQUEST_CONTEXT + statement.encode("utf-8")
 
 
+def request_challenge(statement: str) -> bytes:
+    """The WebAuthn challenge a passkey answers for one request.
+
+    A hash of :func:`request_message`, so the context string keeps a request
+    assertion apart from a sign-in assertion (whose challenge the gateway
+    draws at random), and a browser signs the same statement a raw key does.
+    """
+    return hashlib.sha256(request_message(statement)).digest()
+
+
 def _secrets_block(raw: Any) -> dict[str, Any]:
     if raw is None:
         return {}
@@ -294,18 +319,25 @@ def verify_signed_request(
     device_id: str | None,
     method: str,
     params: Any,
+    rp: RelyingParty | None = None,
 ) -> SignedRequest:
     """Check a signed envelope for *method* from *device_id*; return what the handler gets.
 
     Raises :class:`SignedRequestError`. The nonce is spent last, after the
     signature has been checked, so a request that is not the device's cannot
     use up a nonce the device is about to sign with.
+
+    *rp* is the gateway's WebAuthn relying party; without one a passkey's
+    signature cannot be checked and is refused.
     """
     if not is_signed_envelope(params):
         raise _required(f"Method {method} needs a request signed by this device.")
     envelope = params["signed"]
     if not isinstance(envelope, dict) or not set(envelope) <= _ENVELOPE_KEYS:
-        raise _invalid("signed must be an object of params, statement, signature and secrets")
+        raise _invalid(
+            "signed must be an object of params, statement, signature and secrets"
+            " (and authenticatorData, clientDataJSON from a passkey)"
+        )
     text = envelope.get("params")
     statement = envelope.get("statement")
     signature = envelope.get("signature")
@@ -340,8 +372,37 @@ def verify_signed_request(
     ):
         raise _invalid("The signature is for another request.")
 
-    # A passkey signs a WebAuthn assertion over the statement (PR 3c).
-    if device.key_format != "p256-raw" or not verify_p256(
+    audit_signature = signature
+    if device.key_format == "webauthn":
+        authenticator_data = _b64decode(envelope.get("authenticatorData"), max_chars=2048)
+        client_data = _b64decode(envelope.get("clientDataJSON"), max_chars=8192)
+        if authenticator_data is None or client_data is None:
+            raise _invalid(
+                "A passkey's signed request carries authenticatorData and clientDataJSON."
+            )
+        if rp is None:
+            raise _invalid("This gateway has no https public_origin to check a passkey against.")
+        flags = verify_webauthn_assertion(
+            device.pubkey,
+            authenticator_data=authenticator_data,
+            client_data_json=client_data,
+            signature=signature_bytes,
+            challenge=request_challenge(statement),
+            rp=rp,
+        )
+        if flags is None:
+            raise _invalid("The signature does not verify.")
+        # The audit row keeps all three parts: the signature alone cannot be
+        # checked later without the bytes it covers.
+        audit_signature = json.dumps(
+            {
+                "signature": signature,
+                "authenticatorData": envelope["authenticatorData"],
+                "clientDataJSON": envelope["clientDataJSON"],
+            },
+            separators=(",", ":"),
+        )
+    elif device.key_format != "p256-raw" or not verify_p256(
         device.pubkey, request_message(statement), signature_bytes
     ):
         raise _invalid("The signature does not verify.")
@@ -378,7 +439,7 @@ def verify_signed_request(
         signed_params=signed_params,
         params_hash=params_hash,
         statement=statement,
-        signature=signature,
+        signature=audit_signature,
     )
 
 
@@ -498,6 +559,7 @@ __all__ = [
     "ChallengeStore",
     "SignedRequest",
     "SignedRequestError",
+    "request_challenge",
     "audit_subject",
     "check_unambiguous",
     "get_challenge_store",
