@@ -251,3 +251,15 @@ def test_required_devices_with_an_owner_dm_that_is_not_off() -> None:
     assert "gateway.devices_owner_dm" not in _ids(
         GatewayConfig(auth=AuthConfig(mode="token", token=_LONG_TOKEN))
     )
+
+
+def test_devices_required_names_the_api_endpoint_that_takes_the_token_alone() -> None:
+    devices = AuthConfig(mode="token", token=_LONG_TOKEN, devices=DevicesConfig(mode="required"))
+    quiet = GatewayConfig(auth=devices)
+    assert "gateway.devices_chat_completions" not in _ids(quiet)
+    loud = GatewayConfig(auth=devices)
+    loud.gateway.http.chat_completions = True
+    assert "gateway.devices_chat_completions" in _ids(loud)
+    off = GatewayConfig(auth=AuthConfig(mode="token", token=_LONG_TOKEN))
+    off.gateway.http.chat_completions = True
+    assert "gateway.devices_chat_completions" not in _ids(off)

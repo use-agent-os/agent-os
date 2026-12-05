@@ -83,10 +83,16 @@ _FILE_VERSION = 1
 #: checked it yet.
 type DeviceStanding = Literal["verified", "provisional"]
 type RegistryState = Literal["verified", "provisional", "tampered"]
+#: What :meth:`DeviceRegistry.revoke` did to a paired device.
+type RevokeOutcome = Literal["revoked", "not_persisted"]
 
 
 class DeviceRegistryLockedError(RuntimeError):
     """Adding a device needs the vault unlocked: the set is sealed with its key."""
+
+
+class DeviceRegistryWriteError(RuntimeError):
+    """The paired-devices file could not be written, so nothing was paired."""
 
 
 def default_devices_path(state_dir: Path | None = None) -> Path:
@@ -455,31 +461,50 @@ class DeviceRegistry:
                 key_format=key_format,
                 created_at=self._clock_ms(),
             )
+            previous, previous_mac = self._devices.get(device_id), self._mac
             self._devices[device_id] = device
-            self._write(seal_key)
+            if not self._write(seal_key):
+                # A device that exists only until the next restart is not paired.
+                if previous is None:
+                    del self._devices[device_id]
+                else:
+                    self._devices[device_id] = previous
+                self._mac = previous_mac
+                raise DeviceRegistryWriteError(
+                    "The paired-devices file could not be written, so the device was not paired."
+                )
             log.info("devices.paired", device_id=device_id, key_format=key_format)
             return device
 
-    def revoke(self, device_id: Any) -> bool:
-        """End a device, its sessions included. Works while the vault is locked."""
+    def revoke(self, device_id: Any) -> RevokeOutcome | None:
+        """End a device, its sessions included. Works while the vault is locked.
+
+        ``None``: no such paired device. ``"revoked"``: ended and saved.
+        ``"not_persisted"``: ended in this process (connections and sessions
+        are gone) but the file could not be written, so the device is back
+        after a restart unless it is revoked again. The caller must say so.
+        """
         with self._lock:
-            self.load()
+            self.state()
             if not isinstance(device_id, str) or device_id not in self._devices:
-                return False
+                return None
             if device_id in self._revoked:
-                return False
+                return None
             self._revoked[device_id] = self._clock_ms()
             self._epoch += 1
             self.sessions.revoke_device(device_id)
             seal_key = self._seal_key() if self._state == "verified" else None
             if seal_key is not None:
                 self._devices.pop(device_id, None)
-            self._write(seal_key)
-            log.info("devices.revoked", device_id=device_id, epoch=self._epoch)
-            return True
+            saved = self._write(seal_key)
+            log.info("devices.revoked", device_id=device_id, epoch=self._epoch, saved=saved)
+            return "revoked" if saved else "not_persisted"
 
-    def _write(self, seal_key: bytes | None) -> None:
-        """Persist. With *seal_key* the set is re-sealed; without, the old MAC stays."""
+    def _write(self, seal_key: bytes | None) -> bool:
+        """Persist; ``False`` when the file could not be written.
+
+        With *seal_key* the set is re-sealed; without, the old MAC stays.
+        """
         if seal_key is not None and self._state == "verified":
             self._mac = self._compute_mac(seal_key)
         body = {
@@ -513,6 +538,8 @@ class DeviceRegistry:
             # Memory decides; a registry that could not be written is as it was at boot
             # after a restart, which for a revocation means the device is back.
             log.error("devices.write_failed", error=str(exc), path=str(path))
+            return False
+        return True
 
 
 @dataclass
@@ -740,6 +767,8 @@ def is_local_request(peer_ip: str | None, headers: Any) -> bool:
 
 
 __all__ = [
+    "DeviceRegistryWriteError",
+    "RevokeOutcome",
     "CONNECT_CONTEXT",
     "DEVICES_FILENAME",
     "DEVICE_SESSION_HEADER",
