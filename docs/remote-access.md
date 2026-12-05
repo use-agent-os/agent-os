@@ -517,7 +517,10 @@ plain text. **Confirm with passkey** then asks Face ID, Touch ID or the
 screen lock. That is one prompt per request, saving a settings page included.
 What is signed is exactly what the sheet lists; a vault password travels
 beside the signature and is never part of it. Dismissing the prompt signs
-nothing and sends nothing, and the sheet can be tapped again.
+nothing and sends nothing, and the sheet can be tapped again. The Trading
+page does not wait to be asked: it signs each of its writes before sending
+it, so a request that carries the vault password leaves the browser once,
+as its signed form, and never bare.
 
 An approval is held to its terms. Before the sheet opens the console reads
 the order, mandate, trigger or bracket again from the gateway, checks that
@@ -525,8 +528,11 @@ the terms hash to the approval digest, and signs that digest with the
 request. Terms that changed since the card was drawn, or that cannot be read
 back, are not signed: the sheet does not open and the console says why.
 
-The trading and wallet actions the web console does not have at all are not
-there to sign either.
+The web console's Trading page offers a paired browser the first of these:
+approving or rejecting what waits for you (orders, recurring buys, triggers,
+brackets), and unlocking or locking the vault. The trading and wallet
+actions it does not have yet (swaps, sends, wallet changes) are not there to
+sign either; use the desktop app for those.
 
 A passkey's signature says that you, on your device, confirmed the request
 the page showed. It does not make the page itself trustworthy: a script

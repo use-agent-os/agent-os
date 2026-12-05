@@ -23,10 +23,10 @@ import type {
   WalletStatus,
 } from '@/views/trading/types'
 
-// The web console's Trading page looks and never acts. Every gateway call it
-// makes goes through `read()`, which refuses anything off this list: a write
-// (swap, send, approve, cancel, unlock, wallet changes) cannot be reached
-// from here even by mistake. Each method was checked in
+// What the Trading page reads. Every read goes through `read()`, which
+// refuses anything off this list: a write cannot be reached from here even
+// by mistake. The few writes the page has (approve, reject, unlock, lock, on
+// a paired browser only) live in `writes.ts`, behind a list of their own. Each method was checked in
 // src/agentos/gateway/rpc_trading.py to be a read: none is operator-only,
 // none writes the ledger or the vault. Two of them take a flag that makes
 // the engine go to the chain (`refresh` on wallet.balances and
@@ -81,6 +81,8 @@ export const TRADING_EVENTS = [
 ] as const
 
 const ROOT = 'web-trading'
+/** The prefix of every query on the page: what a write invalidates. */
+export const TRADING_ROOT = ROOT
 
 export const TRADING_KEYS = {
   status: [ROOT, 'status'] as const,

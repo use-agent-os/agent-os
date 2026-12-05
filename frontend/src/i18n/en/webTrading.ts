@@ -22,6 +22,16 @@ export const webTrading = defineNamespace('webTrading', {
   lockedTitle: 'The wallet vault is locked',
   lockedBody:
     'Wallet balances and orders can be read once the vault is unlocked. Unlock it in the desktop app or with the agentos wallet unlock command; this page never asks for the vault password.',
+  lockedBodyPaired:
+    'Wallet balances and orders can be read once the vault is unlocked. Unlocking from this browser asks for the vault password and then your passkey; the password is sent beside the signature, never inside it.',
+  vaultPassword: 'Vault password',
+  unlock: 'Unlock',
+  unlocking: 'Unlocking…',
+  unlocked: 'Vault unlocked',
+  lockVault: 'Lock vault',
+  locked: 'Vault locked',
+  pairedNote:
+    'This browser is paired: it can approve or reject what waits for you, and unlock or lock the vault, with your passkey. Swaps, sends and wallet changes live in the AgentOS desktop app.',
   noWalletsTitle: 'No wallets yet',
   noWalletsBody: 'Create or import a wallet in the desktop app, and it shows here.',
 
@@ -93,6 +103,16 @@ export const webTrading = defineNamespace('webTrading', {
   ordersEmpty: 'No orders yet',
   ordersEmptyBody: 'Swaps, sends and bridges the engine runs show here.',
   noOpenOrders: 'Nothing open right now.',
+  awaitingHere_one:
+    '{count} order waits for your approval. Approving asks for your passkey, after showing the terms.',
+  awaitingHere_other:
+    '{count} orders wait for your approval. Approving asks for your passkey, after showing the terms.',
+  approve: 'Approve',
+  reject: 'Reject',
+  approveBatch: 'Approve all {count}',
+  rejectBatch: 'Reject all {count}',
+  approved: 'Approved',
+  rejected: 'Rejected',
   awaitingNote_one: '{count} order waits for approval. Approve or reject it in the desktop app.',
   awaitingNote_other:
     '{count} orders wait for approval. Approve or reject them in the desktop app.',

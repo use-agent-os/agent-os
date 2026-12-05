@@ -17,6 +17,7 @@ import {
   type Order,
   type Trigger,
 } from '@/views/trading/types'
+import { Button } from '@/web/components/ui/button'
 import { Card, CardHeader } from '@/web/components/ui/card'
 import { EmptyState, ErrorState, Skeleton } from '@/web/components/ui/states'
 import { useAutomations, useOrders } from './data'
@@ -32,11 +33,71 @@ import {
   StatusBadge,
 } from './parts'
 import { clampSym, clampText, namesFigure, txUrl, useMask } from './safety'
+import { DECISIONS, useCanWrite, useTradingWrite, type DecisionKind } from './writes'
 
 // Orders: what the engine is running or waiting on, then what finished, and
-// the automations (DCA plans, price triggers, brackets). Approving,
-// rejecting, cancelling and pausing all live in the desktop app; an order
-// waiting on approval says so in words.
+// the automations (DCA plans, price triggers, brackets). On a paired
+// browser, what waits for the owner can be approved or rejected here: the
+// approval is signed with the passkey, after the sheet has shown the terms
+// read back from the gateway. Cancelling, pausing and everything else live
+// in the desktop app; without a paired browser an order waiting on approval
+// only says so in words.
+
+/**
+ * Approve and Reject for one thing that waits for the owner. Nothing on any
+ * connection but a paired browser's. The digest the row was drawn with goes
+ * with the approval, so terms that changed since are refused, not signed.
+ */
+function Decision({
+  kind,
+  id,
+  digest,
+  legs,
+}: {
+  kind: DecisionKind
+  id: string
+  digest?: string | null
+  /** A batch: one approval or rejection answers every leg. */
+  legs?: number
+}) {
+  const canWrite = useCanWrite()
+  const write = useTradingWrite()
+  if (!canWrite) return null
+  const spec = DECISIONS[kind]
+  const batch = (legs ?? 0) > 1
+  return (
+    <div className="flex shrink-0 flex-wrap items-center gap-2" data-testid="trd-decision">
+      <Button
+        size="sm"
+        variant="primary"
+        disabled={write.isPending}
+        onClick={() =>
+          write.mutate({
+            method: spec.approve,
+            params: { [spec.id]: id, ...(digest ? { approvalDigest: digest } : {}) },
+            done: t('webTrading.approved'),
+          })
+        }
+      >
+        {batch ? t('webTrading.approveBatch', { count: legs ?? 0 }) : t('webTrading.approve')}
+      </Button>
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={write.isPending}
+        onClick={() =>
+          write.mutate({
+            method: spec.reject,
+            params: { [spec.id]: id },
+            done: t('webTrading.rejected'),
+          })
+        }
+      >
+        {batch ? t('webTrading.rejectBatch', { count: legs ?? 0 }) : t('webTrading.reject')}
+      </Button>
+    </div>
+  )
+}
 
 function OrderRow({ order }: { order: Order }) {
   const href = txUrl(order.chainId, order.txHash)
@@ -72,6 +133,14 @@ function OrderRow({ order }: { order: Order }) {
           <ExplorerLink href={href} label={t('webTrading.openTx')}>
             <span className="trd-mono">{shortHash(order.txHash)}</span>
           </ExplorerLink>
+        ) : null}
+        {isAwaitingApproval(order) ? (
+          <Decision
+            kind="order"
+            id={order.orderId}
+            digest={order.approval?.digest}
+            legs={order.batchId ? (order.approval?.legCount ?? 0) : 0}
+          />
         ) : null}
       </div>
     </li>
@@ -146,6 +215,11 @@ function AutomationRow({ a }: { a: Automation }) {
           <span className="font-medium text-text">{clampSym(item.token.symbol)}</span> · {detail}
         </p>
       </div>
+      {item.status === 'awaiting_approval' ? (
+        <div className="trd-order__side">
+          <Decision kind={a.type} id={item.id} digest={item.approval?.digest} />
+        </div>
+      ) : null}
     </li>
   )
 }
@@ -206,6 +280,7 @@ export function OrdersView({ wallet }: { wallet: string | undefined }) {
   const open = query.orders.filter(isOpen)
   const finished = query.orders.filter((o) => !isOpen(o))
   const awaiting = open.filter(isAwaitingApproval).length
+  const canWrite = useCanWrite()
 
   let orders
   if (query.isError && !query.data)
@@ -231,7 +306,9 @@ export function OrdersView({ wallet }: { wallet: string | undefined }) {
       <>
         {awaiting > 0 ? (
           <p className="trd-callout" role="note">
-            {tPlural('webTrading.awaitingNote', awaiting, { count: awaiting })}
+            {tPlural(canWrite ? 'webTrading.awaitingHere' : 'webTrading.awaitingNote', awaiting, {
+              count: awaiting,
+            })}
           </p>
         ) : null}
         <OrderList title={t('webTrading.openOrders')} orders={open} />
