@@ -351,12 +351,37 @@ With `required`, a remote connection that holds the gateway token but no
 paired key is admitted to a pairing-only surface: it can redeem a code
 (`devices.enroll.complete`) and nothing else, and is sent no events.
 
-`agentos devices list` shows the paired devices. A paired device cannot pair
-or revoke another one yet: both are done on the gateway's machine.
+`agentos devices list` shows the paired devices. A paired device can revoke
+another one (`agentos devices revoke`), and can mint a pairing code when it
+signs the request: `agentos devices pair` from a paired machine does that and
+asks no vault password.
+
+### Signed requests
+
+A paired device's connection alone does not approve anything. For the calls
+that commit money or change who is trusted, the gateway wants the request
+itself signed by the device key: minting a pairing code, approving an order,
+approving, resuming or changing a DCA mandate, approving or resuming a trigger
+or a bracket, exporting a wallet key, and turning `[auth.devices] mode` back
+to `off`. Unsigned, these are refused with `device.signature_required`.
+
+The device asks for a nonce (`devices.challenge`), signs a statement naming
+the gateway, itself, the method, the hash of the exact params and that nonce,
+and sends the two together. The nonce is good for one request to that method
+for two minutes. Passwords and private keys travel beside the signed params
+and are never part of what is signed. An approval is bound to what the card
+showed: the request carries the card's digest, and a change on the gateway
+after the card was drawn makes the approval fail rather than apply to
+something else. Every accepted signed request is recorded in the trading
+ledger with its statement and signature.
+
+The `agentos` CLI signs by itself when the gateway asks. The gateway's own
+machine is not asked for a signature.
 
 ### Losing a device
 
-1. On the gateway's machine: `agentos devices revoke <deviceId>`. Its open
+1. On the gateway's machine (or from another paired device):
+   `agentos devices revoke <deviceId>`. Its open
    connections close and its sessions end at once; this works while the vault
    is locked.
 2. Rotate the gateway token ([Rotating the Token](#rotating-the-token)): the

@@ -106,6 +106,33 @@ def test_changing_who_is_paired_is_for_the_gateways_own_terminal(command: list[s
     assert "machine that runs the gateway" in result.output
 
 
+def test_a_paired_machine_may_ask_to_pair_or_revoke_but_never_reset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    device_key.ensure_key()
+    device_key.remember_gateway("gw-1", url="wss://box.example/ws", epoch=0)
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    def call(method: str, params: dict[str, Any], **_kwargs: Any) -> dict[str, Any]:
+        sent.append((method, params))
+        return {"code": "ABCDEFGH", "expiresInMs": 120_000, "revoked": "abc"}
+
+    monkeypatch.setattr("agentos.cli.devices_cmd._call", call)
+    monkeypatch.setattr(
+        "agentos.cli.wallet_cmd.read_password",
+        lambda *_a, **_k: pytest.fail("a paired machine is not asked the vault password"),
+    )
+    remote = ["--gateway-url", "wss://box.example/ws"]
+    assert "ABCD-EFGH" in runner.invoke(app, ["pair", "--label", "phone", *remote]).output
+    assert runner.invoke(app, ["revoke", "abc", *remote]).exit_code == 0
+    assert sent == [
+        ("devices.pair.mint", {"label": "phone"}),
+        ("devices.revoke", {"deviceId": "abc"}),
+    ]
+    reset = runner.invoke(app, ["reset", *remote])
+    assert reset.exit_code == 1 and "machine that runs the gateway" in reset.output
+
+
 def test_nothing_is_done_from_an_agents_session(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("agentos.cli.gateway_client.agent_session_marker", lambda: "agent:main")
     for command in (["pair"], ["revoke", "abc"], ["enroll", "--code", "x"]):
@@ -192,6 +219,43 @@ async def test_the_client_signs_the_challenge_and_takes_a_session(
             found = registry.resolve_session(session)
             assert found is not None and found[0].device_id == device.device_id
             assert await client.device_session_headers() == headers  # kept, not minted again
+        finally:
+            await client.close()
+
+
+async def test_the_client_signs_a_request_the_gateway_asks_a_signature_for(
+    registry: DeviceRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``devices.pair.mint`` from a paired machine: refused unsigned, then sent again signed."""
+    from types import SimpleNamespace
+
+    from agentos.gateway import signed_requests
+
+    monkeypatch.setattr("agentos.cli.gateway_client.read_operator_secret", lambda: None)
+    monkeypatch.setattr(
+        "agentos.gateway.rpc_devices._vault",
+        lambda: SimpleNamespace(ledger_seal_key=lambda: b"s" * 32),
+    )
+    recorded: list[Any] = []
+    monkeypatch.setattr(signed_requests, "record_signed_request", recorded.append)
+    signed_requests.get_challenge_store().reset()
+    key = device_key.ensure_key()
+    device = registry.add(label="laptop", pubkey=base64.b64decode(device_key.public_key_b64(key)))
+    async with _gateway() as url:
+        device_key.remember_gateway(registry.gateway_id(), url=url, epoch=0)
+        client = GatewayClient(auto_reconnect=False)
+        await client.connect(url, token=_TOKEN)
+        try:
+            # A password would never be part of what is signed.
+            minted = await client.call("devices.pair.mint", {"label": "phone", "password": "pw"})
+            assert len(minted["code"]) == 8
+            (signed,) = recorded
+            assert signed.device_id == device.device_id and signed.method == "devices.pair.mint"
+            assert signed.signed_params == {"label": "phone"}
+            assert "pw" not in signed.statement
+            # A method that needs no signature goes out as it always did.
+            assert (await client.call("devices.list"))["devices"][0]["current"] is True
+            assert len(recorded) == 1
         finally:
             await client.close()
 

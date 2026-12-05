@@ -33,7 +33,7 @@ from agentos.trading.triggers import LIVE_STATUSES as TRIGGER_LIVE_STATUSES
 
 log = structlog.get_logger(__name__)
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 # Version 6 repair: a native receipt booked as a separate deposit is matched
 # to its swap within this many seconds, and a phantom withdrawal to the swap
@@ -470,6 +470,26 @@ CREATE TABLE IF NOT EXISTS seals (
     seal TEXT NOT NULL,
     PRIMARY KEY (kind, id)
 );
+
+-- One row per request a paired device signed and the gateway accepted
+-- (agentos.gateway.signed_requests). An audit log: who asked for what, with
+-- the statement and signature that prove it. Nothing reads it to decide;
+-- the signer's authorities are the seals and the in-memory order bindings.
+-- ``digest`` is the approval digest for an approve, else the hash of the
+-- signed params. No password or key is ever in a row: those travel outside
+-- what is signed.
+CREATE TABLE IF NOT EXISTS approvals (
+    approval_id TEXT PRIMARY KEY,
+    device_id TEXT NOT NULL,
+    method TEXT NOT NULL,
+    subject_kind TEXT NOT NULL,
+    subject_id TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    statement TEXT NOT NULL,
+    signature TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_approvals_subject ON approvals (subject_kind, subject_id);
 """
 
 # One opening balance per position: the amount the chain sweep cannot explain.
@@ -1063,6 +1083,70 @@ class Ledger:
                 return False
             self._write_seal(kind, ident, seal)
         return True
+
+    # ── Signed requests (audit) ──────────────────────────────────────────────
+
+    def record_approval(
+        self,
+        *,
+        device_id: str,
+        method: str,
+        subject_kind: str,
+        subject_id: str,
+        digest: str,
+        statement: str,
+        signature: str,
+    ) -> str:
+        """Log one accepted signed request; returns its ``approval_id``.
+
+        An audit row (see the ``approvals`` table). The statement and the
+        signature are kept whole so the row can be checked against the
+        device's public key later. Never pass a password or key in here.
+        """
+        approval_id = "apr_" + uuid.uuid4().hex[:12]
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO approvals (approval_id, device_id, method, subject_kind, "
+                "subject_id, digest, statement, signature, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    approval_id,
+                    device_id,
+                    method,
+                    subject_kind,
+                    subject_id,
+                    digest,
+                    statement,
+                    signature,
+                    time.time(),
+                ),
+            )
+            self._commit()
+        return approval_id
+
+    def list_approvals(
+        self,
+        *,
+        subject_kind: str | None = None,
+        subject_id: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Signed requests the gateway accepted, newest first."""
+        clauses: list[str] = []
+        args: list[Any] = []
+        if subject_kind is not None:
+            clauses.append("subject_kind = ?")
+            args.append(subject_kind)
+        if subject_id is not None:
+            clauses.append("subject_id = ?")
+            args.append(subject_id)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM approvals{where} ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (*args, max(1, min(int(limit), 1000))),
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     def unsealed_ids(self, kind: str, statuses: Iterable[str]) -> list[str]:
         """Ids of ``kind`` rows in ``statuses`` with no seal at all."""
