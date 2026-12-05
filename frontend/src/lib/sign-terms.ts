@@ -1,0 +1,742 @@
+/**
+ * What a signed request says, in words: every term the signature covers.
+ *
+ * A paired device signs a statement that names a method and the hash of its
+ * params (`gateway/signed_requests.py`). A hash is not something a person
+ * can agree to, so before the key is asked, the surface that holds it shows
+ * the terms: the desktop app in a dialog its main process draws
+ * (`desktop/src/main/request-signing.ts`), the web console in its sheet
+ * (`lib/passkey-request.ts`). Both read them from here, so the two can never
+ * describe one request differently.
+ *
+ * This file imports nothing and touches nothing but its arguments: the
+ * desktop's main process bundles it as it is. The caller hashes; for an
+ * approval it hands in the canonical text only after checking that its
+ * SHA-256 is the digest inside the params.
+ */
+
+/** Never part of what is signed: sent beside it (`signed_requests.SECRET_PARAMS`). */
+export const SECRET_PARAM_NAMES = [
+  'password',
+  'newPassword',
+  'privateKey',
+  'privateKeys',
+  'keystoreJson',
+  'keystorePassword',
+] as const
+
+type Approved = 'order' | 'mandate' | 'trigger' | 'bracket'
+
+/** Approvals: the params carry the digest of the terms being agreed to. */
+const APPROVALS: Readonly<Record<string, Approved>> = {
+  'trading.orders.approve': 'order',
+  'trading.dca.approve': 'mandate',
+  'trading.trigger.approve': 'trigger',
+  'trading.bracket.approve': 'bracket',
+}
+
+/** The param that names what an approval approves. */
+const APPROVAL_ID: Readonly<Record<Approved, string>> = {
+  order: 'orderId',
+  mandate: 'mandateId',
+  trigger: 'triggerId',
+  bracket: 'bracketId',
+}
+
+/** Whether `method` approves terms held on the gateway, named by a digest. */
+export function isApproval(method: string): boolean {
+  return Object.hasOwn(APPROVALS, method)
+}
+
+/**
+ * Set when a term had to be shortened to fit. A request with a shortened
+ * term is not described, and so not signed: what was left out is signed
+ * too. Reset by `describeRequest`, which runs start to finish in one turn.
+ */
+let cut = false
+
+/** Printable ASCII, the rest as `\uXXXX`: nothing can reorder or hide a line, or pass for another. */
+function ascii(value: string): string {
+  return value.replace(/[^\x20-\x7e]|\\/g, (c) =>
+    c === '\\' ? '\\\\' : `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  )
+}
+
+/** A term, whole. One longer than `max` marks the request as not describable. */
+const text = (value: unknown, max = 200): string => {
+  if (typeof value !== 'string') return ''
+  const clean = ascii(value)
+  if (clean.length <= max) return clean
+  cut = true
+  return `${clean.slice(0, max)}… (${clean.length - max} more)`
+}
+
+/**
+ * Free text that is not a term of the deal (an order's note): the one thing
+ * shown shortened, because nothing the engine does depends on it.
+ */
+const remark = (value: unknown, max = 240): string => {
+  if (typeof value !== 'string') return ''
+  const clean = ascii(value)
+  return clean.length <= max ? clean : `${clean.slice(0, max)}… (${clean.length - max} more)`
+}
+
+const ADDRESS = /^0x[0-9a-fA-F]{40}$/
+
+/**
+ * An address, whole. Never shortened: the first and last characters of an
+ * address are what a look-alike is made to match.
+ */
+function addr(value: unknown): string {
+  if (typeof value === 'string' && ADDRESS.test(value)) return value.toLowerCase()
+  return text(value, 80) || '?'
+}
+
+function usd(value: unknown): string | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null
+  return `$${value.toLocaleString('en-US', { maximumFractionDigits: 2 })}`
+}
+
+const num = (value: unknown): string | null =>
+  typeof value === 'number' && Number.isFinite(value)
+    ? value.toLocaleString('en-US', { maximumFractionDigits: 6 })
+    : null
+
+/** A chain id as the number it is: no grouping, so 8453 is not read as 8.453. */
+const chain = (value: unknown): string =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? String(value) : '?'
+
+const raw = (value: unknown): string => text(value, 80) || '?'
+
+function every(value: unknown): string | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null
+  const units: [number, string][] = [
+    [604800, 'week'],
+    [86400, 'day'],
+    [3600, 'hour'],
+    [60, 'minute'],
+  ]
+  for (const [size, name] of units) {
+    if (value >= size && value % size === 0) {
+      const n = value / size
+      return `${value} s (${n} ${name}${n === 1 ? '' : 's'})`
+    }
+  }
+  return `${value} s`
+}
+
+/** A time the gateway stores in seconds or milliseconds, as UTC. */
+function when(value: unknown): string | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null
+  const date = new Date(value > 1e11 ? value : value * 1000)
+  return Number.isNaN(date.getTime()) ? null : date.toISOString().replace('.000Z', 'Z')
+}
+
+/** JSON of a value for one line, ASCII, bounded. */
+function shown(value: unknown, max = 300): string {
+  let json: string
+  try {
+    json = JSON.stringify(value) ?? 'null'
+  } catch {
+    json = '?'
+  }
+  return text(json, max)
+}
+
+/** One sentence for a system prompt, and every term the signature covers. */
+export interface SignTerms {
+  /** One sentence, for a prompt with room for no more (the Touch ID sheet). */
+  reason: string
+  /** The terms, one per line. Nothing is shortened. */
+  lines: string[]
+}
+
+/**
+ * The most a confirmation shows; terms that need more are not signed. Kept
+ * to what a system dialog certainly fits: nobody has yet looked at a longer
+ * one on a real screen.
+ */
+const MAX_LINES = 30
+const MAX_LEGS = 8
+
+type Row = Record<string, unknown>
+
+function pct(value: unknown): string | null {
+  const n = num(value)
+  return n === null ? null : `${n}%`
+}
+
+const isRow = (value: unknown): value is Row =>
+  !!value && typeof value === 'object' && !Array.isArray(value)
+
+/** The top-level fields of a bridge plan (`trading/service.py`, where the plan is built). */
+const BRIDGE_PLAN_FIELDS: ReadonlySet<string> = new Set([
+  'kind',
+  'via',
+  'provider',
+  'source',
+  'route',
+  'amountRaw',
+  'quote',
+  'approved',
+  'execution',
+  'fill',
+])
+const BRIDGE_ROUTE_FIELDS: ReadonlySet<string> = new Set([
+  'asset',
+  'originChainId',
+  'destinationChainId',
+  'tokenIn',
+  'tokenOut',
+])
+
+/**
+ * The terms an order keeps in its plan (a bridge, a liquidity order). Null
+ * when they cannot be shown whole: the order is then not described.
+ *
+ * A bridge plan is too long to print (it carries the quote's routes and
+ * fees), so what decides where the money goes is said in words: the chain
+ * and token it arrives as, the least that arrives, and through which
+ * bridge. A plan with a field this does not know is refused, since a field
+ * nobody reads here could be the one that matters. Any other plan is
+ * printed as it is, whole.
+ */
+function planLines(kind: string, plan: unknown): string[] | null {
+  if (kind === 'bridge') {
+    if (!isRow(plan)) {
+      cut = true
+      return null
+    }
+    const { route, approved } = plan
+    if (
+      !isRow(route) ||
+      !isRow(approved) ||
+      !isRow(route.tokenOut) ||
+      Object.keys(plan).some((key) => !BRIDGE_PLAN_FIELDS.has(key)) ||
+      Object.keys(route).some((key) => !BRIDGE_ROUTE_FIELDS.has(key))
+    ) {
+      cut = true
+      return null
+    }
+    return [
+      `Arrives on chain: ${chain(route.destinationChainId)}`,
+      `Arrives as: ${addr(route.tokenOut.address)}`,
+      `Arrives at least: ${raw(approved.minOutRaw)} base units` +
+        ` (expected ${raw(approved.expectedOutRaw)})`,
+      `Bridge: ${raw(approved.source)}${plan.via ? ` via ${text(plan.via, 40)}` : ''}`,
+    ]
+  }
+  return [`Plan: ${shown(plan, 1500)}`]
+}
+
+const PLANNED = (kind: string): boolean => kind !== 'swap' && kind !== 'send' && kind !== 'revoke'
+
+/** Every term of one order leg an approval agrees to (`trading/binding.py: leg_terms`). */
+function legLines(leg: Row): string[] | null {
+  const kind = text(leg.kind, 24) || 'order'
+  const lines: string[] = []
+  const wallet = addr(leg.wallet)
+  const worth = usd(leg.valueUsd)
+  lines.push(`Kind: ${kind}${leg.orderId ? ` (${text(leg.orderId, 64)})` : ''}`)
+  lines.push(`Wallet: ${wallet}`)
+  lines.push(`Chain: ${chain(leg.chainId)}`)
+  if (kind === 'revoke') {
+    lines.push(`Token: ${addr(leg.tokenIn)}`)
+    lines.push(`Spender losing its allowance: ${addr(leg.recipient)}`)
+  } else if (kind === 'send') {
+    lines.push(`Token: ${addr(leg.tokenIn)}`)
+    lines.push(`Amount: ${raw(leg.amountRaw)} base units${worth ? ` (about ${worth})` : ''}`)
+    lines.push(`To: ${addr(leg.recipient)}`)
+  } else {
+    lines.push(`Pay with: ${addr(leg.tokenIn)}`)
+    if (leg.tokenOut) lines.push(`Receive: ${addr(leg.tokenOut)}`)
+    lines.push(`Amount: ${raw(leg.amountRaw)} base units${worth ? ` (about ${worth})` : ''}`)
+    const slippage = pct(leg.slippagePct)
+    lines.push(slippage ? `Slippage: up to ${slippage}` : 'Slippage: not set')
+    lines.push(
+      leg.minOutRaw
+        ? `Receive at least: ${raw(leg.minOutRaw)} base units`
+        : 'Receive at least: not set',
+    )
+    if (leg.recipient && addr(leg.recipient) !== wallet) {
+      lines.push(`RECEIVED BY ANOTHER ADDRESS, not the paying wallet: ${addr(leg.recipient)}`)
+    }
+  }
+  if (!worth) lines.push('Dollar value: not priced')
+  if (leg.provider) lines.push(`Through: ${text(leg.provider, 40)}`)
+  if (leg.initiator) lines.push(`Proposed by: ${text(leg.initiator, 40)}`)
+  const until = when(leg.expiresAt)
+  if (until) lines.push(`Approval open until: ${until}`)
+  if (leg.note) lines.push(`Note: ${remark(leg.note)}`)
+  // A bridge or a liquidity order keeps its terms in its plan.
+  if (PLANNED(kind) && leg.plan != null) {
+    const plan = planLines(kind, leg.plan)
+    if (!plan) return null
+    lines.push(...plan)
+  }
+  return lines
+}
+
+/**
+ * One leg of a batch: what, how much, from where, to whom, on one line, and
+ * under it the terms a bridge or liquidity leg keeps in its plan. Null when
+ * those cannot be shown.
+ */
+function legLine(leg: Row, index: number, named: boolean): string[] | null {
+  const kind = text(leg.kind, 24) || 'order'
+  const worth = usd(leg.valueUsd)
+  const parts = [`${index + 1}. ${kind} ${raw(leg.amountRaw)} of ${addr(leg.tokenIn)}`]
+  if (kind !== 'send' && kind !== 'revoke' && leg.tokenOut) parts.push(`for ${addr(leg.tokenOut)}`)
+  if (leg.recipient) parts.push(`to ${addr(leg.recipient)}`)
+  parts.push(`from ${addr(leg.wallet)} on chain ${chain(leg.chainId)}`)
+  parts.push(worth ? `(about ${worth})` : '(not priced)')
+  if (kind !== 'send' && kind !== 'revoke') {
+    parts.push(`slippage ${pct(leg.slippagePct) ?? 'not set'}, at least ${raw(leg.minOutRaw)}`)
+  }
+  if (leg.provider) parts.push(`through ${text(leg.provider, 40)}`)
+  if (named && leg.initiator) parts.push(`proposed by ${text(leg.initiator, 40)}`)
+  const lines = [parts.join(' ')]
+  if (PLANNED(kind) && leg.plan != null) {
+    const plan = planLines(kind, leg.plan)
+    if (!plan) return null
+    lines.push(...plan.map((line) => `   ${line}`))
+  }
+  return lines
+}
+
+function describeOrders(canonical: Row): SignTerms | null {
+  const legs = canonical.legs
+  if (!Array.isArray(legs) || legs.length === 0 || legs.length > MAX_LEGS) return null
+  const rows = legs.filter(isRow)
+  if (rows.length !== legs.length) return null
+  const leg = rows[0]
+  if (rows.length === 1 && leg) {
+    const kind = text(leg.kind, 24) || 'order'
+    const worth = usd(leg.valueUsd)
+    const amount = worth ? `of about ${worth}` : `of ${raw(leg.amountRaw)} base units`
+    const lines = legLines(leg)
+    if (!lines) return null
+    return {
+      reason: `approve the ${kind} ${amount} on chain ${chain(leg.chainId)} shown before this`,
+      lines: ['Approve this order:', ...lines],
+    }
+  }
+  let total = 0
+  let priced = true
+  for (const row of rows) {
+    if (typeof row.valueUsd === 'number' && Number.isFinite(row.valueUsd)) total += row.valueUsd
+    else priced = false
+  }
+  const worth = priced ? `worth about ${usd(total)}` : 'some without a dollar price'
+  // Who proposed them, once when it is one source, on each leg otherwise.
+  const sources = new Set(
+    rows.map((row) => (typeof row.initiator === 'string' ? row.initiator : '')),
+  )
+  const [source] = sources.size === 1 ? [...sources] : []
+  const lines = [`Approve ${rows.length} orders, all at once (${worth}):`]
+  if (source) lines.push(`Proposed by: ${text(source, 40)}`)
+  const closes = rows.map((row) => when(row.expiresAt)).filter((at): at is string => !!at)
+  if (closes.length) lines.push(`Approval open until: ${closes.sort()[0]}`)
+  for (const [index, row] of rows.entries()) {
+    const leg = legLine(row, index, !source)
+    if (!leg) return null
+    lines.push(...leg)
+  }
+  return { reason: `approve the ${rows.length} orders shown before this, ${worth}`, lines }
+}
+
+/** `rows` of a standing canonical: each row a list of `[field, value]` pairs. */
+function standingRows(canonical: Row): Row[] | null {
+  const rows = canonical.rows
+  if (!Array.isArray(rows) || rows.length === 0) return null
+  const out: Row[] = []
+  for (const row of rows) {
+    if (!Array.isArray(row)) return null
+    const fields: Row = Object.create(null)
+    for (const pair of row) {
+      if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string') return null
+      fields[pair[0]] = pair[1]
+    }
+    out.push(fields)
+  }
+  return out
+}
+
+function triggerSize(row: Row): string {
+  const dollars = usd(row.amount_usd)
+  if (dollars) return dollars
+  const share = num(row.amount_pct)
+  if (share) return `${share}% of the holding`
+  return `${raw(row.amount_raw)} base units`
+}
+
+function triggerAt(row: Row): string {
+  const price = usd(row.price_usd)
+  if (price) return `at ${price}`
+  const trail = num(row.trail_pct)
+  return trail ? `trailing by ${trail}%` : 'at a price not shown'
+}
+
+/** Every term of a mandate row (`trading/integrity.py: MANDATE_TERMS`). */
+function mandateLines(m: Row): string[] {
+  const lines = [
+    `Recurring buy: ${text(m.mandate_id, 64) || '?'}${m.name ? ` "${text(m.name, 80)}"` : ''}`,
+    `Wallet: ${addr(m.wallet)}`,
+    `Chain: ${chain(m.chain_id)}`,
+    `Pay with: ${addr(m.token_in)}`,
+    `Buy: ${addr(m.token_out)}`,
+    `Each run: ${usd(m.usd_per_run) ?? '$?'}`,
+    `Total cap: ${usd(m.cap_usd) ?? 'NONE'}`,
+    `Run limit: ${num(m.runs_max) ?? 'none'}`,
+    `Every: ${every(m.every_seconds) ?? '?'}`,
+    `Only below a price of: ${usd(m.max_price_usd) ?? 'any price'}`,
+    `Slippage: ${pct(m.slippage_pct) ? `up to ${pct(m.slippage_pct)}` : 'not set'}`,
+    `First buy: ${m.start_now ? 'right away' : 'after one period'}`,
+  ]
+  if (m.initiator) lines.push(`Proposed by: ${text(m.initiator, 40)}`)
+  const until = when(m.expires_at)
+  if (until) lines.push(`Approval open until: ${until}`)
+  return lines
+}
+
+/** Every term of a trigger row (`TRIGGER_TERMS`). */
+function triggerLines(t: Row): string[] {
+  const lines = [
+    `Trigger: ${text(t.kind, 24) || '?'}${t.direction ? `, ${text(t.direction, 16)}` : ''}` +
+      ` (${text(t.trigger_id, 64) || '?'})${t.name ? ` "${text(t.name, 80)}"` : ''}`,
+    `Wallet: ${addr(t.wallet)}`,
+    `Chain: ${chain(t.chain_id)}`,
+    `Token: ${addr(t.token)}`,
+    `Against: ${addr(t.quote)}`,
+    `Fires: ${triggerAt(t)}`,
+    `Size: ${triggerSize(t)}`,
+    `Slippage: ${pct(t.slippage_pct) ? `up to ${pct(t.slippage_pct)}` : 'not set'}`,
+  ]
+  const until = when(t.valid_until)
+  lines.push(`Stands until: ${until ?? 'stopped'}`)
+  if (t.initiator) lines.push(`Proposed by: ${text(t.initiator, 40)}`)
+  return lines
+}
+
+function describeStanding(
+  kind: 'mandate' | 'trigger' | 'bracket',
+  canonical: Row,
+): SignTerms | null {
+  const rows = standingRows(canonical)
+  if (!rows) return null
+  if (kind === 'mandate') {
+    const m = rows[0]
+    if (canonical.kind !== 'mandate' || rows.length !== 1 || !m) return null
+    const each = usd(m.usd_per_run) ?? '$?'
+    const cap = usd(m.cap_usd)
+    return {
+      reason:
+        `approve the recurring buy of ${each} per run` +
+        (cap ? `, up to ${cap}` : ', with no total cap') +
+        ` on chain ${chain(m.chain_id)} shown before this`,
+      lines: ['Approve this recurring buy:', ...mandateLines(m)],
+    }
+  }
+  if (canonical.kind !== 'trigger') return null
+  if (kind === 'trigger') {
+    const t = rows[0]
+    if (rows.length !== 1 || !t) return null
+    return {
+      reason:
+        `approve the ${text(t.kind, 24) || 'price'} trigger ${triggerAt(t)} ` +
+        `for ${triggerSize(t)} on chain ${chain(t.chain_id)} shown before this`,
+      lines: ['Approve this trigger:', ...triggerLines(t)],
+    }
+  }
+  const [first, second] = rows
+  if (rows.length !== 2 || !first || !second) return null
+  return {
+    reason:
+      `approve the bracket ${triggerAt(first)} and ${triggerAt(second)}, ` +
+      `${triggerSize(first)} on chain ${chain(first.chain_id)} shown before this`,
+    lines: [
+      'Approve this bracket (whichever fires first stops the other):',
+      ...triggerLines(first),
+      '',
+      ...triggerLines(second),
+    ],
+  }
+}
+
+const PLAIN_KEY = /^[A-Za-z_][A-Za-z0-9_-]*$/
+
+/** One more key on a path. A key that is not a plain name is quoted, so it cannot pass for a path. */
+const under = (path: string, key: string): string => {
+  const name = PLAIN_KEY.test(key) ? key : `[${ascii(JSON.stringify(key))}]`
+  return path && PLAIN_KEY.test(key) ? `${path}.${name}` : `${path}${name}`
+}
+
+/** The leaves of a config value as `path = value` lines. `path` is already printable. */
+function flatten(value: unknown, path: string, out: string[]): void {
+  if (out.length > MAX_LINES) return
+  if (isRow(value)) {
+    const entries = Object.entries(value)
+    if (entries.length === 0) out.push(`${path || '(everything)'} = {}`)
+    for (const [key, item] of entries) flatten(item, under(path, key), out)
+    return
+  }
+  out.push(`${path || '(everything)'} = ${shown(value)}`)
+}
+
+const DEVICES_OFF =
+  'THIS TURNS OFF PAIRED DEVICES: the gateway token alone is then accepted from any machine.'
+
+const DEVICES_MODE = ['auth', 'devices', 'mode']
+
+/**
+ * Whether writing `value` at `segments` leaves `auth.devices.mode` anything
+ * but "required". `merge`: keys the value does not name stay as they are (a
+ * merge patch); otherwise the value replaces what was there, so a mode it
+ * does not carry is gone.
+ */
+function turnsDevicesOff(segments: string[], value: unknown, merge: boolean): boolean {
+  if (segments.length > DEVICES_MODE.length) return false
+  if (!segments.every((segment, index) => segment === DEVICES_MODE[index])) return false
+  let at = value
+  for (const key of DEVICES_MODE.slice(segments.length)) {
+    // The branch itself is replaced or removed.
+    if (!isRow(at)) return true
+    if (!Object.hasOwn(at, key)) return !merge
+    at = at[key]
+  }
+  return at !== 'required'
+}
+
+/**
+ * A config write, setting by setting, in every shape the gateway takes
+ * (`rpc_config.py`): `config.set` (path and value), `config.patch` (a merge
+ * `patch`, dot-path `patches`, or both), `config.apply` (the whole config).
+ * A device signs one to turn paired devices off (`config_commit.py`), so
+ * that is said in words of its own whichever shape carries it. Whatever
+ * else the params hold is listed too.
+ */
+function describeConfig(method: string, params: Row): SignTerms | null {
+  const lines: string[] = []
+  const used = new Set<string>()
+  let off = false
+  let head = 'Change these gateway settings:'
+  if (method === 'config.set') {
+    const path = typeof params.path === 'string' ? params.path : ''
+    if (!path || !Object.hasOwn(params, 'value')) return null
+    used.add('path').add('value')
+    flatten(params.value, text(path, 120), lines)
+    off = turnsDevicesOff(path.split('.'), params.value, false)
+  } else if (method === 'config.patch') {
+    const { patch, patches } = params
+    // As the gateway reads them: a missing or empty one is not there.
+    const merged = isRow(patch) && Object.keys(patch).length > 0 ? patch : null
+    const byPath = isRow(patches) && Object.keys(patches).length > 0 ? patches : null
+    if ((patch != null && !isRow(patch)) || (patches != null && !isRow(patches))) return null
+    if (!merged && !byPath) return null
+    used.add('patch').add('patches')
+    if (merged) {
+      flatten(merged, '', lines)
+      off = turnsDevicesOff([], merged, true)
+    }
+    for (const [path, value] of Object.entries(byPath ?? {})) {
+      flatten(value, text(path, 120) || '(everything)', lines)
+      off = off || turnsDevicesOff(path.split('.'), value, false)
+    }
+  } else if (method === 'config.apply') {
+    const config = params.config
+    if (!isRow(config)) return null
+    used.add('config')
+    flatten(config, '', lines)
+    off = turnsDevicesOff([], config, false)
+    head = 'REPLACE the whole gateway configuration with:'
+  } else {
+    return null
+  }
+  const settings = lines.length
+  lines.unshift(head)
+  const extra = Object.keys(params).filter((key) => !used.has(key))
+  if (extra.length) {
+    lines.push('Also in the request:')
+    for (const key of extra) lines.push(`${under('', key)} = ${shown(params[key])}`)
+  }
+  if (off) lines.push('', DEVICES_OFF)
+  if (lines.length > MAX_LINES) return null
+  return {
+    reason: off
+      ? 'turn OFF paired devices on your AgentOS gateway'
+      : `change ${settings} gateway setting${settings === 1 ? '' : 's'}, shown before this`,
+    lines,
+  }
+}
+
+const DCA_UPDATES: Readonly<Record<string, (value: unknown) => string | null>> = {
+  usdPerRun: (v) => (usd(v) ? `Each run: ${usd(v)}` : null),
+  capUsd: (v) => (usd(v) ? `Total cap: ${usd(v)}` : null),
+  runsMax: (v) => (v === 0 ? 'Run limit: REMOVED' : num(v) ? `Run limit: ${num(v)}` : null),
+  everySeconds: (v) => (every(v) ? `Every: ${every(v)}` : null),
+  maxPriceUsd: (v) =>
+    v === 0 ? 'Price guard: REMOVED (buys at any price)' : usd(v) ? `Only below: ${usd(v)}` : null,
+  name: (v) => (typeof v === 'string' ? `Name: "${text(v, 80)}"` : null),
+}
+
+/**
+ * A signed request that is not an approval, from its own params. Null for a
+ * method, or params, there are no words for here.
+ */
+function describeOther(method: string, params: Row): SignTerms | null {
+  const used = new Set<string>()
+  const id = (field: string): string => {
+    used.add(field)
+    return text(params[field], 80) || '?'
+  }
+  let terms: SignTerms | null
+  switch (method) {
+    case 'devices.pair.mint': {
+      used.add('label')
+      terms = {
+        reason: 'let one more device pair with your AgentOS gateway',
+        lines: [
+          'Give out a pairing code: whoever enters it becomes a paired device of this gateway.',
+          ...(params.label ? [`Name for the new device: "${text(params.label, 80)}"`] : []),
+        ],
+      }
+      break
+    }
+    case 'trading.dca.resume':
+      terms = {
+        reason: `resume the recurring buy ${id('mandateId')}`,
+        lines: [`Resume the recurring buy ${id('mandateId')}: it buys again on its schedule.`],
+      }
+      break
+    case 'trading.trigger.resume':
+      terms = {
+        reason: `resume the trigger ${id('triggerId')}`,
+        lines: [`Resume the trigger ${id('triggerId')}: it can fire again.`],
+      }
+      break
+    case 'trading.bracket.resume':
+      terms = {
+        reason: `resume the bracket ${id('bracketId')}`,
+        lines: [`Resume the bracket ${id('bracketId')}: it can fire again.`],
+      }
+      break
+    case 'trading.dca.update': {
+      const changes: string[] = []
+      for (const [key, say] of Object.entries(DCA_UPDATES)) {
+        if (params[key] === undefined || params[key] === null) continue
+        used.add(key)
+        const line = say(params[key])
+        if (!line) return null
+        changes.push(line)
+      }
+      if (changes.length === 0) return null
+      terms = {
+        reason: `change the terms of the recurring buy ${id('mandateId')}, shown before this`,
+        lines: [`Change the recurring buy ${id('mandateId')} to:`, ...changes],
+      }
+      break
+    }
+    case 'wallet.export': {
+      used.add('format')
+      const what = params.format === 'privateKey' ? 'PRIVATE KEY' : 'keystore'
+      used.add('address')
+      terms = {
+        reason: `export the ${what.toLowerCase()} of a wallet, shown before this`,
+        lines: [`Export the ${what} of wallet ${addr(params.address)}.`],
+      }
+      break
+    }
+    case 'wallet.exportBatch': {
+      // The gateway hands out the batch it made a moment ago, by its id; the
+      // request names no wallet.
+      const batch = id('batchId')
+      used.add('touchId')
+      terms = {
+        reason: 'export the private keys of the wallets just created',
+        lines: [
+          `Export the PRIVATE KEYS and recovery phrases of every wallet in the batch just created (${batch}).`,
+        ],
+      }
+      break
+    }
+    case 'config.set':
+    case 'config.patch':
+    case 'config.apply':
+      return describeConfig(method, params)
+    default:
+      return null
+  }
+  // Whatever else the request carries is signed too, so it is shown too.
+  const extra = Object.keys(params).filter((key) => !used.has(key))
+  if (extra.length) {
+    terms.lines.push('Also in the request:')
+    for (const key of extra) terms.lines.push(`${under('', key)} = ${shown(params[key])}`)
+  }
+  return terms
+}
+
+/**
+ * Whether an approval's canonical terms are those of `id`: one of the
+ * order's legs, the mandate, the trigger, or (a bracket is named by its
+ * legs, which carry its id as their group) both triggers' group.
+ */
+function names(approval: Approved, canonical: Row, id: unknown): boolean {
+  if (typeof id !== 'string' || !id) return false
+  if (approval === 'order') {
+    return Array.isArray(canonical.legs) && canonical.legs.some((l) => isRow(l) && l.orderId === id)
+  }
+  const rows = standingRows(canonical) ?? []
+  if (approval === 'mandate') return rows.some((row) => row.mandate_id === id)
+  if (approval === 'trigger') return rows.some((row) => row.trigger_id === id)
+  return rows.length > 0 && rows.every((row) => row.group_id === id)
+}
+
+/** Why a request is not described, and so not signed. */
+export type TermsRefusal = 'invalid' | 'mismatch' | 'unsupported'
+
+export type DescribedRequest = ({ ok: true } & SignTerms) | { ok: false; reason: TermsRefusal }
+
+/**
+ * The terms of one request, or why it has none.
+ *
+ * `params` are the signed params, parsed. `canonical` is an approval's
+ * canonical text, parsed, and only when the caller has checked that the
+ * text hashes to `params.approvalDigest`; null otherwise.
+ *
+ * `invalid`: the params carry a password or a key, which are never signed.
+ * `mismatch`: an approval with no checked text, or text that is not of the
+ * shape its method approves. `unsupported`: a method, or terms, there are
+ * no words for here.
+ */
+export function describeRequest(
+  method: string,
+  params: Record<string, unknown>,
+  canonical: Record<string, unknown> | null,
+): DescribedRequest {
+  cut = false
+  for (const name of SECRET_PARAM_NAMES) {
+    if (Object.hasOwn(params, name)) return { ok: false, reason: 'invalid' }
+  }
+  const approval = Object.hasOwn(APPROVALS, method) ? APPROVALS[method] : undefined
+  let terms: SignTerms | null
+  if (!approval) {
+    terms = describeOther(method, params)
+    if (!terms) return { ok: false, reason: 'unsupported' }
+  } else {
+    // An approval is its subject, the digest of the terms, and nothing else:
+    // a param nobody is shown is not signed.
+    const idField = APPROVAL_ID[approval]
+    const known = new Set([idField, 'approvalDigest', 'wait'])
+    if (Object.keys(params).some((key) => !known.has(key))) {
+      return { ok: false, reason: 'unsupported' }
+    }
+    if (!canonical) return { ok: false, reason: 'mismatch' }
+    // The terms read back are those of the thing being approved, not of another.
+    if (!names(approval, canonical, params[idField])) return { ok: false, reason: 'mismatch' }
+    terms = approval === 'order' ? describeOrders(canonical) : describeStanding(approval, canonical)
+    // Terms that cannot be read are not approved blind.
+    if (!terms) return { ok: false, reason: cut ? 'unsupported' : 'mismatch' }
+  }
+  if (cut || terms.lines.length > MAX_LINES) return { ok: false, reason: 'unsupported' }
+  return { ok: true, reason: terms.reason, lines: terms.lines }
+}

@@ -484,14 +484,20 @@ your yes.
    (or that there is none), the period and the price guard; a trigger or a
    bracket shows wallet, tokens, the price and the size of each side.
    Addresses are shown whole, never shortened, and without symbols: the
-   gateway signs addresses, not names. A bridge or liquidity order also shows
-   its plan as the gateway stored it. Cancel is the default button.
+   gateway signs addresses, not names. A bridge says in words the chain and
+   token the money arrives as, the least that arrives, and through which
+   bridge; a liquidity order shows its plan as the gateway stored it, whole.
+   A config write lists every setting it changes, in either shape the
+   gateway takes, and says so in capitals when it turns paired devices off.
+   Cancel is the default button.
 2. Then Touch ID, with a one-sentence summary.
 
 If the terms changed on the gateway after the card was drawn, nothing is
-signed. A request the app has no words for (a method it does not know, more
-than 40 legs, terms too long to show whole) is refused rather than signed
-blind. On a Mac with no usable sensor (no Touch ID, or a laptop closed on a
+signed. Nothing is shown shortened except an order's free-text note: a
+request the app has no words for (a method it does not know, more than 8
+legs or 30 lines, a term or a plan too long to show whole, a bridge plan
+with a field the app does not know, an approval that carries anything
+besides its subject and the digest) is refused rather than signed blind. On a Mac with no usable sensor (no Touch ID, or a laptop closed on a
 desk) the dialog is the whole confirmation and is still required for every
 request; only the connection itself is made there without asking. The app
 signs requests only for the gateway address it last connected to as a paired

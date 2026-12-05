@@ -76,12 +76,19 @@ function terms(request: SignRequestInput): { reason: string; lines: string[] } {
   return { reason: described.reason, lines: described.lines }
 }
 
-const orders = (legs: unknown[]) =>
-  terms(approval('trading.orders.approve', JSON.stringify({ v: 1, legs }), { orderId: 'o1' }))
+/** An approval of `legs`, asked for by the first leg's id (given one when it has none). */
+const ordersRequest = (given: unknown[]) => {
+  const legs = given.map((leg, i) =>
+    leg && typeof leg === 'object' ? { orderId: `o${i + 1}`, ...leg } : leg,
+  )
+  const orderId = (legs[0] as { orderId?: string } | undefined)?.orderId ?? 'o1'
+  return approval('trading.orders.approve', JSON.stringify({ v: 1, legs }), { orderId })
+}
+const orders = (legs: unknown[]) => terms(ordersRequest(legs))
 
 describe('describeSignRequest', () => {
   it('spells out every term of an order from the text its digest hashes', () => {
-    const { reason, lines } = terms(approval('trading.orders.approve', ORDER, { orderId: 'o1' }))
+    const { reason, lines } = terms(approval('trading.orders.approve', ORDER, { orderId: 'ord_1' }))
     expect(reason).toBe('approve the swap of about $25 on chain 8453 shown before this')
     expect(lines).toEqual([
       'Approve this order:',
@@ -124,13 +131,91 @@ describe('describeSignRequest', () => {
     expect(own.lines.join('\n')).not.toContain('ANOTHER ADDRESS')
   })
 
-  it('names the spender of a revoke and shows the plan of a bridge', () => {
+  it('names the spender of a revoke', () => {
     const revoke = orders([
       { kind: 'revoke', chainId: 1, wallet: WALLET, tokenIn: USDC, recipient: OTHER },
     ])
     expect(revoke.lines).toContain(`Spender losing its allowance: ${OTHER}`)
-    const bridge = orders([{ ...SWAP, kind: 'bridge', plan: { toChainId: 10, to: OTHER } }])
-    expect(bridge.lines).toContain(`Plan: {"toChainId":10,"to":"${OTHER}"}`)
+  })
+
+  const BRIDGE_PLAN = {
+    kind: 'bridge',
+    via: 'agentos',
+    source: 'relay',
+    route: {
+      asset: 'USD',
+      originChainId: 8453,
+      destinationChainId: 4663,
+      tokenIn: { address: USDC, symbol: 'USDC', decimals: 6 },
+      tokenOut: { address: OTHER, symbol: 'USDG', decimals: 6 },
+    },
+    amountRaw: '25000000',
+    quote: { routes: ['x'.repeat(4000)] },
+    approved: { source: 'relay', expectedOutRaw: '24900000', minOutRaw: '24650000' },
+    execution: {},
+    fill: { status: null },
+  }
+
+  it('says where a bridge arrives in words, however long its plan', () => {
+    const bridge = orders([{ ...SWAP, kind: 'bridge', plan: BRIDGE_PLAN }])
+    expect(bridge.lines).toEqual(
+      expect.arrayContaining([
+        'Arrives on chain: 4663',
+        `Arrives as: ${OTHER}`,
+        'Arrives at least: 24650000 base units (expected 24900000)',
+        'Bridge: relay via agentos',
+      ]),
+    )
+    // In a batch the bridge leg carries the same lines under its own.
+    const batch = orders([SWAP, { ...SWAP, orderId: 'ord_2', kind: 'bridge', plan: BRIDGE_PLAN }])
+    expect(batch.lines).toContain('   Arrives on chain: 4663')
+    expect(batch.lines).toContain(`   Arrives as: ${OTHER}`)
+  })
+
+  it('does not approve a plan it cannot show whole', () => {
+    const refused = (leg: unknown, more: unknown[] = []) =>
+      describeSignRequest(ordersRequest([...more, leg]))
+    // A bridge plan with a field nobody reads here, or not of a bridge's shape.
+    for (const plan of [
+      { ...BRIDGE_PLAN, lastField: 'HIDDEN-RECIPIENT' },
+      { ...BRIDGE_PLAN, route: { ...BRIDGE_PLAN.route, recipient: OTHER } },
+      { toChainId: 10, to: OTHER },
+    ]) {
+      const leg = { ...SWAP, kind: 'bridge', plan }
+      expect(refused(leg)).toEqual({ ok: false, reason: 'unsupported' })
+      expect(refused({ ...leg, orderId: 'ord_2' }, [SWAP])).toEqual({
+        ok: false,
+        reason: 'unsupported',
+      })
+    }
+    // Any other plan is printed as it is, and refused when that does not fit.
+    const lp = { ...SWAP, kind: 'lp_add', plan: { tokenId: '7', lastField: 'x' } }
+    expect(orders([lp]).lines).toContain('Plan: {"tokenId":"7","lastField":"x"}')
+    expect(refused({ ...lp, plan: { pad: 'p'.repeat(1700), lastField: 'x' } })).toEqual({
+      ok: false,
+      reason: 'unsupported',
+    })
+    // A note is not a term: it is the one thing shown shortened.
+    const noted = orders([{ ...SWAP, note: 'n'.repeat(500) }])
+    expect(noted.lines.find((line) => line.startsWith('Note: '))).toContain('(260 more)')
+  })
+
+  it('approves only its subject and the digest: no param nobody is shown', () => {
+    const good = approval('trading.orders.approve', ORDER, { orderId: 'ord_1' })
+    const extra = input({
+      method: 'trading.orders.approve',
+      canonical: ORDER,
+      params: { orderId: 'ord_1', approvalDigest: sha(ORDER), somethingElse: true },
+    })
+    expect(describeSignRequest(good).ok).toBe(true)
+    expect(describeSignRequest(extra)).toEqual({ ok: false, reason: 'unsupported' })
+    // Terms of another order than the one asked about are not shown as its own.
+    expect(
+      describeSignRequest(approval('trading.orders.approve', ORDER, { orderId: 'ord_2' })),
+    ).toEqual({ ok: false, reason: 'mismatch' })
+    expect(
+      describeSignRequest(approval('trading.dca.approve', MANDATE, { mandateId: 'dca_2' })),
+    ).toEqual({ ok: false, reason: 'mismatch' })
   })
 
   it('lists every leg of a batch, each with its wallet, chain and recipient', () => {
@@ -154,22 +239,30 @@ describe('describeSignRequest', () => {
     expect(mixed.reason).toBe('approve the 2 orders shown before this, some without a dollar price')
     expect(mixed.lines[2]).toBe(
       `2. swap 25000000 of ${USDC} for ${WETH} from ${WALLET} on chain 8453 (not priced) ` +
-        'slippage 0.5%, at least 9900000000000000',
+        'slippage 0.5%, at least 9900000000000000 through uniswap proposed by agent',
     )
+    // One source for every leg is said once, above them, with the earliest close.
+    const agent = orders([SWAP, { ...SWAP, orderId: 'ord_2', expiresAt: 1_800_000_000 }])
+    expect(agent.lines.slice(0, 3)).toEqual([
+      'Approve 2 orders, all at once (worth about $50):',
+      'Proposed by: agent',
+      'Approval open until: 2027-01-15T08:00:00Z',
+    ])
+    expect(agent.lines[3]).not.toContain('proposed by')
   })
 
   it('does not approve a batch too long to show, or legs that are not legs', () => {
     const refused = (legs: unknown[]) =>
       describeSignRequest(
-        approval('trading.orders.approve', JSON.stringify({ v: 1, legs }), { orderId: 'o1' }),
+        approval('trading.orders.approve', JSON.stringify({ v: 1, legs }), { orderId: 'ord_1' }),
       )
-    expect(refused(Array.from({ length: 41 }, () => SWAP))).toEqual({
+    expect(refused(Array.from({ length: 9 }, () => SWAP))).toEqual({
       ok: false,
       reason: 'mismatch',
     })
     expect(refused([])).toEqual({ ok: false, reason: 'mismatch' })
     expect(refused([SWAP, 'x'])).toEqual({ ok: false, reason: 'mismatch' })
-    expect(orders(Array.from({ length: 40 }, () => SWAP)).lines).toHaveLength(41)
+    expect(orders(Array.from({ length: 8 }, () => SWAP)).lines).toHaveLength(10)
   })
 
   it('spells out a recurring buy: wallet, tokens, cap, period, first buy', () => {
@@ -211,9 +304,10 @@ describe('describeSignRequest', () => {
       ['price_usd', price],
       ['amount_pct', 50],
       ['slippage_pct', 1],
+      ['group_id', 'b1'],
     ]
     const trigger = JSON.stringify({ v: 1, kind: 'trigger', rows: [row('stop_loss', 1800)] })
-    const one = terms(approval('trading.trigger.approve', trigger, { triggerId: 't1' }))
+    const one = terms(approval('trading.trigger.approve', trigger, { triggerId: 't_stop_loss' }))
     expect(one.reason).toBe(
       'approve the stop_loss trigger at $1,800 for 50% of the holding on chain 8453 shown before this',
     )
@@ -350,6 +444,61 @@ describe('describeSignRequest', () => {
     )
   })
 
+  it('reads a config patch in both shapes the gateway takes, and everything else in it', () => {
+    const config = (params: unknown) => terms(input({ method: 'config.patch', params }))
+    // Dot paths, alone or beside an empty merge patch: shown, and warned of.
+    for (const params of [
+      { patches: { 'auth.devices.mode': 'off' } },
+      { patch: {}, patches: { 'auth.devices.mode': 'off' } },
+    ]) {
+      const off = config(params)
+      expect(off.reason).toBe('turn OFF paired devices on your AgentOS gateway')
+      expect(off.lines).toEqual([
+        'Change these gateway settings:',
+        'auth.devices.mode = "off"',
+        '',
+        expect.stringContaining('THIS TURNS OFF PAIRED DEVICES'),
+      ])
+    }
+    for (const patches of [
+      { auth: null },
+      { 'auth.devices': { enabled: true } },
+      { 'auth.devices': null },
+    ]) {
+      expect(config({ patches }).lines.at(-1)).toContain('THIS TURNS OFF PAIRED DEVICES')
+    }
+    const both = config({ patch: { gateway: { port: 1 } }, patches: { 'skills.filter': true } })
+    expect(both.reason).toBe('change 2 gateway settings, shown before this')
+    expect(both.lines).toEqual([
+      'Change these gateway settings:',
+      'gateway.port = 1',
+      'skills.filter = true',
+    ])
+    expect(config({ patches: { 'auth.devices.mode': 'required' } }).lines.join()).not.toContain(
+      'TURNS OFF',
+    )
+    // A key that is itself dotted is not printed like a path to the same place.
+    expect(config({ patch: { 'a.b': 1 } }).lines[1]).toBe('["a.b"] = 1')
+    expect(config({ patch: { a: { b: 1 } } }).lines[1]).toBe('a.b = 1')
+    // Whatever else the params hold is signed too, so it is listed too.
+    expect(config({ patch: { a: 1 }, baseHash: 'h1' }).lines).toEqual([
+      'Change these gateway settings:',
+      'a = 1',
+      'Also in the request:',
+      'baseHash = "h1"',
+    ])
+    expect(
+      terms(input({ method: 'config.set', params: { path: 'a', value: 1, also: 2 } })).lines,
+    ).toContain('also = 2')
+    // Nothing to change, or a shape the gateway does not take: not signed.
+    for (const params of [{ patch: {} }, { patches: {} }, {}, { patch: [1] }, { patches: 'x' }]) {
+      expect(describeSignRequest(input({ method: 'config.patch', params }))).toEqual({
+        ok: false,
+        reason: 'unsupported',
+      })
+    }
+  })
+
   it('does not put the key to a method it has no words for', () => {
     for (const method of ['trading.orders.cancel', 'devices.revoke', 'sessions.reset']) {
       expect(describeSignRequest(input({ method, params: { id: 'x' } }))).toEqual({
@@ -380,8 +529,21 @@ describe('describeSignRequest', () => {
 
   it('keeps what it shows to printable text, and the sheet to the length macOS shows', () => {
     const says = terms(input({ method: 'trading.dca.resume', params: { mandateId: 'dca\n‮_1' } }))
-    expect(says.reason).toBe('resume the recurring buy dca??_1')
-    expect(says.lines).toEqual(['Resume the recurring buy dca??_1: it buys again on its schedule.'])
+    expect(says.reason).toBe('resume the recurring buy dca\\u000a\\u202e_1')
+    expect(says.lines).toEqual([
+      'Resume the recurring buy dca\\u000a\\u202e_1: it buys again on its schedule.',
+    ])
+    // A term too long to show whole is not shown shortened: the request is not signed.
+    expect(
+      describeSignRequest(
+        input({ method: 'trading.dca.resume', params: { mandateId: 'x'.repeat(81) } }),
+      ),
+    ).toEqual({ ok: false, reason: 'unsupported' })
+    expect(
+      describeSignRequest(
+        input({ method: 'config.set', params: { path: 'agents.x', value: 'v'.repeat(337) } }),
+      ),
+    ).toEqual({ ok: false, reason: 'unsupported' })
     const long = terms(
       input({ method: 'trading.dca.resume', params: { mandateId: 'x'.repeat(79) } }),
     )
