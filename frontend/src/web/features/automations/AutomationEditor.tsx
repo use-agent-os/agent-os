@@ -14,6 +14,8 @@ import { useId, useMemo, useState, type ReactNode } from 'react'
 import { t } from '@/i18n'
 import '@/i18n/en/webPagesWork'
 import type { Gate } from '@/lib/disabled-reason'
+import type { PermissionChoice } from '@/services/approval-monitor'
+import { permissionChoiceOptions, permissionModeDesc } from '@/views/approvals/logic'
 import {
   buildDelivery,
   buildSavePayload,
@@ -319,6 +321,7 @@ export function AutomationEditor({
     script: useId(),
     args: useId(),
     workdir: useId(),
+    permissionMode: useId(),
     wake: useId(),
     delivery: useId(),
     channel: useId(),
@@ -528,7 +531,16 @@ export function AutomationEditor({
               <Select
                 aria-labelledby={ids.section}
                 value={form.payloadKind}
-                onChange={(e) => set('payloadKind', e.target.value as PayloadKind)}
+                onChange={(e) => {
+                  const payloadKind = e.target.value as PayloadKind
+                  // Only an agent turn has a permission mode; the field is
+                  // hidden for the other kinds, so its value goes with it.
+                  setForm((f) => ({
+                    ...f,
+                    payloadKind,
+                    permissionMode: payloadKind === 'agent_turn' ? f.permissionMode : 'default',
+                  }))
+                }}
               >
                 {payloadKinds().map((o) => (
                   <option key={o.value} value={o.value}>
@@ -668,20 +680,43 @@ export function AutomationEditor({
               ) : null}
 
               {form.payloadKind === 'agent_turn' ? (
-                <div className="anim-fade-in flex flex-col gap-1.5 rounded-card border border-danger/30 bg-danger/10 px-3 py-2.5">
-                  <label className="flex items-center gap-2 font-medium">
-                    <input
-                      type="checkbox"
-                      className="am-check"
-                      checked={form.elevated}
-                      onChange={(e) => set('elevated', e.target.checked)}
-                      {...invalidProps('elevated')}
-                    />
-                    {t('webPagesWork.fieldElevated')}
-                  </label>
-                  <p className="text-small">{t('webPagesWork.elevatedWarning')}</p>
-                  {errorFor('elevated') ? (
-                    <FieldError id={ids.error} text={errorFor('elevated')!} />
+                <div className="anim-fade-in flex flex-col gap-2">
+                  <Field
+                    id={ids.permissionMode}
+                    label={t('webPagesWork.fieldPermissionMode')}
+                    error={errorFor('permissionMode')}
+                    errorId={ids.error}
+                    hint={
+                      form.permissionMode === 'default'
+                        ? t('webPagesWork.permissionModeDefaultHint')
+                        : `${permissionModeDesc(form.permissionMode)} ${t('webPagesWork.permissionModeUnattended')}`
+                    }
+                  >
+                    <Select
+                      id={ids.permissionMode}
+                      value={form.permissionMode}
+                      onChange={(e) => set('permissionMode', e.target.value as PermissionChoice)}
+                      {...invalidProps('permissionMode')}
+                    >
+                      {permissionChoiceOptions().map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                  {form.permissionMode === 'bypass' ? (
+                    <p
+                      role="alert"
+                      className="anim-fade-in flex items-start gap-2 rounded-card border border-danger/30 bg-danger/10 px-3 py-2.5 text-small"
+                    >
+                      <ShieldAlert
+                        className="mt-px size-4 shrink-0 text-danger"
+                        aria-hidden
+                        data-status-icon
+                      />
+                      {t('webPagesWork.permissionModeBypassUnattended')}
+                    </p>
                   ) : null}
                 </div>
               ) : null}
@@ -901,7 +936,7 @@ export function AutomationEditor({
   )
 }
 
-type InvalidField = 'name' | 'every' | 'at' | 'targetKey' | 'script' | 'elevated'
+type InvalidField = 'name' | 'every' | 'at' | 'targetKey' | 'script' | 'permissionMode'
 
 /**
  * Which field a buildSavePayload error is about, or null for a form-level one
@@ -920,7 +955,7 @@ function fieldOfError(form: CronForm): InvalidField | null {
     if (!Number.isInteger(seconds) || seconds < 1) return 'every'
   }
   if (form.scheduleKind === 'at' && !form.at.trim()) return 'at'
-  if (form.elevated && kind !== 'agent_turn') return 'elevated'
+  if (form.permissionMode !== 'default' && kind !== 'agent_turn') return 'permissionMode'
   if (!buildDelivery(form).ok) return null
   if (form.sessionTarget === 'current' || form.sessionTarget === 'session') return 'targetKey'
   return null

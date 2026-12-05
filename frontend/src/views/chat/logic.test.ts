@@ -24,7 +24,6 @@ import {
   PAGE_DUMP_CHARS,
   messageTranscriptId,
   normalizeOutgoingComposerPayload,
-  effectiveElevatedMode,
   findSessionUsage,
   normalizeSessionUsage,
   normalizeSlashCommand,
@@ -852,22 +851,6 @@ describe('classifySessionKey', () => {
 describe('ACTIVE_SESSION_STORAGE_KEY', () => {
   it('is the legacy key so a returning tab reopens the same session', () => {
     expect(ACTIVE_SESSION_STORAGE_KEY).toBe('agentos_active_session')
-  })
-})
-
-// (_effectiveElevatedMode) — the session override wins,
-// else the global default; the winner is normalized to on/bypass/full/''.
-describe('effectiveElevatedMode', () => {
-  it('prefers the session override over the global default', () => {
-    expect(effectiveElevatedMode('bypass', 'on')).toBe('bypass')
-  })
-  it('falls back to the global default when there is no session override', () => {
-    expect(effectiveElevatedMode('', 'full')).toBe('full')
-  })
-  it('normalizes an unknown mode to the empty string', () => {
-    expect(effectiveElevatedMode('nonsense', '')).toBe('')
-    expect(effectiveElevatedMode('', 'garbage')).toBe('')
-    expect(effectiveElevatedMode('', '')).toBe('')
   })
 })
 

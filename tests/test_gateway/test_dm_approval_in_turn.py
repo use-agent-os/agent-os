@@ -4,8 +4,9 @@ The engine's tool batch (``ToolBatchExecutor``) waits for a pending approval ins
 turn and runs the call the moment it is answered. These tests drive that: a real
 ``TaskRuntime``, session store, approval queue, ``exec_command`` tool and the engine's
 own tool batch, with the real adapters (only their HTTP calls are faked). The model's
-part is scripted: "delete <file>" asks for ``rm <file>``, and the turn's reply says how
-the call ended.
+part is scripted: "delete <file>" asks for ``rm <file>`` (on the warnlist) and
+"rename <file>" for ``mv <file> <file>.bak`` (an ordinary command), and the turn's reply
+says how the call ended.
 
 The prompt must reach the chat while the turn waits, once; a press must let that same
 turn go on without starting another; and a press counts only in the chat the prompt
@@ -128,10 +129,12 @@ class _EngineModel:
         ctx.task_id = run.task_id
         statuses: list[str] = []
         self.turns.append((run.message, statuses))
-        target = run.message.strip().removeprefix("delete ").strip()
-        if not run.message.strip().startswith("delete ") or not target:
+        verb, _, target = run.message.strip().partition(" ")
+        target = target.strip()
+        if verb not in ("delete", "rename") or not target:
             await self.manager.append_message(run.session_key, role="assistant", content="OK.")
             return
+        command = f"rm {target}" if verb == "delete" else f"mv {target} {target}.bak"
         loop = asyncio.get_running_loop()
 
         async def _project(result: Any, **_: Any) -> Any:
@@ -158,7 +161,7 @@ class _EngineModel:
         call = ToolCall(
             tool_use_id=f"call-{len(self.turns)}",
             tool_name="exec_command",
-            arguments={"command": f"rm {target}"},
+            arguments={"command": command},
         )
         async for event in batch.run([call]):
             if isinstance(event, ToolResultEvent):
@@ -365,9 +368,11 @@ async def test_deny_keeps_the_file_and_the_same_turn_says_so(
         await _stop(gw)
 
 
-async def test_allow_for_this_session_runs_it_and_the_next_command_does_not_ask(
+async def test_allow_for_this_session_runs_it_then_ordinary_commands_do_not_ask(
     storage: SessionStorage, tmp_path: Path
 ) -> None:
+    """The button sets the session to Auto: ordinary commands stop asking, and a
+    command on the warnlist (``rm``) still asks, as Auto does everywhere."""
     gw = await _gateway(storage, tmp_path, _Telegram(), prefix="tg")
     channel = gw.channel
     try:
@@ -383,12 +388,26 @@ async def test_allow_for_this_session_runs_it_and_the_next_command_does_not_ask(
         assert not (gw.workspace / "a.txt").exists()
         assert chat_permissions.session_mode(DM_KEY) == "bypass"
 
-        channel.enqueue(channel.parse_incoming(_update(OWNER, "delete b.txt", 2)))
+        channel.enqueue(channel.parse_incoming(_update(OWNER, "rename b.txt", 2)))
         await _settled(gw, turns=2)
         assert not (gw.workspace / "b.txt").exists()
-        assert gw.model.turns[1] == ("delete b.txt", ["ran"])
+        assert (gw.workspace / "b.txt.bak").exists()
+        assert gw.model.turns[1] == ("rename b.txt", ["ran"])
         assert gw.model.waits == 1
         assert len(channel.buttons()) == 1  # the second command asked nothing
+
+        # Auto still asks before a warned command; nothing runs until it is answered.
+        channel.enqueue(channel.parse_incoming(_update(OWNER, "delete b.txt.bak", 3)))
+        await _until(lambda: len(channel.buttons()) == 2, "the prompt for the warned command")
+        await _until(lambda: gw.model.waits == 2, "the turn to wait for the approval")
+        assert (gw.workspace / "b.txt.bak").exists()
+        await channel._handle_telegram_callback(_press(channel.buttons()[1], "deny"))
+        await _settled(gw, turns=3)
+        assert gw.model.turns[2] == (
+            "delete b.txt.bak",
+            ["approval_required", "approval_denied"],
+        )
+        assert (gw.workspace / "b.txt.bak").exists()
     finally:
         await _stop(gw)
 

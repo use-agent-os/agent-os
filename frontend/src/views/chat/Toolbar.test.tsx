@@ -1,4 +1,4 @@
-import { fireEvent, render as rtlRender, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render as rtlRender, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { toast } from 'sonner'
@@ -45,7 +45,7 @@ function render(ui: React.ReactElement) {
 function configWith(overrides: Record<string, unknown> = {}) {
   return {
     agentos_router: { enabled: false, rollout_phase: 'observe' },
-    permissions: { default_mode: '' },
+    permissions: { mode: null },
     ...overrides,
   }
 }
@@ -59,7 +59,10 @@ function rpcRouter(config: Record<string, unknown>, usage: unknown = { sessions:
   })
 }
 
-function fetchOk(body: unknown = { mode: 'bypass', resolvedPending: 0 }, status = 200) {
+function fetchOk(
+  body: unknown = { mode: 'bypass', permissionMode: 'auto', resolvedPending: 0 },
+  status = 200,
+) {
   return vi.fn().mockResolvedValue({
     ok: status >= 200 && status < 300,
     status,
@@ -84,21 +87,25 @@ describe('Toolbar', () => {
     vi.restoreAllMocks()
   })
 
-  it('renders the elevated pill neutral by default', async () => {
+  it('offers Default, Ask, Auto and Bypass permissions, with Default chosen', async () => {
     render(<Toolbar sessionKey={SESSION} />)
-    expect(await screen.findByRole('button', { name: /approval prompts/i })).toBeInTheDocument()
+    // The setting is unset in this config, so Default follows Auto.
+    expect(await screen.findByRole('radio', { name: 'Default (Auto)' })).toBeChecked()
+    expect(screen.getAllByRole('radio').map((pill) => pill.textContent)).toEqual([
+      'Default (Auto)',
+      'Ask',
+      'Auto',
+      'Bypass permissions',
+    ])
   })
 
-  it('enabling bypass confirms, POSTs /api/elevated-mode, and persists storage version 2', async () => {
+  it('picking Ask POSTs permissionMode to /api/elevated-mode without a confirm', async () => {
     sessionStorage.setItem('agentos.wsToken', 'session-token')
-    const fetchSpy = fetchOk()
+    const fetchSpy = fetchOk({ mode: 'on', permissionMode: 'ask', resolvedPending: 0 })
     vi.stubGlobal('fetch', fetchSpy)
     render(<Toolbar sessionKey={SESSION} />)
 
-    // Click the pill -> a destructive confirm appears.
-    fireEvent.click(await screen.findByRole('button', { name: /approval prompts/i }))
-    const confirm = await screen.findByRole('button', { name: /enable bypass/i })
-    fireEvent.click(confirm)
+    fireEvent.click(await screen.findByRole('radio', { name: 'Ask' }))
 
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith(
@@ -113,55 +120,116 @@ describe('Toolbar', () => {
         }),
       )
     })
-    // The POST body carries the session key + the bypass mode.
+    // The body carries the public name only: never a legacy `mode` token.
     const body = JSON.parse((fetchSpy.mock.calls[0]![1] as RequestInit).body as string)
-    expect(body).toMatchObject({ sessionKey: SESSION, mode: 'bypass' })
-    // Shared storage is written under version 2.
-    expect(localStorage.getItem(ELEVATED_MODE_KEY)).toBe('bypass')
-    expect(localStorage.getItem(ELEVATED_MODE_VERSION_KEY)).toBe('2')
-    // The pill reflects the active session override.
-    expect(await screen.findByRole('button', { name: /session bypass/i })).toHaveClass('is-active')
+    expect(body).toEqual({ sessionKey: SESSION, permissionMode: 'ask' })
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(await screen.findByRole('radio', { name: 'Ask' })).toBeChecked()
+    expect(vi.mocked(toast.info)).toHaveBeenCalledWith('Permission mode: Ask', expect.anything())
   })
 
-  it('clearing an active session override POSTs mode=off and removes storage', async () => {
-    // Seed an active bypass into the shared store + storage.
-    useApprovals.setState({ elevatedMode: 'bypass' })
-    localStorage.setItem(ELEVATED_MODE_KEY, 'bypass')
-    localStorage.setItem(ELEVATED_MODE_VERSION_KEY, '2')
-    const fetchSpy = fetchOk({ mode: 'off', resolvedPending: 0 })
+  it('picking Auto sends permissionMode "auto", not the legacy token of the same meaning', async () => {
+    const fetchSpy = fetchOk({ mode: 'bypass', permissionMode: 'auto', resolvedPending: 0 })
     vi.stubGlobal('fetch', fetchSpy)
     render(<Toolbar sessionKey={SESSION} />)
 
-    // No confirm on clear: clicking an active pill clears it.
-    fireEvent.click(await screen.findByRole('button', { name: /session bypass/i }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'Auto' }))
+
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalled())
+    const body = JSON.parse((fetchSpy.mock.calls[0]![1] as RequestInit).body as string)
+    expect(body).toEqual({ sessionKey: SESSION, permissionMode: 'auto' })
+  })
+
+  it('Bypass permissions is confirmed with a warning before it is sent', async () => {
+    const fetchSpy = fetchOk({ mode: 'full', permissionMode: 'bypass', resolvedPending: 0 })
+    vi.stubGlobal('fetch', fetchSpy)
+    render(<Toolbar sessionKey={SESSION} />)
+
+    fireEvent.click(await screen.findByRole('radio', { name: 'Bypass permissions' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog).toHaveTextContent(/delete files, run any command/)
+    expect(fetchSpy).not.toHaveBeenCalled()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Bypass permissions' }))
+
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalled())
+    const body = JSON.parse((fetchSpy.mock.calls[0]![1] as RequestInit).body as string)
+    expect(body).toEqual({ sessionKey: SESSION, permissionMode: 'bypass' })
+    // Stored as the token Bypass permissions travels as, under version 2.
+    expect(localStorage.getItem(ELEVATED_MODE_KEY)).toBe('full')
+    expect(localStorage.getItem(ELEVATED_MODE_VERSION_KEY)).toBe('2')
+    const pill = await screen.findByRole('radio', { name: 'Bypass permissions' })
+    expect(pill).toBeChecked()
+    expect(pill).toHaveClass('is-active')
+    expect(vi.mocked(toast.warning)).toHaveBeenCalledWith(
+      'Permission mode: Bypass permissions',
+      expect.anything(),
+    )
+  })
+
+  it('cancelling the Bypass permissions confirm changes nothing', async () => {
+    const fetchSpy = fetchOk()
+    vi.stubGlobal('fetch', fetchSpy)
+    render(<Toolbar sessionKey={SESSION} />)
+
+    fireEvent.click(await screen.findByRole('radio', { name: 'Bypass permissions' }))
+    fireEvent.click(await screen.findByRole('button', { name: /cancel/i }))
+
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(localStorage.getItem(ELEVATED_MODE_KEY)).toBeNull()
+    expect(screen.getByRole('radio', { name: 'Default (Auto)' })).toBeChecked()
+  })
+
+  it('going back to Default POSTs permissionMode "default" and removes storage', async () => {
+    // Seed an active Auto (stored as the token `bypass`) into the shared store.
+    useApprovals.setState({ elevatedMode: 'bypass' })
+    localStorage.setItem(ELEVATED_MODE_KEY, 'bypass')
+    localStorage.setItem(ELEVATED_MODE_VERSION_KEY, '2')
+    const fetchSpy = fetchOk({ mode: 'off', permissionMode: 'default', resolvedPending: 0 })
+    vi.stubGlobal('fetch', fetchSpy)
+    render(<Toolbar sessionKey={SESSION} />)
+
+    // The stored token `bypass` shows as Auto, never as Bypass permissions.
+    expect(await screen.findByRole('radio', { name: 'Auto' })).toBeChecked()
+    fireEvent.click(screen.getByRole('radio', { name: /^Default/ }))
 
     await waitFor(() => {
       const body = JSON.parse((fetchSpy.mock.calls[0]![1] as RequestInit).body as string)
-      expect(body).toMatchObject({ sessionKey: SESSION, mode: 'off' })
+      expect(body).toEqual({ sessionKey: SESSION, permissionMode: 'default' })
     })
     expect(localStorage.getItem(ELEVATED_MODE_KEY)).toBeNull()
-    expect(await screen.findByRole('button', { name: /approval prompts/i })).toBeInTheDocument()
+    expect(await screen.findByRole('radio', { name: /^Default/ })).toBeChecked()
   })
 
-  it('latches "Bypass N/A" and clears storage when the POST returns 403', async () => {
+  it('latches the pills disabled and clears storage when the POST returns 403', async () => {
     const fetchSpy = fetchOk({ error: 'control connection required' }, 403)
     vi.stubGlobal('fetch', fetchSpy)
     render(<Toolbar sessionKey={SESSION} />)
 
-    fireEvent.click(await screen.findByRole('button', { name: /approval prompts/i }))
-    fireEvent.click(await screen.findByRole('button', { name: /enable bypass/i }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'Ask' }))
 
-    expect(await screen.findByRole('button', { name: /bypass n\/a/i })).toHaveAttribute(
-      'aria-disabled',
-      'true',
+    await waitFor(() =>
+      expect(screen.getByRole('radio', { name: 'Ask' })).toHaveAttribute('aria-disabled', 'true'),
     )
     expect(localStorage.getItem(ELEVATED_MODE_KEY)).toBeNull()
+    expect(screen.getByRole('radio', { name: /^Default/ })).toBeChecked()
+    // A latched control sends nothing more.
+    fireEvent.click(screen.getByRole('radio', { name: 'Auto' }))
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
   })
 
-  it('reflects the global default mode from config.get on the pill', async () => {
-    rpcRouter(configWith({ permissions: { default_mode: 'on' } }))
+  it('names the configured permissions.mode on the Default pill', async () => {
+    rpcRouter(configWith({ permissions: { mode: 'ask' } }))
     render(<Toolbar sessionKey={SESSION} />)
-    expect(await screen.findByRole('button', { name: /global on/i })).toHaveClass('is-active')
+    expect(await screen.findByRole('radio', { name: 'Default (Ask)' })).toBeChecked()
+  })
+
+  it('reads an older config: the legacy default_mode "full" is Bypass permissions', async () => {
+    rpcRouter(configWith({ permissions: { mode: null, default_mode: 'full' } }))
+    const { container } = render(<Toolbar sessionKey={SESSION} />)
+    expect(await screen.findByRole('radio', { name: 'Default (Bypass permissions)' })).toBeChecked()
+    // The mode in force is Bypass permissions: the toolbar shows its hazard state.
+    expect(container.querySelector('.chat-toolbar')).toHaveAttribute('data-bypass', 'on')
   })
 
   it('loads the Pilot Router checked state from config.get (enabled + full)', async () => {
@@ -206,28 +274,31 @@ describe('Toolbar', () => {
     expect(toggle).not.toBeChecked()
   })
 
-  it('re-polls approvals immediately when the elevated-mode POST resolvedPending', async () => {
+  it('re-polls approvals immediately when the mode POST reports resolvedPending', async () => {
     // resolvedPending>0 auto-approved pending items, so the
     // badge/modal must refresh now rather than on the next ~1.5s tick.
     const pollSpy = vi.spyOn(approvalMonitor, 'pollNow').mockResolvedValue(undefined)
-    const fetchSpy = fetchOk({ mode: 'bypass', resolvedPending: 3 })
+    const fetchSpy = fetchOk({ mode: 'full', permissionMode: 'bypass', resolvedPending: 3 })
     vi.stubGlobal('fetch', fetchSpy)
     render(<Toolbar sessionKey={SESSION} />)
 
-    fireEvent.click(await screen.findByRole('button', { name: /approval prompts/i }))
-    fireEvent.click(await screen.findByRole('button', { name: /enable bypass/i }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'Bypass permissions' }))
+    fireEvent.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', {
+        name: 'Bypass permissions',
+      }),
+    )
 
     await waitFor(() => expect(pollSpy).toHaveBeenCalledTimes(1))
   })
 
   it('does NOT re-poll approvals when resolvedPending is 0', async () => {
     const pollSpy = vi.spyOn(approvalMonitor, 'pollNow').mockResolvedValue(undefined)
-    const fetchSpy = fetchOk({ mode: 'bypass', resolvedPending: 0 })
+    const fetchSpy = fetchOk({ mode: 'bypass', permissionMode: 'auto', resolvedPending: 0 })
     vi.stubGlobal('fetch', fetchSpy)
     render(<Toolbar sessionKey={SESSION} />)
 
-    fireEvent.click(await screen.findByRole('button', { name: /approval prompts/i }))
-    fireEvent.click(await screen.findByRole('button', { name: /enable bypass/i }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'Auto' }))
 
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith(
@@ -256,7 +327,6 @@ describe('Toolbar', () => {
     render(<Toolbar sessionKey={SESSION} showVisualEffects={false} />)
     // The other switches still render; only Visual effects is gone.
     await screen.findByRole('checkbox', { name: /pilot router/i })
-    expect(screen.getByRole('checkbox', { name: /plan mode/i })).toBeInTheDocument()
     expect(screen.queryByRole('checkbox', { name: /visual effects/i })).not.toBeInTheDocument()
     expect(screen.queryByText(/visual effects/i)).not.toBeInTheDocument()
   })

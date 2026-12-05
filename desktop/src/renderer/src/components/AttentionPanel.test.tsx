@@ -160,6 +160,22 @@ describe('AttentionPanel (desktop)', () => {
     )
   })
 
+  it('sends the session permission mode under its public name', async () => {
+    // The stored token `bypass` is the Auto mode; the token never goes out.
+    useApprovals.setState({ elevatedMode: 'bypass' })
+    renderPanel()
+    fireEvent.click(screen.getByRole('button', { name: /Needs you/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'yes' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() =>
+      expect(rpc.call).toHaveBeenCalledWith('chat.send', {
+        message: 'yes',
+        sessionKey: 's3',
+        _source: { permissionMode: 'auto' },
+      }),
+    )
+  })
+
   it('restarts the gateway only after the confirmation', () => {
     renderPanel()
     fireEvent.click(screen.getByRole('button', { name: /Needs you/ }))

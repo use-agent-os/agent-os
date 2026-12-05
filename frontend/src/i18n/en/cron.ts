@@ -74,8 +74,8 @@ export const cron = defineNamespace('cron', {
   errWebhookUrl: 'Webhook URL is required for webhook delivery',
   errName: 'Name is required',
   errInterval: 'Interval must be an integer number of seconds',
-  errElevatedNeedsTurn:
-    'Elevated tools require an agent turn — reminder and system-event jobs never run one',
+  errPermissionModeNeedsTurn:
+    'A permission mode needs an agent turn. Reminder, system-event and script jobs never run one',
   errCurrentSessionKey: 'Current session key is required',
   errNamedSessionKey: 'Named session key is required',
 

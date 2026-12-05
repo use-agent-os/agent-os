@@ -44,7 +44,7 @@ export const chat = defineNamespace('chat', {
   pendingRemove: 'Remove',
 
   // Toolbar.
-  toolbarExecutionMode: 'Execution mode',
+  toolbarPermissionMode: 'Permission mode',
   toolbarPilotRouter: 'Pilot Router',
   toolbarVisualEffects: 'Visual effects',
   toolbarUsageTitle: 'Session usage',
@@ -53,25 +53,14 @@ export const chat = defineNamespace('chat', {
   toolbarOut: 'out',
   toolbarCost: 'cost',
   toolbarNoUsage: 'No usage yet',
-  bypassConfirmTitle: 'Enable approval bypass?',
-  bypassConfirmBody:
-    'This allows host execution without approval prompts in this browser session. This maps to /elevated bypass.',
-  bypassConfirmNote: 'Sensitive-path checks remain active.',
-  bypassConfirmAction: 'Enable bypass',
-
-  // Elevated-mode pill.
-  pillUnavailable: 'Bypass N/A',
-  pillTitleUnavailable:
-    'Bypass requires an admitted Control connection. Reconnect with the configured Control token.',
-  pillSession: 'Session {mode}',
-  pillTitleSession:
-    'Session permission override is active. Approval prompts are bypassed for this browser chat session. Click to clear the override.',
-  pillGlobal: 'Global {mode}',
-  pillTitleGlobal:
-    'Global permission default controls execution mode and is configured by agentos sandbox on|bypass|full|reset.',
-  pillNeutral: 'Approval prompts',
-  pillTitleNeutral:
-    'Approval prompts are active. Click to enable approval bypass for this browser session.',
+  bypassConfirmTitle: 'Turn on Bypass permissions?',
+  bypassConfirmNote:
+    'It applies to the chats you start from this browser until you change it back.',
+  bypassConfirmAction: 'Bypass permissions',
+  permissionModeSet: 'Permission mode: {mode}',
+  permissionModeUnavailable:
+    'The permission mode can only be changed from an admitted Control connection. Reconnect with the configured Control token.',
+  permissionModeSyncFailed: 'Could not change the permission mode: {message}',
 
   // Slash menu.
   slashLandmark: 'Slash commands',
@@ -117,9 +106,6 @@ export const chat = defineNamespace('chat', {
   slashUsageHint: 'Usage page is available from the sidebar',
   slashUsageUnavailable: 'Usage cost unavailable',
   slashUsageFailed: 'Usage failed: {message}',
-  slashPlanOn: 'Plan mode on: research only until the plan is approved.',
-  slashPlanOff: 'Plan mode off.',
-  slashPlanFailed: 'Plan mode failed: {message}',
   slashNoModelsMatch: 'No models match "{filter}"',
   slashNoModels: 'No models available',
   slashModelListFailed: 'Model list failed: {message}',
@@ -803,14 +789,6 @@ export const chat = defineNamespace('chat', {
   askOtherPlaceholder: 'Or type your own answer…',
   askMultiHint: 'Choose one or more',
   askAnswered: 'Answered',
-
-  // exit_plan_mode plan card + toolbar row.
-  planCardLabel: 'Proposed plan',
-  planApprove: 'Approve plan',
-  planApproved: 'Plan approved — implementation starting',
-  planRefineHint: 'or keep chatting to refine the plan',
-  planApprovedMessage: 'Plan approved — proceed with the implementation.',
-  toolbarPlanMode: 'Plan mode',
 
   // Transcript: router visualization.
   routerChoosing: 'Choosing a model',

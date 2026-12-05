@@ -100,7 +100,7 @@ turns. In practice:
   system prompt); loading a deferred tool with `tool_search` appends its
   definition, which costs one cache write for the tool list;
 - the current time, the skills list and other per-turn context (memory
-  recall, plan mode, ...) are added at the end of your message for that turn
+  recall, ...) are added at the end of your message for that turn
   and stay there; each part is only repeated when it changes;
 - a tool result too large for the request is shortened once, before the model
   first sees it; when the turn ends, results and tool-call arguments longer

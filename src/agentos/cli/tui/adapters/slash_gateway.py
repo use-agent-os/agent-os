@@ -52,7 +52,6 @@ GATEWAY_SLASH_HANDLER_WORDS = frozenset(
         "/path",
         "/permissions",
         "/goal",
-        "/plan",
         "/quit",
         "/rename",
         "/rollback",
@@ -412,24 +411,6 @@ async def handle_gateway_slash_command(
         state.router_hold_tier = tier
         sync_session_chrome_from_state(state)
         console.print(f"[{ACCENT}]router pinned to tier {tier}[/]{suffix}")
-        return True
-
-    if cmd == "/plan" or cmd.startswith("/plan "):
-        arg = cmd[len("/plan") :].strip().lower()
-        mode = "off" if arg in {"off", "exit", "stop"} else "on"
-        try:
-            res = await client.call(
-                "plan.mode.set",
-                {"key": state.session_key, "mode": mode},
-            )
-        except Exception as exc:  # noqa: BLE001 - keep chat alive on RPC error
-            console.print(f"[yellow]{exc}[/yellow]")
-            return True
-        enabled = bool(isinstance(res, dict) and res.get("planMode"))
-        if enabled:
-            console.print(f"[{ACCENT}]plan mode on[/] — research only until the plan is approved")
-        else:
-            console.print(f"[{ACCENT}]plan mode off[/]")
         return True
 
     if cmd == "/goal" or cmd.startswith("/goal "):
@@ -841,60 +822,59 @@ async def _handle_elevated_command(
     client: object | None = None,
 ) -> None:
     """Interpret ``/permissions`` / ``/elevated`` and mutate state in place."""
+    from agentos.permission_modes import (
+        PermissionMode,
+        elevation_for_mode,
+        parse_mode,
+        public_mode_name,
+    )
+
     parts = cmd.split()
     arg = parts[1].lower() if len(parts) > 1 else "status"
     if arg == "status":
-        current = state["mode"] or "off (session override cleared; configured default applies)"
+        current = public_mode_name(state["mode"]) or (
+            "default (no session override; permissions.mode applies)"
+        )
         console.print(f"[{ACCENT}]permissions:[/] {current}")
         return
 
-    known = {"off": None, "on": "on", "bypass": "bypass", "full": "full"}
-    if arg not in known:
-        console.print(f"[red]Unknown permissions mode:[/red] {arg}")
-        console.print("Usage: /permissions on | off | bypass | full | status")
-        return
+    mode: PermissionMode | None
+    if arg in {"default", "reset", "off", "restricted"}:
+        # ``off`` cleared the session's mode before the three modes; it still does.
+        mode = None
+    else:
+        try:
+            mode = parse_mode(arg)
+        except ValueError:
+            console.print(f"[red]Unknown permissions mode:[/red] {arg}")
+            console.print("Usage: /permissions ask | auto | bypass | default | status")
+            return
 
-    state["mode"] = known[arg]
+    state["mode"] = elevation_for_mode(mode) if mode is not None else None
     cleared = await _forget_server_approvals(client)
-    queue_mode_reset_warning = ""
-    if arg == "off":
-        if client is not None:
-            from agentos.cli.gateway_client import GatewayClient
-
-            assert isinstance(client, GatewayClient)
-            try:
-                await client.set_approval_mode("prompt")
-            except Exception as exc:
-                queue_mode_reset_warning = (
-                    f" [bold red]WARNING: queue mode not reset "
-                    f"({type(exc).__name__}: {exc}).[/bold red]"
-                )
-        else:
-            from agentos.gateway.approval_queue import get_approval_queue
-
-            get_approval_queue().set_settings(mode="prompt")
     revoked_suffix = (
         "Cached approvals revoked."
         if cleared
         else "[bold red]WARNING: cached approvals NOT revoked (see error above).[/bold red]"
     )
 
-    if arg == "off":
+    if mode is None:
         console.print(
-            f"[{ACCENT}]permissions: off[/] - exec runs inside the sandbox. "
-            f"Queue mode reset to prompt. {revoked_suffix}{queue_mode_reset_warning}"
+            f"[{ACCENT}]permissions: default[/] - session override cleared; "
+            f"permissions.mode applies. {revoked_suffix}"
         )
-    elif arg == "on":
+    elif mode is PermissionMode.ASK:
         console.print(
-            f"[yellow]permissions: on[/yellow] - exec on host, approvals required. {revoked_suffix}"
+            f"[{ACCENT}]permissions: ask[/] - every file change and command asks first. "
+            f"{revoked_suffix}"
         )
-    elif arg == "bypass":
+    elif mode is PermissionMode.AUTO:
         console.print(
-            f"[red]permissions: bypass[/red] - exec on host, approvals auto-granted. "
-            f"Sensitive paths (~/.ssh, /etc, ...) still hard-blocked. {revoked_suffix}"
+            f"[yellow]permissions: auto[/yellow] - ordinary work runs; commands that "
+            f"cannot be undone and protected files (~/.ssh, .env, ...) ask. {revoked_suffix}"
         )
     else:
         console.print(
-            f"[red]permissions: full[/red] - exec on host, approvals skipped, "
-            f"sensitive paths bypassed. Only for sessions you fully trust. {revoked_suffix}"
+            f"[red]permissions: bypass[/red] - nothing asks except moving money. "
+            f"Only for sessions you fully trust. {revoked_suffix}"
         )

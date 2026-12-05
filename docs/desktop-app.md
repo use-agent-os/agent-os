@@ -83,7 +83,7 @@ adopts one already answering on that endpoint, and connects to it.
 The mode pill at the top of the window reads **Chat | Trade** (⌘⇧T switches).
 
 - **Chat** is the conversation surface: streaming replies, tool activity,
-  approvals, plan cards, `ask_user` question cards and artifacts — the same
+  approvals, `ask_user` question cards and artifacts — the same
   transcript the Web UI shows, in the desktop's own styling.
 - **Trade** opens the Trading Desk: wallets, swaps, holdings, orders,
   history and allowances. See [Trading](features/trading.md).
@@ -126,9 +126,8 @@ for the open session:
 
 | Control | What it does |
 | --- | --- |
-| Execution | Approval prompts or bypass for this session. The global default is shown next to it. |
+| Permission mode | Default, Ask, Auto or Bypass permissions for this session. Default follows `permissions.mode` and names it. |
 | Pilot Router | Turns [model routing](features/agentos-router.md) on or off for this session. |
-| Plan mode | Research-only until you approve a plan (same as typing `/plan`; see [Plan mode](web-ui.md#plan-mode)). |
 | Usage | The session's token usage so far. |
 
 ### Files and cards in the chat

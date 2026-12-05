@@ -64,7 +64,12 @@ from agentos.tools.authority import (
     narrow_authority,
     stored_metadata,
 )
-from agentos.tools.types import InteractionMode, ToolAuthority, current_tool_context
+from agentos.tools.types import (
+    InteractionMode,
+    ToolAuthority,
+    TurnInputWatch,
+    current_tool_context,
+)
 from agentos.util.bounded_registry import BoundedRegistry
 
 log = structlog.get_logger(__name__)
@@ -219,6 +224,10 @@ class TaskRun:
     # The runtime's terminal reservation: the turn stream claims the run's
     # ``done`` / ``error`` here before emitting it (see ``terminal_events``).
     terminal_publications: TerminalPublications | None = None
+    # The task's own watch on its input: set once another message was merged
+    # into this turn, arrived behind it, or was steered into it. The turn
+    # handler shares it with the turn's ``ToolContext`` (Auto mode's judge).
+    input_watch: TurnInputWatch | None = None
 
     @property
     def session_key(self) -> str:
@@ -347,6 +356,9 @@ class _RuntimeTask:
     stop_signal: TurnStopSignal = field(default_factory=TurnStopSignal)
     #: The ``idempotency_key`` the task was queued with.
     idempotency_key: str | None = None
+    #: Set once this task's message is no longer all that was said: another
+    #: message was collected into it, queued behind it, or steered into it.
+    input_watch: TurnInputWatch = field(default_factory=TurnInputWatch)
 
 
 class _TaskSteeringSource:
@@ -794,6 +806,10 @@ class TaskRuntime:
         if run_kind == run_kinds.SUBAGENT:
             self._note_owner_spawn(envelope)
         async with self._state_lock:
+            # A message arriving behind a turn that waits or runs may correct it
+            # ("wait, no, keep dist"): what started that turn no longer speaks for
+            # its sender, so nothing may be allowed on its strength alone.
+            self._supersede_session_input(envelope.session_key)
             self._tasks[record.task_id] = runtime_task
             self._pending_by_session.setdefault(envelope.session_key, []).append(runtime_task)
             # Register session in per-agent RR deque (if not already).
@@ -1622,6 +1638,14 @@ class TaskRuntime:
             persisted_user_message_id=task.persisted_user_message_id,
         )
 
+    def _supersede_session_input(self, session_key: str) -> None:
+        """Mark every waiting or running turn of *session_key* as followed by a message."""
+        for task in self._pending_by_session.get(session_key, ()):
+            task.input_watch.superseded = True
+        running = self._running_by_session.get(session_key)
+        if running is not None:
+            running.input_watch.superseded = True
+
     def _steering_candidate(self, running: _RuntimeTask) -> _RuntimeTask | None:
         """The oldest queued ``steer`` message *running* may take, if any."""
         if (
@@ -1655,6 +1679,8 @@ class TaskRuntime:
         if candidate is None or candidate.deferred_input is None:
             return None
         candidate.steered_into = running.task_id
+        # From the claim on, the running turn is no longer only what started it.
+        running.input_watch.superseded = True
         try:
             text, message_id = await candidate.deferred_input()
         except asyncio.CancelledError:
@@ -1937,6 +1963,9 @@ class TaskRuntime:
             ):
                 candidate.no_memory_capture = True
             candidate.message = f"{candidate.message}\n{message}"
+            # ``semantic_message`` keeps the first message only, and the second may
+            # take the first back: a merged turn is nobody's single request.
+            candidate.input_watch.superseded = True
             details = {
                 "source_name": candidate.envelope.source_name,
                 "input_provenance": candidate.envelope.input_provenance,
@@ -2075,6 +2104,7 @@ class TaskRuntime:
                         fresh_user_session=task.fresh_user_session,
                         stream_event_sink=task.stream_event_sink,
                         terminal_publications=self._terminal_publications,
+                        input_watch=task.input_watch,
                     )
                     try:
                         await self._run_turn_handler_with_write_lock_bypass(

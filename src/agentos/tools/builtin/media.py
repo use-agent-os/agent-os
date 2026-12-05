@@ -254,15 +254,17 @@ def _resolve_media_path(path: str) -> Path:
 
 
 def _sensitive_media_path_block(tool_name: str, resolved: Path, original_path: str) -> dict | None:
-    from agentos.sandbox.sensitive_paths import build_block_envelope, is_sensitive_path
-    from agentos.tools.builtin.shell import _context_elevated_mode
+    from agentos.permission_modes import Verdict
+    from agentos.sandbox.sensitive_paths import build_block_envelope
+    from agentos.tools.builtin.filesystem import _protected_path
 
-    if _context_elevated_mode() == "full":
+    # The same table as the file tools. These tools have no prompt of their
+    # own, so what a mode would ask about is refused here: Bypass opens an
+    # ordinary secret, and AgentOS's own vault and config stay shut in every mode.
+    marker, _action, verdict = _protected_path(resolved)
+    if marker is None or verdict is Verdict.ALLOW:
         return None
-    sensitive = is_sensitive_path(str(resolved))
-    if sensitive is None:
-        return None
-    return build_block_envelope(f"{tool_name} {original_path}", sensitive, tool_name=tool_name)
+    return build_block_envelope(f"{tool_name} {original_path}", marker, tool_name=tool_name)
 
 
 def _gate_media_strict_read(tool_name: str, resolved: Path, original_path: str) -> None:

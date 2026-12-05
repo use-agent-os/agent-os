@@ -726,6 +726,12 @@ default_mode = "bypass"                 # off | on | bypass | full
 # See docs/cli.md#letting-a-cron-job-run-shell-based-skills.
 cron_default_mode = "bypass"            # off | bypass | full
 
+# Opt-in, mode "auto" only. Before a command that cannot be undone asks you,
+# one small model call reads the message you typed for this turn and the
+# command, and lets it run unasked when it is plainly what you asked for.
+# Everything else asks as before. See docs/approvals-and-permissions.md.
+# auto_judge = false
+
 # [auth]
 # mode = "none"         # none | token | trusted-proxy
 # token = ""
@@ -973,7 +979,8 @@ cron_default_mode = "bypass"            # off | bypass | full
 # allowed_agents = ["*"]                 # ids the agent may launch; "*" = any
 # permission_mode = "ask"                # ask | approve-reads | approve-all | deny-all
 # agent_permission_modes = {}            # per agent id, e.g. { researcher = "approve-all" }
-# owner_worktree_mode = "approve-all"    # a harness in a managed worktree, for work you started
+# owner_worktree_mode = "approve-all"    # a harness in a managed worktree, for work you started;
+#                                        # unset: follows permissions.mode (Ask asks, Auto/Bypass do not)
 # non_interactive_permissions = "fail"   # ask with nobody to answer: fail | deny
 # approval_timeout_s = 900               # an unanswered prompt is rejected after this
 # turn_timeout_s = 0                     # wall-clock limit per harness turn; 0 = none

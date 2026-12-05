@@ -106,8 +106,10 @@ export const config = defineNamespace('config', {
     'Runtime sandbox switch. The out-of-box posture keeps this false; use agentos sandbox on|bypass|full to change sandbox and permission defaults together.',
   helpSandboxSecurityGrading:
     'Risk grading and approval gate for tool actions. Keep this paired with sandbox.sandbox unless using the sandbox CLI posture commands.',
-  helpPermissionsDefaultMode:
-    'Default interactive Control permission mode: bypass is the out-of-box local posture, off keeps sandboxed execution, on uses host execution with approvals, and full bypasses sensitive-path gates too.',
+  helpPermissionsMode:
+    'The permission mode: ask checks with you before every file change and command, auto (the default) runs everyday work and asks before anything that cannot be undone or touches a secret file, bypass asks only before moving money.',
+  helpPermissionsLegacy:
+    'Older setting, kept so existing configs load. Use permissions.mode instead.',
   helpPromptCacheMode:
     'Anthropic prompt cache control. "auto" (default) lets the provider decide; "on" forces caching; "off" disables it entirely.',
   helpContextBudgetTokens:

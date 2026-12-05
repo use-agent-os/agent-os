@@ -142,7 +142,7 @@ def _assert_api_context(envelope: RouteEnvelope) -> None:
     # Held to its own session tree under the default [session_access].
     assert sessions_tools._visibility(ctx, DEFAULT_ACCESS) == "tree"
     # Nobody is there to answer.
-    assert {"ask_user", "exit_plan_mode"} <= _resolved(ctx).denied_tools
+    assert "ask_user" in _resolved(ctx).denied_tools
 
 
 @pytest.mark.asyncio

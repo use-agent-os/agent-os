@@ -234,8 +234,43 @@ def owner_worktree_mode(config: AcpConfig) -> PermissionMode | None:
     return cast(PermissionMode, value) if value in _STRICTNESS else None
 
 
+#: ``permissions.mode`` names (``agentos.permission_modes.PUBLIC_MODES``) under
+#: which an unset ``[acp].owner_worktree_mode`` lets a managed-worktree harness of
+#: a chain the owner started work without asking. ``ask`` is not one: every change
+#: asks first there, so the harness is held to ``[acp].permission_mode``.
+_WORKTREE_FREE_TURN_MODES: frozenset[str] = frozenset({"auto", "bypass"})
+
+
+def follows_turn_mode(config: AcpConfig) -> bool:
+    """Whether ``[acp].owner_worktree_mode`` is unset, so the turn's mode decides it.
+
+    Unset is ``None`` on the config model, which a config save never writes
+    (``GatewayConfig.to_toml_dict`` drops ``None``). A config object without the
+    field at all is not "unset": it keeps the gateway-wide mode, as before.
+    """
+    return hasattr(config, "owner_worktree_mode") and owner_worktree_mode(config) is None
+
+
+def derived_worktree_mode(gateway: PermissionMode, turn_mode: str | None) -> PermissionMode:
+    """The managed-worktree mode of an owner-started turn when the owner set none.
+
+    A pure function of the gateway-wide mode and the turn's ``permissions.mode``
+    name (never stored): ``ask`` keeps *gateway* (``[acp].permission_mode``, so
+    the prompts come to the owner); ``auto``, ``bypass`` and a turn without a
+    mode (``None``) are ``approve-all``, what such a harness ran under before
+    the turn's mode was read.
+    """
+    if turn_mode is None or turn_mode in _WORKTREE_FREE_TURN_MODES:
+        return "approve-all"
+    return gateway
+
+
 def configured_permission_mode(
-    config: AcpConfig, owner_agent: str | None, *, owner_worktree: bool = False
+    config: AcpConfig,
+    owner_agent: str | None,
+    *,
+    owner_worktree: bool = False,
+    turn_mode: str | None = None,
 ) -> PermissionMode:
     """The mode the owner set for ``owner_agent``'s harnesses, read from *config* now.
 
@@ -243,14 +278,17 @@ def configured_permission_mode(
     gateway-wide ``deny-all`` is the stop for every agent: it wins over any entry.
     *owner_worktree*: the harness works in a managed git worktree for a chain the
     gateway owner started themself; without an entry for the agent its mode is
-    ``[acp].owner_worktree_mode`` (default ``approve-all``) instead of the
-    gateway-wide one.
+    ``[acp].owner_worktree_mode`` instead of the gateway-wide one. When that key
+    is unset it follows *turn_mode*, the ``permissions.mode`` name of the turn
+    itself (:func:`derived_worktree_mode`); an explicit value always wins.
     """
     gateway = config.permission_mode
     if gateway == "deny-all":
         return gateway
     entry = agent_permission_mode(config, owner_agent)
     if entry is None and owner_worktree:
+        if follows_turn_mode(config):
+            return derived_worktree_mode(gateway, turn_mode)
         return owner_worktree_mode(config) or gateway
     return entry or gateway
 
@@ -356,6 +394,7 @@ def turn_permission_mode(
     sender_agent: str | None = None,
     job_mode: str | None = None,
     owner_worktree: bool = False,
+    turn_mode: str | None = None,
 ) -> PermissionMode:
     """The mode one harness turn runs under: never looser than the owner allows now.
 
@@ -366,14 +405,19 @@ def turn_permission_mode(
     make it stricter. *job_mode* is set for a turn that runs under a scheduled
     job's live grant (:func:`job_permission_mode` then gives the owner's side).
     *owner_worktree* (:func:`row_owner_worktree`) reads both agents' side as
-    :func:`configured_permission_mode` does for it.
+    :func:`configured_permission_mode` does for it, with *turn_mode* (this very
+    turn's ``permissions.mode`` name, never one kept on the row).
     """
     if job_mode:
         owner = job_permission_mode(config, job_mode, owner_agent)
         return stricter_mode(saved, owner) or owner
-    owner = configured_permission_mode(config, owner_agent, owner_worktree=owner_worktree)
+    owner = configured_permission_mode(
+        config, owner_agent, owner_worktree=owner_worktree, turn_mode=turn_mode
+    )
     sender = (
-        configured_permission_mode(config, sender_agent, owner_worktree=owner_worktree)
+        configured_permission_mode(
+            config, sender_agent, owner_worktree=owner_worktree, turn_mode=turn_mode
+        )
         if sender_agent and sender_agent != owner_agent
         else None
     )
@@ -419,6 +463,11 @@ def _mode_source(
         return f"[acp].agent_permission_modes for agent {owner_agent!r}"
     if owner_worktree and owner_worktree_mode(config) is not None:
         return "[acp].owner_worktree_mode"
+    if owner_worktree and follows_turn_mode(config):
+        return (
+            "[acp].permission_mode, which a managed worktree follows while this turn's "
+            "permission mode is Ask and [acp].owner_worktree_mode is unset"
+        )
     return "[acp].permission_mode"
 
 
@@ -462,6 +511,7 @@ def effective_permission_mode(
     owner_agent: str | None = None,
     job_mode: str | None = None,
     owner_worktree: bool = False,
+    turn_mode: str | None = None,
 ) -> PermissionMode:
     """The permission mode a new session runs under.
 
@@ -471,13 +521,15 @@ def effective_permission_mode(
     example ``ask`` -> ``approve-all``) is only honoured with
     ``allow_loosen=True`` -- an operator choice, never one the agent makes for
     itself. With *job_mode* (a scheduled job's granted harness) the configured
-    mode is :func:`job_permission_mode`. *owner_worktree*: see
+    mode is :func:`job_permission_mode`. *owner_worktree*, *turn_mode*: see
     :func:`configured_permission_mode`.
     """
     base = (
         job_permission_mode(config, job_mode, owner_agent)
         if job_mode
-        else configured_permission_mode(config, owner_agent, owner_worktree=owner_worktree)
+        else configured_permission_mode(
+            config, owner_agent, owner_worktree=owner_worktree, turn_mode=turn_mode
+        )
     )
     if override is None or not str(override).strip():
         return base
@@ -564,7 +616,9 @@ __all__ = [
     "check_harness_mode",
     "check_spawn_allowed",
     "configured_permission_mode",
+    "derived_worktree_mode",
     "effective_permission_mode",
+    "follows_turn_mode",
     "is_unattended_ctx",
     "JOB_GRANT_ORIGIN_KEY",
     "MANAGED_WORKTREE_ORIGIN_KEY",

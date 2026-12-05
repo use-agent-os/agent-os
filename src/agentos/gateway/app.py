@@ -439,7 +439,12 @@ def create_gateway_app(
             "allowAlways": bool(body.get("allowAlways", False)),
             "rememberIntent": bool(body.get("rememberIntent", False)),
         }
-        if namespace != "plugin" and body.get("elevatedMode") in ("on", "bypass", "full"):
+        if namespace != "plugin" and body.get("permissionMode") in ("ask", "auto", "bypass"):
+            # The public name of the mode the session switches to with this answer.
+            from agentos.permission_modes import elevation_from_public
+
+            resolve_params["elevatedMode"] = elevation_from_public(body.get("permissionMode"))
+        elif namespace != "plugin" and body.get("elevatedMode") in ("on", "bypass", "full"):
             resolve_params["elevatedMode"] = body.get("elevatedMode")
         if namespace != "plugin" and isinstance(body.get("payload"), dict):
             resolve_params["payload"] = body["payload"]
@@ -473,20 +478,41 @@ def create_gateway_app(
         session_key = str(body.get("sessionKey") or body.get("session_key") or "").strip()
         if not session_key:
             return JSONResponse({"error": "sessionKey is required"}, status_code=400)
-        raw_mode = body.get("mode")
-        mode = None if raw_mode in (None, "", "off") else str(raw_mode)
-        if mode not in (None, "on", "bypass", "full"):
-            return JSONResponse(
-                {"error": "mode must be off, on, bypass, or full"},
-                status_code=400,
-            )
+        from agentos.permission_modes import elevation_from_public, public_mode_name
+
+        # ``permissionMode`` is the public name (ask | auto | bypass; "default" or
+        # empty clears the session's mode). ``mode`` is the elevation token older
+        # clients send (off | on | bypass | full).
+        public = body.get("permissionMode")
+        if public is not None:
+            if public in ("", "default"):
+                mode = None
+            else:
+                try:
+                    mode = elevation_from_public(public)
+                except ValueError:
+                    return JSONResponse(
+                        {"error": "permissionMode must be ask, auto, bypass, or default"},
+                        status_code=400,
+                    )
+        else:
+            raw_mode = body.get("mode")
+            mode = None if raw_mode in (None, "", "off") else str(raw_mode)
+            if mode not in (None, "on", "bypass", "full"):
+                return JSONResponse(
+                    {"error": "mode must be off, on, bypass, or full"},
+                    status_code=400,
+                )
         queue = get_approval_queue()
         try:
             queue.set_elevated_mode(session_key, mode)
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
         resolved_pending = 0
-        if mode in ("bypass", "full"):
+        if mode == "full":
+            # Bypass answers what is waiting. Auto does not: what it still asks
+            # about (a command that cannot be undone, a protected file) is
+            # exactly what is waiting.
             resolved_pending = queue.resolve_pending_for_session(
                 session_key,
                 approved=True,
@@ -496,6 +522,7 @@ def create_gateway_app(
             {
                 "sessionKey": session_key,
                 "mode": mode or "off",
+                "permissionMode": public_mode_name(mode) or "default",
                 "resolvedPending": resolved_pending,
             }
         )

@@ -9,7 +9,7 @@ from typing import Any, Protocol
 
 import structlog
 
-from agentos.channels.types import DIRECT_1TO1_METADATA_KEY, IncomingMessage
+from agentos.channels.types import DIRECT_1TO1_METADATA_KEY, NOT_TYPED_METADATA_KEY, IncomingMessage
 
 log = structlog.get_logger(__name__)
 
@@ -101,6 +101,12 @@ class _DefaultDebounceCoordinator:
             metadata.pop(DIRECT_1TO1_METADATA_KEY, None)
             if all((m.metadata or {}).get(DIRECT_1TO1_METADATA_KEY) is True for m in buffer):
                 metadata[DIRECT_1TO1_METADATA_KEY] = True
+            # Several messages merged, or any one of them not typed (a forward, a voice
+            # note): the batch is not one typed request (a later line may take an earlier
+            # one back), so Auto mode's judge is never shown it.
+            metadata.pop(NOT_TYPED_METADATA_KEY, None)
+            if len(buffer) > 1 or any((m.metadata or {}).get(NOT_TYPED_METADATA_KEY) for m in buffer):
+                metadata[NOT_TYPED_METADATA_KEY] = True
             msg = IncomingMessage(sender_id=first.sender_id, channel_id=first.channel_id, content=content, attachments=attachments, metadata=metadata)
             # A batch may hold several senders under the first one's metadata; carry the whole
             # set so nothing downstream attributes the merged text to one of them.

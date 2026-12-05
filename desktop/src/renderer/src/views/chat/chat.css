@@ -5466,14 +5466,13 @@
   }
 }
 
-/* ── Ask / plan cards ────────────────────────────────────────────────────
-   Built by the shared renderer (transcript/ask.ts, transcript/plan.ts). Its
+/* ── Ask cards ───────────────────────────────────────────────────────────
+   Built by the shared renderer (transcript/ask.ts). Its
    glyphs are bare `<svg viewBox>` elements with no width or height, so every
    svg here needs a box of its own: unsized, the eyebrow's question mark grew
    to the width of the card. */
 
-.chat-ask-card,
-.chat-plan-card {
+.chat-ask-card {
   display: grid;
   gap: 10px;
   margin: 8px 0;
@@ -5585,14 +5584,12 @@
   overflow-wrap: anywhere;
 }
 .chat-ask-option-desc,
-.chat-ask-multi-hint,
-.chat-plan-refine-hint {
+.chat-ask-multi-hint {
   font-size: 11.5px;
   line-height: 1.45;
   color: var(--muted-foreground);
 }
-.chat-ask-footer,
-.chat-plan-footer {
+.chat-ask-footer {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -5608,8 +5605,7 @@
   font: inherit;
   color: var(--foreground);
 }
-.chat-ask-send,
-.chat-plan-footer button {
+.chat-ask-send {
   flex: none;
   height: 26px;
   padding: 0 12px;
@@ -5619,8 +5615,7 @@
   font-size: 12px;
   font-weight: 600;
 }
-.chat-ask-send:disabled,
-.chat-plan-approve:disabled {
+.chat-ask-send:disabled {
   opacity: 0.55;
   cursor: default;
 }
@@ -5640,14 +5635,6 @@
 }
 .chat-ask-card--answered {
   opacity: 0.7;
-}
-.chat-plan-body {
-  max-height: 340px;
-  overflow-y: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font-size: 13px;
-  line-height: 1.55;
 }
 
 /* ── Router receipt ─────────────────────────────────────────────────────
@@ -6111,8 +6098,8 @@
 .chat-pill--disabled {
   opacity: 0.5;
 }
-/* Execution mode: an elevated mode in force (session or global) is a hazard,
-   not a signal, so it reads in danger red rather than lime. */
+/* Permission mode: Bypass permissions, when chosen, is a hazard, not a
+   signal, so it reads in danger red rather than lime. */
 .chat-pill.tone-danger.is-active {
   background: color-mix(in srgb, var(--danger) 16%, var(--surface));
   color: var(--danger);

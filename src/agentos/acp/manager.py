@@ -302,6 +302,7 @@ class AcpSessionManager:
         acp_config: Any = None,
         *,
         owner_rooted: bool = False,
+        turn_mode: str | None = None,
     ) -> str | None:
         """The mode a turn of ``session_key`` runs under (``policy.turn_permission_mode``).
 
@@ -314,7 +315,10 @@ class AcpSessionManager:
         turn's own context, never read from the row); only then does a
         managed-worktree row read the config as ``policy.row_owner_worktree``
         says. A turn anyone else queued on the row, by whatever route, is held
-        to the ordinary rules.
+        to the ordinary rules. *turn_mode*: this very turn's ``permissions.mode``
+        name (``ask`` / ``auto`` / ``bypass``, ``None`` without one), which an
+        unset ``[acp].owner_worktree_mode`` follows; read only for a turn that is
+        yours, and never kept on the row.
         """
         from agentos.acp.policy import row_job_mode, row_owner_worktree, turn_permission_mode
 
@@ -331,6 +335,7 @@ class AcpSessionManager:
             sender_agent=sender if isinstance(sender, str) and sender else None,
             job_mode=row_job_mode(origin),
             owner_worktree=owner_rooted and row_owner_worktree(origin),
+            turn_mode=turn_mode if owner_rooted else None,
         )
 
     def harness_mode_refusal(
@@ -340,6 +345,7 @@ class AcpSessionManager:
         acp_config: Any = None,
         *,
         owner_rooted: bool = False,
+        turn_mode: str | None = None,
     ) -> AcpError | None:
         """Why the row's ``harness_mode`` may not run this turn, or ``None``.
 
@@ -354,7 +360,9 @@ class AcpSessionManager:
         if not harness_mode:
             return None
         mode = (
-            self.turn_permission_mode(session_key, origin, acp_config, owner_rooted=owner_rooted)
+            self.turn_permission_mode(
+                session_key, origin, acp_config, owner_rooted=owner_rooted, turn_mode=turn_mode
+            )
             or "ask"
         )
         try:
@@ -370,6 +378,7 @@ class AcpSessionManager:
         *,
         acp_config: Any = None,
         owner_rooted: bool = False,
+        turn_mode: str | None = None,
     ) -> None:
         """Bind ``session_key`` from what its row keeps (``permission_mode``,
         ``attended``, ``requested_by``, written at spawn and by each follow-up)
@@ -383,7 +392,9 @@ class AcpSessionManager:
         """
         from agentos.acp.policy import row_job_mode
 
-        mode = self.turn_permission_mode(session_key, origin, acp_config, owner_rooted=owner_rooted)
+        mode = self.turn_permission_mode(
+            session_key, origin, acp_config, owner_rooted=owner_rooted, turn_mode=turn_mode
+        )
         attended = origin.get("attended")
         requested = origin.get("requested_by")
         requested_by: tuple[str, str] | None = None
@@ -1078,6 +1089,7 @@ class AcpSessionManager:
         acp_config: Any,
         sender_agent: str | None,
         owner_rooted: bool = False,
+        turn_mode: str | None = None,
     ) -> None:
         """Refuse a harness mode that may stop it asking, unless this session's
         turns run under ``approve-all`` (``policy.check_harness_mode``)."""
@@ -1088,7 +1100,9 @@ class AcpSessionManager:
         if sender_agent:
             origin["sender_agent"] = sender_agent
         mode = (
-            self.turn_permission_mode(session_key, origin, acp_config, owner_rooted=owner_rooted)
+            self.turn_permission_mode(
+                session_key, origin, acp_config, owner_rooted=owner_rooted, turn_mode=turn_mode
+            )
             or "ask"
         )
         check_harness_mode(str(origin.get("agent_id") or ""), mode_id, mode)
@@ -1101,6 +1115,7 @@ class AcpSessionManager:
         acp_config: Any = None,
         sender_agent: str | None = None,
         owner_rooted: bool = False,
+        turn_mode: str | None = None,
     ) -> dict[str, Any]:
         await self._check_mode_change(
             session_key,
@@ -1108,6 +1123,7 @@ class AcpSessionManager:
             acp_config=acp_config,
             sender_agent=sender_agent,
             owner_rooted=owner_rooted,
+            turn_mode=turn_mode,
         )
         runtime = self._require_runtime()
         handle = await self._live_handle(session_key)
@@ -1141,6 +1157,7 @@ class AcpSessionManager:
         acp_config: Any = None,
         sender_agent: str | None = None,
         owner_rooted: bool = False,
+        turn_mode: str | None = None,
     ) -> dict[str, Any]:
         runtime = self._require_runtime()
         handle = await self._live_handle(session_key)
@@ -1153,6 +1170,7 @@ class AcpSessionManager:
                 acp_config=acp_config,
                 sender_agent=sender_agent,
                 owner_rooted=owner_rooted,
+                turn_mode=turn_mode,
             )
         if option_id is None:
             advertised = sorted(

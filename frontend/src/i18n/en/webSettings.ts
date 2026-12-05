@@ -34,7 +34,7 @@ export const webSettings = defineNamespace('webSettings', {
   media: 'Media',
   mediaDescription: 'Image generation and audio',
   approvals: 'Approvals',
-  approvalsDescription: 'Approval mode, strategy and pending requests',
+  approvalsDescription: 'Permission mode, setup requests and pending approvals',
   environment: 'Environment',
   environmentDescription: 'Environment variables for skills and providers',
   health: 'Health',

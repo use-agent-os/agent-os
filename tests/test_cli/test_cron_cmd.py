@@ -1145,6 +1145,166 @@ def test_cron_update_no_elevated_sends_a_clearing_false(stub_gateway) -> None:
     assert params["elevated"] is False
 
 
+# --- --mode: the job's permission mode (ask | auto | bypass) ----------------
+
+
+def _update_kwargs(**overrides: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "job_id": "job-1",
+        "expression": None,
+        "cron": None,
+        "every": None,
+        "at": None,
+        "text": None,
+        "name": None,
+        "enabled": None,
+        "timeout": None,
+        "tz": None,
+        "wake": None,
+        "failure_mode": None,
+        "failure_channel": None,
+        "failure_to": None,
+        "failure_account": None,
+        "failure_webhook_url": None,
+        "failure_webhook_token": None,
+        "failure_webhook_token_env": None,
+        "failure_webhook_token_file": None,
+        "elevated": None,
+        "elevated_mode": None,
+        "tool_policy": None,
+        "json_output": False,
+    }
+    base.update(overrides)
+    return base
+
+
+_MODE_TOKENS = [("ask", "on"), ("auto", "bypass"), ("bypass", "full"), (" Auto ", "bypass")]
+
+
+@pytest.mark.parametrize(("mode", "token"), _MODE_TOKENS)
+def test_cron_add_mode_reaches_the_rpc_as_its_elevation_token(
+    stub_gateway, mode: str, token: str
+) -> None:
+    cron_cmd.cron_add(**_add_kwargs(mode=mode))
+
+    method, params = stub_gateway.calls[-1]
+    assert method == "cron.add"
+    assert params["elevated"] == token
+
+
+@pytest.mark.parametrize(("mode", "token"), _MODE_TOKENS)
+def test_cron_update_mode_reaches_the_rpc_as_its_elevation_token(
+    stub_gateway, mode: str, token: str
+) -> None:
+    cron_cmd.cron_update(**_update_kwargs(mode=mode))
+
+    method, params = stub_gateway.calls[-1]
+    assert method == "cron.update"
+    assert params == {"id": "job-1", "elevated": token}
+
+
+def test_cron_update_without_a_mode_leaves_the_stored_one_alone(stub_gateway) -> None:
+    cron_cmd.cron_update(**_update_kwargs(name="renamed"))
+
+    _method, params = stub_gateway.calls[-1]
+    assert "elevated" not in params
+
+
+@pytest.mark.parametrize(
+    "legacy",
+    [{"elevated": True}, {"elevated": False}, {"elevated_mode": "full"}],
+)
+@pytest.mark.parametrize("command", ["add", "update"])
+def test_cron_mode_cannot_be_combined_with_the_elevated_flags(
+    stub_gateway, command: str, legacy: dict[str, Any]
+) -> None:
+    with pytest.raises(typer.BadParameter, match="--mode cannot be combined"):
+        if command == "add":
+            cron_cmd.cron_add(**_add_kwargs(mode="auto", **legacy))
+        else:
+            cron_cmd.cron_update(**_update_kwargs(mode="auto", **legacy))
+    assert stub_gateway.calls == []
+
+
+@pytest.mark.parametrize("command", ["add", "update"])
+def test_cron_mode_rejects_an_unknown_name(stub_gateway, command: str) -> None:
+    with pytest.raises(typer.BadParameter, match="ask, auto or bypass"):
+        if command == "add":
+            cron_cmd.cron_add(**_add_kwargs(mode="sudo"))
+        else:
+            cron_cmd.cron_update(**_update_kwargs(mode="sudo"))
+    assert stub_gateway.calls == []
+
+
+def test_cron_mode_flag_is_parsed_from_the_command_line(monkeypatch) -> None:
+    """``--mode`` through typer itself, not a direct call."""
+    from typer.testing import CliRunner
+
+    seen: list[tuple[str, dict[str, Any]]] = []
+
+    class _Client:
+        async def call(self, method: str, params: dict[str, Any] | None = None) -> Any:
+            seen.append((method, params or {}))
+            return {"id": "job-1"}
+
+    def _runner(fn, *, json_output: bool = False):  # noqa: ARG001
+        import asyncio
+
+        return asyncio.run(fn(_Client()))
+
+    monkeypatch.setattr(cron_cmd, "run_gateway_sync", _runner)
+    monkeypatch.setattr(cron_cmd, "confirm_or_exit", lambda *a, **kw: None)
+    monkeypatch.setattr(cron_cmd, "_emit_success", lambda *a, **kw: None)
+    runner = CliRunner()
+
+    add = ["add", "--cron", "0 9 * * *", "--text", "brief", "--mode", "ask"]
+    added = runner.invoke(cron_cmd.cron_app, add)
+    updated = runner.invoke(cron_cmd.cron_app, ["update", "job-1", "--mode", "bypass"])
+    both = runner.invoke(cron_cmd.cron_app, [*add, "--elevated"])
+
+    assert added.exit_code == 0, added.output
+    assert updated.exit_code == 0, updated.output
+    assert [(method, params.get("elevated")) for method, params in seen] == [
+        ("cron.add", "on"),
+        ("cron.update", "full"),
+    ]
+    assert both.exit_code != 0
+
+
+@pytest.mark.parametrize(
+    ("row", "cell"),
+    [
+        ({"permissionMode": "ask", "effectiveElevated": "on"}, "ask"),
+        ({"permissionMode": "auto"}, "auto"),
+        # An older gateway sends only the stored token.
+        ({"effectiveElevated": "full"}, "bypass"),
+        ({"elevated": "bypass"}, "auto"),
+        ({"elevated": "on"}, "ask"),
+        ({"permissionMode": None, "elevated": None}, ""),
+        ({}, ""),
+    ],
+)
+def test_cron_list_mode_cell_shows_the_public_name(row: dict[str, Any], cell: str) -> None:
+    assert cron_cmd._mode_cell(row) == cell
+
+
+def test_cron_list_names_the_column_mode(monkeypatch) -> None:
+    from io import StringIO
+
+    from rich.console import Console
+
+    out = StringIO()
+    monkeypatch.setattr(cron_cmd, "console", Console(file=out, width=240, force_terminal=False))
+
+    cron_cmd._render_jobs(
+        [{"id": "job-1", "name": "brief", "payloadKind": "agent_turn", "elevated": "full"}]
+    )
+
+    text = out.getvalue()
+    assert "Mode" in text and "Elevated" not in text
+    assert "bypass" in text and "full" not in text
+
+
 # --- script job output visibility -----------------------------------------
 #
 # A script job scheduled from the CLI had no conversation to report into, so it

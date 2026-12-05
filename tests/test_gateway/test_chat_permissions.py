@@ -4,7 +4,8 @@ End to end on the gateway's real turn path: a real ``TaskRuntime``, session stor
 RPC dispatcher and channel command registry, the real Telegram adapter (raw updates
 and button presses; only its HTTP calls are faked), the real approval queue and the
 real ``exec_command`` tool. The model is a scripted stand-in: on any message it runs
-``rm target.txt``, and on your press it retries with the approval id.
+its ``command`` (``rm target.txt``, which is on the warnlist, unless a test sets an
+ordinary one), and on your press it retries with the approval id.
 
 Only your own direct message may change its permissions or stop the asking for the
 session, never above the console's default; everywhere else ``/permissions`` is
@@ -48,6 +49,7 @@ from agentos.gateway.routing import (
 from agentos.gateway.rpc import get_dispatcher
 from agentos.gateway.setup_channels import SetupChannelApprovals
 from agentos.gateway.task_runtime import TaskRuntime
+from agentos.permission_modes import elevation_from_public
 from agentos.permissions import configured_default_elevated
 from agentos.session.manager import SessionManager
 from agentos.session.storage import SessionStorage
@@ -73,6 +75,8 @@ from tests.test_gateway.test_owner_dm_runtime import (  # noqa: F401 - fixtures
 
 DM_KEY = f"agent:main:tg:direct:{OWNER}"
 ALLOW = "Allow for this session"
+#: A command the warnlist does not name: Ask asks about it, Auto runs it.
+ORDINARY = "touch made.txt"
 INACTIVE = "This prompt is no longer active."
 
 
@@ -95,7 +99,7 @@ def _fresh_chat_permissions():
 
 
 class _Model:
-    """The agent loop's part: run ``rm target.txt``, hand the result to the stream sink."""
+    """The agent loop's part: run ``command``, hand the result to the stream sink."""
 
     def __init__(self, manager: SessionManager, workspace: Path, config: Any) -> None:
         self.manager = manager
@@ -104,6 +108,8 @@ class _Model:
         self.results: list[dict[str, Any]] = []
         self.elevations: list[str | None] = []
         self.approval_id: str | None = None
+        #: What every turn runs. ``rm`` is on the warnlist; ``ORDINARY`` is not.
+        self.command = "rm target.txt"
 
     async def __call__(self, run: Any) -> None:
         # What boot.dispatch_task_runtime_turn builds for a channel turn.
@@ -115,7 +121,7 @@ class _Model:
         )
         ctx.task_id = run.task_id
         self.elevations.append(ctx.elevated)
-        arguments: dict[str, Any] = {"command": "rm target.txt"}
+        arguments: dict[str, Any] = {"command": self.command}
         if self.approval_id and run.message.strip() == "Approve":
             arguments["approval_id"] = self.approval_id
             self.approval_id = None
@@ -252,19 +258,30 @@ async def _prompted(gw: Any, count: int = 1) -> dict[str, Any]:
 async def test_permissions_in_your_dm_sets_this_session(storage, tmp_path) -> None:
     gw = await _gateway(storage, tmp_path)
     try:
-        reply = await _say(gw, _dm("/permissions bypass"))
-        assert "Session mode set to bypass" in reply
+        reply = await _say(gw, _dm("/permissions auto"))
+        assert "Session mode set to auto" in reply
+        # Auto travels as the ``bypass`` elevation token.
         assert chat_permissions.session_mode(DM_KEY) == "bypass"
 
-        # Your next message runs the warned command without asking.
-        await _say(gw, _dm("delete target.txt"))
+        # Your next message runs an ordinary command without asking.
+        gw.model.command = ORDINARY
+        await _say(gw, _dm("make a file"))
         assert gw.model.elevations == ["bypass"]
         assert gw.model.results[0]["status"] == "ran", gw.model.results[0]
+        assert (gw.workspace / "made.txt").exists()
         assert gw.channel.buttons() == []
+
+        # A warned command still asks under Auto, and does not run.
+        gw.model.command = "rm target.txt"
+        gw.channel.enqueue(gw.channel.parse_incoming(_dm("delete target.txt")))
+        await _prompted(gw)
+        await _until(lambda: len(gw.model.results) == 2, "the asking turn")
+        assert gw.model.results[1]["status"] == "approval_required", gw.model.results[1]
+        assert (gw.workspace / "target.txt").exists()
 
         assert "no session mode" not in await _say(gw, _dm("/permissions"))
         reply = await _say(gw, _dm("/elevated off"))  # the CLI's alias, the CLI's words
-        assert "permissions.owner_dm_mode applies" in reply
+        assert "your default applies" in reply
         assert chat_permissions.session_mode(DM_KEY) is None
         assert "no session mode" in await _say(gw, _dm("/permissions status"))
     finally:
@@ -274,10 +291,12 @@ async def test_permissions_in_your_dm_sets_this_session(storage, tmp_path) -> No
 @pytest.mark.parametrize(
     ("console", "asked", "expected"),
     [
-        ("bypass", "bypass", "bypass"),
-        ("on", "bypass", "on"),  # never above the console's default
-        ("off", "bypass", None),  # the sandbox on: the chat runs sandboxed
-        ("full", "bypass", "bypass"),
+        ("bypass", "auto", "bypass"),  # Auto travels as the ``bypass`` token
+        ("on", "auto", "on"),  # never above the console's default
+        ("off", "auto", None),  # the sandbox on: the chat runs sandboxed
+        ("full", "auto", "bypass"),  # a Bypass console gives the chat Auto, not Bypass
+        ("bypass", "ask", "on"),
+        ("full", "ask", "on"),
     ],
 )
 async def test_permissions_never_lifts_your_dm_above_your_console(
@@ -286,8 +305,11 @@ async def test_permissions_never_lifts_your_dm_above_your_console(
     gw = await _gateway(storage, tmp_path, default_mode=console)
     try:
         reply = await _say(gw, _dm(f"/permissions {asked}"))
-        if expected != asked:
-            assert "Capped at the console default" in reply
+        if expected != elevation_from_public(asked):
+            assert "Capped at your default mode" in reply
+        else:
+            assert f"Session mode set to {asked}" in reply
+            assert "Capped" not in reply
         gw.channel.enqueue(gw.channel.parse_incoming(_dm("delete target.txt")))
         await _until(lambda: len(gw.model.results) == 1, "the turn")
         assert gw.model.elevations == [expected]
@@ -298,9 +320,11 @@ async def test_permissions_never_lifts_your_dm_above_your_console(
 async def test_permissions_full_is_refused_in_a_chat(storage, tmp_path) -> None:
     gw = await _gateway(storage, tmp_path, default_mode="full")
     try:
-        reply = await _say(gw, _dm("/permissions full"))
-        assert "not available in a chat" in reply
-        assert chat_permissions.session_mode(DM_KEY) is None
+        for word in ("full", "bypass", "FULL", "Bypass"):
+            reply = await _say(gw, _dm(f"/permissions {word}"))
+            assert "not available in a chat" in reply, word
+            assert chat_permissions.session_mode(DM_KEY) is None, word
+        assert dict(chat_permissions._overrides.items()) == {}
         assert "Unknown permissions mode" in await _say(gw, _dm("/permissions sudo"))
     finally:
         await _stop(gw)
@@ -310,9 +334,9 @@ async def test_permissions_full_is_refused_in_a_chat(storage, tmp_path) -> None:
 async def test_permissions_anywhere_else_is_refused(storage, tmp_path, where) -> None:
     gw = await _gateway(storage, tmp_path, owner_dm_mode="off" if where == "dm-mode-off" else "on")
     update = {
-        "stranger-dm": _update(STRANGER, "/permissions bypass", 1),
-        "owner-in-group": _group_update(OWNER, "/permissions bypass", 2),
-        "dm-mode-off": _update(OWNER, "/permissions bypass", 3),
+        "stranger-dm": _update(STRANGER, "/permissions auto", 1),
+        "owner-in-group": _group_update(OWNER, "/permissions auto", 2),
+        "dm-mode-off": _update(OWNER, "/permissions auto", 3),
     }[where]
     try:
         assert await _say(gw, update) == chat_permissions.REFUSAL
@@ -348,7 +372,7 @@ def _owner_route(sender_ids: frozenset[str] | None = None) -> Any:
     msg = IncomingMessage(
         sender_id=str(OWNER),
         channel_id=str(OWNER),
-        content="/permissions bypass",
+        content="/permissions auto",
         metadata={"is_group": False, DIRECT_1TO1_METADATA_KEY: True},
     )
     envelope = build_channel_route_envelope(msg, session_key=DM_KEY, session_prefix="tg")
@@ -361,7 +385,7 @@ def _owner_route(sender_ids: frozenset[str] | None = None) -> Any:
 async def _permissions_rpc(envelope: Any) -> dict[str, Any]:
     config = SimpleNamespace(permissions=SimpleNamespace(owner_dm_mode="on", default_mode="bypass"))
     ctx = build_channel_rpc_context(envelope, gateway_config=config)
-    res = await get_dispatcher().dispatch("r1", "permissions.chat", {"args": "bypass"}, ctx)
+    res = await get_dispatcher().dispatch("r1", "permissions.chat", {"args": "auto"}, ctx)
     assert res.ok, res.error
     return dict(res.payload)
 
@@ -392,7 +416,7 @@ async def test_permissions_takes_the_session_from_the_route_not_params(monkeypat
     _install_approvers(monkeypatch, [str(OWNER)])
     config = SimpleNamespace(permissions=SimpleNamespace(owner_dm_mode="on", default_mode="bypass"))
     ctx = build_channel_rpc_context(_owner_route(), gateway_config=config)
-    params = {"args": "bypass", "key": "agent:main:main", "sessionKey": "agent:main:main"}
+    params = {"args": "auto", "key": "agent:main:main", "sessionKey": "agent:main:main"}
 
     res = await get_dispatcher().dispatch("r1", "permissions.chat", params, ctx)
 
@@ -486,6 +510,8 @@ def test_the_session_mode_goes_with_the_session() -> None:
 
 
 async def test_allow_for_this_session_stops_the_asking_until_reset(storage, tmp_path) -> None:
+    """The button sets the session to Auto: ordinary commands stop asking until
+    ``/reset``. A warned command still asks, as it does under Auto everywhere."""
     gw = await _gateway(storage, tmp_path)
     channel = gw.channel
     try:
@@ -506,23 +532,34 @@ async def test_allow_for_this_session_stops_the_asking_until_reset(storage, tmp_
         )
         assert chat_permissions.session_mode(DM_KEY) == "bypass"
 
-        # The rest of the session does not ask.
+        # For the rest of the session an ordinary command does not ask.
         (gw.workspace / "target.txt").write_text("x")
-        await _say(gw, _dm("delete it again"))
+        gw.model.command = ORDINARY
+        await _say(gw, _dm("make a file"))
         await _until(lambda: len(gw.model.results) == 3, "the third turn")
         assert gw.model.results[2]["status"] == "ran"
+        assert (gw.workspace / "made.txt").exists()
         assert len(channel.buttons()) == 1
         # Both turns' "Done." replies land after their results: wait for them, or
         # ``_say("/reset")`` below can read a late "Done." instead of the reset's reply.
         await _until(lambda: _replies(channel, "Done.") == 2, "both turns' replies")
 
-        # /reset starts over: the next warned command asks again.
+        # The session is Auto, not Bypass: a warned command still asks.
+        gw.model.command = "rm target.txt"
+        channel.enqueue(channel.parse_incoming(_dm("delete it again")))
+        await _prompted(gw, 2)
+        await _until(lambda: len(gw.model.results) == 4, "the asking turn")
+        assert gw.model.results[3]["status"] == "approval_required"
+        assert (gw.workspace / "target.txt").exists()
+
+        # /reset starts over: the next ordinary command asks again.
         assert "reset" in (await _say(gw, _dm("/reset"))).lower()
         assert chat_permissions.session_mode(DM_KEY) is None
-        (gw.workspace / "target.txt").write_text("x")
+        (gw.workspace / "made.txt").unlink()
+        gw.model.command = ORDINARY
         channel.enqueue(channel.parse_incoming(_dm("and again")))
-        await _prompted(gw, 2)
-        assert (gw.workspace / "target.txt").exists()
+        await _prompted(gw, 3)
+        assert not (gw.workspace / "made.txt").exists()
     finally:
         await _stop(gw)
 
@@ -530,7 +567,7 @@ async def test_allow_for_this_session_stops_the_asking_until_reset(storage, tmp_
 async def test_new_also_forgets_the_grant(storage, tmp_path) -> None:
     gw = await _gateway(storage, tmp_path)
     try:
-        await _say(gw, _dm("/permissions bypass"))
+        await _say(gw, _dm("/permissions auto"))
         await _say(gw, _dm("/new"))
         assert dict(chat_permissions._overrides.items()) == {}
     finally:
@@ -685,9 +722,10 @@ async def test_a_console_reset_forgets_the_chat_grant(storage, tmp_path) -> None
 
     gw = await _gateway(storage, tmp_path)
     try:
-        await _say(gw, _dm("/permissions bypass"))
+        await _say(gw, _dm("/permissions auto"))
         assert chat_permissions.session_mode(DM_KEY) == "bypass"
-        assert await _say(gw, _dm("delete target.txt")) == "Done."
+        gw.model.command = ORDINARY  # Auto runs it unasked
+        assert await _say(gw, _dm("make a file")) == "Done."
         approval_id = _prompt_in_dm()
         # The default access is a control connection: the console or the CLI.
         ctx = RpcContext(conn_id="console", session_manager=gw.manager, task_runtime=gw.runtime)
@@ -953,6 +991,52 @@ def test_a_mode_change_forgets_only_this_sessions_remembered_approvals() -> None
     assert cache.check("rm /tmp/a", session_key="agent:main:main")
 
 
+@pytest.mark.parametrize(
+    ("arg", "token", "mode"),
+    [
+        ("ask", "on", "ask"),
+        ("on", "on", "ask"),
+        ("auto", "bypass", "auto"),
+        ("default", None, "default"),
+        ("off", None, "default"),
+        ("reset", None, "default"),
+    ],
+)
+def test_the_command_speaks_the_public_names_and_stores_the_token(arg, token, mode) -> None:
+    chat_permissions.set_session_mode(DM_KEY, "on" if token is None else None)
+
+    result = chat_permissions.apply_command(
+        DM_KEY, arg, owner_dm_mode="bypass", default_elevated="full"
+    )
+
+    assert result["ok"] is True
+    assert chat_permissions.session_mode(DM_KEY) == token
+    assert result["mode"] == mode
+    # A Bypass console still gives the chat Auto at most.
+    assert result["effective"] == ("ask" if token == "on" else "auto")
+    status = chat_permissions.apply_command(
+        DM_KEY, "status", owner_dm_mode="bypass", default_elevated="full"
+    )
+    assert status["mode"] == mode
+    assert chat_permissions.session_mode(DM_KEY) == token
+
+
+@pytest.mark.parametrize("arg", ["bypass", "full", "BYPASS", "sudo", "yolo"])
+def test_no_argument_reaches_bypass_from_a_chat(arg) -> None:
+    result = chat_permissions.apply_command(
+        DM_KEY, arg, owner_dm_mode="bypass", default_elevated="full"
+    )
+
+    assert result["ok"] is False
+    assert chat_permissions.session_mode(DM_KEY) is None
+    # Even a stored ``full`` (which no command writes) is capped at Auto on the route.
+    chat_permissions._overrides[DM_KEY] = "full"
+    status = chat_permissions.apply_command(
+        DM_KEY, "status", owner_dm_mode="bypass", default_elevated="full"
+    )
+    assert status["effective"] != "bypass"
+
+
 def test_a_bypass_session_applies_setup_changes_like_the_bypass_mode(monkeypatch) -> None:
     """What ``owner_dm_mode = "bypass"`` already gives your DM; console-only stays console."""
     from agentos.gateway.setup_auto_apply import decide_auto_apply
@@ -977,7 +1061,7 @@ def test_a_bypass_session_applies_setup_changes_like_the_bypass_mode(monkeypatch
 
 
 async def _native_permissions(channel: Any, prefix: str, msg: IncomingMessage) -> str:
-    """Route a native ``/permissions bypass`` as the dispatcher does; return the reply."""
+    """Route a native ``/permissions auto`` as the dispatcher does; return the reply."""
     key = ChannelManager._build_session_key(prefix, msg)
     envelope = build_channel_route_envelope(msg, session_key=key, session_prefix=prefix)
     assert not channel_dispatch._should_skip_unmentioned(channel, msg, key, envelope)
@@ -988,7 +1072,7 @@ async def _native_permissions(channel: Any, prefix: str, msg: IncomingMessage) -
 def _slack_slash(channel_id: str, channel_name: str, **extra: Any) -> dict[str, Any]:
     return {
         "command": "/permissions",
-        "text": "bypass",
+        "text": "auto",
         "user_id": SLACK_USER,
         "channel_id": channel_id,
         "channel_name": channel_name,
@@ -1019,14 +1103,14 @@ async def _slack_native(
     monkeypatch.setattr(adapter, "_post_json", conversations_open)
     assert await adapter._ingest_slash_command(payload)
     msg = adapter._queue.get_nowait()
-    assert msg.content == "/permissions bypass"
+    assert msg.content == "/permissions auto"
     return await _native_permissions(adapter, "sl", msg)
 
 
 async def test_slack_native_permissions_works_in_your_own_dm(monkeypatch) -> None:
     reply = await _slack_native(monkeypatch, _slack_slash(SLACK_DM, "directmessage"))
 
-    assert "Session mode set to bypass" in reply
+    assert "Session mode set to auto" in reply
     assert dict(chat_permissions._overrides.items()) == {SLACK_KEY: "bypass"}
 
 
@@ -1057,7 +1141,7 @@ async def test_slack_native_permissions_knows_your_dm_from_your_messages(monkeyp
         monkeypatch, _slack_slash(SLACK_DM, "directmessage"), bot_im=None, adapter=adapter
     )
 
-    assert "Session mode set to bypass" in reply
+    assert "Session mode set to auto" in reply
 
 
 @pytest.mark.parametrize(
@@ -1101,7 +1185,7 @@ def _discord_slash(channel_payload: dict[str, Any] | None, **extra: Any) -> dict
         "user": {"id": DISCORD_USER},
         "data": {
             "name": "permissions",
-            "options": [{"name": "args", "type": 3, "value": "bypass"}],
+            "options": [{"name": "args", "type": 3, "value": "auto"}],
         },
         **extra,
     }
@@ -1121,7 +1205,7 @@ async def _discord_native(monkeypatch: pytest.MonkeyPatch, data: dict[str, Any])
 async def test_discord_native_permissions_works_in_your_own_dm(monkeypatch) -> None:
     reply = await _discord_native(monkeypatch, _discord_slash({"id": DISCORD_DM, "type": 1}))
 
-    assert "Session mode set to bypass" in reply
+    assert "Session mode set to auto" in reply
     assert dict(chat_permissions._overrides.items()) == {DISCORD_KEY: "bypass"}
 
 
@@ -1129,7 +1213,7 @@ async def test_discord_native_permissions_works_in_the_bot_dm_context(monkeypatc
     data = _discord_slash({"id": DISCORD_DM, "type": 1}, context=1)
     reply = await _discord_native(monkeypatch, data)
 
-    assert "Session mode set to bypass" in reply
+    assert "Session mode set to auto" in reply
 
 
 @pytest.mark.parametrize(

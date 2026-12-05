@@ -9,22 +9,8 @@ import { parseDownloadUrl } from '@/lib/artifact-tickets'
 import { t } from '@/i18n'
 import '@/i18n/en/chat'
 
-import {
-  isApprovalBypassMode,
-  normalizeElevatedMode,
-  type ElevatedMode,
-} from '@/services/approval-monitor'
 import { artifactDownloadUrl, type Artifact } from './transcript/artifacts'
 import type { ChatMessage, Role } from './types'
-
-// The elevated-mode model is SHARED with the approvals view: the storage keys,
-// version-downgrade reader, normalizer, and bypass predicate all live in the
-// single source of truth (services/approval-monitor.ts). The chat toolbar
-// re-exports the pieces it needs so callers can import from one module, but the
-// implementations are NOT duplicated here — there is exactly one elevated-mode
-// store.
-export { isApprovalBypassMode, normalizeElevatedMode }
-export type { ElevatedMode }
 
 // The stable webchat session key.
 const WEBCHAT_SESSION_KEY = 'agent:main:webchat:default'
@@ -374,7 +360,6 @@ export interface InFlightRun {
   through_stream_seq?: number
   text?: string
   text_truncated?: boolean
-  plan?: unknown
   events?: unknown[]
 }
 
@@ -1138,17 +1123,6 @@ export function inputNormalizationProvenanceFromAttachments(attachments: Pending
       guard_action: meta.guardAction || 'generated_text_attachment',
     },
   }
-}
-
-/**
- * the effective execution mode for
- * the chat session: the browser session override wins, else the global
- * `permissions.default_mode`, normalized to on/bypass/full/''. The two inputs
- * (both already read elsewhere: the session mode from the shared elevated store,
- * the global from config.get) are injected so this stays pure.
- */
-export function effectiveElevatedMode(sessionMode: string, globalMode: string): ElevatedMode {
-  return normalizeElevatedMode(sessionMode || globalMode)
 }
 
 // A single usage.status session row. Keys arrive in either

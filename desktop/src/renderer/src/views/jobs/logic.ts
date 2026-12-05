@@ -5,6 +5,7 @@
 // builder that fronts the raw expression, interval/one-time conversions for
 // native pickers, and the compact countdown the detail pane ticks.
 
+import type { PermissionChoice } from '@/services/approval-monitor'
 import {
   explainCron,
   jobRuntimeHealth,
@@ -16,6 +17,26 @@ import {
 } from '@/views/cron/logic'
 import type { AgentEntry } from '@/views/sessions/logic'
 import { DEFAULT_AGENT } from '~/views/chat/home-targets'
+
+// ── Permission mode ─────────────────────────────────────────────────────────
+
+/**
+ * A `cron.add` / `cron.update` payload that states `permissionMode` only when
+ * the sheet changed it from `saved` (what the job had; `default` for a new
+ * one). A new job left on Default therefore sends no mode, and the gateway
+ * gives it the owner's current mode (Auto at most); sending `default` there
+ * would pin it to no mode instead. An untouched edit changes nothing. The
+ * legacy `elevated` token never goes out: its `bypass` means Auto.
+ */
+export function withPermissionMode(
+  payload: Record<string, unknown>,
+  saved: PermissionChoice,
+): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...payload }
+  delete next.elevated
+  if (next.permissionMode === saved) delete next.permissionMode
+  return next
+}
 
 // ── Health ──────────────────────────────────────────────────────────────────
 

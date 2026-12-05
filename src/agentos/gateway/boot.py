@@ -870,7 +870,8 @@ async def dispatch_task_runtime_turn(
     workspace_dir = resolve_agent_workspace_dir(run.agent_id, config)
     workspace_strict = getattr(config, "workspace_strict", None)
     if not isinstance(workspace_strict, bool):
-        workspace_strict = bool(workspace_dir)
+        # Unset: the route decides (the owner reads anywhere, others stay in).
+        workspace_strict = None
     tool_context = tool_context_from_envelope(
         run.envelope,
         workspace_dir=str(workspace_dir),
@@ -885,6 +886,13 @@ async def dispatch_task_runtime_turn(
     ):
         raise PermissionError("channel pairing was revoked before the turn started")
     tool_context.task_id = run.task_id
+    # Your own words for this turn, for Auto mode's judge (``permission_judge``).
+    from agentos.permission_judge import owner_request_for_turn
+
+    tool_context.owner_request = owner_request_for_turn(run, tool_context)
+    # The same watch the task runtime sets when another message joins or follows
+    # this turn: from then on the text above is not shown to the judge.
+    tool_context.owner_request_watch = getattr(run, "input_watch", None)
     from agentos.gateway.turn_recovery import apply_restart_recovery_tool_policy
 
     apply_restart_recovery_tool_policy(tool_context, run.envelope)
@@ -899,6 +907,7 @@ async def dispatch_task_runtime_turn(
         from agentos.gateway.acp_dispatch import acp_turn_stream
         from agentos.gateway.turn_recovery import recovery_marker
         from agentos.tools.authority import operator_root
+        from agentos.tools.builtin.acp_spawn import harness_turn_mode
 
         # Whether this very turn is in a chain you started, from its own route:
         # the row only says who wrote it last. A turn an agent's connection, an
@@ -914,6 +923,9 @@ async def dispatch_task_runtime_turn(
                 config=config,
                 session_manager=session_manager,
                 owner_rooted=owner_rooted,
+                # The turn's own permission mode, which an unset
+                # [acp].owner_worktree_mode follows; never read from the row.
+                turn_mode=harness_turn_mode(tool_context) if owner_rooted else None,
             ),
             run.session_key,
             event_emitter,

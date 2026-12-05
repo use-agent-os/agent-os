@@ -130,7 +130,7 @@ event, exit code `78`) is in [`gateway.md`](gateway.md#supervisor-contract).
 | `GET` | `/api/approvals` | Pending approvals + current mode/patterns. |
 | `POST` | `/api/approvals/settings` | Set mode (`prompt` / `auto-approve` / `auto-deny`). |
 | `POST` | `/api/approvals/resolve` | Approve or deny a pending item (optional `payload` object carries ACP form answers). |
-| `POST` | `/api/elevated-mode` | Set per-session elevated mode (admitted Control connection only). |
+| `POST` | `/api/elevated-mode` | Set a session's [permission mode](approvals-and-permissions.md#permission-modes) (admitted Control connection only). Body: `sessionKey` and `permissionMode` (`ask`, `auto`, `bypass`; `default` or empty clears the session's mode so `permissions.mode` applies). Older clients send `mode` instead (`off`, `on`, `bypass`, `full`, where `on` is ask, `bypass` is auto and `full` is bypass); `permissionMode` wins when both are sent. Answers `{sessionKey, mode, permissionMode, resolvedPending}`: `permissionMode` is the mode's name or `default`, and `resolvedPending` counts the waiting prompts that setting `bypass` approved (`auto` leaves them waiting). |
 
 `GET /api/approvals` serializes every pending command and its arguments, so it
 is rate limited per client IP like the rest of `/api/*` — just in its own
@@ -237,11 +237,9 @@ Only an allowlist is reachable: reads (`health`, `status`, `config.get`,
 `channels.status`, `doctor.status`, `acp.*` status, ...) and mutations that
 create, rename or send without deleting anything (`chat.send`,
 `sessions.send`, `sessions.create`, `sessions.rename`, `sessions.pin`,
-`projects.create`/`update`, `*.abort`, `plan.mode.set`; turning plan mode
-off is refused for a caller the gateway recognizes as an agent's: its token,
-a process the gateway spawned, or an open agent shell). `chat.send` and
+`projects.create`/`update`, `*.abort`). `chat.send` and
 `sessions.send` start an agent turn with the same options as over the
-WebSocket, including an elevated execution mode the request asks for, so the
+WebSocket, including a permission mode the request asks for (`_source.permissionMode`: `ask`, `auto` or `bypass`; the older `_source.elevated` token still works), so the
 token must be treated as full owner access (everything you can do) either way. Configuration
 writes, secrets and environment variables, trading and wallets, restarts,
 deletes and approval decisions stay on the WebSocket. Any other method answers `403` with `error.code = "FORBIDDEN"` and
@@ -387,8 +385,8 @@ agent's own model and router settings decide which provider model answers.
    session list. The file is on the sandbox's sensitive-path floor whenever it
    exists, even with these endpoints off. That floor is best-effort: it stops
    an agent's file tools and plain shell commands that name the file, but not
-   a command that builds the name indirectly, and `/elevated full` (or
-   `AGENTOS_SENSITIVE_PATHS_DISABLED`) turns it off. A warning is logged when
+   a command that builds the name indirectly. No permission mode opens it;
+   `AGENTOS_SENSITIVE_PATHS_DISABLED` turns it off. A warning is logged when
    the file is read with a mode that lets anyone else read it. A file that is cut
    short is never silently replaced: requests with `user` get `503` until you
    fix or delete it. Every client sending the same `user` shares that session;
@@ -459,7 +457,7 @@ the API's route too, unattended, and also records `api` as who asked.
 - **Artifacts** are delivered without local paths in the reply.
 - Approvals, setup and config changes, and trades still wait for you in the
   console or the desktop app, as they do for an agent. The turn runs
-  unattended, like a cron job: `ask_user`, `exit_plan_mode`, `agents_list`,
+  unattended, like a cron job: `ask_user`, `agents_list`,
   `subagents` and the channel `message` tool are not offered.
 
 **Agents are refused.** A caller the gateway recognizes as an agent gets
@@ -677,7 +675,7 @@ before relying on it.
 - **`inflight-snapshot`** — `sessions.messages.subscribe` and `chat.history`
   (unless paging with `before`) return `in_flight_run`: `null` when nothing
   runs (drop any live view), or `{run_id, task_id, status, started_at,
-  through_stream_seq, text, text_truncated?, plan?, events?}` for the running
+  through_stream_seq, text, text_truncated?, events?}` for the running
   turn. It is capped at 256 KiB, filled in that order of priority; text is cut
   from the front. `through_stream_seq` is the stream position it covers. A run
   whose terminal frame (`done` / `error` / `task.*`) was already sent is never

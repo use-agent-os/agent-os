@@ -84,7 +84,6 @@ def _ids(ws: _FakeWs) -> list[str]:
         ("chat.send", {"sessionKey": "agent:main:webchat:a"}, "session:agent:main:webchat:a"),
         ("chat.history", {"session_key": "agent:Main:webchat:a"}, "session:agent:main:webchat:a"),
         ("sessions.abort", {"key": "agent:main:webchat:a"}, "session:agent:main:webchat:a"),
-        ("plan.mode.set", {"sessionKey": "agent:main:webchat:a"}, "session:agent:main:webchat:a"),
         # ``key`` names a session only on sessions.*; env.set's key is a variable.
         ("env.set", {"key": "OPENAI_API_KEY"}, "barrier"),
         ("sessions.list", {}, "read"),

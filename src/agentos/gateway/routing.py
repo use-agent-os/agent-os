@@ -465,12 +465,16 @@ def tool_context_from_envelope(
     envelope: RouteEnvelope,
     *,
     workspace_dir: str | None = None,
-    workspace_strict: bool = False,
+    workspace_strict: bool | None = False,
     default_elevated: str | None = None,
     cron_default_elevated: str | None = None,
     owner_dm_mode: str | None = None,
 ) -> ToolContext:
     """Build the runtime ToolContext from the canonical route envelope.
+
+    *workspace_strict* confines file reads to the workspace. ``None`` (the config
+    leaves it unset) means the default: a turn under the owner's permission mode
+    reads anywhere on the machine, and every other turn stays in the workspace.
 
     *owner_dm_mode* is ``permissions.owner_dm_mode`` (``configured_owner_dm_mode``):
     a channel turn that is your own direct message (:func:`_is_owner_dm_route`) runs
@@ -509,6 +513,11 @@ def tool_context_from_envelope(
             # Created from your own direct message: never above what it may do
             # unattended now, whatever the policy stored when the job was made.
             capped = owner_dm_cron_elevation(owner_dm_mode, default_elevated)
+            if capped is not None and _ELEVATION_RANK.get(
+                cron_elevated, 0
+            ) < _ELEVATION_RANK.get(capped, 0):
+                # A cap only lowers: a job you set to Ask stays at Ask.
+                capped = cron_elevated
             if capped != cron_elevated:
                 log.info(
                     "cron_owner_dm_elevation_capped",
@@ -574,23 +583,6 @@ def tool_context_from_envelope(
             acp_run_grant = ceiling.acp_run_grant
         if ceiling is not None and live_job_run(ceiling.job_run) is not None:
             job_run = ceiling.job_run
-    if caller_kind not in {CallerKind.CRON, CallerKind.SUBAGENT}:
-        # Plan mode: the session is research-only until the plan is approved.
-        # Applied as an ALLOWLIST intersection so a tool added later is never
-        # granted to plan mode by omission, and enforced both at tool-list
-        # time (visibility) and at dispatch time (policy chain allowlist
-        # check). Cron and subagent turns keep their own surfaces — plan mode
-        # is a property of the user-facing session, not of background work.
-        # Channel turns count as user-facing even though they are marked
-        # unattended: a human is on the other end to approve the plan.
-        from agentos.plan_mode import PLAN_MODE_TOOL_ALLOW, get_plan_mode_store
-
-        if get_plan_mode_store().is_enabled(envelope.session_key):
-            allowed_tools = (
-                set(PLAN_MODE_TOOL_ALLOW)
-                if allowed_tools is None
-                else allowed_tools & PLAN_MODE_TOOL_ALLOW
-            )
     source_kind = envelope.metadata.get("tool_source_kind") or envelope.source_kind.value
     source_name = envelope.metadata.get("tool_source_name") or envelope.source_name
     channel_admission = envelope.runtime_state.channel_admission
@@ -617,6 +609,9 @@ def tool_context_from_envelope(
         elevated not in ("on", "bypass", "full")
         or caller_kind not in {CallerKind.CLI, CallerKind.WEB}
         or interaction_mode is not InteractionMode.INTERACTIVE
+        # A connection the gateway knows is an agent's is not the owner at the
+        # console: its turn gets no permission mode.
+        or envelope.runtime_state.agent_connection
     ):
         elevated = None
     ctx = ToolContext(
@@ -625,7 +620,7 @@ def tool_context_from_envelope(
         subagent_depth=int(envelope.metadata.get("spawn_depth") or 0),
         agent_id=envelope.agent_id,
         workspace_dir=workspace_dir,
-        workspace_strict=workspace_strict,
+        workspace_strict=bool(workspace_strict),
         session_key=envelope.session_key,
         channel_kind=envelope.channel_name or envelope.channel_type,
         channel_id=envelope.channel_id,
@@ -673,6 +668,9 @@ def tool_context_from_envelope(
         # back whatever the turn that spawned this one did not have.
         ctx.denied_tools = set(ctx.denied_tools) - SUBAGENT_OWNER_ROOTED_ALLOW
     ctx = apply_authority_ceiling(ctx)
+    if workspace_strict is None:
+        # After the ceiling: work a lower-authority turn queued has no mode left.
+        ctx.workspace_strict = bool(workspace_dir) and ctx.elevated not in _ELEVATION_RANK
     if caller_kind is CallerKind.CRON:
         ctx = apply_tool_policy_layer(
             ctx,

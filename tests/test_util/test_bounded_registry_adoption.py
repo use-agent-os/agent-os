@@ -18,7 +18,6 @@ from agentos.engine.cache_break_monitor import CacheBreakMonitor
 from agentos.engine.progress_watchdog import ProgressWatchdog
 from agentos.gateway.channel_dispatch import ChannelSessionPointers
 from agentos.gateway.session_streams import SessionStreamRegistry
-from agentos.plan_mode import PlanModeStore
 from agentos.sandbox.governance import DenialLedger
 from agentos.sandbox.stale_output_cache import StaleOutputCache
 from agentos.tools.builtin import shell
@@ -36,7 +35,6 @@ def _field(owner: object, name: str) -> BoundedRegistry:
     [
         (SessionStreamRegistry, ["_seq_by_session", "_events_by_session", "_live_runs"]),
         (StaleOutputCache, ["_entries"]),
-        (PlanModeStore, ["_sessions"]),
         (DenialLedger, ["_sessions"]),
         (ProgressWatchdog, ["_repeat_counts", "_repeat_results"]),
         (CacheBreakMonitor, ["_baselines"]),
@@ -136,13 +134,10 @@ def test_evict_session_runtime_state_drops_bounded_registry_entries() -> None:
     from agentos.session.runtime_state import evict_session_runtime_state
 
     streams = SessionStreamRegistry()
-    plan = PlanModeStore()
     monitor = CacheBreakMonitor()
 
     streams.record("doomed", "session.event.run_start", {})
     streams.record("kept", "session.event.run_start", {})
-    plan.enable("doomed")
-    plan.enable("kept")
     monitor._baselines["doomed"] = object()  # type: ignore[assignment]
     monitor.notify_compaction("doomed")
     monitor.notify_compaction("kept")
@@ -151,8 +146,6 @@ def test_evict_session_runtime_state_drops_bounded_registry_entries() -> None:
 
     assert streams.current_seq("doomed") == 0
     assert streams.current_seq("kept") == 1
-    assert plan.is_enabled("doomed") is False
-    assert plan.is_enabled("kept") is True
     assert "doomed" not in monitor._baselines
     assert "kept" in monitor._baselines
     assert monitor._baselines["kept"].reset_pending is True
@@ -231,15 +224,15 @@ def test_a_finished_session_keeps_lifetime_state_until_it_is_deleted() -> None:
     from agentos.session.runtime_state import evict_session_runtime_state
 
     streams = SessionStreamRegistry()
-    plan = PlanModeStore()
+    monitor = CacheBreakMonitor()
     streams.record("finished", "session.event.done", {})
-    plan.enable("finished")
+    monitor._baselines["finished"] = object()  # type: ignore[assignment]
 
     evict_session_runtime_state("finished", deleted=False)
 
     # The stream position outlives the finish; per-turn state does not.
     assert streams.current_seq("finished") == 1
-    assert plan.is_enabled("finished") is False
+    assert "finished" not in monitor._baselines
 
     evict_session_runtime_state("finished")
     assert streams.current_seq("finished") == 0

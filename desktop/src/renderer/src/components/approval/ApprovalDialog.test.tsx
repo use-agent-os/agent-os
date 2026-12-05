@@ -66,7 +66,7 @@ describe('ApprovalDialog', () => {
     expect(names).toHaveLength(2)
     expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Always Allow' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Stop Asking' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Switch to Auto' })).toBeNull()
   })
 
   it('shows the command for a shell approval and offers Always Allow only for exec', async () => {
@@ -92,7 +92,7 @@ describe('ApprovalDialog', () => {
     for (const [label, action] of [
       ['Deny', 'deny'],
       ['Always Allow', 'always'],
-      ['Stop Asking', 'bypass'],
+      ['Switch to Auto', 'bypass'],
     ] as const) {
       resolveSpy.mockClear()
       const item = { ...PATCH, id: `p-${action}` }

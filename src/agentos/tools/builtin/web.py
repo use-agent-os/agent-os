@@ -37,7 +37,7 @@ def _validate_http_url(url: str) -> None:
     assert_not_metadata_endpoint(url)
     # The gateway's own Control API is the exception: it admits loopback
     # callers without credentials in auth.mode=none, so a model-chosen
-    # request there could lift plan mode or other operator restrictions.
+    # request there could lift approvals or other operator restrictions.
     assert_not_gateway_endpoint(url)
 
 

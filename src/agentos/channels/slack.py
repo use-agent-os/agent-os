@@ -45,6 +45,7 @@ from agentos.channels.contract import (
 )
 from agentos.channels.types import (
     DIRECT_1TO1_METADATA_KEY,
+    NOT_TYPED_METADATA_KEY,
     ChannelHealth,
     IncomingMessage,
     OutgoingMessage,
@@ -105,6 +106,31 @@ def _unsigned_url_verification_challenge(body: bytes, headers: Mapping[str, str]
         return None
     challenge = data.get("challenge", "")
     return challenge if isinstance(challenge, str) else ""
+
+
+#: Slack file subtypes that are a recording, not text (an audio or video clip).
+_SLACK_CLIP_SUBTYPES = frozenset({"slack_audio", "slack_video"})
+
+
+def _slack_event_not_typed(event: Mapping[str, Any]) -> bool:
+    """Whether a Slack message carries words its sender did not type.
+
+    A shared (forwarded) message arrives as an attachment marked ``is_share`` or
+    ``is_msg_unfurl`` (the adapter does not copy that text into the content, but
+    the message is then about someone else's words), and an audio or video clip
+    is a recording. A plain message, with or without an ordinary file, is typed.
+    """
+    attachments = event.get("attachments")
+    if isinstance(attachments, list) and any(
+        isinstance(item, Mapping) and (item.get("is_share") or item.get("is_msg_unfurl"))
+        for item in attachments
+    ):
+        return True
+    files = event.get("files")
+    return isinstance(files, list) and any(
+        isinstance(item, Mapping) and item.get("subtype") in _SLACK_CLIP_SUBTYPES
+        for item in files
+    )
 
 
 class SlackAuthError(Exception):
@@ -431,6 +457,9 @@ class SlackChannel:
         # Detect thread root: thread_ts == ts
         if thread_ts is not None and ts is not None:
             metadata["is_thread_root"] = thread_ts == ts
+
+        if _slack_event_not_typed(event):
+            metadata[NOT_TYPED_METADATA_KEY] = True
 
         return IncomingMessage(
             sender_id=event.get("user", self.sender_id),
@@ -1355,6 +1384,8 @@ class SlackChannel:
                 "thread_ts": orig_message.get("thread_ts"),
             }
         )
+        # A button press, not typed text.
+        msg.metadata[NOT_TYPED_METADATA_KEY] = True
         if self._is_own_workspace_im(
             channel_id,
             msg.metadata.get("channel_type"),

@@ -269,15 +269,16 @@ describe('session actions menu', () => {
 })
 
 describe('composer', () => {
-  it('toggles plan mode from the toolbar pill, beside a labelled attach pill', async () => {
+  it('shows a labelled attach pill and no plan mode control', async () => {
     const user = userEvent.setup()
     const rpc = chatRpc()
     await openChat(rpc)
     expect(screen.getByRole('button', { name: 'Attach files' })).toBeInTheDocument()
-    const plan = await screen.findByRole('button', { name: 'Plan mode' })
-    expect(plan).toHaveAttribute('aria-pressed', 'false')
-    await user.click(plan)
-    await waitFor(() => expect(rpc.callsTo('plan.mode.set')).toEqual([{ key: KEY, mode: 'on' }]))
+    expect(screen.queryByRole('button', { name: 'Plan mode' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Capabilities' }))
+    await screen.findByRole('menuitemcheckbox', { name: 'Pilot Router' })
+    expect(screen.queryByRole('menuitemcheckbox', { name: 'Plan mode' })).toBeNull()
+    expect(rpc.callsTo('plan.mode.get')).toEqual([])
   })
 
   it('marks focus with a ring as well as the border (the border alone is ~1.6:1 in light)', async () => {
@@ -513,6 +514,42 @@ describe('composer', () => {
     expect(root.style.getPropertyValue('--tray-clearance')).toBe('')
   })
 
+  it('offers the permission mode in the Capabilities menu and sends the pick as permissionMode', async () => {
+    const user = userEvent.setup()
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({ mode: 'bypass', permissionMode: 'auto', resolvedPending: 0 }),
+        ),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    await openChat(chatRpc())
+    await user.click(screen.getByRole('button', { name: 'Capabilities' }))
+    const items = await screen.findAllByRole('menuitemradio')
+    // Exactly Default, Ask, Auto and Bypass permissions; Default names the setting.
+    await waitFor(() =>
+      expect(screen.getByRole('menuitemradio', { name: /^Default \(Ask\)/ })).toBeChecked(),
+    )
+    expect(items).toHaveLength(4)
+    expect(screen.getByRole('menuitemradio', { name: /^Ask/ })).toBeInTheDocument()
+    expect(screen.getByRole('menuitemradio', { name: /^Bypass permissions/ })).toHaveTextContent(
+      'Nothing asks first, except moving money.',
+    )
+    expect(screen.queryByText(/elevated/i)).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('menuitemradio', { name: /^Auto/ }))
+    const modeCalls = () =>
+      (fetchMock.mock.calls as unknown as [string, RequestInit][]).filter(([url]) =>
+        String(url).includes('/api/elevated-mode'),
+      )
+    await waitFor(() => expect(modeCalls()).toHaveLength(1))
+    const [, init] = modeCalls()[0]!
+    expect(JSON.parse(String(init.body))).toEqual({ sessionKey: KEY, permissionMode: 'auto' })
+    vi.unstubAllGlobals()
+    act(() => void useApprovals.getState().setElevatedMode(''))
+    localStorage.clear()
+  })
+
   it('checks the current route in the route picker', async () => {
     const user = userEvent.setup()
     await openChat(chatRpc())
@@ -684,8 +721,9 @@ describe('cards', () => {
     expect(within(log()).getAllByText('Answered').length).toBeGreaterThan(0)
   })
 
-  it('approves a plan through plan.mode.set and sends the approval', async () => {
-    const user = userEvent.setup()
+  // Plan mode is gone; a session recorded before that still holds its
+  // exit_plan_mode call, which now reads as any other tool row.
+  it('renders an old exit_plan_mode call as a plain tool row, with no approval', async () => {
     const result = JSON.stringify({ status: 'presented', plan: '1. Do it' })
     const rpc = chatRpc([
       userRow('u1', 'plan'),
@@ -703,9 +741,10 @@ describe('cards', () => {
       }),
     ])
     await openChat(rpc)
-    await user.click(await within(log()).findByRole('button', { name: 'Approve plan' }))
-    await waitFor(() => expect(rpc.callsTo('plan.mode.set')).toEqual([{ key: KEY, mode: 'off' }]))
-    await waitFor(() => expect(rpc.callsTo('chat.send')[0]!.message).toMatch(/Plan approved/))
+    await within(log()).findByText('plan')
+    expect(within(log()).queryByRole('button', { name: 'Approve plan' })).toBeNull()
+    expect(within(log()).queryByText('Proposed plan')).toBeNull()
+    expect(rpc.callsTo('plan.mode.set')).toEqual([])
   })
 
   it('cancels an ACP coding-agent run', async () => {

@@ -28,7 +28,6 @@ APPROVED_PACKAGE_IMPORTS: frozenset[tuple[str, str]] = frozenset({
     ("engine", "util"),
     ("gateway", "util"),
     ("memory", "util"),
-    ("plan_mode.py", "util"),
     ("sandbox", "util"),
     ("session", "util"),
     ("tools", "util"),
@@ -178,6 +177,12 @@ APPROVED_PACKAGE_IMPORTS: frozenset[tuple[str, str]] = frozenset({
     ("onboarding", "search"),
     ("persistence", "skills"),
     ("provider", "engine"),
+    # Auto mode's judge: one auxiliary-model call (provider), the router's
+    # cheapest-tier hint (gateway.session_titler, lazily) and the owner-turn
+    # checks on a ToolContext (tools).
+    ("permission_judge.py", "gateway"),
+    ("permission_judge.py", "provider"),
+    ("permission_judge.py", "tools"),
     ("router_control.py", "engine"),
     # The router strategy registry's asset probes lazily reach into the Pilot
     # strategy (for its default artifact dir) and the MiniLM embedder resolver

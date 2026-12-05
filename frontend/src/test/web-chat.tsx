@@ -54,10 +54,8 @@ export function chatRpc(
     .handle('models.list', [{ id: 'anthropic/claude-opus', name: 'Claude Opus' }])
     .handle('router.hold.set', { ok: true })
     .handle('router.hold.clear', { ok: true })
-    .handle('plan.mode.get', { planMode: false })
-    .handle('plan.mode.set', { ok: true })
     .handle('config.get', {
-      permissions: { default_mode: 'on' },
+      permissions: { mode: 'ask' },
       agentos_router: { enabled: true },
     })
     .handle('usage.status', {

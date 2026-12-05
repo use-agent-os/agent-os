@@ -278,7 +278,7 @@ export const webPagesWork = defineNamespace('webPagesWork', {
   stateFailing: 'Last run failed',
   stateDegraded: 'Degraded',
   stateRunning: 'Running',
-  elevated: 'Elevated: {mode}',
+  jobPermissionMode: 'Mode: {mode}',
   failures_one: '{count} consecutive failure',
   failures_other: '{count} consecutive failures',
   cardNextRun: 'Next run',
@@ -390,9 +390,12 @@ export const webPagesWork = defineNamespace('webPagesWork', {
   fieldWorkdirPlaceholder: "The script's own directory",
   scriptWarning:
     'This script runs on this host as you, on schedule, with nobody watching and no approval prompt. Keep the scripts directory as trusted as your own shell profile.',
-  fieldElevated: 'Let this job run shell-based skills',
-  elevatedWarning:
-    "Each time this job fires, the agent's shell commands run on this host as you, with no approval prompt and no sandbox. Only turn this on for a job scoped to one skill and one narrow task.",
+  fieldPermissionMode: 'Permission mode',
+  permissionModeDefaultHint: 'A new job starts from your own permission mode, never above Auto.',
+  permissionModeUnattended:
+    'Nobody is watching when this job runs. Anything it has to ask about waits for you, and is refused if nobody answers.',
+  permissionModeBypassUnattended:
+    'This job will run with Bypass permissions every time it fires, with nobody watching. Only use it for a job scoped to one narrow task.',
   deliverySection: 'Delivery, failures and wake',
   fieldWake: 'Wake mode',
   wakeNow: 'Now (fire on schedule)',

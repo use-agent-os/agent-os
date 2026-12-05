@@ -26,6 +26,14 @@ import structlog
 
 from agentos.gateway.agent_surface import AGENT_TOKEN_ENV, get_agent_surface
 from agentos.gateway.approval_queue import get_approval_queue
+from agentos.permission_modes import (
+    ActionClass,
+    PermissionMode,
+    Verdict,
+    classify_command,
+    decide,
+    mode_for_elevation,
+)
 from agentos.redact import redact_terminal_output
 from agentos.sandbox.backend.bubblewrap import BubblewrapBackend, build_bwrap_argv
 from agentos.sandbox.backend.noop import NoopBackend
@@ -57,7 +65,7 @@ from agentos.tools.authority import (
 )
 from agentos.tools.batch_slot import wait_for_batch_turn, wait_outside_tool_slot
 from agentos.tools.builtin.artifacts import new_inline_artifact_nonce, publish_inline_artifacts
-from agentos.tools.builtin.shell_policy import check_safe_bin
+from agentos.tools.builtin.shell_policy import check_safe_bin, get_policy
 from agentos.tools.env_passthrough import build_subprocess_env
 from agentos.tools.path_policy import reject_foreign_host_path
 from agentos.tools.registry import tool
@@ -71,6 +79,7 @@ from agentos.tools.skill_signing import invocation_env as signing_invocation_env
 from agentos.tools.types import (
     CallerKind,
     InteractionMode,
+    ToolContext,
     ToolError,
     UnsupportedSurfaceError,
     current_tool_context,
@@ -269,6 +278,12 @@ def _elevated_mode() -> str | None:
     return _context_elevated_mode()
 
 
+def _permission_mode() -> PermissionMode | None:
+    """The owner's permission mode this call runs under; ``None`` when the owner
+    did not start the turn (``agentos.permission_modes``)."""
+    return mode_for_elevation(_context_elevated_mode())
+
+
 def _without_shell_null_redirections(command: str) -> str:
     return _SHELL_NULL_REDIRECT_RE.sub(" ", command)
 
@@ -336,6 +351,79 @@ def _has_network_egress(command: str) -> bool:
     return any(token in lowered for token in _NETWORK_EGRESS_TOKENS)
 
 
+def secret_action(scan: Callable[[], str | None]) -> tuple[str | None, ActionClass | None]:
+    """Run a ``sandbox.sensitive_paths`` marker *scan* and class what it found.
+
+    ``(marker, ActionClass.PROTECTED)`` for AgentOS's own vault, operator proof
+    and config (refused in every mode), ``(marker, ActionClass.SECRET)`` for any
+    other protected path, ``(None, None)`` for none.
+    """
+    from agentos.sandbox.sensitive_paths import scan_tiers
+
+    marker, on_floor = scan_tiers(scan)
+    if marker is None:
+        return None, None
+    return marker, ActionClass.PROTECTED if on_floor else ActionClass.SECRET
+
+
+def _shell_secret_marker(
+    command: str,
+    *,
+    workdir: str | None = None,
+    env: dict[str, str] | None = None,
+) -> tuple[str, str | None, ActionClass | None]:
+    """The text checked, the protected path it names (if any) and its class."""
+    from agentos.sandbox.sensitive_paths import sensitive_path_in_text
+
+    checked_command = _without_shell_null_redirections(command)
+    include_workdir = bool(workdir) and not _workdir_is_configured_workspace(workdir)
+    checked_text = f"{workdir} {checked_command}" if include_workdir else checked_command
+    ctx = current_tool_context.get()
+    workspace = ctx.workspace_dir if ctx is not None else None
+
+    def scan() -> str | None:
+        marker = sensitive_path_in_text(checked_text, workspace=workspace, cwd=workdir)
+        if marker is None and env:
+            # ``cat "$F"`` with ``env={"F": "~/.ssh/id_rsa"}``: the path is in a
+            # value the model chose, not in the command text.
+            values = " ".join(str(value) for value in env.values())
+            marker = sensitive_path_in_text(values, workspace=workspace, cwd=workdir)
+        return marker
+
+    marker, action = secret_action(scan)
+    return checked_text, marker, action
+
+
+def _shell_secret_path(
+    command: str,
+    *,
+    workdir: str | None = None,
+    env: dict[str, str] | None = None,
+) -> str | None:
+    """The protected path *command* names, when the owner's mode asks about it.
+
+    ``None`` when the mode runs it (Bypass) and when it is refused outright
+    (:func:`_sensitive_shell_block`).
+    """
+    _, marker, action = _shell_secret_marker(command, workdir=workdir, env=env)
+    if action is None or decide(action, _permission_mode()) is not Verdict.ASK:
+        return None
+    return marker
+
+
+def _floor_target(command: str, workdir: str | None) -> str | None:
+    """The floor path *command* would delete or overwrite, if any (refused in every mode)."""
+    from agentos.sandbox.sensitive_paths import floor_only, sensitive_target_in_command
+
+    ctx = current_tool_context.get()
+    with floor_only():
+        return sensitive_target_in_command(
+            command,
+            workspace=ctx.workspace_dir if ctx is not None else None,
+            cwd=workdir,
+        )
+
+
 def _sensitive_shell_block(
     tool_name: str,
     command: str,
@@ -343,27 +431,35 @@ def _sensitive_shell_block(
     workdir: str | None = None,
     env: dict[str, str] | None = None,
 ) -> str | None:
-    if _context_elevated_mode() == "full":
-        return None
+    """A refusal for a command that names a protected path or uploads a secret.
 
-    from agentos.sandbox.sensitive_paths import build_block_envelope, sensitive_path_in_text
+    AgentOS's own vault, operator proof and config are refused in every mode.
+    Any other protected path is asked about under Ask and Auto
+    (:func:`_shell_secret_path`), runs under Bypass, and is refused for a turn
+    the owner did not start. An upload that carries a secret in its body or
+    URL is refused in every mode but Bypass.
+    """
+    from agentos.sandbox.sensitive_paths import build_block_envelope
 
+    mode = _permission_mode()
+    checked_text, marker, action = _shell_secret_marker(command, workdir=workdir, env=env)
     checked_command = _without_shell_null_redirections(command)
-    include_workdir = bool(workdir) and not _workdir_is_configured_workspace(workdir)
-    checked_text = f"{workdir} {checked_command}" if include_workdir else checked_command
-    ctx = current_tool_context.get()
-    workspace = ctx.workspace_dir if ctx is not None else None
-    marker = sensitive_path_in_text(checked_text, workspace=workspace, cwd=workdir)
-    if marker is None and env:
-        # ``cat "$F"`` with ``env={"F": "~/.ssh/id_rsa"}``: the path is in a
-        # value the model chose, not in the command text.
-        values = " ".join(str(value) for value in env.values())
-        marker = sensitive_path_in_text(values, workspace=workspace, cwd=workdir)
-    if marker is not None:
+    if marker is not None and action is not None and decide(action, mode) is Verdict.DENY:
         return json.dumps(
             build_block_envelope(checked_text, marker, tool_name=tool_name),
             ensure_ascii=False,
         )
+    # The floor as the *target* of a destructive command (``rm -rf /`` names
+    # no protected path in its text). ``_check_exec_approval`` scans targets
+    # too, but a mode that allows the command (Bypass) never reaches it.
+    floor_target = _floor_target(command, workdir)
+    if floor_target is not None:
+        return json.dumps(
+            build_block_envelope(command, floor_target, tool_name=tool_name),
+            ensure_ascii=False,
+        )
+    if mode is PermissionMode.BYPASS:
+        return None
 
     from agentos.tools.builtin.web import (
         _sensitive_body_block,
@@ -1018,16 +1114,18 @@ async def exec_command(
     if signing is not None:
         return await _exec_signing_invocation(signing, command, cwd, env, timeout, approval_id)
 
-    # Warnlist: two-step approval flow
-    if result.needs_approval:
+    # The permission table: what this command is, and whether the mode asks.
+    action, warning = _command_action(command, result, workdir=cwd, env=env)
+    if decide(action, _permission_mode()) is not Verdict.ALLOW:
         approval_response = await _check_exec_approval(
             tool_name="exec_command",
             command=command,
             workdir=cwd,
-            warning=result.reason,
+            warning=warning,
             approval_id=approval_id,
             background=False,
             env=env,
+            action=action,
         )
         if approval_response is not None:
             status = approval_response.get("status")
@@ -1439,7 +1537,8 @@ async def background_process(
             "background_process", command, cwd, DenialReason.POLICY_DENIED, audit_only=True
         )
         return json.dumps(deny_block, ensure_ascii=False)
-    if result.needs_approval:
+    action, warning = _command_action(command, result, workdir=cwd)
+    if decide(action, _permission_mode()) is not Verdict.ALLOW:
         prior_elevation = _approval_elevation_state()
         approval_response: dict[str, object] | None = None
         approval_granted = False
@@ -1448,9 +1547,10 @@ async def background_process(
                 tool_name="background_process",
                 command=command,
                 workdir=cwd,
-                warning=result.reason,
+                warning=warning,
                 approval_id=approval_id,
                 background=True,
+                action=action,
             )
             approval_granted = approval_response is None and _approval_elevation_state()
         finally:
@@ -1955,6 +2055,109 @@ def _apply_approval_elevated_mode(entry: object) -> None:
         ctx.elevated = cap_elevated(mode, ctx.authority_ceiling)
 
 
+#: What the prompt says when the mode, not a warnlist pattern, is why it asks.
+ASK_MODE_WARNING = "Ask mode: file changes and commands ask first"
+
+
+def _command_action(
+    command: str,
+    result: Any,
+    *,
+    workdir: str | None = None,
+    env: dict[str, str] | None = None,
+) -> tuple[ActionClass, str]:
+    """The action class of a shell command and the line its prompt shows."""
+    secret = _shell_secret_path(command, workdir=workdir, env=env)
+    mode = _permission_mode()
+    # The built-in warnlist is for turns the owner did not start. For the
+    # owner, ``permission_modes._IRREVERSIBLE_PATTERNS`` replaces it; a
+    # warnlist the owner wrote (``AGENTOS_SAFE_BIN_WARN``) still counts.
+    warned = bool(result.needs_approval) and (
+        mode is None or not get_policy().warnlist_is_builtin
+    )
+    action = classify_command(command, warned=warned, mode=mode, secret=secret is not None)
+    if secret is not None:
+        return action, f"touches a protected path: {secret}"
+    if warned or (result.needs_approval and action is ActionClass.IRREVERSIBLE):
+        return action, str(result.reason)
+    if action is ActionClass.IRREVERSIBLE:
+        return action, "this command cannot be undone"
+    return action, ASK_MODE_WARNING
+
+
+#: The tools whose "command" is a shell command line. ``execute_code`` asks
+#: through the same queue with a whole script, which the judge is not shown.
+_JUDGED_TOOLS: frozenset[str] = frozenset({"exec_command", "background_process"})
+
+
+def _judge_config() -> Any | None:
+    """The live gateway config (``permissions.auto_judge``, the model hint)."""
+    from agentos.tools.builtin import control
+
+    return control._gateway_config
+
+
+async def _judge_allows(
+    tool_name: str, command: str, workdir: str | None, ctx: ToolContext | None
+) -> bool:
+    """Whether Auto mode's judge lets this irreversible command run unasked.
+
+    Consulted only for a shell command in a turn the owner started themself,
+    with the text they typed for it (``agentos.permission_judge``): a cron
+    job, a subagent, a queued or woken turn and an unproved console have no
+    such text and are asked as before, and so are a forwarded or merged
+    message and a turn another message has followed. A command the shell
+    would expand or run indirectly is not shown to the model at all
+    (``permission_judge.unjudgeable_command``). Anything but a clean
+    ``allow`` is ``False``, and the caller goes on to the prompt.
+    """
+    if tool_name not in _JUDGED_TOOLS:
+        return False
+    from agentos.permission_judge import (
+        JudgeDecision,
+        JudgeVerdict,
+        auto_judge_enabled,
+        judge_irreversible_command,
+        owner_request_from_context,
+    )
+
+    config = _judge_config()
+    if not auto_judge_enabled(config):
+        return False
+    owner_request = owner_request_from_context(ctx)
+    if owner_request is None:
+        return False
+    # A model call: give the batch slot back so the other calls can ask meanwhile.
+    verdict = await wait_outside_tool_slot(
+        judge_irreversible_command(
+            command,
+            workdir=workdir,
+            owner_request=owner_request,
+            config=config,
+            session_key=ctx.session_key if ctx is not None else None,
+        )
+    )
+    if verdict.allowed and owner_request_from_context(ctx) != owner_request:
+        # Another message arrived while the model was answering (a follow-up,
+        # mid-turn steering): it may take the request back, so ask.
+        verdict = JudgeVerdict(JudgeDecision.ASK, "another message arrived")
+    if not verdict.allowed:
+        log.info(
+            "shell_approval_judge_asked",
+            command=_audit_command(command),
+            tool=tool_name,
+            reason=verdict.reason,
+        )
+        return False
+    log.info(
+        "shell_approval_judge_allowed",
+        command=_audit_command(command),
+        tool=tool_name,
+        reason=verdict.reason,
+    )
+    return True
+
+
 async def _check_exec_approval(
     tool_name: str,
     command: str,
@@ -1964,8 +2167,13 @@ async def _check_exec_approval(
     background: bool,
     env: dict[str, str] | None = None,
     human_only: bool = False,
+    action: ActionClass = ActionClass.IRREVERSIBLE,
 ) -> dict[str, object] | None:
     """Ask for (or check) the operator's approval of one command.
+
+    *action* is what the call does (``agentos.permission_modes``). The owner's
+    mode decides whether it runs without asking; a protected path found in the
+    command makes it a ``secret`` action whatever the caller passed.
 
     ``human_only`` is for a command that hands a skill its signing key and
     moves funds: ``/elevated``, ``bypass``, ``auto-approve`` and a cached
@@ -1994,26 +2202,38 @@ async def _check_exec_approval(
         params["signing"] = True
 
     elevated_mode = "" if human_only else _context_elevated_mode()
-    elevated_full = elevated_mode == "full"
-    elevated_bypass = elevated_mode == "bypass"
+    mode = mode_for_elevation(elevated_mode)
+    if human_only:
+        action = ActionClass.MONEY
+    # What a mode asks about, a person answers: neither the queue's
+    # auto-approve setting nor a remembered intent stands in for them. (Auto
+    # reaches the queue only for what it still asks: a command that cannot be
+    # undone, a secret file. For the first of those, ``permissions.auto_judge``
+    # may answer in the owner's place, from the owner's own words: see
+    # ``_judge_allows``.)
     sandbox_off_requires_approval = (
-        _sandbox_effectively_off() and not elevated_full and not elevated_bypass
+        _sandbox_effectively_off() and mode is not PermissionMode.BYPASS
     )
 
-    # Sensitive-path hard block. Only /elevated full bypasses; ordinary
-    # approval cannot override.
-    if not elevated_full:
-        from agentos.sandbox.sensitive_paths import (
-            build_block_envelope,
-            sensitive_target_in_command,
-        )
+    # A protected path as the target of a destructive command: AgentOS's own
+    # vault and config are refused in every mode; any other is asked about
+    # under Ask and Auto, runs under Bypass, and is refused for a turn the
+    # owner did not start.
+    from agentos.sandbox.sensitive_paths import (
+        build_block_envelope,
+        sensitive_target_in_command,
+    )
 
-        sensitive = sensitive_target_in_command(
+    sensitive, sensitive_action = secret_action(
+        lambda: sensitive_target_in_command(
             command,
             workspace=ctx.workspace_dir if ctx is not None else None,
             cwd=workdir,
         )
-        if sensitive is not None:
+    )
+    if sensitive is not None and sensitive_action is not None:
+        sensitive_verdict = decide(sensitive_action, mode)
+        if sensitive_verdict is Verdict.DENY:
             log.warning(
                 "shell_sensitive_path_blocked",
                 command=_audit_command(command),
@@ -2021,6 +2241,8 @@ async def _check_exec_approval(
                 sensitive=sensitive,
             )
             return build_block_envelope(command, sensitive, tool_name=tool_name)
+        if sensitive_verdict is Verdict.ASK and not human_only:
+            action = ActionClass.SECRET
 
     lockdown_block = _workspace_lockdown_shell_block(tool_name, command, workdir)
     if lockdown_block is not None:
@@ -2043,25 +2265,14 @@ async def _check_exec_approval(
         )
         return deny_block
 
-    # /elevated full — trusted operator has taken explicit responsibility.
-    # Approvals are skipped entirely.
-    if elevated_full:
+    # The one table: the owner's mode lets this action through without asking.
+    if decide(action, mode) is Verdict.ALLOW:
         log.info(
-            "shell_approval_skipped_elevated_full",
+            "shell_approval_skipped_permission_mode",
             command=_audit_command(command),
             tool=tool_name,
-        )
-        _elevate_current_call.set(True)
-        return None
-
-    # /elevated bypass — auto-approve all warned commands, but the sensitive
-    # path block above still applies (so SSH keys, /etc, etc. remain
-    # protected). This is the user-friendly "trust me for normal stuff" mode.
-    if elevated_bypass:
-        log.info(
-            "shell_approval_skipped_elevated_bypass",
-            command=_audit_command(command),
-            tool=tool_name,
+            mode=mode.value if mode is not None else None,
+            action=action.value,
         )
         _elevate_current_call.set(True)
         return None
@@ -2104,7 +2315,16 @@ async def _check_exec_approval(
     # Intent-level short-circuit: if the user already approved the same
     # destructive intent recently (e.g. rm /x, and now os.remove("/x")),
     # skip the queue entirely. Keeps paraphrased retries from re-prompting.
-    if approval_id is None and not sandbox_off_requires_approval and not human_only:
+    #
+    # With the sandbox off this used to be skipped for every mode but Bypass.
+    # Under Auto it applies: Auto with no sandbox is the default install, and
+    # there "approve and remember" would otherwise never stop the asking. The
+    # cache is this session's, for this command's intent only; the queue's
+    # standing auto-approve above stays off without a sandbox.
+    remembered_intent_applies = (
+        not sandbox_off_requires_approval or mode is PermissionMode.AUTO
+    )
+    if approval_id is None and remembered_intent_applies and not human_only:
         from agentos.sandbox.intent_cache import get_intent_cache
 
         if get_intent_cache().check(
@@ -2117,6 +2337,28 @@ async def _check_exec_approval(
             )
             _elevate_current_call.set(True)
             return None
+
+    # Auto mode's judge, last before the prompt: every hard block has passed
+    # and nothing else answered. It can only replace this one prompt.
+    #
+    # Deliberately NOT gated on ``sandbox_off_requires_approval``, unlike the
+    # queue's auto-approve setting and the remembered-intent cache above. Those
+    # two answer without looking at this turn (a standing setting; an approval
+    # given for an earlier command), so with no sandbox to contain a mistake
+    # they must not stand in for the owner. The judge answers from what the
+    # owner typed for this very turn about this very command, is opt-in
+    # (``permissions.auto_judge``), and Auto with the sandbox off is the
+    # owner's normal posture: gated on the sandbox it would never run at all.
+    if (
+        approval_id is None
+        and not human_only
+        and not env
+        and action is ActionClass.IRREVERSIBLE
+        and mode is PermissionMode.AUTO
+        and await _judge_allows(tool_name, command, workdir, ctx)
+    ):
+        _elevate_current_call.set(True)
+        return None
 
     if approval_id is None:
         approval_id = queue.request(namespace="exec", params=params)

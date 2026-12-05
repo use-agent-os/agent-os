@@ -1,22 +1,28 @@
-"""Denylist of host paths that should never be touched without explicit operator trust.
+"""Host paths a tool call may not touch without the owner knowing.
 
-Certain host paths are classed as sensitive (SSH keys, cloud credentials,
-system configuration) and must not fall under the ordinary "requires
-approval" flow. Users clicking *approve* under pressure have been a reliable
-source of incidents, so these paths are hard-blocked at the tool boundary and
-only the explicit ``/elevated full`` operator mode can override them.
+Two tiers. *Secrets* (SSH keys, cloud credentials, a real ``.env``, system
+configuration) are the ``secret`` row of the permission table
+(``agentos.permission_modes``): Ask and Auto ask the owner, Bypass runs, and a
+turn the owner did not start is refused. The *floor* (AgentOS's own vault,
+operator proof, approval queue, trading ledger and config, and the filesystem
+root as a delete target) is refused in every mode: see :func:`scan_tiers`.
 
-The list is a best-effort floor — add more entries as production surface
-grows. It is not a substitute for OS-level permissions.
+The list is best effort — add entries as production surface grows. It is a
+text scan, not a substitute for OS-level permissions.
 """
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import fnmatch
 import os
 import re
 import shlex
+import sys
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 from agentos.redact import CREDENTIAL_FILE_NAMES, CREDENTIAL_HOME_DIRS
 
@@ -30,6 +36,12 @@ _DISABLED = os.environ.get("AGENTOS_SENSITIVE_PATHS_DISABLED", "").lower() in (
     "yes",
     "on",
 )
+
+
+#: macOS volumes ignore letter case by default, so ``~/.AGENTOS/wallets`` is the
+#: vault there. Paths are compared as written first (what the markers and the
+#: tests on every platform expect), then once more with case folded.
+_CASE_INSENSITIVE_HOST = sys.platform == "darwin"
 
 
 # Host credential FILES, taken from the redaction layer's list so the two
@@ -202,7 +214,82 @@ def runtime_sensitive_prefixes() -> tuple[str, ...]:
     return tuple(entries)
 
 
+# ── two tiers ────────────────────────────────────────────────────────────────
+#
+# Everything above is a *secret*: the owner's permission mode decides whether a
+# tool call touching it asks (Ask, Auto) or runs (Bypass). A small part of it
+# is the *floor*: AgentOS's own vault, operator proof, approval queue, trading
+# ledger and config. No mode opens the floor, because the prompt that guards
+# moving money is only as strong as those files: an agent that could read
+# ``operator.secret`` could answer its own prompts.
+
+_FLOOR_HOME_PREFIXES: tuple[str, ...] = ("~/.agentos/wallets",)
+_FLOOR_SUFFIXES: tuple[str, ...] = (
+    "/unlock.key",
+    "/operator.secret",
+    f"/{TRADING_LEDGER_NAME}",
+    *(f"/{TRADING_LEDGER_NAME}{suffix}" for suffix in TRADING_LEDGER_SIDECARS),
+)
+
+_floor_only: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "sensitive_paths_floor_only", default=False
+)
+
+
+@contextlib.contextmanager
+def floor_only() -> Iterator[None]:
+    """Run the checks in this module against the floor alone."""
+    token = _floor_only.set(True)
+    try:
+        yield
+    finally:
+        _floor_only.reset(token)
+
+
+def scan_tiers(scan: Callable[[], str | None]) -> tuple[str | None, bool]:
+    """Run *scan* (any marker function here) and say which tier it hit.
+
+    Returns ``(marker, on_floor)``. The floor is checked first and on its own,
+    so a command naming both an SSH key and the vault reports the vault.
+    """
+    with floor_only():
+        marker = scan()
+    if marker is not None:
+        return marker, True
+    return scan(), False
+
+
+def _home_prefixes() -> tuple[str, ...]:
+    """The home credential locations in the active tier."""
+    if _floor_only.get():
+        return _FLOOR_HOME_PREFIXES
+    return (*_BASE_SENSITIVE_PREFIXES, *(f"~/{name}" for name in _HOST_CREDENTIAL_FILES))
+
+
+def _active_suffixes() -> tuple[str, ...]:
+    return _FLOOR_SUFFIXES if _floor_only.get() else _SENSITIVE_SUFFIXES
+
+
+#: ``.env.<this>`` files are templates checked into a repository, not secrets.
+_DOTENV_TEMPLATE_TAILS: frozenset[str] = frozenset(
+    {"example", "sample", "template", "dist", "defaults"}
+)
+
+
+def _is_dotenv_secret_name(name: str) -> bool:
+    """Whether a file name is a real dotenv file (``.env``, ``.env.local``, ...)."""
+    if _floor_only.get():
+        return False
+    if name == ".env":
+        return True
+    if not name.startswith(".env."):
+        return False
+    return name[len(".env.") :].lower() not in _DOTENV_TEMPLATE_TAILS
+
+
 def _all_sensitive_prefixes() -> tuple[str, ...]:
+    if _floor_only.get():
+        return (*_FLOOR_HOME_PREFIXES, *runtime_sensitive_prefixes())
     return (*_SENSITIVE_PREFIXES, *runtime_sensitive_prefixes())
 
 
@@ -235,15 +322,77 @@ def _is_config_copy_name(leaf: str, name: str) -> bool:
     )
 
 
-def _config_copy_marker(candidates: list[str]) -> str | None:
+def _config_copy_marker(candidates: list[str], *, fold: bool = False) -> str | None:
     for entry in _protected_config_files():
         for normalized in _comparison_path_candidates(entry):
+            if fold:
+                normalized = normalized.casefold()
             directory, _, name = normalized.rpartition("/")
             for expanded in candidates:
                 parent, _, leaf = expanded.rpartition("/")
                 if parent == directory and _is_config_copy_name(leaf, name):
                     return entry
     return None
+
+
+def _absolute_forms(entry: str) -> list[str]:
+    """*entry* as written and with symbolic links resolved, ``/``-separated.
+
+    Letter case is kept: the guard that receives these folds it where the
+    host does, and needs the real spelling to look the files up.
+    """
+    expanded = str(_expanduser(entry))
+    forms: list[str] = []
+    for resolve in (os.path.abspath, os.path.realpath):
+        try:
+            form = resolve(expanded).replace("\\", "/")
+        except (OSError, ValueError):
+            continue
+        if form not in forms:
+            forms.append(form)
+    return forms
+
+
+def floor_runtime_spec() -> dict[str, object] | None:
+    """The floor as plain data, for a check that runs in another process.
+
+    ``execute_code`` hands this to the interpreter it starts, whose audit hook
+    (``agentos.tools.builtin.code_exec_guard``) refuses a file operation on a
+    floor path the source text never spelled. It is this module's floor at
+    the moment of the call (the state root in use, the registered config and
+    secret files), so the two checks cannot drift: ``prefixes`` are
+    ``[absolute path, marker]`` pairs, ``suffixes`` the file-name tails,
+    ``config_copies`` the ``[directory, name]`` of each protected config file
+    (its backup and staging copies count as the file), ``casefold`` whether the
+    host's file system ignores letter case (Windows, macOS), and ``commands``
+    the tables this module reads a command line with
+    (:func:`command_tables_spec`), so the guard reads the command line of a
+    program the code starts exactly as the shell scan would.
+
+    ``None`` when the layer is switched off (``AGENTOS_SENSITIVE_PATHS_DISABLED``).
+    """
+    if _DISABLED:
+        return None
+    with floor_only():
+        entries = _all_sensitive_prefixes()
+        suffixes = _active_suffixes()
+    prefixes: dict[str, str] = {}
+    for entry in entries:
+        for form in _absolute_forms(entry):
+            prefixes.setdefault(form, entry)
+    copies: list[list[str]] = []
+    for entry in _protected_config_files():
+        for form in _absolute_forms(entry):
+            directory, _, name = form.rpartition("/")
+            if name and [directory, name] not in copies:
+                copies.append([directory, name])
+    return {
+        "prefixes": [[path, marker] for path, marker in prefixes.items()],
+        "suffixes": [suffix.replace("\\", "/") for suffix in suffixes],
+        "config_copies": copies,
+        "casefold": os.name == "nt" or _CASE_INSENSITIVE_HOST,
+        "commands": command_tables_spec(),
+    }
 
 
 # Exact filename tails we never want mutated, regardless of parent directory.
@@ -466,6 +615,8 @@ def is_sensitive_path(path: str) -> str | None:
         return None
     candidates = _comparison_path_candidates(path)
     for expanded in candidates:
+        if _floor_only.get():
+            break
         if (
             expanded == "/root/.ssh"
             or expanded.startswith("/root/.ssh/")
@@ -473,23 +624,38 @@ def is_sensitive_path(path: str) -> str | None:
             or "/root/.ssh/" in expanded
         ):
             return "~/.ssh"
+    marker = _listed_path_marker(candidates, fold=False)
+    if marker is None and _CASE_INSENSITIVE_HOST:
+        marker = _listed_path_marker([c.casefold() for c in candidates], fold=True)
+    if marker is not None:
+        return marker
+    if _is_dotenv_secret_name(_path_name(path)):
+        return "/.env*"
+    return None
+
+
+def _listed_path_marker(candidates: list[str], *, fold: bool) -> str | None:
+    """The listed prefix, config copy or name tail *candidates* match.
+
+    With *fold* both sides are compared without regard to letter case (the
+    candidates arrive folded): ``~/.AGENTOS/wallets`` on a macOS volume.
+    """
     for prefix in _all_sensitive_prefixes():
         for expanded in candidates:
             for normalized in _comparison_path_candidates(prefix):
+                if fold:
+                    normalized = normalized.casefold()
                 if expanded == normalized or expanded.startswith(normalized + "/"):
                     return prefix
-    config_copy = _config_copy_marker(candidates)
+    config_copy = _config_copy_marker(candidates, fold=fold)
     if config_copy is not None:
         return config_copy
-    for suffix in _SENSITIVE_SUFFIXES:
+    for suffix in _active_suffixes():
         normalized_suffix = suffix.replace("\\", "/")
-        if os.name == "nt":
+        if fold or os.name == "nt":
             normalized_suffix = normalized_suffix.casefold()
         if any(expanded.endswith(normalized_suffix) for expanded in candidates):
             return suffix
-    name = _path_name(path)
-    if name == ".env" or name.startswith(".env."):
-        return "/.env*"
     return None
 
 
@@ -531,14 +697,16 @@ def _workspace_nested_under_marker(workspace: str | Path | None, marker: str) ->
 
 def _sensitive_leaf_marker(path: str) -> str | None:
     candidates = _comparison_path_candidates(path)
-    for suffix in _SENSITIVE_SUFFIXES:
+    fold = os.name == "nt" or _CASE_INSENSITIVE_HOST
+    if _CASE_INSENSITIVE_HOST:
+        candidates = [*candidates, *(c.casefold() for c in candidates)]
+    for suffix in _active_suffixes():
         normalized_suffix = suffix.replace("\\", "/")
-        if os.name == "nt":
+        if fold:
             normalized_suffix = normalized_suffix.casefold()
         if any(expanded.endswith(normalized_suffix) for expanded in candidates):
             return suffix
-    name = _path_name(path)
-    if name == ".env" or name.startswith(".env."):
+    if _is_dotenv_secret_name(_path_name(path)):
         return "/.env*"
     return None
 
@@ -747,11 +915,7 @@ def _glob_targets() -> list[tuple[list[str], str]]:
     that exist, so a location that does not is not a target.
     """
     targets: list[tuple[list[str], str]] = []
-    entries = (
-        *_BASE_SENSITIVE_PREFIXES,
-        *(f"~/{name}" for name in _HOST_CREDENTIAL_FILES),
-        *runtime_sensitive_prefixes(),
-    )
+    entries = (*_home_prefixes(), *runtime_sensitive_prefixes())
     for entry in entries:
         for candidate in _comparison_path_candidates(entry):
             if candidate.startswith("/") and os.path.lexists(candidate):
@@ -967,38 +1131,157 @@ def _shell_marker(
 
 #: Tools that walk a directory tree whatever their flags.
 _ALWAYS_RECURSIVE_COMMANDS: frozenset[str] = frozenset(
-    {"tar", "rsync", "tree", "find", "fd", "fdfind", "rg", "ag", "ack", "jar", "cpio", "7z", "7za"}
-)
+    {
+        "tar", "bsdtar", "gtar", "rsync", "tree", "find", "fd", "fdfind", "rg", "ag", "ack",
+        "jar", "cpio", "7z", "7za",
+    }
+)  # fmt: skip
 #: Tools where a bare ``-r`` means "recurse" (``cp -r``, ``grep -r``). ``ls``
 #: and ``sort`` are absent: there ``-r`` is reverse order and only ``-R`` walks.
 _LOWER_R_RECURSIVE_COMMANDS: frozenset[str] = frozenset(
-    {"cp", "grep", "egrep", "fgrep", "du", "chmod", "chown", "chgrp", "rsync", "scp", "zip"}
-)
+    {"cp", "grep", "egrep", "fgrep", "du", "chmod", "chown", "chgrp", "rsync", "scp", "zip", "rm"}
+)  # fmt: skip
+#: Tools that take a whole directory with them without a flag. Only what they
+#: move counts: the last operand is where it goes (``mv notes.txt ~``).
+_MOVE_COMMANDS: frozenset[str] = frozenset({"mv"})
 _RECURSION_FLAG_WORDS: frozenset[str] = frozenset({"--recursive", "--archive"})
-#: Options that consume the following token, so a directory after one of them
-#: is the option's value, not an operand to read (``tar -C DIR``, ``-f FILE``).
-_RECURSIVE_OPTION_TAKES_ARG: frozenset[str] = frozenset(
-    {"-C", "--directory", "-f", "--file", "-T", "--files-from", "-X", "--exclude-from"}
-)
+#: Searchers whose first operand is what to look for: with nothing after it
+#: (``rg TODO``, ``grep -r TODO``) they search the directory they run in.
+_PATTERN_FIRST_COMMANDS: frozenset[str] = frozenset({"rg", "ag", "ack", "grep", "egrep", "fgrep"})
+#: Options whose value is the directory the program works in, so a relative
+#: operand is relative to it (``tar -C DIR``), and the programs that have them
+#: (``rg -C 3`` is lines of context, ``rsync -C`` a flag).
 _DIRECTORY_OPTIONS: frozenset[str] = frozenset({"-C", "--directory"})
+_DIRECTORY_OPTION_COMMANDS: frozenset[str] = frozenset({"tar", "bsdtar", "gtar", "jar"})
+#: ``mv -t DIR a b`` / ``cp --target-directory=DIR a b``: the destination is the
+#: option's value and every operand is a source.
+_TARGET_OPTIONS: frozenset[str] = frozenset({"-t", "--target-directory"})
+_TARGET_OPTION_COMMANDS: frozenset[str] = frozenset({"mv", "cp"})
 
 
-def _segment_is_recursive(command_name: str, tokens: list[str]) -> bool:
-    if command_name in _ALWAYS_RECURSIVE_COMMANDS:
-        return True
-    for token in tokens:
-        if not token.startswith("-") or token in ("-", "--"):
-            continue
-        if token in _RECURSION_FLAG_WORDS:
-            return True
-        if token.startswith("--"):
-            continue
-        cluster = token[1:]
-        if "R" in cluster:
-            return True
-        if "r" in cluster and command_name in _LOWER_R_RECURSIVE_COMMANDS:
-            return True
-    return False
+def _options(text: str) -> frozenset[str]:
+    return frozenset(text.split())
+
+
+_SHELL_WRAPPER: dict[str, Any] = {
+    "script": _options("-c"),
+    "values": _options("-o -O --rcfile --init-file"),
+    "flags": _options(
+        "-a -b -e -f -h -i -k -l -m -n -p -r -s -t -u -v -x -B -C -E -H -P -T "
+        "--login --norc --noprofile --posix --restricted --verbose"
+    ),
+}
+
+#: Programs that run the rest of their line as a command, and how to find
+#: where that command starts: ``values`` are the options that take the next
+#: word (``sudo -u root``), ``flags`` the ones that do not, ``lookup`` the ones
+#: that make the program look a command up instead of running it (``command
+#: -v rg``), ``chdir`` the ones naming the directory the command runs in,
+#: ``split`` the ones whose value is a command line (``env -S``),
+#: ``positionals`` the leading words the program keeps (``timeout``'s
+#: duration), ``script`` the options that make the next word a shell script
+#: (``bash -c``), ``shell`` that the rest is run by a shell (``watch``). An
+#: option that is in neither list is read both ways
+#: (``code_exec_guard.unwrap_command``).
+_COMMAND_WRAPPERS: dict[str, dict[str, Any]] = {
+    "sudo": {
+        "values": _options(
+            "-u -g -h -p -C -D -R -T -U -r -t --user --group --host --prompt --close-from "
+            "--chdir --chroot --command-timeout --other-user --role --type"
+        ),
+        "flags": _options(
+            "-A -B -b -E -H -i -K -k -n -N -P -S -s --askpass --bell --background "
+            "--preserve-env --set-home --login --non-interactive --no-update "
+            "--preserve-groups --stdin --shell --reset-timestamp --remove-timestamp"
+        ),
+        "lookup": _options("-l --list -v --validate -V --version --help"),
+        "chdir": _options("-D --chdir"),
+    },
+    "doas": {"values": _options("-u -C"), "flags": _options("-n -s -L")},
+    "env": {
+        "values": _options("-u --unset -C --chdir -S --split-string -P"),
+        "flags": _options("-i -0 -v --ignore-environment --null --debug"),
+        "chdir": _options("-C --chdir"),
+        "split": _options("-S --split-string"),
+    },
+    "nice": {"values": _options("-n --adjustment")},
+    "ionice": {
+        "values": _options("-c -n -p -P -u --class --classdata --pid --pgid --uid"),
+        "flags": _options("-t --ignore"),
+    },
+    "nohup": {},
+    "time": {
+        "values": _options("-o -f --output --format"),
+        "flags": _options("-p -a -v -l -h --portability --append --verbose"),
+    },
+    "command": {"lookup": _options("-v -V"), "flags": _options("-p")},
+    "exec": {"values": _options("-a"), "flags": _options("-c -l")},
+    "stdbuf": {"values": _options("-i -o -e --input --output --error")},
+    "timeout": {
+        "values": _options("-k -s --kill-after --signal"),
+        "flags": _options("-v -f -p --verbose --foreground --preserve-status"),
+        "positionals": 1,
+    },
+    "xargs": {
+        "values": _options(
+            "-n -I -P -L -s -d -E -a -J -R -S --max-args --max-procs --max-chars "
+            "--delimiter --arg-file --process-slot-var"
+        ),
+        "flags": _options(
+            "-0 -r -t -p -x -o -i -e -l -X --null --no-run-if-empty --verbose --interactive "
+            "--exit --open-tty --replace --max-lines --eof --show-limits"
+        ),
+    },
+    "setsid": {"flags": _options("-c -f -w --ctty --fork --wait")},
+    "watch": {
+        "values": _options("-n --interval -q --equexit"),
+        "flags": _options(
+            "-b -c -d -e -g -p -t -w -x --beep --color --differences --errexit --chgexit "
+            "--precise --no-title --no-wrap --exec"
+        ),
+        "shell": True,
+    },
+    "caffeinate": {"values": _options("-t -w"), "flags": _options("-d -i -m -s -u")},
+    "chronic": {"flags": _options("-v -e")},
+    "unbuffer": {"flags": _options("-p")},
+    "sh": _SHELL_WRAPPER,
+    "bash": _SHELL_WRAPPER,
+    "zsh": _SHELL_WRAPPER,
+    "dash": _SHELL_WRAPPER,
+    "ksh": _SHELL_WRAPPER,
+}
+
+#: Everything a command line is read with, in one place: the shell scan below
+#: and the run-time guard of ``execute_code`` (``code_exec_guard``), which is
+#: handed :func:`command_tables_spec`, read the same tables with the same
+#: functions.
+_COMMAND_TABLES: dict[str, Any] = {
+    "wrappers": _COMMAND_WRAPPERS,
+    "always_recursive": _ALWAYS_RECURSIVE_COMMANDS,
+    "lower_r_recursive": _LOWER_R_RECURSIVE_COMMANDS,
+    "move": _MOVE_COMMANDS,
+    "recursion_flags": _RECURSION_FLAG_WORDS,
+    "pattern_first": _PATTERN_FIRST_COMMANDS,
+    "directory_options": _DIRECTORY_OPTIONS,
+    "directory_programs": _DIRECTORY_OPTION_COMMANDS,
+    "target_options": _TARGET_OPTIONS,
+    "target_programs": _TARGET_OPTION_COMMANDS,
+    "change_directory": _CD_COMMANDS,
+}
+
+
+def _plain_data(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {str(key): _plain_data(item) for key, item in value.items()}
+    if isinstance(value, (set, frozenset)):
+        return sorted(value)
+    return value
+
+
+def command_tables_spec() -> dict[str, Any]:
+    """:data:`_COMMAND_TABLES` as JSON data, for ``floor_runtime_spec``."""
+    spec: dict[str, Any] = _plain_data(_COMMAND_TABLES)
+    return spec
 
 
 def _recursive_protected_targets() -> list[tuple[str, str]]:
@@ -1009,11 +1292,7 @@ def _recursive_protected_targets() -> list[tuple[str, str]]:
     work, not an exfiltration. Only existing locations count -- a recursion
     cannot read what is not there -- which also keeps ``tree ~`` fast.
     """
-    entries = (
-        *_BASE_SENSITIVE_PREFIXES,
-        *(f"~/{name}" for name in _HOST_CREDENTIAL_FILES),
-        *runtime_sensitive_prefixes(),
-    )
+    entries = (*_home_prefixes(), *runtime_sensitive_prefixes())
     targets: list[tuple[str, str]] = []
     for entry in entries:
         for candidate in _comparison_path_candidates(entry):
@@ -1043,10 +1322,11 @@ def _ancestor_marker(absolute: str | None, targets: list[tuple[str, str]]) -> st
     if not absolute:
         return None
     normalized = absolute.rstrip("/")
-    if os.name == "nt":
+    fold = os.name == "nt" or _CASE_INSENSITIVE_HOST
+    if fold:
         normalized = normalized.casefold()
     for target, marker in targets:
-        comparison = target.casefold() if os.name == "nt" else target
+        comparison = target.casefold() if fold else target
         if comparison.startswith(normalized + "/"):
             return marker
     return None
@@ -1068,6 +1348,20 @@ def _recursive_ancestor_marker(
         if cwd is not None
         else (_expanduser(workspace) if workspace is not None else None)
     )
+    return _recursive_ancestor_scan(text, start, targets, 0)
+
+
+#: How deep ``bash -c "bash -c '…'"`` is followed.
+_MAX_SCRIPT_DEPTH = 4
+
+
+def _recursive_ancestor_scan(
+    text: str,
+    start: Path | None,
+    targets: list[tuple[str, str]],
+    depth: int,
+) -> str | None:
+    from agentos.tools.builtin.code_exec_guard import program_name, unwrap_command
 
     # One pass over the whole line, so a ``cd`` or an assignment in one command
     # still shapes the next (``cd ~/.agentos && grep -r . .``; ``D=~/.agentos;
@@ -1081,14 +1375,37 @@ def _recursive_ancestor_marker(
         nonlocal base
         if not command:
             return None
-        name = PurePosixPath(command[0].replace("\\", "/")).name.lower()
+        name = program_name(command[0])
         if name in _CD_COMMANDS:
             if len(command) > 1 and command[1] not in _SHELL_OPERATORS:
                 absolute = _absolute_text(command[1], base)
                 if absolute is not None:
                     base = Path(absolute)
             return None
-        return _recursive_marker_for_command(name, command[1:], base, targets)
+        # ``sudo -u root rm -rf ~/.agentos``: the command is what the wrapper
+        # runs. An option the tables do not know yields both readings.
+        for words, directories, script in unwrap_command(command, _COMMAND_WRAPPERS):
+            inner_base = base
+            for directory in directories:  # ``env -C DIR``, ``sudo -D DIR``
+                absolute = _absolute_text(directory, inner_base)
+                if absolute is not None:
+                    inner_base = Path(absolute)
+            if script is not None:
+                # ``bash -c '…'``, ``watch '…'``: a command line of its own.
+                marker = (
+                    _recursive_ancestor_scan(script, inner_base, targets, depth + 1)
+                    if depth < _MAX_SCRIPT_DEPTH
+                    else None
+                )
+            elif program_name(words[0]) in _CD_COMMANDS:
+                continue
+            else:
+                marker = _recursive_marker_for_command(
+                    program_name(words[0]), words[1:], inner_base, targets
+                )
+            if marker is not None:
+                return marker
+        return None
 
     for word in _shell_words(text):
         if word in _SHELL_OPERATORS:
@@ -1132,29 +1449,17 @@ def _recursive_marker_for_command(
     base: Path | None,
     targets: list[tuple[str, str]],
 ) -> str | None:
-    if not _segment_is_recursive(name, arguments):
+    from agentos.tools.builtin.code_exec_guard import command_operands
+
+    recursive, operands, directories = command_operands(name, arguments, _COMMAND_TABLES)
+    if not recursive:
         return None
     bases: list[Path | None] = [base]
-    operands: list[str] = []
-    skip_next = False
-    for token in arguments:
-        if token in _SHELL_OPERATORS:
-            break
-        if skip_next:
-            skip_next = False
-            option_dir = _absolute_text(token, base)
-            if option_dir is not None:
-                bases.append(Path(option_dir))
-            continue
-        if token in _RECURSIVE_OPTION_TAKES_ARG:
-            skip_next = token in _DIRECTORY_OPTIONS
-            continue
-        if token.startswith("-"):
-            continue
-        operands.append(token)
-
-    # A recursive command with no path operand walks its own directory.
-    for operand in operands or ["."]:
+    for directory in directories:
+        option_dir = _absolute_text(directory, base)
+        if option_dir is not None:
+            bases.append(Path(option_dir))
+    for operand in operands:
         anchors: list[Path | None] = [None] if operand.startswith(("/", "~")) else list(bases)
         for anchor in anchors:
             marker = _ancestor_marker(_absolute_text(operand, anchor), targets)
@@ -1237,8 +1542,10 @@ def build_block_envelope(
         "sensitive_path": sensitive_marker,
         "message": (
             f"Refusing to operate on sensitive host path: {sensitive_marker}. "
-            "This is a hard-block regardless of user approval. If this is "
-            "truly intended, the gateway owner must set /elevated full and retry."
+            "This is refused whatever the answer to a prompt would be. A secret "
+            "file of your own opens in a turn you started yourself (Auto asks "
+            "first); AgentOS's own vault, keys and config are refused in every "
+            "permission mode."
         ),
         "retryable": False,
     }

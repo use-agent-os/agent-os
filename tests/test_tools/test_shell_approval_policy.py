@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from agentos.gateway.approval_queue import get_approval_queue, reset_approval_queue
+from agentos.permission_modes import ActionClass, PermissionMode, classify_command
 from agentos.sandbox.config import SandboxSettings
 from agentos.sandbox.integration import configure_runtime, get_runtime, reset_runtime
 from agentos.sandbox.intent_cache import get_intent_cache, reset_intent_cache
@@ -23,6 +24,17 @@ from agentos.tools.types import (
     UnsupportedSurfaceError,
     current_tool_context,
 )
+
+
+def _auto_action(command: str) -> ActionClass:
+    """What ``exec_command`` passes for *command* under Auto (``bypass``).
+
+    The warnlist's own verdict decides ``warned``, as in ``shell._command_action``:
+    a warned command is irreversible, which Auto asks about; anything else that
+    can be undone is an ordinary command, which Auto runs.
+    """
+    warned = bool(shell_policy.check_safe_bin(command).needs_approval)
+    return classify_command(command, warned=warned, mode=PermissionMode.AUTO)
 
 
 @pytest.fixture(autouse=True)
@@ -63,10 +75,12 @@ async def test_sandbox_off_forces_prompt_over_global_auto_approve() -> None:
 
 
 @pytest.mark.asyncio
-async def test_elevated_bypass_skips_prompt_even_when_sandbox_off() -> None:
+async def test_auto_asks_before_a_warned_command_and_runs_an_ordinary_one() -> None:
+    """Auto (``bypass``): a warned command asks; one the warnlist does not name runs."""
     ctx = current_tool_context.get()
     assert ctx is not None
     ctx.elevated = "bypass"
+    assert _auto_action("rm target.txt") is ActionClass.IRREVERSIBLE
 
     result = await shell._check_exec_approval(
         "exec_command",
@@ -75,10 +89,27 @@ async def test_elevated_bypass_skips_prompt_even_when_sandbox_off() -> None:
         "command requires approval",
         None,
         True,
+        action=_auto_action("rm target.txt"),
     )
 
-    assert result is None
+    assert result is not None
+    assert result["status"] == "approval_required"
+    assert shell._elevate_current_call.get() is False
+    assert len(get_approval_queue().list_pending("exec")) == 1
+
+    ordinary = await shell._check_exec_approval(
+        "exec_command",
+        "touch target.txt",
+        None,
+        "command requires approval",
+        None,
+        True,
+        action=_auto_action("touch target.txt"),
+    )
+
+    assert ordinary is None
     assert shell._elevate_current_call.get() is True
+    assert len(get_approval_queue().list_pending("exec")) == 1
 
 
 @pytest.mark.asyncio
@@ -235,13 +266,29 @@ async def test_unattended_destructive_code_exec_fails_fast_without_pending_exec_
 
 
 @pytest.mark.asyncio
-async def test_unattended_bypass_allows_warnlist_shell_without_pending_approval() -> None:
+async def test_unattended_auto_refuses_warnlist_shell_and_bypass_runs_it() -> None:
+    """With nobody to ask, Auto (``bypass``) refuses a warned command; Bypass (``full``) runs it."""
     ctx = current_tool_context.get()
     assert ctx is not None
     ctx.interaction_mode = InteractionMode.UNATTENDED
     ctx.elevated = "bypass"
     queue = get_approval_queue()
 
+    with pytest.raises(UnsupportedSurfaceError):
+        await shell._check_exec_approval(
+            "exec_command",
+            "rm target.txt",
+            None,
+            "command requires approval",
+            None,
+            True,
+            action=_auto_action("rm target.txt"),
+        )
+
+    assert shell._elevate_current_call.get() is False
+    assert len(queue.list_pending("exec")) == 0
+
+    ctx.elevated = "full"
     result = await shell._check_exec_approval(
         "exec_command",
         "rm target.txt",
@@ -249,6 +296,7 @@ async def test_unattended_bypass_allows_warnlist_shell_without_pending_approval(
         "command requires approval",
         None,
         True,
+        action=_auto_action("rm target.txt"),
     )
 
     assert result is None
@@ -257,14 +305,34 @@ async def test_unattended_bypass_allows_warnlist_shell_without_pending_approval(
 
 
 @pytest.mark.asyncio
-async def test_unattended_bypass_allows_destructive_code_exec(
+async def test_auto_asks_before_destructive_code_exec() -> None:
+    """Auto (``bypass``) runs ordinary code, but code that deletes asks first."""
+    ctx = current_tool_context.get()
+    assert ctx is not None
+    ctx.elevated = "bypass"
+    code = "import os\nos.remove('target.txt')"
+
+    pending = json.loads(await execute_code(code))
+
+    assert pending["status"] == "approval_required"
+    assert len(get_approval_queue().list_pending("exec")) == 1
+
+    # With nobody to answer, it is refused rather than run.
+    ctx.interaction_mode = InteractionMode.UNATTENDED
+    with pytest.raises(UnsupportedSurfaceError):
+        await execute_code(code)
+
+
+@pytest.mark.asyncio
+async def test_unattended_bypass_mode_allows_destructive_code_exec(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Bypass (``full``) asks about nothing, deleting code included."""
     ctx = current_tool_context.get()
     assert ctx is not None
     ctx.interaction_mode = InteractionMode.UNATTENDED
-    ctx.elevated = "bypass"
+    ctx.elevated = "full"
     ctx.workspace_dir = str(tmp_path)
     target = tmp_path / "target.txt"
     target.write_text("delete me", encoding="utf-8")
@@ -759,19 +827,21 @@ def test_shell_write_targets_keeps_real_targets_beside_a_null_sink(
 @pytest.mark.parametrize(
     "command",
     [
-        "pip install requests > /dev/null",
-        "pip install requests 2>/dev/null",
-        "pip install requests &>/dev/null",
-        "pip install requests > /dev/null 2>&1",
+        "printf hi > /dev/null",
+        "printf hi 2>/dev/null",
+        "printf hi &>/dev/null",
+        "printf hi > /dev/null 2>&1",
         "echo hi | tee /dev/null",
-        "pip install requests > nul",
-        "pip install requests 2> NUL",
+        "printf hi > nul",
+        "printf hi 2> NUL",
     ],
 )
 async def test_workspace_lockdown_allows_null_sink_redirections(
     tmp_path: Path,
     command: str,
 ) -> None:
+    """The commands are ones the warnlist does not name, so under Auto the
+    lockdown is the only thing that could stop them."""
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     ctx = current_tool_context.get()
@@ -788,6 +858,7 @@ async def test_workspace_lockdown_allows_null_sink_redirections(
         "command requires approval",
         None,
         False,
+        action=_auto_action(command),
     )
 
     assert result is None or result.get("reason") != "workspace_lockdown"
@@ -1076,6 +1147,7 @@ async def test_workspace_lockdown_allows_tee_inside_workspace(tmp_path: Path) ->
         "command requires approval",
         None,
         False,
+        action=_auto_action("echo ok|tee -a out.txt"),
     )
 
     assert result is None
@@ -1101,6 +1173,7 @@ async def test_workspace_lockdown_allows_descriptor_duplication_inside_workspace
         "command requires approval",
         None,
         False,
+        action=_auto_action("echo ok>out.txt 2>&1"),
     )
 
     assert result is None
@@ -1180,11 +1253,50 @@ async def test_workspace_write_deny_globs_block_direct_shell_command(tmp_path: P
 
 
 @pytest.mark.asyncio
-async def test_bypass_still_blocks_sensitive_shell_targets() -> None:
+async def test_auto_asks_about_a_secret_target_and_still_refuses_the_vault() -> None:
+    """Auto (``bypass``) used to hard-block ``~/.ssh``; now the owner is asked.
+
+    AgentOS's own vault stays refused: no mode opens it. The action passed is
+    the ordinary ``command`` Auto would run: the secret target is what asks.
+    """
     ctx = current_tool_context.get()
     assert ctx is not None
     ctx.elevated = "bypass"
 
+    asked = await shell._check_exec_approval(
+        "exec_command",
+        "rm ~/.ssh/id_rsa",
+        None,
+        "command requires approval",
+        None,
+        True,
+        action=ActionClass.COMMAND,
+    )
+
+    assert asked is not None
+    assert asked["status"] == "approval_required"
+    assert shell._elevate_current_call.get() is False
+    assert len(get_approval_queue().list_pending("exec")) == 1
+
+    refused = await shell._check_exec_approval(
+        "exec_command",
+        "rm ~/.agentos/wallets/unlock.key",
+        None,
+        "command requires approval",
+        None,
+        True,
+        action=ActionClass.COMMAND,
+    )
+
+    assert refused is not None
+    assert refused["status"] == "blocked"
+    assert refused["reason"] == "sensitive_path"
+    assert shell._elevate_current_call.get() is False
+    assert len(get_approval_queue().list_pending("exec")) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_turn_the_owner_did_not_start_is_refused_a_secret_target() -> None:
     result = await shell._check_exec_approval(
         "exec_command",
         "rm ~/.ssh/id_rsa",
@@ -1198,11 +1310,45 @@ async def test_bypass_still_blocks_sensitive_shell_targets() -> None:
     assert result["status"] == "blocked"
     assert result["reason"] == "sensitive_path"
     assert shell._elevate_current_call.get() is False
+    assert get_approval_queue().list_pending("exec") == []
 
 
 @pytest.mark.asyncio
-async def test_elevated_bypass_cron_runs_a_warned_command_without_a_human() -> None:
-    """The whole point of the cron opt-in: no approver, so no approval step."""
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm ~/.agentos/wallets/unlock.key",
+        "rm -rf ~/.agentos/wallets",
+        "rm ~/.agentos/operator.secret",
+        "rm -rf /",
+    ],
+)
+async def test_bypass_mode_is_still_refused_the_floor(command: str) -> None:
+    """Bypass (``full``) lifts ordinary secrets, not AgentOS's own vault or ``/``."""
+    ctx = current_tool_context.get()
+    assert ctx is not None
+    ctx.elevated = "full"
+
+    lifted = await shell._check_exec_approval(
+        "exec_command", "rm ~/.ssh/id_rsa", None, "command requires approval", None, True
+    )
+    assert lifted is None
+
+    shell._elevate_current_call.set(False)
+    refused = await shell._check_exec_approval(
+        "exec_command", command, None, "command requires approval", None, True
+    )
+
+    assert refused is not None, command
+    assert refused["status"] == "blocked"
+    assert refused["reason"] == "sensitive_path"
+    assert shell._elevate_current_call.get() is False
+
+
+@pytest.mark.asyncio
+async def test_auto_cron_asks_its_owner_before_a_warned_command_and_bypass_cron_runs_it() -> None:
+    """A job stored as Auto (``bypass``) asks its owner through the queue about a
+    warned command; only a job stored as Bypass (``full``) runs it with no approver."""
     ctx = current_tool_context.get()
     assert ctx is not None
     ctx.caller_kind = CallerKind.CRON
@@ -1211,6 +1357,22 @@ async def test_elevated_bypass_cron_runs_a_warned_command_without_a_human() -> N
     ctx.elevated = "bypass"
     queue = get_approval_queue()
 
+    asked = await shell._check_exec_approval(
+        "exec_command",
+        "rm target.txt",
+        None,
+        "command requires approval",
+        None,
+        True,
+        action=_auto_action("rm target.txt"),
+    )
+
+    assert asked is not None
+    assert asked["status"] == "approval_required"
+    assert shell._elevate_current_call.get() is False
+    assert len(queue.list_pending("exec")) == 1
+
+    ctx.elevated = "full"
     result = await shell._check_exec_approval(
         "exec_command",
         "rm target.txt",
@@ -1218,19 +1380,20 @@ async def test_elevated_bypass_cron_runs_a_warned_command_without_a_human() -> N
         "command requires approval",
         None,
         True,
+        action=_auto_action("rm target.txt"),
     )
 
     assert result is None
-    assert len(queue.list_pending("exec")) == 0
+    assert shell._elevate_current_call.get() is True
+    assert len(queue.list_pending("exec")) == 1
 
 
 @pytest.mark.asyncio
-async def test_elevated_bypass_cron_still_blocks_a_sensitive_path() -> None:
-    """bypass is not full: the sensitive-path floor survives the opt-in.
+async def test_auto_cron_asks_its_owner_about_a_secret_and_is_refused_the_vault() -> None:
+    """Auto (``bypass``) is not Bypass: a job clobbering ``~/.ssh`` waits for its owner.
 
-    Note the scope — sensitive_target_in_command only inspects *destructive*
-    intents, so this floor stops an elevated job clobbering ~/.ssh, not one
-    reading it. Reads of secrets are not contained once exec_command is on.
+    The job has a mode, so the request reaches the owner through the approval
+    queue instead of killing the run; AgentOS's own vault is refused outright.
     """
     ctx = current_tool_context.get()
     assert ctx is not None
@@ -1238,19 +1401,36 @@ async def test_elevated_bypass_cron_still_blocks_a_sensitive_path() -> None:
     ctx.interaction_mode = InteractionMode.UNATTENDED
     ctx.session_key = "cron:lp-check:run:1"
     ctx.elevated = "bypass"
+    queue = get_approval_queue()
 
-    result = await shell._check_exec_approval(
+    asked = await shell._check_exec_approval(
         "exec_command",
         "rm ~/.ssh/id_rsa",
         None,
         "command requires approval",
         None,
         True,
+        action=ActionClass.COMMAND,
     )
 
-    assert result is not None
-    assert result["status"] == "blocked"
-    assert result["reason"] == "sensitive_path"
+    assert asked is not None
+    assert asked["status"] == "approval_required"
+    assert len(queue.list_pending("exec")) == 1
+
+    refused = await shell._check_exec_approval(
+        "exec_command",
+        "rm ~/.agentos/wallets/unlock.key",
+        None,
+        "command requires approval",
+        None,
+        True,
+        action=ActionClass.COMMAND,
+    )
+
+    assert refused is not None
+    assert refused["status"] == "blocked"
+    assert refused["reason"] == "sensitive_path"
+    assert len(queue.list_pending("exec")) == 1
 
 
 @pytest.mark.asyncio
@@ -1317,8 +1497,9 @@ async def test_relative_delete_target_resolves_against_workdir_at_the_exec_bound
 ) -> None:
     """Issue #1579 at the real entry point: ``exec_command`` passes both the
     workspace and the resolved workdir, which was exactly the case where the
-    workdir got discarded. ``rm -rf .aws/config`` run from ``$HOME`` must be
-    hard-blocked, and the same command run inside the workspace must not be."""
+    workdir got discarded. ``rm -rf .aws/config`` run from ``$HOME`` is a secret
+    target (refused for a turn the owner did not start, asked under Auto), and
+    a relative delete inside the workspace is not."""
     home = tmp_path / "home"
     (home / ".aws").mkdir(parents=True)
     workspace = tmp_path / "workspace"
@@ -1328,7 +1509,6 @@ async def test_relative_delete_target_resolves_against_workdir_at_the_exec_bound
     ctx = current_tool_context.get()
     assert ctx is not None
     ctx.workspace_dir = str(workspace)
-    ctx.elevated = "bypass"
 
     blocked = await shell._check_exec_approval(
         "exec_command",
@@ -1343,15 +1523,42 @@ async def test_relative_delete_target_resolves_against_workdir_at_the_exec_bound
     assert blocked["reason"] == "sensitive_path"
     assert blocked["sensitive_path"] == "~/.aws"
 
+    # Auto: the owner is asked about the secret even for an ordinary command.
+    ctx.elevated = "bypass"
+    asked = await shell._check_exec_approval(
+        "exec_command",
+        "rm .aws/config",
+        str(home),
+        "command requires approval",
+        None,
+        False,
+        action=ActionClass.COMMAND,
+    )
+    assert asked is not None
+    assert asked["status"] == "approval_required"
+
+    # The same shape of command inside the workspace names no secret.
     allowed = await shell._check_exec_approval(
         "exec_command",
-        "rm -rf build",
+        "rm build/out.o",
         str(workspace / "packages" / "app"),
         "command requires approval",
         None,
         False,
+        action=ActionClass.COMMAND,
     )
     assert allowed is None
+
+    # Bypass lifts both.
+    ctx.elevated = "full"
+    for command, workdir in (
+        ("rm -rf .aws/config", home),
+        ("rm -rf build", workspace / "packages" / "app"),
+    ):
+        lifted = await shell._check_exec_approval(
+            "exec_command", command, str(workdir), "command requires approval", None, False
+        )
+        assert lifted is None, command
 
 
 def test_sandbox_request_for_resolves_relative_workdir(tmp_path: Path) -> None:

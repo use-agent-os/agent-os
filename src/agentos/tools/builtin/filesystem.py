@@ -22,6 +22,7 @@ import structlog
 
 from agentos.identity.workspace import BOOTSTRAP_FILENAMES
 from agentos.lines import split_lines
+from agentos.permission_modes import ActionClass, Verdict, decide
 from agentos.redact import redact_file_output
 from agentos.sandbox.integration import get_runtime, sandboxed
 from agentos.tools.fuzzy_match import (
@@ -376,28 +377,82 @@ def _workspace_strict_candidate_marker(
     return None
 
 
-def _sensitive_access_block(tool_name: str, resolved: Path, original_path: str) -> dict | None:
-    """Return a hard-block envelope for sensitive host paths, unless fully elevated."""
-    from agentos.sandbox.sensitive_paths import build_block_envelope, sensitive_path_marker
-    from agentos.tools.builtin.shell import _context_elevated_mode
+def _protected_path(
+    resolved: Path, workspace: Path | None = None
+) -> tuple[str | None, ActionClass | None, Verdict]:
+    """The protected-path marker of *resolved*, its class and the mode's verdict.
 
-    if _context_elevated_mode() == "full":
+    ``(None, None, ALLOW)`` for an ordinary path. AgentOS's own vault, operator
+    proof and config are ``protected`` (refused in every mode); any other
+    protected path is a ``secret`` (``agentos.permission_modes``).
+    """
+    from agentos.sandbox.sensitive_paths import sensitive_path_marker
+    from agentos.tools.builtin.shell import _permission_mode, secret_action
+
+    root = workspace if workspace is not None else _workspace_root()
+    marker, action = secret_action(lambda: sensitive_path_marker(str(resolved), workspace=root))
+    if marker is None or action is None:
+        return None, None, Verdict.ALLOW
+    return marker, action, decide(action, _permission_mode())
+
+
+def _sensitive_access_block(tool_name: str, resolved: Path, original_path: str) -> dict | None:
+    """Return a block envelope for a protected host path the mode does not open.
+
+    ``read_file`` asks instead under Ask and Auto (:func:`_gate_secret_read`);
+    the listing and search tools have no prompt of their own and refuse.
+    """
+    from agentos.sandbox.sensitive_paths import build_block_envelope
+
+    marker, _action, verdict = _protected_path(resolved)
+    if marker is None or verdict is Verdict.ALLOW:
         return None
-    sensitive = sensitive_path_marker(str(resolved), workspace=_workspace_root())
-    if sensitive is None:
+    return build_block_envelope(f"{tool_name} {original_path}", marker, tool_name=tool_name)
+
+
+async def _gate_secret_read(
+    tool_name: str,
+    resolved: Path,
+    original_path: str,
+    approval_id: str | None,
+) -> dict | None:
+    """Ask before reading a protected path; ``None`` to go on.
+
+    Bypass reads a secret, Ask and Auto ask the owner, and a turn the owner
+    did not start is refused. AgentOS's own vault and config are refused in
+    every mode.
+    """
+    from agentos.sandbox.sensitive_paths import build_block_envelope
+
+    marker, _action, verdict = _protected_path(resolved)
+    if marker is None or verdict is Verdict.ALLOW:
         return None
-    return build_block_envelope(f"{tool_name} {original_path}", sensitive, tool_name=tool_name)
+    if verdict is Verdict.DENY:
+        return build_block_envelope(f"{tool_name} {original_path}", marker, tool_name=tool_name)
+    from agentos.tools.builtin.shell import (
+        _approval_elevation_state,
+        _check_exec_approval,
+        _restore_approval_elevation,
+    )
+
+    prior_elevation = _approval_elevation_state()
+    try:
+        return await _check_exec_approval(
+            tool_name=tool_name,
+            command=f"{tool_name} {original_path}",
+            workdir=None,
+            warning=f"reads a protected path ({marker}): {resolved}",
+            approval_id=approval_id,
+            background=False,
+            action=ActionClass.SECRET,
+        )
+    finally:
+        _restore_approval_elevation(prior_elevation)
 
 
 def _is_sensitive_access_path(resolved: Path, workspace: Path | None = None) -> bool:
-    from agentos.sandbox.sensitive_paths import sensitive_path_marker
-    from agentos.tools.builtin.shell import _context_elevated_mode
-
-    root = workspace if workspace is not None else _workspace_root()
-    return (
-        _context_elevated_mode() != "full"
-        and sensitive_path_marker(str(resolved), workspace=root) is not None
-    )
+    marker, _action, verdict = _protected_path(resolved, workspace)
+    return marker is not None and verdict is not Verdict.ALLOW
 
 
 def _workspace_lockdown_roots() -> list[Path]:
@@ -468,29 +523,38 @@ async def _gate_out_of_workspace_write(
 ) -> dict | None:
     """Return an approval-required/denied/blocked dict, or None to proceed.
 
-    Writes that stay inside the workspace pass through immediately. Writes
-    that target absolute paths outside the workspace get routed through the
-    same approval queue that shell warnlist hits use. Writes targeting
-    sensitive host paths (SSH keys, /etc, etc.) are hard-blocked regardless
-    of approval.
+    One lookup in the permission table (``agentos.permission_modes``): a write
+    in the workspace is ``edit_project``, one elsewhere is ``edit_outside``,
+    and one to a protected host path (SSH keys, a real ``.env``, ...) is
+    ``secret``. What the mode does not allow outright goes to the approval
+    queue the shell tool uses; a protected path is refused for a turn the
+    owner did not start.
     """
-    # Sensitive-path hard block — takes precedence over approval flow.
-    from agentos.sandbox.sensitive_paths import build_block_envelope, sensitive_path_marker
-    from agentos.tools.builtin.shell import _context_elevated_mode
+    from agentos.sandbox.sensitive_paths import build_block_envelope
+    from agentos.tools.builtin.shell import ASK_MODE_WARNING, _permission_mode
 
-    elevated_full = _context_elevated_mode() == "full"
-    if not elevated_full:
-        sensitive = sensitive_path_marker(str(resolved), workspace=_workspace_root())
-        if sensitive is not None:
-            return build_block_envelope(
-                f"{tool_name} {original_path}", sensitive, tool_name=tool_name
-            )
+    mode = _permission_mode()
+    sensitive, _secret_class, secret_verdict = _protected_path(resolved)
+    if sensitive is not None and secret_verdict is Verdict.DENY:
+        return build_block_envelope(f"{tool_name} {original_path}", sensitive, tool_name=tool_name)
 
     gate_confined_write(tool_name, resolved, original_path)
 
-    if not _is_outside_workspace(resolved):
-        return None
-    if _memory_source_rel_path(resolved) is not None:
+    workspace = _workspace_root()
+    if sensitive is not None and secret_verdict is Verdict.ASK:
+        action = ActionClass.SECRET
+        warning = f"writes a protected path ({sensitive}): {resolved}"
+    elif _is_outside_workspace(resolved) and _memory_source_rel_path(resolved) is None:
+        action = ActionClass.EDIT_OUTSIDE
+        warning = (
+            f"writing outside active workspace ({workspace}): {resolved}"
+            if workspace is not None
+            else f"writing to absolute path: {resolved}"
+        )
+    else:
+        action = ActionClass.EDIT_PROJECT
+        warning = f"{ASK_MODE_WARNING}: {resolved}"
+    if decide(action, mode) is Verdict.ALLOW:
         return None
     from agentos.tools.builtin.shell import (
         _approval_elevation_state,
@@ -498,12 +562,6 @@ async def _gate_out_of_workspace_write(
         _restore_approval_elevation,
     )
 
-    workspace = _workspace_root()
-    warning = (
-        f"writing outside active workspace ({workspace}): {resolved}"
-        if workspace is not None
-        else f"writing to absolute path: {resolved}"
-    )
     prior_elevation = _approval_elevation_state()
     try:
         return await _check_exec_approval(
@@ -513,6 +571,7 @@ async def _gate_out_of_workspace_write(
             warning=warning,
             approval_id=approval_id,
             background=False,
+            action=action,
         )
     finally:
         _restore_approval_elevation(prior_elevation)
@@ -533,12 +592,24 @@ async def _gate_out_of_workspace_write(
             "description": "Line offset to start reading from (1-indexed).",
         },
         "limit": {"type": "integer", "description": "Maximum number of lines to read."},
+        "approval_id": {
+            "type": "string",
+            "description": (
+                "Approval id from a previous approval_required response, when the "
+                "file is on a protected path and the owner approved reading it."
+            ),
+        },
     },
     required=["path"],
 )
-async def read_file(path: str, offset: int | None = None, limit: int | None = None) -> str:
+async def read_file(
+    path: str,
+    offset: int | None = None,
+    limit: int | None = None,
+    approval_id: str | None = None,
+) -> str:
     p = _resolve_path(path)
-    blocked = _sensitive_access_block("read_file", p, path)
+    blocked = await _gate_secret_read("read_file", p, path, approval_id)
     if blocked is not None:
         return json.dumps(blocked)
     _gate_workspace_strict_read("read_file", p, path)

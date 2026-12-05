@@ -1,14 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import {
-  Check,
-  ListChecks,
-  Loader2,
-  Paperclip,
-  Pencil,
-  Route,
-  Settings2,
-  Trash2,
-} from 'lucide-react'
+import { Check, Loader2, Paperclip, Pencil, Route, Settings2, Trash2 } from 'lucide-react'
 import {
   useCallback,
   useEffect,
@@ -26,7 +17,9 @@ import { useRpc } from '@/app/providers'
 import { t } from '@/i18n'
 import '@/i18n/en/webChat'
 import { cn } from '@/lib/utils'
+import type { PermissionChoice } from '@/services/approval-monitor'
 import { usePreferences } from '@/stores/preferences'
+import { permissionChoiceOptions } from '@/views/approvals/logic'
 import { useAttachments } from '@/views/chat/Attachments'
 import {
   outgoingAttachment,
@@ -47,15 +40,16 @@ import {
   DropdownMenuItem,
   DropdownMenuItemIndicator,
   DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/web/components/ui/dropdown-menu'
 import { useMediaQuery } from '@/web/shell/use-media-query'
 import type { SendInput } from '../useChatSession'
 import {
-  useElevated,
+  usePermissionMode,
   usePilotRouter,
-  usePlanMode,
   useSessionUsage,
   useUnpinnedRoute,
 } from './capabilities'
@@ -564,7 +558,6 @@ export function Composer(props: ComposerProps) {
             onClick={() => fileInput.current?.click()}
           />
           <RoutePicker sessionKey={sessionKey} />
-          <PlanToggle sessionKey={sessionKey} />
           <CapabilityMenu
             sessionKey={sessionKey}
             visualEffects={visualEffects}
@@ -707,23 +700,6 @@ function RoutePicker({ sessionKey }: { sessionKey: string }) {
   )
 }
 
-/**
- * Plan mode as a pill toggle beside the route: the composer's quick switch
- * for the same `plan.mode.*` state the Capabilities menu (and `/plan`) sets.
- */
-function PlanToggle({ sessionKey }: { sessionKey: string }) {
-  const plan = usePlanMode(sessionKey)
-  return (
-    <ToolbarButton
-      icon={<ListChecks aria-hidden />}
-      label={t('webChat.planMode')}
-      collapse
-      pressed={plan.on}
-      onClick={() => void plan.set(!plan.on)}
-    />
-  )
-}
-
 function CapabilityMenu({
   sessionKey,
   visualEffects,
@@ -733,8 +709,7 @@ function CapabilityMenu({
   visualEffects: boolean
   setVisualEffects(v: boolean): void
 }) {
-  const plan = usePlanMode(sessionKey)
-  const elevated = useElevated(sessionKey)
+  const permission = usePermissionMode(sessionKey)
   const router = usePilotRouter()
   return (
     <DropdownMenu>
@@ -748,29 +723,49 @@ function CapabilityMenu({
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="chat-menu">
-        <CheckItem checked={plan.on} onCheckedChange={(v) => void plan.set(Boolean(v))}>
-          {t('webChat.planMode')}
-        </CheckItem>
-        <CheckItem
-          checked={elevated.bypass}
-          disabled={elevated.unavailable}
-          onCheckedChange={(v) => void elevated.set(Boolean(v))}
-        >
-          <span className="flex flex-col">
-            {t('webChat.elevated')}
-            {elevated.otherGateway ? (
-              <span className="text-small text-text-muted">
-                {t('webChat.elevatedOtherGateway')}
-              </span>
-            ) : null}
-          </span>
-        </CheckItem>
         <CheckItem checked={router.enabled} onCheckedChange={(v) => void router.set(Boolean(v))}>
           {t('webChat.pilotRouter')}
         </CheckItem>
         <CheckItem checked={visualEffects} onCheckedChange={(v) => setVisualEffects(Boolean(v))}>
           {t('webChat.visualEffects')}
         </CheckItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel>
+          {t('webChat.permissionMode')}
+          {permission.otherGateway ? (
+            <span className="block font-normal normal-case">
+              {t('webChat.permissionModeOtherGateway')}
+            </span>
+          ) : null}
+        </DropdownMenuLabel>
+        <DropdownMenuRadioGroup
+          value={permission.choice}
+          onValueChange={(v) => void permission.set(v as PermissionChoice)}
+        >
+          {permissionChoiceOptions(permission.inherited).map((option) => (
+            <DropdownMenuRadioItem
+              key={option.value}
+              value={option.value}
+              disabled={permission.unavailable}
+              className="chat-menu-item pr-8"
+            >
+              <span className="flex max-w-64 flex-col">
+                {option.label}
+                <span
+                  className={cn(
+                    'text-small font-normal',
+                    option.value === 'bypass' ? 'text-danger' : 'text-text-muted',
+                  )}
+                >
+                  {option.desc}
+                </span>
+              </span>
+              <DropdownMenuItemIndicator className="absolute right-2 inline-flex">
+                <Check className="text-accent!" aria-hidden />
+              </DropdownMenuItemIndicator>
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
       </DropdownMenuContent>
     </DropdownMenu>
   )

@@ -849,7 +849,8 @@ async def test_rpc_create_round_trips_delegation() -> None:
         RpcContext(conn_id="test", cron_scheduler=scheduler),
     )
 
-    assert scheduler.added["tool_policy"] == {"delegation": True}
+    # No mode named: the job also gets the owner's (Auto by default).
+    assert scheduler.added["tool_policy"] == {"delegation": True, "elevated": "bypass"}
     assert result["delegation"] is True
     assert result["toolPolicy"]["delegation"] is True
 

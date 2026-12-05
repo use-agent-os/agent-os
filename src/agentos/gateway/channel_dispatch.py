@@ -69,7 +69,6 @@ from agentos.gateway.audio_transcription import MAX_TRANSCRIPTION_BYTES
 from agentos.gateway.session_events import build_sessions_changed_payload
 from agentos.paths import media_root_from_config
 from agentos.permissions import configured_default_elevated, configured_owner_dm_mode
-from agentos.plan_mode import format_plan_as_text, plan_from_tool_result
 from agentos.session.keys import canonicalize_session_key as _canonicalize_session_key
 from agentos.session.terminal_reply import build_terminal_reply
 from agentos.util.bounded_registry import BoundedRegistry
@@ -1294,6 +1293,16 @@ def _is_direct_message(msg: IncomingMessage, session_key: str) -> bool:
     ) == "direct"
 
 
+def _mark_not_typed(msg: IncomingMessage, route_envelope: Any | None) -> None:
+    """Record that *msg*'s text is not what its sender typed (``NOT_TYPED_METADATA_KEY``)."""
+    from agentos.channels.types import NOT_TYPED_METADATA_KEY
+
+    msg.metadata[NOT_TYPED_METADATA_KEY] = True
+    route_metadata = getattr(route_envelope, "metadata", None)
+    if isinstance(route_metadata, dict):
+        route_metadata[NOT_TYPED_METADATA_KEY] = True
+
+
 def _is_proven_direct_1to1(msg: IncomingMessage) -> bool:
     """The adapter proved a one-to-one DM from a person (``DIRECT_1TO1_METADATA_KEY``).
 
@@ -1611,7 +1620,8 @@ async def _run_turn_with_streaming(
     workspace_dir = resolve_agent_workspace_dir(agent_id, config)
     workspace_strict = getattr(config, "workspace_strict", None)
     if not isinstance(workspace_strict, bool):
-        workspace_strict = bool(workspace_dir)
+        # Unset: the route decides (the owner reads anywhere, others stay in).
+        workspace_strict = None
     envelope = route_envelope or build_channel_route_envelope(
         msg,
         session_key=session_key,
@@ -2232,9 +2242,6 @@ def _ask_user_reply_text(event: Any) -> str | None:
     questions = questions_from_tool_result(tool_name, content)
     if questions is not None:
         return format_questions_as_text(questions)
-    plan = plan_from_tool_result(tool_name, content)
-    if plan is not None:
-        return format_plan_as_text(plan)
     return None
 
 
@@ -2918,6 +2925,9 @@ async def _ingest_channel_message_attachments(
 
                     # Set metadata
                     msg.metadata["transcribed_from"] = media_kind or "voice"
+                    # A transcript is not typed text: on the message and on the
+                    # route already built from it (Auto mode's judge reads the route).
+                    _mark_not_typed(msg, route_envelope)
                     if duration is not None:
                         msg.metadata["duration"] = duration
                     file_id = metadata.get("telegram_file_id")

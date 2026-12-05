@@ -334,7 +334,7 @@ def assert_address_not_gateway(hostname: str, addr: IPAddress, port: int) -> Non
 
     The gateway's Control API admits loopback callers without credentials in
     ``auth.mode = "none"``; an agent tool that can send arbitrary requests
-    there could lift restrictions the operator set (plan mode, approvals).
+    there could lift restrictions the operator set (permission mode, approvals).
     """
     if targets_gateway_listener(addr, port):
         raise SSRFBlockedError(

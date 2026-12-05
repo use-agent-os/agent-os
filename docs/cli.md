@@ -185,10 +185,9 @@ The most useful ones:
 | `/c0` … `/c3` | Pin the Pilot Router to a configured tier for this session. The pin appears in the bottom toolbar (e.g. `tier:c3`) and stays active until you exit or run `/auto`. |
 | `/use <model-id>` | Pin the route to a specific model, outside the configured tiers. The model must belong to the active provider. |
 | `/auto` | Restore automatic Pilot Router routing (clears the tier pin). |
-| `/plan [off]` | Toggle plan mode: the session becomes research-only (read, search, and analysis tools) until you approve the plan the agent presents via `exit_plan_mode`. `/plan off` leaves plan mode — from text surfaces it is also how you approve a presented plan before telling the agent to proceed. Gateway mode only. |
 | `/goal [objective]` | Set a goal the agent keeps working on turn after turn until a judge model says it is done. `/goal` shows it; `/goal pause`, `resume` and `clear` control it; `--max-turns N` (default 20) and `--budget-tokens N` bound it. Gateway mode only; see [Session goals](sessions.md#session-goals). |
 | `/rollback [list \| diff <n> [path] \| <n> [path] --yes]` | List this session's file checkpoints (taken before file-changing tool calls), diff one against the workspace, or restore it (the whole workspace or one path; restoring needs `--yes` and snapshots the current state first, so it can be undone). Gateway and `--standalone` modes; channels may list and diff but not restore. See [File Checkpoints and Rollback](tools-and-sandbox.md#file-checkpoints-and-rollback). |
-| `/permissions [on \| off \| bypass \| full \| status]` | Show or set this session's permission mode (`/elevated` is the same command). `off` clears it so the configured default applies. In a chat channel it works only in your own direct message with the bot (`on`, `bypass`, `off`, `status`; never `full`, never above `permissions.default_mode`) and is refused anywhere else; see [Your own direct message](approvals-and-permissions.md#your-own-direct-message). |
+| `/permissions [ask \| auto \| bypass \| default \| status]` | Show or set this session's [permission mode](approvals-and-permissions.md#permission-modes) (`/elevated` is the same command). `default` (or `reset`, or the older `off` / `restricted`) clears it so `permissions.mode` applies. The older words still work: `on` and `manual` mean `ask`, `full` means `bypass`. In a chat channel it works only in your own direct message with the bot (`ask`, `auto`, `default`, `status`; never `bypass`, never above `permissions.mode`) and is refused anywhere else; see [Your own direct message](approvals-and-permissions.md#your-own-direct-message). |
 | `/help` | List the commands available on the current surface. |
 | `/exit` / `/quit` | Leave the REPL. |
 
@@ -325,7 +324,7 @@ Useful automation flags:
 | Flag | Purpose |
 | --- | --- |
 | `--workspace` | Set the workspace root. |
-| `--workspace-strict` | Restrict read-side file tools (including `pdf`, `image` and audio) to the workspace. |
+| `--workspace-strict` | Restrict read-side file tools (including `pdf`, `image` and audio) to the workspace. Off by default for your own run: reads outside the workspace are allowed. |
 | `--workspace-lockdown` | Contain writes to workspace or scratch directory. |
 | `--scratch-dir` | Place temporary scripts/logs/candidate patches in a known directory. |
 | `--file` / `-f` | Attach a local file; repeat for multiple files. |
@@ -342,7 +341,7 @@ Useful automation flags:
 | `--max-provider-retries` | Bound transient provider retries. |
 | `--length-capped-continuations` | Bound automatic continuations after length-limited provider output. |
 | `--thinking` | Override reasoning level (off, minimal, low, medium, high, xhigh, adaptive). |
-| `--permissions` | Select restricted, bypass, or full permission posture. |
+| `--permissions` | [Permission mode](approvals-and-permissions.md#permission-modes) for this run: `ask`, `auto` or `bypass`. Defaults to `AGENTOS_AGENT_PERMISSIONS`, then `permissions.mode`. `on` is accepted as `ask`, `full` as `bypass`. The older `off` and `restricted` are not modes: they still give the run no host shell (under the sandbox when it is on) and print a deprecation warning. `bypass` used to mean what is now `auto`; see [Migrating from the older settings](approvals-and-permissions.md#migrating-from-the-older-settings). |
 | `--transcript-path` | Write a JSONL transcript for automation. |
 | `--usage-path` | Write usage JSON. |
 | `--session-db-path` | Persist session replay across invocations. |
@@ -843,7 +842,7 @@ reported as `Invalid value for …` here rather than when the gateway starts. A 
 key on one line, naming the environment variable when one supplies it.
 
 A long-lived gateway keeps per-session state in memory — stream replay
-buffers, usage scopes, plan-mode flags, approval elevations. Every one of
+buffers, usage scopes, approval elevations. Every one of
 those sits behind a shared bounded registry whose ceilings are config keys:
 
 ```sh
@@ -2120,34 +2119,57 @@ delivery and failure destinations stay CLI/Web/RPC-only. See
 
 ### Letting a cron job run shell-based skills
 
-A cron job of kind `agent_turn` gets no shell (`exec_command`) and no file
-writes (`write_file`, `edit_file`) unless you give it elevation with
-`--elevated` (or `--elevated-mode`). `permissions.cron_default_mode` does not
-change that; see [`configuration.md`](configuration.md#permissions). An elevated
-job runs shell-based commands (like those in skills) with no approval prompt.
+A cron job of kind `agent_turn` runs at a
+[permission mode](approvals-and-permissions.md#permission-modes) of its own:
+
+```sh
+agentos cron add --every 6h --agent main --mode auto \
+  --name "LP check" --text "Use the senior-unilp-manager skill to review my LP positions"
+agentos cron update <job-id> --mode ask
+agentos cron list                       # the Elevated column shows the mode; empty = none
+agentos cron update <job-id> --no-elevated
+```
+
+| `--mode` | The job's run |
+| --- | --- |
+| `ask` | Every file change and every command asks you first. |
+| `auto` | Ordinary work runs; a command that cannot be undone or a secret file asks you. |
+| `bypass` | Nothing asks except moving money. |
+
+A new job you create yourself (console, CLI or RPC) without `--mode` runs at
+your current `permissions.mode`, never above `auto`: `bypass` has to be asked
+for by name. Nobody is at the keyboard when a job fires, so what its mode asks
+about goes to the approval queue (the console, a push notification, your own
+direct message) and the run waits for your answer.
+
+A job with no mode gets no shell (`exec_command`) and no file writes
+(`write_file`, `edit_file`): a job stored before modes existed without
+`--elevated`, one pinned with `--no-elevated` (stored as `elevated = "off"`),
+or one created while the sandboxed posture is on.
+`permissions.cron_default_mode` does not change that; see
+[`configuration.md`](configuration.md#permissions).
 A job the in-agent `cron` tool creates from a chat channel (or any turn other
 than your own CLI/Web session) is stored with `elevated = "off"` and a `deny`
 list of the tools its creator lacked; see
 [`tools-and-sandbox.md`](tools-and-sandbox.md#delegated-work-and-caller-authority).
 
-```sh
-agentos cron add --every 6h --agent main --elevated \
-  --name "LP check" --text "Use the senior-unilp-manager skill to review my LP positions"
-agentos cron list                       # the Elevated column shows the mode; empty = none
-agentos cron update <job-id> --no-elevated
-```
+The older flags still work and cannot be combined with `--mode`: `--elevated`
+and `--elevated-mode bypass` are `--mode auto`, `--elevated-mode full` is
+`--mode bypass`. `cron list`'s Elevated column and the `elevated` /
+`effectiveElevated` JSON fields keep those stored words (`on` = ask, `bypass` =
+auto, `full` = bypass); `permissionMode` in `--json` rows is the mode's name.
 
-Related flags: `--no-elevated` (pins the job to `elevated = "off"`), `--elevated-mode {bypass,full}`, and
+Related flags: `--no-elevated` (no mode: no shell), and
 `--tool-policy '<json>'` (`profile`, `allow`, `alsoAllow`, `deny` — can only
 narrow the cron baseline). `profile` must be one of `coding`, `full`,
 `memory_only`, `messaging`, `minimal`; omit the key to inherit rather than
 inventing a name, since an unknown one is rejected when the job is written.
-Elevation is only accepted on agent-turn jobs; reminders and system events
+A mode is only accepted on agent-turn jobs; reminders and system events
 never run an agent turn with the job's tool policy.
 
 `--delegation` / `--no-delegation` (agent-turn jobs only, off by default) lets
 the job's turn start subagents with `sessions_spawn` and wait for them inside
-the run. A subagent never gets more tools or elevation than the job itself,
+the run. A subagent never gets more tools or a higher mode than the job itself,
 another agent must be named in the job agent's `subagents.allow_agents`, and
 subagents still running at the job's `--timeout` are stopped. `cron list --json`
 shows it as `delegation`. See [`scheduling.md`](scheduling.md#delegate-to-subagents).
@@ -2167,7 +2189,7 @@ already has.
 has one, and `--json` rows carry `acp` (`null` without a grant). See
 [`scheduling.md`](scheduling.md#let-a-job-drive-a-coding-harness).
 
-`--dev` (agent-turn jobs only) is a dev job in one flag: `--elevated`,
+`--dev` (agent-turn jobs only) is a dev job in one flag: `--elevated` (`--mode auto`),
 `--delegation` and `--acp` for every coding harness installed on the gateway
 (or the ones `--acp` names) with `approve-all`. A grant given or withheld beside
 it (`--acp codex`, `--no-delegation`, `--no-elevated`) is kept as given. On
@@ -2179,51 +2201,56 @@ whose edits are rejected) and the flag that adds each, because such a job still
 runs and reports success. `--json` carries the list as `missingGrants`. See
 [`scheduling.md`](scheduling.md#a-dev-job-and-what-a-job-cannot-do).
 
-`--delegation`, `--acp`, `--dev`, `--elevated` / `--elevated-mode` and `--script` are the
+`--delegation`, `--acp`, `--dev`, `--mode` (`--elevated` / `--elevated-mode`) and `--script` are the
 gateway owner's: from an agent's shell (or any connection that proves no owner
 secret) `cron add` and `cron update` fail with `cron.operator_required`, and so
 does any `cron update` of a job that already has one of them, except pausing it
-(`--disabled`), and any `cron update` that clears a job's explicit elevation (a job
+(`--disabled`), and any `cron update` that clears a job's explicit mode (a job
 pinned to `--no-elevated`, sent `"elevated": null` or a `--tool-policy` without
 `elevated`), since that check still counts such a job as running at
 `cron_default_mode`. Other edits of plain jobs are unaffected.
 
 In chat, the in-agent `cron` tool takes delegation and an `agent_id` (another
 configured agent, the chat equivalent of `--agent`) from your own direct message
-too, and elevation from there only as `bypass` with `permissions.owner_dm_mode =
-"bypass"`; scripts stay console-only. Such a job is marked as created from your
+too, and a mode from there only as `auto`, when your direct message itself runs at
+`auto` (`permissions.mode` is `auto` or `bypass`, or an older `owner_dm_mode =
+"bypass"`); scripts stay console-only. Such a job is marked as created from your
 direct message and capped again at every run; from your own terminal, an update
-that raises a grant on it (`--elevated`, `--delegation`, or a `--tool-policy` that
-elevates it further or turns delegation on) makes it a console job, and any other
+that raises a grant on it (`--mode` / `--elevated`, `--delegation`, or a `--tool-policy` that
+raises its mode or turns delegation on) makes it a console job, and any other
 update keeps the mark. An agent's connection never lifts it. See
 [`scheduling.md`](scheduling.md#schedule-a-team-job-from-your-own-direct-message).
 
-**What you are accepting.** Every time the job fires, with nobody watching, an
-LLM decides which shell commands run on this host as you, and they run — no
-approval prompt, no sandbox, with your environment variables and API keys
-passed through to the child process. If the skill signs transactions, an
-unattended turn can sign and broadcast them. `write_file`, `git_commit`,
+**What you are accepting.** Every time a job with a mode fires, with nobody
+watching, an LLM decides which shell commands run on this host as you — no
+sandbox, with your environment variables and API keys passed through to the
+child process. In `auto` they run without a prompt unless they cannot be undone
+or name a secret file; in `bypass` nothing asks except moving money. A bundled
+skill command that signs with its hot-wallet key and moves funds is refused in
+an unattended run (see
+[Skill signing prompts](approvals-and-permissions.md#skill-signing-prompts)). `write_file`, `git_commit`,
 `apply_patch` and `execute_code` stay off the offered tool surface, but
 `exec_command` reaches all of them, so treat that list as a default rather than
 containment. Most importantly, anything the job reads from the network
 (`web_fetch`, `web_search`, RPC responses, token metadata) is untrusted input
 one reasoning step away from that shell.
 
-Still enforced: the never-bypassable command denylist; the sensitive-path block
-on *destructive* operations against `~/.ssh`, `.env*` and private keys, which
-`bypass` keeps and `full` disables; workspace lockdown and write-deny globs; no
+Still enforced: the never-bypassable command denylist; AgentOS's own protected
+files (vault, owner secret, config), refused in every mode; the prompt before a
+command that names `~/.ssh`, a real `.env` or another secret file, which `ask`
+and `auto` keep and `bypass` drops; workspace lockdown and write-deny globs; no
 private-memory reads (force-denied for every cron caller, and no tool policy can
 revive them); no `cron` tool, so the job cannot schedule or elevate another; no
 `sessions_spawn` unless you also passed `--delegation` or `--acp`; and
-no `message` tool, so output goes only where you configured delivery. Note the
-sensitive-path block does not stop a *read* of a secret file — once
-`exec_command` is on, secrets on disk are reachable.
+no `message` tool, so output goes only where you configured delivery. The
+secret-file check is a text scan of the command, not containment: once
+`exec_command` is on, treat secrets on disk as reachable.
 
 A cron turn also never loads `USER.md`, so anything per-user the skill needs
 (wallet address, chain, thresholds) has to come from the task text or the
 environment.
 
-Practical shape: one skill and one narrow task per elevated job, a tight
+Practical shape: one skill and one narrow task per job with a mode, a tight
 `--timeout`, `--session-target isolated`, delivery and a failure destination
 configured, and if the skill has a dry-run/confirm handshake, keep cron on the
 read half and leave broadcasts to an interactive session.
@@ -2265,14 +2292,15 @@ agentos sandbox on
 agentos sandbox reset
 ```
 
-`agentos sandbox status` shows the current sandbox posture (`on`, `bypass`, `full`), whether runtime sandboxing and security grading are active, and default permissions.
+`agentos sandbox status` shows the current sandbox posture (`on`, `bypass`, `full`), whether runtime sandboxing and security grading are active, and a `Permission mode:` line (`ask`, `auto`, `bypass`, or `sandboxed`).
 
-- `agentos sandbox on`: Restores the default sandboxed posture (`sandbox = true`, `security_grading = true`, `permissions.default_mode = "off"`).
-- `agentos sandbox bypass`: Disables runtime sandboxing and auto-grants approvals except for sensitive paths (`permissions.default_mode = "bypass"`).
-- `agentos sandbox full`: Disables runtime sandboxing and skips approval and sensitive-path gates (`permissions.default_mode = "full"`).
-- Neither mode answers a skill signing prompt: a bundled skill command that signs with its hot-wallet key and moves funds always waits for you (see [Skill signing prompts](approvals-and-permissions.md#skill-signing-prompts)).
-- `agentos sandbox reset`: Resets sandbox posture to AgentOS defaults (`bypass`).
-- Your own direct message (a sender in a channel entry's `setup_approvers`) follows `permissions.owner_dm_mode` (`on` default, `bypass`, `off`), never above `permissions.default_mode`: `agentos config set permissions.owner_dm_mode off` keeps it unattended like any other chat. See [Your own direct message](approvals-and-permissions.md#your-own-direct-message).
+- `agentos sandbox on`: Restores the sandboxed posture (`sandbox = true`, `security_grading = true`, `permissions.default_mode = "off"`) and clears `permissions.mode`.
+- `agentos sandbox bypass`: Runs on the host in Auto mode: disables runtime sandboxing and sets `permissions.mode = "auto"` (ordinary work runs; commands that cannot be undone and secret files ask).
+- `agentos sandbox full`: Runs on the host in Bypass mode: disables runtime sandboxing and sets `permissions.mode = "bypass"` (nothing asks except moving money).
+- To change only the mode, set it directly, for example `agentos config set permissions.mode ask` (`ask`, `auto` or `bypass`). See [Permission modes](approvals-and-permissions.md#permission-modes).
+- Neither posture answers a skill signing prompt: a bundled skill command that signs with its hot-wallet key and moves funds always waits for you (see [Skill signing prompts](approvals-and-permissions.md#skill-signing-prompts)).
+- `agentos sandbox reset`: Resets sandbox posture to AgentOS defaults (the same as `agentos sandbox bypass`: host execution, `mode = "auto"`).
+- Your own direct message (a sender in a channel entry's `setup_approvers`) follows `permissions.mode`, never above `auto`. `agentos config set permissions.owner_dm_mode off` keeps it unattended like any other chat. See [Your own direct message](approvals-and-permissions.md#your-own-direct-message).
 
 Pass `--config <path>` to target an explicit configuration file. Changes require a gateway restart (`agentos gateway restart`) to apply to running processes.
 

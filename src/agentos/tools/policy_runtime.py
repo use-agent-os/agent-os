@@ -40,7 +40,7 @@ _INTERACTIVE_RUNTIME_TOOL_NAMES: frozenset[str] = frozenset({"agents_list", "sub
 # Tools that need a human on the other end to answer, not an approval
 # operator: a channel DM qualifies even though the turn is marked
 # unattended, while cron/heartbeat/one-shot runs have nobody to reply.
-_HUMAN_REPLY_TOOL_NAMES: frozenset[str] = frozenset({"ask_user", "exit_plan_mode"})
+_HUMAN_REPLY_TOOL_NAMES: frozenset[str] = frozenset({"ask_user"})
 _GATEWAY_RUNTIME_TOOL_NAMES: frozenset[str] = frozenset({"gateway"})
 _SCHEDULER_RUNTIME_TOOL_NAMES: frozenset[str] = frozenset({"cron"})
 

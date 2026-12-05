@@ -59,10 +59,13 @@ stuffing every old transcript into the active prompt.
 
 Read: [`features/memory.md`](features/memory.md)
 
-## Permission Profile
+## Permission Mode
 
-The chosen tool-access posture for a run, such as `restricted`, `on`, `bypass`,
-or `full`.
+How much the agent may do without asking you: `ask` (every file change and command asks first),
+`auto` (ordinary work runs, risky work asks; the default) or `bypass` (nothing
+asks except moving money). Set with `permissions.mode`, `--permissions` or
+`/permissions`. Formerly "permission profile" (`restricted`, `on`, `bypass`,
+`full`).
 
 Read: [`approvals-and-permissions.md`](approvals-and-permissions.md)
 

@@ -348,7 +348,6 @@ const REPLY_KINDS = new Set<Item['kind']>([
   'text',
   'toolCall',
   'thinkingRef',
-  'plan',
   'ask',
   'setup',
   'acp',
@@ -398,7 +397,7 @@ export const TurnView = memo(function TurnView({
   settled = false,
 }: {
   turn: Turn
-  /** A later user message exists (ask/plan cards lock). */
+  /** A later user message exists (ask cards lock). */
   answered: boolean
   waitingApproval: boolean
   /**

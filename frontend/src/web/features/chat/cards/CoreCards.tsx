@@ -6,7 +6,6 @@ import {
   ExternalLink,
   FileText,
   HelpCircle,
-  ListChecks,
   PanelRightOpen,
   RotateCcw,
   Route,
@@ -67,7 +66,7 @@ export function CardHeader({
   /** Shown in place of the icon's round tile (a subagent's avatar). */
   tile?: React.ReactNode
   title: React.ReactNode
-  /** `accent`: the card asks for a decision (plan, question). */
+  /** `accent`: the card asks for a decision (a question). */
   tone?: 'accent'
   children?: React.ReactNode
 }) {
@@ -102,35 +101,6 @@ function CardShell({
       <CardHeader icon={icon} tile={tile} title={title} tone={tone} />
       {children}
     </section>
-  )
-}
-
-export function PlanCard({ plan, locked }: { plan: string; locked: boolean }) {
-  const { approvePlan } = useChatActions()
-  const [done, setDone] = useState(false)
-  return (
-    <CardShell icon={<ListChecks />} title={t('webChat.planTitle')} tone="accent">
-      <Markdown text={plan} />
-      <div className="chat-card-footer">
-        {done || locked ? (
-          <span className="anim-fade-in inline-flex items-center gap-1.5 text-small text-text-muted">
-            <CheckCircle2 className="size-4 text-ok" aria-hidden data-status-icon />
-            {t('webChat.planApproved')}
-          </span>
-        ) : (
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={() => {
-              setDone(true)
-              void approvePlan()
-            }}
-          >
-            {t('webChat.planApprove')}
-          </Button>
-        )}
-      </div>
-    </CardShell>
   )
 }
 
@@ -351,8 +321,6 @@ function worktreeLine(raw: unknown): string {
 
 export function CardItem({ item, answered }: { item: Item; answered: boolean }) {
   switch (item.kind) {
-    case 'plan':
-      return <PlanCard plan={item.plan} locked={answered} />
     case 'ask':
       return <AskCard payload={item.payload} answered={answered} />
     case 'setup':

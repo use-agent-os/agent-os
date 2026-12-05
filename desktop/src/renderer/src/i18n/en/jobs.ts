@@ -80,9 +80,11 @@ export const jobs = {
   'jobs.detail.preRun': 'Pre-run script',
   'jobs.detail.args': 'Arguments',
   'jobs.detail.workdir': 'Working directory',
-  'jobs.detail.elevated': 'Elevated',
-  'jobs.detail.elevatedHint':
-    'Runs shell commands on this Mac unattended, with your environment and no approval prompt.',
+  'jobs.detail.mode.ask': 'Every file change and every command asks you first.',
+  'jobs.detail.mode.auto':
+    'Ordinary work runs without asking. Commands that cannot be undone and secret files ask first.',
+  'jobs.detail.mode.bypass':
+    'Runs commands on this Mac unattended and nothing asks, except moving money.',
   'jobs.detail.lastError': 'Last error',
 
   'jobs.target.main': 'Main agent session',
@@ -215,9 +217,21 @@ export const jobs = {
   'jobs.task.session.key': 'Session key',
   'jobs.task.session.key.placeholder': 'agent:main:webchat:abc123',
   'jobs.task.agent': 'Agent',
-  'jobs.task.elevated': 'Allow shell commands',
-  'jobs.task.elevated.help':
-    'Every time this fires, the agent may run shell commands on this Mac as you, with your keys and no approval. Only for a job scoped to one narrow task.',
+  // Permission mode: the gateway's three modes plus "no mode of its own".
+  'jobs.mode.default': 'Default',
+  'jobs.mode.ask': 'Ask',
+  'jobs.mode.auto': 'Auto',
+  'jobs.mode.bypass': 'Bypass permissions',
+  'jobs.task.mode': 'Permissions',
+  'jobs.task.mode.default.help':
+    'The job takes the mode you are using now, and never more than Auto.',
+  'jobs.task.mode.default.help.edit':
+    'The job has no mode of its own and runs with the most cautious checks.',
+  'jobs.task.mode.ask.help': 'Every file change and every command asks you first. Reading is free.',
+  'jobs.task.mode.auto.help':
+    'Ordinary work runs without asking. Commands that cannot be undone and secret files ask first.',
+  'jobs.task.mode.bypass.help':
+    'Every time this fires, nothing asks: the agent runs commands on this Mac as you, unattended. Moving money still asks, and the AgentOS wallet, vault and config stay protected. Only for a job scoped to one narrow task.',
 
   'jobs.delivery.mode': 'Send results',
   'jobs.delivery.inferred': 'Where the job was created',

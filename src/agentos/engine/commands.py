@@ -222,13 +222,6 @@ def _model_hold(envelope: Any, args: str = "") -> dict[str, str]:
     return {"key": envelope.session_key, "model": args.strip()}
 
 
-def _plan_mode(envelope: Any, args: str = "") -> dict[str, str]:
-    """`/plan [off]` — enter plan mode, or leave it with the `off` argument."""
-
-    mode = "off" if args.strip().lower() in {"off", "exit", "stop"} else "on"
-    return {"key": envelope.session_key, "mode": mode}
-
-
 def _goal_args(envelope: Any, args: str = "") -> dict[str, str]:
     """`/goal [objective | pause | resume | clear]` — the text is parsed by the gateway."""
 
@@ -462,20 +455,17 @@ _COMMANDS: tuple[CommandDef, ...] = (
     CommandDef(
         name="/permissions",
         usage="/permissions [mode]",
-        description="Show or set the session permission override.",
-        # In a chat: only your own direct message, capped by permissions.owner_dm_mode
-        # rules (rpc_permissions); anywhere else it answers with a refusal.
+        description="Show or set this session's permission mode (ask, auto, bypass).",
+        # In a chat: only your own direct message, never above Auto
+        # (rpc_permissions); anywhere else it answers with a refusal.
         execution={_T: _local("permissions.show"), _C: _rpc("permissions.chat", _args)},
         aliases=("/elevated",),
         argument_choices=(
-            ArgumentChoice("off", "Clear session override; configured default resumes."),
-            ArgumentChoice("on", "Host exec, approvals required."),
-            ArgumentChoice(
-                "bypass",
-                "Host exec, approvals auto-granted; sensitive paths still blocked.",
-            ),
-            ArgumentChoice("full", "Host exec, approvals skipped; sensitive paths bypassed."),
-            ArgumentChoice("status", "Show current session permissions override."),
+            ArgumentChoice("ask", "Every file change and command asks first."),
+            ArgumentChoice("auto", "Ordinary work runs; risky commands and protected files ask."),
+            ArgumentChoice("bypass", "Nothing asks except moving money (console only)."),
+            ArgumentChoice("default", "Clear the session override; permissions.mode applies."),
+            ArgumentChoice("status", "Show this session's permission mode."),
         ),
     ),
     CommandDef(
@@ -511,21 +501,6 @@ _COMMANDS: tuple[CommandDef, ...] = (
             _S: _local("session.rename"),
             _C: _rpc("sessions.rename", _session_name),
         },
-    ),
-    # ---- Plan mode (web + cli-gateway + channel) --------------------------
-    # /plan flips the session into research-only planning; /plan off leaves
-    # it (and is how a presented plan gets approved from text surfaces).
-    # Standalone CLI has no gateway store, so the command is absent there.
-    CommandDef(
-        name="/plan",
-        usage="/plan [off]",
-        description="Toggle plan mode: research-only until the plan is approved.",
-        execution={
-            _W: _rpc("plan.mode.set", _plan_mode),
-            _T: _rpc("plan.mode.set", _plan_mode),
-            _C: _rpc("plan.mode.set", _plan_mode),
-        },
-        argument_choices=(ArgumentChoice("off", "Leave plan mode"),),
     ),
     # ---- Session goals (cli-gateway + channel) ----------------------------
     # The web console is not wired yet; the standalone CLI has no gateway

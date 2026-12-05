@@ -9,8 +9,8 @@ import { useGateway } from '~/stores/gateway'
 import type { DeskProps } from '~/views/trading/desk/useDeskInstruments'
 import { ChatView } from './ChatView'
 
-// Issue #3548: the console's Run modes (execution mode, Pilot Router, plan
-// mode, session usage) were unreachable from the desktop chat. ChatView now
+// Issue #3548: the console's Run modes (permission mode, Pilot Router,
+// session usage) were unreachable from the desktop chat. ChatView now
 // mounts the console's Toolbar behind the composer's sliders button, for the
 // live session, without the Visual effects switch (the desktop never runs the
 // router-fx strip).
@@ -21,10 +21,9 @@ const rpc = {
     if (method === 'config.get') {
       return {
         agentos_router: { enabled: true, rollout_phase: 'full' },
-        permissions: { default_mode: '' },
+        permissions: { mode: null },
       }
     }
-    if (method === 'plan.mode.get') return { planMode: false }
     if (method === 'usage.status') {
       return {
         sessions: [{ sessionKey: KEY, model: 'claude-x', inputTokens: 1200, outputTokens: 340 }],
@@ -117,35 +116,50 @@ describe('ChatView · Run modes', () => {
     mount(desk)
     const popover = openRunModes()
 
-    expect(within(popover).getByText('Execution mode')).toBeInTheDocument()
+    // One permission-mode control with the three public names; an unset
+    // `permissions.mode` is Auto, and a fresh session follows it.
+    const modes = within(popover).getByRole('radiogroup', { name: 'Permission mode' })
+    await within(modes).findByRole('radio', { name: 'Default (Auto)' })
+    expect(
+      within(modes)
+        .getAllByRole('radio')
+        .map((r) => r.textContent),
+    ).toEqual(['Default (Auto)', 'Ask', 'Auto', 'Bypass permissions'])
+    expect(within(modes).getByRole('radio', { name: 'Default (Auto)' })).toBeChecked()
+    expect(popover).not.toHaveTextContent(/elevated|execution mode/i)
     const router = await within(popover).findByRole('checkbox', { name: 'Pilot Router' })
     await waitFor(() => expect(router).toBeChecked())
-    expect(within(popover).getByRole('checkbox', { name: 'Plan mode' })).not.toBeChecked()
+    expect(within(popover).queryByRole('checkbox', { name: /plan mode/i })).toBeNull()
     expect(within(popover).queryByRole('checkbox', { name: /visual effects/i })).toBeNull()
     expect(within(popover).queryByText(/visual effects/i)).toBeNull()
 
-    // Usage and plan state are read for the live session, not a default one.
+    // Usage is read for the live session, not a default one.
     await within(popover).findByText('claude-x')
     expect(rpc.call).toHaveBeenCalledWith('usage.status', { sessionKey: KEY })
-    expect(rpc.call).toHaveBeenCalledWith('plan.mode.get', { key: KEY })
+    expect(rpc.call).not.toHaveBeenCalledWith('plan.mode.get', expect.anything())
   })
 
-  it('the Plan mode switch sets plan mode on the live session', async () => {
+  it('a mode other than Bypass permissions applies at once, as permissionMode', async () => {
     mount()
     const popover = openRunModes()
-    fireEvent.click(await within(popover).findByRole('checkbox', { name: 'Plan mode' }))
-    await waitFor(() =>
-      expect(rpc.call).toHaveBeenCalledWith('plan.mode.set', { key: KEY, mode: 'on' }),
-    )
+    fireEvent.click(within(popover).getByRole('radio', { name: 'Ask' }))
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+    const [url, init] = fetchMock.mock.calls[0]!
+    expect(String(url)).toMatch(/\/api\/elevated-mode$/)
+    expect(JSON.parse(String(init?.body))).toEqual({ sessionKey: KEY, permissionMode: 'ask' })
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(within(popover).getByRole('radio', { name: 'Ask' })).toBeChecked()
   })
 
-  it('enabling bypass goes through the confirm and reaches /api/elevated-mode', async () => {
+  it('Bypass permissions goes through the confirm and reaches /api/elevated-mode', async () => {
     mount()
     const popover = openRunModes()
-    fireEvent.click(within(popover).getByRole('button', { name: 'Approval prompts' }))
+    fireEvent.click(within(popover).getByRole('radio', { name: 'Bypass permissions' }))
 
     const confirm = await screen.findByRole('alertdialog')
-    const enable = within(confirm).getByRole('button', { name: /enable bypass/i })
+    expect(fetchMock).not.toHaveBeenCalled()
+    const enable = within(confirm).getByRole('button', { name: 'Bypass permissions' })
     // A real click starts with a mousedown, which lands outside the popover's
     // DOM (the confirm is portalled). It must not tear the confirm down.
     fireEvent.mouseDown(enable)
@@ -154,8 +168,10 @@ describe('ChatView · Run modes', () => {
     await waitFor(() => expect(fetchMock).toHaveBeenCalled())
     const [url, init] = fetchMock.mock.calls[0]!
     expect(String(url)).toMatch(/\/api\/elevated-mode$/)
-    expect(JSON.parse(String(init?.body))).toEqual({ sessionKey: KEY, mode: 'bypass' })
-    expect(useApprovals.getState().elevatedMode).toBe('bypass')
+    // The wire carries the public name; the legacy `mode` token is never sent
+    // (its `bypass` means Auto).
+    expect(JSON.parse(String(init?.body))).toEqual({ sessionKey: KEY, permissionMode: 'bypass' })
+    expect(within(popover).getByRole('radio', { name: 'Bypass permissions' })).toBeChecked()
     expect(screen.getByRole('button', { name: 'Run modes' })).toHaveAttribute(
       'aria-expanded',
       'true',

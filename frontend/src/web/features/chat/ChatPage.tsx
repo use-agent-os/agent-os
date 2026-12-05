@@ -175,7 +175,7 @@ function ChatWorkspace({ sessionKey }: { sessionKey: string }) {
     void queryClient.invalidateQueries({ queryKey: SESSIONS_QUERY_KEY })
   }, [rpc, sessionKey, reload, queryClient])
 
-  // A message from a card (an answer, a plan approval, Try again) sent while
+  // A message from a card (an answer, Try again) sent while
   // a turn still runs would split that turn's answer: it waits in the queue.
   const sendOrQueue = useCallback(
     async (text: string): Promise<boolean> => {
@@ -209,18 +209,8 @@ function ChatWorkspace({ sessionKey }: { sessionKey: string }) {
       edit: (turn: Turn) =>
         setEditRequest({ text: turn.userMessage?.text ?? '', nonce: Date.now() }),
       answer: (text: string) => sendOrQueue(text),
-      approvePlan: async () => {
-        try {
-          await rpc.call('plan.mode.set', { key: sessionKey, mode: 'off' })
-          await sendOrQueue(t('webChat.planApprovedMessage'))
-        } catch (e) {
-          toast.error(errorMessage(e))
-        } finally {
-          void queryClient.invalidateQueries({ queryKey: ['plan.mode.get', sessionKey] })
-        }
-      },
     }),
-    [sessionKey, openPanel, retry, sendOrQueue, rpc, queryClient, methods, agentId],
+    [sessionKey, openPanel, retry, sendOrQueue, rpc, methods, agentId],
   )
 
   // Escape in chat: stop the running turn (the composer handles its own

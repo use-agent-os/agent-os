@@ -1,24 +1,17 @@
 import { defineNamespace } from '../registry'
 
 export const approvals = defineNamespace('approvals', {
-  // Approval-strategy options.
-  modePromptLabel: 'Ask every time',
-  modePromptDesc: 'Every risky tool execution opens an approval prompt.',
-  modeAutoApproveLabel: 'Auto approve',
-  modeAutoApproveDesc: 'All tool executions are automatically approved.',
-  modeAutoDenyLabel: 'Auto deny',
-  modeAutoDenyDesc: 'All tool executions are automatically denied.',
-
-  // Effective execution mode.
-  scopeSession: 'Session',
-  scopeGlobal: 'Global',
-  execLabel: '{scope} {mode}',
-  execBypassSession: 'Approval prompts are currently bypassed for this browser chat session.',
-  execBypassGlobal: 'Approval prompts are currently bypassed by the global permission mode.',
-  execFullSession:
-    'Approval and sensitive-path prompts are bypassed for this browser chat session.',
-  execFullGlobal: 'Approval and sensitive-path prompts are bypassed by the global permission mode.',
-  execOn: 'Host execution is enabled; risky tool calls still use approval prompts.',
-  execNoneLabel: 'Approval prompts',
-  execNoneDesc: 'Risky tool calls will open approval prompts.',
+  // The three permission modes (permissions.mode), as every surface names them.
+  modeAskLabel: 'Ask',
+  modeAskDesc: 'Asks you before every file change and every command. Reading is never asked about.',
+  modeAutoLabel: 'Auto',
+  modeAutoDesc:
+    'Everyday work runs without asking. You are still asked before anything that cannot be undone, and before secret files such as .env or SSH keys are touched.',
+  modeBypassLabel: 'Bypass permissions',
+  modeBypassDesc: 'Nothing asks first, except moving money.',
+  modeBypassWarning:
+    'With Bypass permissions the agent can delete files, run any command and read your secrets without checking with you. Only moving money still asks, and the AgentOS wallet, vault and its own settings stay off limits. Use it only while you are watching.',
+  modeDefaultLabel: 'Default',
+  modeDefaultNamed: 'Default ({mode})',
+  modeDefaultDesc: 'Follows the permission mode in Settings.',
 } as const)

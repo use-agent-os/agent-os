@@ -11,6 +11,7 @@ import {
   jobCreatedFrom,
   jobDotState,
   jobElevated,
+  jobPermissionMode,
   jobKindClass,
   jobKindLabel,
   jobRuntimeHealth,
@@ -701,31 +702,37 @@ describe('buildSavePayload', () => {
     })
     expect(res.payload).not.toHaveProperty('id')
   })
-  it('elevation off sends a clearing false, so the toggle is authoritative on edit', () => {
+  it('sends permissionMode "default" when the job has no mode of its own, so an edit clears it', () => {
     const res = buildSavePayload(form({ name: 'X', cron: '* * * * *' }), null, '')
     expect(res.ok).toBe(true)
     if (!res.ok) return
-    expect(res.payload.elevated).toBe(false)
+    expect(res.payload.permissionMode).toBe('default')
+    expect(res.payload).not.toHaveProperty('elevated')
   })
-  it('elevation on an agent turn sends bypass', () => {
+  it.each(['ask', 'auto', 'bypass'] as const)(
+    "sends an agent turn's mode under its public name: %s",
+    (permissionMode) => {
+      const res = buildSavePayload(
+        form({ name: 'X', cron: '* * * * *', payloadKind: 'agent_turn', permissionMode }),
+        null,
+        '',
+      )
+      expect(res.ok).toBe(true)
+      if (!res.ok) return
+      expect(res.payload.permissionMode).toBe(permissionMode)
+      expect(res.payload).not.toHaveProperty('elevated')
+    },
+  )
+  it('rejects a permission mode on a job kind that never runs an agent turn', () => {
     const res = buildSavePayload(
-      form({ name: 'X', cron: '* * * * *', payloadKind: 'agent_turn', elevated: true }),
-      null,
-      '',
-    )
-    expect(res.ok).toBe(true)
-    if (!res.ok) return
-    expect(res.payload.elevated).toBe('bypass')
-  })
-  it('rejects elevation on a job kind that never runs an agent turn', () => {
-    const res = buildSavePayload(
-      form({ name: 'X', cron: '* * * * *', payloadKind: 'reminder', elevated: true }),
+      form({ name: 'X', cron: '* * * * *', payloadKind: 'reminder', permissionMode: 'auto' }),
       null,
       '',
     )
     expect(res).toEqual({
       ok: false,
-      error: 'Elevated tools require an agent turn — reminder and system-event jobs never run one',
+      error:
+        'A permission mode needs an agent turn. Reminder, system-event and script jobs never run one',
     })
   })
   it('edit: carries {id} and switches to cron.update', () => {
@@ -883,14 +890,14 @@ describe('script jobs', () => {
     ).toEqual({ ok: false, error: 'Script path is required' })
   })
 
-  it('refuses elevation on a script job — there is no agent turn to elevate', () => {
+  it('refuses a permission mode on a script job — there is no agent turn to run under it', () => {
     const res = buildSavePayload(
       form({
         name: 'X',
         payloadKind: 'script',
         script: 'watch.sh',
         cron: '* * * * *',
-        elevated: true,
+        permissionMode: 'bypass',
       }),
       null,
       '',
@@ -1000,6 +1007,36 @@ describe('pre-run script on an agent turn', () => {
       ok: false,
       error: 'Script path must be relative to ~/.agentos/scripts/ — use just the file name',
     })
+  })
+})
+
+describe('jobPermissionMode', () => {
+  it('is empty for a job without a mode of its own', () => {
+    expect(jobPermissionMode({ id: 'x' })).toBe('')
+    expect(jobPermissionMode({ id: 'x', permissionMode: null })).toBe('')
+    expect(jobPermissionMode(null)).toBe('')
+  })
+  it('reads the public name off the wire', () => {
+    expect(jobPermissionMode({ id: 'x', permissionMode: 'ask' })).toBe('ask')
+    // The public name wins over the stored token it travels next to.
+    expect(jobPermissionMode({ id: 'x', permissionMode: 'auto', elevated: 'bypass' })).toBe('auto')
+  })
+  it('translates the stored token of a gateway that sends no public name', () => {
+    // The trap: the token `bypass` is Auto, `full` is Bypass permissions.
+    expect(jobPermissionMode({ id: 'x', elevated: 'on' })).toBe('ask')
+    expect(jobPermissionMode({ id: 'x', elevated: 'bypass' })).toBe('auto')
+    expect(jobPermissionMode({ id: 'x', toolPolicy: { elevated: 'full' } })).toBe('bypass')
+  })
+  it('ignores a name it does not know', () => {
+    expect(jobPermissionMode({ id: 'x', permissionMode: 'full' })).toBe('')
+  })
+})
+
+describe('seedForm permission mode', () => {
+  it('seeds the form from the job and defaults a new job to Default', () => {
+    expect(seedForm({ id: 'x', permissionMode: 'bypass' }, null, '').permissionMode).toBe('bypass')
+    expect(seedForm({ id: 'x' }, null, '').permissionMode).toBe('default')
+    expect(seedForm(null, null, '').permissionMode).toBe('default')
   })
 })
 

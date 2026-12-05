@@ -917,22 +917,17 @@ describe('desktop bracket card skin', () => {
   })
 })
 
-// The ask_user and exit_plan_mode cards come from the shared renderer
-// (transcript/ask.ts, transcript/plan.ts), which builds their glyphs as bare
-// <svg viewBox> elements with no width or height. Unsized, an svg is as wide
-// as its container: the question-mark eyebrow filled the whole card, every
+// The ask_user card comes from the shared renderer (transcript/ask.ts), which
+// builds its glyphs as bare <svg viewBox> elements with no width or height.
+// Unsized, an svg is as wide as its container: the question-mark eyebrow filled the whole card, every
 // option grew a card-sized tick, and with no column for the option text the
-// label ran into its description ("Bankr wallet only0x6be0…"). Read both
-// renderers so a class added there fails here until the skin draws it.
-describe('desktop ask and plan card skin covers the shared renderer', () => {
+// label ran into its description ("Bankr wallet only0x6be0…"). Read the
+// renderer so a class added there fails here until the skin draws it.
+describe('desktop ask card skin covers the shared renderer', () => {
   const transcript = resolve(__dirname, '../../../../../../frontend/src/views/chat/transcript')
-  const renderer = ['ask.ts', 'plan.ts']
-    .map((file) => readFileSync(resolve(transcript, file), 'utf8'))
-    .join('\n')
+  const renderer = readFileSync(resolve(transcript, 'ask.ts'), 'utf8')
   const emitted = new Set(
-    [...renderer.matchAll(/(?<![\w-])chat-(?:ask|plan)(?:-{1,2}[a-z0-9]+)+(?![\w-])/g)].map(
-      (m) => m[0],
-    ),
+    [...renderer.matchAll(/(?<![\w-])chat-ask(?:-{1,2}[a-z0-9]+)+(?![\w-])/g)].map((m) => m[0]),
   )
   const drawn = (cls: string): boolean => {
     const hook = new RegExp(`\\.${cls}(?![\\w-])`)
@@ -947,26 +942,25 @@ describe('desktop ask and plan card skin covers the shared renderer', () => {
   const px = (block: string | undefined, prop: string): number =>
     Number(block?.match(new RegExp(`(?:^|\\s)${prop}: (\\d+(?:\\.\\d+)?)px;`))?.[1])
 
-  it('reads the inventory off the renderers', () => {
-    expect(emitted.size).toBeGreaterThan(20)
+  it('reads the inventory off the renderer', () => {
+    expect(emitted.size).toBeGreaterThan(15)
     for (const cls of [
       'chat-ask-eyebrow',
       'chat-ask-option-check',
       'chat-ask-option-text',
       'chat-ask-header-chip',
       'chat-ask-answered',
-      'chat-plan-card',
     ]) {
       expect(emitted, cls).toContain(cls)
     }
   })
 
-  it('has at least one rule for every class the renderers emit', () => {
+  it('has at least one rule for every class the renderer emits', () => {
     const missing = [...emitted].filter((cls) => !drawn(cls))
     expect(missing).toEqual([])
   })
 
-  it('gives every glyph the renderers draw an icon-sized box', () => {
+  it('gives every glyph the renderer draws an icon-sized box', () => {
     for (const selector of [
       '.chat-ask-eyebrow svg',
       '.chat-ask-option-check svg',

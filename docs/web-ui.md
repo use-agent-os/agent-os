@@ -357,7 +357,7 @@ Connected to a gateway other than the one that served the page, the console
 reaches it only over its WebSocket: the page's security policy allows HTTP to
 its own origin only, and the tab's token is never sent to any other address.
 Approvals (the inbox, the tray and the approval mode) work over the socket.
-The elevated-execution switch, uploads of files over 2 MB and cards whose
+The permission mode control, uploads of files over 2 MB and cards whose
 data loads over HTTP are not available there and say so. Open the console
 from that gateway's own address to use them.
 
@@ -718,7 +718,7 @@ back to the list.
 | Agents | MCP | The runtime toggle, servers, connect and disconnect, OAuth. |
 | Agents | Memory | Curated memory, the knowledge base, raw sources, search, reindex, embeddings. |
 | Agents | Media | Image generation and audio. |
-| Security | Approvals | Default mode, approval strategy, browser elevated mode, pending requests (with **Refresh**). |
+| Security | Approvals | The [permission mode](approvals-and-permissions.md#permission-modes) (Ask, Auto or Bypass permissions; writes `permissions.mode`), setup auto-apply, remembered browsers, pending requests (with **Refresh**). |
 | Security | Environment | Set, unset, reveal and import environment variables. |
 | System | Health | Doctor findings with fix steps, marked when diagnostics are incomplete, a repair is pending or the config does not match. |
 | System | Logs | The live log tail, filters, follow and export. |
@@ -1016,10 +1016,10 @@ Under the text field: attach files (also paste or drop them; they appear in a
 tray with remove buttons), the **Model route** picker (Auto/Pilot Router, or
 **Default · <model>** when the router is off, a pinned tier, or a named model —
 the session's route hold), the
-**Capabilities** menu (plan mode, execution mode, Pilot Router, visual effects)
-and the session's token and cost readout. The Capabilities menu's **Execution
-mode (elevated)** checkbox is what the previous console showed as the Elevated
-pill. Send is disabled, with the reason, while an attachment is still
+**Capabilities** menu (permission mode, Pilot Router, visual effects)
+and the session's token and cost readout. The Capabilities menu's **Permission
+mode** choice (Default, Ask, Auto, Bypass permissions) sets the mode for chats
+from this browser; Default follows `permissions.mode`. Send is disabled, with the reason, while an attachment is still
 uploading.
 
 Type `/` at the start for the slash command menu (arrow keys, Enter, Escape).
@@ -1041,14 +1041,14 @@ wait in a queue kept per session for the life of the tab (switching sessions
 keeps it). They are listed above the composer, where each can be edited or
 removed. The queue sends its next message when the turn ends normally or a
 compaction finishes; after Stop or a failed turn the queued text comes back
-into the composer instead. Answers to question cards, plan approvals and **Try
+into the composer instead. Answers to question cards and **Try
 again** also wait in the queue while a turn runs. Escape (outside an
 input-method composition) stops a running turn, or with nothing running takes
 the whole queue back; Alt+↑ takes back the newest queued message.
 
 The console takes the gateway's word on whether a turn is running. Opening a
-session in the middle of a run shows the run so far (its text, tool calls and
-plan, with a note when earlier output was cut); a reconnect replays from the
+session in the middle of a run shows the run so far (its text and tool calls,
+with a note when earlier output was cut); a reconnect replays from the
 last event seen. If live updates were missed, a toast says so and the
 conversation is reloaded, and a running turn with no events for 210 seconds is
 checked against the gateway again. Long replies are drawn once per frame.
@@ -1279,16 +1279,11 @@ Turn it off with `control_ui.show_thinking = false` (or
 thinking events nor serves reasoning bodies. This is WebUI-only either way:
 channel adapters (Slack, Telegram, …) never receive thinking.
 
-### Plan mode
-
-Flip **Plan mode** in the run-modes popover (or type `/plan`) to make the
-session research-only: the agent keeps its read, search, and analysis tools
-but every mutating tool is withheld until you approve a plan. When the agent
-finishes planning it calls `exit_plan_mode`, its turn ends, and the chat
-shows the plan in a card with an **Approve plan** button. Approving turns
-plan mode off and sends the go-ahead; typing feedback instead keeps plan
-mode on and refines the plan. Plan mode is per-session and lives in gateway
-memory — a gateway restart clears it.
+To approve each file change and command before it happens, set the session's
+permission mode to **Ask** in the Capabilities menu (or type `/permissions
+ask`). Ask is not a read-only mode: the agent's other tools (messages, jobs,
+memory, the browser, HTTP, MCP) are not asked about because of it; see
+[What Ask covers](approvals-and-permissions.md#what-ask-covers).
 
 ### Agent questions (ask_user)
 

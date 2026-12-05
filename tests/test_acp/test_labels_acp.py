@@ -86,7 +86,7 @@ def test_label_is_one_line_and_capped() -> None:
 
 
 def test_humanized_names_never_collide_with_snake_case_tool_names() -> None:
-    for name in ("sessions_spawn", "exit_plan_mode", "web_search", "publish_artifact"):
+    for name in ("sessions_spawn", "memory_search", "web_search", "publish_artifact"):
         assert humanize_tool_name(name) != name
 
 

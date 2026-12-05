@@ -224,7 +224,7 @@ def _install_approvers(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def channel_ctx(rig: Any, sender: str) -> ToolContext:
+def channel_ctx(rig: Any, sender: str, *, owner_dm_mode: str = "on") -> ToolContext:
     """A direct message from *sender*, through the channel's real admission."""
     key = f"agent:main:tg:direct:{sender}"
     msg = IncomingMessage(
@@ -239,7 +239,7 @@ def channel_ctx(rig: Any, sender: str) -> ToolContext:
         envelope,
         workspace_dir=str(rig.workspace),
         default_elevated="bypass",
-        owner_dm_mode="on",
+        owner_dm_mode=owner_dm_mode,
     )
     ctx.task_id = "task-dm"
     return ctx
@@ -1295,7 +1295,8 @@ async def test_your_teams_harness_in_a_managed_worktree_edits_without_a_prompt(
     team: Team,
 ) -> None:
     project = _project_repo(team)
-    assert team.rig.config.acp.owner_worktree_mode == "approve-all"
+    # Unset: it follows the turn's permission mode (the console here runs at Auto).
+    assert team.rig.config.acp.owner_worktree_mode is None
 
     _, out = await _team_spawn(team, worktree=True)
 
@@ -1316,10 +1317,76 @@ async def test_a_team_started_in_your_dm_edits_in_a_worktree_without_asking_you(
     await team.rig.sessions.create(DM_KEY, agent_id="main")
     team.turns.plans["researcher"] = spawn_harness(worktree=True)
 
-    _ok(await team.start(channel_ctx(team.rig, OWNER), spawn_agent("researcher")))
+    # Your direct message at Auto (its mode follows permissions.mode, never above Auto).
+    ctx = channel_ctx(team.rig, OWNER, owner_dm_mode="bypass")
+    _ok(await team.start(ctx, spawn_agent("researcher")))
 
     await team.settle(lambda: team.harness.decisions == ["allow_once"])
     assert team.queue.list_pending("acp") == [] and team.dm_sent == []
+
+
+# ── An unset owner_worktree_mode follows the turn's permission mode ──────────
+
+
+async def test_under_ask_a_worktree_harness_asks_you(team: Team) -> None:
+    """Ask asks before every change, a harness's in a managed worktree included."""
+    _project_repo(team)
+    team.turns.plans["coordinator"] = spawn_agent("researcher")
+    team.turns.plans["researcher"] = spawn_harness(worktree=True)
+
+    _ok(await team.start(console_ctx(team.rig, elevated="on"), spawn_agent("coordinator")))
+
+    row = await team.pending()
+    assert row["params"]["requested_by_agent"] == "researcher"
+    team.queue.resolve(row["id"], True, resolved_by="operator")
+    await team.settle(lambda: team.harness.decisions == ["allow_once"])
+    researcher = team.child_of(team.child_of(PARENT_KEY))
+    assert _ok(team.turns.outcomes[researcher])["permission_mode"] == "ask"
+    # The row keeps the mode without the turn's part: nothing derived is stored.
+    harness_key = team.child_of(researcher)
+    session = await team.rig.sessions.get_session(harness_key)
+    assert session.origin["permission_mode"] == "approve-all"
+
+
+async def test_under_ask_an_explicit_owner_worktree_mode_still_wins(team: Team) -> None:
+    _project_repo(team)
+    team.rig.config.acp.owner_worktree_mode = "approve-all"
+    team.turns.plans["coordinator"] = spawn_agent("researcher")
+    team.turns.plans["researcher"] = spawn_harness(worktree=True)
+
+    _ok(await team.start(console_ctx(team.rig, elevated="on"), spawn_agent("coordinator")))
+
+    await team.settle(lambda: team.harness.decisions == ["allow_once"])
+    assert team.queue.list_pending("acp") == []
+
+
+async def test_a_dm_at_ask_gets_the_worktree_harness_prompt(
+    team: Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_approvers(monkeypatch)
+    _project_repo(team)
+    await team.rig.sessions.create(DM_KEY, agent_id="main")
+    team.turns.plans["researcher"] = spawn_harness(worktree=True)
+
+    _ok(await team.start(channel_ctx(team.rig, OWNER), spawn_agent("researcher")))
+
+    row = await team.pending()
+    await team.settle(lambda: bool(team.dm_sent))
+    team.queue.resolve(row["id"], True, resolved_by="operator")
+    await team.settle(lambda: team.harness.decisions == ["allow_once"])
+
+
+async def test_under_bypass_a_live_checkout_harness_still_asks_you(team: Team) -> None:
+    """The turn's mode never widens ``[acp].permission_mode``: only a worktree follows it."""
+    _project_repo(team)
+    team.turns.plans["coordinator"] = spawn_agent("researcher")
+    team.turns.plans["researcher"] = spawn_harness()
+
+    _ok(await team.start(console_ctx(team.rig, elevated="full"), spawn_agent("coordinator")))
+
+    row = await team.pending()
+    team.queue.resolve(row["id"], False, resolved_by="operator")
+    await team.settle(lambda: team.harness.decisions == ["reject_once"])
 
 
 async def test_the_same_team_in_the_live_checkout_still_asks_you(team: Team) -> None:

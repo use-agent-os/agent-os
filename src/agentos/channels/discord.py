@@ -48,6 +48,7 @@ from agentos.channels.contract import (
 )
 from agentos.channels.types import (
     DIRECT_1TO1_METADATA_KEY,
+    NOT_TYPED_METADATA_KEY,
     Attachment,
     ChannelHealth,
     IncomingMessage,
@@ -1069,6 +1070,8 @@ class DiscordChannel:
                 "interaction_type": "component_click",
                 "guild_id": data.get("guild_id"),
                 "is_group": is_group,
+                # A button press, not typed text.
+                NOT_TYPED_METADATA_KEY: True,
             },
         )
         if direct_1to1:
@@ -1376,6 +1379,15 @@ class DiscordChannel:
             and not data.get("webhook_id")
         ):
             metadata[DIRECT_1TO1_METADATA_KEY] = True
+        # Not the author's typed words: a forward (reference type 1, the forwarded
+        # text travels in ``message_snapshots``) and a voice message (flag 1 << 13).
+        flags = data.get("flags")
+        if (
+            reference.get("type") == 1
+            or data.get("message_snapshots")
+            or (isinstance(flags, int) and not isinstance(flags, bool) and flags & (1 << 13))
+        ):
+            metadata[NOT_TYPED_METADATA_KEY] = True
 
         return IncomingMessage(
             sender_id=author.get("id", "unknown"),

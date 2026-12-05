@@ -32,7 +32,7 @@ export const shell = {
   'composer.attach': 'Attach files',
   'composer.route': 'Model route',
   'composer.runModes': 'Run modes',
-  'composer.runModesTitle': 'Run modes: execution, routing, plan mode and usage',
+  'composer.runModesTitle': 'Run modes: permission mode, routing and usage',
   'composer.runModesClose': 'Close run modes',
   'composer.send': 'Send',
   'composer.stop': 'Stop',
@@ -101,7 +101,9 @@ export const shell = {
   'approval.once.title': 'Approve only this pending tool call',
   'approval.always': 'Always Allow',
   'approval.always.title': 'Remember this operation type for future matching calls',
-  'approval.bypass': 'Stop Asking',
+  // The `bypass` action is the shared monitor's name for it; it sets the
+  // session to Auto, not to Bypass permissions.
+  'approval.bypass': 'Switch to Auto',
   'approval.bypass.title':
-    'Skip approval prompts for the rest of this app session and allow this call',
+    'Allow this call and use Auto for the rest of this app session: ordinary work runs without asking; commands that cannot be undone and secret files still ask',
 } as const

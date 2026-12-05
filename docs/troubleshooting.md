@@ -230,12 +230,20 @@ agentos sandbox status
 agentos doctor
 ```
 
-For one-shot runs, choose an explicit permission posture:
+For one-shot runs, choose an explicit
+[permission mode](approvals-and-permissions.md#permission-modes):
 
 ```sh
-agentos agent --permissions restricted -m "Read only"
-agentos agent --permissions full -m "Trusted local automation"
+agentos agent --permissions ask -m "Read only"
+agentos agent --permissions auto -m "Ordinary work runs; risky work asks"
+agentos agent --permissions bypass -m "Trusted local automation"
 ```
+
+`agentos agent` is unattended unless you pass `--interactive`, so a call its
+mode asks about fails there instead of waiting. If a script that used
+`--permissions bypass` now reads secret files or runs `rm -rf` without the old
+refusal, that flag changed meaning: pass `--permissions auto` (see
+[Migrating from the older settings](approvals-and-permissions.md#migrating-from-the-older-settings)).
 
 ## The Agent Seems to Forget Old Context
 

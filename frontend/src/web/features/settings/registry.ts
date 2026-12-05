@@ -66,7 +66,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
   section('mcp', 'agents', ['server', 'oauth', 'tools']),
   section('memory', 'agents', ['knowledge', 'embedding', 'reindex']),
   section('media', 'agents', ['image', 'audio', 'voice']),
-  section('approvals', 'security', ['elevated', 'bypass', 'strategy']),
+  section('approvals', 'security', ['permission', 'mode', 'ask', 'auto', 'bypass']),
   section('environment', 'security', ['env', 'variable', 'secret', 'api key']),
   section('health', 'system', ['doctor', 'readiness', 'findings']),
   section('logs', 'system', ['log', 'tail', 'diagnostics']),

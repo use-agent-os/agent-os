@@ -236,7 +236,7 @@ describe('Agents', () => {
 })
 
 describe('Approvals', () => {
-  it('shows the default mode and a pending request with its full arguments', async () => {
+  it('shows the permission mode and a pending request with its full arguments', async () => {
     const pending = {
       id: 'a1',
       toolName: 'bash',
@@ -250,15 +250,47 @@ describe('Approvals', () => {
     useApprovals.getState().upsert(pending)
     const rpc = shellRpc().handle('config.snapshot', {
       revision: 'r1',
-      config: { permissions: { default_mode: 'on' } },
+      config: { permissions: { mode: 'ask' } },
     })
     renderShell('/settings/approvals', rpc)
-    const mode = await screen.findByLabelText('Default permission mode')
-    await waitFor(() => expect(mode).toHaveValue('on'))
-    expect(mode).toBeEnabled()
-    expect(screen.getByRole('radio', { name: /Ask every time/ })).toBeChecked()
+    const group = await screen.findByRole('radiogroup', { name: 'Permission mode' })
+    // Exactly the three modes, and none of the controls they replaced.
+    expect(within(group).getAllByRole('radio')).toHaveLength(3)
+    await waitFor(() => expect(within(group).getByRole('radio', { name: /^Ask/ })).toBeChecked())
+    expect(within(group).getByRole('radio', { name: /^Auto/ })).toBeEnabled()
+    expect(within(group).getByRole('radio', { name: /^Bypass permissions/ })).not.toBeChecked()
+    expect(screen.queryByText(/elevated/i)).not.toBeInTheDocument()
+    expect(screen.queryByText('Approval strategy')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Automations permission mode/)).not.toBeInTheDocument()
     await userEvent.setup().click(screen.getByText('Full arguments'))
     expect(screen.getByText(/"cwd": "\/srv\/app"/)).toBeVisible()
+  })
+
+  it('warns on Bypass permissions and saves the choice as permissions.mode', async () => {
+    const user = userEvent.setup()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () => new Response(JSON.stringify({ pending: [], mode: 'prompt' })),
+    )
+    // An older config: no `mode`, so the legacy default_mode (the token
+    // `bypass`) reads as Auto.
+    const rpc = shellRpc().handle('config.snapshot', {
+      revision: 'r1',
+      config: { permissions: { mode: null, default_mode: 'bypass' } },
+    })
+    renderShell('/settings/approvals', rpc)
+    const group = await screen.findByRole('radiogroup', { name: 'Permission mode' })
+    await waitFor(() => expect(within(group).getByRole('radio', { name: /^Auto/ })).toBeChecked())
+    expect(screen.queryByText(/delete files, run any command/)).not.toBeInTheDocument()
+
+    await user.click(within(group).getByRole('radio', { name: /^Bypass permissions/ }))
+    expect(await screen.findByText(/delete files, run any command/)).toBeVisible()
+
+    await user.click(await screen.findByRole('button', { name: /^Save/ }))
+    await waitFor(() =>
+      expect(rpc.calls.some((c) => JSON.stringify(c).includes('"permissions.mode":"bypass"'))).toBe(
+        true,
+      ),
+    )
   })
 
   it('re-reads the pending queue when Refresh is pressed', async () => {

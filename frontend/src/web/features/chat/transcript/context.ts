@@ -14,7 +14,6 @@ export interface ChatActions {
   edit(turn: Turn): void
   /** Answer an ask_user card by sending the composed reply. */
   answer(text: string): Promise<boolean>
-  approvePlan(): Promise<void>
 }
 
 export const ChatActionsContext = createContext<ChatActions | null>(null)

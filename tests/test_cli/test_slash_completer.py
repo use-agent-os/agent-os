@@ -68,29 +68,29 @@ def test_standalone_surface_excludes_gateway_only_commands() -> None:
 def test_permissions_argument_completions_show_modes_not_commands() -> None:
     results = _completions_for("/permissions ")
 
-    assert set(results) == {"off", "on", "bypass", "full", "status"}
+    assert set(results) == {"ask", "auto", "bypass", "default", "status"}
     assert all(not result.startswith("/") for result in results)
 
 
 def test_permissions_argument_completion_filters_by_prefix() -> None:
-    results = _completions_for("/permissions o")
+    results = _completions_for("/permissions a")
 
-    assert results == ["off", "on"]
+    assert results == ["ask", "auto"]
 
 
 def test_elevated_alias_uses_permissions_argument_completions() -> None:
     results = _completions_for("/elevated ")
 
-    assert set(results) == {"off", "on", "bypass", "full", "status"}
+    assert set(results) == {"ask", "auto", "bypass", "default", "status"}
 
 
 def test_permissions_argument_completions_include_mode_descriptions() -> None:
     meta = _completion_meta_for("/permissions ")
 
-    assert "configured default" in meta["off"].lower()
-    assert "approvals required" in meta["on"].lower()
-    assert "sensitive paths" in meta["bypass"].lower()
-    assert "sensitive paths bypassed" in meta["full"].lower()
+    assert "asks first" in meta["ask"].lower()
+    assert "protected files ask" in meta["auto"].lower()
+    assert "moving money" in meta["bypass"].lower()
+    assert "permissions.mode applies" in meta["default"].lower()
 
 
 def test_commands_without_argument_completions_do_not_fall_back_to_slash_words() -> None:

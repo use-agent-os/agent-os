@@ -15,15 +15,18 @@ from agentos.gateway.rpc.registry import (
     RpcUnavailableError,
     get_dispatcher,
 )
+from agentos.permission_modes import public_mode_name
 from agentos.permissions import (
     CRON_REQUESTER_KEY,
     configured_cron_default_elevated,
+    configured_default_elevated,
     cron_acp_grants_more,
     cron_dev_grants,
     cron_missing_grants,
     cron_tool_policy_acp,
     cron_tool_policy_delegation,
     cron_tool_policy_elevated,
+    default_cron_elevation,
     normalize_cron_acp,
     normalize_cron_delegation,
     normalize_cron_elevated,
@@ -167,6 +170,9 @@ def _job_to_wire(j: Any) -> dict[str, Any]:
         # independently of allow/deny, so it gets its own top-level wire field.
         "elevated": cron_tool_policy_elevated(d.get("tool_policy")),
         "effectiveElevated": effective_elevated,
+        # The same value under the name every UI shows (ask | auto | bypass);
+        # null when the job has no mode of its own.
+        "permissionMode": public_mode_name(effective_elevated),
         # Whether the job's turn may start subagents and wait for them.
         "delegation": cron_tool_policy_delegation(d.get("tool_policy")),
         # The coding harnesses the job's run may start, and their fixed
@@ -294,6 +300,30 @@ def _normalize_tool_policy(raw: Any, *, strict: bool = False) -> dict[str, Any]:
         if grant is not None:
             result["acp"] = grant
     return result
+
+
+def _expand_permission_mode(
+    params: dict[str, Any], *, default_elevated: str | None = None, updating: bool = False
+) -> dict[str, Any]:
+    """*params* with ``permissionMode`` (ask | auto | bypass) turned into ``elevated``.
+
+    ``permissionMode`` is the public name every UI sends; ``elevated`` is the token
+    the job stores. ``"default"`` (or empty) names no mode: a new job then gets the
+    owner's (``cron.add`` fills it in), and an existing one is set back to it
+    (*default_elevated*, the owner's mode capped at Auto).
+    """
+    if "permissionMode" not in params:
+        return params
+    expanded = {k: v for k, v in params.items() if k != "permissionMode"}
+    raw = params.get("permissionMode")
+    if raw in (None, "", "default"):
+        if updating:
+            expanded["elevated"] = default_elevated or False
+    else:
+        from agentos.permission_modes import elevation_from_public
+
+        expanded["elevated"] = elevation_from_public(raw)
+    return expanded
 
 
 def _expand_dev(params: dict[str, Any], ctx: RpcContext) -> dict[str, Any]:
@@ -942,13 +972,24 @@ async def _handle_cron_add(params: dict | None, ctx: RpcContext) -> dict[str, An
 async def _cron_add(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     if not isinstance(params, dict):
         raise ValueError("params required: schedule (object) or expression (string)")
-    params = _expand_dev(params, ctx)
+    params = _expand_dev(_expand_permission_mode(params), ctx)
     schedule_kind, schedule_value, schedule_tz = _schedule_from_params(params)
     if "concurrency" in params:
         _concurrency_from_params(params)
     session_target = _resolve_session_target(params)
     payload_kind_name, payload = _build_payload(params, session_target, require_text=True)
     add_policy = _tool_policy_from_params(params)
+    if (
+        payload_kind_name == AGENT_TURN_KIND
+        and "elevated" not in add_policy
+        and agent_binding(ctx) is None
+    ):
+        # The owner did not name a mode: the job runs at the one they have now.
+        owner_mode = default_cron_elevation(configured_default_elevated(ctx.config))
+        if owner_mode is not None:
+            # Into params too: the stored policy is read from them again below.
+            params = {**params, "elevated": owner_mode}
+            add_policy["elevated"] = owner_mode
     _refuse_agent_grant(ctx, _job_grants(add_policy, payload), "Creating")
     _check_acp_harnesses(ctx, add_policy)
     text = payload_text(payload, session_target)
@@ -1113,7 +1154,30 @@ _d.method("cron.create")(_handle_cron_add)
 async def _handle_cron_update(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     if not isinstance(params, dict) or "id" not in params:
         raise ValueError("params.id is required")
-    params = _expand_dev(params, ctx)
+    if "permissionMode" in params and params.get("permissionMode") in (None, "", "default"):
+        # "No mode of its own" means the owner's mode for an agent turn. The other
+        # job kinds run no tools and take no mode, so for them it says nothing.
+        target = await _require_scheduler(ctx).get_job(params["id"])
+        target_kind = params.get("payloadKind") or (
+            payload_kind(target.payload, target.session_target) if target is not None else None
+        )
+        if (
+            target_kind != AGENT_TURN_KIND
+            or target is None
+            or cron_tool_policy_elevated(target.tool_policy) is None
+        ):
+            # A job without a mode keeps none: an editor that sends "default"
+            # with every save must not hand a job a shell (one a chat made, or
+            # one you pinned off). Give such a job a mode by name.
+            params = {k: v for k, v in params.items() if k != "permissionMode"}
+    params = _expand_dev(
+        _expand_permission_mode(
+            params,
+            default_elevated=default_cron_elevation(configured_default_elevated(ctx.config)),
+            updating=True,
+        ),
+        ctx,
+    )
     # Before anything is written (pause/resume below is): an agent may not
     # grant a job elevation, delegation or a script, nor rewrite a job that
     # already has one. Pausing one is still its to do.
@@ -1447,7 +1511,7 @@ def _refuse_agent_unpin(ctx: RpcContext, current: Any, params: dict[str, Any]) -
     )
 
 
-_ELEVATION_RANK = {"off": 0, "bypass": 1, "full": 2}
+_ELEVATION_RANK = {"off": 0, "on": 1, "bypass": 2, "full": 3}
 
 
 def _elevation_rank(tool_policy: dict[str, Any], config: Any) -> int:

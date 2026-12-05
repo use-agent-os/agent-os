@@ -20,6 +20,7 @@ from typer.models import OptionInfo
 
 from agentos.cli.attachments import attachments_from_paths
 from agentos.cli.ui import console
+from agentos.permission_modes import elevation_for_mode
 
 
 @dataclass
@@ -51,27 +52,52 @@ def _cli_sender_id() -> str:
         return "cli-user"
 
 
-_AGENT_PERMISSION_PROFILES = frozenset({"restricted", "off", "on", "bypass", "full"})
+#: What ``--permissions off`` / ``restricted`` resolve to: no mode at all.
+SANDBOXED_PROFILE = "restricted"
+_SANDBOXED_SPELLINGS = frozenset({"off", "restricted"})
+_sandboxed_spelling_warned = False
+
+
+def _warn_sandboxed_spelling(spelling: str, source: str) -> None:
+    global _sandboxed_spelling_warned
+    if _sandboxed_spelling_warned:
+        return
+    _sandboxed_spelling_warned = True
+    typer.echo(
+        f"warning: {source} {spelling!r} is deprecated. It still runs with no host shell "
+        "(under the sandbox when it is on), as it always did; it is not a permission "
+        "mode. The modes are ask, auto and bypass.",
+        err=True,
+    )
 
 
 def _resolve_permissions_profile(value: str | None, config: Any | None = None) -> str:
-    from agentos.permissions import normalize_permission_mode
+    """The permission mode of a one-shot run: ``ask``, ``auto`` or ``bypass``.
+
+    ``--permissions``, then ``AGENTOS_AGENT_PERMISSIONS``, then ``permissions.mode``
+    from the config. ``on`` is accepted as ``ask`` and ``full`` as ``bypass``
+    (``agentos.permission_modes.parse_mode``).
+
+    ``off`` and ``restricted`` are not modes and keep what they always meant:
+    the run gets no elevation, so it has no host shell and stays under the
+    sandbox. They return :data:`SANDBOXED_PROFILE` and warn once on stderr.
+    Mapping them to ``ask`` would move a script that chose the sandbox onto the
+    host without telling anyone.
+    """
+    from agentos.permission_modes import DEFAULT_MODE, configured_mode, parse_mode
 
     env_value = os.environ.get("AGENTOS_AGENT_PERMISSIONS")
-    if value is not None:
-        raw: Any = value
-    elif env_value is not None:
-        raw = env_value
-    elif config is not None:
-        raw = getattr(getattr(config, "permissions", None), "default_mode", "bypass")
-    else:
-        raw = "bypass"
-    mode = normalize_permission_mode(raw)
-    profile = "restricted" if mode == "off" else mode
-    if profile not in _AGENT_PERMISSION_PROFILES:
-        allowed = ", ".join(sorted(_AGENT_PERMISSION_PROFILES))
-        raise ValueError(f"permissions must be one of: {allowed}")
-    return profile
+    for raw, source in ((value, "--permissions"), (env_value, "AGENTOS_AGENT_PERMISSIONS")):
+        if raw is None:
+            continue
+        spelling = str(raw).strip().lower()
+        if spelling in _SANDBOXED_SPELLINGS:
+            _warn_sandboxed_spelling(spelling, source)
+            return SANDBOXED_PROFILE
+        return parse_mode(raw).value
+    if config is not None:
+        return configured_mode(getattr(config, "permissions", None)).value
+    return DEFAULT_MODE.value
 
 
 def _public_artifacts(artifacts: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
@@ -136,7 +162,17 @@ async def run_agent_once(
         raise ValueError("max_iterations must be an integer >= 0")
     cfg = config or GatewayConfig.load(os.environ.get("AGENTOS_GATEWAY_CONFIG_PATH"))
     permissions_profile = _resolve_permissions_profile(permissions, cfg)
-    elevated = permissions_profile if permissions_profile in {"on", "bypass", "full"} else None
+    elevated: str | None = (
+        None
+        if permissions_profile == SANDBOXED_PROFILE
+        else elevation_for_mode(permissions_profile)
+    )
+    if permissions is None and os.environ.get("AGENTOS_AGENT_PERMISSIONS") is None:
+        # From the config: an older config's sandbox posture (``default_mode =
+        # "off"``) keeps the run under the sandbox.
+        from agentos.permissions import configured_default_elevated
+
+        elevated = configured_default_elevated(cfg)
     run_attachments: list[dict[str, Any]] = list(attachments or [])
     if attachment_paths:
         run_attachments.extend(attachments_from_paths(tuple(attachment_paths)))
@@ -152,7 +188,8 @@ async def run_agent_once(
     effective_workspace_strict = _resolve_workspace_strict(
         cli_value=workspace_strict,
         config_value=getattr(service_cfg, "workspace_strict", None),
-        entrypoint_default=bool(active_workspace),
+        # The owner's own terminal: reads are not confined unless asked for.
+        entrypoint_default=False,
     )
     # Per-agent workspace isolation: gateway resolves this for channel-driven
     # turns; the CLI ToolContext must do the same so file tools target
@@ -755,8 +792,9 @@ def run_agent_command(
         None,
         "--permissions",
         help=(
-            "Permission profile for single-shot runs: restricted/off, on, bypass, or full. "
-            "Defaults to AGENTOS_AGENT_PERMISSIONS, then permissions.default_mode."
+            "Permission mode for this run: ask, auto or bypass. "
+            "Defaults to AGENTOS_AGENT_PERMISSIONS, then permissions.mode. "
+            "The older off/restricted still run with no host shell (deprecated)."
         ),
     ),
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON"),

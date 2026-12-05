@@ -69,7 +69,6 @@ class _LiveRun:
     through_stream_seq: int
     text: str = ""
     text_truncated: bool = False
-    plan: Any = None
     events: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=_LIVE_EVENTS_MAX))
     # Text since the newest message steered into the run (``None``: none
     # was). The snapshot shows only this part: the part before it is listed
@@ -104,19 +103,6 @@ def _progress_event(event_name: str, payload: dict[str, Any], stream_seq: int) -
     return entry
 
 
-def _plan_from_tool_result(payload: dict[str, Any]) -> Any:
-    raw = payload.get("result")
-    if not isinstance(raw, str) or not raw:
-        return None
-    try:
-        parsed = json.loads(raw)
-    except ValueError:
-        return None
-    if isinstance(parsed, dict):
-        return parsed.get("plan", parsed)
-    return None
-
-
 def project_live_run(
     live: _LiveRun,
     *,
@@ -126,7 +112,7 @@ def project_live_run(
     """Project a live run into a byte-bounded ``in_flight_run`` snapshot.
 
     Filled in priority order -- run identity, ``started_at``, the most recent
-    progress events, the plan, then the text -- so a run whose text is huge
+    progress events, then the text -- so a run whose text is huge
     still reports what it is and what it is doing. Text that does not fit is
     cut from the front (the newest text is what a viewer is reading) and the
     snapshot says so with ``text_truncated``.
@@ -152,11 +138,6 @@ def project_live_run(
     if events:
         snapshot["events"] = events
         remaining -= len(',"events":[]')
-    if live.plan is not None:
-        size = _json_size(live.plan) + len(',"plan":')
-        if size <= remaining:
-            snapshot["plan"] = live.plan
-            remaining -= size
     text = live.text if live.text_since_steer is None else live.text_since_steer
     truncated = live.text_truncated if live.text_since_steer is None else False
     # Shrink from the front until the encoded text fits; JSON escaping makes
@@ -329,13 +310,6 @@ class SessionStreamRegistry:
             "session.event.compaction",
         ):
             live.events.append(_progress_event(event_name, payload, stream_seq))
-            if (
-                event_name == "session.event.tool_result"
-                and payload.get("tool_name") == "exit_plan_mode"
-            ):
-                plan = _plan_from_tool_result(payload)
-                if plan is not None:
-                    live.plan = plan
 
     def live_run_task_id(self, session_key: str) -> str | None:
         live = self._live_runs.get(session_key)

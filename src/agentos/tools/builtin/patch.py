@@ -15,6 +15,7 @@ import structlog
 
 from agentos.identity.workspace import BOOTSTRAP_FILENAMES
 from agentos.lines import split_lines, split_lines_keepends
+from agentos.permission_modes import ActionClass, Verdict, decide
 from agentos.redact import redact_file_output
 from agentos.sandbox.integration import sandboxed
 from agentos.tools.authority import approval_reaches_owner
@@ -448,11 +449,25 @@ def _validate_path(path: str, root: Path | None = None) -> Path:
         resolved = alias.resolve()
     else:
         resolved = (root / raw).resolve() if not raw.is_absolute() else raw.resolve()
-    if not resolved.is_relative_to(root) and not any(
-        resolved.is_relative_to(extra) for extra in _extra_patch_roots.get()
+    if (
+        not resolved.is_relative_to(root)
+        and not any(resolved.is_relative_to(extra) for extra in _extra_patch_roots.get())
+        and not _owner_may_patch_outside()
     ):
         raise PatchError(f"Path traversal detected: {path!r} resolves outside patch root")
     return resolved
+
+
+def _owner_may_patch_outside() -> bool:
+    """Whether this turn may patch a file outside its patch root at all.
+
+    A turn under the owner's permission mode may, like ``write_file``: the
+    permission table then decides whether it asks. A turn the owner did not
+    start stays confined to its root.
+    """
+    from agentos.tools.builtin.shell import _permission_mode
+
+    return _permission_mode() is not None
 
 
 def _memory_roots(root: Path) -> tuple[Path, ...]:
@@ -554,10 +569,10 @@ def _patch_approval_plan(
 ) -> tuple[dict[str, object] | None, _PatchApprovalPlan | None]:
     """Return a hard block or a patch-level approval plan when one is needed."""
 
-    from agentos.sandbox.sensitive_paths import build_block_envelope, sensitive_path_marker
+    from agentos.sandbox.sensitive_paths import build_block_envelope
     from agentos.tools.authority import sandbox_requirement_unmet
     from agentos.tools.builtin import filesystem
-    from agentos.tools.builtin.shell import _context_elevated_mode
+    from agentos.tools.builtin.shell import _permission_mode
     from agentos.tools.write_policy import (
         match_workspace_write_deny,
         workspace_write_deny_block,
@@ -572,11 +587,12 @@ def _patch_approval_plan(
             "message": f"apply_patch blocked: {unmet}",
         }, None
 
-    elevated_mode = _context_elevated_mode()
-    elevated_full = elevated_mode == "full"
-    elevated_bypass = elevated_mode == "bypass"
+    mode = _permission_mode()
     op_summary: list[dict[str, str]] = []
+    # Paths the permission table says to ask about, with why.
     outside_paths: list[str] = []
+    secret_paths: list[str] = []
+    project_paths: list[str] = []
     workspace = filesystem._workspace_root()
 
     for op in ops:
@@ -588,17 +604,18 @@ def _patch_approval_plan(
                 "resolved_path": str(resolved),
             }
         )
-        if not elevated_full:
-            sensitive = sensitive_path_marker(str(resolved), workspace=workspace)
-            if sensitive is not None:
-                return (
-                    build_block_envelope(
-                        f"apply_patch {op.path}",
-                        sensitive,
-                        tool_name="apply_patch",
-                    ),
-                    None,
-                )
+        sensitive, _secret_class, secret_verdict = filesystem._protected_path(resolved, workspace)
+        if sensitive is not None and secret_verdict is Verdict.DENY:
+            return (
+                build_block_envelope(
+                    f"apply_patch {op.path}",
+                    sensitive,
+                    tool_name="apply_patch",
+                ),
+                None,
+            )
+        if secret_verdict is Verdict.ALLOW:
+            sensitive = None
 
         try:
             filesystem._gate_workspace_lockdown_write("apply_patch", resolved, op.path)
@@ -622,14 +639,15 @@ def _patch_approval_plan(
 
         outside_workspace = filesystem._is_outside_workspace(resolved)
         memory_source_path = filesystem._memory_source_rel_path(resolved)
-        if (
-            not (elevated_full or elevated_bypass)
-            and outside_workspace
-            and memory_source_path is None
-        ):
-            outside_paths.append(str(resolved))
+        if sensitive is not None:
+            secret_paths.append(str(resolved))
+        elif outside_workspace and memory_source_path is None:
+            if decide(ActionClass.EDIT_OUTSIDE, mode) is not Verdict.ALLOW:
+                outside_paths.append(str(resolved))
+        elif decide(ActionClass.EDIT_PROJECT, mode) is not Verdict.ALLOW:
+            project_paths.append(str(resolved))
 
-    if not outside_paths:
+    if not (outside_paths or secret_paths or project_paths):
         return None, None
 
     fingerprint = _patch_fingerprint(patch)
@@ -637,12 +655,18 @@ def _patch_approval_plan(
     # Name the files, not just the workspace: the approval prompt shows this
     # line and a patch fingerprint, so without the targets the user is asked
     # to approve a hash. Mirrors the write_file gate's "(workspace): path".
-    targets = ", ".join(outside_paths)
-    warning = (
-        f"apply_patch writes outside active workspace ({workspace}): {targets}"
-        if workspace is not None
-        else f"apply_patch writes to absolute paths outside the active workspace: {targets}"
-    )
+    if secret_paths:
+        warning = "apply_patch writes protected paths: " + ", ".join(secret_paths)
+    elif outside_paths:
+        targets = ", ".join(outside_paths)
+        warning = (
+            f"apply_patch writes outside active workspace ({workspace}): {targets}"
+            if workspace is not None
+            else f"apply_patch writes to absolute paths outside the active workspace: {targets}"
+        )
+    else:
+        warning = "Ask mode: apply_patch changes " + ", ".join(project_paths)
+    outside_paths = [*secret_paths, *outside_paths]
     args: dict[str, object] = {
         "fingerprint": fingerprint,
         "ops": op_summary,

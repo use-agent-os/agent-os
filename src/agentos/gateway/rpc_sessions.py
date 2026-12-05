@@ -178,6 +178,15 @@ def _trusted_elevated_hint(ctx: RpcContext, source_hint: dict[str, Any]) -> str 
     from agentos.gateway.agent_surface import recognized_agent
 
     value = source_hint.get("elevated")
+    public = source_hint.get("permissionMode")
+    if isinstance(public, str) and public:
+        # The public name (ask | auto | bypass) wins over the elevation token.
+        from agentos.permission_modes import elevation_from_public
+
+        try:
+            value = elevation_from_public(public)
+        except ValueError:
+            value = None
     if (
         isinstance(value, str)
         and value in _ELEVATED_MODES
@@ -1696,7 +1705,8 @@ async def _sessions_send_impl(
             workspace_dir = resolve_agent_workspace_dir(agent_id, ctx.config)
             workspace_strict = getattr(ctx.config, "workspace_strict", None)
             if not isinstance(workspace_strict, bool):
-                workspace_strict = bool(workspace_dir)
+                # Unset: the route decides (the owner reads anywhere).
+                workspace_strict = None
             tool_ctx = tool_context_from_envelope(
                 route_envelope,
                 workspace_dir=str(workspace_dir),
