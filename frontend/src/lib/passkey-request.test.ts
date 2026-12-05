@@ -359,6 +359,105 @@ describe('signing an approval', () => {
   })
 })
 
+describe('signing an answer to an approval prompt', () => {
+  const CANONICAL = JSON.stringify({
+    agent: 'main',
+    argsChars: 88,
+    argsDigest: 'ab'.repeat(32),
+    command: 'rm -rf ~/work',
+    commandChars: 13,
+    commandDigest: 'cd'.repeat(32),
+    id: 'ap_1',
+    kind: 'prompt',
+    namespace: 'exec',
+    session: 'agent:main:demo',
+    tool: 'exec_command',
+    v: 1,
+  })
+
+  function queue(pending: unknown[]) {
+    const calls: [string, unknown][] = []
+    const call = async <T>(method: string, params?: Record<string, unknown>): Promise<T> => {
+      calls.push([method, params])
+      if (method === 'approval.list') return { pending } as T
+      if (method === 'devices.challenge')
+        return { ...CHALLENGE, method: 'exec.approval.resolve' } as T
+      throw new Error(`unexpected ${method}`)
+    }
+    return { call, calls }
+  }
+
+  it('reads what was asked from the queue, shows the command, and signs its digest', async () => {
+    const digest = await hex(CANONICAL)
+    const { call, calls } = queue([
+      { id: 'ap_0', approval: { digest: 'ef'.repeat(32), canonical: '{}' } },
+      { id: 'ap_1', approval: { digest, canonical: CANONICAL } },
+    ])
+    get.mockResolvedValueOnce(assertion())
+    const signing = signWithPasskey('exec.approval.resolve', { id: 'ap_1', approved: true }, call)
+    const prompt = await phase('ready')
+    expect(calls[0]).toEqual(['approval.list', { display: true }])
+    expect(prompt.lines).toContain('Command: rm -rf ~/work')
+    expect(prompt.lines?.[0]).toBe('ALLOW what an agent asked to do on your AgentOS gateway.')
+    prompt.confirm()
+    const { signed } = (await signing) as { signed: Envelope }
+    expect(JSON.parse(signed.params)).toEqual({
+      id: 'ap_1',
+      approved: true,
+      approvalDigest: digest,
+    })
+  })
+
+  it('signs nothing for a prompt that is gone, has no terms, or whose text was changed', async () => {
+    const digest = await hex(CANONICAL)
+    const cases: unknown[][] = [
+      [],
+      [{ id: 'ap_1' }],
+      [{ id: 'ap_2', approval: { digest, canonical: CANONICAL } }],
+      [{ id: 'ap_1', approval: { digest, canonical: CANONICAL.replace('~/work', '~/') } }],
+      [{ id: 'ap_1', approval: { digest: await hex('{}'), canonical: '{}' } }],
+    ]
+    for (const pending of cases) {
+      const { call, calls } = queue(pending)
+      await expect(
+        signWithPasskey('exec.approval.resolve', { id: 'ap_1', approved: true }, call),
+      ).rejects.toThrow(/terms|changed/i)
+      expect(calls.map(([method]) => method)).toEqual(['approval.list'])
+      expect(useSignPrompt.getState().prompt).toBeNull()
+    }
+    expect(get).not.toHaveBeenCalled()
+  })
+})
+
+describe('signing a variable', () => {
+  it('sends the value beside the signature and shows only the name', async () => {
+    const { call } = gateway([{ ...CHALLENGE, method: 'env.set' }])
+    get.mockResolvedValueOnce(assertion())
+    const signing = signWithPasskey('env.set', { name: 'ACME_API_KEY', value: 'sk-secret-1' }, call)
+    const prompt = await phase('ready')
+    expect(prompt.rows).toEqual([{ path: 'name', value: '"ACME_API_KEY"' }])
+    expect(prompt.secrets).toEqual(['value'])
+    expect(JSON.stringify([prompt.lines, prompt.rows])).not.toContain('sk-secret-1')
+    prompt.confirm()
+    const { signed } = (await signing) as { signed: Record<string, unknown> }
+    expect(signed.params).toBe('{"name":"ACME_API_KEY"}')
+    expect(signed.secrets).toEqual({ value: 'sk-secret-1' })
+    expect(String(signed.statement)).not.toContain('sk-secret-1')
+  })
+
+  it('leaves a `value` of any other method where it is, signed', async () => {
+    const { call } = gateway([{ ...CHALLENGE, method: 'config.set' }])
+    get.mockResolvedValueOnce(assertion())
+    const signing = signWithPasskey('config.set', { path: 'a.b', value: 'x' }, call)
+    const prompt = await phase('ready')
+    expect(prompt.secrets).toEqual([])
+    prompt.confirm()
+    const { signed } = (await signing) as { signed: Record<string, unknown> }
+    expect(signed.params).toBe('{"path":"a.b","value":"x"}')
+    expect(signed).not.toHaveProperty('secrets')
+  })
+})
+
 describe('a request with no words of its own', () => {
   it('is shown value by value', async () => {
     const { call } = gateway([{ ...CHALLENGE, method: 'cron.remove' }])

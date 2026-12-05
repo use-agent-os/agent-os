@@ -96,8 +96,19 @@ SECRET_PARAMS: frozenset[str] = frozenset(
     }
 )
 
+#: Per method: top-level params that are a secret in that method only (the
+#: value of an environment variable is an API key or a password as often as
+#: not). Like :data:`SECRET_PARAMS` they are refused inside ``signed.params``
+#: and travel in ``signed.secrets``; unlike them the name means nothing in
+#: any other method, and only the top level is looked at.
+METHOD_SECRET_PARAMS: dict[str, frozenset[str]] = {
+    "env.set": frozenset({"value"}),
+}
+
 #: Approvals: the request must name the digest of what it approves, so the
-#: signature covers the terms and not only an id.
+#: signature covers the terms and not only an id. (An answer to an approval
+#: prompt is held to its digest by its own handler, ``rpc_approvals``: it is
+#: signed on a paired browser only, and this list is of what every device signs.)
 DIGEST_REQUIRED: frozenset[str] = frozenset(
     {
         "trading.orders.approve",
@@ -326,14 +337,17 @@ def _secret_names(value: Any, found: set[str], depth: int = 0) -> set[str]:
     return found
 
 
-def _secrets_block(raw: Any) -> dict[str, Any]:
+def _secrets_block(raw: Any, method: str) -> dict[str, Any]:
     if raw is None:
         return {}
     if not isinstance(raw, dict):
         raise _invalid("signed.secrets must be an object")
+    own = METHOD_SECRET_PARAMS.get(method, frozenset())
     for key, value in raw.items():
-        if key not in SECRET_PARAMS:
+        if key not in SECRET_PARAMS and key not in own:
             raise _invalid(f"signed.secrets cannot carry {key!r}")
+        if key in own and not isinstance(value, str):
+            raise _invalid(f"signed.secrets.{key} must be a string")
         strings = value if isinstance(value, list) else [value]
         if not all(isinstance(item, str) for item in strings):
             raise _invalid(f"signed.secrets.{key} must be a string or a list of strings")
@@ -376,7 +390,7 @@ def verify_signed_request(
     signature_bytes = _b64decode(signature, max_chars=2048)
     if not isinstance(signature, str) or signature_bytes is None:
         raise _invalid("signed.signature must be base64")
-    secret_values = _secrets_block(envelope.get("secrets"))
+    secret_values = _secrets_block(envelope.get("secrets"), method)
 
     device = registry.get(device_id) if device_id else None
     if not device_id or device is None or registry.standing(device_id) is None:
@@ -442,7 +456,10 @@ def verify_signed_request(
     except ValueError as exc:
         raise _invalid(f"signed.params is not acceptable JSON: {exc}") from exc
     # At any depth: a password one level down is hashed just the same.
-    leaked = sorted(_secret_names(signed_params, set()))
+    leaked = sorted(
+        _secret_names(signed_params, set())
+        | (METHOD_SECRET_PARAMS.get(method, frozenset()) & set(signed_params))
+    )
     if leaked:
         raise SignedRequestError(
             "device.secret_in_signed_params",
@@ -585,6 +602,7 @@ __all__ = [
     "CHALLENGE_TTL_MS",
     "DIGEST_REQUIRED",
     "MAX_SAFE_INTEGER",
+    "METHOD_SECRET_PARAMS",
     "REQUEST_CONTEXT",
     "SECRET_PARAMS",
     "ChallengeStore",

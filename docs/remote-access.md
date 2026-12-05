@@ -528,6 +528,29 @@ the terms hash to the approval digest, and signs that digest with the
 request. Terms that changed since the card was drawn, or that cannot be read
 back, are not signed: the sheet does not open and the console says why.
 
+An answer to a tool approval is held to what was asked in the same way. The
+gateway gives every waiting prompt a digest over its tool, its command, who
+asked and every other detail of the request. The console reads the prompt
+again from the gateway's queue, and the sheet says whether you are allowing
+or denying, the tool, the command (whole up to 1,200 characters; a longer
+one by its start and its length, with the rest on the approval card), who
+asked, and anything more the answer does: always allowing requests like it,
+or switching the session to a mode where later commands run without asking.
+The signed answer names the digest, and the gateway refuses one whose digest
+is not that prompt's (`approval.terms_changed`), or whose prompt is no
+longer waiting (`approval.not_found`).
+
+The value of an environment variable is treated like a vault password. When
+a paired browser sets one (Settings, Environment, or a skill's missing key),
+the request is signed before it is sent, the sheet names the variable and
+not its value, and the value travels beside the signature: it is not in the
+signed text, not hashed, and not in the audit row. The gateway refuses a
+signed `env.set` that carries its value inside what is signed
+(`device.secret_in_signed_params`). Other settings writes that hold a key
+(a provider key typed into a settings page, for one) are still signed whole:
+the sheet shows the key among the values, so read such a sheet where nobody
+is looking over your shoulder.
+
 The web console's Trading page offers a paired browser the first of these:
 approving or rejecting what waits for you (orders, recurring buys, triggers,
 brackets), and unlocking or locking the vault. The trading and wallet

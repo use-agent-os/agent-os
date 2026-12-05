@@ -2,12 +2,14 @@ import '@/test/web'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { NO_DEVICE_GATE, useDeviceGate } from '@/lib/device-gate'
 import { useConnection } from '@/stores/connection'
 import { renderShell, resetShellState, shellRpc } from '@/test/web-shell'
 import { oauthRedirect } from './mcp'
 
 beforeEach(resetShellState)
 afterEach(() => {
+  useDeviceGate.setState({ ...NO_DEVICE_GATE })
   vi.restoreAllMocks()
   vi.useRealTimers()
 })
@@ -108,6 +110,29 @@ describe('Settings › Skills', () => {
     await waitFor(() =>
       expect(rpc.callsTo('env.set')).toEqual([{ name: 'WEATHER_KEY', value: 's3cret' }]),
     )
+    // Not a paired browser: sent as it always was.
+    expect(rpc.signedCalls).toEqual([])
+  })
+
+  it('on a paired browser signs the key before it is sent', async () => {
+    useDeviceGate.setState({
+      required: true,
+      enroll: false,
+      sessionNotSent: false,
+      via: 'device_session',
+    })
+    const user = userEvent.setup()
+    const rpc = skillsRpc()
+    renderShell('/settings/skills', rpc)
+    await user.click(await screen.findByRole('button', { name: /^weather\b/ }))
+    const dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: 'Set WEATHER_KEY' }))
+    await user.type(within(dialog).getByLabelText('Value for WEATHER_KEY'), 's3cret')
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(rpc.callsTo('env.set')).toEqual([{ name: 'WEATHER_KEY', value: 's3cret' }]),
+    )
+    expect(rpc.signedCalls).toEqual(['env.set'])
   })
 
   it('shows the partner brand marks with alt text', async () => {

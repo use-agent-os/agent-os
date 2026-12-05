@@ -29,6 +29,8 @@ import {
   describeRequest,
   DEVICES_OFF,
   isApproval,
+  isPromptAnswer,
+  secretParamNames,
   printable,
   SECRET_PARAM_NAMES,
   under,
@@ -72,16 +74,25 @@ async function approvalTerms(
   method: string,
   params: Record<string, unknown>,
 ): Promise<{ digest: string; canonical: Record<string, unknown> }> {
-  const spec = APPROVAL_READS[method]
-  if (!spec) throw new Error(t('webSign.noTerms'))
-  const res = await call<Record<string, unknown>>(spec.get, { [spec.id]: params[spec.id] })
-  const subject = (res?.[spec.key] ?? {}) as { approval?: unknown; batchId?: unknown }
-  let read = held(subject.approval)
-  const batchId = str(subject.batchId)
-  if (method === 'trading.orders.approve' && batchId) {
-    // One approve runs every leg: the digest is the batch's.
-    const batch = await call<{ approval?: unknown }>('trading.orders.batch', { batchId })
-    read = held(batch?.approval)
+  let read: { digest: string; canonical: string } | null
+  if (isPromptAnswer(method)) {
+    // What an agent asked, as the gateway holds it now: the queue's own row.
+    const res = await call<{ pending?: unknown }>('approval.list', { display: true })
+    const rows = Array.isArray(res?.pending) ? (res.pending as { id?: unknown }[]) : []
+    const row = rows.find((item) => item && str(item.id) && item.id === params.id)
+    read = held((row as { approval?: unknown } | undefined)?.approval)
+  } else {
+    const spec = APPROVAL_READS[method]
+    if (!spec) throw new Error(t('webSign.noTerms'))
+    const res = await call<Record<string, unknown>>(spec.get, { [spec.id]: params[spec.id] })
+    const subject = (res?.[spec.key] ?? {}) as { approval?: unknown; batchId?: unknown }
+    read = held(subject.approval)
+    const batchId = str(subject.batchId)
+    if (method === 'trading.orders.approve' && batchId) {
+      // One approve runs every leg: the digest is the batch's.
+      const batch = await call<{ approval?: unknown }>('trading.orders.batch', { batchId })
+      read = held(batch?.approval)
+    }
   }
   if (!read) throw new Error(t('webSign.noTerms'))
   const want = str(params.approvalDigest).toLowerCase()
@@ -194,7 +205,7 @@ export async function signWithPasskey(
 
   const body: Record<string, unknown> = { ...params }
   const secrets: Record<string, unknown> = {}
-  for (const name of SECRET_PARAMS) {
+  for (const name of secretParamNames(method)) {
     if (!Object.hasOwn(body, name)) continue
     secrets[name] = body[name]
     delete body[name]
