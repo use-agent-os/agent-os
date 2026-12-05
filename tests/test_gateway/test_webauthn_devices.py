@@ -518,6 +518,41 @@ async def test_a_phone_pairs_signs_in_and_is_admitted_on_its_cookie(registry: An
         assert gone.status_code == 401
 
 
+async def test_a_browser_session_raising_the_mode_answers_nothing_that_waits(
+    registry: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a gateway set to Bypass the session may pick Bypass, but not approve by it."""
+    from agentos.application import approval_queue as approval_queue_mod
+    from agentos.application.approval_queue import ApprovalQueue
+
+    queue = ApprovalQueue(db_path=str(tmp_path / "approvals.sqlite"))
+    monkeypatch.setattr(approval_queue_mod, "_queue", queue)
+    config = _config()
+    config.permissions.mode = "bypass"
+    session_key = "agent:main:telegram:dm:42"
+    passkey = Passkey()
+    try:
+        async with (
+            _gateway(config) as host,
+            httpx.AsyncClient(base_url=f"http://{host}") as client,
+        ):
+            code, _ = get_pairing_codes().mint("phone")
+            assert (await _pair(client, passkey, code)).status_code == 200
+            page = {**_PAGE, "Cookie": _cookie(await _sign_in(client, passkey))}
+            waiting = queue.request("exec", {"sessionKey": session_key, "command": "rm -rf ~/x"})
+            raised = await client.post(
+                "/api/elevated-mode",
+                json={"sessionKey": session_key, "permissionMode": "bypass"},
+                headers=page,
+            )
+            assert raised.status_code == 200, raised.text
+            assert raised.json()["permissionMode"] == "bypass"
+            assert raised.json()["resolvedPending"] == 0
+            assert [row["id"] for row in queue.list_pending("exec")] == [waiting]
+    finally:
+        queue.close()
+
+
 async def test_pairing_and_signing_in_refuse_what_is_not_theirs(registry: Any) -> None:
     passkey = Passkey()
     async with _gateway(_config()) as host, httpx.AsyncClient(base_url=f"http://{host}") as client:

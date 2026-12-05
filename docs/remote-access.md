@@ -514,7 +514,10 @@ unless it signs, and at or below it the choice is its own. On a gateway set
 to Auto it can pick Ask, for a chat (`POST /api/elevated-mode`) or for one
 message (the `permissionMode` hint on `chat.send`); asking for Bypass
 answers `403 device.signature_required` on the route, and as a hint is
-ignored, so the turn runs at `[permissions] mode`. It cannot run a tool
+ignored, so the turn runs at `[permissions] mode`. Where it may pick
+Bypass (a gateway set to Bypass), doing so sets the mode but answers nothing
+that is already waiting for approval: each of those is approved one by one,
+with a signature. It cannot run a tool
 outside a turn (`POST /api/v1/tools/invoke` answers `403`).
 
 The session alone still does everything that is not in those lists: reading,
