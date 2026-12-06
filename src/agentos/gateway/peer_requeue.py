@@ -184,7 +184,12 @@ async def requeue_unstarted(
         except TaskRuntimeNotAdmittingError:
             break  # the gateway is stopping again; the next boot carries on
         except Exception:  # noqa: BLE001 - one message never blocks the rest
-            log.warning("peer_requeue.failed", task_id=record.task_id, exc_info=True)
+            log.warning(
+                "peer_requeue.failed",
+                task_id=record.task_id,
+                delivery_id=delivery_id,
+                exc_info=True,
+            )
             continue
         if delivery_id is not None:
             # Queued again (the reply router knows its task), or given up
@@ -218,7 +223,12 @@ async def _after_resume(
     except Exception:  # noqa: BLE001
         # Not queued, or queued and not marked: either way the next boot
         # settles it, and its sender is not answered "abandoned" now.
-        log.warning("peer_requeue.failed", task_id=record.task_id, exc_info=True)
+        log.warning(
+            "peer_requeue.failed",
+            task_id=record.task_id,
+            delivery_id=delivery_id,
+            exc_info=True,
+        )
         return
     if new_id is None and delivery_id is not None and gave_up is not None:
         await gave_up(delivery_id)
