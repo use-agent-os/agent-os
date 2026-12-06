@@ -97,18 +97,30 @@ async def test_concurrent_save_serialized_with_transaction(tmp_path: Path) -> No
     await store.open()
     try:
         order: list[str] = []
+        # Each side tells the other where it is. A sleep that stood for "the
+        # transaction has saved by now" was wrong on a slow disk: the save
+        # inside the transaction took longer than the sleep, and the two
+        # first entries came the other way round with nothing amiss.
+        saved_in_transaction = asyncio.Event()
+        direct_save_called = asyncio.Event()
 
         async def run_transaction():
             async with store.transaction():
                 await store.save_no_commit(_dummy_job("tx-job", "Tx Job"))
                 order.append("tx_saved")
+                # Set by the save above having returned, not by a timer.
+                saved_in_transaction.set()
+                await direct_save_called.wait()
+                # The direct save is now waiting for the write lock, or, were
+                # the lock broken, running: this gives it time to finish if
+                # nothing holds it back, so that the order below would show it.
                 await asyncio.sleep(0.05)
                 order.append("tx_committing")
 
         async def run_concurrent_save():
-            # Wait briefly to let transaction start first
-            await asyncio.sleep(0.01)
+            await saved_in_transaction.wait()
             order.append("concurrent_saving")
+            direct_save_called.set()
             await store.save(_dummy_job("direct-job", "Direct Job"))
             order.append("concurrent_saved")
 
