@@ -391,3 +391,33 @@ async def test_the_cascade_closes_a_hibernated_session_and_it_is_not_reloaded(se
     # A closed session is never a hibernation candidate again.
     assert await manager.hibernate_idle(now=_later(10_000)) == []
     await manager.shutdown()
+
+
+async def test_a_suspended_session_is_not_pruned_hibernated_or_reloaded(
+    sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A retry suspended it: the flag outlives the idle-state prune, and nothing reloads it."""
+    from agentos.acp import manager as manager_mod
+
+    await _acp_row(sessions)
+    runtime = FakeRuntime()
+    manager = _manager(runtime, sessions, persistent_idle_s=60)
+    await manager.run_turn(KEY, "one")
+    _loadable(runtime)
+    await manager.suspend(KEY, reason="superseded_by_retry")
+    ensures = [c[0] for c in runtime.calls].count("ensure_session")
+
+    # Every process-less state over the bound is pruned, except a suspended one.
+    monkeypatch.setattr(manager_mod, "_MAX_IDLE_STATES", 0)
+    manager._prune_idle_states()
+    assert await manager.hibernate_idle(now=_later(10_000)) == []
+    with pytest.raises(AcpSessionClosedError):
+        await manager.run_turn(KEY, "two")
+    with pytest.raises(AcpSessionClosedError):
+        await manager.set_mode(KEY, "plan")
+    assert [c[0] for c in runtime.calls].count("ensure_session") == ensures
+
+    manager.resume(KEY)
+    await manager.run_turn(KEY, "three")
+    assert [c[0] for c in runtime.calls].count("ensure_session") == ensures + 1
+    await manager.shutdown()
