@@ -18,6 +18,11 @@ GATEWAY_ROW_UNREADABLE = (
 OTHER_SESSIONS_APPROVAL = (
     "This approval belongs to another session; answer it in the web console's Approvals."
 )
+#: Shown instead of a prompt for a row that names no session, when this turn's
+#: own tool call is not the one waiting on it.
+NOT_ANSWERABLE_HERE = (
+    "This approval cannot be answered here; answer it in the web console's Approvals."
+)
 
 
 def _belongs_to(row: dict[str, Any], session_key: str) -> bool:
@@ -27,6 +32,12 @@ def _belongs_to(row: dict[str, Any], session_key: str) -> bool:
     mine = canonicalize_session_key(session_key)
     keys = [row.get("sessionKey"), *(row.get("audienceSessionKeys") or [])]
     return any(isinstance(k, str) and k and canonicalize_session_key(k) == mine for k in keys)
+
+
+def _names_no_session(row: dict[str, Any]) -> bool:
+    """Whether *row* records no requesting session (and so no audience) at all."""
+    keys = [row.get("sessionKey"), *(row.get("audienceSessionKeys") or [])]
+    return not any(isinstance(k, str) and k for k in keys)
 
 
 def _notice(text: str, live: Any) -> None:
@@ -63,11 +74,15 @@ async def maybe_handle_approval(
     *,
     surface: Surface = Surface.CLI_GATEWAY,
     session_key: str | None = None,
+    tool_name: str | None = None,
 ) -> None:
     """Prompt for approval or render a blocking notice for a tool result.
 
     With a gateway client, the prompt is the gateway's row for the id, and
-    only one raised in *session_key* (or a session under it) is asked.
+    only one raised in *session_key* (or a session under it) is asked. A row
+    that names no session is asked only as the approval this turn's own
+    *tool_name* call is waiting on (the row's tool is that tool); it is never
+    called another session's.
     """
     payload: dict[str, Any]
     if isinstance(result, str):
@@ -111,7 +126,12 @@ async def maybe_handle_approval(
         # No row to check the tool result's words against: ask nothing on them.
         _notice(GATEWAY_ROW_UNREADABLE, live)
         return
-    if shown is not None and session_key and not _belongs_to(shown, session_key):
+    if shown is not None and session_key and _names_no_session(shown):
+        # Whose it is is unknown: only this turn's own call to the row's tool asks it.
+        if not tool_name or shown.get("toolName") != tool_name:
+            _notice(NOT_ANSWERABLE_HERE, live)
+            return
+    elif shown is not None and session_key and not _belongs_to(shown, session_key):
         # A tool result in this chat named another session's prompt.
         _notice(OTHER_SESSIONS_APPROVAL, live)
         return

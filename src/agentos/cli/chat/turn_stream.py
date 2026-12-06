@@ -492,6 +492,7 @@ async def stream_response_gateway(
                             elevated_state=elevated_state,
                             surface=approval_surface,
                             session_key=session_key,
+                            tool_name=event.get("tool_name") or event.get("toolName"),
                         )
                         if not is_approval_or_blocked_result(event.get("result")):
                             await renderer_tool_finished(
