@@ -78,6 +78,7 @@ from agentos.gateway.subagent_wakes import (
     SubagentWakeWorker,
     group_key,
     set_wake_outbox,
+    subagent_wake_delivery_id,
 )
 from agentos.gateway.task_runtime import TERMINAL_STATUSES, TaskRuntime
 from agentos.scheduler.delivery import DeliveryChain
@@ -85,16 +86,12 @@ from agentos.scheduler.handlers import make_agent_run_handler
 from agentos.scheduler.payloads import make_agent_turn_payload
 from agentos.scheduler.types import CronJob, DeliveryConfig, DeliveryMode, SessionTarget
 from agentos.session.manager import SessionManager
-from agentos.session.storage import (
-    CHILD_REPORT_KEY,
-    SessionStorage,
-    StaleEpochError,
-    subagent_wake_delivery_id,
-)
+from agentos.session.storage import CHILD_REPORT_KEY, SessionStorage, StaleEpochError
 from agentos.tools.authority import AUTHORITY_METADATA_KEY
 from agentos.tools.builtin import agents as agents_tool
 from agentos.tools.builtin import sessions as sessions_tool
 from agentos.tools.types import current_tool_context
+from tests.test_gateway.wake_rows import wake_row, wake_rows
 
 MAIN = "agent:main:webchat:team-flow"
 #: How a turn somebody else puts on a subagent starts (``subagents steer``).
@@ -449,7 +446,7 @@ class _Rig:
     async def wake_rows(self) -> dict[str, str]:
         rows: dict[str, str] = {}
         for state in ("awaiting", "pending", "delivered", "dropped"):
-            for row in await self.storage.list_subagent_wakes(state):
+            for row in await wake_rows(self.storage, state):
                 rows[row["group_key"]] = state
         return rows
 
@@ -858,7 +855,7 @@ async def test_a_coordinator_whose_turn_fails_after_yielding_is_reported_once(
     assert (
         await reconcile_awaiting_wakes(session_manager=rig.manager, task_runtime=rig.runtime) == 0
     )
-    row = await storage.get_subagent_wake(group_key(coordinator, yield_task.task_id))
+    row = await wake_row(storage, group_key(coordinator, yield_task.task_id))
     assert row is not None
     assert (row["state"], row["reason"]) == ("dropped", PARENT_FINISHED_REASON)
     assert len(team.turns_of("coordinator")) == 1
@@ -1075,7 +1072,7 @@ async def test_a_restart_during_the_coordinators_yielding_turn_reports_it_once(
     rows = await rebooted.wake_rows()
     assert rows[group_key(coordinator, yield_task.task_id)] == "dropped"
     assert rows[group_key(MAIN, main_task)] == "delivered"
-    row = await storage.get_subagent_wake(group_key(coordinator, yield_task.task_id))
+    row = await wake_row(storage, group_key(coordinator, yield_task.task_id))
     assert row is not None and row["reason"] == PARENT_FINISHED_REASON
 
 
@@ -1218,7 +1215,7 @@ async def test_a_stop_while_the_coordinators_wake_is_held_sends_no_wake(
     assert (await rig.manager.get_session(coordinator)).status == "killed"
     (reported,) = await rig.completions_on(MAIN)
     assert (reported["child_session_key"], reported["status"]) == (coordinator, "cancelled")
-    row = await storage.get_subagent_wake(group_key(coordinator, yield_task_id))
+    row = await wake_row(storage, group_key(coordinator, yield_task_id))
     assert row is not None and row["state"] == "dropped"
     if stopped == "main":
         assert reported["cancel_source"] == "parent_abort"
@@ -1282,6 +1279,71 @@ async def test_a_stop_while_the_coordinators_wake_is_on_its_way_sends_no_wake(
 
     # Whichever came first, the coordinator did not get to answer after the
     # stop, and main heard of it once.
+    assert len(team.turns_of("coordinator")) == 1
+    assert coordinator in outcome.children_aborted
+    (reported,) = await rig.completions_on(MAIN)
+    assert (reported["child_session_key"], reported["status"]) == (coordinator, "cancelled")
+    assert reported["cancel_source"] == "parent_abort"
+    assert (await rig.manager.get_session(coordinator)).status == "killed"
+    assert len(team.turns_of("main")) == 1
+    assert chat.sent == []
+    await _nothing_left_over(rig)
+
+
+async def test_a_wake_enqueued_while_the_stop_is_under_way_never_runs(
+    rigs: Callable[[_Team, _Chat], _Rig],
+    storage: SessionStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stop has looked at the team; the wake on its way is enqueued only then.
+
+    The abort found the coordinator waiting, with no turn of its own, and
+    goes on to stop the specialists. The wake was past its last look and
+    lands in the queue meanwhile. It must not get to run while the stop is
+    still busy elsewhere: a slow database used to give it the time.
+    """
+    team = _team(SessionManager(storage, inject_time_prefix=False))
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.ask("plan the launch with the team")
+    coordinator = await _yielded(rig, "coordinator")
+    await _specialists_working(rig)
+
+    reached, go_on = asyncio.Event(), asyncio.Event()
+    real_send = rig.runtime.send
+
+    async def _slow_send(session_key: str, *args: Any, **kwargs: Any) -> Any:
+        if session_key == coordinator:
+            reached.set()
+            await go_on.wait()
+        return await real_send(session_key, *args, **kwargs)
+
+    monkeypatch.setattr(rig.runtime, "send", _slow_send)
+    real_walk = run_abort._walk_descendants
+    real_cancel = run_abort._cancel_child_runs
+
+    async def _walk_then_let_the_wake_go(*args: Any, **kwargs: Any) -> Any:
+        found = await real_walk(*args, **kwargs)
+        go_on.set()
+        return found
+
+    async def _busy_elsewhere(*args: Any, **kwargs: Any) -> Any:
+        # The stop takes its time with the specialists: long enough for a
+        # wake turn that was let in to run.
+        try:
+            await _until(lambda: len(team.turns_of("coordinator")) > 1, "a second turn", 1.0)
+        except AssertionError:
+            pass
+        return await real_cancel(*args, **kwargs)
+
+    monkeypatch.setattr(run_abort, "_walk_descendants", _walk_then_let_the_wake_go)
+    monkeypatch.setattr(run_abort, "_cancel_child_runs", _busy_elsewhere)
+    team.gate.set()
+    await asyncio.wait_for(reached.wait(), timeout=_PATIENCE)
+
+    outcome = await asyncio.wait_for(rig.stop_main(), timeout=_PATIENCE)
+    await _settled(rig)
+
     assert len(team.turns_of("coordinator")) == 1
     assert coordinator in outcome.children_aborted
     (reported,) = await rig.completions_on(MAIN)
@@ -1778,7 +1840,7 @@ async def test_a_coordinator_whose_wake_the_outbox_gives_up_on_is_ended_and_repo
     await _settled(rig)
 
     # It will never answer: it is over, and main is told so, once.
-    row = await storage.get_subagent_wake(group_key(coordinator, yield_task_id))
+    row = await wake_row(storage, group_key(coordinator, yield_task_id))
     assert row is not None
     assert (row["state"], row["reason"]) == ("dropped", "delivery_timeout")
     assert len(team.turns_of("coordinator")) == 1
@@ -1816,7 +1878,7 @@ async def test_a_top_level_parent_whose_wake_the_outbox_gives_up_on_is_left_as_i
     await _settled(rig)
 
     # Nobody above it to tell, and no report of its own to make.
-    row = await storage.get_subagent_wake(group_key(MAIN, main_task))
+    row = await wake_row(storage, group_key(MAIN, main_task))
     assert row is not None
     assert (row["state"], row["reason"]) == ("dropped", "delivery_timeout")
     assert (await rig.manager.get_session(MAIN)).status == status
@@ -1899,7 +1961,7 @@ async def test_a_coordinator_whose_wake_is_held_for_restart_recovery_is_left_to_
     await _settled(rebooted)
 
     # Its wake is held, not lost: the boot ends nobody and tells nobody.
-    row = await storage.get_subagent_wake(group_key(coordinator, yield_task.task_id))
+    row = await wake_row(storage, group_key(coordinator, yield_task.task_id))
     assert row is not None
     assert (row["state"], row["reason"]) == ("dropped", PARENT_RECOVERING_REASON)
     assert (await rebooted.manager.get_session(coordinator)).status == "running"
@@ -2886,7 +2948,7 @@ async def test_a_hold_whose_recovery_never_settles_is_settled_by_the_next_boot(
     await _until(lambda: len(team.asides) == 1, "the typed turn")
     rebooted = await _reboot(rig, rigs, storage, _Recovering(coordinator))
     await _settled(rebooted)
-    row = await storage.get_subagent_wake(group_key(coordinator, yield_task.task_id))
+    row = await wake_row(storage, group_key(coordinator, yield_task.task_id))
     assert row is not None
     assert (row["state"], row["reason"]) == ("dropped", PARENT_RECOVERING_REASON)
     team.aside_gate.set()
@@ -2928,7 +2990,7 @@ async def _orphaned_hold(
     team.aside_gate.set()
     await _settled(rebooted)
     key = group_key(coordinator, yield_task.task_id)
-    row = await storage.get_subagent_wake(key)
+    row = await wake_row(storage, key)
     assert row is not None
     assert (row["state"], row["reason"]) == ("dropped", PARENT_RECOVERING_REASON)
     return rebooted, coordinator, key
@@ -2957,7 +3019,7 @@ async def test_an_orphaned_hold_older_than_the_recovery_age_is_dropped_without_a
     await _recover(rebooted)
     await _settled(rebooted)
 
-    row = await storage.get_subagent_wake(key)
+    row = await wake_row(storage, key)
     assert row is not None
     assert (row["state"], row["reason"]) == ("dropped", PARENT_RECOVERY_EXPIRED_REASON)
     assert len(rebooted.team.turns) == turns
@@ -2983,15 +3045,9 @@ async def test_an_expired_hold_that_cannot_be_dropped_is_not_woken_with_a_newer_
     now = int(time.time() * 1000)
     newer = group_key(coordinator, "a-later-turn")
     await storage.conn.commit()
-    await storage.record_subagent_wake(
-        group_key=newer,
+    await SubagentWakeOutbox(storage, clock=lambda: now).drop(
         parent_session_key=coordinator,
         parent_task_id="a-later-turn",
-        message="",
-        provenance={},
-        payloads=[],
-        now_ms=now,
-        state="dropped",
         reason=PARENT_RECOVERING_REASON,
     )
 
@@ -3004,7 +3060,7 @@ async def test_an_expired_hold_that_cannot_be_dropped_is_not_woken_with_a_newer_
     await _settled(rebooted)
 
     for group in (key, newer):
-        row = await storage.get_subagent_wake(group)
+        row = await wake_row(storage, group)
         assert row is not None
         assert (row["state"], row["reason"]) == ("dropped", PARENT_RECOVERING_REASON), group
     assert len(rebooted.team.turns) == turns
@@ -3023,7 +3079,7 @@ async def test_the_boot_sweep_leaves_a_hold_to_a_recovery_that_just_resumed(
     await _recover(rebooted, _Recovering(just_resumed=(coordinator,)))
     await _settled(rebooted)
 
-    row = await storage.get_subagent_wake(key)
+    row = await wake_row(storage, key)
     assert row is not None
     assert (row["state"], row["reason"]) == ("dropped", PARENT_RECOVERING_REASON)
     assert len(rebooted.team.turns) == turns

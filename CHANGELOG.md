@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.7] - 2026-12-07
+
 ### Added
 - **An agent can steer, stop or cut in on a session it started.**
   `sessions_send` takes `mode`: `followup` (default) waits its turn, `steer`
@@ -224,6 +226,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   unchanged.
 
 ### Fixed
+- **Stop ends a team coordinator before its wake can run.** When you
+  stopped a chat whose subagent coordinator was waiting for its team, a wake
+  that was being queued for the coordinator at that moment could still run a
+  turn on it while the stop was busy cancelling the specialists, most easily
+  on a slow disk. The stop now closes such a coordinator to wakes first: the
+  wakes it is owed are dropped, and one queued since the stop looked is
+  stopped before it runs. The same holds when a session's turn is replaced
+  (`preempt`) or a subagent is reported while its team still works.
 - **An order's signing authority is held in the engine's memory, not in the
   order row.** `TradingService._signing_authority` read the last two of its
   four authorities off the row's `initiator` (`agent` -> the agent's guardrail
