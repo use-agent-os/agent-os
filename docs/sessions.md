@@ -668,6 +668,13 @@ by you. A turn that holds the session but has not started yet
 (it is waiting for a run slot) is not cancelled by `preempt`: it steps aside
 and runs after the preempting message.
 
+Every message `sessions_send` delivers to an ACP coding session reaches the
+harness inside a `<peer_message>` frame that names its sender, the follow-ups
+of the session that spawned it included, and is kept in the harness session's
+transcript as that sender's message. The task given at spawn is the one
+prompt the harness reads unframed. A parent's follow-up is still the harness
+session's next task: its result is reported to the parent as before.
+
 An ACP coding session keeps its own path: `sessions_send(mode="steer")` there
 stops the harness's turn and sends the new text, `preempt` is refused, and
 the `acp` tool's `cancel` stops it. A `steer` stops one turn: the one that was

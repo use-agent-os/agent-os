@@ -86,6 +86,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   harness goes on. See [ACP agents](docs/acp-agents.md#permission-modes).
 
 ### Changed
+- **A parent's follow-up to a coding harness is a message between sessions.**
+  `sessions_send` (and `subagents steer`) from the session that spawned an
+  ACP harness now travels like every other message between sessions: the
+  harness reads the text inside a `<peer_message from="..." ...>` frame that
+  names the parent, and the row in the harness session's transcript records
+  the parent as its sender. Before, the parent's text was the harness's bare
+  prompt, with nothing saying who sent it. Only the task given at spawn is
+  still an unframed prompt. What the turn may do, who answers its permission
+  prompts, how its result is reported back, and what a `steer` stops are
+  unchanged.
 - **`subagents steer` now reaches the running turn.** The message is handed
   to the turn running on the subagent, which reads it at its next step. Before,
   it only queued a turn behind the running one, so a steer arrived after the
