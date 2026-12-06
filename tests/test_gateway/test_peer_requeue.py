@@ -58,6 +58,22 @@ async def _until(done: Any, *, seconds: float = 5.0) -> None:
     raise AssertionError("condition not reached")
 
 
+async def _nothing_live(environment: _Env, session_key: str) -> None:
+    """Until no turn is queued or running on *session_key*."""
+    assert environment.runtime is not None
+    for _ in range(500):
+        rows = await environment.runtime.list(session_key=session_key)
+        live = [
+            row
+            for row in rows
+            if str(getattr(row.status, "value", row.status)) in ("queued", "running")
+        ]
+        if not live:
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError(f"turns still live on {session_key}")
+
+
 async def _restart(environment: _Env) -> PeerReplies:
     """Stop the gateway under whatever runs, and start it again on the same database."""
     assert environment.runtime is not None and environment.storage is not None
@@ -168,10 +184,11 @@ async def test_a_requeued_message_is_not_queued_again_on_a_later_boot(
     peers = await _restart(env)
     await peers.recover()
     await _until(lambda: _turns(env, ASKED))
-    await asyncio.sleep(0.05)
+    await _nothing_live(env, ASKED)
     peers = await _restart(env)
     await peers.recover()
-    await asyncio.sleep(0.1)
+    # Whatever the third process queued has run by now.
+    await _nothing_live(env, ASKED)
 
     # One turn in the second process, none in the third (a fresh runner each time).
     assert _turns(env, ASKED) == []
@@ -229,6 +246,7 @@ class _Recovering:
     def __init__(self, session_key: str) -> None:
         self.session_key = session_key
         self.settled = asyncio.Event()
+        self.awaited = asyncio.Event()
 
     def is_recovering(self, session_key: str) -> bool:
         return session_key == self.session_key and not self.settled.is_set()
@@ -238,6 +256,7 @@ class _Recovering:
 
     async def wait_settled(self, session_key: str) -> None:
         if session_key == self.session_key:
+            self.awaited.set()
             await self.settled.wait()
 
 
@@ -256,7 +275,8 @@ async def test_a_queued_message_waits_for_the_resume_of_the_turn_it_was_behind(
     recovering = _Recovering(ASKED)
     peers = _peers(env, turn_recovery_ref=lambda: recovering)
     await peers.recover()
-    await asyncio.sleep(0.1)
+    # The message is now waiting for that resume, and for nothing else.
+    await _until(recovering.awaited.is_set)
     await peers.router.drain()
 
     # Neither run ahead of the person's turn, nor answered as abandoned meanwhile.
