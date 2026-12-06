@@ -792,7 +792,10 @@ A message one session sent another is not lost when the gateway restarts.
 A message is queued again once: a second restart before it runs carries the
 replacing turn, not a second copy. When queueing it again fails, the message
 stays as it was for the next boot, and its sender is not told it was
-abandoned while it may still run.
+abandoned while it may still run: until then the sender hears nothing. The
+gateway logs a `peer_requeue.failed` warning with the task and delivery ids.
+The 24-hour limit above is the last stop: a boot after it tells the sender
+the message was abandoned.
 
 Replies are delivered only after the boot has finished looking for
 interrupted turns. A reply that would wake a session whose own interrupted
