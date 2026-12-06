@@ -13,7 +13,12 @@ from typing import Any
 import pytest
 
 from agentos.session_messaging import service
-from agentos.tools.types import SafeToolError, ToolAuthority
+from agentos.session_messaging.errors import (
+    QueueFullError,
+    SessionNotFoundError,
+    SessionNotOpenError,
+)
+from agentos.tools.types import ToolAuthority
 
 KEY = "agent:main:webchat:aaaa"
 
@@ -101,7 +106,7 @@ async def test_without_a_task_runtime_the_message_is_only_written() -> None:
 async def test_an_unknown_session_is_refused() -> None:
     runtime = _Runtime()
 
-    with pytest.raises(SafeToolError, match=f"Session not found: {KEY}"):
+    with pytest.raises(SessionNotFoundError, match=f"Session not found: {KEY}"):
         await service.send(
             sessions=_Sessions(status=None),
             runtime=runtime,
@@ -116,7 +121,7 @@ async def test_an_unknown_session_is_refused() -> None:
 async def test_an_ended_session_is_refused(status: str) -> None:
     runtime = _Runtime()
 
-    with pytest.raises(SafeToolError, match=rf"is terminated \(status={status}\)"):
+    with pytest.raises(SessionNotOpenError, match=rf"is terminated \(status={status}\)"):
         await service.send(
             sessions=_Sessions(status=status),
             runtime=runtime,
@@ -128,7 +133,7 @@ async def test_an_ended_session_is_refused(status: str) -> None:
 
 
 async def test_a_full_queue_is_refused_in_words_the_model_can_act_on() -> None:
-    with pytest.raises(SafeToolError, match="task queue is full"):
+    with pytest.raises(QueueFullError, match="task queue is full"):
         await service.send(
             sessions=_Sessions(),
             runtime=_Runtime(error=TaskQueueFullError("full")),

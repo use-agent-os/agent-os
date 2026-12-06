@@ -1,0 +1,51 @@
+"""The session access rules, as the tools apply them.
+
+:mod:`agentos.session_messaging.policy` holds the rules and knows nothing of a
+tool context. This is the tools' side of it: how a :class:`ToolContext` reads
+as a caller, and which session key rules the rules are applied with.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from agentos.agents.limits import MAX_SPAWN_DEPTH
+from agentos.session.keys import canonicalize_session_key, normalize_agent_id, parse_agent_id
+from agentos.session_messaging.policy import (
+    AccessRules,
+    Caller,
+    KeyRules,
+    SubagentPolicyResolver,
+)
+from agentos.tools.authority import api_restricted, authority_restricted, operator_caller
+from agentos.tools.policy_runtime import private_memory_read_tools_blocked
+from agentos.tools.types import CallerKind, ToolContext
+
+KEYS = KeyRules(
+    canonical=canonicalize_session_key,
+    agent_of=parse_agent_id,
+    normalize_agent=normalize_agent_id,
+    max_spawn_depth=MAX_SPAWN_DEPTH,
+)
+
+
+def caller_of(ctx: ToolContext | None) -> Caller | None:
+    """*ctx* as the access rules see a caller; ``None`` for no context."""
+    if ctx is None:
+        return None
+    return Caller(
+        session_key=ctx.session_key,
+        agent_id=ctx.agent_id,
+        operator=operator_caller(ctx),
+        console=ctx.caller_kind in (CallerKind.CLI, CallerKind.WEB),
+        api=api_restricted(ctx),
+        restricted=authority_restricted(ctx),
+        confined=private_memory_read_tools_blocked(ctx),
+    )
+
+
+def rules(
+    access: Any, resolve_subagent_policy: SubagentPolicyResolver | None = None
+) -> AccessRules:
+    """The access rules under the ``[session_access]`` section *access*."""
+    return AccessRules(keys=KEYS, access=access, resolve_subagent_policy=resolve_subagent_policy)

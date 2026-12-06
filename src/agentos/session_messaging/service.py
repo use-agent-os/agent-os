@@ -1,13 +1,17 @@
 """Sending a message from one session to another.
 
-The single entry point for a turn that asks another session to do something:
-the ``sessions_send`` tool and the coding-harness follow-up both come through
-here, so what a message carries, where it is queued and what the sender is
-told are decided once.
+The entry point for a turn that asks another session to do something: the
+``sessions_send`` tool comes through :func:`send`, and a follow-up to a coding
+harness session that has no parent through :func:`queue_turn`, so what a
+message carries, where it is queued and what the sender is told are decided
+once. (A follow-up to a harness session a parent spawned is queued by the
+``acp`` tool itself: it runs in the child's own route, not as a message from
+another session.)
 
 The task runtime and the session manager are passed in by the caller (the
 tools hold the ones the gateway installed). The caller has already checked
 that it may reach the target (:mod:`agentos.session_messaging.policy`).
+Refusals are raised as :mod:`agentos.session_messaging.errors`.
 """
 
 from __future__ import annotations
@@ -15,7 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from agentos.tools.types import SafeToolError, ToolAuthority
+from .errors import QueueFullError, SessionNotFoundError, SessionNotOpenError
 
 #: The provenance kind of a message another session sent.
 INTER_SESSION_KIND = "inter_session"
@@ -37,7 +41,7 @@ class SendRuntime(Protocol):
         message: str,
         provenance: dict[str, Any] | None = None,
         *,
-        authority: ToolAuthority | None = None,
+        authority: Any = None,
     ) -> TaskHandleLike: ...
 
 
@@ -76,12 +80,13 @@ async def queue_turn(
     message: str,
     *,
     source_tool: str,
-    authority: ToolAuthority | None,
+    authority: Any,
 ) -> TaskHandleLike:
     """Queue *message* as a turn on *session_key*, on the sender's authority.
 
-    The turn runs on the target session but is clipped to *authority*: never
-    more tools or elevation than the turn that asked for it.
+    The turn runs on the target session but is clipped to *authority* (the
+    sender's ``ToolAuthority``): never more tools or elevation than the turn
+    that asked for it.
     """
     return await runtime.send(
         session_key,
@@ -97,21 +102,23 @@ async def send(
     runtime: SendRuntime | None,
     session_key: str,
     message: str,
-    authority: ToolAuthority | None,
+    authority: Any,
     source_tool: str = "sessions_send",
 ) -> SendResult:
     """Send *message* to the session *session_key*.
 
     With a task runtime the message becomes a queued turn; without one it is
-    only written to the target's transcript. Raises :class:`SafeToolError`
-    when the session does not exist, has ended, or cannot take more work.
+    only written to the target's transcript. Raises
+    :class:`~agentos.session_messaging.errors.SessionNotFoundError`,
+    :class:`~agentos.session_messaging.errors.SessionNotOpenError` or
+    :class:`~agentos.session_messaging.errors.QueueFullError`.
     """
     session = await sessions.get_session(session_key)
     if session is None:
-        raise SafeToolError(f"Session not found: {session_key}")
+        raise SessionNotFoundError(f"Session not found: {session_key}")
     status = getattr(session, "status", "unknown")
     if status in TERMINAL_SESSION_STATUSES:
-        raise SafeToolError(f"Session '{session_key}' is terminated (status={status})")
+        raise SessionNotOpenError(f"Session '{session_key}' is terminated (status={status})")
     if runtime is None:
         queued = await sessions.inject_message(session_key, message, provenance=INTER_SESSION_KIND)
         return SendResult(status="delivered", session_key=session_key, queued=queued)
@@ -125,7 +132,7 @@ async def send(
         )
     except Exception as exc:
         if type(exc).__name__ == "TaskQueueFullError":
-            raise SafeToolError(
+            raise QueueFullError(
                 f"Session '{session_key}' task queue is full. "
                 "Try again after queued work completes."
             ) from exc

@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from agentos.session_messaging import policy
+from agentos.tools import session_access
 from agentos.tools.types import CallerKind, ToolContext
 
 MAIN = "agent:main:webchat:aaaa"
@@ -58,6 +59,21 @@ def _ctx(
     return ToolContext(session_key=session_key, agent_id=agent_id, caller_kind=caller_kind)
 
 
+async def _decide(
+    action: Any,
+    sessions: _Sessions,
+    ctx: ToolContext,
+    session_key: str,
+    *,
+    access: Any,
+    resolve_subagent_policy: policy.SubagentPolicyResolver | None = None,
+) -> policy.Decision:
+    """The decision for a tool context, the way the session tools ask for it."""
+    return await session_access.rules(access, resolve_subagent_policy).decide(
+        action, sessions, session_access.caller_of(ctx), session_key
+    )
+
+
 def _policy(allow_agents: list[str] | None = None) -> policy.SubagentPolicyResolver:
     async def _resolve(mgr: Any, agent_id: str) -> dict[str, Any]:
         return {} if allow_agents is None else {"allow_agents": allow_agents}
@@ -66,7 +82,7 @@ def _policy(allow_agents: list[str] | None = None) -> policy.SubagentPolicyResol
 
 
 async def test_default_settings_allow_reading_any_session() -> None:
-    decision = await policy.decide("read", _sessions(), _ctx(), WRITER, access=_access())
+    decision = await _decide("read", _sessions(), _ctx(), WRITER, access=_access())
     assert decision == policy.ALLOWED
     assert decision.reason is None
 
@@ -85,7 +101,7 @@ async def test_default_settings_allow_reading_any_session() -> None:
 async def test_visibility_bounds_what_a_session_reads(
     visibility: str, target: str, allowed: bool
 ) -> None:
-    decision = await policy.decide(
+    decision = await _decide(
         "read", _sessions(), _ctx(), target, access=_access(visibility=visibility)
     )
     assert decision.allowed is allowed
@@ -95,8 +111,8 @@ async def test_visibility_bounds_what_a_session_reads(
 
 async def test_agent_to_agent_off_refuses_another_agents_session() -> None:
     access = _access(agent_to_agent=False)
-    refused = await policy.decide("read", _sessions(), _ctx(), WRITER, access=access)
-    same_agent = await policy.decide("read", _sessions(), _ctx(), OTHER_MAIN, access=access)
+    refused = await _decide("read", _sessions(), _ctx(), WRITER, access=access)
+    same_agent = await _decide("read", _sessions(), _ctx(), OTHER_MAIN, access=access)
 
     assert refused == policy.Decision(False, "session_access.agent_to_agent is false")
     assert same_agent.allowed
@@ -104,8 +120,8 @@ async def test_agent_to_agent_off_refuses_another_agents_session() -> None:
 
 async def test_allow_pairs_is_directional() -> None:
     access = _access(allow_pairs=[["main", "writer"]])
-    forward = await policy.decide("read", _sessions(), _ctx(), WRITER, access=access)
-    backward = await policy.decide(
+    forward = await _decide("read", _sessions(), _ctx(), WRITER, access=access)
+    backward = await _decide(
         "read", _sessions(), _ctx(WRITER, agent_id="writer"), MAIN, access=access
     )
 
@@ -115,7 +131,7 @@ async def test_allow_pairs_is_directional() -> None:
 
 
 async def test_the_operators_console_is_exempt() -> None:
-    decision = await policy.decide(
+    decision = await _decide(
         "read",
         _sessions(),
         _ctx(caller_kind=CallerKind.WEB),
@@ -126,7 +142,7 @@ async def test_the_operators_console_is_exempt() -> None:
 
 
 async def test_send_is_allowed_under_the_defaults() -> None:
-    decision = await policy.decide(
+    decision = await _decide(
         "send",
         _sessions(),
         _ctx(),
@@ -138,7 +154,7 @@ async def test_send_is_allowed_under_the_defaults() -> None:
 
 
 async def test_send_is_refused_where_reading_is() -> None:
-    decision = await policy.decide(
+    decision = await _decide(
         "send",
         _sessions(),
         _ctx(),
@@ -153,7 +169,7 @@ async def test_send_is_refused_where_reading_is() -> None:
 
 
 async def test_send_to_another_agent_needs_allow_agents_when_it_is_set() -> None:
-    refused = await policy.decide(
+    refused = await _decide(
         "send",
         _sessions(),
         _ctx(),
@@ -161,7 +177,7 @@ async def test_send_to_another_agent_needs_allow_agents_when_it_is_set() -> None
         access=_access(),
         resolve_subagent_policy=_policy(["researcher"]),
     )
-    allowed = await policy.decide(
+    allowed = await _decide(
         "send",
         _sessions(),
         _ctx(),
@@ -177,10 +193,10 @@ async def test_send_to_another_agent_needs_allow_agents_when_it_is_set() -> None
 
 async def test_a_subagent_sends_only_within_its_own_tree() -> None:
     ctx = _ctx(CHILD, caller_kind=CallerKind.SUBAGENT)
-    outside = await policy.decide(
+    outside = await _decide(
         "send", _sessions(), ctx, OTHER_MAIN, access=_access(), resolve_subagent_policy=_policy()
     )
-    own = await policy.decide(
+    own = await _decide(
         "send", _sessions(), ctx, CHILD, access=_access(), resolve_subagent_policy=_policy()
     )
 
@@ -190,15 +206,29 @@ async def test_a_subagent_sends_only_within_its_own_tree() -> None:
 
 async def test_a_send_decision_needs_the_subagent_policy() -> None:
     with pytest.raises(ValueError, match="resolve_subagent_policy"):
-        await policy.decide("send", _sessions(), _ctx(), WRITER, access=_access())
+        await _decide("send", _sessions(), _ctx(), WRITER, access=_access())
 
 
 async def test_an_unknown_action_is_an_error() -> None:
     with pytest.raises(ValueError, match="unknown session action"):
-        await policy.decide(
+        await _decide(
             "control",  # type: ignore[arg-type]
             _sessions(),
             _ctx(),
             WRITER,
             access=_access(),
         )
+
+
+async def test_a_caller_need_not_be_a_tool_context() -> None:
+    """The rules take any caller described to them, e.g. one that is not a tool."""
+    rules = policy.AccessRules(
+        keys=session_access.KEYS, access=_access(visibility="tree"), resolve_subagent_policy=None
+    )
+    caller = policy.Caller(session_key=MAIN, agent_id="main")
+
+    assert (await rules.decide("read", _sessions(), caller, CHILD)).allowed
+    assert (await rules.decide("read", _sessions(), caller, OTHER_MAIN)).allowed is False
+    assert (await rules.decide("read", _sessions(), None, OTHER_MAIN)).allowed
+    operator = policy.Caller(session_key=MAIN, agent_id="main", operator=True)
+    assert (await rules.decide("read", _sessions(), operator, OTHER_MAIN)).allowed

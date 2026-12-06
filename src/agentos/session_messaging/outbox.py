@@ -1,4 +1,4 @@
-"""Durable, exactly-once delivery of a turn's result to another session.
+"""Durable delivery of a turn's result to another session, once.
 
 A turn on one session can owe another session something: a peer its reply, a
 parent its children's results. Handing that over with a bare
@@ -17,10 +17,21 @@ solves this, for every client:
 * a waiter that takes the result itself moves the row to ``claimed``. Every
   transition names the state it leaves, so of two parties racing for one row
   exactly one wins;
+* sending a pending row is itself a transition in the table: whoever sends
+  first *takes* the row (one conditional ``UPDATE`` that moves
+  ``next_attempt_at`` to when its hold lapses), so two workers, or two outbox
+  instances of one kind, never send the same row at the same time. An outcome
+  reported for an attempt that was since taken over changes nothing;
 * a failed send keeps the row ``pending`` with a backoff and the
-  :class:`OutboxWorker` retries it, giving up (``dropped``) once it is older
-  than ``max_pending_age_s``; at startup the worker drains whatever a previous
-  process left pending, and it prunes finished rows.
+  :class:`OutboxWorker` retries it, giving up (``dropped``) once the result has
+  been waiting longer than ``max_pending_age_s`` (counted from when the result
+  was written, not from when it was first expected); at startup the worker
+  takes back whatever a previous process left held or pending, and it prunes
+  finished rows.
+
+A send can still repeat: the process may die after the destination accepted
+the message and before the row says so. The destination sees the same
+``delivery_id`` both times and is expected to ignore the second.
 
 Rows belong to a ``kind`` (one per client), and an outbox instance only ever
 touches its own kind. The outbox knows nothing about what a payload means or
@@ -34,6 +45,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -52,12 +64,12 @@ DROPPED = "dropped"
 BACKOFF_S: tuple[float, ...] = (1.0, 5.0, 30.0, 60.0)
 #: A delivery still not accepted this long after it was first written is dropped.
 MAX_PENDING_AGE_S = 30 * 60
-#: How long a freshly staged delivery is left to its first sender before the
-#: worker may take it (only matters when the sending process died meanwhile:
-#: in-process the in-flight set already keeps the worker off it).
-CLAIM_LEASE_S = 5.0
-#: A hand-off still without an outcome after this long is taken over by the worker.
-IN_FLIGHT_STALE_S = 10 * 60
+#: How long one attempt at sending holds its row. An attempt still without an
+#: outcome after this long is taken over by the worker.
+ATTEMPT_LEASE_S = 10 * 60
+#: Names this process as the holder of the rows it is sending, so the process
+#: that replaces it can tell its own holds from a dead one's.
+PROCESS_OWNER = uuid.uuid4().hex
 #: Finished and never-settled rows older than this are deleted.
 RETENTION_S = 7 * 24 * 60 * 60
 #: How often the worker prunes.
@@ -93,13 +105,23 @@ class OutboxStorage(Protocol):
         now_ms: int,
         next_attempt_at: int | None = None,
         reason: str | None = None,
+        lease_owner: str | None = None,
+        staged_at: int | None = None,
     ) -> tuple[bool, dict[str, Any]]: ...
 
     async def get_turn_delivery(self, delivery_id: str) -> dict[str, Any] | None: ...
 
     async def update_turn_delivery(
-        self, delivery_id: str, *, expected_state: str | None = None, **fields: Any
+        self,
+        delivery_id: str,
+        *,
+        kind: str | None = None,
+        expected_state: str | tuple[str, ...] | None = None,
+        expected_next_attempt_at: int | None = None,
+        **fields: Any,
     ) -> bool: ...
+
+    async def release_turn_delivery_leases(self, kind: str, owner: str, now_ms: int) -> int: ...
 
     async def list_due_turn_deliveries(
         self, kind: str, now_ms: int, limit: int = 50
@@ -147,9 +169,9 @@ class DurableOutbox:
         on_dropped: DropListener | None = None,
         backoff_s: tuple[float, ...] = BACKOFF_S,
         max_pending_age_s: float = MAX_PENDING_AGE_S,
-        claim_lease_s: float = CLAIM_LEASE_S,
-        in_flight_stale_s: float = IN_FLIGHT_STALE_S,
+        attempt_lease_s: float = ATTEMPT_LEASE_S,
         retention_s: float = RETENTION_S,
+        owner: str = PROCESS_OWNER,
     ) -> None:
         if not kind:
             raise ValueError("an outbox needs a kind")
@@ -161,13 +183,13 @@ class DurableOutbox:
         self._on_dropped = on_dropped
         self._backoff_s = backoff_s
         self._max_pending_age_ms = int(max_pending_age_s * 1000)
-        self._claim_lease_ms = int(claim_lease_s * 1000)
-        self._in_flight_stale_ms = int(in_flight_stale_s * 1000)
+        self._attempt_lease_ms = max(1, int(attempt_lease_s * 1000))
         self._retention_ms = int(retention_s * 1000)
-        #: Deliveries a sender in this process is handing over right now: the
-        #: attempt's token and when it began (ms).
-        self._in_flight: dict[str, tuple[int, int]] = {}
-        self._tokens = 0
+        self._owner = owner
+        #: The attempt this instance last began on a delivery: the value it
+        #: wrote to ``next_attempt_at`` when it took the row. The table decides
+        #: who holds a row; this only lets an outcome name its attempt.
+        self._attempts: dict[str, int] = {}
 
     @property
     def kind(self) -> str:
@@ -176,42 +198,80 @@ class DurableOutbox:
     def set_drop_listener(self, listener: DropListener | None) -> None:
         self._on_dropped = listener
 
-    # ── in-flight bookkeeping ────────────────────────────────────────────────
+    # ── attempts ─────────────────────────────────────────────────────────────
 
-    def _enter(self, delivery_id: str) -> None:
-        self._tokens += 1
-        self._in_flight[delivery_id] = (self._tokens, self._clock())
+    def _hold_until(self, row: dict[str, Any] | None, now: int) -> int:
+        """When a hold taken now lapses; never the value the row already has.
 
-    def _token(self, delivery_id: str) -> int | None:
-        entry = self._in_flight.get(delivery_id)
-        return entry[0] if entry is not None else None
+        Taking a row is conditional on ``next_attempt_at`` still being what the
+        taker read, so the new value must differ from it.
+        """
 
-    def _leave(self, delivery_id: str, token: int | None) -> None:
-        """End an attempt; a stale one taken over meanwhile leaves the new one be."""
+        until = now + self._attempt_lease_ms
+        if row is not None and until <= int(row.get("next_attempt_at") or 0):
+            until = int(row["next_attempt_at"]) + 1
+        return until
 
-        entry = self._in_flight.get(delivery_id)
-        if entry is not None and (token is None or entry[0] == token):
-            del self._in_flight[delivery_id]
+    async def take(self, row: dict[str, Any]) -> bool:
+        """Take the pending *row* (from :meth:`due`) for one attempt at sending.
 
-    def begin(self, delivery_id: str) -> None:
-        """Mark a delivery as being handed over by this process (the worker's retry)."""
+        ``True`` for exactly one taker: the row must still be pending and not
+        taken, rescheduled or settled since it was read.
+        """
 
-        self._enter(delivery_id)
+        delivery_id = row["delivery_id"]
+        now = self._clock()
+        until = self._hold_until(row, now)
+        taken = await self._storage.update_turn_delivery(
+            delivery_id,
+            kind=self._kind,
+            expected_state=PENDING,
+            expected_next_attempt_at=int(row.get("next_attempt_at") or 0),
+            next_attempt_at=until,
+            lease_owner=self._owner,
+            updated_at=now,
+        )
+        if taken:
+            self._attempts[delivery_id] = until
+        return taken
 
-    def release(self, delivery_id: str) -> None:
-        """Undo :meth:`begin` for a hand-off that never started."""
+    async def release(self, delivery_id: str) -> None:
+        """Give back a row taken for an attempt that never started: due again now."""
 
-        self._leave(delivery_id, self._token(delivery_id))
+        attempt = self._attempts.pop(delivery_id, None)
+        if attempt is None:
+            return
+        now = self._clock()
+        await self._storage.update_turn_delivery(
+            delivery_id,
+            kind=self._kind,
+            expected_state=PENDING,
+            expected_next_attempt_at=attempt,
+            next_attempt_at=min(now, attempt - 1),
+            lease_owner=None,
+            updated_at=now,
+        )
+
+    async def recover(self) -> int:
+        """Take back rows a previous process was still holding; how many."""
+
+        released = await self._storage.release_turn_delivery_leases(
+            self._kind, self._owner, self._clock()
+        )
+        if released:
+            log.info("turn_outbox.recovered_held_rows", kind=self._kind, rows=released)
+        return released
 
     def reporter(self, delivery_id: str) -> Report:
         """A once-only callback recording the outcome of the current attempt.
 
         The outcome may arrive long after the hand-off returned (the sender
         waits for the destination's own turn to release); whichever call comes
-        first counts, and it only ends the attempt it belongs to.
+        first counts. A failure reported for an attempt that was taken over
+        since leaves the newer attempt alone.
         """
 
-        token = self._token(delivery_id)
+        attempt = self._attempts.get(delivery_id)
         reported = False
 
         async def _report(error: BaseException | None) -> None:
@@ -220,9 +280,9 @@ class DurableOutbox:
                 return
             reported = True
             if error is None:
-                await self.delivered(delivery_id, token=token)
+                await self.delivered(delivery_id, attempt=attempt)
             else:
-                await self.failed(delivery_id, str(error) or type(error).__name__, token=token)
+                await self.failed(delivery_id, str(error) or type(error).__name__, attempt=attempt)
 
         return _report
 
@@ -280,20 +340,29 @@ class DurableOutbox:
         """
 
         now = self._clock()
-        lease = now + self._claim_lease_ms
-        created, row = await self._put(delivery, state=PENDING, next_attempt_at=lease)
+        until = self._hold_until(None, now)
+        created, row = await self._put(
+            delivery,
+            state=PENDING,
+            next_attempt_at=until,
+            lease_owner=self._owner,
+            staged_at=now,
+        )
         if not created and row.get("state") == AWAITING:
             created = await self._storage.update_turn_delivery(
                 delivery.delivery_id,
+                kind=self._kind,
                 expected_state=AWAITING,
                 state=PENDING,
                 payload=delivery.payload,
                 attempts=0,
-                next_attempt_at=lease,
+                next_attempt_at=until,
+                lease_owner=self._owner,
+                staged_at=now,
                 updated_at=now,
             )
         if created:
-            self._enter(delivery.delivery_id)
+            self._attempts[delivery.delivery_id] = until
         else:
             log.info(
                 "turn_outbox.already_recorded",
@@ -313,68 +382,75 @@ class DurableOutbox:
         fields: dict[str, Any] = {"state": CLAIMED, "updated_at": self._clock()}
         if payload is not None:
             fields["payload"] = payload
-        if await self.get(delivery_id) is None:
-            return False
         return await self._storage.update_turn_delivery(
-            delivery_id, expected_state=AWAITING, **fields
+            delivery_id, kind=self._kind, expected_state=AWAITING, **fields
         )
 
     async def drop(self, delivery: Delivery | str, *, reason: str) -> bool:
         """Record that this delivery must not happen; ``True`` when that took effect.
 
-        An ``awaiting`` or ``pending`` row is dropped; a delivery never
-        recorded is created ``dropped`` when the caller passes the whole
-        :class:`Delivery`, so a result arriving later is not sent after all.
+        An ``awaiting`` or ``pending`` row is dropped, in one step whichever of
+        the two it is in by then; a delivery never recorded is created
+        ``dropped`` when the caller passes the whole :class:`Delivery`, so a
+        result arriving later is not sent after all. ``False`` means the
+        delivery was already claimed, delivered or dropped (or, for a bare id,
+        never recorded).
         """
 
-        delivery_id = delivery if isinstance(delivery, str) else delivery.delivery_id
-        row = await self.get(delivery_id)
-        if row is None:
-            if isinstance(delivery, str):
-                return False
+        if isinstance(delivery, str):
+            delivery_id = delivery
+        else:
+            delivery_id = delivery.delivery_id
             created, _row = await self._put(delivery, state=DROPPED, reason=reason)
-            return created
-        state = row.get("state")
-        if state not in (AWAITING, PENDING):
-            return False
+            if created:
+                return True
         dropped = await self._storage.update_turn_delivery(
             delivery_id,
-            expected_state=state,
+            kind=self._kind,
+            expected_state=(AWAITING, PENDING),
             state=DROPPED,
             reason=reason,
+            lease_owner=None,
             updated_at=self._clock(),
         )
         if dropped:
-            self._in_flight.pop(delivery_id, None)
+            self._attempts.pop(delivery_id, None)
         return dropped
 
-    async def delivered(self, delivery_id: str, *, token: int | None = None) -> None:
+    async def delivered(self, delivery_id: str, *, attempt: int | None = None) -> None:
+        # A row dropped meanwhile stays dropped. Whichever attempt the
+        # destination accepted, the delivery is done.
+        await self._storage.update_turn_delivery(
+            delivery_id,
+            kind=self._kind,
+            expected_state=PENDING,
+            state=DELIVERED,
+            lease_owner=None,
+            updated_at=self._clock(),
+        )
+        self._forget(delivery_id, attempt)
+
+    async def failed(self, delivery_id: str, error: str, *, attempt: int | None = None) -> None:
+        """Schedule a retry with backoff, or drop the delivery once it is too old.
+
+        With *attempt*, only while that attempt still holds the row.
+        """
+
         try:
-            # A row dropped meanwhile stays dropped.
-            await self._storage.update_turn_delivery(
-                delivery_id,
-                expected_state=PENDING,
-                state=DELIVERED,
-                updated_at=self._clock(),
-            )
+            await self._record_failure(delivery_id, error, attempt)
         finally:
-            # Only once the row is written: until then the worker must not
-            # take it for a retry. Should the write fail, the retry repeats
-            # the send under the same idempotency key.
-            self._leave(delivery_id, token)
+            self._forget(delivery_id, attempt)
 
-    async def failed(self, delivery_id: str, error: str, *, token: int | None = None) -> None:
-        """Schedule a retry with backoff, or drop the delivery once it is too old."""
+    def _forget(self, delivery_id: str, attempt: int | None) -> None:
+        if attempt is None or self._attempts.get(delivery_id) == attempt:
+            self._attempts.pop(delivery_id, None)
 
-        try:
-            await self._record_failure(delivery_id, error)
-        finally:
-            self._leave(delivery_id, token)
-
-    async def _record_failure(self, delivery_id: str, error: str) -> None:
+    async def _record_failure(self, delivery_id: str, error: str, attempt: int | None) -> None:
         row = await self.get(delivery_id)
         if row is None or row.get("state") != PENDING:
             return
+        if attempt is not None and int(row.get("next_attempt_at") or 0) != attempt:
+            return  # taken over since: the newer attempt decides
         now = self._clock()
         attempts = int(row.get("attempts") or 0) + 1
         if self._too_old(row, now):
@@ -391,15 +467,21 @@ class DurableOutbox:
         )
         await self._storage.update_turn_delivery(
             delivery_id,
+            kind=self._kind,
             expected_state=PENDING,
+            expected_next_attempt_at=int(row.get("next_attempt_at") or 0),
             attempts=attempts,
             next_attempt_at=now + int(delay_s * 1000),
+            lease_owner=None,
             last_error=error[:500],
             updated_at=now,
         )
 
     def _too_old(self, row: dict[str, Any], now: int) -> bool:
-        return now - int(row.get("created_at") or now) >= self._max_pending_age_ms
+        # From when the result was written: a delivery may be expected long
+        # before its result exists, and that wait is not the destination's.
+        since = row.get("staged_at") or row.get("created_at") or now
+        return now - int(since) >= self._max_pending_age_ms
 
     async def _give_up(self, row: dict[str, Any], *, attempts: int, error: str | None) -> None:
         delivery_id = row["delivery_id"]
@@ -419,7 +501,7 @@ class DurableOutbox:
         if error:
             fields["last_error"] = error[:500]
         dropped = await self._storage.update_turn_delivery(
-            delivery_id, expected_state=PENDING, **fields
+            delivery_id, kind=self._kind, expected_state=PENDING, **fields
         )
         if dropped and self._on_dropped is not None:
             try:
@@ -432,7 +514,7 @@ class DurableOutbox:
 
         if not self._too_old(row, self._clock()):
             return False
-        self._in_flight.pop(row["delivery_id"], None)
+        self._attempts.pop(row["delivery_id"], None)
         await self._give_up(
             row,
             attempts=int(row.get("attempts") or 0),
@@ -441,27 +523,16 @@ class DurableOutbox:
         return True
 
     async def due(self, limit: int = 50) -> list[dict[str, Any]]:
-        """Pending rows to hand off now: due, and not being delivered right now.
+        """Pending rows that may be sent now, oldest first.
 
-        A hand-off in flight for longer than the stale limit no longer keeps
-        the worker off its row.
+        A row someone is sending is not due until that hold lapses, so the
+        rows held never crowd the ones that can be sent out of the page.
+        :meth:`take` one before sending it.
         """
 
-        now = self._clock()
-        rows = await self._storage.list_due_turn_deliveries(self._kind, now, limit=limit)
-        due: list[dict[str, Any]] = []
-        for row in rows:
-            entry = self._in_flight.get(row["delivery_id"])
-            if entry is not None and now - entry[1] < self._in_flight_stale_ms:
-                continue
-            if entry is not None:
-                log.warning(
-                    "turn_outbox.in_flight_stale",
-                    kind=self._kind,
-                    delivery_id=row["delivery_id"],
-                )
-            due.append(row)
-        return due
+        return list(
+            await self._storage.list_due_turn_deliveries(self._kind, self._clock(), limit=limit)
+        )
 
     async def prune(self) -> int:
         """Delete finished and never-settled rows past the retention time."""
@@ -480,6 +551,8 @@ class DurableOutbox:
         state: str,
         next_attempt_at: int | None = None,
         reason: str | None = None,
+        lease_owner: str | None = None,
+        staged_at: int | None = None,
     ) -> tuple[bool, dict[str, Any]]:
         created, row = await self._storage.put_turn_delivery(
             delivery_id=delivery.delivery_id,
@@ -494,6 +567,8 @@ class DurableOutbox:
             now_ms=self._clock(),
             next_attempt_at=next_attempt_at,
             reason=reason,
+            lease_owner=lease_owner,
+            staged_at=staged_at,
         )
         if row.get("kind") != self._kind:
             # The id belongs to another client's delivery: never touch it.
@@ -546,12 +621,11 @@ class OutboxWorker:
         for row in await self._outbox.due():
             if self._stopping.is_set():
                 break
-            if not await self._outbox.still_pending(row):
-                continue  # dropped or delivered since the pass began
             if await self._outbox.expire(row):
                 continue
+            if not await self._outbox.take(row):
+                continue  # settled, or taken by another sender, since the pass began
             delivery_id = row["delivery_id"]
-            self._outbox.begin(delivery_id)
             report = self._outbox.reporter(delivery_id)
             try:
                 await self._deliver(row, report)
@@ -559,7 +633,7 @@ class OutboxWorker:
                 await report(exc)
                 continue
             except BaseException:
-                self._outbox.release(delivery_id)
+                await self._outbox.release(delivery_id)
                 raise
             handed_off += 1
         return handed_off
@@ -573,6 +647,10 @@ class OutboxWorker:
     async def _run(self) -> None:
         loop = asyncio.get_running_loop()
         next_prune = loop.time()
+        try:
+            await self._outbox.recover()
+        except Exception:  # noqa: BLE001 - held rows come due when their hold lapses
+            log.warning("turn_outbox.recover_failed", kind=self._outbox.kind, exc_info=True)
         while not self._stopping.is_set():
             if loop.time() >= next_prune:
                 next_prune = loop.time() + self._prune_interval_s

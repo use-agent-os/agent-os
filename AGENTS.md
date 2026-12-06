@@ -230,7 +230,7 @@ shared **engine** loop, which calls the **router** to pick a model and executes
 | `scheduler/` | Cron / scheduled agent work. |
 | `search/` | Built-in web search + content extraction. |
 | `session/`, `persistence/` | Session state and SQLite/SQLModel storage (migrations under top-level `migrations/`). |
-| `session_messaging/` | One session reaching another: who may (`policy`), how a message joins a busy session (`queue_modes`), sending (`service`), and the durable outbox of results owed to another session (`outbox`). Never imports `gateway`. |
+| `session_messaging/` | One session reaching another: who may (`policy`), how a message joins a busy session (`queue_modes`), sending (`service`), and the durable outbox of results owed to another session (`outbox`). A leaf: imports nothing else from `agentos` (the tools' adapter is `tools/session_access.py`). |
 | `safety/`, `identity/`, `health/`, `observability/` | Guardrails, identity, health checks, structured logging/metrics. |
 
 Docs live in `docs/` (`docs/README.md` is the index); helper scripts in `scripts/`.

@@ -5,10 +5,11 @@
   of ``awaiting``: the sender (``stage``) or the waiter (``claim``).
 * A failed send is retried with backoff and dropped once too old; a row
   dropped meanwhile is never delivered.
-* The worker drains what a previous process left pending, keeps off a
-  hand-off in flight, and takes over one that is stuck.
-* Rows of another kind are never touched; rows go with their sessions and are
-  pruned once old.
+* Sending is a transition in the table: one sender takes a row at a time,
+  across outbox instances; the worker takes back what a previous process left
+  held, and takes over an attempt that is stuck.
+* Rows of another kind are never touched; rows go with the session they are
+  owed to and are pruned once old.
 """
 
 from __future__ import annotations
@@ -21,14 +22,13 @@ import pytest
 
 from agentos.session.storage import SessionStorage
 from agentos.session_messaging.outbox import (
+    ATTEMPT_LEASE_S,
     AWAITING,
     BACKOFF_S,
-    CLAIM_LEASE_S,
     CLAIMED,
     DELIVERED,
     DELIVERY_TIMEOUT_REASON,
     DROPPED,
-    IN_FLIGHT_STALE_S,
     MAX_PENDING_AGE_S,
     PENDING,
     RETENTION_S,
@@ -211,7 +211,6 @@ async def test_drop_can_record_a_delivery_that_never_existed(outbox: DurableOutb
 
 async def test_a_failed_send_is_retried_with_backoff(outbox: DurableOutbox, clock: _Clock) -> None:
     await outbox.stage(_delivery(text="x"))
-    clock.advance(CLAIM_LEASE_S)
 
     for attempt, delay in enumerate(BACKOFF_S + (BACKOFF_S[-1],), start=1):
         await outbox.failed("d1", f"boom {attempt}")
@@ -267,25 +266,84 @@ async def test_the_first_sender_holds_a_lease_the_worker_respects(
 ) -> None:
     await outbox.stage(_delivery(text="x"))
 
-    # Not due before the lease runs out, and in flight in this process after.
+    # Held while the first attempt is out, in the table and so for everyone.
     assert await outbox.due() == []
-    clock.advance(CLAIM_LEASE_S)
+    clock.advance(ATTEMPT_LEASE_S - 1)
     assert await outbox.due() == []
+    row = await outbox.get("d1")
+    assert row is not None and row["lease_owner"] and row["staged_at"]
 
     # A hand-off stuck for too long is taken over.
-    clock.advance(IN_FLIGHT_STALE_S)
+    clock.advance(1)
     assert [r["delivery_id"] for r in await outbox.due()] == ["d1"]
 
 
-async def test_a_previous_process_leftover_is_due_after_the_lease(
+async def test_a_row_a_dead_process_was_sending_is_taken_back_at_once(
     storage: SessionStorage, clock: _Clock
 ) -> None:
-    await DurableOutbox(storage, KIND, clock=clock).stage(_delivery(text="x"))
-    restarted = DurableOutbox(storage, KIND, clock=clock)
+    await DurableOutbox(storage, KIND, clock=clock, owner="old").stage(_delivery(text="x"))
+    restarted = DurableOutbox(storage, KIND, clock=clock, owner="new")
 
     assert await restarted.due() == []
-    clock.advance(CLAIM_LEASE_S)
+    assert await restarted.recover() == 1
     assert [r["delivery_id"] for r in await restarted.due()] == ["d1"]
+
+
+async def test_recover_leaves_this_process_own_sends_alone(
+    storage: SessionStorage, clock: _Clock
+) -> None:
+    first = DurableOutbox(storage, KIND, clock=clock)
+    second = DurableOutbox(storage, KIND, clock=clock)
+    await first.stage(_delivery(text="x"))
+
+    assert await second.recover() == 0
+    assert await second.due() == []
+    clock.advance(ATTEMPT_LEASE_S)
+    assert [r["delivery_id"] for r in await second.due()] == ["d1"]
+
+
+async def test_only_one_of_two_outboxes_takes_a_due_row(
+    storage: SessionStorage, clock: _Clock
+) -> None:
+    first = DurableOutbox(storage, KIND, clock=clock)
+    second = DurableOutbox(storage, KIND, clock=clock)
+    await first.stage(_delivery(text="x"))
+    await first.failed("d1", "boom")
+    clock.advance(BACKOFF_S[0])
+    [seen_by_first] = await first.due()
+    [seen_by_second] = await second.due()
+
+    taken = await asyncio.gather(first.take(seen_by_first), second.take(seen_by_second))
+
+    assert sorted(taken) == [False, True]
+    assert await first.due() == [] and await second.due() == []
+
+
+async def test_two_workers_send_a_due_row_once(storage: SessionStorage, clock: _Clock) -> None:
+    await DurableOutbox(storage, KIND, clock=clock, owner="old").stage(_delivery(text="x"))
+    senders = [_Sender(), _Sender()]
+    workers = []
+    for sender in senders:
+        outbox = DurableOutbox(storage, KIND, clock=clock, owner="new")
+        await outbox.recover()
+        workers.append(OutboxWorker(outbox, sender))
+
+    handed = await asyncio.gather(*(worker.run_once() for worker in workers))
+
+    assert sorted(handed) == [0, 1]
+    assert sorted(sender.sent for sender in senders) == [[], ["d1"]]
+
+
+async def test_held_rows_do_not_crowd_due_ones_out(storage: SessionStorage, clock: _Clock) -> None:
+    outbox = DurableOutbox(storage, KIND, clock=clock)
+    for index in range(60):
+        await outbox.stage(_delivery(f"held-{index:02d}", text="x"))
+    other = DurableOutbox(storage, KIND, clock=clock)
+    await other.stage(_delivery("late", text="x"))
+    await other.failed("late", "boom")
+    clock.advance(BACKOFF_S[0])
+
+    assert [r["delivery_id"] for r in await outbox.due(limit=50)] == ["late"]
 
 
 async def test_reporter_records_only_the_first_outcome(
@@ -308,16 +366,18 @@ async def test_a_stale_reporter_does_not_end_the_takeover_attempt(
 ) -> None:
     await outbox.stage(_delivery(text="x"))
     stale = outbox.reporter("d1")
-    clock.advance(CLAIM_LEASE_S + IN_FLIGHT_STALE_S)
-    assert [r["delivery_id"] for r in await outbox.due()] == ["d1"]
+    clock.advance(ATTEMPT_LEASE_S)
+    [row] = await outbox.due()
 
     # The worker takes it over; the first attempt then reports a failure.
-    outbox.begin("d1")
+    assert await outbox.take(row)
     await stale(RuntimeError("first attempt failed late"))
 
     # The takeover is still in flight: the row is not handed out a third time.
     clock.advance(BACKOFF_S[0])
     assert await outbox.due() == []
+    current = await outbox.get("d1")
+    assert current is not None and current["attempts"] == 0
 
 
 class _Sender:
@@ -339,12 +399,12 @@ class _Sender:
 async def test_worker_drains_what_a_previous_process_left(
     storage: SessionStorage, clock: _Clock
 ) -> None:
-    previous = DurableOutbox(storage, KIND, clock=clock)
+    previous = DurableOutbox(storage, KIND, clock=clock, owner="old")
     await previous.stage(_delivery("a", text="1"))
     await previous.stage(_delivery("b", text="2"))
-    clock.advance(CLAIM_LEASE_S)
 
-    outbox = DurableOutbox(storage, KIND, clock=clock)
+    outbox = DurableOutbox(storage, KIND, clock=clock, owner="new")
+    await outbox.recover()
     sender = _Sender()
     assert await OutboxWorker(outbox, sender).run_once() == 2
 
@@ -357,9 +417,9 @@ async def test_worker_drains_what_a_previous_process_left(
 async def test_worker_retries_a_failed_send_and_then_delivers(
     storage: SessionStorage, clock: _Clock
 ) -> None:
-    await DurableOutbox(storage, KIND, clock=clock).stage(_delivery(text="x"))
-    clock.advance(CLAIM_LEASE_S)
-    outbox = DurableOutbox(storage, KIND, clock=clock)
+    await DurableOutbox(storage, KIND, clock=clock, owner="old").stage(_delivery(text="x"))
+    outbox = DurableOutbox(storage, KIND, clock=clock, owner="new")
+    await outbox.recover()
     sender = _Sender()
     worker = OutboxWorker(outbox, sender)
 
@@ -378,9 +438,9 @@ async def test_worker_retries_a_failed_send_and_then_delivers(
 async def test_worker_records_a_refused_hand_off_as_a_failure(
     storage: SessionStorage, clock: _Clock
 ) -> None:
-    await DurableOutbox(storage, KIND, clock=clock).stage(_delivery(text="x"))
-    clock.advance(CLAIM_LEASE_S)
-    outbox = DurableOutbox(storage, KIND, clock=clock)
+    await DurableOutbox(storage, KIND, clock=clock, owner="old").stage(_delivery(text="x"))
+    outbox = DurableOutbox(storage, KIND, clock=clock, owner="new")
+    await outbox.recover()
     sender = _Sender()
     sender.raise_for.add("d1")
 
@@ -408,9 +468,9 @@ async def test_worker_drops_an_over_age_row_without_sending_it(
 
 
 async def test_worker_start_and_stop(storage: SessionStorage) -> None:
-    outbox = DurableOutbox(storage, KIND, claim_lease_s=0.0)
+    outbox = DurableOutbox(storage, KIND)
     await outbox.stage(_delivery(text="x"))
-    outbox.release("d1")  # as if the first sender's process had died
+    await outbox.release("d1")  # the first hand-off never started
     sender = _Sender()
     worker = OutboxWorker(outbox, sender, interval_s=0.01)
 
@@ -432,7 +492,7 @@ async def test_an_outbox_only_sees_its_own_kind(storage: SessionStorage, clock: 
     other = DurableOutbox(storage, "other_kind", clock=clock)
     await other.stage(_delivery("theirs", text="x"))
     await other.expect(_delivery("theirs-awaiting"))
-    clock.advance(CLAIM_LEASE_S)
+    clock.advance(ATTEMPT_LEASE_S)
 
     assert await mine.get("theirs") is None
     assert await mine.due() == []
@@ -482,7 +542,9 @@ async def test_finished_rows_are_pruned_after_the_retention(
     assert await _state(outbox, "live") == PENDING
 
 
-async def test_rows_go_with_either_session(storage: SessionStorage, clock: _Clock) -> None:
+async def test_rows_go_with_the_session_they_are_owed_to(
+    storage: SessionStorage, clock: _Clock
+) -> None:
     outbox = DurableOutbox(storage, KIND, clock=clock)
     await outbox.expect(_delivery("from-source"))
     await outbox.expect(
@@ -498,7 +560,8 @@ async def test_rows_go_with_either_session(storage: SessionStorage, clock: _Cloc
 
     await storage.delete_session(SOURCE)
 
-    assert await outbox.get("from-source") is None
+    # What the deleted session was still to hand over stays for its destination.
+    assert await outbox.get("from-source") is not None
     assert await outbox.get("to-source") is None
     assert await outbox.get("unrelated") is not None
 
@@ -512,4 +575,133 @@ def test_an_outbox_needs_a_kind_and_a_backoff(storage: SessionStorage) -> None:
 
 async def test_storage_refuses_unknown_fields(storage: SessionStorage) -> None:
     with pytest.raises(ValueError, match="unknown turn_deliveries fields"):
-        await storage.update_turn_delivery("d1", kind="other")
+        await storage.update_turn_delivery("d1", bogus="other")
+
+
+async def test_the_age_limit_counts_from_when_the_result_was_written(
+    outbox: DurableOutbox, clock: _Clock
+) -> None:
+    """A delivery expected long before its result exists is not old when it is staged."""
+    await outbox.expect(_delivery())
+    clock.advance(MAX_PENDING_AGE_S * 2)  # the source turn ran for an hour
+    assert await outbox.stage(_delivery(text="x"))
+
+    await outbox.failed("d1", "boom")
+    assert await _state(outbox) == PENDING
+
+    clock.advance(BACKOFF_S[0])
+    [row] = await outbox.due()
+    assert await outbox.expire(row) is False
+
+    clock.advance(MAX_PENDING_AGE_S)
+    [row] = await outbox.due()
+    assert await outbox.expire(row) is True
+    assert await _state(outbox) == DROPPED
+
+
+async def test_drop_takes_a_row_that_was_staged_since_it_was_read(
+    storage: SessionStorage, clock: _Clock
+) -> None:
+    """``drop`` is one step: it does not lose to a ``stage`` between a read and a write."""
+    outbox = DurableOutbox(storage, KIND, clock=clock)
+    await outbox.expect(_delivery())
+    real_update = storage.update_turn_delivery
+    staged = False
+
+    async def _stage_first(delivery_id: str, **kwargs: Any) -> bool:
+        nonlocal staged
+        if not staged and kwargs.get("state") == DROPPED:
+            staged = True
+            await real_update(delivery_id, expected_state=AWAITING, state=PENDING)
+        return await real_update(delivery_id, **kwargs)
+
+    storage.update_turn_delivery = _stage_first  # type: ignore[method-assign]
+
+    assert await outbox.drop("d1", reason="cancelled") is True
+    assert await _state(outbox) == DROPPED
+
+
+async def test_drop_of_a_delivery_recorded_meanwhile_still_drops_it(
+    outbox: DurableOutbox,
+) -> None:
+    await outbox.expect(_delivery())
+
+    assert await outbox.drop(_delivery(), reason="cancelled") is True
+    assert await _state(outbox) == DROPPED
+    assert await outbox.drop(_delivery(), reason="again") is False
+
+
+async def test_deleting_the_source_session_keeps_what_it_still_owes(
+    storage: SessionStorage, outbox: DurableOutbox
+) -> None:
+    await outbox.stage(_delivery("owed", text="x"))
+    await outbox.expect(_delivery("expected"))
+    await outbox.stage(_delivery("done", text="x"))
+    await outbox.delivered("done")
+
+    await storage.delete_session(SOURCE)
+
+    assert await _state(outbox, "owed") == PENDING
+    assert await _state(outbox, "expected") == AWAITING
+    assert await outbox.get("done") is None
+
+
+async def test_deleting_the_destination_session_takes_its_deliveries(
+    storage: SessionStorage, outbox: DurableOutbox
+) -> None:
+    await outbox.stage(_delivery("owed", text="x"))
+
+    await storage.delete_session(DEST)
+
+    assert await outbox.get("owed") is None
+
+
+async def test_a_transition_never_touches_another_kinds_row(
+    storage: SessionStorage, clock: _Clock
+) -> None:
+    mine = DurableOutbox(storage, KIND, clock=clock)
+    other = DurableOutbox(storage, "other_kind", clock=clock)
+    await other.expect(_delivery("theirs"))
+
+    assert await mine.claim("theirs") is False
+    assert await mine.drop("theirs", reason="x") is False
+    await mine.delivered("theirs")
+    await mine.failed("theirs", "boom")
+
+    row = await other.get("theirs")
+    assert row is not None and row["state"] == AWAITING and row["attempts"] == 0
+
+
+def _ddl(sql: str) -> str:
+    return " ".join(sql.split())
+
+
+def test_the_migration_and_storage_create_the_same_table() -> None:
+    """``V023`` and ``SessionStorage.connect`` must not drift apart."""
+    import importlib.util
+    from pathlib import Path
+    from unittest.mock import patch
+
+    from agentos.session import storage as storage_module
+
+    path = Path(__file__).parents[2] / "migrations" / "V023__turn_deliveries.py"
+    spec = importlib.util.spec_from_file_location("v023_turn_deliveries", path)
+    assert spec is not None and spec.loader is not None
+    migration = importlib.util.module_from_spec(spec)
+    with patch("yoyo.step", lambda *args, **kwargs: None):
+        spec.loader.exec_module(migration)
+
+    assert _ddl(migration.CREATE_TABLE) == _ddl(storage_module._CREATE_TURN_DELIVERIES)
+    assert {
+        _ddl(migration.CREATE_INDEX_DUE),
+        _ddl(migration.CREATE_INDEX_SOURCE),
+        _ddl(migration.CREATE_INDEX_DEST),
+    } == {
+        _ddl(storage_module._CREATE_IDX_TURN_DELIVERIES_DUE),
+        _ddl(storage_module._CREATE_IDX_TURN_DELIVERIES_SOURCE),
+        _ddl(storage_module._CREATE_IDX_TURN_DELIVERIES_DEST),
+    }
+    columns = {
+        line.split()[0] for line in migration.CREATE_TABLE.splitlines() if line.startswith("    ")
+    }
+    assert columns == set(storage_module._TURN_DELIVERY_COLUMNS)

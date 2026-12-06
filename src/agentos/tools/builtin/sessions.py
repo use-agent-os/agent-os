@@ -24,15 +24,19 @@ from agentos.session.keys import (
     parse_agent_id,
 )
 from agentos.session.naming import normalize_session_name
+from agentos.session_messaging import errors as messaging_errors
 from agentos.session_messaging import policy as messaging_policy
 from agentos.session_messaging import service as messaging_service
 from agentos.tools import output_schema as output_schema_mod
 from agentos.tools.authority import (
+    api_restricted,
     authority_from_context,
     operator_caller,
 )
 from agentos.tools.policy_runtime import private_memory_read_tools_blocked
 from agentos.tools.registry import tool
+from agentos.tools.session_access import caller_of
+from agentos.tools.session_access import rules as _access_rules
 from agentos.tools.types import (
     CallerKind,
     SafeToolError,
@@ -208,10 +212,19 @@ def _session_access() -> Any:
 # The rules themselves live in ``agentos.session_messaging.policy``; these
 # names are what the session tools and their callers have always used.
 _access_is_default = messaging_policy.access_is_default
-_api_turn = messaging_policy.api_turn
-_visibility = messaging_policy.visibility
-_pair_denial = messaging_policy.pair_denial
-_caller_agent_id = messaging_policy.caller_agent_id
+_row_field = messaging_policy.row_field
+
+
+def _visibility(ctx: ToolContext | None, access: Any) -> str:
+    return _access_rules(access).visibility(caller_of(ctx))
+
+
+def _pair_denial(access: Any, caller_agent_id: str, target_agent_id: str) -> str | None:
+    return _access_rules(access).pair_denial(caller_agent_id, target_agent_id)
+
+
+def _caller_agent_id(ctx: ToolContext) -> str:
+    return normalize_agent_id(ctx.agent_id or parse_agent_id(ctx.session_key or ""))
 
 
 async def _agent_not_found(mgr: Any, ctx: ToolContext | None, agent_id: str) -> str:
@@ -242,9 +255,6 @@ async def _agent_not_found(mgr: Any, ctx: ToolContext | None, agent_id: str) -> 
     return message
 
 
-_session_agent_id = messaging_policy.session_agent_id
-
-
 async def _session_visibility_denial(
     mgr: Any,
     ctx: ToolContext | None,
@@ -260,11 +270,10 @@ async def _session_visibility_denial(
     *access* is the ``[session_access]`` section to apply, the gateway's by
     default.
     """
-    return await messaging_policy.session_visibility_denial(
+    return await _access_rules(_session_access() if access is None else access).visibility_denial(
         mgr,
-        ctx,
+        caller_of(ctx),
         session_key,
-        access=_session_access() if access is None else access,
         child_answer=child_answer,
         legacy_parent=legacy_parent,
     )
@@ -297,7 +306,7 @@ async def session_access_denial(
         return None
     if access is None:
         access = _session_access()
-    if _access_is_default(access) and not _api_turn(ctx):
+    if _access_is_default(access) and not api_restricted(ctx):
         return None
     if mgr is None:
         try:
@@ -333,20 +342,29 @@ async def _check_cross_agent(
     See :func:`agentos.session_messaging.policy.check_cross_agent`, applied
     with the gateway's ``[session_access]`` and subagent policy.
     """
-    await messaging_policy.check_cross_agent(
-        mgr,
-        ctx,
-        access=_session_access(),
-        resolve_subagent_policy=_subagent_policy_resolver,
-        caller_agent_id=caller_agent_id,
-        target_agent_id=target_agent_id,
-        verb=verb,
-        check_pairs=check_pairs,
+    try:
+        await _access_rules(_session_access(), _subagent_policy_resolver).check_cross_agent(
+            mgr,
+            caller_of(ctx),
+            caller_agent_id=caller_agent_id,
+            target_agent_id=target_agent_id,
+            verb=verb,
+            check_pairs=check_pairs,
+        )
+    except messaging_errors.AccessDeniedError as exc:
+        raise ToolError(str(exc)) from exc
+
+
+async def _session_in_caller_scope(
+    mgr: Any, ctx: ToolContext | None, session_key: str, *, legacy_parent: bool = True
+) -> bool:
+    """Whether *session_key* is the caller's own session or one it spawned.
+
+    See :meth:`agentos.session_messaging.policy.AccessRules.in_caller_scope`.
+    """
+    return await _access_rules(_session_access()).in_caller_scope(
+        mgr, caller_of(ctx), session_key, legacy_parent=legacy_parent
     )
-
-
-_row_field = messaging_policy.row_field
-_session_in_caller_scope = messaging_policy.session_in_caller_scope
 
 
 async def _count_active_children(mgr: object, parent_session_key: str) -> int:
@@ -513,6 +531,8 @@ async def sessions_send(session_key: str, message: str, mode: str | None = None)
         return json.dumps(
             {"status": "delivered", "session_key": result.session_key, "queued": result.queued}
         )
+    except messaging_errors.SessionMessagingError as exc:
+        raise SafeToolError(str(exc)) from exc
     except SafeToolError:
         raise
     except ToolError:
@@ -529,13 +549,12 @@ async def _check_send_authority(ctx: ToolContext | None, session_key: str) -> No
         mgr = _get_session_manager()
     except ToolError:
         return
-    await messaging_policy.check_send_authority(
-        mgr,
-        ctx,
-        session_key,
-        access=_session_access(),
-        resolve_subagent_policy=_subagent_policy_resolver,
-    )
+    try:
+        await _access_rules(_session_access(), _subagent_policy_resolver).check_send_authority(
+            mgr, caller_of(ctx), session_key
+        )
+    except messaging_errors.AccessDeniedError as exc:
+        raise SafeToolError(str(exc)) from exc
 
 
 def waits_for_children_inline(ctx: ToolContext | None) -> bool:
@@ -1077,7 +1096,7 @@ def _session_access_applies(ctx: ToolContext | None) -> bool:
     """Whether ``[session_access]`` narrows what this caller's tools see."""
     if ctx is None or operator_caller(ctx):
         return False
-    return _api_turn(ctx) or not _access_is_default(_session_access())
+    return api_restricted(ctx) or not _access_is_default(_session_access())
 
 
 async def _visible_session_rows(

@@ -502,8 +502,12 @@ _SETUP_PROPOSAL_JSON_COLUMNS = frozenset(
 # (``kind``): ``awaiting`` while the result does not exist yet, ``pending``
 # until the destination accepted it, then ``delivered``; ``claimed`` when the
 # waiter took it itself, ``dropped`` when it was given up on or must not
-# happen. Rows go with either session (``delete_session``) and finished rows
-# are pruned after a while (``prune_turn_deliveries``).
+# happen. ``staged_at`` is when the result was written; while a sender holds a
+# pending row, ``next_attempt_at`` is when its hold lapses and ``lease_owner``
+# the process holding it. Rows go with the session they are owed to
+# (``delete_session``); a deleted source takes only its finished rows, so a
+# result still owed outlives the session that produced it. Finished rows are
+# pruned after a while (``prune_turn_deliveries``).
 # Same DDL as migrations/V023__turn_deliveries.py.
 _CREATE_TURN_DELIVERIES = """
 CREATE TABLE IF NOT EXISTS turn_deliveries (
@@ -520,6 +524,8 @@ CREATE TABLE IF NOT EXISTS turn_deliveries (
     next_attempt_at INTEGER NOT NULL DEFAULT 0,
     reason TEXT,
     last_error TEXT,
+    lease_owner TEXT,
+    staged_at INTEGER,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 )
@@ -533,6 +539,11 @@ ON turn_deliveries(kind, state, next_attempt_at)
 _CREATE_IDX_TURN_DELIVERIES_SOURCE = """
 CREATE INDEX IF NOT EXISTS idx_turn_deliveries_source
 ON turn_deliveries(kind, source_task_id)
+"""
+
+_CREATE_IDX_TURN_DELIVERIES_DEST = """
+CREATE INDEX IF NOT EXISTS idx_turn_deliveries_dest
+ON turn_deliveries(kind, dest_session_key, state)
 """
 
 _TURN_DELIVERY_COLUMNS = (
@@ -549,14 +560,28 @@ _TURN_DELIVERY_COLUMNS = (
     "next_attempt_at",
     "reason",
     "last_error",
+    "lease_owner",
+    "staged_at",
     "created_at",
     "updated_at",
 )
 _TURN_DELIVERY_UPDATABLE = frozenset(
-    {"state", "payload", "attempts", "next_attempt_at", "reason", "last_error", "updated_at"}
+    {
+        "state",
+        "payload",
+        "attempts",
+        "next_attempt_at",
+        "reason",
+        "last_error",
+        "lease_owner",
+        "staged_at",
+        "updated_at",
+    }
 )
+# Parameters: (dest_session_key, source_session_key).
 _DELETE_TURN_DELIVERIES_OF_SESSION = (
-    "DELETE FROM turn_deliveries WHERE source_session_key = ? OR dest_session_key = ?"
+    "DELETE FROM turn_deliveries WHERE dest_session_key = ? "
+    "OR (source_session_key = ? AND state IN ('delivered', 'dropped', 'claimed'))"
 )
 
 _SUBAGENT_WAKE_COLUMNS = (
@@ -802,6 +827,7 @@ class SessionStorage:
         await self._conn.execute(_CREATE_TURN_DELIVERIES)
         await self._conn.execute(_CREATE_IDX_TURN_DELIVERIES_DUE)
         await self._conn.execute(_CREATE_IDX_TURN_DELIVERIES_SOURCE)
+        await self._conn.execute(_CREATE_IDX_TURN_DELIVERIES_DEST)
         await self._conn.execute(_CREATE_MEMORY_DURABLE_RECEIPTS)
         await self._conn.execute(_CREATE_IDX_MEMORY_DURABLE_RECEIPTS_SESSION)
         # FTS5 full-text search index + auto-sync triggers
@@ -2171,6 +2197,8 @@ class SessionStorage:
         now_ms: int,
         next_attempt_at: int | None = None,
         reason: str | None = None,
+        lease_owner: str | None = None,
+        staged_at: int | None = None,
     ) -> tuple[bool, dict[str, Any]]:
         """Insert a delivery row unless *delivery_id* exists; return ``(created, row)``.
 
@@ -2183,8 +2211,9 @@ class SessionStorage:
             INSERT OR IGNORE INTO turn_deliveries (
                 delivery_id, kind, source_session_key, source_task_id,
                 dest_session_key, dest_session_id, dest_task_id, state, payload,
-                attempts, next_attempt_at, reason, last_error, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL, ?, ?)
+                attempts, next_attempt_at, reason, last_error, lease_owner, staged_at,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL, ?, ?, ?, ?)
             """,
             (
                 delivery_id,
@@ -2198,6 +2227,8 @@ class SessionStorage:
                 json.dumps(payload, ensure_ascii=False),
                 now_ms if next_attempt_at is None else next_attempt_at,
                 reason,
+                lease_owner,
+                staged_at,
                 now_ms,
                 now_ms,
             ),
@@ -2219,12 +2250,21 @@ class SessionStorage:
 
     @_serialized_write
     async def update_turn_delivery(
-        self, delivery_id: str, *, expected_state: str | None = None, **fields: Any
+        self,
+        delivery_id: str,
+        *,
+        kind: str | None = None,
+        expected_state: str | tuple[str, ...] | None = None,
+        expected_next_attempt_at: int | None = None,
+        **fields: Any,
     ) -> bool:
         """Set *fields* on a delivery row; ``True`` when a row was changed.
 
-        With *expected_state*, only a row still in that state is changed, so
-        of two writers racing for one transition exactly one sees ``True``.
+        The change is one conditional ``UPDATE``: only a row of *kind*, still
+        in *expected_state* (one state, or any of several) and with
+        *expected_next_attempt_at* unchanged, is written. Of two writers racing
+        for one transition, or for one attempt at sending, exactly one sees
+        ``True``.
         """
 
         unknown = set(fields) - _TURN_DELIVERY_UPDATABLE
@@ -2237,14 +2277,41 @@ class SessionStorage:
         assignments = ", ".join(f"{name} = ?" for name in fields)
         where = "delivery_id = ?"
         params: list[Any] = [*fields.values(), delivery_id]
-        if expected_state is not None:
+        if kind is not None:
+            where += " AND kind = ?"
+            params.append(kind)
+        if isinstance(expected_state, str):
             where += " AND state = ?"
             params.append(expected_state)
+        elif expected_state is not None:
+            where += f" AND state IN ({', '.join('?' for _ in expected_state)})"
+            params.extend(expected_state)
+        if expected_next_attempt_at is not None:
+            where += " AND next_attempt_at = ?"
+            params.append(expected_next_attempt_at)
         cur = await self.conn.execute(
             f"UPDATE turn_deliveries SET {assignments} WHERE {where}", params
         )
         await self.conn.commit()
         return bool(cur.rowcount)
+
+    @_serialized_write
+    async def release_turn_delivery_leases(self, kind: str, owner: str, now_ms: int) -> int:
+        """Make pending rows of *kind* held by another process due now.
+
+        A process that died while sending left its rows held until the hold
+        lapses; the one that replaced it takes them back at once. Rows *owner*
+        itself holds are left alone.
+        """
+
+        cur = await self.conn.execute(
+            "UPDATE turn_deliveries SET next_attempt_at = ?, lease_owner = NULL, updated_at = ? "
+            "WHERE kind = ? AND state = 'pending' AND lease_owner IS NOT NULL "
+            "AND lease_owner != ?",
+            (now_ms, now_ms, kind, owner),
+        )
+        await self.conn.commit()
+        return int(cur.rowcount if cur.rowcount is not None else 0)
 
     async def list_due_turn_deliveries(
         self, kind: str, now_ms: int, limit: int = 50
