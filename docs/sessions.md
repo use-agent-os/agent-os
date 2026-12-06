@@ -426,7 +426,10 @@ so nothing in the text can end the frame early. The agent weighs the message
 as a peer's request, with no more tool access than the sender had. The transcript keeps the text as sent, marked with who sent it;
 the console shows it as "From session ...". The frame stays with the message:
 a later turn, a compaction summary and a coding harness all read it framed,
-and so does a message stored before the frame existed. Such a message is not
+and so does a message stored before the frame existed. When a compaction
+rewrites a kept message it stays the sender's only if the compactor names the
+row it was (by its message id); nothing is taken to be another session's
+because its text looks like a frame. Such a message is not
 captured into memory as something you said
 (`[memory] capture_excluded_provenance_kinds` lists `inter_session` by
 default).
@@ -668,7 +671,10 @@ cancels the harness's turn and sends the new text, `preempt` is refused, and
 the `acp` tool's `cancel` stops it. The same rule about a person's turn
 holds: a `steer` that would cancel a turn somebody typed into the harness
 session is sent as a followup, with `requested_mode` and `mode_reason` in the
-result.
+result. A `steer` from a session other than the harness session's parent (one
+further up the chain) stops only the turn that is running, and leaves what the
+parent queued behind it; the parent's own `steer` still replaces everything
+it queued.
 
 A turn that was steered answers in the exchange of the message it read: what
 it sends on afterwards (`sessions_send` to another session) carries that

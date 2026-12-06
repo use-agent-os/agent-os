@@ -2405,7 +2405,11 @@ class TaskRuntime:
         if peer is not None:
             self._join_exchange(running, peer)
         return SteeringMessage(
-            text=peer_envelope.render_for_model(peer, text) if peer is not None else text,
+            text=(
+                peer_envelope.render_for_model(peer, text, message_id=message_id)
+                if peer is not None
+                else text
+            ),
             message_id=message_id,
             task_id=candidate.task_id,
             no_memory_capture=candidate.no_memory_capture,

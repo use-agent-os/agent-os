@@ -1034,6 +1034,19 @@ async def send_to_acp_session(
     owner = normalize_owner_agent_id(
         str(_field(session, "agent_id") or parse_agent_id(session_key))
     )
+    parent_key = origin.get("parent_session_key") or _field(session, "spawned_by")
+    # Only the parent's own follow-up is the child's next task. Anyone else's
+    # message goes as a message between sessions: under its sender's name and
+    # inside a frame, never under the parent's.
+    # (A scheduled run reaches here only for a session its own run started.)
+    from_the_parent = bool(parent_key) and (
+        scheduled or (ctx is not None and ctx.session_key == parent_key)
+    )
+    # A session that has a parent is its parent's to drive: another sender
+    # does not clear what the parent queued (see ``steer`` below). It does say
+    # who answers the prompts of the turn it starts, like every sender: that
+    # turn is bounded by its sender's mode, not the parent's.
+    foreign = bool(parent_key) and not from_the_parent
     # The keys this follow-up writes, merged into the row as it is when written.
     # A caller with no tool context writes them too (as nobody's), so it never
     # inherits the previous sender's.
@@ -1049,7 +1062,6 @@ async def send_to_acp_session(
     )
     if refused is not None:
         raise SafeToolError(f"{refused.code}: {refused} Close it and spawn a new session.")
-    parent_key = origin.get("parent_session_key") or _field(session, "spawned_by")
     if ctx is not None and ctx.session_key and ctx.session_key == parent_key and ctx.task_id:
         # Join the sender's current spawn group so the reply wakes it.
         own["parent_task_id"] = origin["parent_task_id"] = ctx.task_id
@@ -1065,6 +1077,7 @@ async def send_to_acp_session(
             await mgr.update(session_key, origin=fresh, **fields)
 
     mode_fields: dict[str, Any] = {}
+    stop_only: str | None = None
     if send_mode == "steer":
         # A harness "steer" stops the running turn: the rule for stopping a
         # turn on another session decides it, as for every other session. A
@@ -1077,7 +1090,18 @@ async def send_to_acp_session(
             if running is not None
             else (None if control.allowed else messaging_modes.REASON_NOT_ALLOWED)
         )
-        if refusal is not None and (running is not None or manager.is_turn_active(session_key)):
+        if foreign and refusal is None:
+            if running is not None:
+                # Decided against one turn: that turn is stopped, nothing else.
+                stop_only = running.task_id
+            elif manager.is_turn_active(session_key) or await _has_live_tasks(
+                runtime, session_key
+            ):
+                # Work the sender was not judged against: it is left alone.
+                refusal = messaging_modes.REASON_TURN_CHANGED
+        if refusal is not None and (
+            running is not None or foreign or manager.is_turn_active(session_key)
+        ):
             send_mode = "followup"
             denial = control.denial if not control.allowed else None
             mode_fields = {
@@ -1088,18 +1112,14 @@ async def send_to_acp_session(
                     f" {denial or messaging_modes.explain(refusal)}."
                 ),
             }
-    if send_mode == "steer":
-        active_ids: list[str] = []
-        try:
-            rows = await runtime.list(session_key=session_key)
-        except Exception:  # noqa: BLE001
-            rows = []
-        for row in rows or []:
-            row_status = str(getattr(getattr(row, "status", None), "value", _field(row, "status")))
-            if row_status in ("queued", "running"):
-                task_id = _field(row, "task_id")
-                if isinstance(task_id, str):
-                    active_ids.append(task_id)
+    if send_mode == "steer" and stop_only is not None:
+        manager.note_stop(session_key, "agent")
+        superseded = [*(origin.get("superseded_task_ids") or []), stop_only]
+        own["superseded_task_ids"] = superseded[-_SUPERSEDED_KEEP:]
+        await _write()
+        await runtime.cancel(task_id=stop_only, source="acp_steer", reason="acp_steer")
+    elif send_mode == "steer":
+        active_ids = await _live_task_ids(runtime, session_key)
         if active_ids or manager.is_turn_active(session_key):
             manager.note_stop(session_key, "agent")
         if active_ids:
@@ -1115,13 +1135,6 @@ async def send_to_acp_session(
         reopen = {"status": "running", "ended_at": None}
     await _write(**reopen)
 
-    # Only the parent's own follow-up is the child's next task. Anyone else's
-    # message goes as a message between sessions: under its sender's name and
-    # inside a frame, never under the parent's.
-    # (A scheduled run reaches here only for a session its own run started.)
-    from_the_parent = bool(parent_key) and (
-        scheduled or (ctx is not None and ctx.session_key == parent_key)
-    )
     if from_the_parent:
         envelope = build_subagent_route_envelope(
             session_key=session_key,
@@ -1168,6 +1181,25 @@ async def send_to_acp_session(
             **mode_fields,
         }
     )
+
+
+async def _live_task_ids(runtime: Any, session_key: str) -> list[str]:
+    """The tasks queued or running on *session_key*."""
+    try:
+        rows = await runtime.list(session_key=session_key)
+    except Exception:  # noqa: BLE001
+        rows = []
+    live: list[str] = []
+    for row in rows or []:
+        row_status = str(getattr(getattr(row, "status", None), "value", _field(row, "status")))
+        task_id = _field(row, "task_id")
+        if row_status in ("queued", "running") and isinstance(task_id, str):
+            live.append(task_id)
+    return live
+
+
+async def _has_live_tasks(runtime: Any, session_key: str) -> bool:
+    return bool(await _live_task_ids(runtime, session_key))
 
 
 #: Longest tool input value / tool result kept per segment in ``sessions_history``.

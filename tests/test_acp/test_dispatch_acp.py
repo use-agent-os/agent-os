@@ -1127,3 +1127,63 @@ async def test_a_steer_does_not_stop_a_turn_a_person_typed_into_the_harness(tmp_
         running = rig.task_runtime.running_turn_for(child, None)
         assert running is not None and running.task_id == typed.payload["task_id"]
         await rig.task_runtime.cancel(session_key=child, source="test", reason="test")
+
+
+async def test_a_steer_from_above_the_parent_stops_one_turn_not_the_parents_queue(
+    tmp_path,
+) -> None:
+    """A session above the parent may steer the harness child: it stops the
+    turn it was judged against, not what the parent queued behind it."""
+    from acp_s_harness import PARENT_KEY
+
+    from agentos.tools.types import CallerKind, current_tool_context
+
+    above = "agent:main:webchat:above"
+    runtime = FakeRuntime(
+        [
+            Script(
+                events=[AcpEvent(kind="text_delta", text="first")],
+                result=AcpTurnResult(stop_reason="end_turn"),
+            ),
+            Script(block=True),
+            Script(
+                events=[AcpEvent(kind="text_delta", text="queued one")],
+                result=AcpTurnResult(stop_reason="end_turn"),
+            ),
+            Script(
+                events=[AcpEvent(kind="text_delta", text="steered one")],
+                result=AcpTurnResult(stop_reason="end_turn"),
+            ),
+        ]
+    )
+    async with acp_rig(tmp_path, runtime) as rig:
+        out = await _spawn(task="start", acp_agent="claude", mode="persistent")
+        child = out["session_key"]
+        await rig.task_runtime.wait(out["task_id"], timeout=5)
+        await _completions(rig, 1)
+        await rig.sessions.create(above, agent_id="main")
+        await rig.sessions.update(PARENT_KEY, spawned_by=above)
+        running = json.loads(await sessions_tool.sessions_send(child, "long job"))
+        await asyncio.wait_for(_wait_for_calls(runtime, 2), timeout=5)
+        queued = json.loads(await sessions_tool.sessions_send(child, "then this"))
+
+        ctx = rig.ctx()
+        ctx.session_key = above
+        ctx.task_id = "task-above"
+        ctx.caller_kind = CallerKind.SUBAGENT
+        token = current_tool_context.set(ctx)
+        try:
+            steer = json.loads(await sessions_tool.sessions_send(child, "stop that", mode="steer"))
+        finally:
+            current_tool_context.reset(token)
+
+        assert steer["mode"] == "steer", steer
+        await rig.task_runtime.wait(steer["task_id"], timeout=5)
+        await rig.task_runtime.wait(queued["task_id"], timeout=5)
+        stopped = await rig.sessions.storage.get_agent_task(running["task_id"])
+        assert str(stopped.status) == "cancelled"
+        # What the parent queued still ran.
+        kept = await rig.sessions.storage.get_agent_task(queued["task_id"])
+        assert str(kept.status) == "succeeded"
+        told = [call[1] for call in runtime.calls if call[0] == "start_turn"]
+        assert "then this" in told[2:] and any("stop that" in text for text in told[2:])

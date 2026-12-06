@@ -27,6 +27,7 @@ from __future__ import annotations
 import hashlib
 import html
 import re
+import secrets
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -270,41 +271,78 @@ def _spells_the_tag(text: str, start: int) -> bool:
     return "".join(name) == FRAME_TAG
 
 
+#: ``<`` as the text itself may already spell it escaped, any number of times over.
+_ESCAPED_LT = re.compile(r"&(?:amp;)*lt;")
+
+
 def _defuse(text: str) -> str:
     """*text* with every ``<`` that could begin the frame's tag escaped.
 
     A ``<`` begins the tag when the letters, digits and underscores that
     follow it spell the tag's name, whatever else sits between them: a slash,
     spaces, a line break, zero-width characters.
+
+    An ``&lt;`` the sender wrote in that place themselves is escaped once
+    more (``&amp;lt;``), so the two stay apart and :func:`_refuse` gives back
+    exactly what was sent.
     """
-    if "<" not in text:
+    if "<" not in text and "&" not in text:
         return text
-    return "".join(
-        "&lt;" if char == "<" and _spells_the_tag(text, index + 1) else char
-        for index, char in enumerate(text)
-    )
+    out: list[str] = []
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == "<" and _spells_the_tag(text, index + 1):
+            out.append("&lt;")
+            index += 1
+            continue
+        escaped = _ESCAPED_LT.match(text, index) if char == "&" else None
+        if escaped is not None and _spells_the_tag(text, escaped.end()):
+            out.append("&amp;" + escaped.group()[1:])
+            index = escaped.end()
+            continue
+        out.append(char)
+        index += 1
+    return "".join(out)
 
 
-def frame_boundary(envelope: PeerEnvelope, text: str) -> str:
+#: Seeds the code of a frame that has neither a key nor a row yet. Per process:
+#: such a frame is read once, by the turn it starts.
+_PROCESS_SALT = secrets.token_bytes(16)
+
+
+def frame_boundary(envelope: PeerEnvelope, text: str, *, message_id: str | None = None) -> str:
     """The code both tags of a message's frame carry.
 
     Derived from the message's idempotency key, which its sender never sees,
     so the text cannot hold a closing tag that matches. Stable for a message:
     a replay renders the same frame, and the prompt cache holds. A row from
-    before the key gets a code from its sender and text.
+    before the key gets its code from *message_id*, the id of its transcript
+    row. With neither, the code is from the sender and text under a secret
+    of this process: never from something the sender can work out.
     """
-    seed = envelope.idempotency_key or f"{envelope.source_session_key or ''}\0{text}"
-    return hashlib.sha256(seed.encode("utf-8", "surrogatepass")).hexdigest()[:_BOUNDARY_CHARS]
+    digest = hashlib.sha256()
+    if envelope.idempotency_key:
+        digest.update(envelope.idempotency_key.encode("utf-8", "surrogatepass"))
+    elif message_id:
+        digest.update(b"row\0" + message_id.encode("utf-8", "surrogatepass"))
+    else:
+        digest.update(_PROCESS_SALT)
+        digest.update(
+            f"{envelope.source_session_key or ''}\0{text}".encode("utf-8", "surrogatepass")
+        )
+    return digest.hexdigest()[:_BOUNDARY_CHARS]
 
 
-def render_for_model(envelope: PeerEnvelope, text: str) -> str:
+def render_for_model(envelope: PeerEnvelope, text: str, *, message_id: str | None = None) -> str:
     """*text* inside the frame that tells a model another session sent it.
 
     The frame ends at the closing tag that carries the frame's own boundary
     code, and nowhere else. A frame tag inside the text is escaped as well,
-    however it is spelled.
+    however it is spelled. *message_id* is the id of the transcript row that
+    holds *text*, when there is one (:func:`frame_boundary`).
     """
-    boundary = frame_boundary(envelope, text)
+    boundary = frame_boundary(envelope, text, message_id=message_id)
     attrs = [
         ("boundary", boundary),
         ("from", envelope.source_session_key),
@@ -336,10 +374,10 @@ _ATTRIBUTE = re.compile(r"([a-z_]+)=\"([^\"\n]*)\"")
 def strip_frame(text: str) -> Frame | None:
     """The message inside *text* when *text* is a rendered frame, else ``None``.
 
-    The reverse of :func:`render_for_model`, for text that comes back from a
-    model-facing copy (a compactor's kept row): a transcript row holds the
-    message as sent, never its frame. A frame cut short (no closing tag) is
-    read up to where it was cut.
+    The exact reverse of :func:`render_for_model`. A frame cut short (no
+    closing tag) is read up to where it was cut. What it reads is what the
+    text says: that a text is a frame is no proof of who wrote it, and
+    nothing decides a row's origin from this.
     """
     opening = _OPENING.match(text)
     if opening is None:
@@ -352,17 +390,34 @@ def strip_frame(text: str) -> Frame | None:
     )
 
 
+def text_without_frame(text: str) -> str:
+    """*text* without the frame's tags at either end, as its sender wrote it.
+
+    For the text of a row known to be another session's that comes back from
+    a model-facing copy (a compactor's kept row), whole or cut at either end:
+    a transcript row holds the message as sent, never its frame.
+    """
+    opening = _OPENING.match(text)
+    body = text[opening.end() :] if opening is not None else text
+    closed = _CLOSING.sub("", body, count=1)
+    if opening is None and closed == body:
+        return text
+    return _refuse(closed)
+
+
 def _refuse(text: str) -> str:
-    """Undo :func:`_defuse`: ``&lt;`` back to ``<`` where it begins the frame's tag."""
-    escaped = "&lt;"
-    if escaped not in text:
+    """Undo :func:`_defuse`, exactly."""
+    if "&" not in text:
         return text
     out: list[str] = []
     index = 0
     while index < len(text):
-        if text.startswith(escaped, index) and _spells_the_tag(text, index + len(escaped)):
-            out.append("<")
-            index += len(escaped)
+        escaped = _ESCAPED_LT.match(text, index) if text[index] == "&" else None
+        if escaped is not None and _spells_the_tag(text, escaped.end()):
+            # ``&lt;`` stood for ``<``; a longer one for the sender's own, one level down.
+            spelled = escaped.group()
+            out.append("<" if spelled == "&lt;" else "&" + spelled[len("&amp;") :])
+            index = escaped.end()
             continue
         out.append(text[index])
         index += 1
