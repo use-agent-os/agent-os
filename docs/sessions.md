@@ -417,9 +417,26 @@ A session has two separate marks:
 
 `sessions_send` and `subagents steer` reach any `open` session, whatever its
 `status`: an idle chat gets a new turn, and so does a subagent that already
-reported to its parent. Only an `archived` or `closed` session refuses. A
-session is `closed` by `subagents kill` and by the cascade when its parent is
-killed; a stopped turn leaves it `open`.
+reported to its parent. Only an `archived` or `closed` session refuses.
+
+`lifecycle` stops agents and other sessions, not you: a message you type into a
+closed session in the console or a channel still runs a turn there.
+
+A session is `closed` by:
+
+- `subagents kill`. On a subagent that is still running it also stops the run
+  (`status` becomes `killed`). On one whose run already ended it stops any turn
+  a later message started, keeps the run's `status`, and answers `closed`
+  rather than refusing, so a parent can always end a child that still takes
+  messages.
+- The cascade when its parent is killed or closed. The cascade reaches every
+  session under the parent, at any depth: what still runs is killed, what
+  already ended is closed. An agent with
+  `subagents.cascade_on_parent_kill = false` keeps its children as they are.
+- Closing a coding harness (`acp` `close`, `subagents kill` on it). A harness
+  session is not closed by a killed turn: the next message resumes it.
+
+A stopped turn leaves a session `open`.
 
 A message to a subagent that already reported runs a turn there, but that
 turn is not its delegated run:
@@ -427,7 +444,8 @@ turn is not its delegated run:
 - The subagent's `status` and run times stay as its run left them, the parent
   is not told a second time, and the turn takes no `max_children_per_session`
   slot.
-- Stopping or killing the parent stops the turn. `subagents kill` on the
+- Stopping or killing the parent stops the turn, also when the subagent sits
+  under a child of the parent that is itself idle. `subagents kill` on the
   subagent stops it and closes the session.
 - The turn cannot be woken later, so `sessions_spawn` and `acp` spawns are
   refused in it. Do the work in that turn, or spawn from the sending session.

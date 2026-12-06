@@ -216,10 +216,10 @@ async def test_a_session_that_is_not_open_takes_no_message_but_can_be_read(
     sessions = _sessions()
     sessions.rows[OTHER_MAIN] = {"agent_id": "main", "status": "done", "lifecycle": lifecycle}
 
-    send = await policy.decide(
+    send = await _decide(
         "send", sessions, _ctx(), OTHER_MAIN, access=_access(), resolve_subagent_policy=_policy()
     )
-    read = await policy.decide("read", sessions, _ctx(), OTHER_MAIN, access=_access())
+    read = await _decide("read", sessions, _ctx(), OTHER_MAIN, access=_access())
 
     assert send == policy.Decision(
         False, f"Session '{OTHER_MAIN}' is {lifecycle} and takes no new messages"

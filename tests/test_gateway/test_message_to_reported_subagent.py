@@ -31,11 +31,13 @@ from test_nested_coordinator_wake import (  # noqa: F401 - fixtures
 )
 
 from agentos.gateway import subagent_announce
+from agentos.gateway.routing import RouteEnvelope, SourceKind, tool_context_from_envelope
 from agentos.session.manager import SessionManager
 from agentos.session.models import AgentTaskStatus
 from agentos.session.storage import SessionStorage
+from agentos.session_messaging.errors import SessionNotOpenError
 from agentos.tools.builtin import sessions as sessions_tool
-from agentos.tools.types import SafeToolError, ToolError
+from agentos.tools.types import ToolError, current_tool_context
 
 _RUN_RECORD = ("status", "started_at", "ended_at", "runtime_ms", "lifecycle")
 
@@ -119,6 +121,29 @@ async def test_a_turn_on_a_reported_subagent_may_not_spawn(
     await sessions_tool.refuse_spawn_after_report(rig.manager, None)
 
 
+@pytest.mark.parametrize("spawn_runtime", ["subagent", "acp"])
+async def test_the_spawn_tool_refuses_in_a_turn_on_a_reported_subagent(
+    rigs: Callable[[_Team, _Chat], _Rig],  # noqa: F811
+    storage: SessionStorage,  # noqa: F811
+    spawn_runtime: str,
+) -> None:
+    """Through ``sessions_spawn`` itself, for a native child and a coding harness."""
+    rig, _team, _chat, writer, _reported = await _reported_writer(rigs, storage)
+    ctx = tool_context_from_envelope(
+        RouteEnvelope(
+            source_kind=SourceKind.SYSTEM, source_name="test", agent_id="main", session_key=writer
+        )
+    )
+    token = current_tool_context.set(ctx)
+    try:
+        with pytest.raises(ToolError, match="already reported to its parent"):
+            await sessions_tool.sessions_spawn(task="look into it", runtime=spawn_runtime)
+    finally:
+        current_tool_context.reset(token)
+    children = await rig.manager.list_sessions(spawned_by=writer)
+    assert children == []
+
+
 async def test_stopping_the_parent_stops_the_follow_up_turn(
     rigs: Callable[[_Team, _Chat], _Rig],  # noqa: F811
     storage: SessionStorage,  # noqa: F811
@@ -154,8 +179,9 @@ async def test_killing_the_parent_stops_the_follow_up_turn(
 
     assert await _status_of(rig, handle.task_id) == AgentTaskStatus.CANCELLED
     assert (await _run_record(rig, MAIN))["lifecycle"] == "closed"
-    # The child's run had ended on its own: its record stays.
-    assert await _run_record(rig, writer) == before
+    # The child's run had ended on its own: that record stays, and it is
+    # closed with its parent.
+    assert await _run_record(rig, writer) == {**before, "lifecycle": "closed"}
     assert await rig.completions_on(MAIN) == [reported]
 
 
@@ -177,17 +203,29 @@ async def test_subagents_steer_reaches_a_reported_subagent(
     assert await rig.completions_on(MAIN) == [reported]
 
 
-async def test_subagents_kill_of_an_idle_reported_subagent_has_nothing_to_stop(
+async def test_subagents_kill_closes_an_idle_reported_subagent(
     rigs: Callable[[_Team, _Chat], _Rig],  # noqa: F811
     storage: SessionStorage,  # noqa: F811
 ) -> None:
-    rig, _team, _chat, writer, _reported = await _reported_writer(rigs, storage)
+    """Nothing runs on it, but it takes messages: the parent can still end it."""
+    rig, team, _chat, writer, reported = await _reported_writer(rigs, storage)
     before = await _run_record(rig, writer)
 
+    closed = await rig.main_calls_subagents("kill", writer)
+
+    assert (closed["action"], closed["session_key"], closed["status"]) == (
+        "kill",
+        writer,
+        "closed",
+    )
+    assert "already ended (status=done)" in closed["note"]
+    assert await _run_record(rig, writer) == {**before, "lifecycle": "closed"}
+    assert await rig.completions_on(MAIN) == [reported]
+    with pytest.raises(ToolError, match="already terminated"):
+        await rig.main_calls_subagents("steer", writer, message=f"{ASIDE} again")
     with pytest.raises(ToolError, match="already terminated"):
         await rig.main_calls_subagents("kill", writer)
-
-    assert await _run_record(rig, writer) == before
+    assert team.asides == []
 
 
 async def test_subagents_kill_stops_a_follow_up_turn_and_closes_the_session(
@@ -214,7 +252,7 @@ async def test_subagents_kill_stops_a_follow_up_turn_and_closes_the_session(
         await rig.main_calls_subagents("kill", writer)
     from agentos.session_messaging import service
 
-    with pytest.raises(SafeToolError, match="is closed and takes no new messages"):
+    with pytest.raises(SessionNotOpenError, match="is closed and takes no new messages"):
         await service.send(
             sessions=rig.manager,
             runtime=rig.runtime,

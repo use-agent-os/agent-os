@@ -392,7 +392,7 @@ async def subagents(
                 runtime = None
             has_work = getattr(runtime, "has_unfinished_work", None)
             busy = bool(has_work(session_key)) if callable(has_work) else False
-            if closed or (run_ended and not busy):
+            if closed:
                 raise ToolError(f"Session '{session_key}' is already terminated")
             if runtime is not None:
                 await runtime.cancel(
@@ -400,13 +400,30 @@ async def subagents(
                     source="agent_tool_kill",
                     reason="agent_tool_kill",
                 )
-            if run_ended:
-                # Its run was over and reported; what ran was a later message.
-                # Close it, and leave the row's record of the run as it is.
-                await mgr.set_lifecycle(session_key, "closed")
-            else:
+            if not run_ended:
                 await mgr.kill_session(session_key)
-            return json.dumps({"action": "kill", "session_key": session_key, "status": "killed"})
+                return json.dumps(
+                    {"action": "kill", "session_key": session_key, "status": "killed"}
+                )
+            # Its run was over and reported. Close it, with what is under it,
+            # and leave the row's record of the run as it is. A turn a later
+            # message started on it was stopped above.
+            await mgr.close_session(session_key)
+            if busy:
+                return json.dumps(
+                    {"action": "kill", "session_key": session_key, "status": "killed"}
+                )
+            return json.dumps(
+                {
+                    "action": "kill",
+                    "session_key": session_key,
+                    "status": "closed",
+                    "note": (
+                        f"Its run had already ended (status={status}); nothing was running. "
+                        "The session is closed and takes no further messages."
+                    ),
+                }
+            )
         else:  # steer
             if closed:
                 raise ToolError(f"Session '{session_key}' is already terminated")

@@ -33,17 +33,40 @@ CREATE TABLE sessions (
     spawned_by TEXT,
     status TEXT NOT NULL DEFAULT 'running',
     agent_id TEXT NOT NULL DEFAULT 'main',
+    origin TEXT,
     epoch INTEGER NOT NULL DEFAULT 0
 )
 """
-#: (session_key, spawned_by, status) -> the lifecycle it is given.
+#: (session_key, spawned_by, status, origin) -> the lifecycle it is given.
 _OLD_ROWS = {
-    ("agent:main:webchat:idle", None, "done"): "open",
-    ("agent:main:webchat:stopped", None, "killed"): "open",
-    ("agent:main:webchat:blank-parent", "", "killed"): "open",
-    ("agent:main:subagent:reported", ROOT, "done"): "open",
-    ("agent:main:subagent:failed", ROOT, "failed"): "open",
-    ("agent:main:subagent:killed", ROOT, "killed"): "closed",
+    ("agent:main:webchat:idle", None, "done", None): "open",
+    ("agent:main:webchat:stopped", None, "killed", None): "open",
+    ("agent:main:webchat:blank-parent", "", "killed", None): "open",
+    ("agent:main:subagent:reported", ROOT, "done", None): "open",
+    ("agent:main:subagent:failed", ROOT, "failed", None): "open",
+    ("agent:main:subagent:killed", ROOT, "killed", None): "closed",
+    # A coding-harness session: a killed turn is resumed by the next message.
+    ("agent:claude:acp:stopped", ROOT, "killed", '{"kind": "acp"}'): "open",
+    ("agent:claude:acp:idle", ROOT, "done", '{"kind": "acp", "mode": "oneshot", "idle": true}'): (
+        "open"
+    ),
+    # A finished one-shot from before ``closed_reason``: idle, not closed.
+    ("agent:claude:acp:legacy-finished", ROOT, "done", '{"mode": "oneshot", "closed": true}'): (
+        "open"
+    ),
+    ("agent:claude:acp:legacy-killed", ROOT, "killed", '{"mode": "oneshot", "closed": true}'): (
+        "closed"
+    ),
+    (
+        "agent:claude:acp:closed",
+        ROOT,
+        "done",
+        '{"mode": "oneshot", "closed": true, "closed_reason": "acp_tool_close"}',
+    ): "closed",
+    ("agent:claude:acp:closed-session", ROOT, "done", '{"mode": "session", "closed": true}'): (
+        "closed"
+    ),
+    ("agent:claude:acp:bad-origin", ROOT, "killed", "{not json"): "open",
 }
 
 
@@ -62,11 +85,11 @@ def manager(storage: SessionStorage) -> SessionManager:
 
 def _insert_old_rows(conn: sqlite3.Connection) -> None:
     conn.execute(_OLD_SESSIONS)
-    for index, (key, spawned_by, status) in enumerate(_OLD_ROWS):
+    for index, (key, spawned_by, status, origin) in enumerate(_OLD_ROWS):
         conn.execute(
-            "INSERT INTO sessions (session_key, session_id, spawned_by, status) "
-            "VALUES (?, ?, ?, ?)",
-            (key, f"sid-{index}", spawned_by, status),
+            "INSERT INTO sessions (session_key, session_id, spawned_by, status, origin) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (key, f"sid-{index}", spawned_by, status, origin),
         )
     conn.commit()
 
@@ -121,10 +144,9 @@ async def test_an_older_database_gets_the_column_with_killed_subagents_closed(
     store = SessionStorage(str(path))
     await store.connect()
     try:
-        for (key, _spawned_by, _status), lifecycle in _OLD_ROWS.items():
-            node = await store.get_session(key)
-            assert node is not None
-            assert node.lifecycle == lifecycle, key
+        async with store.conn.execute("SELECT session_key, lifecycle FROM sessions") as cur:
+            got = {str(row[0]): str(row[1]) for row in await cur.fetchall()}
+        assert got == {key: lifecycle for (key, *_rest), lifecycle in _OLD_ROWS.items()}
         # Connecting again leaves a session closed since then alone.
         await store.set_session_lifecycle("agent:main:subagent:reported", "closed")
     finally:
@@ -176,7 +198,7 @@ def test_the_migration_matches_what_connect_does() -> None:
     migration.apply_step(conn)  # idempotent
 
     got = dict(conn.execute("SELECT session_key, lifecycle FROM sessions").fetchall())
-    assert got == {key: lifecycle for (key, _s, _st), lifecycle in _OLD_ROWS.items()}
+    assert got == {key: lifecycle for (key, *_rest), lifecycle in _OLD_ROWS.items()}
     assert migration.__depends__ == {"V023__turn_deliveries"}
 
 

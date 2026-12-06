@@ -1233,6 +1233,7 @@ async def acp_subagent_action(
     else:
         origin.update(closed=True, closed_reason="agent_tool_kill", idle=False)
         await mgr.update(session_key, origin=origin)
+        await mgr.set_lifecycle(session_key, "closed")
     if status != "killed":
         await mgr.kill_session(session_key)
     return json.dumps(

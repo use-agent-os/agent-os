@@ -133,9 +133,23 @@ CREATE TABLE IF NOT EXISTS sessions (
 """
 
 #: Closes the subagents killed before ``sessions.lifecycle`` existed (V024).
+# A coding-harness session (``agent:<id>:acp:<run>``) is not closed by a killed
+# turn: it is resumed by the next message. It is closed when its ``origin``
+# says an operator closed it, as ``agentos.acp.manager.origin_is_closed`` reads
+# it (a finished one-shot run carries ``closed`` without a reason and is idle).
+_ACP_SESSION_KEY_LIKE = "agent:%:acp:%"
 _BACKFILL_SESSION_LIFECYCLE = (
     "UPDATE sessions SET lifecycle = 'closed' "
-    "WHERE status = 'killed' AND spawned_by IS NOT NULL AND spawned_by != ''"
+    "WHERE status = 'killed' AND spawned_by IS NOT NULL AND spawned_by != '' "
+    f"AND session_key NOT LIKE '{_ACP_SESSION_KEY_LIKE}'"
+)
+_BACKFILL_ACP_SESSION_LIFECYCLE = (
+    "UPDATE sessions SET lifecycle = 'closed' "
+    f"WHERE session_key LIKE '{_ACP_SESSION_KEY_LIKE}' AND json_valid(origin) "
+    "AND json_extract(origin, '$.closed') "
+    "AND (COALESCE(json_extract(origin, '$.closed_reason'), '') != '' "
+    "OR COALESCE(json_extract(origin, '$.mode'), '') != 'oneshot' "
+    "OR status = 'killed')"
 )
 
 _CREATE_PROJECTS = """
@@ -868,6 +882,7 @@ class SessionStorage:
         await self._conn.commit()
         await self._ensure_projects_name_index()
         await self.mark_abandoned_agent_tasks()
+        await self.finish_reported_running_children()
 
     async def _migrate_epoch_column(self) -> None:
         """Idempotently add the epoch column to an existing sessions table.
@@ -1089,19 +1104,75 @@ class SessionStorage:
         Before the column, ``status='killed'`` on a spawned session was the
         only mark of one ended for good (``subagents kill``, a cascade); those
         become ``closed``. Every other row is ``open``: a killed root session
-        was a stopped turn, and takes messages again.
+        was a stopped turn, and takes messages again. A coding-harness session
+        is closed when its ``origin`` says an operator closed it.
+
+        The column and the backfill are one transaction: the backfill runs
+        only when the column is added, so a crash between the two must not
+        leave the column without it.
         """
         assert self._conn is not None
         async with self._conn.execute("PRAGMA table_info(sessions)") as cur:
             columns = [row[1] for row in await cur.fetchall()]
         if "lifecycle" in columns:
             return
-        await self._conn.execute(
-            "ALTER TABLE sessions ADD COLUMN lifecycle TEXT NOT NULL DEFAULT 'open'"
-        )
-        if {"status", "spawned_by"} <= set(columns):
-            await self._conn.execute(_BACKFILL_SESSION_LIFECYCLE)
         await self._conn.commit()
+        await self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            await self._conn.execute(
+                "ALTER TABLE sessions ADD COLUMN lifecycle TEXT NOT NULL DEFAULT 'open'"
+            )
+            if {"status", "spawned_by"} <= set(columns):
+                await self._conn.execute(_BACKFILL_SESSION_LIFECYCLE)
+            if {"status", "origin"} <= set(columns):
+                await self._conn.execute(_BACKFILL_ACP_SESSION_LIFECYCLE)
+            await self._conn.commit()
+        except BaseException:
+            await self._conn.rollback()
+            raise
+
+    async def finish_reported_running_children(self) -> int:
+        """End the subagent rows left ``running`` after their run was reported.
+
+        A gateway from before ``lifecycle`` set a reported subagent's row back
+        to ``running`` for a message sent to it later; one that stopped in the
+        middle of that turn left the row there. Nothing writes such a row any
+        more (a later turn leaves the record of the run alone), so it would
+        hold one of its parent's child slots for good. Run at connect, after
+        the unfinished tasks of the previous process were marked abandoned: a
+        reported run with no turn left is over.
+        """
+        assert self._conn is not None
+        async with self._conn.execute("PRAGMA table_info(sessions)") as cur:
+            columns = {row[1] for row in await cur.fetchall()}
+        if not {"status", "spawned_by", "ended_at", "updated_at"} <= columns:
+            return 0
+        async with self._conn.execute(
+            "SELECT session_key FROM sessions WHERE status = 'running' "
+            "AND spawned_by IS NOT NULL AND spawned_by != '' "
+            f"AND session_key NOT LIKE '{_ACP_SESSION_KEY_LIKE}'"
+        ) as cur:
+            running = [str(row[0]) for row in await cur.fetchall()]
+        ended = 0
+        for session_key in running:
+            if not await self._child_reports(session_key):
+                continue
+            async with self._conn.execute(
+                "SELECT 1 FROM agent_tasks WHERE session_key = ? AND status IN (?, ?) LIMIT 1",
+                (session_key, AgentTaskStatus.QUEUED, AgentTaskStatus.RUNNING),
+            ) as cur:
+                if await cur.fetchone() is not None:
+                    continue
+            done = await self._conn.execute(
+                "UPDATE sessions SET status = 'done', ended_at = COALESCE(ended_at, updated_at) "
+                "WHERE session_key = ? AND status = 'running'",
+                (session_key,),
+            )
+            ended += int(done.rowcount or 0)
+        if ended:
+            await self._conn.commit()
+            log.info("Ended %d reported subagent session(s) left running", ended)
+        return ended
 
     async def _ensure_projects_name_index(self) -> None:
         """Create the unique project-name index; legacy duplicates skip it.
@@ -1133,27 +1204,7 @@ class SessionStorage:
         data = node.model_dump()
         cols = list(data.keys())
         placeholders = ", ".join("?" for _ in cols)
-        update_columns = []
-        for c in cols:
-            if c == "session_key":
-                continue
-            if c == "pinned_at":
-                # Owned by ``set_session_pinned_at``. A turn that read the row
-                # before a pin and upserts it afterwards must not undo the pin
-                # (the ``session_pin`` tool pins the very session whose turn
-                # is running), so an existing row keeps its own value.
-                continue
-            if c == "lifecycle":
-                # Owned by ``set_session_lifecycle``, for the same reason: a
-                # turn that read the row before it was closed must not reopen
-                # it by writing its snapshot back.
-                continue
-            if c == "epoch":
-                # Hard guarantee: epoch can only increase, never roll back.
-                update_columns.append("epoch = MAX(sessions.epoch, excluded.epoch)")
-            else:
-                update_columns.append(f"{c}=excluded.{c}")
-        updates = ", ".join(update_columns)
+        updates = _session_snapshot_updates(cols)
         values = [_serialize(data[c]) for c in cols]
         sql = (
             f"INSERT INTO sessions ({', '.join(cols)}) VALUES ({placeholders}) "
@@ -1229,19 +1280,29 @@ class SessionStorage:
         status: str,
         ended_at: int,
         runtime_ms: int | None,
+        lifecycle: str | None = None,
     ) -> bool:
         """Write a session's end, and only that; ``False`` when it is gone.
 
         A targeted UPDATE for the same reason as :meth:`touch_session`: the
         rest of the row may have changed since the caller read it (a
         coding-harness turn records its ``last_turn`` while it is killed).
-        ``runtime_ms`` is left as it is when ``None``.
+        ``runtime_ms`` is left as it is when ``None``, and so is ``lifecycle``:
+        an end that also closes the session writes both in this one statement.
         """
         session_key = canonicalize_session_key(session_key)
         cur = await self.conn.execute(
             "UPDATE sessions SET status = ?, ended_at = ?, updated_at = ?, "
-            "runtime_ms = COALESCE(?, runtime_ms) WHERE session_key = ?",
-            (str(status), ended_at, ended_at, runtime_ms, session_key),
+            "runtime_ms = COALESCE(?, runtime_ms), lifecycle = COALESCE(?, lifecycle) "
+            "WHERE session_key = ?",
+            (
+                str(status),
+                ended_at,
+                ended_at,
+                runtime_ms,
+                str(lifecycle) if lifecycle is not None else None,
+                session_key,
+            ),
         )
         await self.conn.commit()
         return bool(cur.rowcount)
@@ -3141,18 +3202,10 @@ class SessionStorage:
             node_data = node.model_dump()
             node_cols = list(node_data.keys())
             node_placeholders = ", ".join("?" for _ in node_cols)
-            node_updates: list[str] = []
-            for col in node_cols:
-                if col == "session_key":
-                    continue
-                if col == "epoch":
-                    node_updates.append("epoch = MAX(sessions.epoch, excluded.epoch)")
-                else:
-                    node_updates.append(f"{col}=excluded.{col}")
             node_values = [_serialize(node_data[c]) for c in node_cols]
             await self.conn.execute(
                 f"INSERT INTO sessions ({', '.join(node_cols)}) VALUES ({node_placeholders}) "
-                f"ON CONFLICT(session_key) DO UPDATE SET {', '.join(node_updates)}",
+                f"ON CONFLICT(session_key) DO UPDATE SET {_session_snapshot_updates(node_cols)}",
                 node_values,
             )
             await self.conn.commit()
@@ -3474,6 +3527,27 @@ def _setup_proposal_row(row: Any) -> dict[str, Any]:
         raw = data[name]
         data[name] = json.loads(raw) if raw is not None else None
     return data
+
+
+def _session_snapshot_updates(columns: list[str]) -> str:
+    """The ``ON CONFLICT ... DO UPDATE SET`` list for writing a session row back.
+
+    Whoever writes a whole row back read it some time ago, so the columns with
+    a setter of their own keep the value the row has now: ``pinned_at``
+    (``set_session_pinned_at``; the ``session_pin`` tool pins the very session
+    whose turn is running) and ``lifecycle`` (``set_session_lifecycle``; a
+    turn or a compaction that read the row before it was closed must not
+    reopen it). ``epoch`` can only increase.
+    """
+    updates: list[str] = []
+    for column in columns:
+        if column in ("session_key", "pinned_at", "lifecycle"):
+            continue
+        if column == "epoch":
+            updates.append("epoch = MAX(sessions.epoch, excluded.epoch)")
+        else:
+            updates.append(f"{column}=excluded.{column}")
+    return ", ".join(updates)
 
 
 def _turn_delivery_row(row: Any) -> dict[str, Any]:

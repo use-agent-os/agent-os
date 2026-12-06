@@ -1072,7 +1072,9 @@ class AcpSessionManager:
         """Cancel any turn, close the harness and mark the session closed.
 
         Unlike a finished ``oneshot`` turn (idle, resumable), a closed session
-        refuses every later turn; ``closed_reason`` records who closed it.
+        refuses every later turn; ``closed_reason`` records who closed it. The
+        row's ``lifecycle`` turns ``closed`` with it: for a harness session
+        this is the only thing that closes it (a killed turn does not).
         """
         state = self._state_for(session_key)
         state.closed = True
@@ -1092,9 +1094,24 @@ class AcpSessionManager:
         await self.update_origin(
             session_key, closed=True, closed_reason=reason or "operator_close", idle=False
         )
+        await self._close_lifecycle(session_key)
         self._forget(state)
         self._forget_permissions(session_key)
         return had_handle
+
+    async def _close_lifecycle(self, session_key: str) -> None:
+        """Record on the session row that it takes no further message (best effort)."""
+        set_lifecycle = getattr(self._session_manager, "set_lifecycle", None)
+        if not callable(set_lifecycle):
+            return
+        try:
+            await set_lifecycle(session_key, "closed")
+        except KeyError:
+            return  # the row is gone
+        except Exception:  # noqa: BLE001 - origin.closed already refuses every turn
+            log.warning(
+                "acp.manager.lifecycle_close_failed", session_key=session_key, exc_info=True
+            )
 
     async def _live_handle(self, session_key: str) -> AcpSessionHandle:
         state = self._state_for(session_key)
