@@ -497,6 +497,93 @@ _SETUP_PROPOSAL_JSON_COLUMNS = frozenset(
     {"operations", "changes", "risks", "affected", "requester", "decided_by", "result"}
 )
 
+# Outbox of results one session's turn owes another session
+# (session_messaging/outbox.py). One row per delivery, whatever the client
+# (``kind``): ``awaiting`` while the result does not exist yet, ``pending``
+# until the destination accepted it, then ``delivered``; ``claimed`` when the
+# waiter took it itself, ``dropped`` when it was given up on or must not
+# happen. ``staged_at`` is when the result was written; while a sender holds a
+# pending row, ``next_attempt_at`` is when its hold lapses and ``lease_owner``
+# the process holding it. Rows go with the session they are owed to
+# (``delete_session``); a deleted source takes only its finished rows, so a
+# result still owed outlives the session that produced it. Finished rows are
+# pruned after a while (``prune_turn_deliveries``).
+# Same DDL as migrations/V023__turn_deliveries.py.
+_CREATE_TURN_DELIVERIES = """
+CREATE TABLE IF NOT EXISTS turn_deliveries (
+    delivery_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    source_session_key TEXT NOT NULL,
+    source_task_id TEXT,
+    dest_session_key TEXT NOT NULL,
+    dest_session_id TEXT,
+    dest_task_id TEXT,
+    state TEXT NOT NULL DEFAULT 'pending',
+    payload TEXT NOT NULL DEFAULT '{}',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at INTEGER NOT NULL DEFAULT 0,
+    reason TEXT,
+    last_error TEXT,
+    lease_owner TEXT,
+    staged_at INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+)
+"""
+
+_CREATE_IDX_TURN_DELIVERIES_DUE = """
+CREATE INDEX IF NOT EXISTS idx_turn_deliveries_due
+ON turn_deliveries(kind, state, next_attempt_at)
+"""
+
+_CREATE_IDX_TURN_DELIVERIES_SOURCE = """
+CREATE INDEX IF NOT EXISTS idx_turn_deliveries_source
+ON turn_deliveries(kind, source_task_id)
+"""
+
+_CREATE_IDX_TURN_DELIVERIES_DEST = """
+CREATE INDEX IF NOT EXISTS idx_turn_deliveries_dest
+ON turn_deliveries(kind, dest_session_key, state)
+"""
+
+_TURN_DELIVERY_COLUMNS = (
+    "delivery_id",
+    "kind",
+    "source_session_key",
+    "source_task_id",
+    "dest_session_key",
+    "dest_session_id",
+    "dest_task_id",
+    "state",
+    "payload",
+    "attempts",
+    "next_attempt_at",
+    "reason",
+    "last_error",
+    "lease_owner",
+    "staged_at",
+    "created_at",
+    "updated_at",
+)
+_TURN_DELIVERY_UPDATABLE = frozenset(
+    {
+        "state",
+        "payload",
+        "attempts",
+        "next_attempt_at",
+        "reason",
+        "last_error",
+        "lease_owner",
+        "staged_at",
+        "updated_at",
+    }
+)
+# Parameters: (dest_session_key, source_session_key).
+_DELETE_TURN_DELIVERIES_OF_SESSION = (
+    "DELETE FROM turn_deliveries WHERE dest_session_key = ? "
+    "OR (source_session_key = ? AND state IN ('delivered', 'dropped', 'claimed'))"
+)
+
 _SUBAGENT_WAKE_COLUMNS = (
     "group_key",
     "parent_session_key",
@@ -737,6 +824,10 @@ class SessionStorage:
         await self._conn.execute(_CREATE_SETUP_PROPOSALS)
         await self._conn.execute(_CREATE_IDX_SETUP_PROPOSALS_STATUS)
         await self._conn.execute(_CREATE_OPERATOR_PROOFS)
+        await self._conn.execute(_CREATE_TURN_DELIVERIES)
+        await self._conn.execute(_CREATE_IDX_TURN_DELIVERIES_DUE)
+        await self._conn.execute(_CREATE_IDX_TURN_DELIVERIES_SOURCE)
+        await self._conn.execute(_CREATE_IDX_TURN_DELIVERIES_DEST)
         await self._conn.execute(_CREATE_MEMORY_DURABLE_RECEIPTS)
         await self._conn.execute(_CREATE_IDX_MEMORY_DURABLE_RECEIPTS_SESSION)
         # FTS5 full-text search index + auto-sync triggers
@@ -1240,6 +1331,7 @@ class SessionStorage:
             await self.conn.execute(
                 "DELETE FROM subagent_wakes WHERE parent_session_key = ?", (session_key,)
             )
+            await self.conn.execute(_DELETE_TURN_DELIVERIES_OF_SESSION, (session_key, session_key))
             await self.conn.execute(
                 "DELETE FROM session_goals WHERE session_key = ?", (session_key,)
             )
@@ -1279,6 +1371,7 @@ class SessionStorage:
                 "DELETE FROM subagent_wakes WHERE parent_session_key = ?",
                 (session_key,),
             )
+            await self.conn.execute(_DELETE_TURN_DELIVERIES_OF_SESSION, (session_key, session_key))
             await self.conn.execute(
                 "DELETE FROM session_goals WHERE session_key = ?", (session_key,)
             )
@@ -2082,6 +2175,220 @@ class SessionStorage:
             "DELETE FROM subagent_wakes "
             "WHERE state IN ('delivered', 'dropped', 'awaiting') AND updated_at < ?",
             (before_ms,),
+        )
+        await self.conn.commit()
+        return int(cur.rowcount if cur.rowcount is not None else 0)
+
+    # ── Turn delivery outbox ─────────────────────────────────────────────────
+
+    @_serialized_write
+    async def put_turn_delivery(
+        self,
+        *,
+        delivery_id: str,
+        kind: str,
+        source_session_key: str,
+        source_task_id: str | None,
+        dest_session_key: str,
+        dest_session_id: str | None,
+        dest_task_id: str | None,
+        state: str,
+        payload: dict[str, Any],
+        now_ms: int,
+        next_attempt_at: int | None = None,
+        reason: str | None = None,
+        lease_owner: str | None = None,
+        staged_at: int | None = None,
+    ) -> tuple[bool, dict[str, Any]]:
+        """Insert a delivery row unless *delivery_id* exists; return ``(created, row)``.
+
+        The id is the delivery's idempotency key: a second ``put`` with the
+        same id changes nothing and hands back the row as it stands.
+        """
+
+        cur = await self.conn.execute(
+            """
+            INSERT OR IGNORE INTO turn_deliveries (
+                delivery_id, kind, source_session_key, source_task_id,
+                dest_session_key, dest_session_id, dest_task_id, state, payload,
+                attempts, next_attempt_at, reason, last_error, lease_owner, staged_at,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL, ?, ?, ?, ?)
+            """,
+            (
+                delivery_id,
+                kind,
+                canonicalize_session_key(source_session_key),
+                source_task_id,
+                canonicalize_session_key(dest_session_key),
+                dest_session_id,
+                dest_task_id,
+                state,
+                json.dumps(payload, ensure_ascii=False),
+                now_ms if next_attempt_at is None else next_attempt_at,
+                reason,
+                lease_owner,
+                staged_at,
+                now_ms,
+                now_ms,
+            ),
+        )
+        created = bool(cur.rowcount)
+        await self.conn.commit()
+        row = await self.get_turn_delivery(delivery_id)
+        assert row is not None
+        return created, row
+
+    async def get_turn_delivery(self, delivery_id: str) -> dict[str, Any] | None:
+        async with self.conn.execute(
+            f"SELECT {', '.join(_TURN_DELIVERY_COLUMNS)} FROM turn_deliveries "
+            "WHERE delivery_id = ?",
+            (delivery_id,),
+        ) as cur:
+            row = await cur.fetchone()
+        return _turn_delivery_row(row) if row is not None else None
+
+    @_serialized_write
+    async def update_turn_delivery(
+        self,
+        delivery_id: str,
+        *,
+        kind: str | None = None,
+        expected_state: str | tuple[str, ...] | None = None,
+        expected_next_attempt_at: int | None = None,
+        **fields: Any,
+    ) -> bool:
+        """Set *fields* on a delivery row; ``True`` when a row was changed.
+
+        The change is one conditional ``UPDATE``: only a row of *kind*, still
+        in *expected_state* (one state, or any of several) and with
+        *expected_next_attempt_at* unchanged, is written. Of two writers racing
+        for one transition, or for one attempt at sending, exactly one sees
+        ``True``.
+        """
+
+        unknown = set(fields) - _TURN_DELIVERY_UPDATABLE
+        if unknown:
+            raise ValueError(f"unknown turn_deliveries fields: {sorted(unknown)}")
+        if not fields:
+            return False
+        if "payload" in fields:
+            fields["payload"] = json.dumps(fields["payload"], ensure_ascii=False)
+        assignments = ", ".join(f"{name} = ?" for name in fields)
+        where = "delivery_id = ?"
+        params: list[Any] = [*fields.values(), delivery_id]
+        if kind is not None:
+            where += " AND kind = ?"
+            params.append(kind)
+        if isinstance(expected_state, str):
+            where += " AND state = ?"
+            params.append(expected_state)
+        elif expected_state is not None:
+            where += f" AND state IN ({', '.join('?' for _ in expected_state)})"
+            params.extend(expected_state)
+        if expected_next_attempt_at is not None:
+            where += " AND next_attempt_at = ?"
+            params.append(expected_next_attempt_at)
+        cur = await self.conn.execute(
+            f"UPDATE turn_deliveries SET {assignments} WHERE {where}", params
+        )
+        await self.conn.commit()
+        return bool(cur.rowcount)
+
+    @_serialized_write
+    async def release_turn_delivery_leases(self, kind: str, owner: str, now_ms: int) -> int:
+        """Make pending rows of *kind* held by another process due now.
+
+        A process that died while sending left its rows held until the hold
+        lapses; the one that replaced it takes them back at once. Rows *owner*
+        itself holds are left alone.
+        """
+
+        cur = await self.conn.execute(
+            "UPDATE turn_deliveries SET next_attempt_at = ?, lease_owner = NULL, updated_at = ? "
+            "WHERE kind = ? AND state = 'pending' AND lease_owner IS NOT NULL "
+            "AND lease_owner != ?",
+            (now_ms, now_ms, kind, owner),
+        )
+        await self.conn.commit()
+        return int(cur.rowcount if cur.rowcount is not None else 0)
+
+    async def list_due_turn_deliveries(
+        self,
+        kind: str,
+        now_ms: int,
+        limit: int = 50,
+        *,
+        ordered_attempts: int = 3,
+        order_hold_ms: int = 60_000,
+    ) -> list[dict[str, Any]]:
+        """Pending rows of *kind* whose next attempt is due, oldest first.
+
+        A destination takes its rows in the order they were recorded: a row is
+        not due while an older pending row for the same destination is still
+        waiting (held by a sender, or backing off after a failure). Only for
+        so long, or one bad row would starve its destination: the older row
+        stops counting once it failed *ordered_attempts* times, or once a
+        sender has held it for *order_hold_ms* without an outcome.
+        """
+
+        columns = ", ".join(f"d.{column}" for column in _TURN_DELIVERY_COLUMNS)
+        async with self.conn.execute(
+            f"SELECT {columns} FROM turn_deliveries AS d "
+            "WHERE d.kind = ? AND d.state = 'pending' AND d.next_attempt_at <= ? "
+            "AND NOT EXISTS ("
+            "SELECT 1 FROM turn_deliveries AS older "
+            "WHERE older.kind = d.kind AND older.dest_session_key = d.dest_session_key "
+            "AND older.state = 'pending' "
+            "AND older.attempts < ? "
+            "AND NOT (older.lease_owner IS NOT NULL AND older.updated_at <= ?) "
+            "AND (older.created_at < d.created_at "
+            "OR (older.created_at = d.created_at AND older.rowid < d.rowid))) "
+            "ORDER BY d.created_at ASC, d.rowid ASC LIMIT ?",
+            (kind, now_ms, ordered_attempts, now_ms - order_hold_ms, limit),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [_turn_delivery_row(row) for row in rows]
+
+    async def list_turn_deliveries(
+        self,
+        kind: str,
+        state: str,
+        limit: int = 200,
+        *,
+        source_task_id: str | None = None,
+        dest_session_key: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Rows of *kind* in *state*, oldest first, optionally of one source run or destination."""
+
+        where = "kind = ? AND state = ?"
+        params: list[Any] = [kind, state]
+        if source_task_id is not None:
+            where += " AND source_task_id = ?"
+            params.append(source_task_id)
+        if dest_session_key is not None:
+            where += " AND dest_session_key = ?"
+            params.append(canonicalize_session_key(dest_session_key))
+        params.append(limit)
+        async with self.conn.execute(
+            f"SELECT {', '.join(_TURN_DELIVERY_COLUMNS)} FROM turn_deliveries "
+            f"WHERE {where} ORDER BY created_at ASC, rowid ASC LIMIT ?",
+            params,
+        ) as cur:
+            rows = await cur.fetchall()
+        return [_turn_delivery_row(row) for row in rows]
+
+    @_serialized_write
+    async def prune_turn_deliveries(self, kind: str, before_ms: int) -> int:
+        """Delete rows of *kind* that are done with and untouched since *before_ms*.
+
+        ``pending`` rows are the worker's: it drops them after its own age limit.
+        """
+
+        cur = await self.conn.execute(
+            "DELETE FROM turn_deliveries WHERE kind = ? "
+            "AND state IN ('delivered', 'dropped', 'claimed', 'awaiting') AND updated_at < ?",
+            (kind, before_ms),
         )
         await self.conn.commit()
         return int(cur.rowcount if cur.rowcount is not None else 0)
@@ -3116,6 +3423,16 @@ def _setup_proposal_row(row: Any) -> dict[str, Any]:
     for name in _SETUP_PROPOSAL_JSON_COLUMNS:
         raw = data[name]
         data[name] = json.loads(raw) if raw is not None else None
+    return data
+
+
+def _turn_delivery_row(row: Any) -> dict[str, Any]:
+    data = dict(zip(_TURN_DELIVERY_COLUMNS, tuple(row), strict=True))
+    try:
+        payload = json.loads(data["payload"]) if data["payload"] else {}
+    except (TypeError, ValueError):
+        payload = {}
+    data["payload"] = payload if isinstance(payload, dict) else {}
     return data
 
 
