@@ -597,9 +597,10 @@ async def _prepare_worktree(
                 )
             if load_worktree_config(info.repo_root) is not None:
                 skipped = (
-                    f"the main checkout of {info.repo_root} could not be found (its git "
-                    "directory is kept apart, or the checkout it names is inside a linked or "
-                    "managed worktree), so "
+                    f"the main checkout of {info.repo_root} could not be found (it is read "
+                    "only from a directory at or above the one asked for that holds the "
+                    "repository's own .git directory: a linked worktree outside it, a "
+                    "submodule or a separate git directory has none), so "
                     ".agentos/worktree.toml / .worktreeinclude were not read: a worktree's own "
                     "copy is not used. Nothing was copied, linked or set up."
                 )

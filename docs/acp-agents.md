@@ -278,15 +278,21 @@ from the repository's main checkout (the one `git clone` or `git init` made):
 never from the new worktree, and never from another worktree, even when the
 new one is cut from a managed worktree (`cwd` inside it). The files to copy and
 the `.gitignore` that decides what is ignored come from the main checkout too.
-A submodule and a repository made with `git init --separate-git-dir` are
-their own main checkouts; a worktree of a submodule is read from the
-submodule's checkout. A worktree of a bare repository has no main checkout, so
-a `.agentos/worktree.toml` or `.worktreeinclude` there fails the spawn with
-`ACP_WORKTREE_PREP_FAILED`. The worktree is still made, unprepared, and the
-spawn result says why (`worktree.preparation_skipped`) when the main checkout
-cannot be found (a worktree of a `--separate-git-dir` repository) or lies
-outside the workspace, the project and `allowed_cwds` (only a linked worktree
-of the repository is listed there).
+
+The main checkout is found on disk, never from git config or a `.git` file
+(any worktree of the repository can rewrite both): it is the nearest directory
+at or above `cwd` that holds a real `.git` directory, and that directory must
+be the repository's own git directory. A managed worktree is looked up from the
+main checkout recorded when it was cut. A `cwd` whose repository has
+`core.worktree` pointing somewhere `cwd` is not (into the git directory, say)
+is refused with `ACP_WORKTREE_FAILED`. A worktree of a bare repository has no
+main checkout, so a `.agentos/worktree.toml` or `.worktreeinclude` there fails
+the spawn with `ACP_WORKTREE_PREP_FAILED`. The worktree is still made,
+unprepared, and the spawn result says why (`worktree.preparation_skipped`) when
+the main checkout cannot be found or lies outside the workspace, the project
+and `allowed_cwds`. It cannot be found for a linked worktree that is not inside
+its main checkout, a submodule (its git directory sits under the
+superproject's) or a repository made with `git init --separate-git-dir`.
 
 ```toml
 include = [".env", "config/local.json"]   # copied into each new worktree

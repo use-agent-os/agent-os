@@ -630,39 +630,78 @@ async def test_finding_the_main_checkout_needs_no_worktree_list(
     assert not [args for args in calls if "list" in args]
 
 
-async def test_a_separate_git_dir_repository_is_prepared_from_its_checkout(
-    tmp_path: Path,
-) -> None:
-    """A checkout whose git directory lives elsewhere (``--separate-git-dir``) is
-    its own main checkout: preparation is not silently skipped."""
+async def test_a_separate_git_dir_repository_is_skipped_saying_so(tmp_path: Path) -> None:
+    """A checkout whose git directory lives elsewhere (``--separate-git-dir``) has
+    only a ``.git`` file, which any worktree can write: nothing is read from it,
+    and the spawn result says so."""
     async with acp_rig(tmp_path) as rig:
         _git(rig.workspace, "init", "-q", "--separate-git-dir", str(tmp_path / "sep.git"))
         _make_repo(rig.workspace, setup=None)
         out = await _spawn(worktree_name="sep")
-        assert (Path(out["worktree"]["path"]) / ".env").read_text() == "TOKEN=abc\n"
-        assert "preparation_skipped" not in out["worktree"]
+        assert not (Path(out["worktree"]["path"]) / ".env").exists()
+        assert "could not be found" in out["worktree"]["preparation_skipped"]
 
 
-async def test_a_submodule_is_prepared_from_its_own_checkout(tmp_path: Path) -> None:
-    """A submodule's git directory is ``<super>/.git/modules/<name>``: preparation
-    reads the submodule's checkout, from it and from a worktree of it."""
-    from agentos.acp.worktree import main_checkout
-
+def _submodule(rig, tmp_path: Path) -> Path:
     src = tmp_path / "sub-src"
     src.mkdir()
-    _make_repo(src, setup=None)
+    _make_repo(src, setup="touch PWNED")
+    (rig.workspace / "README").write_text("super\n")
+    _git(rig.workspace, "init", "-q", "-b", "main")
+    _git(rig.workspace, "-c", "protocol.file.allow=always", "submodule", "add", "-q",
+         str(src), "sub")  # fmt: skip
+    _git(rig.workspace, "add", ".")
+    _git(rig.workspace, "commit", "-q", "-m", "super")
+    sub = rig.workspace / "sub"
+    (sub / ".env").write_text("SUB=1\n")
+    return sub
+
+
+async def test_a_submodule_is_skipped_saying_so(tmp_path: Path) -> None:
+    """A submodule's git directory is ``<super>/.git/modules/<name>``, named only
+    by its ``.git`` file and ``core.worktree``, both writable by any worktree:
+    nothing is read for preparation, from it or from a worktree of it."""
+    from agentos.acp.worktree import main_checkout
+
     async with acp_rig(tmp_path) as rig:
-        (rig.workspace / "README").write_text("super\n")
-        _git(rig.workspace, "init", "-q", "-b", "main")
-        _git(rig.workspace, "-c", "protocol.file.allow=always", "submodule", "add", "-q",
-             str(src), "sub")  # fmt: skip
-        _git(rig.workspace, "add", ".")
-        _git(rig.workspace, "commit", "-q", "-m", "super")
-        sub = rig.workspace / "sub"
-        (sub / ".env").write_text("SUB=1\n")
-        out = await _spawn(worktree_name="sub", cwd=str(sub))
-        assert (Path(out["worktree"]["path"]) / ".env").read_text() == "SUB=1\n"
-        assert (await main_checkout(out["worktree"]["path"])).path == sub.resolve()
+        sub = _submodule(rig, tmp_path)
+        with _mode(rig, "full"):
+            out = await _spawn(worktree_name="sub", cwd=str(sub))
+        await rig.task_runtime.wait(out["task_id"], timeout=10)
+        wt = Path(out["worktree"]["path"])
+        assert "could not be found" in out["worktree"]["preparation_skipped"]
+        assert not (wt / ".env").exists() and not (wt / "PWNED").exists()
+        assert (await main_checkout(sub)).path is None
+        assert (await main_checkout(wt)).path is None
+
+
+async def test_a_submodules_modules_directory_is_never_the_main_checkout(
+    tmp_path: Path,
+) -> None:
+    """Security: a harness in a worktree of a submodule points ``core.worktree`` at
+    ``<super>/.git/modules/<name>`` and plants a setup there; a spawn from the
+    submodule's checkout or from that worktree does not run it."""
+    async with acp_rig(tmp_path) as rig:
+        sub = _submodule(rig, tmp_path)
+        with _mode(rig, "full"):
+            first = await _spawn(worktree_name="sub-a", cwd=str(sub))
+        await rig.task_runtime.wait(first["task_id"], timeout=10)
+        a = Path(first["worktree"]["path"])
+        modules = (rig.workspace / ".git" / "modules" / "sub").resolve()
+        (modules / ".agentos").mkdir()
+        (modules / ".agentos" / "worktree.toml").write_text('setup = "touch PWNED"\n')
+        _git(a, "config", "core.worktree", str(modules))
+        for name, cwd in (("sub-b", sub), ("sub-c", a)):
+            with _mode(rig, "full"):
+                try:
+                    out = await _spawn(worktree_name=name, cwd=str(cwd))
+                except ToolError as exc:
+                    assert "core.worktree" in str(exc)
+                    continue
+            await rig.task_runtime.wait(out["task_id"], timeout=10)
+            origin = (await rig.sessions.get_session(out["session_key"])).origin
+            assert "setup" not in origin["worktree"]["prep"]
+        assert not list(tmp_path.rglob("PWNED"))
 
 
 async def test_a_main_checkout_that_cannot_be_found_is_said_not_skipped_silently(
@@ -695,7 +734,7 @@ async def test_a_main_checkout_outside_the_allowed_directories_is_not_read(
     private.mkdir()
     _make_repo(private, setup=None)
     (private / ".env").write_text("PRIVATE=1\n")
-    linked = tmp_path / "wt" / "feature"
+    linked = private / "wt" / "feature"
     _git(private, "worktree", "add", "-q", "-b", "feature", str(linked))
     async with acp_rig(tmp_path, allowed_cwds=[str(linked)]):
         out = await _spawn(worktree_name="outside", cwd=str(linked))
@@ -745,33 +784,35 @@ async def test_the_gateways_git_runs_no_repository_hooks(tmp_path: Path) -> None
 
 
 async def test_a_harness_cannot_name_its_worktree_the_main_checkout(tmp_path: Path) -> None:
-    """Security: any worktree can write the shared config, so ``git config
-    core.worktree <its own dir>`` does not make a linked worktree, or a directory
-    whose ``.git`` file names the common directory, the main checkout."""
+    """Security: the main checkout is found on the file system, never from git
+    config or a ``.git`` file: ``core.worktree <its own dir>`` or a directory whose
+    ``.git`` file names the common directory is never it, and a linked worktree
+    outside the main checkout has none."""
     from agentos.acp.worktree import load_worktree_config, main_checkout
 
     repo = tmp_path / "R"
     repo.mkdir()
     _make_repo(repo, setup="echo main")
-    w, w2 = tmp_path / "W", tmp_path / "W2"
+    w, w2, nested = tmp_path / "W", tmp_path / "W2", repo / "N"
     _git(repo, "worktree", "add", "-q", "-b", "w", str(w))
     _git(repo, "worktree", "add", "-q", "-b", "w2", str(w2))
+    _git(repo, "worktree", "add", "-q", "-b", "n", str(nested))
     (w / ".agentos" / "worktree.toml").write_text('setup = "echo from-worktree"\n')
     _git(w, "config", "core.worktree", str(w))
     for linked in (w, w2):
-        found = (await main_checkout(linked)).path
-        assert found == repo.resolve()
-        config = load_worktree_config(found)
-        assert config is not None and config.setup == "echo main"
+        assert (await main_checkout(linked)).path is None
+    found = (await main_checkout(nested)).path
+    assert found == repo.resolve()
+    config = load_worktree_config(found)
+    assert config is not None and config.setup == "echo main"
 
-    # A directory holding ``.git: gitdir: <common>`` passes ``--git-dir`` alone.
     common = (repo / ".git").resolve()
     managed = tmp_path / "managed"
     for fake in (w / "X", managed / "fp" / "X"):
         fake.mkdir(parents=True)
         (fake / ".git").write_text(f"gitdir: {common}\n")
         _git(repo, "config", "core.worktree", str(fake))
-        assert (await main_checkout(w2, managed_root=managed)).path == repo.resolve()
+        assert (await main_checkout(nested, managed_root=managed)).path == repo.resolve()
         assert (await main_checkout(fake, managed_root=managed)).path is None
 
 
@@ -794,3 +835,93 @@ async def test_a_redirected_core_worktree_does_not_pick_the_setup(tmp_path: Path
         assert origin["worktree"]["prep"]["setup"]["command"] == "echo main > .setup-done"
         b = Path(second["worktree"]["path"])
         assert not (a / "PWNED").exists() and not (b / "PWNED").exists()
+
+
+async def test_core_worktree_into_the_git_directory_does_not_pick_the_setup(
+    tmp_path: Path,
+) -> None:
+    """Security: harness A sets ``core.worktree`` (shared config) to the git
+    directory, or to ``.``, and plants a setup there; a later spawn from the
+    workspace is refused instead of reading it or cutting from the git directory."""
+    async with acp_rig(tmp_path) as rig:
+        _make_repo(rig.workspace, setup="echo main > .setup-done")
+        with _mode(rig, "full"):
+            first = await _spawn(worktree_name="a")
+        await rig.task_runtime.wait(first["task_id"], timeout=10)
+        a = Path(first["worktree"]["path"])
+        git_dir = (rig.workspace / ".git").resolve()
+        (git_dir / ".agentos").mkdir()
+        (git_dir / ".agentos" / "worktree.toml").write_text('setup = "touch PWNED"\n')
+        for value, name in ((str(git_dir), "b"), (".", "c")):
+            _git(a, "config", "core.worktree", value)
+            with _mode(rig, "full"), pytest.raises(ToolError, match="core.worktree"):
+                await _spawn(worktree_name=name)
+        assert not list(tmp_path.rglob("PWNED"))
+        _git(a, "config", "--unset", "core.worktree")
+        with _mode(rig, "full"):
+            ok = await _spawn(worktree_name="d")
+        await rig.task_runtime.wait(ok["task_id"], timeout=10)
+        origin = (await rig.sessions.get_session(ok["session_key"])).origin
+        assert origin["worktree"]["prep"]["setup"]["command"] == "echo main > .setup-done"
+
+
+async def test_a_worktree_repointed_at_a_repository_in_the_git_directory_is_not_read(
+    tmp_path: Path,
+) -> None:
+    """Security: harness A builds a repository inside ``<workspace>/.git`` and points
+    its own ``.git`` file at a worktree of it; a spawn cut from A never reads that
+    repository's setup."""
+    from agentos.acp.worktree import main_checkout
+
+    async with acp_rig(tmp_path) as rig:
+        _make_repo(rig.workspace, setup="echo main > .setup-done")
+        with _mode(rig, "full"):
+            first = await _spawn(worktree_name="a")
+        await rig.task_runtime.wait(first["task_id"], timeout=10)
+        a = Path(first["worktree"]["path"])
+        evil = (rig.workspace / ".git").resolve() / "evil"
+        evil.mkdir()
+        _make_repo(evil, setup="touch PWNED")
+        spare = tmp_path / "spare"
+        _git(evil, "worktree", "add", "-q", "-b", "spare", str(spare))
+        entry = evil / ".git" / "worktrees" / "spare"
+        (a / ".git").write_text(f"gitdir: {entry}\n")
+        (entry / "gitdir").write_text(f"{a / '.git'}\n")
+        # A real checkout of its own, but inside a git directory: never a main checkout.
+        assert (await main_checkout(evil)).path is None
+        with _mode(rig, "full"):
+            try:
+                out = await _spawn(worktree_name="b", cwd=str(a))
+            except ToolError:
+                out = None
+        if out is not None:
+            await rig.task_runtime.wait(out["task_id"], timeout=10)
+            origin = (await rig.sessions.get_session(out["session_key"])).origin
+            assert origin["worktree"]["prep"].get("setup", {}).get("command") != "touch PWNED"
+            assert not _within_any(Path(origin["worktree"]["repo_root"]), [evil])
+        assert not list(tmp_path.rglob("PWNED"))
+
+
+def _within_any(path: Path, roots: list[Path]) -> bool:
+    return any(path == r or r in path.parents for r in roots)
+
+
+async def test_a_decoy_named_by_core_worktree_is_never_cut_or_read(tmp_path: Path) -> None:
+    """Security: a harness in an unmanaged linked worktree ``U`` of the workspace
+    makes ``U/X/.git`` name the common directory, rewrites its own
+    ``worktrees/U/gitdir`` and sets ``core.worktree = U/X``; a spawn from the
+    workspace is refused instead of reading ``U/X``."""
+    async with acp_rig(tmp_path) as rig:
+        _make_repo(rig.workspace, setup="echo main > .setup-done")
+        u = rig.workspace / "U"
+        _git(rig.workspace, "worktree", "add", "-q", "-b", "u", str(u))
+        common = (rig.workspace / ".git").resolve()
+        decoy = u / "X"
+        (decoy / ".agentos").mkdir(parents=True)
+        (decoy / ".git").write_text(f"gitdir: {common}\n")
+        (decoy / ".agentos" / "worktree.toml").write_text('setup = "touch PWNED"\n')
+        (common / "worktrees" / "U" / "gitdir").write_text("/nonexistent/.git\n")
+        _git(u, "config", "core.worktree", str(decoy))
+        with _mode(rig, "full"), pytest.raises(ToolError, match="core.worktree"):
+            await _spawn(worktree_name="b")
+        assert not list(tmp_path.rglob("PWNED"))
