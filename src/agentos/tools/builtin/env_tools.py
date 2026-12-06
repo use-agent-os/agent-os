@@ -26,6 +26,7 @@ import structlog
 
 from agentos import env_catalog, env_policy, env_store
 from agentos.gateway.approval_queue import denial_message
+from agentos.tools.authority import mark_owner_turn
 from agentos.tools.registry import tool
 from agentos.tools.types import (
     InteractionMode,
@@ -119,6 +120,7 @@ def _gate_env_set(name: str, approval_id: str | None) -> str | None:
             "Tool 'env_set' requires the gateway owner's approval, but this run is "
             "unattended. Ask the gateway owner to set it from the console."
         )
+    mark_owner_turn(params, ctx)
     new_id = queue.request(namespace=_ENV_APPROVAL_NAMESPACE, params=params)
     if settings.mode == "auto-approve":
         queue.resolve(new_id, True, resolved_by="policy")

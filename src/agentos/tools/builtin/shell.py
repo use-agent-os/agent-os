@@ -64,6 +64,7 @@ from agentos.skill_stdio import INLINE_ARTIFACT_NONCE_ENV
 from agentos.tools.authority import (
     approval_reaches_owner,
     cap_elevated,
+    mark_owner_turn,
     sandbox_required,
     sandbox_requirement_unmet,
 )
@@ -2340,6 +2341,7 @@ async def _check_exec_approval(
     if source:
         params["warning"] = warning
         params["source"] = REPOSITORY_COMMAND_SOURCE
+    mark_owner_turn(params, ctx)
 
     elevated_mode = "" if human_only else _context_elevated_mode()
     mode = mode_for_elevation(elevated_mode)

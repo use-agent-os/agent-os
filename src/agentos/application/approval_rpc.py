@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from agentos.application.approval_denial import clean_deny_reason, denial_record
+from agentos.application.approval_denial import (
+    OWNER_TURN_PARAMS_KEY,
+    clean_deny_reason,
+    denial_record,
+)
 from agentos.application.approval_events import approval_display_title
 from agentos.application.approval_queue import ApprovalQueue, ApprovalSettings
 
@@ -58,7 +62,8 @@ def approval_request_rpc_payload(
     """Create an approval request and return its status payload."""
 
     settings = queue.get_settings(node_id=node_id)
-    request_params = dict(params)
+    # Only the gateway says a prompt came from the owner's own turn.
+    request_params = {k: v for k, v in params.items() if k != OWNER_TURN_PARAMS_KEY}
     request_params["approvalMode"] = settings.mode
     approval_id = queue.request(namespace=namespace, params=request_params)
     if settings.mode == "auto-approve":

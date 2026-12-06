@@ -24,6 +24,11 @@ Denier = Literal["owner", "coordinator"]
 DENY_REASON_MAX_CHARS = 300
 #: ``params`` key of a denial record (``{"by": <role>, "reason": <text>}``).
 DENIAL_PARAMS_KEY = "denial"
+#: ``params`` key set (``True``) on a prompt that a turn the owner started
+#: raised, typed into any session (a team specialist's included): only the
+#: owner answers it, never a team coordinator. Never taken from a caller of
+#: ``exec.approval.request``.
+OWNER_TURN_PARAMS_KEY = "ownerTurn"
 
 
 def _one_line(text: str) -> str:
@@ -86,6 +91,7 @@ __all__ = [
     "DENIAL_PARAMS_KEY",
     "DENIERS",
     "DENY_REASON_MAX_CHARS",
+    "OWNER_TURN_PARAMS_KEY",
     "Denier",
     "clean_deny_reason",
     "denial_message",

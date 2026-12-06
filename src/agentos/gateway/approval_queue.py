@@ -1,6 +1,11 @@
 """Compatibility exports for the application approval queue service."""
 
-from agentos.application.approval_denial import clean_deny_reason, denial_message, denial_record
+from agentos.application.approval_denial import (
+    OWNER_TURN_PARAMS_KEY,
+    clean_deny_reason,
+    denial_message,
+    denial_record,
+)
 from agentos.application.approval_events import (
     REPOSITORY_COMMAND_SOURCE,
     approval_display_title,
@@ -19,6 +24,7 @@ from agentos.application.approval_queue import (
 )
 
 __all__ = [
+    "OWNER_TURN_PARAMS_KEY",
     "REPOSITORY_COMMAND_SOURCE",
     "VALID_APPROVAL_MODES",
     "VALID_ELEVATED_MODES",

@@ -675,8 +675,12 @@ prompt's session must descend from the coordinator's session through one of
 its specialists), never from what the agent says. A prompt of your own
 session, of the coordinator's own session, of another team, or of a helper
 that is not one of its specialists is refused, and so is `approve`: approving
-stays yours. Questions (forms), spend prompts and plugin installs are not
-permission prompts and are yours alone.
+stays yours. A prompt raised by a turn you typed yourself (a command, a patch
+or an `env_set`), even in a specialist's session, is yours too: the
+coordinator neither lists nor denies it. A coding harness's prompt does not
+record who started its turn, so one in a harness a specialist started is the
+coordinator's to deny even when you typed that turn. Questions (forms), spend
+prompts and plugin installs are not permission prompts and are yours alone.
 
 ### Skill Signing Prompts
 

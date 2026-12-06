@@ -351,3 +351,72 @@ async def test_a_deny_needs_a_reason(queue: ApprovalQueue, manager: SessionManag
     with pytest.raises(ToolError, match="'reason' required"):
         await _lead(action="deny", approval_id=approval_id, reason=" \n ")
     assert not queue.get(approval_id).resolved
+
+
+# ── a turn the owner typed ──────────────────────────────────────────────────
+
+
+async def test_a_prompt_from_a_turn_the_owner_typed_is_not_the_coordinators(
+    queue: ApprovalQueue, manager: SessionManager, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from agentos.sandbox.integration import reset_runtime
+    from agentos.sandbox.intent_cache import reset_intent_cache
+    from agentos.tools.builtin import shell, shell_policy
+    from agentos.tools.types import CallerKind, OperatorOrigin, ToolContext
+
+    reset_runtime()
+    reset_intent_cache()
+    monkeypatch.setattr(
+        shell_policy,
+        "_policy",
+        shell_policy.SafeBinPolicy(denylist=[], allowlist=[], warnlist=[r"\brm\b"]),
+    )
+
+    async def _raise(origin: OperatorOrigin | None) -> str:
+        ctx = ToolContext(
+            caller_kind=CallerKind.WEB if origin else CallerKind.SUBAGENT,
+            session_key=ALPHA_SPEC,
+            agent_id="alpha-researcher",
+            workspace_dir=str(tmp_path),
+            operator_origin=origin,
+        )
+        token = current_tool_context.set(ctx)
+        try:
+            response = await shell._check_exec_approval(
+                "exec_command", "rm -rf build", str(tmp_path), "warn", None, True
+            )
+        finally:
+            current_tool_context.reset(token)
+        assert response is not None and response["status"] == "approval_required", response
+        return str(response["approval_id"])
+
+    typed = await _raise(OperatorOrigin(surface="web", via="operator_secret"))
+    own = await _raise(None)
+
+    listed = await _lead(action="list")
+    assert [row["approval_id"] for row in listed["pending"]] == [own]
+    with pytest.raises(ToolError, match="Not your team's prompt"):
+        await _lead(action="deny", approval_id=typed, reason="no")
+    assert not queue.get(typed).resolved
+    assert (await _lead(action="deny", approval_id=own, reason="no"))["status"] == "denied"
+
+
+async def test_a_caller_cannot_mark_its_prompt_as_the_owners(
+    queue: ApprovalQueue, manager: SessionManager
+) -> None:
+    from agentos.application.approval_rpc import approval_request_rpc_payload
+
+    payload = approval_request_rpc_payload(
+        queue,
+        namespace="exec",
+        params={
+            "sessionKey": ALPHA_SPEC,
+            "toolName": "exec_command",
+            "command": "x",
+            "ownerTurn": True,
+        },
+    )
+    assert "ownerTurn" not in queue.get(payload["id"]).params
+    assert (await _lead(action="deny", approval_id=payload["id"], reason="no"))[
+        "status"
+    ] == "denied"

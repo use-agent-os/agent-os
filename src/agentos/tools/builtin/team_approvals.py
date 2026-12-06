@@ -11,7 +11,11 @@ refuses an agent's connection), and ``action="approve"`` is refused here.
 prompt's session, walked up through ``spawned_by``, must reach the
 coordinator's own session, and the session right below it must run one of the
 coordinator's specialists. A prompt of the owner's own session, of another
-team, or of a session the coordinator did not start is refused.
+team, or of a session the coordinator did not start is refused, and so is one
+raised by a turn the owner typed, in any session (``OWNER_TURN_PARAMS_KEY``;
+commands, patches and ``env_set``). A harness prompt (``acp``) does not record
+who started its turn: one the owner's turn in a specialist's harness raised is
+still the coordinator's to deny.
 
 The specialist reads the reason only in the denied call's result, as
 ``Denied by coordinator: "<reason>"`` (``application.approval_denial``); it never
@@ -28,7 +32,11 @@ from typing import Any
 
 import structlog
 
-from agentos.gateway.approval_queue import clean_deny_reason, denial_record
+from agentos.gateway.approval_queue import (
+    OWNER_TURN_PARAMS_KEY,
+    clean_deny_reason,
+    denial_record,
+)
 from agentos.session.keys import canonicalize_session_key, normalize_agent_id, parse_agent_id
 from agentos.tools.registry import tool
 from agentos.tools.types import ToolError, current_tool_context
@@ -125,6 +133,10 @@ async def asking_specialist(
     through a session of one of *specialists* (the prompt's own session, or a
     harness that specialist started).
     """
+    if params.get(OWNER_TURN_PARAMS_KEY) is True:
+        # Raised by a turn the owner typed (into the specialist's session too):
+        # the owner's to answer.
+        return None
     raw = params.get("sessionKey") or params.get("session_key")
     asking = canonicalize_session_key(raw) if isinstance(raw, str) else None
     if not asking or not specialists:
