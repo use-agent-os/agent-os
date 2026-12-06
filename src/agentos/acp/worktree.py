@@ -648,13 +648,18 @@ def load_worktree_config(repo: str | os.PathLike[str]) -> WorktreePrepConfig | N
     )
 
 
+# A configured path is a file name, never pathspec magic (``:(exclude)x``,
+# ``:/x``): ``ls-files`` takes ``--literal-pathspecs``; ``check-ignore`` refuses
+# that, so its path is anchored with ``./`` (magic is only read at a leading ``:``).
+
+
 async def _tracked(repo: Path, rel: str) -> bool:
-    rc, out, _err = await _git("ls-files", "--", rel, cwd=repo)
+    rc, out, _err = await _git("--literal-pathspecs", "ls-files", "--", rel, cwd=repo)
     return rc != 0 or bool(out.strip())
 
 
 async def _ignored(repo: Path, rel: str) -> bool:
-    rc, _out, _err = await _git("check-ignore", "-q", "--", rel, cwd=repo)
+    rc, _out, _err = await _git("check-ignore", "-q", "--", f"./{rel}", cwd=repo)
     return rc == 0
 
 

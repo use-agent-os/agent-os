@@ -498,3 +498,72 @@ async def test_setup_gets_no_agent_token_and_opens_no_agent_window(
         seen = (Path(out["worktree"]["path"]) / ".setup-done").read_text()
     assert AGENT_TOKEN_ENV not in seen
     assert windows == [] and minted == []
+
+
+class _Rows:
+    """The one session row ``run_pending_worktree_setup`` reads and writes."""
+
+    def __init__(self, origin: dict) -> None:
+        self.row = SimpleNamespace(origin=origin, status="active")
+
+    async def get_session(self, _key: str):
+        return self.row
+
+    async def update(self, _key: str, *, origin: dict) -> None:
+        self.row = SimpleNamespace(origin=origin, status="active")
+
+
+async def test_two_turns_of_one_child_run_the_setup_once(tmp_path: Path) -> None:
+    """Security: a second turn holding an older copy of the row (``pending``, or
+    ``running`` while it really runs) neither runs the command again nor marks
+    the running one interrupted, which would refuse the child for good."""
+    import asyncio
+
+    from agentos.gateway.acp_dispatch import run_pending_worktree_setup
+
+    origin = {
+        "worktree": {
+            "path": str(tmp_path),
+            "prep": {
+                "setup": {
+                    "command": "echo run >> runs.txt; sleep 0.4",
+                    "timeout_s": 10,
+                    "status": "pending",
+                }
+            },
+        }
+    }
+    rows = _Rows(json.loads(json.dumps(origin)))
+    stale_running = json.loads(json.dumps(origin))
+    stale_running["worktree"]["prep"]["setup"]["status"] = "running"
+
+    async def _late(snapshot: dict):
+        await asyncio.sleep(0.1)
+        return await run_pending_worktree_setup(rows, "child", snapshot)
+
+    results = await asyncio.gather(
+        run_pending_worktree_setup(rows, "child", origin),
+        _late(json.loads(json.dumps(origin))),
+        _late(stale_running),
+    )
+    assert results == [None, None, None]
+    assert (tmp_path / "runs.txt").read_text() == "run\n"
+    assert rows.row.origin["worktree"]["prep"]["setup"]["status"] == "ok"
+
+
+async def test_a_setup_left_running_by_a_restart_still_counts_as_interrupted(
+    tmp_path: Path,
+) -> None:
+    from agentos.gateway.acp_dispatch import run_pending_worktree_setup
+
+    origin = {
+        "worktree": {
+            "path": str(tmp_path),
+            "prep": {"setup": {"command": "touch ran", "timeout_s": 10, "status": "running"}},
+        }
+    }
+    rows = _Rows(origin)
+    error = await run_pending_worktree_setup(rows, "child", origin)
+    assert error is not None and error.code == "ACP_WORKTREE_SETUP_FAILED"
+    assert rows.row.origin["worktree"]["prep"]["setup"]["status"] == "interrupted"
+    assert not (tmp_path / "ran").exists()

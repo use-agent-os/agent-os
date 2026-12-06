@@ -401,6 +401,11 @@ def _setup_env() -> dict[str, str]:
     return build_subprocess_env()
 
 
+#: Children whose setup is being decided or run by this gateway, and the event
+#: set when that is over (``run_pending_worktree_setup``).
+_SETUPS_IN_PROGRESS: dict[str, asyncio.Event] = {}
+
+
 async def run_pending_worktree_setup(
     session_manager: Any,
     session_key: str,
@@ -415,7 +420,37 @@ async def run_pending_worktree_setup(
     harness's first turn starts. A command that failed, timed out or was
     interrupted refuses this turn and every later one with the last lines of
     its output; the harness never starts in a half-prepared worktree.
+
+    One turn of a child at a time gets past here while its setup is decided:
+    a second turn (a follow-up queued behind the first, with an older copy of
+    the row) waits, then reads the row again, so it neither runs the command a
+    second time nor takes the running one for a restart's leftover.
     """
+    if _setup_of(origin) is None:
+        return None
+    while (busy := _SETUPS_IN_PROGRESS.get(session_key)) is not None:
+        await busy.wait()
+    mine = asyncio.Event()
+    _SETUPS_IN_PROGRESS[session_key] = mine
+    try:
+        try:
+            row = await session_manager.get_session(session_key)
+        except Exception:  # noqa: BLE001
+            row = None
+        current = session_origin(row) if row is not None else dict(origin)
+        return await _run_pending_setup(session_manager, session_key, current, manager=manager)
+    finally:
+        _SETUPS_IN_PROGRESS.pop(session_key, None)
+        mine.set()
+
+
+async def _run_pending_setup(
+    session_manager: Any,
+    session_key: str,
+    origin: Mapping[str, Any],
+    *,
+    manager: AcpSessionManager | None,
+) -> ProjectedError | None:
     setup = _setup_of(origin)
     if setup is None:
         return None
@@ -425,7 +460,8 @@ async def run_pending_worktree_setup(
     if status == "ok":
         return None
     if status == "running":
-        # Nothing runs it in this gateway: a restart cut it off.
+        # Nothing runs it in this gateway (this turn holds the claim): a
+        # restart cut it off.
         setup["status"] = "interrupted"
         await _write_setup(session_manager, session_key, setup, manager=manager)
     if setup.get("status") != "pending":

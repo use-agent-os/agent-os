@@ -324,6 +324,24 @@ async def test_the_size_budget_counts_the_bytes_copied(
         )
 
 
+@posix_only
+async def test_configured_paths_are_never_pathspec_magic(repo: Path, tmp_path: Path) -> None:
+    """A path is a file name: one that starts like pathspec magic is looked up as
+    itself, tracked or ignored, and is not widened (``:(exclude)``, ``:/``)."""
+    name = ":(glob)odd.env"
+    (repo / ".gitignore").write_text((repo / ".gitignore").read_text() + name + "\n")
+    _git(repo, "commit", "-q", "-am", "ignore it")
+    (repo / name).write_text("ODD=1\n")
+    info = await _worktree(repo, tmp_path)
+    prep = await prepare_worktree(info, WorktreePrepConfig(include=(name,)))
+    assert (Path(info.path) / name).read_text() == "ODD=1\n"
+    assert [c["path"] for c in prep["copied"]] == [name]
+    # Magic that names every tracked file must not make a path look tracked.
+    from agentos.acp.worktree import _tracked
+
+    assert not await _tracked(repo, ":(exclude)nothing-here")
+
+
 def test_metadata_written_before_prep_existed_still_loads(tmp_path: Path) -> None:
     fp = tmp_path / "worktrees" / "abc"
     (fp / "old").mkdir(parents=True)
