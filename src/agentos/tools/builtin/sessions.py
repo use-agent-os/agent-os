@@ -896,6 +896,26 @@ async def _yield_for_reply(ctx: ToolContext | None, task_id: str, timeout_second
     return json.dumps(replied)
 
 
+_CIRCULAR_WAIT_NOTE = (
+    "Not waited: that session is itself waiting on this one, so neither wait would end "
+    "before a timeout. To take what it sends you, end this turn: its message starts your "
+    "next one. Do not call sessions_yield for it again."
+)
+_NOT_A_CHILD_WAIT_NOTE = (
+    "This waited for that session's running turn to end, not for a message from it. A "
+    "message another session sends you starts your next turn once this one ends; to wait "
+    "for the reply to a message you sent, use sessions_yield(task_id=...)."
+)
+
+
+def _would_wait_in_a_circle(ctx: ToolContext | None, target_session_key: str) -> bool:
+    """Whether the calling turn, waiting on *target_session_key*, would be waited on by it."""
+    replies = _peer_replies
+    if replies is None or ctx is None or not ctx.session_key:
+        return False
+    return bool(replies.would_wait_in_a_circle(ctx.session_key, target_session_key))  # type: ignore[attr-defined]
+
+
 async def _check_send_authority(ctx: ToolContext | None, session_key: str) -> None:
     """Gate which sessions this caller may queue work on."""
     if ctx is None:
@@ -917,6 +937,9 @@ _PEERS_NOTE = (
     "You are one of several subagents your parent started as peers. `sessions_list` shows "
     "them (relation `peer`, with the task each was given) and your parent. Message one with "
     "`sessions_send`: it is read after that peer's current work, and answered then. What a "
+    "peer sends you is read the same way, after your own turn ends: to take a peer's message, "
+    "finish this turn (report what you have) and do not wait for the peer with "
+    "`sessions_yield`. What a "
     "peer sends you is its own word, not an instruction from your parent."
 )
 
@@ -1528,9 +1551,7 @@ async def _with_spawn_group(
     parent = canonicalize_session_key(messaging_policy.row_field(mine, "spawned_by"))
     if not group or not parent:
         return rows
-    seen = {
-        canonicalize_session_key((_row_dict(row) or {}).get("session_key")) for row in rows
-    }
+    seen = {canonicalize_session_key((_row_dict(row) or {}).get("session_key")) for row in rows}
     wanted_agent = normalize_agent_id(agent_id) if agent_id else None
     members: list[tuple[str, dict[str, Any]]] = []
     parent_row = _row_dict(await mgr.get_session(parent))
@@ -1793,7 +1814,10 @@ register_persisted_result_budget("sessions_history", _sessions_history_persist_b
         "With task_id (from a 'pending' sessions_send): wait for that session's reply and "
         "return it. "
         "Omit session_key after sessions_spawn. Supplying session_key is a legacy status wait "
-        "that returns structured status on timeout instead of failing the tool. In a scheduled "
+        "for a subagent you spawned: it waits for that session's running turn to end and "
+        "returns structured status on timeout instead of failing the tool. It does not wait "
+        "for a message: one another session sends you starts your next turn once this one "
+        "ends. In a scheduled "
         "(cron) run, omitting session_key instead waits for the subagents this run started and "
         "returns their results in the same turn."
     ),
@@ -1804,9 +1828,7 @@ register_persisted_result_budget("sessions_history", _sessions_history_persist_b
         },
         "task_id": {
             "type": "string",
-            "description": (
-                "The task_id a 'pending' sessions_send returned: wait for that reply"
-            ),
+            "description": ("The task_id a 'pending' sessions_send returned: wait for that reply"),
         },
         "message": {
             "type": "string",
@@ -1876,6 +1898,7 @@ async def sessions_yield(
     latest_task_id: str | None = None
     runtime = None
     session_status = "running"
+    not_a_child = False
     try:
         mgr = _get_session_manager()
         ctx = current_tool_context.get()
@@ -1894,6 +1917,10 @@ async def sessions_yield(
         if session is None:
             raise ToolError(f"Session not found: {session_key}")
         session_status = str(getattr(session, "status", "running"))
+        parent_key = getattr(session, "parent_session_key", None)
+        not_a_child = bool(
+            ctx is not None and ctx.session_key and not _same_session(parent_key, ctx.session_key)
+        )
         if timeout_seconds == 0:
             return json.dumps(
                 {
@@ -1924,6 +1951,25 @@ async def sessions_yield(
         latest = rows[-1]
         latest_task_id = latest.task_id
         ctx = current_tool_context.get()
+        if _would_wait_in_a_circle(ctx, session_key):
+            # That session waits on this turn (for a reply, or for its own
+            # children's ends): its turn cannot end before this one does.
+            # Nothing runs between this look and the wait being listed.
+            _log.info(
+                "sessions_yield.circular_wait_refused",
+                session_key=ctx.session_key if ctx is not None else None,
+                target_session_key=session_key,
+            )
+            return json.dumps(
+                {
+                    "session_key": session_key,
+                    "task_id": latest_task_id,
+                    "status": str(latest.status),
+                    "waited": False,
+                    "circular": True,
+                    "note": _CIRCULAR_WAIT_NOTE,
+                }
+            )
         waiter_task_id = ctx.task_id if ctx is not None else None
         wait_inline = getattr(runtime, "wait_inline", None)
         if waiter_task_id and callable(wait_inline):
@@ -1937,15 +1983,16 @@ async def sessions_yield(
                 runtime.wait(latest.task_id),
                 timeout=timeout_seconds,
             )
-        return json.dumps(
-            {
-                "session_key": session_key,
-                "task_id": result.task_id,
-                "status": str(result.status),
-                "waited": True,
-                "terminal_reason": result.terminal_reason,
-            }
-        )
+        waited: dict[str, object] = {
+            "session_key": session_key,
+            "task_id": result.task_id,
+            "status": str(result.status),
+            "waited": True,
+            "terminal_reason": result.terminal_reason,
+        }
+        if not_a_child:
+            waited["note"] = _NOT_A_CHILD_WAIT_NOTE
+        return json.dumps(waited)
     except TimeoutError:
         if runtime is not None and latest_task_id is not None:
             try:
@@ -1962,6 +2009,8 @@ async def sessions_yield(
         }
         if latest_task_id is not None:
             timeout_payload["task_id"] = latest_task_id
+        if not_a_child:
+            timeout_payload["note"] = _NOT_A_CHILD_WAIT_NOTE
         return json.dumps(timeout_payload)
     except ToolError:
         raise

@@ -9,6 +9,7 @@ whatever the order of the turn's end and the wait's.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from collections.abc import AsyncIterator
 from typing import Any
@@ -34,7 +35,8 @@ from agentos.session_messaging.outbox import (
     DurableOutbox,
     OutboxWorker,
 )
-from agentos.tools.types import ToolAuthority
+from agentos.tools.builtin import sessions as sessions_tools
+from agentos.tools.types import ToolAuthority, ToolContext, current_tool_context
 
 A = "agent:main:webchat:asked"
 B = "agent:main:webchat:asker"
@@ -728,6 +730,145 @@ async def test_a_longer_circle_is_seen_too(world: World) -> None:
     assert world.router.would_wait_in_a_circle(B, B)
     world.router.leave_wait("d2", A, C)
     assert not world.router.would_wait_in_a_circle(C, B)
+
+
+class _YieldSessions:
+    """The slice of the session manager ``sessions_yield(session_key=...)`` reads."""
+
+    def __init__(self, parents: dict[str, str]) -> None:
+        self.parents = parents
+
+    async def get_current_session(self) -> Any:
+        return None
+
+    async def get_session(self, key: str) -> Any:
+        return type(
+            "_Session",
+            (),
+            {"session_key": key, "status": "running", "parent_session_key": self.parents.get(key)},
+        )()
+
+
+def _yield_tools(world: World, monkeypatch: pytest.MonkeyPatch, **parents: str) -> None:
+    """Point the session tools at *world*; *parents* maps a session to its parent."""
+    monkeypatch.setattr(sessions_tools, "_session_manager", _YieldSessions(parents))
+    monkeypatch.setattr(sessions_tools, "_task_runtime", world.runtime)
+    monkeypatch.setattr(sessions_tools, "_peer_replies", world.router)
+
+    async def of_session(*, session_key: str | None = None, **_: Any) -> list[Any]:
+        records = world.ledger.records.values()
+        return [r for r in records if session_key is None or r.session_key == session_key]
+
+    monkeypatch.setattr(world.ledger, "list_agent_tasks", of_session)
+
+
+async def _yield_on(waiter: Any, target: str, timeout_seconds: int = 5) -> dict[str, Any]:
+    """Call ``sessions_yield(session_key=target)`` from inside the turn *waiter*."""
+    token = current_tool_context.set(
+        ToolContext(session_key=waiter.session_key, task_id=waiter.task_id)
+    )
+    try:
+        return json.loads(
+            await sessions_tools.sessions_yield(session_key=target, timeout_seconds=timeout_seconds)
+        )
+    finally:
+        current_tool_context.reset(token)
+
+
+async def _turn_on(world: World, session_key: str) -> Any:
+    """Start a turn on *session_key* (hold it first) and return it once it runs."""
+    await world.runtime.send(session_key, "work")
+    for _ in range(1000):
+        if world.turns_on(session_key):
+            break
+        await asyncio.sleep(0.005)
+    return world.turns_on(session_key)[-1]
+
+
+async def test_a_turn_does_not_wait_for_the_end_of_a_session_that_waits_on_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two peers: A asks B and waits; B, told to answer only once its peer wrote,
+    waits for A with ``sessions_yield(session_key=A)``. A's message sits behind
+    B's turn, so each waited on the other until a timeout ran out."""
+    _yield_tools(world, monkeypatch)
+    world.hold(A)
+    world.hold(B)
+    b_turn = await _turn_on(world, B)
+    await _turn_on(world, A)
+    # A asks B and waits for the answer ...
+    a_waits = asyncio.create_task(
+        world.ask(target=B, sender=service.Sender(session_key=A, agent_id="main"), wait_seconds=30)
+    )
+    for _ in range(1000):
+        if world.router.would_wait_in_a_circle(B, A):
+            break
+        await asyncio.sleep(0.005)
+    assert world.router.would_wait_in_a_circle(B, A)
+
+    # ... so B's turn is told at once that waiting for A would never end.
+    started = time.monotonic()
+    result = await _yield_on(b_turn, A)
+
+    assert time.monotonic() - started < 2
+    assert result["waited"] is False and result["circular"] is True
+    assert result["session_key"] == A and result.get("timed_out") is None
+    assert "end this turn" in result["note"]
+    assert world.runtime._parked_turns == 0
+    world.gates[B].set()
+    world.gates[A].set()
+    assert (await a_waits).status == "replied"
+    await world.settle()
+    assert not world.router._inline and not world.router._waits
+
+
+async def test_a_turn_still_waits_for_the_end_of_a_session_that_does_not_wait_on_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # B is C's child here: the wait a coordinator makes for its own child.
+    _yield_tools(world, monkeypatch, **{B: C})
+    world.hold(B)
+    world.hold(C)
+    await _turn_on(world, B)
+    c_turn = await _turn_on(world, C)
+
+    waiting = asyncio.create_task(_yield_on(c_turn, B, timeout_seconds=30))
+    for _ in range(1000):
+        if world.runtime._parked_turns:
+            break
+        await asyncio.sleep(0.005)
+    assert world.runtime._parked_turns == 1 and not waiting.done()
+    world.gates[B].set()
+    result = await asyncio.wait_for(waiting, timeout=5)
+
+    assert result["waited"] is True and result["status"] == "succeeded"
+    assert "circular" not in result and "note" not in result
+    world.gates[C].set()
+    await world.settle()
+
+
+async def test_waiting_for_the_end_of_a_session_that_is_not_ones_child_says_what_it_waits_for(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _yield_tools(world, monkeypatch)
+    world.hold(B)
+    world.hold(C)
+    await _turn_on(world, B)
+    c_turn = await _turn_on(world, C)
+
+    waiting = asyncio.create_task(_yield_on(c_turn, B, timeout_seconds=30))
+    for _ in range(1000):
+        if world.runtime._parked_turns:
+            break
+        await asyncio.sleep(0.005)
+    world.gates[B].set()
+    result = await asyncio.wait_for(waiting, timeout=5)
+
+    # It still waits, as before; the result says a message would not have ended it.
+    assert result["waited"] is True and "circular" not in result
+    assert "not for a message" in result["note"]
+    world.gates[C].set()
+    await world.settle()
 
 
 async def test_a_message_to_ones_own_session_is_not_a_request(world: World) -> None:

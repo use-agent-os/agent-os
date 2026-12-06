@@ -7,6 +7,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Fixed
+- **Two sessions no longer wait on each other until a timeout.** When one
+  session asked another and waited for the answer, and the other then waited
+  for the first with `sessions_yield(session_key=...)`, each waited on the
+  other until a wait timed out (300 s by default), most often two `peers`
+  subagents told to answer "once the other has written". That wait is now
+  refused at once, as the other two ways of waiting already were, and the
+  result says to end the turn so the message can arrive. A wait for a session
+  that is not one's own subagent still waits, and its result now says it
+  waited for a turn to end, not for a message.
 - **The CLI on the gateway's machine no longer turns into "an agent" after a
   second gateway start.** A `gateway run` that found a gateway already
   running (or the desktop app starting one beside a gateway started from a
