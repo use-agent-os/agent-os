@@ -866,33 +866,53 @@ export const CONFIG_KEYED_URL_MAPS: readonly string[] = ['rpc_urls']
 /** What the gateway sends in place of a stored secret, and reads back as "keep it". */
 const CONFIG_REDACTED = '[redacted]'
 
+/** A config key as the gateway compares it: lower case, "-" read as "_". */
+const configKey = (key: string): string => key.toLowerCase().replace(/-/g, '_')
+
 function isConfigSecretKey(key: string): boolean {
-  const name = key.toLowerCase().replace(/-/g, '_')
+  const name = configKey(key)
   return (
     CONFIG_SECRET_KEYS.includes(name) || CONFIG_SECRET_SUFFIXES.some((end) => name.endsWith(end))
   )
 }
 
+/** What the gateway reads as nothing there: it hides a secret key's value only when it holds something. */
+const isEmpty = (value: unknown): boolean =>
+  value === null ||
+  value === undefined ||
+  value === false ||
+  value === 0 ||
+  value === '' ||
+  (Array.isArray(value) && value.length === 0) ||
+  (isRow(value) && Object.keys(value).length === 0)
+
 const URL_PARTS = /^([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^/?#]*)(.*)$/
+const COVERED = 'not shown here; this signature covers it'
 
 /**
- * A secret config value, said without printing it: the sheet is read on a
- * screen, and a signature prompt is no place to show a key. It is still part
- * of what is signed. Null for a value that is shown as it is.
+ * The value under a secret key, said without printing it: the sheet is read
+ * on a screen, and a signature prompt is no place to show a key. It is still
+ * part of what is signed. Whatever sits there is hidden whole, a list or a
+ * group of settings too, as the gateway hides it.
  */
-function secretShown(value: unknown, keys: readonly string[]): string | null {
-  if (typeof value !== 'string' || !value) return null
-  const count = plural(Array.from(value).length, 'character', 'characters')
-  const key = keys.at(-1) ?? ''
-  if (isConfigSecretKey(key)) {
-    return value === CONFIG_REDACTED
-      ? '(the secret already stored, kept as it is)'
-      : `(a secret, ${count}, not shown here; this signature covers it)`
+function secretShown(value: unknown): string {
+  if (typeof value !== 'string') return `(a secret, ${COVERED})`
+  if (value === CONFIG_REDACTED) return '(the secret already stored, kept as it is)'
+  return `(a secret, ${plural(Array.from(value).length, 'character', 'characters')}, ${COVERED})`
+}
+
+/**
+ * An address in a map of keyed URLs, by its host. Null for one that is shown
+ * as it is: a host alone, with nothing after it that could be a key. Read as
+ * the gateway reads it, without the spaces around it.
+ */
+function addressShown(value: string): string | null {
+  const address = value.trim()
+  if (!address) return null
+  const parts = URL_PARTS.exec(address)
+  if (!parts) {
+    return `(an address, ${plural(Array.from(address).length, 'character', 'characters')}, ${COVERED})`
   }
-  const map = keys.length > 1 ? keys.at(-2)! : ''
-  if (!CONFIG_KEYED_URL_MAPS.includes(key) && !CONFIG_KEYED_URL_MAPS.includes(map)) return null
-  const parts = URL_PARTS.exec(value)
-  if (!parts) return `(an address, ${count}, not shown here; this signature covers it)`
   const scheme = parts[1] ?? ''
   const authority = parts[2] ?? ''
   const rest = parts[3] ?? ''
@@ -905,19 +925,48 @@ function secretShown(value: unknown, keys: readonly string[]): string | null {
   return `${text(`${scheme}${authority.slice(at + 1)}`, 200)} (and ${plural(hidden, 'more character', 'more characters')}, not shown here: an address like this can carry a key; this signature covers it)`
 }
 
+const inKeyedMap = (keys: readonly string[]): boolean =>
+  keys.some((key) => CONFIG_KEYED_URL_MAPS.includes(configKey(key)))
+
+/** Whether anything in `value`, reached by `keys`, is said without being printed. */
+function hides(value: unknown, keys: readonly string[]): boolean {
+  if (isEmpty(value)) return false
+  if (isConfigSecretKey(keys.at(-1) ?? '')) return true
+  if (Array.isArray(value)) return value.some((item) => hides(item, keys))
+  if (isRow(value)) return Object.entries(value).some(([key, item]) => hides(item, [...keys, key]))
+  return typeof value === 'string' && inKeyedMap(keys) && addressShown(value) !== null
+}
+
 /**
  * The leaves of a config value as `path = value` lines. `path` is already
- * printable; `keys` are the keys that lead to the value, as they were sent.
+ * printable; `keys` are the keys that lead to the value, as they were sent
+ * (an item of a list is reached by the list's keys).
+ *
+ * Secrets are found as the gateway finds them when it hides a config from a
+ * reader (`redact_public_config`): under a secret key at any depth, inside
+ * lists too. An address is hidden anywhere under a map of keyed URLs, deeper
+ * than the gateway looks. A list that holds nothing to hide is one line, as
+ * it is written; one that does is laid out item by item.
  */
 function flatten(value: unknown, path: string, out: string[], keys: readonly string[]): void {
   if (out.length > MAX_LINES) return
+  const at = path || '(everything)'
+  if (!isEmpty(value) && isConfigSecretKey(keys.at(-1) ?? '')) {
+    out.push(`${at} = ${secretShown(value)}`)
+    return
+  }
   if (isRow(value)) {
     const entries = Object.entries(value)
-    if (entries.length === 0) out.push(`${path || '(everything)'} = {}`)
+    if (entries.length === 0) out.push(`${at} = {}`)
     for (const [key, item] of entries) flatten(item, under(path, key), out, [...keys, key])
     return
   }
-  out.push(`${path || '(everything)'} = ${secretShown(value, keys) ?? shown(value)}`)
+  if (Array.isArray(value) && hides(value, keys)) {
+    value.forEach((item, index) => flatten(item, `${path}[${index}]`, out, keys))
+    return
+  }
+  const address = typeof value === 'string' && inKeyedMap(keys) ? addressShown(value) : null
+  out.push(`${at} = ${address ?? shown(value)}`)
 }
 
 export const DEVICES_OFF =

@@ -557,7 +557,9 @@ for one) are still signed whole, key included, but the sheet does not print
 it: a value under a key the gateway treats as secret (`api_key`, `token`,
 `password`, names ending in `_token`, `_secret`, `_password`, `_api_key`,
 and the like) is named by its length, and an address under `rpc_urls` by
-its host and the count of what follows.
+its host and the count of what follows. This holds inside lists too (a
+channel's token in the list of channels), and whatever sits under a secret
+key is hidden whole.
 
 The web console's Trading page offers a paired browser the first of these:
 approving or rejecting what waits for you (orders, recurring buys, triggers,

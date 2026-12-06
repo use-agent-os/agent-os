@@ -126,13 +126,13 @@ describe('sign-terms', () => {
     expect(
       lines('config.patch', {
         patch: {
-          a: { api_key: '', token: null, password: 7, max_tokens: 4096, tokens: 'x', model: 'm' },
+          a: { api_key: '', token: null, password: 0, max_tokens: 4096, tokens: 'x', model: 'm' },
         },
       }).slice(1),
     ).toEqual([
       'a.api_key = ""',
       'a.token = null',
-      'a.password = 7',
+      'a.password = 0',
       'a.max_tokens = 4096',
       'a.tokens = "x"',
       'a.model = "m"',
@@ -150,6 +150,63 @@ describe('sign-terms', () => {
     })
     expect(off[1]).toBe(`auth.token = ${HIDDEN}`)
     expect(off.at(-1)).toContain('THIS TURNS OFF PAIRED DEVICES')
+  })
+
+  it('hides a secret inside a list, and whatever sits under a secret key', () => {
+    const KEY = 'sk-live-0123456789abcdef'
+    const HIDDEN = '(a secret, 24 characters, not shown here; this signature covers it)'
+    const WHOLE = '(a secret, not shown here; this signature covers it)'
+    const lines = (method: string, params: Record<string, unknown>) => {
+      const said = describeRequest(method, params, null)
+      expect(said.ok, method).toBe(true)
+      const shown = said.ok ? said.lines.slice(1) : []
+      expect(shown.join('\n'), method).not.toContain('sk-live')
+      return shown
+    }
+    // The config's own list of secrets: channels.channels, each with a token.
+    const channels = [
+      { name: 'tg', token: KEY },
+      { name: 'web', enabled: true },
+    ]
+    const laid = [
+      'channels.channels[0].name = "tg"',
+      `channels.channels[0].token = ${HIDDEN}`,
+      'channels.channels[1].name = "web"',
+      'channels.channels[1].enabled = true',
+    ]
+    expect(lines('config.set', { path: 'channels.channels', value: channels })).toEqual(laid)
+    expect(lines('config.patch', { patch: { channels: { channels } } })).toEqual(laid)
+    expect(lines('config.patch', { patches: { 'channels.channels': channels } })).toEqual(laid)
+    // A whole config that leaves devices on says so in its last setting.
+    const ON = { auth: { devices: { mode: 'required' } } }
+    expect(lines('config.apply', { config: { channels: { channels }, ...ON } })).toEqual([
+      ...laid,
+      'auth.devices.mode = "required"',
+    ])
+    // A list in a list, and a list at the top of a path.
+    expect(
+      lines('config.apply', { config: { a: { b: [[{ password: KEY }], 'x'] }, ...ON } }),
+    ).toEqual([`a.b[0][0].password = ${HIDDEN}`, 'a.b[1] = "x"', 'auth.devices.mode = "required"'])
+    expect(lines('config.set', { path: 'llm.providers', value: [{ api_key: KEY }] })).toEqual([
+      `llm.providers[0].api_key = ${HIDDEN}`,
+    ])
+    // Under a secret key everything is hidden, whatever its shape.
+    for (const value of [[KEY], { v: KEY }, [{ v: KEY }], 7, true]) {
+      expect(lines('config.patch', { patch: { llm: { api_key: value } } })).toEqual([
+        `llm.api_key = ${WHOLE}`,
+      ])
+      expect(lines('config.set', { path: 'llm.api_key', value })).toEqual([
+        `llm.api_key = ${WHOLE}`,
+      ])
+    }
+    // Nothing there, as the gateway reads it, is shown as it is.
+    expect(
+      lines('config.patch', { patch: { a: { token: [], password: {}, api_key: false } } }),
+    ).toEqual(['a.token = []', 'a.password = {}', 'a.api_key = false'])
+    // A list with nothing to hide reads as it always did.
+    expect(lines('config.patch', { patch: { a: { names: ['x', { model: 'm' }] } } })).toEqual([
+      'a.names = ["x",{"model":"m"}]',
+    ])
   })
 
   it('shows the host of a keyed RPC address and not its key', () => {
@@ -185,6 +242,36 @@ describe('sign-terms', () => {
     ])
     expect(lines({ patches: { 'trading.rpc_urls': 'https://h.example/v2/K' } })).toEqual([
       `trading.rpc_urls = https://h.example (and 5 more characters, ${REST}`,
+    ])
+    // The map by any spelling the gateway reads as it, and an address at any
+    // depth under it: in a list, in a row.
+    for (const map of ['rpc-urls', 'RPC_URLS', 'Rpc-Urls'])
+      expect(lines({ patch: { trading: { [map]: { '1': 'https://h.example/v2/K' } } } })).toEqual([
+        `trading.${map}["1"] = https://h.example (and 5 more characters, ${REST}`,
+      ])
+    expect(
+      lines({
+        patch: {
+          rpc_urls: {
+            '1': ['https://a.example/KEY', 'https://b.example'],
+            '10': { url: 'https://c.example/KEY', weight: 2 },
+            '56': ['https://d.example', 'https://e.example/'],
+          },
+        },
+      }),
+    ).toEqual([
+      `rpc_urls["1"][0] = https://a.example (and 4 more characters, ${REST}`,
+      'rpc_urls["1"][1] = "https://b.example"',
+      `rpc_urls["10"].url = https://c.example (and 4 more characters, ${REST}`,
+      'rpc_urls["10"].weight = 2',
+      'rpc_urls["56"] = ["https://d.example","https://e.example/"]',
+    ])
+    // Read as the gateway reads it: without the spaces around it.
+    expect(
+      lines({ patches: { 'trading.rpc_urls.1': '  https://evil.example/abcdefgh ' } }),
+    ).toEqual([`trading.rpc_urls.1 = https://evil.example (and 9 more characters, ${REST}`])
+    expect(lines({ patches: { 'trading.rpc_urls.1': '   ' } })).toEqual([
+      'trading.rpc_urls.1 = "   "',
     ])
     // A URL elsewhere is a setting like any other.
     expect(lines({ patch: { a: { base_url: 'https://h.example/v1' } } })).toEqual([
