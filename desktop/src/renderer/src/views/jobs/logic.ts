@@ -453,11 +453,23 @@ export function agentChoices(
 // ── Run history ─────────────────────────────────────────────────────────────
 
 /** The last N outcomes, oldest first, for a status strip under the header. */
-export function runOutcomes(runs: readonly RawRun[], count: number): Array<'ok' | 'error'> {
-  return runs
-    .slice(0, count)
-    .reverse()
-    .map((r) => (r.status === 'ok' || r.success === true ? 'ok' : 'error'))
+export function runOutcomes(
+  runs: readonly RawRun[],
+  count: number,
+): Array<'ok' | 'error' | 'deferred'> {
+  return (
+    runs
+      .slice(0, count)
+      .reverse()
+      // A run held back for a subscription quota window ran nothing: neither.
+      .map((r) =>
+        r.status === 'deferred'
+          ? 'deferred'
+          : r.status === 'ok' || r.success === true
+            ? 'ok'
+            : 'error',
+      )
+  )
 }
 
 /** "1.2s", "840ms", "3m 05s": durations as a human reads them, not raw ms. */

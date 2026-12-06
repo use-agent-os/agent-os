@@ -670,6 +670,9 @@
 .jobs-runs__strip > span[data-outcome='error'] {
   background: var(--danger);
 }
+.jobs-runs__strip > span[data-outcome='deferred'] {
+  background: var(--dim);
+}
 .jobs-runs__note {
   padding: 6px 2px;
   font-size: 12px;
@@ -703,6 +706,9 @@
 }
 .jobs-run[data-ok='false'] .jobs-run__light {
   background: var(--danger);
+}
+.jobs-run[data-deferred='true'] .jobs-run__light {
+  background: var(--dim);
 }
 .jobs-run__time {
   min-width: 128px;
