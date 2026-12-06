@@ -1939,20 +1939,21 @@ class GatewayServer:
             self._subagent_wake_worker = None
         # Same for replies between sessions: what is pending stays in the
         # outbox for the next boot.
-        if self._peer_reply_worker is not None:
-            try:
-                await self._peer_reply_worker.stop()
-            except Exception:
-                log.debug("gateway.peer_reply_worker_stop_failed", exc_info=True)
-            self._peer_reply_worker = None
         # A message waiting to be queued again behind a resume stays in the
-        # ledger as it is; the next boot finds it.
+        # ledger as it is; the next boot finds it. First: from here the boot's
+        # own recovery, if it is still running, no longer starts the worker.
         if self._peer_replies is not None:
             try:
                 await self._peer_replies.stop_waits()
             except Exception:
                 log.debug("gateway.peer_requeue_stop_failed", exc_info=True)
             self._peer_replies = None
+        if self._peer_reply_worker is not None:
+            try:
+                await self._peer_reply_worker.stop()
+            except Exception:
+                log.debug("gateway.peer_reply_worker_stop_failed", exc_info=True)
+            self._peer_reply_worker = None
         # Drain in-flight turns FIRST so replies are not lost.
         # task_runtime.shutdown() waits for all running turns to complete before
         # returning; only then do we stop channel delivery.
@@ -4318,9 +4319,9 @@ async def start_gateway_server(
             subagent_wake_worker.start()
         # Replies between sessions a previous process still owed: answer the
         # requests whose turn ended with it, then retry what is pending.
+        # The worker starts once that is done: after the recovery scan.
         if peer_replies is not None:
-            create_background_task(peer_replies.recover())
-            peer_replies.worker.start()
+            create_background_task(peer_replies.start())
 
         # Thaw detection, the channel health sweep and safe-mode
         # re-evaluation share one 30 s tick (gateway/maintenance.py).

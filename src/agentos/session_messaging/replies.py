@@ -70,6 +70,8 @@ REASON_REQUESTER_CLOSED = "requester_closed"
 REASON_REQUESTER_RESET = "requester_reset"
 REASON_REQUESTER_TURN_UNKNOWN = "requester_turn_unknown"
 REASON_WITHDRAWN_BY_SENDER = "withdrawn_by_sender"
+#: In the answer to a request whose task is on no record any more.
+REASON_TASK_RECORD_GONE = "no record of its turn is left, so its outcome is not known"
 
 #: Reading a turn's answer as it ends may take this long; past it the answer
 #: is read when it is handed over.
@@ -500,6 +502,12 @@ class ReplyRouter:
         try:
             record = await self._runtime.status(task_id)
         except KeyError:
+            # No record of the task is left (pruned): how it ended will never
+            # be known. Say so once, instead of leaving the asker waiting
+            # until the row is pruned in silence.
+            await self._settle(
+                delivery_id, task_id=task_id, status="unknown", reason=REASON_TASK_RECORD_GONE
+            )
             return
         status = _status_of(record)
         if status in TERMINAL_STATUSES:

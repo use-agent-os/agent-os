@@ -40,8 +40,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **A message between sessions survives a restart.** One still queued when
   the gateway stopped is queued again on the next boot and answered as usual;
   one whose turn had started is not run twice, and its sender is told it was
-  abandoned. A turn another session started is no longer resumed as if a
-  person had asked for it. See
+  abandoned. A request whose sender can no longer take the answer, and a
+  message to a paired chat whose pairing was revoked, are not run again. A
+  turn another session started is no longer resumed as if a person had asked
+  for it. See
   [Sessions](docs/sessions.md#messages-across-a-restart).
 - **Subagents can work as a team.** `sessions_spawn(peers=true)` puts the
   subagents one session spawns that way in a group: each can list the others

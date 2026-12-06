@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import pytest
 import test_turn_recovery as rig
 from test_turn_recovery import _Env, _interrupted_session
 
@@ -393,3 +394,419 @@ async def test_the_queue_survives_a_crash_too(tmp_path: Path) -> None:
         assert turn["message"] == "the build is green" and _kind(turn) == peer_envelope.NOTIFY
     finally:
         await environment.close()
+
+
+# -- review round ----------------------------------------------------------------
+
+
+async def _pass(peers: PeerReplies) -> None:
+    """One pass of the reply worker, and what it started."""
+    await peers.router.drain()
+    await peers.worker.run_once()
+    await peers.router.drain()
+
+
+async def test_a_request_the_boot_could_not_queue_again_is_not_answered_meanwhile(
+    env: _Env,
+) -> None:
+    """The gateway is stopping again while it queues the message: its sender is
+    not told "abandoned" for a request the next boot still runs."""
+    from agentos.gateway.task_runtime import TaskRuntimeNotAdmittingError
+
+    await _two_sessions(env)
+    peers = _peers(env)
+    await _busy(env)
+    await _ask(env, peers, "what is the status?")
+
+    peers = await _restart(env)
+    assert env.runtime is not None
+    real = env.runtime.enqueue
+
+    async def stopping(route: Any, message: str, *args: Any, **kwargs: Any) -> Any:
+        if message == "what is the status?":
+            raise TaskRuntimeNotAdmittingError()
+        return await real(route, message, *args, **kwargs)
+
+    env.runtime.enqueue = stopping  # type: ignore[method-assign]
+    await peers.recover()
+    await _pass(peers)
+    assert _turns(env, ASKED) == [] and _turns(env, ASKER) == []
+
+    peers = await _restart(env)
+    await peers.recover()
+    await _until(lambda: _turns(env, ASKER))
+    await _pass(peers)
+
+    assert [turn["message"] for turn in _turns(env, ASKED)] == ["what is the status?"]
+    assert [turn["message"] for turn in _turns(env, ASKER)] == ["Picked it back up."]
+
+
+async def test_a_request_queued_again_but_not_marked_is_answered_once_by_its_turn(
+    env: _Env,
+) -> None:
+    """The write that marks the old row fails after the message was queued
+    again: the sender hears the replacement's answer, never "abandoned"."""
+    await _two_sessions(env)
+    peers = _peers(env)
+    await _busy(env)
+    await _ask(env, peers, "what is the status?")
+
+    peers = await _restart(env)
+    assert env.storage is not None and env.runner is not None
+    env.runner.release = asyncio.Event()
+    real_update = env.storage.update_agent_task
+    failed: list[str] = []
+
+    async def update(task_id: str, **fields: Any) -> Any:
+        if REQUEUED_AS_KEY in (fields.get("details") or {}) and not failed:
+            failed.append(task_id)
+            raise RuntimeError("the write failed")
+        return await real_update(task_id, **fields)
+
+    env.storage.update_agent_task = update  # type: ignore[method-assign]
+    await peers.recover()
+    await _until(lambda: _turns(env, ASKED))
+    await _pass(peers)
+    assert failed and _turns(env, ASKER) == []
+
+    env.runner.release.set()
+    await _until(lambda: _turns(env, ASKER))
+    await _pass(peers)
+    assert [turn["message"] for turn in _turns(env, ASKER)] == ["Picked it back up."]
+    assert [turn["message"] for turn in _turns(env, ASKED)] == ["what is the status?"]
+
+
+async def _not_requeued(environment: _Env, task_id: str) -> str:
+    assert environment.storage is not None
+    old = await environment.storage.get_agent_task(task_id)
+    return str(old.details.get(REQUEUED_AS_KEY) or "")
+
+
+async def test_a_request_nobody_can_take_the_answer_to_is_not_run(env: _Env) -> None:
+    """Its asker could only take the answer inside a run that ended with the process."""
+    await _two_sessions(env)
+    peers = _peers(env)
+    await _busy(env)
+    sent = await service.send(
+        sessions=env.manager,
+        runtime=env.runtime,
+        session_key=ASKED,
+        message="a subagent asks",
+        authority=None,
+        sender=service.Sender(
+            session_key=ASKER, agent_id="main", task_id="t-sub", inline_only=True
+        ),
+        wait_seconds=0.0,
+        expect_reply=True,
+        exchange=service.Exchange(replies=peers.router, counter=env.storage),
+    )
+
+    peers = await _restart(env)
+    await peers.recover()
+    await _pass(peers)
+
+    assert _turns(env, ASKED) == [] and _turns(env, ASKER) == []
+    assert await _not_requeued(env, sent.task_id) == "not_requeued:requester_run_ended"
+
+
+async def test_a_request_whose_asker_closed_meanwhile_is_not_run(env: _Env) -> None:
+    await _two_sessions(env)
+    peers = _peers(env)
+    await _busy(env)
+    sent = await _ask(env, peers, "ask, then leave")
+    assert env.manager is not None
+    await env.manager.set_lifecycle(ASKER, "closed")
+
+    peers = await _restart(env)
+    await peers.recover()
+    await _pass(peers)
+
+    assert _turns(env, ASKED) == [] and _turns(env, ASKER) == []
+    assert await _not_requeued(env, sent.task_id) == "not_requeued:requester_closed"
+
+
+class _Pairings:
+    """A turn recovery that knows whether a channel pairing grant still stands."""
+
+    def __init__(self, *, stands: bool) -> None:
+        self.stands = stands
+        self.asked: list[dict[str, Any]] = []
+
+    def is_recovering(self, session_key: str) -> bool:
+        return False
+
+    async def wait_scanned(self) -> None:
+        return None
+
+    def revalidate_admission(self, grant: dict[str, Any]) -> tuple[Any, Any]:
+        self.asked.append(grant)
+        return ("admission", lambda _admission: True) if self.stands else (None, None)
+
+
+async def _queued_on_a_paired_chat(environment: _Env, peers: PeerReplies) -> Any:
+    """A message the restart finds queued on a session a chat pairing admitted."""
+    await _busy(environment)
+    sent = await _ask(environment, peers, "tell the chat", expect_reply=False)
+    assert environment.runtime is not None and environment.storage is not None
+    await environment.runtime.shutdown(cancel=True, timeout=1.0)
+    old = await environment.storage.get_agent_task(sent.task_id)
+    details = dict(old.details)
+    details["route"] = {
+        **(details.get("route") or {}),
+        "channel_admission": {
+            "channel_name": "telegram",
+            "sender_id": "42",
+            "grant_id": "g-1",
+            "grant_version": 1,
+        },
+    }
+    await environment.storage.update_agent_task(sent.task_id, details=details)
+    await environment.storage.close()
+    await environment.open()
+    return sent
+
+
+@pytest.mark.parametrize("stands", [True, False])
+async def test_a_message_on_a_paired_chat_runs_only_while_the_pairing_stands(
+    env: _Env, stands: bool
+) -> None:
+    await _two_sessions(env)
+    sent = await _queued_on_a_paired_chat(env, _peers(env))
+    pairings = _Pairings(stands=stands)
+    peers = _peers(env, turn_recovery_ref=lambda: pairings)
+
+    await peers.recover()
+    await _pass(peers)
+
+    assert pairings.asked and pairings.asked[0]["grant_id"] == "g-1"
+    if stands:
+        await _until(lambda: _turns(env, ASKED))
+        assert [turn["message"] for turn in _turns(env, ASKED)] == ["tell the chat"]
+    else:
+        assert _turns(env, ASKED) == []
+        assert await _not_requeued(env, sent.task_id) == "not_requeued:pairing_revoked"
+
+
+async def test_a_message_on_a_paired_chat_is_not_run_when_nothing_can_check_the_pairing(
+    env: _Env,
+) -> None:
+    await _two_sessions(env)
+    sent = await _queued_on_a_paired_chat(env, _peers(env))
+    peers = _peers(env)
+
+    await peers.recover()
+    await _pass(peers)
+
+    assert _turns(env, ASKED) == []
+    assert await _not_requeued(env, sent.task_id) == "not_requeued:pairing_revoked"
+
+
+async def test_a_replys_wake_queued_before_the_scan_does_not_hide_an_interrupted_turn(
+    env: _Env,
+) -> None:
+    interrupted = await _interrupted_session(env, tail="round_complete")
+    assert env.storage is not None
+    wake = AgentTaskRecord(
+        session_key=rig.KEY,
+        source_kind="web",
+        status=AgentTaskStatus.QUEUED,
+        created_at=int(time.time() * 1000),
+        details={
+            "source_name": "test",
+            "metadata": {},
+            "route": {"interaction_mode": "interactive"},
+            "input_provenance": peer_envelope.PeerEnvelope(
+                source_session_key=ASKED,
+                target_session_key=rig.KEY,
+                conversation_id="conv-3",
+                idempotency_key="peer_reply:peer:x",
+                message_kind=peer_envelope.REPLY,
+            ).to_provenance(),
+        },
+    )
+    await env.storage.create_agent_task(wake)
+
+    recovery = env.recovery()
+    await recovery.scan()
+    await recovery.wait_idle(timeout=5)
+
+    assert recovery.snapshot()["found"] == 1
+    assert (await rig._state(env, interrupted.task_id))["state"] == "resumed"
+
+
+class _Scanning(_Recovering):
+    """A turn recovery whose boot scan is still running."""
+
+    def __init__(self) -> None:
+        super().__init__("")
+        self.scanned = asyncio.Event()
+
+    async def wait_scanned(self) -> None:
+        await self.scanned.wait()
+
+
+async def test_the_reply_worker_starts_once_the_recovery_scan_is_over(env: _Env) -> None:
+    await _two_sessions(env)
+    scanning = _Scanning()
+    peers = _peers(env, turn_recovery_ref=lambda: scanning)
+
+    starting = asyncio.ensure_future(peers.start())
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert peers.worker._task is None
+
+    scanning.scanned.set()
+    await asyncio.wait_for(starting, timeout=5)
+    try:
+        assert peers.worker._task is not None
+    finally:
+        await peers.worker.stop()
+
+
+async def test_a_wake_is_held_while_its_session_resumes_an_interrupted_turn(
+    env: _Env,
+) -> None:
+    """The answer to a request is a turn on the asker: it does not run ahead of
+    the resume of the turn a restart interrupted there."""
+    await _two_sessions(env)
+    peers = _peers(env)
+    assert env.runner is not None and env.runtime is not None and env.storage is not None
+    env.runner.release = asyncio.Event()
+    await _ask(env, peers, "start the long job")
+    await _until(lambda: _turns(env, ASKED))
+
+    await env.runtime.shutdown(cancel=True, timeout=1.0)
+    await env.storage.close()
+    await env.open()
+    resuming = _Recovering(ASKER)
+    peers = _peers(env, turn_recovery_ref=lambda: resuming)
+    await env.storage.release_turn_delivery_leases(
+        peers.router.outbox.kind, "the-new-process", int(time.time() * 1000)
+    )
+    await peers.recover()
+    await _pass(peers)
+    assert _turns(env, ASKER) == []
+    [row] = await env.storage.conn.execute_fetchall("SELECT state, last_error FROM turn_deliveries")
+    assert row[0] == "pending" and "resuming a turn" in str(row[1])
+
+    resuming.settled.set()
+    peers.worker.start()
+    try:
+        await _until(lambda: _turns(env, ASKER), seconds=15)
+    finally:
+        await peers.worker.stop()
+    assert "abandoned" in _turns(env, ASKER)[0]["message"]
+
+
+async def test_a_request_whose_task_is_on_no_record_is_answered_as_unknown(env: _Env) -> None:
+    """The ledger no longer has the request's task: its asker is told once that
+    the outcome is not known, instead of waiting until the row is pruned."""
+    await _two_sessions(env)
+    peers = _peers(env)
+    await _busy(env)
+    sent = await _ask(env, peers, "what is the status?")
+
+    peers = await _restart(env)
+    assert env.storage is not None
+    await env.storage.conn.execute("DELETE FROM agent_tasks WHERE task_id = ?", (sent.task_id,))
+    await env.storage.conn.commit()
+    await peers.recover()
+    await _pass(peers)
+    await _until(lambda: _turns(env, ASKER))
+
+    [wake] = _turns(env, ASKER)
+    assert _kind(wake) == peer_envelope.REPLY
+    assert "ended as unknown" in wake["message"] and "no record" in wake["message"]
+    assert _turns(env, ASKED) == []
+
+
+async def test_a_message_queued_again_survives_a_second_restart_before_it_runs(
+    env: _Env,
+) -> None:
+    await _two_sessions(env)
+    peers = _peers(env)
+    await _busy(env)
+    first = await _ask(env, peers, "what is the status?")
+
+    peers = await _restart(env)
+    await _busy(env)  # the target is busy again: the message waits once more
+    await peers.recover()
+    assert env.storage is not None
+    second_id = (await env.storage.get_agent_task(first.task_id)).details[REQUEUED_AS_KEY]
+    assert [turn["message"] for turn in _turns(env, ASKED)] == ["busy"]
+
+    peers = await _restart(env)
+    await peers.recover()
+    await _until(lambda: _turns(env, ASKER))
+    await _pass(peers)
+
+    assert [turn["message"] for turn in _turns(env, ASKED)] == ["what is the status?"]
+    assert [turn["message"] for turn in _turns(env, ASKER)] == ["Picked it back up."]
+    second = await env.storage.get_agent_task(second_id)
+    assert second.status == AgentTaskStatus.ABANDONED and not second.started_at
+    third_id = second.details[REQUEUED_AS_KEY]
+    assert third_id not in (first.task_id, second_id)
+    assert (await env.storage.get_agent_task(third_id)).status == AgentTaskStatus.SUCCEEDED
+
+
+async def test_a_request_survives_a_crash_and_is_answered(env: _Env) -> None:
+    """No shutdown: the request's row is still ``queued`` when the process dies."""
+    await _two_sessions(env)
+    peers = _peers(env)
+    await _busy(env)
+    sent = await _ask(env, peers, "what is the status?")
+    assert env.runtime is not None and env.storage is not None
+    await env.runtime.shutdown(cancel=True, timeout=1.0)
+    # As a crash leaves it: nothing recorded how it ended.
+    await env.storage.conn.execute(
+        "UPDATE agent_tasks SET status = 'queued', terminal_reason = NULL, finished_at = NULL"
+        " WHERE task_id = ?",
+        (sent.task_id,),
+    )
+    await env.storage.conn.commit()
+    await env.storage.close()
+    await env.open()
+    peers = _peers(env)
+    await env.storage.release_turn_delivery_leases(
+        peers.router.outbox.kind, "the-new-process", int(time.time() * 1000)
+    )
+
+    await peers.recover()
+    await _until(lambda: _turns(env, ASKER))
+    await _pass(peers)
+
+    assert [turn["message"] for turn in _turns(env, ASKED)] == ["what is the status?"]
+    assert [turn["message"] for turn in _turns(env, ASKER)] == ["Picked it back up."]
+
+
+async def test_a_queued_message_waits_for_a_real_resume_and_runs_after_it(env: _Env) -> None:
+    """The real recovery: the interrupted turn is resumed first, then the
+    message another session had queued behind it runs."""
+    interrupted = await _interrupted_session(env, tail="round_complete")
+    assert env.manager is not None and env.runner is not None
+    await env.manager.create(ASKER)
+    notify = peer_envelope.PeerEnvelope(
+        source_session_key=ASKER,
+        target_session_key=rig.KEY,
+        conversation_id="conv-4",
+        idempotency_key="peer:t:after-the-resume",
+        message_kind=peer_envelope.NOTIFY,
+    ).to_provenance()
+    await _queued_behind(env, details={"input_provenance": notify})
+    env.runner.release = asyncio.Event()
+    recovery = env.recovery()
+    peers = _peers(env, turn_recovery_ref=lambda: recovery)
+
+    await recovery.scan()
+    await _until(lambda: _turns(env, rig.KEY))
+    assert recovery.is_recovering(rig.KEY)
+    await peers.recover()
+    await peers.router.drain()
+    assert len(_turns(env, rig.KEY)) == 1  # the resume alone, so far
+
+    env.runner.release.set()
+    await recovery.wait_idle(timeout=5)
+    await _until(lambda: len(_turns(env, rig.KEY)) == 2)
+
+    assert _turns(env, rig.KEY)[1]["message"] == "and one more thing"
+    assert (await rig._state(env, interrupted.task_id))["state"] == "resumed"

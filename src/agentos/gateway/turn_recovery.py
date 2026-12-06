@@ -355,13 +355,18 @@ def _from_another_session(record: Any) -> bool:
 
 
 def _queued_peer_message(record: Any) -> bool:
-    """A peer message that never ran before the restart, or the task that replaced it."""
+    """A peer message that has not run: left by the restart, queued since, or its replacement.
+
+    Also one queued by this process before the scan looked (a reply's wake):
+    it waits behind the turn, it is not newer work than it.
+    """
     if not _from_another_session(record):
         return False
     metadata = _details(record).get("metadata")
     requeued = isinstance(metadata, dict) and isinstance(metadata.get(PEER_REQUEUE_KEY), dict)
     return requeued or (
-        _status_value(record.status) == AgentTaskStatus.ABANDONED.value
+        _status_value(record.status)
+        in (AgentTaskStatus.ABANDONED.value, AgentTaskStatus.QUEUED.value)
         and not getattr(record, "started_at", None)
     )
 
@@ -887,6 +892,11 @@ class TurnRecovery:
             envelope.runtime_state.channel_admission = admission
             envelope.runtime_state.channel_admission_validator = validator
         return envelope, ""
+
+    def revalidate_admission(self, grant: dict[str, Any]) -> tuple[Any, Any]:
+        """The admission and validator of a recorded pairing *grant*; ``(None, None)``
+        once it no longer stands. Also for a message queued again after a restart."""
+        return self._revalidate_admission(grant)
 
     def _revalidate_admission(self, grant: dict[str, Any]) -> tuple[Any, Any]:
         from agentos.channel_pairing import ChannelAdmission

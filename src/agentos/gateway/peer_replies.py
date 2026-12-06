@@ -65,6 +65,13 @@ class _OriginChannelGate:
         )
 
 
+class HeldForResumeError(RuntimeError):
+    """A wake is not queued yet: its session is resuming an interrupted turn."""
+
+    def __init__(self, session_key: str) -> None:
+        super().__init__(f"held: '{session_key}' is resuming a turn a restart interrupted")
+
+
 @dataclass(slots=True)
 class PeerReplies:
     """The reply router of this gateway and the worker that retries its deliveries."""
@@ -78,6 +85,37 @@ class PeerReplies:
     #: The gateway's ``TurnRecovery``, once there is one.
     turn_recovery_ref: Callable[[], Any] | None = None
     _waits: set[asyncio.Task[None]] = field(default_factory=set)
+    _stopped: bool = False
+
+    async def start(self) -> None:
+        """At boot: :meth:`recover`, then start retrying what is pending.
+
+        In that order. The worker's wakes are turns on the asking sessions: one
+        queued before the boot's recovery scan has looked at such a session
+        would stand as newer work than the turn a restart interrupted there,
+        and that turn would not be resumed.
+        """
+        try:
+            await self.recover()
+        finally:
+            if not self._stopped:
+                self.worker.start()
+
+    def _recovery(self) -> Any:
+        return self.turn_recovery_ref() if self.turn_recovery_ref else None
+
+    async def deliver(self, row: dict[str, Any], report: Any) -> None:
+        """The outbox worker's ``deliver``: a wake waits for its session's resume.
+
+        A reply to a session whose interrupted turn is being resumed is
+        queued behind that resume, like a message another session had queued
+        there: the row stays pending and is retried.
+        """
+        recovery = self._recovery()
+        recovering = getattr(recovery, "is_recovering", None)
+        if callable(recovering) and recovering(str(row.get("dest_session_key") or "")):
+            raise HeldForResumeError(str(row.get("dest_session_key")))
+        await self.router.deliver(row, report)
 
     async def on_turn_end(
         self,
@@ -129,10 +167,12 @@ class PeerReplies:
                 now_ms=now_ms,
                 queued=self.router.queued,
                 gave_up=self.router.settle_if_ended,
-                turn_recovery=self.turn_recovery_ref() if self.turn_recovery_ref else None,
+                turn_recovery=self._recovery(),
                 spawn=self._in_background,
+                owed=self.router.outbox.get,
             )
-            held = outcome.held
+            # Held behind a resume, or left for the next boot: not answered now.
+            held = outcome.held | outcome.left
         try:
             await self.router.reconcile(now_ms=now_ms, skip=held)
         except Exception:  # noqa: BLE001 - the worker still retries pending rows
@@ -144,7 +184,6 @@ class PeerReplies:
             except Exception:  # noqa: BLE001 - housekeeping
                 log.debug("peer_replies.prune_conversations_failed", exc_info=True)
 
-
     def _in_background(self, work: Any) -> asyncio.Task[None]:
         task: asyncio.Task[None] = asyncio.get_running_loop().create_task(
             work, name="peer-requeue-wait"
@@ -155,6 +194,7 @@ class PeerReplies:
 
     async def stop_waits(self) -> None:
         """Stop the requeues still waiting for a resume; the next boot finds their rows."""
+        self._stopped = True
         waits = list(self._waits)
         for task in waits:
             task.cancel()
@@ -197,7 +237,7 @@ def build_peer_replies(
             else None
         ),
     )
-    return PeerReplies(
+    peers = PeerReplies(
         router=router,
         worker=OutboxWorker(outbox, router.deliver),
         storage=storage,
@@ -205,3 +245,5 @@ def build_peer_replies(
         sessions=session_manager,
         turn_recovery_ref=turn_recovery_ref,
     )
+    peers.worker = OutboxWorker(outbox, peers.deliver)
+    return peers
