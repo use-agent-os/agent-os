@@ -802,6 +802,27 @@ async def test_a_line_fed_to_a_shell_is_decided_as_the_command_it_is(
 
 
 @posix_shell
+async def test_a_line_fed_to_a_shell_in_parts_is_decided_whole(
+    owner: Browser,
+    layout: dict[str, Path],  # noqa: F811
+) -> None:
+    ws = layout["workspace"]
+    (ws / "build").mkdir(exist_ok=True)
+    owner.config.permissions = PermissionsConfig(mode="auto")
+    turn = await _turn(_desktop(owner))
+    sid = await _shell(turn, ws)
+
+    written = await _tool(turn, ws, lambda: shell.process("write", session_id=sid, data="r"))
+    assert json.loads(written)["status"] == "written"
+    out = await _tool(turn, ws, lambda: shell.process("submit", session_id=sid, data="m -rf build"))
+    await asyncio.sleep(0.3)
+
+    assert _asked(out) and (ws / "build").exists()
+    assert json.loads(out)["command"] == "rm -rf build"
+    await _tool(turn, ws, lambda: shell.process("kill", session_id=sid))
+
+
+@posix_shell
 async def test_an_approval_for_input_names_its_process_and_is_spent_on_no_other(
     owner: Browser,
     layout: dict[str, Path],  # noqa: F811

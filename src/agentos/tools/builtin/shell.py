@@ -176,6 +176,9 @@ class _BgSession:
     starter: tuple[ToolAuthority | None, bool] = (None, False)
     elevated: str | None = None
     action: ActionClass = ActionClass.COMMAND
+    # Input written since the last newline: the start of the line the next
+    # input completes, decided with it (``_input_refusal``).
+    pending: str = ""
 
 
 @dataclass(frozen=True)
@@ -857,7 +860,8 @@ async def _input_refusal(
     (:func:`_stands_for`) and a mode, looked up at this call, that allows the
     command's action (a lapsed or locked browser chat unlock included), at an
     elevation no lower than the one it started at. A line of input is also
-    classed as a command itself (*data*), so a shell does not run unasked what
+    classed as a command itself (*data*, whole: the part written earlier and
+    still pending with it), so a shell does not run unasked what
     ``exec_command`` would ask about. Otherwise it asks like a command, showing
     *shown* and the process; with nobody to answer it is refused
     (``_check_exec_approval``).
@@ -2005,7 +2009,10 @@ async def process(
         stdin = session.process.stdin
         if stdin is None or stdin.is_closing():
             raise ToolError(f"Session stdin is closed: {session.session_id}")
-        refusal = await _input_refusal(session, data, approval_id, data=data)
+        # A line written in parts is decided whole: what is already pending,
+        # then this input.
+        line = session.pending + data
+        refusal = await _input_refusal(session, line, approval_id, data=line)
         if refusal is not None:
             return json.dumps(refusal)
         write_data = data if action == "write" else f"{data}\n"
@@ -2015,6 +2022,7 @@ async def process(
             await stdin.drain()
         except (BrokenPipeError, ConnectionResetError) as exc:
             raise ToolError(f"Session stdin is closed: {session.session_id}") from exc
+        session.pending = (session.pending + write_data).rpartition("\n")[2]
         return json.dumps(
             {
                 "status": "written" if action == "write" else "submitted",
@@ -2029,7 +2037,9 @@ async def process(
         stdin = session.process.stdin
         if stdin is not None and not stdin.is_closing():
             # Many programs run what they were given only at end of input.
-            refusal = await _input_refusal(session, "[end of input]", approval_id)
+            refusal = await _input_refusal(
+                session, "[end of input]", approval_id, data=session.pending or None
+            )
             if refusal is not None:
                 return json.dumps(refusal)
             stdin.close()
