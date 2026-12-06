@@ -105,7 +105,7 @@ async def _handle_exec_approval_request(params: dict | None, ctx: RpcContext) ->
     for field in ("toolName", "args", "sessionKey"):
         if field not in params:
             raise ValueError(f"params.{field} is required")
-    params, from_agent = _agent_request(params, ctx)
+    params, from_agent = _agent_request(params, ctx, _AGENT_EXEC_PARAMS)
     return approval_request_rpc_payload(
         get_approval_queue(),
         namespace="exec",
@@ -115,18 +115,23 @@ async def _handle_exec_approval_request(params: dict | None, ctx: RpcContext) ->
     )
 
 
-#: Prompt text a caller may set that the card shows as the gateway's own
-#: warning (``warning``, else ``reason``): never taken from an agent.
-_AGENT_DROPPED_PARAMS = frozenset({"warning", "reason"})
+#: The params an agent's request keeps, per method: what is asked for, never
+#: how the card words it. Everything else (``displayTitle``, ``agent``,
+#: ``mode``, ``warning``, ``reason``, ...) is the gateway's to say and dropped.
+_AGENT_EXEC_PARAMS = frozenset({"toolName", "args", "command", "argv", "cwd", "nodeId"})
+_AGENT_PLUGIN_PARAMS = frozenset({"pluginId", "version", "permissions"})
 
 
-def _agent_request(params: dict[str, Any], ctx: RpcContext) -> tuple[dict[str, Any], bool]:
+def _agent_request(
+    params: dict[str, Any], ctx: RpcContext, allowed: frozenset[str]
+) -> tuple[dict[str, Any], bool]:
     """*params* as an approval request may carry them, and whether an agent asks.
 
     An agent asks for its own chat only: the prompt is shown as that chat's,
-    and a switch of another chat to Bypass never sweeps it up. It cannot word
-    the card's warning, and its request is never approved by the queue's
-    auto-approve setting (see ``approval_request_rpc_payload``).
+    and a switch of another chat to Bypass never sweeps it up. It sets only
+    the *allowed* params, so it cannot word the card's title, warning, harness
+    or mode, and its request is never approved by the queue's auto-approve
+    setting (see ``approval_request_rpc_payload``).
     """
     binding = recognized_agent(ctx)
     if binding is None:
@@ -137,7 +142,7 @@ def _agent_request(params: dict[str, Any], ctx: RpcContext) -> tuple[dict[str, A
             "An agent's connection that is bound to no chat cannot ask for an approval.",
             details=binding.to_dict(),
         )
-    kept = {k: v for k, v in params.items() if k not in _AGENT_DROPPED_PARAMS}
+    kept = {k: v for k, v in params.items() if k in allowed}
     return {**kept, "sessionKey": binding.session_key}, True
 
 
@@ -392,7 +397,7 @@ async def _handle_plugin_approval_request(params: dict | None, ctx: RpcContext) 
     for field in ("pluginId", "version", "permissions"):
         if field not in params:
             raise ValueError(f"params.{field} is required")
-    params, from_agent = _agent_request(params, ctx)
+    params, from_agent = _agent_request(params, ctx, _AGENT_PLUGIN_PARAMS)
     return approval_request_rpc_payload(
         get_approval_queue(),
         namespace="plugin",
