@@ -804,6 +804,31 @@ describe('approval-monitor service', () => {
       expect(body.elevatedMode).toBeUndefined()
     })
 
+    it('offers only allow-once or deny on a repository command (worktree setup)', async () => {
+      fetchMock
+        .mockResolvedValueOnce(okResponse({ ok: true }))
+        .mockResolvedValue(okResponse({ pending: [], mode: 'prompt' }))
+      const setup: Approval = {
+        id: 's1',
+        namespace: 'exec',
+        toolName: 'worktree_setup',
+        command: 'npm ci',
+        permissionMode: 'ask',
+        onceOnly: true,
+      }
+      expect(canBypass(setup)).toBe(false)
+      expect(canAlwaysAllow(setup)).toBe(false)
+      await makeMonitor().resolve(setup, 'always')
+      const body = JSON.parse(fetchMock.mock.calls[0]![1].body as string)
+      expect(body).toMatchObject({
+        id: 's1',
+        approved: true,
+        allowAlways: false,
+        rememberIntent: false,
+      })
+      expect(body.elevatedMode).toBeUndefined()
+    })
+
     it('drops the item from the store as soon as the POST succeeds, before the backfill lands', async () => {
       useApprovals.getState().setFromPoll([item, { id: 'a2', namespace: 'exec' }], 'prompt')
       const gate = deferred<Response>()

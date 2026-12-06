@@ -61,6 +61,12 @@ export interface Approval {
    * the gateway predates it.
    */
   permissionMode?: string
+  /**
+   * Allow once or deny only (gateway `onceOnly`): an agent's spend, or a
+   * repository's command such as a worktree's setup. The gateway ignores
+   * "always" and a mode switch on it anyway.
+   */
+  onceOnly?: boolean
   created_at?: number
   title?: string
 }
@@ -339,9 +345,9 @@ export function approvalMeta(item: Approval, mode: string): string {
 }
 
 // "Always Allow This Type" only offered for exec
-// commands.
+// commands, and not for one the agent did not write (`onceOnly`).
 export function canAlwaysAllow(item: Approval): boolean {
-  return item.namespace === 'exec' && !!item.command
+  return item.namespace === 'exec' && !!item.command && !isOnceOnly(item)
 }
 
 /**
@@ -352,6 +358,11 @@ export function canAlwaysAllow(item: Approval): boolean {
  */
 export const ONCE_ONLY_NAMESPACES: ReadonlySet<string> = new Set(['flow'])
 
+/** A once-only namespace, or a prompt the gateway marks `onceOnly`. */
+export function isOnceOnly(item: Approval): boolean {
+  return item.onceOnly === true || ONCE_ONLY_NAMESPACES.has(item.namespace || 'exec')
+}
+
 /**
  * Whether "Allow and switch to Auto" / "Stop asking" may be offered for
  * `item`. Not for a once-only namespace, and not for a prompt raised under
@@ -359,7 +370,7 @@ export const ONCE_ONLY_NAMESPACES: ReadonlySet<string> = new Set(['flow'])
  * still asks about what cannot be undone) or lowers the mode.
  */
 export function canBypass(item: Approval): boolean {
-  if (ONCE_ONLY_NAMESPACES.has(item.namespace || 'exec')) return false
+  if (isOnceOnly(item)) return false
   return item.permissionMode !== 'auto' && item.permissionMode !== 'bypass'
 }
 
@@ -626,7 +637,7 @@ export class ApprovalMonitor {
     const approved = action === 'once' || action === 'always' || action === 'bypass'
     // A once-only approval (an agent's spend) never carries "always" or an
     // elevation, whichever surface sent it.
-    const onceOnly = ONCE_ONLY_NAMESPACES.has(item.namespace || 'exec')
+    const onceOnly = isOnceOnly(item)
     const allowAlways = action === 'always' && !onceOnly
     const rememberIntent = allowAlways
     const elevatedMode: ElevatedMode = action === 'bypass' && !onceOnly ? 'bypass' : ''

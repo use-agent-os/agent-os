@@ -322,7 +322,9 @@ line, blank lines and lines starting with `#` skipped. Its paths are added to
   nor a remembered approval answers it. The card says the command comes from
   the repository and names the repository, the base ref and the commit the
   worktree was cut at; the approval holds only for that command, worktree
-  and commit. Only Bypass mode, the approval queue's own `auto-approve`
+  and commit. The card offers only allow once or deny: an "always allow" or
+  a mode switch sent for it is ignored, so approving it never lets the
+  agent's own `exec_command` run the same text unasked. Only Bypass mode, the approval queue's own `auto-approve`
   setting, or a scheduled job whose harness grant is `approve-all` run it
   without a prompt (a job with any other grant is refused). The exec checks
   apply in every case: the denylist, protected paths, a sandboxed turn's

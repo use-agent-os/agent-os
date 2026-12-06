@@ -23,6 +23,27 @@ APPROVAL_RESOLVED = "approval.resolved"
 
 ApprovalListener = Callable[[str, dict[str, Any]], None]
 
+#: ``params["source"]`` of a command the agent did not write: a repository's
+#: worktree setup command, asked about on the agent's behalf.
+REPOSITORY_COMMAND_SOURCE = "repository"
+#: Namespaces answered once at a time: an agent's Image Flow spend.
+ONCE_ONLY_NAMESPACES = frozenset({"flow"})
+
+
+def approval_once_only(namespace: str, params: Any) -> bool:
+    """Whether a prompt is only ever allowed once or denied.
+
+    An agent's spend, and a repository's command: "always allow" there would
+    let the agent run the same text later without asking, and "allow and
+    switch mode" would change the session's mode for a one-off. The queue
+    ignores both for such a prompt, and ``onceOnly`` tells the clients not to
+    offer them.
+    """
+    if namespace in ONCE_ONLY_NAMESPACES:
+        return True
+    return isinstance(params, dict) and params.get("source") == REPOSITORY_COMMAND_SOURCE
+
+
 _listeners: list[ApprovalListener] = []
 
 
@@ -181,6 +202,8 @@ def approval_display_item(pending: dict[str, Any], *, mode: str) -> dict[str, An
         # The owner's permission mode the prompt was raised under ("ask",
         # "auto", "bypass"); "" when the owner did not start the turn.
         "permissionMode": str(params.get("permissionMode") or ""),
+        # Allow once or deny only (see approval_once_only).
+        "onceOnly": approval_once_only(str(pending["namespace"]), params),
         "params": params,
         "title": approval_display_title(str(pending["namespace"]), params),
         # What a signed answer names (see approval_terms).
@@ -258,10 +281,13 @@ def approval_resolved_payload(
 __all__ = [
     "APPROVAL_REQUESTED",
     "APPROVAL_RESOLVED",
+    "ONCE_ONLY_NAMESPACES",
+    "REPOSITORY_COMMAND_SOURCE",
     "ApprovalListener",
     "add_approval_listener",
     "approval_display_item",
     "approval_display_title",
+    "approval_once_only",
     "approval_requested_payload",
     "approval_resolved_payload",
     "notify_approval_event",

@@ -25,7 +25,11 @@ from typing import IO, Any, cast
 import structlog
 
 from agentos.gateway.agent_surface import AGENT_TOKEN_ENV, get_agent_surface
-from agentos.gateway.approval_queue import denial_message, get_approval_queue
+from agentos.gateway.approval_queue import (
+    REPOSITORY_COMMAND_SOURCE,
+    denial_message,
+    get_approval_queue,
+)
 from agentos.permission_modes import (
     ActionClass,
     PermissionMode,
@@ -2197,9 +2201,7 @@ def _command_action(
     # The built-in warnlist is for turns the owner did not start. For the
     # owner, ``permission_modes._IRREVERSIBLE_PATTERNS`` replaces it; a
     # warnlist the owner wrote (``AGENTOS_SAFE_BIN_WARN``) still counts.
-    warned = bool(result.needs_approval) and (
-        mode is None or not get_policy().warnlist_is_builtin
-    )
+    warned = bool(result.needs_approval) and (mode is None or not get_policy().warnlist_is_builtin)
     action = classify_command(command, warned=warned, mode=mode, secret=secret is not None)
     if secret is not None:
         return action, f"touches a protected path: {secret}"
@@ -2337,7 +2339,7 @@ async def _check_exec_approval(
         params["signing"] = True
     if source:
         params["warning"] = warning
-        params["source"] = "repository"
+        params["source"] = REPOSITORY_COMMAND_SOURCE
 
     elevated_mode = "" if human_only else _context_elevated_mode()
     mode = mode_for_elevation(elevated_mode)
@@ -2353,9 +2355,7 @@ async def _check_exec_approval(
     # undone, a secret file. For the first of those, ``permissions.auto_judge``
     # may answer in the owner's place, from the owner's own words: see
     # ``_judge_allows``.)
-    sandbox_off_requires_approval = (
-        _sandbox_effectively_off() and mode is not PermissionMode.BYPASS
-    )
+    sandbox_off_requires_approval = _sandbox_effectively_off() and mode is not PermissionMode.BYPASS
 
     # A protected path as the target of a destructive command: AgentOS's own
     # vault and config are refused in every mode; any other is asked about
@@ -2463,9 +2463,7 @@ async def _check_exec_approval(
     # there "approve and remember" would otherwise never stop the asking. The
     # cache is this session's, for this command's intent only; the queue's
     # standing auto-approve above stays off without a sandbox.
-    remembered_intent_applies = (
-        not sandbox_off_requires_approval or mode is PermissionMode.AUTO
-    )
+    remembered_intent_applies = not sandbox_off_requires_approval or mode is PermissionMode.AUTO
     if approval_id is None and remembered_intent_applies and not human_only and not source:
         from agentos.sandbox.intent_cache import get_intent_cache
 

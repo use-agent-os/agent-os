@@ -19,6 +19,7 @@ from agentos.application.approval_denial import DENIAL_PARAMS_KEY
 from agentos.application.approval_events import (
     APPROVAL_REQUESTED,
     APPROVAL_RESOLVED,
+    approval_once_only,
     approval_requested_payload,
     approval_resolved_payload,
     notify_approval_event,
@@ -611,6 +612,11 @@ class ApprovalQueue:
         # the row, so anything written only onto the in-memory entry is lost on
         # the very next lookup (and on restart).
         params = dict(entry.params)
+        if approval_once_only(entry.namespace, params):
+            # Allowed once, whatever the answer asked for: never remembered
+            # for the session, never a change of its mode.
+            allow_always = remember_intent = False
+            elevated_mode = None
         if entry.namespace in NO_ELEVATION_NAMESPACES:
             # An ACP prompt is not an exec prompt: "bypass" on it means "stop
             # asking for this harness session", never "elevate the session".
