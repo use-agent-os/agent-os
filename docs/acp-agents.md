@@ -305,7 +305,10 @@ line, blank lines and lines starting with `#` skipped. Its paths are added to
   directory without a trailing slash (`/node_modules`, not `node_modules/`),
   because the link is not a directory to git. Anything else fails the spawn
   with `ACP_WORKTREE_PREP_FAILED`, and the worktree is removed.
-- **Copies.** `include` copies at most 50 MiB in all. A copy whose name looks
+- **Copies.** `include` copies at most 50 MiB in all, counted as the bytes
+  copied. Each file is opened without following a symlink anywhere on its
+  path, so a file or directory replaced by a link after the checks is refused,
+  never copied as a link or followed. A copy whose name looks
   like a secret (`.env*`, `*.pem`, `*.key`, `id_*`, names with `secret`,
   `credential` or `token`, `.npmrc`, `.netrc`, `.pypirc`) gets mode 0600. The
   copies live in the worktree, under `<state>/acp/worktrees/`, and are deleted

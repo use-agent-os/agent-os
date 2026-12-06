@@ -252,6 +252,77 @@ async def test_prepare_keeps_to_the_size_budget(repo: Path, tmp_path: Path) -> N
     assert not (Path(info.path) / "fixtures").exists()
 
 
+def _swap_after_planning(monkeypatch: pytest.MonkeyPatch, swap) -> None:
+    """Run *swap* between the checks (planning) and the copy, as a concurrent
+    writer of the main checkout could."""
+    from agentos.acp import worktree as worktree_mod
+
+    original = worktree_mod._target_in
+    done: list[bool] = []
+
+    def _target_in(*args, **kwargs):
+        if not done:
+            done.append(True)
+            swap()
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(worktree_mod, "_target_in", _target_in)
+
+
+@posix_only
+async def test_a_source_swapped_for_a_symlink_after_planning_is_not_copied_or_followed(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Security: the copy opens what it checked without following a link, so a
+    source replaced by a symlink between the checks and the copy neither becomes
+    a link in the worktree nor has its target's mode changed (.env is copied 0600)."""
+    outside = tmp_path / "outside.txt"
+    outside.write_text("OUTSIDE\n")
+    outside.chmod(0o644)
+    info = await _worktree(repo, tmp_path)
+
+    def _swap() -> None:
+        (repo / ".env").unlink()
+        (repo / ".env").symlink_to(outside)
+
+    _swap_after_planning(monkeypatch, _swap)
+    with pytest.raises(WorktreePrepError, match="symlink"):
+        await prepare_worktree(info, WorktreePrepConfig(include=(".env",)))
+    assert not os.path.lexists(Path(info.path) / ".env")
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o644
+
+
+@posix_only
+async def test_a_directory_swapped_for_a_symlink_after_planning_is_not_followed(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outside = tmp_path / "outside-config"
+    outside.mkdir()
+    (outside / "local.json").write_text('{"stolen": true}\n')
+    info = await _worktree(repo, tmp_path)
+
+    def _swap() -> None:
+        (repo / "config").rename(repo / "config.real")
+        (repo / "config").symlink_to(outside, target_is_directory=True)
+
+    _swap_after_planning(monkeypatch, _swap)
+    with pytest.raises(WorktreePrepError, match="symlink"):
+        await prepare_worktree(info, WorktreePrepConfig(include=("config/local.json",)))
+    assert not (Path(info.path) / "config" / "local.json").exists()
+
+
+async def test_the_size_budget_counts_the_bytes_copied(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file that grows after it was measured does not get past the budget."""
+    info = await _worktree(repo, tmp_path)
+    _swap_after_planning(monkeypatch, lambda: (repo / ".env").write_bytes(b"x" * (3 * 1024 * 1024)))
+    with pytest.raises(WorktreePrepError, match="MiB"):
+        await prepare_worktree(
+            info, WorktreePrepConfig(include=(".env",)), budget_bytes=1024 * 1024
+        )
+
+
 def test_metadata_written_before_prep_existed_still_loads(tmp_path: Path) -> None:
     fp = tmp_path / "worktrees" / "abc"
     (fp / "old").mkdir(parents=True)

@@ -28,7 +28,7 @@ import stat
 import time
 import tomllib
 from collections import deque
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import MISSING, asdict, dataclass, field, fields
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -725,14 +725,105 @@ def _include_plan(source: Path) -> tuple[list[tuple[Path, int]], int]:
     return files, skipped
 
 
-def _copy_file(source: Path, target: Path) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(source, target, follow_symlinks=False)
-    mode = stat.S_IMODE(source.stat().st_mode)
-    if _SECRET_NAME_RE.search(target.name):
-        mode = 0o600
-    with contextlib.suppress(OSError):
-        os.chmod(target, mode)
+_O_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
+_O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
+_O_BINARY = getattr(os, "O_BINARY", 0)
+_COPY_CHUNK = 1024 * 1024
+
+
+def _open_dir_beneath(root: Path, parts: Sequence[str], *, create: bool) -> int:
+    """A descriptor of ``root/parts...``, never following a symlink below *root*;
+    with *create* missing directories are made, as ``mkdir -p`` would."""
+    fd = os.open(root, os.O_RDONLY | _O_DIRECTORY | _O_CLOEXEC)
+    try:
+        for part in parts:
+            if create:
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(part, 0o777, dir_fd=fd)
+            nxt = os.open(part, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW | _O_CLOEXEC, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _open_beneath(root: Path, rel: str, flags: int, mode: int = 0o600, *, create: bool) -> int:
+    """``os.open`` of ``root/rel`` that refuses a symlink anywhere below *root*,
+    in the last component too. Without ``dir_fd`` support (Windows) the path
+    is opened directly and checked to still be what it was planned to be."""
+    parts = rel.split("/")
+    if os.open in os.supports_dir_fd and _O_NOFOLLOW:
+        dir_fd = _open_dir_beneath(root, parts[:-1], create=create)
+        try:
+            return os.open(parts[-1], flags | _O_NOFOLLOW | _O_CLOEXEC, mode, dir_fd=dir_fd)
+        finally:
+            os.close(dir_fd)
+    path = root.joinpath(*parts)
+    if create:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    if os.path.realpath(path.parent) != str(path.parent) or os.path.islink(path):
+        raise WorktreePrepError(f"{path}: is or goes through a symlink")
+    return os.open(path, flags | _O_BINARY, mode)
+
+
+def _budget_error(limit: int) -> WorktreePrepError:
+    return WorktreePrepError(
+        f"include: more than {limit // (1024 * 1024)} MiB to copy; share large "
+        "directories with shared_dirs instead"
+    )
+
+
+def _copy_file(main: Path, worktree: Path, rel: str, *, budget: int, limit: int) -> int:
+    """Copy the regular file ``main/rel`` to the new file ``worktree/rel``; the
+    bytes copied, which may not exceed *budget*.
+
+    Through descriptors, so what was checked is what is copied: a source (or
+    a directory on its way) swapped for a symlink after planning is refused,
+    not copied as a link or followed, and a special file is refused. The copy
+    is created 0600 and only then given its mode (the source's, or 0600 for
+    a name that looks like a secret); the size limit counts the bytes read.
+    """
+    try:
+        src = _open_beneath(main, rel, os.O_RDONLY | _O_NONBLOCK, create=False)
+    except OSError as exc:
+        raise WorktreePrepError(
+            f"include {rel!r}: cannot open it without following a symlink ({exc})"
+        ) from exc
+    try:
+        st = os.fstat(src)
+        if not stat.S_ISREG(st.st_mode):
+            raise WorktreePrepError(f"include {rel!r}: is no longer a regular file")
+        mode = (
+            0o600 if _SECRET_NAME_RE.search(PurePosixPath(rel).name) else stat.S_IMODE(st.st_mode)
+        )
+        try:
+            dst = _open_beneath(
+                worktree, rel, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, create=True
+            )
+        except OSError as exc:
+            raise WorktreePrepError(f"include {rel!r}: cannot create the copy ({exc})") from exc
+        try:
+            copied = 0
+            while chunk := os.read(src, _COPY_CHUNK):
+                copied += len(chunk)
+                if copied > budget:
+                    raise _budget_error(limit)
+                view = memoryview(chunk)
+                while view:
+                    view = view[os.write(dst, view) :]
+            if hasattr(os, "fchmod"):
+                os.fchmod(dst, mode)
+            else:  # Windows before Python 3.13
+                os.chmod(worktree.joinpath(*rel.split("/")), mode)
+        finally:
+            os.close(dst)
+    finally:
+        os.close(src)
+    return copied
 
 
 async def prepare_worktree(
@@ -770,10 +861,7 @@ async def prepare_worktree(
         skipped += skipped_here
         total += sum(size for _path, size in files)
         if total > budget_bytes:
-            raise WorktreePrepError(
-                f"include: more than {budget_bytes // (1024 * 1024)} MiB to copy; share large "
-                "directories with shared_dirs instead"
-            )
+            raise _budget_error(budget_bytes)
         planned.append((rel, source, files))
     shared: list[tuple[str, Path]] = []
     for rel in config.shared_dirs:
@@ -783,16 +871,26 @@ async def prepare_worktree(
         shared.append((rel, source))
 
     copied: list[dict[str, Any]] = []
-    for rel, source, files in planned:
-        target = _target_in(worktree, rel, where="include")
+    total = 0
+    for rel, _source, files in planned:
+        _target_in(worktree, rel, where="include")
+        copied_here = 0
         for path, _size in files:
-            _copy_file(path, target / path.relative_to(source) if path != source else target)
+            size = _copy_file(
+                main,
+                worktree,
+                path.relative_to(main).as_posix(),
+                budget=budget_bytes - total,
+                limit=budget_bytes,
+            )
+            copied_here += size
+            total += size
         if not await _ignored(worktree, rel):
             raise WorktreePrepError(
                 f"include {rel!r}: the copy is not ignored by git in the worktree (the base "
                 "ref's .gitignore differs), so it would show up as a change"
             )
-        copied.append({"path": rel, "files": len(files), "bytes": sum(size for _p, size in files)})
+        copied.append({"path": rel, "files": len(files), "bytes": copied_here})
     for rel, source in shared:
         target = _target_in(worktree, rel, where="shared_dirs")
         if not await _ignored(worktree, rel):
