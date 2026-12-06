@@ -403,7 +403,10 @@ session:
   (a harness attempt stopped before the spawn takes turns again, and its
   stop is reported to the parent like any other end); it takes messages
   again, and one refused while the spawn ran is not delivered later (its
-  sender had the refusal).
+  sender had the refusal). A child the failed spawn had already started is
+  stopped and closed before the previous attempt takes turns again, and is
+  refused messages like a replaced attempt. Stopping the parent's turn while
+  this release runs does not cut it short.
   Only the newest attempt reports to the parent: a completion that still
   arrives from a replaced attempt (its stop, or a late result) is logged as
   `subagent_announce.stale_attempt_ignored` and goes nowhere.
