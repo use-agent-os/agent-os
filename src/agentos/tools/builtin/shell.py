@@ -80,6 +80,7 @@ from agentos.tools.skill_signing import invocation_env as signing_invocation_env
 from agentos.tools.types import (
     CallerKind,
     InteractionMode,
+    ToolAuthority,
     ToolContext,
     ToolError,
     UnsupportedSurfaceError,
@@ -168,6 +169,10 @@ class _BgSession:
     returncode: int | None = None
     collector_task: asyncio.Task[None] | None = None
     cleanup_callbacks: list[Callable[[], None]] = field(default_factory=list)
+    # Who started it (``_starter_standing``) and what its command was to the
+    # permission table: input to it later is held to both (``_input_refusal``).
+    starter: tuple[ToolAuthority | None, bool] = (None, False)
+    action: ActionClass = ActionClass.COMMAND
 
 
 @dataclass(frozen=True)
@@ -767,7 +772,40 @@ def _current_bg_context_has_global_access() -> bool:
     ctx = current_tool_context.get()
     if ctx is None:
         return False
-    return ctx.caller_kind in {CallerKind.CLI, CallerKind.WEB}
+    # A console or CLI turn under a ceiling (a browser's chat, work another turn
+    # queued) is not the operator's own: it sees its own chat's processes only.
+    return ctx.caller_kind in {CallerKind.CLI, CallerKind.WEB} and ctx.authority_ceiling is None
+
+
+def _starter_standing(ctx: ToolContext | None) -> tuple[ToolAuthority | None, bool]:
+    """Who a turn is, for the processes it starts: its ceiling and agent-connection mark.
+
+    Every turn of one browser session in one chat has the same ceiling, locked or
+    not (``gateway.chat_unlock``); the operator's own turns have none.
+    """
+    if ctx is None:
+        return (None, False)
+    return (ctx.authority_ceiling, ctx.agent_connection)
+
+
+def _stands_for(session: _BgSession) -> bool:
+    """Whether this call's turn stands where *session*'s starter did, or above it.
+
+    The same standing, or the operator's own turn (which may manage whatever runs
+    in its chats). A turn of another standing in the same chat (a browser's, an
+    agent connection's, under any other ceiling) neither reads a process it did not
+    start nor gives it input: its output may hold what that caller may not see, and
+    input runs at the starter's authority.
+    """
+    ctx = current_tool_context.get()
+    if _starter_standing(ctx) == session.starter:
+        return True
+    return (
+        ctx is not None
+        and ctx.operator_origin is not None
+        and ctx.authority_ceiling is None
+        and not ctx.agent_connection
+    )
 
 
 def _current_bg_context_allows(session: _BgSession) -> bool:
@@ -784,20 +822,56 @@ def _iter_visible_bg_sessions() -> list[_BgSession]:
     for session in _bg_sessions.values():
         if session.session_key is None:
             log.warning("shell.bg_session_untagged", session_id=session.session_id)
-        if _current_bg_context_allows(session):
+        if _current_bg_context_allows(session) and _stands_for(session):
             visible.append(session)
     return visible
 
 
-def _require_bg_session(session_id: str | None) -> _BgSession:
+def _require_bg_session(session_id: str | None, *, standing: bool = True) -> _BgSession:
+    """The process *session_id* names, if this call may reach it.
+
+    ``standing=False`` is for ``kill`` and ``remove``: ending a process is the
+    safe direction, so the chat check alone applies.
+    """
     if not session_id:
         raise ToolError("'session_id' required")
     session = _bg_sessions.get(session_id)
     if session is None:
         raise ToolError(f"Unknown process session: {session_id}")
-    if not _current_bg_context_allows(session):
+    if not _current_bg_context_allows(session) or (standing and not _stands_for(session)):
         raise ToolError(f"Process session not accessible: {session_id}")
     return session
+
+
+async def _input_refusal(
+    session: _BgSession, shown: str, approval_id: str | None
+) -> dict[str, object] | None:
+    """Why input to *session* may not go in now, or ``None`` when it may.
+
+    Input makes the process run something at the authority it was started with,
+    so it runs without asking only when a fresh ``background_process`` of the
+    same command would, for this turn, now: the starter's standing
+    (:func:`_stands_for`) and a mode, looked up at this call, that allows the
+    command's action (a lapsed or locked browser chat unlock included).
+    Otherwise it asks like a command, showing *shown* and the process; with
+    nobody to answer it is refused (``_check_exec_approval``).
+    """
+    if decide(session.action, _permission_mode()) is Verdict.ALLOW:
+        return None
+    prior = _approval_elevation_state()
+    try:
+        return await _check_exec_approval(
+            tool_name="process",
+            command=shown,
+            workdir=None,
+            warning=f"input to the background process `{_audit_command(session.command)}`",
+            approval_id=approval_id,
+            background=False,
+            action=session.action,
+        )
+    finally:
+        # An approval lets this input in; it elevates nothing after it.
+        _restore_approval_elevation(prior)
 
 
 async def _read_bg_output(session: _BgSession) -> None:
@@ -1601,6 +1675,8 @@ async def background_process(
             agent_id=ctx.agent_id if ctx is not None else None,
             local_urls=_local_server_urls_from_command(command),
             cleanup_callbacks=spawned.cleanup_callbacks,
+            starter=_starter_standing(ctx),
+            action=action,
         )
         _open_bg_window(session)
         _bg_sessions[session_id] = session
@@ -1656,6 +1732,8 @@ async def background_process(
         session_key=ctx.session_key if ctx is not None else None,
         agent_id=ctx.agent_id if ctx is not None else None,
         local_urls=_local_server_urls_from_command(command),
+        starter=_starter_standing(ctx),
+        action=action,
     )
     _open_bg_window(session)
     _bg_sessions[session_id] = session
@@ -1816,6 +1894,10 @@ def get_bg_session(session_id: str) -> _BgSession | None:
             "type": "integer",
             "description": "For log, maximum characters to return.",
         },
+        "approval_id": {
+            "type": "string",
+            "description": "For write, submit or eof that asked: the approved id, to retry.",
+        },
     },
     required=["action"],
 )
@@ -1826,13 +1908,14 @@ async def process(
     data: str | None = None,
     offset: int | None = None,
     limit: int | None = None,
+    approval_id: str | None = None,
 ) -> str:
     if action == "list":
         sessions = [_bg_session_payload(session) for session in _iter_visible_bg_sessions()]
         return json.dumps({"status": "ok", "action": action, "sessions": sessions})
 
     resolved_session_id = session_id or sessionId
-    session = _require_bg_session(resolved_session_id)
+    session = _require_bg_session(resolved_session_id, standing=action not in {"kill", "remove"})
 
     if action == "poll":
         return json.dumps(
@@ -1903,6 +1986,9 @@ async def process(
         stdin = session.process.stdin
         if stdin is None or stdin.is_closing():
             raise ToolError(f"Session stdin is closed: {session.session_id}")
+        refusal = await _input_refusal(session, data, approval_id)
+        if refusal is not None:
+            return json.dumps(refusal)
         write_data = data if action == "write" else f"{data}\n"
         encoded = write_data.encode("utf-8")
         try:
@@ -1923,6 +2009,10 @@ async def process(
     if action == "eof":
         stdin = session.process.stdin
         if stdin is not None and not stdin.is_closing():
+            # Many programs run what they were given only at end of input.
+            refusal = await _input_refusal(session, "[end of input]", approval_id)
+            if refusal is not None:
+                return json.dumps(refusal)
             stdin.close()
             wait_closed = getattr(stdin, "wait_closed", None)
             if wait_closed is not None:

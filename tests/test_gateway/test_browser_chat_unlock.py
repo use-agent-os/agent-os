@@ -14,6 +14,8 @@ These run the real dispatcher with a real software passkey, the real
 
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 from dataclasses import replace
 from pathlib import Path
@@ -505,6 +507,125 @@ async def test_a_gateway_restart_forgets_every_unlock(owner: Browser) -> None:
     chat_unlock._store = ChatUnlocks()
 
     assert context_elevated(turn) == "on"
+
+
+# ── Background processes: input is a command, decided at the call ────────────
+
+
+async def _tool(tool_ctx: ToolContext, ws: Path, call: Any) -> Any:
+    tool_ctx.workspace_dir = str(ws)
+    token = current_tool_context.set(tool_ctx)
+    elevate = shell._elevate_current_call.set(False)
+    try:
+        return await call()
+    finally:
+        shell._elevate_current_call.reset(elevate)
+        current_tool_context.reset(token)
+
+
+async def _shell(tool_ctx: ToolContext, ws: Path) -> str:
+    """A background ``sh`` this turn starts without asking: its session id."""
+    out = await _tool(tool_ctx, ws, lambda: shell.background_process("sh", workdir=str(ws)))
+    assert not _asked(out), out
+    return out.split("session_id=", 1)[1].split()[0]
+
+
+async def _fed(tool_ctx: ToolContext, ws: Path, sid: str, name: str) -> tuple[str, bool]:
+    """``process submit`` of ``touch <name>``: the result, and whether the file appeared."""
+    out = await _tool(
+        tool_ctx, ws, lambda: shell.process("submit", session_id=sid, data=f"touch {name}")
+    )
+    for _ in range(40):
+        if (ws / name).exists():
+            break
+        await asyncio.sleep(0.05)
+    return out, (ws / name).exists()
+
+
+def _desktop(owner: Browser) -> RpcContext:  # noqa: F811
+    desktop = _conn(owner, _RecordingTurnRunner(), _session(owner))
+    desktop.access = replace(desktop.access, operator_via="desktop", device_id=None)
+    return desktop
+
+
+@posix_shell
+async def test_input_to_a_shell_started_unlocked_asks_once_the_chat_locks(
+    owner: Browser,
+    layout: dict[str, Path],  # noqa: F811
+) -> None:
+    ws = layout["workspace"]
+    ctx, turn = await _unlocked_turn(owner)
+    sid = await _shell(turn, ws)
+
+    await get_dispatcher().dispatch("l", "chat.lock", {"sessionKey": CHAT}, ctx)
+    locked = await _turn(ctx)
+    out, ran = await _fed(locked, ws, sid, "locked.txt")
+
+    assert _asked(out) and not ran
+    pending = get_approval_queue().list_pending("exec")
+    assert [p["params"]["toolName"] for p in pending] == ["process"]
+    await _tool(locked, ws, lambda: shell.process("kill", session_id=sid))
+
+
+@posix_shell
+async def test_a_browser_turn_can_neither_feed_nor_read_the_owners_shell(
+    owner: Browser,
+    layout: dict[str, Path],  # noqa: F811
+) -> None:
+    ws = layout["workspace"]
+    sid = await _shell(await _turn(_desktop(owner)), ws)
+    browser_ctx = _conn(owner, _RecordingTurnRunner(), _session(owner))
+
+    for turn in (await _turn(browser_ctx), (await _unlocked_turn(owner))[1]):
+        for action in ("submit", "log", "poll", "eof"):
+            with pytest.raises(shell.ToolError, match="not accessible"):
+                await _tool(
+                    turn, ws, lambda a=action: shell.process(a, session_id=sid, data="touch x")
+                )
+        listed = await _tool(turn, ws, lambda: shell.process("list"))
+        assert sid not in listed
+    assert not (ws / "x").exists()
+    # Ending it is the safe direction.
+    killed = await _tool(turn, ws, lambda: shell.process("kill", session_id=sid))
+    assert json.loads(killed)["action"] == "kill"
+
+
+@posix_shell
+async def test_a_browser_turn_sees_no_process_of_another_chat(
+    owner: Browser,
+    layout: dict[str, Path],  # noqa: F811
+) -> None:
+    ws = layout["workspace"]
+    ctx, turn = await _unlocked_turn(owner)
+    sid = await _shell(turn, ws)
+
+    elsewhere = await _turn(ctx, key=OTHER_CHAT)
+
+    with pytest.raises(shell.ToolError, match="not accessible"):
+        await _tool(elsewhere, ws, lambda: shell.process("poll", session_id=sid))
+    await _tool(turn, ws, lambda: shell.process("kill", session_id=sid))
+
+
+@posix_shell
+async def test_the_owner_and_an_unlocked_chat_feed_their_own_shells_as_before(
+    owner: Browser,
+    layout: dict[str, Path],  # noqa: F811
+) -> None:
+    ws = layout["workspace"]
+    desktop = _desktop(owner)
+    mine = await _shell(await _turn(desktop), ws)
+    out, ran = await _fed(await _turn(desktop), ws, mine, "owner.txt")
+    assert json.loads(out)["status"] == "submitted" and ran
+
+    ctx, turn = await _unlocked_turn(owner)
+    theirs = await _shell(turn, ws)
+    out, ran = await _fed(await _turn(ctx), ws, theirs, "unlocked.txt")
+    assert json.loads(out)["status"] == "submitted" and ran
+
+    # The owner manages what a browser started in their chat.
+    assert "status" in json.loads(
+        await _tool(await _turn(desktop), ws, lambda: shell.process("poll", session_id=theirs))
+    )
 
 
 # ── Work that outlives the sitting ───────────────────────────────────────────
