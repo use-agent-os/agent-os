@@ -25,6 +25,7 @@ import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webCommon'
 import '@/i18n/en/webSetCapabilities'
 import { gate, requireConnection, type Gate } from '@/lib/disabled-reason'
+import { callWithSecret } from '@/lib/secret-write'
 import { cn } from '@/lib/utils'
 import {
   catLabel,
@@ -369,7 +370,7 @@ function useSkillActions() {
 
   const setEnv = (name: string, value: string) =>
     run(`env:${name}`, async () => {
-      await rpc.call('env.set', { name, value })
+      await callWithSecret(rpc, 'env.set', { name, value })
       toast.success(t('webSetCapabilities.skillsEnvSaved', { name }))
       await refresh()
       return true

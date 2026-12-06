@@ -23,6 +23,7 @@ import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webCommon'
 import '@/i18n/en/webSetAccess'
 import { gate, requireConnection, type Gate } from '@/lib/disabled-reason'
+import { callWithSecret } from '@/lib/secret-write'
 import { cn } from '@/lib/utils'
 import {
   channelDisplay,
@@ -583,7 +584,7 @@ function ChannelSetupDialog({
     mutationFn: async (entry: Record<string, unknown>) => {
       const expectedRevision = baseRevision ?? snapshotRevision
       await rpc.call('onboarding.channel.probe', { entry })
-      return rpc.call<UpsertResult>('onboarding.channel.upsert', {
+      return callWithSecret<UpsertResult>(rpc, 'onboarding.channel.upsert', {
         entry,
         ...(expectedRevision ? { expectedRevision } : {}),
       })

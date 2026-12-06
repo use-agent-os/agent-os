@@ -29,6 +29,7 @@ import { t } from '@/i18n'
 import '@/i18n/en/webCommon'
 import '@/i18n/en/webSetAccess'
 import { gate, requireConnection, type Gate } from '@/lib/disabled-reason'
+import { callWithSecret } from '@/lib/secret-write'
 import { cn } from '@/lib/utils'
 import {
   ENV_QUERY_KEY,
@@ -111,7 +112,8 @@ function useEnvWrites() {
   const queryClient = useQueryClient()
   const refresh = () => queryClient.invalidateQueries({ queryKey: ENV_QUERY_KEY })
   const set = useMutation({
-    mutationFn: (v: { name: string; value: string }) => rpc.call<SetResult>('env.set', v),
+    mutationFn: (v: { name: string; value: string }) =>
+      callWithSecret<SetResult>(rpc, 'env.set', v),
     onSuccess: async (result, v) => {
       await refresh()
       if (result?.restartRequired)

@@ -9,6 +9,7 @@ import '@/i18n/en/webSetConfig'
 import '@/i18n/en/webSettings'
 import { copyWithFallback } from '@/lib/clipboard'
 import { gate, requireConnection } from '@/lib/disabled-reason'
+import { callWithSecret } from '@/lib/secret-write'
 import { cn } from '@/lib/utils'
 import {
   loadSettingsSnapshot,
@@ -82,7 +83,7 @@ export function useConfigure() {
     setBusy(true)
     setError(null)
     try {
-      const result = await rpc.call<ConfigureResult>(method, {
+      const result = await callWithSecret<ConfigureResult>(rpc, method, {
         ...params,
         ...(revision ? { expectedRevision: revision } : {}),
       })

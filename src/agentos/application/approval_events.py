@@ -9,6 +9,8 @@ the frames to Control connections as ``approval.requested`` /
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -77,6 +79,63 @@ def _command(params: dict[str, Any]) -> str:
     return str(command or "")
 
 
+#: The most of a command an approval's terms carry whole. A longer one is
+#: named by its length and its hash, and read in full on the approval card.
+APPROVAL_COMMAND_MAX_CHARS = 4_000
+#: A command cut to that also carries this much of its end: what a command
+#: does can sit in its last words, and padding must not push them out of sight.
+APPROVAL_COMMAND_END_CHARS = 400
+
+
+def approval_terms(approval_id: str, namespace: str, params: Any) -> dict[str, str]:
+    """What answering one prompt agrees to, as text a device can sign: ``digest`` and ``canonical``.
+
+    A paired browser signs its answer (``exec.approval.resolve``,
+    ``plugin.approval.resolve``). An id alone says nothing about what was
+    asked, so the signed answer names this digest and the signing sheet shows
+    the canonical text behind it: the tool, the command, who asked. Every
+    param of the request is covered through ``argsDigest``, so two prompts
+    that differ anywhere have different digests.
+
+    The text is compact JSON with sorted keys, built only here; a client
+    hashes it as received and never rebuilds it.
+    """
+    p = params if isinstance(params, dict) else {}
+    args_text = json.dumps(
+        p, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
+    )
+    command = _command(p)
+    tool = p.get("toolName", p.get("pluginId", p.get("action_kind", "")))
+    session = p.get("sessionKey") or p.get("session_key") or ""
+    cut = len(command) > APPROVAL_COMMAND_MAX_CHARS
+    canonical = json.dumps(
+        {
+            # Present only for a command that was cut.
+            **({"commandEnd": command[-APPROVAL_COMMAND_END_CHARS:]} if cut else {}),
+            "v": 1,
+            "kind": "prompt",
+            "id": str(approval_id),
+            "namespace": str(namespace),
+            "tool": str(tool or ""),
+            "command": command[:APPROVAL_COMMAND_MAX_CHARS],
+            "commandChars": len(command),
+            "commandDigest": _sha256(command) if command else "",
+            "agent": str(p.get("agent") or "")[:200],
+            "session": str(session)[:200],
+            "argsChars": len(args_text),
+            "argsDigest": _sha256(args_text),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    return {"digest": _sha256(canonical), "canonical": canonical}
+
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
 def approval_display_item(pending: dict[str, Any], *, mode: str) -> dict[str, Any]:
     """A pending row as ``GET /api/approvals`` lists it (and the console renders it)."""
 
@@ -108,6 +167,8 @@ def approval_display_item(pending: dict[str, Any], *, mode: str) -> dict[str, An
         "permissionMode": str(params.get("permissionMode") or ""),
         "params": params,
         "title": approval_display_title(str(pending["namespace"]), params),
+        # What a signed answer names (see approval_terms).
+        "approval": approval_terms(str(pending["id"]), str(pending["namespace"]), params),
     }
 
 

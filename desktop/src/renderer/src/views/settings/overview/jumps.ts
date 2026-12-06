@@ -54,9 +54,16 @@ export const LAND_MS = 120
  * Escape reaches nothing). If the destination pane has not placed focus
  * itself, land on the field holding what the jump was for (Environment's
  * search, filled with the variable), else on the section's heading.
+ *
+ * One landing is ever pending: a second jump replaces the first, and
+ * Settings cancels it when it closes (`cancelLanding`), so the timer never
+ * fires into a page that is no longer there.
  */
 function land(section: SettingsSection, focus?: string): void {
-  window.setTimeout(() => {
+  cancelLanding()
+  landing = window.setTimeout(() => {
+    landing = null
+    if (typeof document === 'undefined') return
     const root = document.querySelector<HTMLElement>(`.stg-section[data-section="${section}"]`)
     if (!root) return
     const active = document.activeElement
@@ -68,6 +75,15 @@ function land(section: SettingsSection, focus?: string): void {
     if (!field && heading && !heading.hasAttribute('tabindex')) heading.tabIndex = -1
     ;(field ?? heading)?.focus({ preventScroll: true })
   }, LAND_MS)
+}
+
+let landing: number | null = null
+
+/** Drop a landing that has not happened yet: Settings closed before it could. */
+export function cancelLanding(): void {
+  if (landing === null) return
+  window.clearTimeout(landing)
+  landing = null
 }
 
 /** The part of `section` the last jump asked for, while that jump is fresh. */
