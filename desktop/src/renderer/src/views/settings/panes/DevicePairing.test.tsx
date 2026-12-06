@@ -81,7 +81,7 @@ describe('PairThisDeviceCard', () => {
       keyFormat: 'p256-raw',
       label: 'AgentOS desktop',
     })
-    expect(remember).toHaveBeenCalledWith('gw-1', 2, 'wss://box.example/ws')
+    expect(remember).toHaveBeenCalledWith('gw-1', 2, 'wss://box.example/ws', 'PUB')
   })
 
   it('says what the gateway refused and keeps the form', async () => {

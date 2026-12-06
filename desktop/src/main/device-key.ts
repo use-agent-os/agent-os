@@ -60,6 +60,33 @@ function sec1PublicKey(privateKeyPem: string): Buffer {
   return Buffer.concat([Buffer.from([0x04]), x, y])
 }
 
+/** A new P-256 key paired with nothing, in memory. */
+function generate(): StoredKey | null {
+  try {
+    const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+    return {
+      v: 1,
+      privateKey: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+      gateways: {},
+    }
+  } catch {
+    return null
+  }
+}
+
+/** The public half of a key, as the renderer and the gateway are given it. */
+function infoOf(key: StoredKey): DeviceInfo | null {
+  try {
+    const publicKey = sec1PublicKey(key.privateKey)
+    return {
+      deviceId: createHash('sha256').update(publicKey).digest('hex').slice(0, 16),
+      publicKey: base64url(publicKey),
+    }
+  } catch {
+    return null
+  }
+}
+
 /**
  * This Mac's device key: what tells a gateway on another machine that a
  * connection is the owner's app, when the gateway asks for a paired device
@@ -83,6 +110,11 @@ function sec1PublicKey(privateKeyPem: string): Buffer {
  */
 export class DeviceKeyStore {
   private cached: StoredKey | null = null
+  /**
+   * A key made by `renew`, not yet anyone's: it is in memory only, and takes
+   * the stored key's place when a gateway is remembered as having paired it.
+   */
+  private pending: StoredKey | null = null
 
   constructor(
     private readonly file: string,
@@ -92,16 +124,7 @@ export class DeviceKeyStore {
   /** The public half, making the key on first use. Null without a keychain. */
   info(): DeviceInfo | null {
     const key = this.load(true)
-    if (!key) return null
-    try {
-      const publicKey = sec1PublicKey(key.privateKey)
-      return {
-        deviceId: createHash('sha256').update(publicKey).digest('hex').slice(0, 16),
-        publicKey: base64url(publicKey),
-      }
-    } catch {
-      return null
-    }
+    return key ? infoOf(key) : null
   }
 
   /** Whether this key was paired with `gatewayId`, and at the host `url` names. */
@@ -187,31 +210,47 @@ export class DeviceKeyStore {
   }
 
   /**
-   * Record that `gatewayId`, reached at `url`, paired this key. False when
-   * it could not be stored, or the address names no host.
+   * Record that `gatewayId`, reached at `url`, paired a key of this store:
+   * the stored one, or, when `publicKey` is the one `renew` handed out, that
+   * new key, which is written now in the stored key's place (the pairings
+   * made with the old key go with it). False when it could not be stored,
+   * the address names no host, or `publicKey` is neither key's.
    */
-  remember(gatewayId: unknown, epoch: unknown, url: unknown): boolean {
+  remember(gatewayId: unknown, epoch: unknown, url: unknown, publicKey?: unknown): boolean {
     if (!isToken(gatewayId, GATEWAY_ID_MAX)) return false
     const host = hostOf(url)
     if (!host) return false
-    const key = this.load(true)
+    let key = this.load(true)
     if (!key) return false
+    if (publicKey !== undefined) {
+      if (this.pending && infoOf(this.pending)?.publicKey === publicKey) key = this.pending
+      else if (infoOf(key)?.publicKey !== publicKey) return false
+    }
     const seen = key.gateways[gatewayId]?.epoch ?? 0
     const shown = typeof epoch === 'number' && Number.isSafeInteger(epoch) && epoch > 0 ? epoch : 0
-    return this.write({
+    const stored = this.write({
       ...key,
       gateways: { ...key.gateways, [gatewayId]: { epoch: Math.max(seen, shown), host } },
     })
+    // Whichever key was paired, a new key nobody paired is of no use now.
+    if (stored) this.pending = null
+    return stored
   }
 
   /**
-   * Replace the key with a new one: a gateway that revoked the old key never
-   * pairs it again. The pairings made with the old key go with it. Null when
-   * the new key could not be stored (the old one is then kept).
+   * A new key for a gateway that revoked the stored one (a revoked key is
+   * never paired again). Nothing is written and nothing is lost: the stored
+   * key and its pairings stay until `remember` is told a gateway paired the
+   * new one. A pairing that fails leaves the file as it was, and the new
+   * key is gone with the app. Null without a keychain to store it under.
    */
   renew(): DeviceInfo | null {
     if (!this.load(true)) return null
-    return this.create() ? this.info() : null
+    const key = generate()
+    const info = key ? infoOf(key) : null
+    if (!key || !info) return null
+    this.pending = key
+    return info
   }
 
   /** Forget a pairing (the gateway no longer knows this key). */
@@ -286,19 +325,10 @@ export class DeviceKeyStore {
   }
 
   private create(): StoredKey | null {
-    try {
-      const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
-      const key: StoredKey = {
-        v: 1,
-        privateKey: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
-        gateways: {},
-      }
-      // A key that cannot be stored is not handed out: the gateway would pair
-      // a device that the next launch cannot be.
-      return this.write(key) ? key : null
-    } catch {
-      return null
-    }
+    const key = generate()
+    // A key that cannot be stored is not handed out: the gateway would pair
+    // a device that the next launch cannot be.
+    return key && this.write(key) ? key : null
   }
 
   private write(key: StoredKey): boolean {

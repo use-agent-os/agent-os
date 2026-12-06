@@ -96,8 +96,10 @@ export function registerDeviceIpc(deviceKey: DeviceKeyStore): void {
 
   ipcMain.handle(
     IPC.device.remember,
-    (_e, gatewayId: unknown, epoch: unknown, url: unknown): boolean =>
-      deviceKey.remember(gatewayId, epoch, url),
+    (_e, gatewayId: unknown, epoch: unknown, url: unknown, publicKey: unknown): boolean =>
+      // A caller that names no key gets nothing remembered: which key the
+      // gateway paired is what decides the one that is kept.
+      typeof publicKey === 'string' && deviceKey.remember(gatewayId, epoch, url, publicKey),
   )
 
   ipcMain.handle(IPC.device.renew, (): DeviceInfo | null => deviceKey.renew())

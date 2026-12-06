@@ -168,9 +168,13 @@ function rpcErrorCode(err: unknown): string {
  * what the gateway answered (`devices.code_invalid`, `devices.vault_locked`…).
  *
  * A key the gateway revoked is never paired again, and the gateway says so
- * without spending the code: the key is replaced and the code tried once
- * more. The gateway that answers has to be the one whose challenge this
- * connection was opened on, or nothing is remembered.
+ * without spending the code: the main process makes a new key, which it
+ * keeps in memory, and the code is tried once more with it. Only when the
+ * gateway has paired that key is it written in the old one's place
+ * (`remember` names the key that was paired); a second try that fails
+ * leaves this Mac's key and its other pairings as they were. The gateway
+ * that answers has to be the one whose challenge this connection was opened
+ * on, or nothing is remembered.
  */
 export async function pairThisDevice(rpc: WsRpcClient, code: string, label: string): Promise<void> {
   const bridge = deviceBridge()
@@ -197,6 +201,8 @@ export async function pairThisDevice(rpc: WsRpcClient, code: string, label: stri
   const epoch = typeof res?.epoch === 'number' ? res.epoch : 0
   const challenged = useDeviceAccess.getState().gatewayId
   if (!gatewayId || !challenged || gatewayId !== challenged) throw new Error('GATEWAY_MISMATCH')
-  if (!(await bridge.remember(gatewayId, epoch, url))) throw new Error('NOT_REMEMBERED')
+  if (!(await bridge.remember(gatewayId, epoch, url, info.publicKey))) {
+    throw new Error('NOT_REMEMBERED')
+  }
   rpc.reconnect({ force: true })
 }
