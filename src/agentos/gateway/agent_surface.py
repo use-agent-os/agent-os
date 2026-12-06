@@ -535,6 +535,7 @@ class AgentSurface:
         device: Any = None,
         device_signed: bool = False,
         devices_required: bool = False,
+        device_session: str | None = None,
     ) -> AccessContext:
         """Mark *access* with its binding.
 
@@ -542,7 +543,8 @@ class AgentSurface:
         ``resolve_session`` answered for this connection, ``(device,
         standing)``, or ``None``. *devices_required* is ``[auth.devices] mode
         = "required"``. *device_signed* says the device's key signed this
-        connection (the WebSocket handshake), not a session of it.
+        connection (the WebSocket handshake), not a session of it;
+        *device_session* is the digest of the session it presented instead.
 
         *peer_ip* is the transport peer (for rule 1b, WebSocket only);
         *agent_process* is :func:`gateway.peer_process.peer_is_descendant` for
@@ -555,7 +557,12 @@ class AgentSurface:
             # A passkey's proof is always a session (the browser cannot sign a
             # connect); a raw key's session is the same device as its signature.
             device_via = "device" if paired.key_format == "p256-raw" else "device_session"
-            access = replace(access, device_id=paired.device_id, device_signed=device_signed)
+            access = replace(
+                access,
+                device_id=paired.device_id,
+                device_signed=device_signed,
+                device_session=None if device_signed else device_session,
+            )
         binding = self.bind(
             auth_params,
             remote_operator=_token_proved_remotely(access, peer_ip),

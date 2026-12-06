@@ -60,8 +60,10 @@ from agentos.skill_stdio import INLINE_ARTIFACT_NONCE_ENV
 from agentos.tools.authority import (
     approval_reaches_owner,
     cap_elevated,
+    elevation_rank,
     sandbox_required,
     sandbox_requirement_unmet,
+    unlocked_elevation,
 )
 from agentos.tools.batch_slot import wait_for_batch_turn, wait_outside_tool_slot
 from agentos.tools.builtin.artifacts import new_inline_artifact_nonce, publish_inline_artifacts
@@ -79,6 +81,7 @@ from agentos.tools.skill_signing import invocation_env as signing_invocation_env
 from agentos.tools.types import (
     CallerKind,
     InteractionMode,
+    ToolAuthority,
     ToolContext,
     ToolError,
     UnsupportedSurfaceError,
@@ -167,6 +170,15 @@ class _BgSession:
     returncode: int | None = None
     collector_task: asyncio.Task[None] | None = None
     cleanup_callbacks: list[Callable[[], None]] = field(default_factory=list)
+    # Who started it (``_starter_standing``), the elevation it started at and
+    # what its command was to the permission table: input to it later is held
+    # to all three (``_input_refusal``).
+    starter: tuple[ToolAuthority | None, bool] = (None, False)
+    elevated: str | None = None
+    action: ActionClass = ActionClass.COMMAND
+    # Input written since the last newline: the start of the line the next
+    # input completes, decided with it (``_input_refusal``).
+    pending: str = ""
 
 
 @dataclass(frozen=True)
@@ -244,8 +256,9 @@ def _context_elevated_mode() -> str | None:
         # Started by a sandboxed turn: no elevation routes around the sandbox.
         return None
     if ctx.elevated in ("on", "bypass", "full"):
-        # Capped again: an approval can set ctx.elevated mid-turn.
-        return cap_elevated(ctx.elevated, ctx.authority_ceiling)
+        # Capped again: an approval can set ctx.elevated mid-turn. A browser
+        # chat's unlock is looked up now, at this call, and never kept.
+        return unlocked_elevation(ctx, cap_elevated(ctx.elevated, ctx.authority_ceiling))
     if ctx.session_key and not ctx.owner_dm:
         # Your own direct message runs at exactly the elevation its route set
         # (permissions.owner_dm_mode, capped at the console's default).
@@ -258,7 +271,7 @@ def _context_elevated_mode() -> str | None:
             )
             if mode in ("on", "bypass", "full"):
                 ctx.elevated = mode
-                return mode
+                return unlocked_elevation(ctx, mode)
     return None
 
 
@@ -765,7 +778,40 @@ def _current_bg_context_has_global_access() -> bool:
     ctx = current_tool_context.get()
     if ctx is None:
         return False
-    return ctx.caller_kind in {CallerKind.CLI, CallerKind.WEB}
+    # A console or CLI turn under a ceiling (a browser's chat, work another turn
+    # queued) is not the operator's own: it sees its own chat's processes only.
+    return ctx.caller_kind in {CallerKind.CLI, CallerKind.WEB} and ctx.authority_ceiling is None
+
+
+def _starter_standing(ctx: ToolContext | None) -> tuple[ToolAuthority | None, bool]:
+    """Who a turn is, for the processes it starts: its ceiling and agent-connection mark.
+
+    Every turn of one browser session in one chat has the same ceiling, locked or
+    not (``gateway.chat_unlock``); the operator's own turns have none.
+    """
+    if ctx is None:
+        return (None, False)
+    return (ctx.authority_ceiling, ctx.agent_connection)
+
+
+def _stands_for(session: _BgSession) -> bool:
+    """Whether this call's turn stands where *session*'s starter did, or above it.
+
+    The same standing, or the operator's own turn (which may manage whatever runs
+    in its chats). A turn of another standing in the same chat (a browser's, an
+    agent connection's, under any other ceiling) neither reads a process it did not
+    start nor gives it input: its output may hold what that caller may not see, and
+    input runs at the starter's authority.
+    """
+    ctx = current_tool_context.get()
+    if _starter_standing(ctx) == session.starter:
+        return True
+    return (
+        ctx is not None
+        and ctx.operator_origin is not None
+        and ctx.authority_ceiling is None
+        and not ctx.agent_connection
+    )
 
 
 def _current_bg_context_allows(session: _BgSession) -> bool:
@@ -782,20 +828,95 @@ def _iter_visible_bg_sessions() -> list[_BgSession]:
     for session in _bg_sessions.values():
         if session.session_key is None:
             log.warning("shell.bg_session_untagged", session_id=session.session_id)
-        if _current_bg_context_allows(session):
+        if _current_bg_context_allows(session) and _stands_for(session):
             visible.append(session)
     return visible
 
 
-def _require_bg_session(session_id: str | None) -> _BgSession:
+def _require_bg_session(session_id: str | None, *, standing: bool = True) -> _BgSession:
+    """The process *session_id* names, if this call may reach it.
+
+    ``standing=False`` is for ``kill`` and ``remove``: ending a process is the
+    safe direction, so the chat check alone applies.
+    """
     if not session_id:
         raise ToolError("'session_id' required")
     session = _bg_sessions.get(session_id)
     if session is None:
         raise ToolError(f"Unknown process session: {session_id}")
-    if not _current_bg_context_allows(session):
+    if not _current_bg_context_allows(session) or (standing and not _stands_for(session)):
         raise ToolError(f"Process session not accessible: {session_id}")
     return session
+
+
+#: The most a line of input to a background process may grow to before its newline:
+#: what is pending is classed again at every write, and a longer line is refused.
+_MAX_PENDING_INPUT = 64 * 1024
+# A backslash-newline the shell joins: a newline after an odd number of backslashes.
+_LINE_CONTINUATION = re.compile(r"(?<!\\)((?:\\\\)*)\\\n")
+
+
+def _joined_lines(text: str) -> str:
+    """*text* with every line continuation joined, as ``sh`` reads it."""
+    return _LINE_CONTINUATION.sub(r"\1", text)
+
+
+async def _input_refusal(
+    session: _BgSession,
+    shown: str,
+    approval_id: str | None,
+    *,
+    data: str | None = None,
+    kind: str,
+) -> dict[str, object] | None:
+    """Why input to *session* may not go in now, or ``None`` when it may.
+
+    Input makes the process run something at the authority it was started with,
+    so it runs without asking only when a fresh ``background_process`` of the
+    same command would, for this turn, now: the starter's standing
+    (:func:`_stands_for`) and a mode, looked up at this call, that allows the
+    command's action (a lapsed or locked browser chat unlock included), at an
+    elevation no lower than the one it started at. A line of input is also
+    classed as a command itself (*data*, whole: the part written earlier and
+    still pending with it, and line continuations joined), so a shell does not
+    run unasked what ``exec_command`` would ask about. Otherwise it asks like a
+    command, showing *shown* and the process; with nobody to answer it is
+    refused (``_check_exec_approval``). The approval is bound to the process and
+    to *kind* (``write``, ``submit`` or ``eof``, with the pending line for
+    ``eof``).
+    """
+    mode = _permission_mode()
+    action = session.action
+    for text in (_joined_lines(data), data) if data else ():
+        if decide(action, mode) is Verdict.ALLOW:
+            action = classify_command(text, warned=False, mode=mode, secret=False)
+    started_higher = elevation_rank(_context_elevated_mode()) < elevation_rank(session.elevated)
+    if decide(action, mode) is Verdict.ALLOW and not started_higher:
+        return None
+    prior = _approval_elevation_state()
+    try:
+        return await _check_exec_approval(
+            tool_name="process",
+            command=shown,
+            workdir=None,
+            warning=(
+                f"input to the background process {session.session_id} "
+                f"`{_audit_command(session.command)}`"
+            ),
+            approval_id=approval_id,
+            background=False,
+            action=action,
+            asks=started_higher,
+            target={
+                "sessionId": session.session_id,
+                "command": _audit_command(session.command),
+                "action": kind,
+                **({"input": data or ""} if kind == "eof" else {}),
+            },
+        )
+    finally:
+        # An approval lets this input in; it elevates nothing after it.
+        _restore_approval_elevation(prior)
 
 
 async def _read_bg_output(session: _BgSession) -> None:
@@ -1567,6 +1688,7 @@ async def background_process(
     # As in exec_command: start the process only in this call's turn.
     await wait_for_batch_turn()
 
+    started_at = _context_elevated_mode()
     elevated_bypass = _elevated_mode() in ("on", "bypass", "full")
 
     runtime = get_runtime()
@@ -1599,6 +1721,9 @@ async def background_process(
             agent_id=ctx.agent_id if ctx is not None else None,
             local_urls=_local_server_urls_from_command(command),
             cleanup_callbacks=spawned.cleanup_callbacks,
+            starter=_starter_standing(ctx),
+            elevated=started_at,
+            action=action,
         )
         _open_bg_window(session)
         _bg_sessions[session_id] = session
@@ -1654,6 +1779,9 @@ async def background_process(
         session_key=ctx.session_key if ctx is not None else None,
         agent_id=ctx.agent_id if ctx is not None else None,
         local_urls=_local_server_urls_from_command(command),
+        starter=_starter_standing(ctx),
+        elevated=started_at,
+        action=action,
     )
     _open_bg_window(session)
     _bg_sessions[session_id] = session
@@ -1814,6 +1942,10 @@ def get_bg_session(session_id: str) -> _BgSession | None:
             "type": "integer",
             "description": "For log, maximum characters to return.",
         },
+        "approval_id": {
+            "type": "string",
+            "description": "For write, submit or eof that asked: the approved id, to retry.",
+        },
     },
     required=["action"],
 )
@@ -1824,13 +1956,14 @@ async def process(
     data: str | None = None,
     offset: int | None = None,
     limit: int | None = None,
+    approval_id: str | None = None,
 ) -> str:
     if action == "list":
         sessions = [_bg_session_payload(session) for session in _iter_visible_bg_sessions()]
         return json.dumps({"status": "ok", "action": action, "sessions": sessions})
 
     resolved_session_id = session_id or sessionId
-    session = _require_bg_session(resolved_session_id)
+    session = _require_bg_session(resolved_session_id, standing=action not in {"kill", "remove"})
 
     if action == "poll":
         return json.dumps(
@@ -1901,6 +2034,17 @@ async def process(
         stdin = session.process.stdin
         if stdin is None or stdin.is_closing():
             raise ToolError(f"Session stdin is closed: {session.session_id}")
+        # A line written in parts is decided whole: what is already pending,
+        # then this input.
+        line = session.pending + data
+        if len(line) > _MAX_PENDING_INPUT:
+            raise ToolError(
+                f"Input line over {_MAX_PENDING_INPUT} characters without a newline: "
+                "end the line first, or write the data to a file"
+            )
+        refusal = await _input_refusal(session, line, approval_id, data=line, kind=action)
+        if refusal is not None:
+            return json.dumps(refusal)
         write_data = data if action == "write" else f"{data}\n"
         encoded = write_data.encode("utf-8")
         try:
@@ -1908,6 +2052,7 @@ async def process(
             await stdin.drain()
         except (BrokenPipeError, ConnectionResetError) as exc:
             raise ToolError(f"Session stdin is closed: {session.session_id}") from exc
+        session.pending = _joined_lines(session.pending + write_data).rpartition("\n")[2]
         return json.dumps(
             {
                 "status": "written" if action == "write" else "submitted",
@@ -1921,6 +2066,17 @@ async def process(
     if action == "eof":
         stdin = session.process.stdin
         if stdin is not None and not stdin.is_closing():
+            # Many programs run what they were given only at end of input.
+            pending = session.pending
+            refusal = await _input_refusal(
+                session,
+                f"[end of input] {pending}" if pending else "[end of input]",
+                approval_id,
+                data=pending or None,
+                kind="eof",
+            )
+            if refusal is not None:
+                return json.dumps(refusal)
             stdin.close()
             wait_closed = getattr(stdin, "wait_closed", None)
             if wait_closed is not None:
@@ -2059,6 +2215,34 @@ def _apply_approval_elevated_mode(entry: object) -> None:
 ASK_MODE_WARNING = "Ask mode: file changes and commands ask first"
 
 
+async def command_permission(
+    tool_name: str, shown: str, *, workdir: str | None, approval_id: str | None
+) -> dict[str, object] | None:
+    """For a tool that runs commands of its own: ``None`` when it may run now.
+
+    ``git_commit`` runs the repository's hooks and ``install_skill_deps`` a
+    package manager: each is decided as a ``command`` under this call's mode,
+    as ``exec_command`` is, and asks (or is refused with nobody to answer)
+    where that would. The result is the envelope to return otherwise.
+    """
+    if decide(ActionClass.COMMAND, _permission_mode()) is Verdict.ALLOW:
+        return None
+    prior = _approval_elevation_state()
+    try:
+        return await _check_exec_approval(
+            tool_name=tool_name,
+            command=shown,
+            workdir=workdir,
+            warning=ASK_MODE_WARNING,
+            approval_id=approval_id,
+            background=False,
+            action=ActionClass.COMMAND,
+        )
+    finally:
+        # An approval lets this call run; it elevates nothing after it.
+        _restore_approval_elevation(prior)
+
+
 def _command_action(
     command: str,
     result: Any,
@@ -2072,9 +2256,7 @@ def _command_action(
     # The built-in warnlist is for turns the owner did not start. For the
     # owner, ``permission_modes._IRREVERSIBLE_PATTERNS`` replaces it; a
     # warnlist the owner wrote (``AGENTOS_SAFE_BIN_WARN``) still counts.
-    warned = bool(result.needs_approval) and (
-        mode is None or not get_policy().warnlist_is_builtin
-    )
+    warned = bool(result.needs_approval) and (mode is None or not get_policy().warnlist_is_builtin)
     action = classify_command(command, warned=warned, mode=mode, secret=secret is not None)
     if secret is not None:
         return action, f"touches a protected path: {secret}"
@@ -2168,6 +2350,8 @@ async def _check_exec_approval(
     env: dict[str, str] | None = None,
     human_only: bool = False,
     action: ActionClass = ActionClass.IRREVERSIBLE,
+    asks: bool = False,
+    target: dict[str, str] | None = None,
 ) -> dict[str, object] | None:
     """Ask for (or check) the operator's approval of one command.
 
@@ -2179,6 +2363,13 @@ async def _check_exec_approval(
     moves funds: ``/elevated``, ``bypass``, ``auto-approve`` and a cached
     intent are all ways of *not* asking, so none of them answers it. Only an
     operator resolving this exact command does.
+
+    ``asks`` is for a call the mode alone does not settle (input to a process
+    started at a higher elevation): it asks even where the mode would allow.
+
+    ``target`` names what *command* is fed to (a background process: its id
+    and its command). It is part of the args, so the card shows it and an
+    approval is spent only on that target.
     """
     queue = get_approval_queue()
     settings = queue.get_settings()
@@ -2189,6 +2380,8 @@ async def _check_exec_approval(
         # they are part of what the operator approves, shown on the card and
         # matched on retry like the command and workdir.
         args["env"] = {str(k): str(v) for k, v in sorted(env.items())}
+    if target is not None:
+        args["process"] = dict(target)
     params: dict[str, object] = {
         "toolName": tool_name,
         "command": command,
@@ -2197,8 +2390,9 @@ async def _check_exec_approval(
         "agent": ctx.agent_id if ctx is not None else "",
         "mode": "background" if background else "foreground",
     }
-    if human_only:
+    if human_only or target is not None:
         params["warning"] = warning
+    if human_only:
         params["signing"] = True
 
     elevated_mode = "" if human_only else _context_elevated_mode()
@@ -2215,9 +2409,7 @@ async def _check_exec_approval(
     # undone, a secret file. For the first of those, ``permissions.auto_judge``
     # may answer in the owner's place, from the owner's own words: see
     # ``_judge_allows``.)
-    sandbox_off_requires_approval = (
-        _sandbox_effectively_off() and mode is not PermissionMode.BYPASS
-    )
+    sandbox_off_requires_approval = _sandbox_effectively_off() and mode is not PermissionMode.BYPASS
 
     # A protected path as the target of a destructive command: AgentOS's own
     # vault and config are refused in every mode; any other is asked about
@@ -2270,7 +2462,7 @@ async def _check_exec_approval(
         return deny_block
 
     # The one table: the owner's mode lets this action through without asking.
-    if decide(action, mode) is Verdict.ALLOW:
+    if not asks and decide(action, mode) is Verdict.ALLOW:
         log.info(
             "shell_approval_skipped_permission_mode",
             command=_audit_command(command),
@@ -2325,9 +2517,7 @@ async def _check_exec_approval(
     # there "approve and remember" would otherwise never stop the asking. The
     # cache is this session's, for this command's intent only; the queue's
     # standing auto-approve above stays off without a sandbox.
-    remembered_intent_applies = (
-        not sandbox_off_requires_approval or mode is PermissionMode.AUTO
-    )
+    remembered_intent_applies = not sandbox_off_requires_approval or mode is PermissionMode.AUTO
     if approval_id is None and remembered_intent_applies and not human_only:
         from agentos.sandbox.intent_cache import get_intent_cache
 
@@ -2448,7 +2638,7 @@ async def _check_exec_approval(
     # directory or another session.
     if entry.params.get("args") != params["args"]:
         raise ToolError(
-            "Approval does not match the requested workdir or env; request a new approval"
+            "Approval does not match the requested workdir, env or process; request a new approval"
         )
     if str(entry.params.get("sessionKey") or "") != params["sessionKey"]:
         raise ToolError("Approval belongs to a different session; request a new approval")

@@ -31,6 +31,52 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `permission_mode`; the live workspace, a chain you did not start and an
   `owner_worktree_mode` or `agent_permission_modes` entry you set are unchanged.
 
+- **From a paired browser, the agent asks before it changes anything until
+  you unlock the chat with your passkey.** With `[auth.devices] mode =
+  "required"`, a chat turn a browser's session starts runs at Ask whatever
+  `[permissions] mode` says (reads run; every edit and every other command
+  asks), and so does the work it starts. `chat.unlock`, signed, or **Allow and
+  unlock this chat** on an approval card (`unlock: true` on the signed answer)
+  lets that one chat, for that browser's sign-in, run at your configured mode
+  until it has had no turn from that browser for `[auth.devices]
+  unlock_idle_minutes` (default 15; `0` turns unlocking off) or for
+  `unlock_max_hours` at most (default 8). It also ends on `chat.lock`, sign-out,
+  revocation, a reset, cut or deleted chat, a config change that turns
+  unlocking off (a lower limit shortens live unlocks) and a gateway restart,
+  and takes effect at the running turn's next tool call. The signed request
+  names the terms the console showed (`mode`, `idleMinutes`, `maxHours`; on an
+  approval answer `unlockMode`, `unlockIdleMinutes`, `unlockMaxHours`) and is
+  refused with `chat.unlock_terms_changed` when they changed; the status
+  carries the gateway's clock (`now`); an unlock grants no more than the mode
+  and limits it was signed for. Goals, scheduled jobs and queued turns run at
+  Ask, and a coding harness that any work from a browser chat starts or drives
+  (subagents at every depth, goals, sent and queued turns, jobs) runs under the
+  `[acp]` mode `ask` whatever `[acp] permission_mode` says, except for the
+  browser's own turn and its subagents while the chat is unlocked (read at each
+  harness turn). Input to a background process is decided as whole lines
+  (written in parts or continued with a backslash, at most 64 KiB), and its
+  approval names the process and the action.
+  Changing the two settings needs no restart. While a chat is unlocked, a script in the console page holds the
+  same sign-in and can keep the unlock alive with its own turns up to
+  `unlock_max_hours`; lock the chat, sign out or revoke the device to end it.
+  A browser on Auto or Bypass sees one unlock prompt per sitting where it saw
+  none; the desktop app, the CLI and a console on the gateway's own machine
+  are unchanged. See
+  [Remote access](docs/remote-access.md#chats-from-a-browser).
+
+- **Input to a background process is decided like a command.** `process`
+  write, submit and end of input run unasked only for a turn of the same
+  standing as the one that started the process, whose mode now allows both
+  the process's command and the line sent (the whole line, when it was
+  written in parts), at an elevation no lower than the start; otherwise they
+  ask, or are refused with nobody to answer. The prompt names the process, and
+  its approval is spent on that process only. A turn of another standing (a
+  browser's chat, an agent connection) neither reads nor feeds a process it did
+  not start. `git_commit` (which runs the repository's hooks) and
+  `install_skill_deps` (which runs a package install) now take the same
+  decision as `exec_command`: under Ask they ask, and a `git_commit` prompt
+  names the files it commits.
+
 - **An older config is moved onto the permission modes when it loads.** A
   config with `permissions.default_mode = "full"` or `"on"` and no `mode` gets
   the `mode` it already meant (`bypass`, `ask`). A file

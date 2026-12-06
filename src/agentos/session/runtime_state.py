@@ -126,3 +126,18 @@ def evict_session_runtime_state(session_key: str, *, deleted: bool = True) -> No
         evict_spawn_lock(session_key)
     except Exception:
         log.debug("session.runtime_state.spawn_lock_evict_failed", session_key=session_key)
+    if deleted:
+        end_chat_unlocks(session_key)
+
+
+def end_chat_unlocks(session_key: str) -> None:
+    """Lock *session_key* for every browser that unlocked it: it was reset or deleted.
+
+    ``agentos.gateway.chat_unlock.lock_chat``. Never raises.
+    """
+    try:
+        from agentos.gateway.chat_unlock import lock_chat
+
+        lock_chat(session_key)
+    except Exception:
+        log.debug("session.runtime_state.chat_unlock_end_failed", session_key=session_key)

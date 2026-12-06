@@ -53,6 +53,7 @@ from agentos.gateway.devices import (
     get_webauthn_challenges,
     import_passkey,
     relying_party,
+    session_digest,
     verify_webauthn_registration,
 )
 
@@ -284,6 +285,11 @@ def device_pairing_routes(
         # Ending a session only takes access away: whoever holds the cookie may.
         value = _cookie_value(request.headers.get("cookie"), DEVICE_COOKIE)
         ended = get_device_registry().sessions.revoke(value) if value else False
+        if value:
+            # Signing out locks every chat this session unlocked.
+            from agentos.gateway.chat_unlock import announce, get_chat_unlocks
+
+            announce(get_chat_unlocks().end_device_session(session_digest(value)), config)
         response = JSONResponse({"ended": ended}, headers={"Cache-Control": "no-store"})
         response.headers.append("Set-Cookie", device_cookie_header("", max_age_s=0))
         return response

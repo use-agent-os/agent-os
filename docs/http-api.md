@@ -106,7 +106,7 @@ against `[auth.rate_limit]` (`429 AUTH_RATE_LIMITED`).
 | `POST` | `/api/v1/devices/session/begin` | none | `{challenge, rpId, expiresAt}`: a single-use WebAuthn challenge (120 s) for either call below. |
 | `POST` | `/api/v1/devices/enroll/complete` | `code`, `challenge`, `pubkey` (the passkey's P-256 public key, SPKI DER), `clientDataJSON`, `credentialId`, `label?` | `{deviceId, label, gatewayId, epoch}`: spends the pairing code and pairs the passkey. Sets no cookie. `403 devices.code_invalid`, `400 devices.challenge_invalid`, `400 devices.key_format`, `409 devices.vault_locked`. The device's name is the label the code was minted with; `label` is used only when that was empty. A passkey that cannot be paired is refused once the code has matched and before it is spent: `409 devices.already_paired` (this key, or this `credentialId`, is paired already), `409 devices.key_revoked`, `409 devices.full`; `500 devices.not_saved` when the file could not be written. |
 | `POST` | `/api/v1/devices/session/complete` | `challenge`, `credentialId`, `authenticatorData`, `clientDataJSON`, `signature` | `{deviceId, label, expiresAt}` and `Set-Cookie: __Host-agentos-device` (`HttpOnly; Secure; SameSite=Strict`). The assertion must be user-verified. `401 devices.assertion_invalid`. |
-| `POST` | `/api/v1/devices/session/end` | none | `{ended}`: ends the cookie's session and clears the cookie. |
+| `POST` | `/api/v1/devices/session/end` | none | `{ended}`: ends the cookie's session and clears the cookie. Every chat that session unlocked locks again ([remote access](remote-access.md#chats-from-a-browser)). |
 
 A browser's cookie session does not carry a signature. `POST
 /api/approvals/resolve` and `POST /api/elevated-mode` therefore refuse it

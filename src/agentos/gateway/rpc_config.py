@@ -480,6 +480,10 @@ def _has_unproven_live_change(changed_paths: set[str]) -> bool:
         "memory.curated_memory_char_limit",
         "memory.curated_user_char_limit",
         "memory.inject_limit",
+        # Read from the live config by every chat unlock and status, and held
+        # to on every write (``chat_unlock.hold_to_config``).
+        "auth.devices.unlock_idle_minutes",
+        "auth.devices.unlock_max_hours",
     }
     for path in leaves:
         if path in search_paths or path in live_paths or path.startswith("rate_limit."):

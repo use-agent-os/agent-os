@@ -423,7 +423,17 @@ def _runtime_steps(ctx: RpcContext, changed_paths: set[str]) -> list[tuple[str, 
         steps.append(("x_search", sync_x_search))
     if _touches(changed_paths, {"browser"}):
         steps.append(("browser", sync_browser))
+    # Every write: a browser chat's unlock is held to the unlock settings and the
+    # owner's mode as they are now (``chat_unlock.hold_to_config``). Cheap, and a
+    # write that names no paths must not leave a live unlock above them.
+    steps.append(("chat_unlock", _hold_chat_unlocks))
     return steps
+
+
+def _hold_chat_unlocks(config: Any) -> None:
+    from agentos.gateway.chat_unlock import hold_to_config
+
+    hold_to_config(config)
 
 
 def _prepare_for_persistence(config: Any, changed_paths: set[str]) -> None:

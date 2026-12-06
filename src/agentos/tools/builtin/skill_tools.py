@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import json
 import re
+import shlex
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -1169,6 +1170,10 @@ def create_skill_tools(loader: SkillLoader) -> None:
                 "description": "When false, return preview JSON. When true, execute argv.",
                 "default": False,
             },
+            "approval_id": {
+                "type": "string",
+                "description": "If the install asked: the approved id, to retry.",
+            },
         },
         required=["skill_name", "install_id"],
         exposed_by_default=False,
@@ -1177,6 +1182,7 @@ def create_skill_tools(loader: SkillLoader) -> None:
         skill_name: str,
         install_id: str,
         confirmed: bool = False,
+        approval_id: str | None = None,
     ) -> str:
         spec = _find_install_spec(skill_name, install_id)
         argv = _argv_for_install_spec(spec)
@@ -1194,6 +1200,14 @@ def create_skill_tools(loader: SkillLoader) -> None:
                 }
             )
 
+        # A package install runs code: decided like a command.
+        from agentos.tools.builtin.shell import command_permission
+
+        refusal = await command_permission(
+            "install_skill_deps", shlex.join(argv), workdir=None, approval_id=approval_id
+        )
+        if refusal is not None:
+            return json.dumps(refusal)
         exit_code, stdout, stderr, timed_out = await _run_install_argv(argv)
         return json.dumps(
             {
