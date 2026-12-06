@@ -254,3 +254,77 @@ async def test_the_session_list_carries_the_lifecycle(manager: SessionManager) -
 
     (row,) = await manager.list_sessions()
     assert row["lifecycle"] == "archived"
+
+
+# -- telling clients ------------------------------------------------------------
+
+
+async def test_every_change_of_lifecycle_is_told_once(manager: SessionManager) -> None:
+    told: list[tuple[str, str]] = []
+
+    async def listener(session_key: str, lifecycle: str) -> None:
+        told.append((session_key, lifecycle))
+
+    manager.attach_lifecycle_listener(listener)
+    await manager.create(ROOT)
+    await manager.create(CHILD, spawned_by=ROOT, parent_session_key=ROOT)
+
+    await manager.archive(ROOT)
+    await manager.archive(ROOT)  # no change, no news
+    await manager.set_lifecycle(ROOT, SessionLifecycle.OPEN)
+    await manager.kill_session(CHILD)
+    await manager.close_session(CHILD)  # already closed
+
+    assert told == [(ROOT, "archived"), (ROOT, "open"), (CHILD, "closed")]
+
+
+async def test_closing_a_finished_session_is_told(manager: SessionManager) -> None:
+    told: list[tuple[str, str]] = []
+
+    async def listener(session_key: str, lifecycle: str) -> None:
+        told.append((session_key, lifecycle))
+
+    manager.attach_lifecycle_listener(listener)
+    await manager.create(CHILD, spawned_by=ROOT, parent_session_key=ROOT)
+    await manager.finish(CHILD)
+    assert told == []
+
+    await manager.close_session(CHILD)
+
+    assert told == [(CHILD, "closed")]
+
+
+async def test_a_listener_that_fails_does_not_undo_the_change(manager: SessionManager) -> None:
+    async def listener(session_key: str, lifecycle: str) -> None:
+        raise RuntimeError("no client is listening")
+
+    manager.attach_lifecycle_listener(listener)
+    await manager.create(ROOT)
+
+    await manager.archive(ROOT)
+
+    assert await manager.is_open(ROOT) is False
+
+
+async def test_the_gateway_announces_a_lifecycle_change_as_sessions_changed(
+    manager: SessionManager,
+) -> None:
+    from agentos.gateway.boot import _make_session_lifecycle_announcer
+
+    sent: list[tuple[str, str, dict]] = []
+
+    async def emit(session_key: str, event: str, payload: dict) -> None:
+        sent.append((session_key, event, payload))
+
+    manager.attach_lifecycle_listener(_make_session_lifecycle_announcer(emit, manager))
+    await manager.create(ROOT)
+    await manager.create(CHILD, spawned_by=ROOT, parent_session_key=ROOT)
+
+    await manager.kill_session(CHILD)
+
+    [(key, event, payload)] = sent
+    assert (key, event) == (CHILD, "sessions.changed")
+    assert payload["reason"] == "lifecycle" and payload["lifecycle"] == "closed"
+    assert payload["key"] == CHILD and payload["parent_session_key"] == ROOT
+    # Not a statement about a run: clients keep the run state they have.
+    assert "run_status" not in payload

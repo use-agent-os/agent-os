@@ -706,6 +706,46 @@ it sends on afterwards (`sessions_send` to another session) carries that
 exchange's `conversation` and hop count, so the hop limit still bounds a
 chain that passes through a steer.
 
+## Subagents That Talk to Each Other
+
+A subagent reaches its own session and the sessions it spawns, nothing else:
+it cannot message its parent or the other subagents its parent started. An
+agent that wants a team spawns each member with `peers=true`:
+
+```text
+sessions_spawn(task="research the topic", peers=true)
+sessions_spawn(task="write the note from the research", peers=true)
+```
+
+The subagents one session spawned with `peers=true` form its spawn group.
+A member can then:
+
+- **message** another member or the parent with `sessions_send`; the reply
+  comes back like any other (inline, or later as a message);
+- **list** them: its `sessions_list` adds each peer (`relation: "peer"`, with
+  the task it was given) and the parent (`relation: "parent"`), key, agent
+  and state only;
+- **steer** a member that is still working (`mode="steer"`). A plain message
+  waits behind the peer's current work, so it is answered after that peer
+  has finished and reported; `steer` is how one reaches a peer in time. The
+  same conditions as any steer apply (the turn takes steering, holds no more
+  authority than the sender, and is not a person's own).
+
+Nothing else opens. A member does not read a peer's transcript, does not
+stop a peer's turn (`preempt` is sent as a followup with `no_standing`,
+`sessions_cancel` is refused; stopping is the parent's), does not steer its
+parent, and reaches nothing outside the group: not the parent's other
+subagents, not what a peer spawned, not another parent's group. Each member
+is told about its peers in its task.
+
+The operator's settings still outrank the group. `visibility = "self"`
+keeps every member to itself; `agent_to_agent = false` and `allow_pairs`
+apply between members of different agents; `control = "none"` turns steering
+off; the exchange limits (`max_exchange_hops`, `max_exchange_messages`) bound
+a conversation between peers like any other. `subagents.allow_agents` is not
+asked again between members: it was asked of the parent when it spawned
+them. `peers=true` is for native subagents, not `runtime="acp"`.
+
 ## Session Access
 
 `[session_access]` decides which sessions an agent's session tools reach, and

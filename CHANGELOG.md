@@ -37,6 +37,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   session and report how many waiting messages from a person they dropped
   (`dropped_person_messages`). See
   [Sessions](docs/sessions.md#steering-and-stopping-another-session).
+- **Subagents can work as a team.** `sessions_spawn(peers=true)` puts the
+  subagents one session spawns that way in a group: each can list the others
+  and the parent (`sessions_list`), message them (`sessions_send`) and steer
+  one that is still working. They do not read each other's transcripts or
+  stop each other's turns, and nothing outside the group opens;
+  `[session_access]` still outranks it. Off by default. See
+  [Sessions](docs/sessions.md#subagents-that-talk-to-each-other).
+- `sessions.changed` is sent with `reason: "lifecycle"` when a session is
+  closed, archived or opened again, so a client learns that a session stopped
+  taking messages even when its status did not change.
 - **Web console: a lock chip for a paired browser's chats.** On a browser
   passkey session the composer shows **Locked · Unlock** or **Unlocked · N min
   · Lock now** for the open chat. *Unlock* signs `chat.unlock` with the

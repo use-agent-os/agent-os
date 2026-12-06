@@ -113,5 +113,10 @@ def render_delegation_block(config: Any, agent_id: str, tool_names: Iterable[str
         "Give each task one clear goal, the inputs it needs and the result you expect, "
         "then check what comes back before you rely on it. Delegating does not change "
         "what needs the user's approval.",
+        "",
+        "Subagents work alone and report to you. When several need to talk to each other "
+        "while they work, spawn each with `peers=true`: they can then list and message one "
+        "another and you (`sessions_send`; `mode=\"steer\"` reaches one that is still "
+        "working).",
     ]
     return "\n".join(lines)

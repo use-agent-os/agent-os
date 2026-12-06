@@ -90,6 +90,9 @@ class Control:
     allowed: bool
     #: The sender's session spawned the target, at any depth.
     ancestor: bool = False
+    #: The sender may steer there and nothing more: a peer of the same spawn
+    #: group. Stopping a peer's turn is its parent's to do.
+    steer_only: bool = False
     #: Why not, in words; ``None`` when allowed.
     denial: str | None = None
 
@@ -147,7 +150,7 @@ def decide_mode(
         if not turn.covered:
             return FOLLOWUP, REASON_NOT_COVERED
         return STEER, None
-    if not (control.ancestor or turn.same_standing):
+    if control.steer_only or not (control.ancestor or turn.same_standing):
         return FOLLOWUP, REASON_NO_STANDING
     return PREEMPT, None
 
@@ -161,7 +164,7 @@ def decide_cancel(turn: RunningTurn | None, control: Control) -> str | None:
     refusal = _drive_refusal(turn, control)
     if refusal is not None or turn is None:
         return refusal
-    if not (control.ancestor or turn.same_standing):
+    if control.steer_only or not (control.ancestor or turn.same_standing):
         return REASON_NO_STANDING
     return None
 
