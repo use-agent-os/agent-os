@@ -37,6 +37,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   session and report how many waiting messages from a person they dropped
   (`dropped_person_messages`). See
   [Sessions](docs/sessions.md#steering-and-stopping-another-session).
+- **A `debate` skill.** Two sessions argue opposite sides of a question for
+  a set number of rounds and the agent that started it writes the synthesis:
+  moderated (it passes each argument on) or direct (subagents spawned with
+  `peers=true` message each other). The
+  [architecture page](docs/architecture.md#messages-between-sessions) now
+  shows how a message between sessions travels and who may steer or stop
+  another session's turn.
 - **A message between sessions survives a restart.** One still queued when
   the gateway stopped is queued again on the next boot and answered as usual;
   one whose turn had started is not run twice, and its sender is told it was
