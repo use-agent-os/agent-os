@@ -877,3 +877,41 @@ async def test_a_queued_message_waits_for_a_real_resume_and_runs_after_it(env: _
 
     assert _turns(env, rig.KEY)[1]["message"] == "and one more thing"
     assert (await rig._state(env, interrupted.task_id))["state"] == "resumed"
+
+
+# -- a parent's message to its own child ------------------------------------------
+
+
+@pytest.mark.parametrize(("run_kind", "requeued"), [("default", True), ("acp", False)])
+def test_a_parents_task_for_its_child_is_left_to_the_restart_announce(
+    run_kind: str, requeued: bool
+) -> None:
+    """A parent's message to the harness it spawned is that child's next task:
+    cut off by a restart, it is reported to the parent as abandoned
+    (``announce_restart_abandoned_children``), so it is not also run again."""
+    from types import SimpleNamespace
+
+    from agentos.gateway.peer_requeue import unstarted_peer_message
+    from agentos.gateway.task_runtime import PEER_MESSAGE_TEXT_KEY
+
+    sent = service.new_envelope(
+        service.Sender(session_key=ASKER, agent_id="main"),
+        target_session_key=ASKED,
+        target_session_id=None,
+        source_tool="sessions_send",
+    )
+    record = SimpleNamespace(
+        task_id="t1",
+        session_key=ASKED,
+        status=AgentTaskStatus.ABANDONED,
+        started_at=None,
+        terminal_reason="process_restart",
+        run_kind=run_kind,
+        details={
+            PEER_MESSAGE_TEXT_KEY: "carry on",
+            "input_provenance": sent.to_provenance(),
+            "metadata": {"parent_session_key": ASKER},
+        },
+    )
+
+    assert (unstarted_peer_message(record) is not None) is requeued

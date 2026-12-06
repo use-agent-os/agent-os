@@ -1389,18 +1389,31 @@ async def send_to_acp_session(
             parent_collects=scheduled,
             peer_exchange=peer_turn_of(ctx, sessions_tool._task_runtime),
         )
-        handle = await runtime.enqueue(
-            envelope,
+        # The parent's message is a message between sessions like any other
+        # (its envelope, its frame, its row in the transcript), queued on the
+        # child's own route: the turn is the child's next task, and its end is
+        # reported to the parent.
+        handle = await messaging_service.queue_turn(
+            runtime,
+            session_key,
             message,
-            # Ahead of what is queued, once that turn (and no other) is stopped.
-            mode="preempt" if stop_only is not None else "followup",
-            run_kind=run_kinds.ACP,
-            update_envelope_cache=False,
-            **(
-                {"expected_running_task_id": stop_only, "preempt_by": str(parent_key)}
-                if stop_only is not None
-                else {}
+            envelope=messaging_service.new_envelope(
+                sender_of(ctx, runtime),
+                target_session_key=session_key,
+                target_session_id=_field(session, "session_id"),
+                source_tool=source_tool,
+                # Decided above from the session's own row, not from the call.
+                relation=peer_envelope.RELATION_PARENT,
+                # Ahead of what is queued, once that turn (and no other) is stopped.
+                delivery_mode=(
+                    peer_envelope.PREEMPT if stop_only is not None else peer_envelope.FOLLOWUP
+                ),
             ),
+            authority=authority_from_context(ctx),
+            running_task_id=stop_only,
+            route=envelope,
+            run_kind=run_kinds.ACP,
+            stopped_for=str(parent_key),
         )
     else:
         handle = await messaging_service.queue_turn(

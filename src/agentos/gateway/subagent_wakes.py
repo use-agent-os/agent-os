@@ -12,8 +12,10 @@ The outbox makes it durable:
   (``awaiting``), so a crash before the last child's announce cannot lose the
   wake: the next boot finds the group complete and wakes the parent
   (``subagent_announce.reconcile_awaiting_wakes``);
-* every wake is written to ``subagent_wakes`` (``pending``) *before* it is
-  sent and before the announce's other side effects, keyed by the spawn group;
+* every wake is written to the shared outbox of deliveries between sessions
+  (:mod:`agentos.session_messaging.outbox`, kind ``subagent_wake``, state
+  ``pending``) *before* it is sent and before the announce's other side
+  effects, keyed by the spawn group;
 * a group whose row is ``delivered`` or ``dropped`` is never woken again, across
   restarts too, which makes delivery idempotent. The one row that comes back
   is a wake only held back while restart recovery resumes the parent's
@@ -23,7 +25,8 @@ The outbox makes it durable:
 * the row turns ``delivered`` only once the task runtime accepted the wake; a
   failure keeps it ``pending`` with a backoff (1 s, 5 s, 30 s, then every 60 s)
   and the :class:`SubagentWakeWorker` retries it, giving up (``dropped``) after
-  :data:`MAX_PENDING_AGE_S` (checked on every pass, not only after a failure);
+  :data:`MAX_PENDING_AGE_S` from when the wake was written (checked on every
+  pass, not only after a failure);
 * the wake is enqueued with a key derived from the group
   (:func:`wake_idempotency_key`), so a row whose ``delivered`` write was lost
   does not wake the parent a second time;
@@ -43,9 +46,17 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Awaitable, Callable
-from typing import Any, cast
+from typing import Any
 
 import structlog
+
+from agentos.session.storage import (
+    SUBAGENT_WAKE_KIND,
+    subagent_wake_delivery_id,
+    subagent_wake_from_delivery,
+    subagent_wake_payload,
+)
+from agentos.session_messaging.outbox import Delivery, DurableOutbox
 
 log = structlog.get_logger(__name__)
 
@@ -89,12 +100,26 @@ def wake_idempotency_key(parent_session_key: str, parent_task_id: str | None) ->
     return f"subagent_wake:{group_key(parent_session_key, parent_task_id)}"
 
 
+def _delivery_id(parent_session_key: str, parent_task_id: str | None) -> str:
+    return subagent_wake_delivery_id(group_key(parent_session_key, parent_task_id))
+
+
 def _now_ms() -> int:
     return int(time.time() * 1000)
 
 
 class SubagentWakeOutbox:
-    """State transitions of the ``subagent_wakes`` rows."""
+    """The wakes of spawn groups, as deliveries of the shared outbox.
+
+    One ``turn_deliveries`` row of kind ``subagent_wake`` per group, owed to
+    the parent session; :class:`~agentos.session_messaging.outbox.DurableOutbox`
+    makes every state transition. What is the spawn groups' own stays here:
+    a group is named by its parent and the turn that spawned it, rows are
+    read in the shape the announce flow knows, and which wakes this process
+    is sending right now is kept in memory (:meth:`begin`, :meth:`release`,
+    :meth:`reporter`), because a wake's outcome may arrive long after it was
+    handed off.
+    """
 
     def __init__(
         self,
@@ -103,9 +128,20 @@ class SubagentWakeOutbox:
         clock: Callable[[], int] = _now_ms,
         on_dropped: DropListener | None = None,
     ) -> None:
-        self._storage = storage
         self._clock = clock
         self._on_dropped = on_dropped
+        # Wakes of different groups do not wait for each other: no ordering.
+        self._outbox = DurableOutbox(
+            storage,
+            SUBAGENT_WAKE_KIND,
+            clock=clock,
+            on_dropped=self._gave_up,
+            backoff_s=BACKOFF_S,
+            max_pending_age_s=MAX_PENDING_AGE_S,
+            attempt_lease_s=CLAIM_LEASE_S,
+            retention_s=RETENTION_S,
+            ordered_attempts=0,
+        )
         #: Groups a sender in this process is delivering right now: the
         #: attempt's token and when it began (ms).
         self._in_flight: dict[str, tuple[int, int]] = {}
@@ -113,6 +149,32 @@ class SubagentWakeOutbox:
 
     def set_drop_listener(self, listener: DropListener | None) -> None:
         self._on_dropped = listener
+
+    async def _gave_up(self, row: dict[str, Any], reason: str) -> None:
+        if self._on_dropped is None:
+            return
+        parent = row.get("parent_session_key") or row["dest_session_key"]
+        parent_task_id = row.get("parent_task_id") or row.get("source_task_id") or None
+        await self._on_dropped(parent, parent_task_id, reason)
+
+    @staticmethod
+    def _delivery(
+        parent_session_key: str,
+        parent_task_id: str | None,
+        *,
+        message: str = "",
+        provenance: dict[str, Any] | None = None,
+        payloads: list[dict[str, Any]] | None = None,
+    ) -> Delivery:
+        return Delivery(
+            delivery_id=_delivery_id(parent_session_key, parent_task_id),
+            source_session_key=parent_session_key,
+            source_task_id=parent_task_id,
+            dest_session_key=parent_session_key,
+            payload=subagent_wake_payload(
+                message=message, provenance=provenance or {}, payloads=payloads or []
+            ),
+        )
 
     def _enter(self, key: str) -> None:
         self._tokens += 1
@@ -135,54 +197,32 @@ class SubagentWakeOutbox:
         A no-op when the group already has a row.
         """
 
-        await self._storage.record_subagent_wake(
-            group_key=group_key(parent_session_key, parent_task_id),
-            parent_session_key=parent_session_key,
-            parent_task_id=parent_task_id,
-            message="",
-            provenance={},
-            payloads=[],
-            now_ms=self._clock(),
-            state=AWAITING,
-        )
+        await self._outbox.expect(self._delivery(parent_session_key, parent_task_id))
 
     async def row(
         self, *, parent_session_key: str, parent_task_id: str | None
     ) -> dict[str, Any] | None:
         """The group's row, or ``None`` when it has none."""
 
-        return cast(
-            "dict[str, Any] | None",
-            await self._storage.get_subagent_wake(group_key(parent_session_key, parent_task_id)),
-        )
+        row = await self._outbox.get(_delivery_id(parent_session_key, parent_task_id))
+        return subagent_wake_from_delivery(row) if row is not None else None
 
     async def owed(self, parent_session_key: str) -> list[dict[str, Any]]:
         """The parent's groups whose wake is still to come: awaiting or pending."""
 
-        rows: list[dict[str, Any]] = []
-        for state in (AWAITING, PENDING):
-            rows.extend(
-                await self._storage.list_subagent_wakes(
-                    state, parent_session_key=parent_session_key
-                )
-            )
-        return rows
+        return [
+            subagent_wake_from_delivery(row) for row in await self._outbox.owed(parent_session_key)
+        ]
 
     async def awaiting(self, limit: int = 200) -> list[dict[str, Any]]:
         """Groups closed by their parent whose wake has not been written yet."""
 
-        return list(await self._storage.list_subagent_wakes(AWAITING, limit=limit))
+        return [subagent_wake_from_delivery(row) for row in await self._outbox.awaiting(limit)]
 
     async def prune(self, *, retention_s: float = RETENTION_S) -> int:
         """Delete finished rows untouched for *retention_s*; return how many."""
 
-        prune = getattr(self._storage, "prune_subagent_wakes", None)
-        if not callable(prune):
-            return 0
-        removed = int(await prune(self._clock() - int(retention_s * 1000)))
-        if removed:
-            log.info("subagent_wakes.pruned", count=removed)
-        return removed
+        return await self._outbox.prune(retention_s=retention_s)
 
     async def claim(
         self,
@@ -199,64 +239,31 @@ class SubagentWakeOutbox:
         wake twice), or pending (the worker owns the retry).
         """
 
-        key = group_key(parent_session_key, parent_task_id)
-        now = self._clock()
-        created, row = await self._storage.record_subagent_wake(
-            group_key=key,
-            parent_session_key=parent_session_key,
-            parent_task_id=parent_task_id,
-            message=message,
-            provenance=provenance,
-            payloads=payloads,
-            now_ms=now,
-            next_attempt_at=now + int(CLAIM_LEASE_S * 1000),
-            replace_state=AWAITING,
+        created = await self._outbox.stage(
+            self._delivery(
+                parent_session_key,
+                parent_task_id,
+                message=message,
+                provenance=provenance,
+                payloads=payloads,
+            )
         )
         if created:
-            self._enter(key)
-        else:
-            log.info(
-                "subagent_wakes.already_recorded",
-                parent_session_key=parent_session_key,
-                parent_task_id=parent_task_id,
-                state=row.get("state"),
-            )
-        return bool(created)
+            self._enter(group_key(parent_session_key, parent_task_id))
+        return created
 
     async def drop(
         self, *, parent_session_key: str, parent_task_id: str | None, reason: str
     ) -> None:
         """Record that this group must not wake its parent (e.g. it was aborted)."""
 
-        key = group_key(parent_session_key, parent_task_id)
-        created, row = await self._storage.record_subagent_wake(
-            group_key=key,
-            parent_session_key=parent_session_key,
-            parent_task_id=parent_task_id,
-            message="",
-            provenance={},
-            payloads=[],
-            now_ms=self._clock(),
-            state=DROPPED,
-            reason=reason,
-        )
-        if not created and row.get("state") in (PENDING, AWAITING):
-            await self._storage.update_subagent_wake(
-                key,
-                expected_state=row.get("state"),
-                state=DROPPED,
-                reason=reason,
-                updated_at=self._clock(),
-            )
+        await self._outbox.drop(self._delivery(parent_session_key, parent_task_id), reason=reason)
 
     async def dropped(self, *, parent_session_key: str | None, reason: str) -> list[dict[str, Any]]:
         """The parent's groups dropped for *reason*, oldest first (any parent's: ``None``)."""
 
-        return list(
-            await self._storage.list_subagent_wakes(
-                DROPPED, parent_session_key=parent_session_key, reason=reason
-            )
-        )
+        rows = await self._outbox.dropped(reason=reason, dest_session_key=parent_session_key)
+        return [subagent_wake_from_delivery(row) for row in rows]
 
     async def redrop(
         self,
@@ -272,12 +279,8 @@ class SubagentWakeOutbox:
         settled becomes final this way: :meth:`reopen` no longer matches it.
         """
 
-        key = group_key(parent_session_key, parent_task_id)
-        row = await self._storage.get_subagent_wake(key)
-        if row is None or row.get("state") != DROPPED or row.get("reason") != reason:
-            return
-        await self._storage.update_subagent_wake(
-            key, expected_state=DROPPED, reason=new_reason, updated_at=self._clock()
+        await self._outbox.redrop(
+            _delivery_id(parent_session_key, parent_task_id), reason=reason, new_reason=new_reason
         )
 
     async def reopen(self, *, parent_session_key: str, parent_task_id: str, reason: str) -> None:
@@ -288,17 +291,7 @@ class SubagentWakeOutbox:
         another reason, or no longer dropped, is left as it is.
         """
 
-        key = group_key(parent_session_key, parent_task_id)
-        row = await self._storage.get_subagent_wake(key)
-        if row is None or row.get("state") != DROPPED or row.get("reason") != reason:
-            return
-        await self._storage.update_subagent_wake(
-            key,
-            expected_state=DROPPED,
-            state=AWAITING,
-            reason=None,
-            updated_at=self._clock(),
-        )
+        await self._outbox.reopen(_delivery_id(parent_session_key, parent_task_id), reason=reason)
 
     def begin(self, parent_session_key: str, parent_task_id: str | None) -> None:
         """Mark a group as being delivered by this process (the worker skips it)."""
@@ -345,7 +338,7 @@ class SubagentWakeOutbox:
     async def still_pending(self, row: dict[str, Any]) -> bool:
         """Whether *row* (from :meth:`due`) is still waiting to be delivered."""
 
-        current = await self._storage.get_subagent_wake(row["group_key"])
+        current = await self._outbox.get(subagent_wake_delivery_id(row["group_key"]))
         return current is not None and current.get("state") == PENDING
 
     async def delivered(
@@ -354,12 +347,7 @@ class SubagentWakeOutbox:
         key = group_key(parent_session_key, parent_task_id)
         try:
             # A row dropped meanwhile (its parent was aborted) stays dropped.
-            await self._storage.update_subagent_wake(
-                key,
-                expected_state=PENDING,
-                state=DELIVERED,
-                updated_at=self._clock(),
-            )
+            await self._outbox.delivered(subagent_wake_delivery_id(key))
         finally:
             # Only once the row is written: until then the worker must not
             # take it for a retry. Should the write fail, the retry finds the
@@ -378,79 +366,19 @@ class SubagentWakeOutbox:
 
         key = group_key(parent_session_key, parent_task_id)
         try:
-            await self._record_failure(key, parent_session_key, parent_task_id, error)
+            await self._outbox.failed(subagent_wake_delivery_id(key), error)
         finally:
             self._leave(key, token)
-
-    async def _record_failure(
-        self, key: str, parent_session_key: str, parent_task_id: str | None, error: str
-    ) -> None:
-        row = await self._storage.get_subagent_wake(key)
-        if row is None or row.get("state") != PENDING:
-            return
-        now = self._clock()
-        attempts = int(row.get("attempts") or 0) + 1
-        if self._too_old(row, now):
-            await self._give_up(row, attempts=attempts, error=error)
-            return
-        delay_s = BACKOFF_S[min(attempts - 1, len(BACKOFF_S) - 1)]
-        log.warning(
-            "subagent_wakes.delivery_failed",
-            parent_session_key=parent_session_key,
-            parent_task_id=parent_task_id,
-            attempts=attempts,
-            retry_in_s=delay_s,
-            error=error,
-        )
-        await self._storage.update_subagent_wake(
-            key,
-            expected_state=PENDING,
-            attempts=attempts,
-            next_attempt_at=now + int(delay_s * 1000),
-            last_error=error[:500],
-            updated_at=now,
-        )
-
-    def _too_old(self, row: dict[str, Any], now: int) -> bool:
-        return now - int(row.get("created_at") or now) >= MAX_PENDING_AGE_S * 1000
-
-    async def _give_up(self, row: dict[str, Any], *, attempts: int, error: str | None) -> None:
-        parent_session_key = row["parent_session_key"]
-        parent_task_id = row.get("parent_task_id") or None
-        log.warning(
-            "subagent_wakes.dropped_after_retries",
-            parent_session_key=parent_session_key,
-            parent_task_id=parent_task_id,
-            attempts=attempts,
-            error=error,
-        )
-        fields: dict[str, Any] = {
-            "state": DROPPED,
-            "attempts": attempts,
-            "reason": "delivery_timeout",
-            "updated_at": self._clock(),
-        }
-        if error:
-            fields["last_error"] = error[:500]
-        await self._storage.update_subagent_wake(row["group_key"], expected_state=PENDING, **fields)
-        if self._on_dropped is not None:
-            try:
-                await self._on_dropped(parent_session_key, parent_task_id, "delivery_timeout")
-            except Exception:  # noqa: BLE001 - a listener never blocks the outbox
-                log.warning("subagent_wakes.drop_listener_failed", exc_info=True)
 
     async def expire(self, row: dict[str, Any]) -> bool:
         """Drop *row* when it is past :data:`MAX_PENDING_AGE_S`; ``True`` if it was."""
 
-        if not self._too_old(row, self._clock()):
-            return False
-        self._in_flight.pop(row["group_key"], None)
-        await self._give_up(
-            row,
-            attempts=int(row.get("attempts") or 0),
-            error=row.get("last_error") or "not delivered in time",
+        dropped = await self._outbox.expire(
+            {**row, "delivery_id": subagent_wake_delivery_id(row["group_key"])}
         )
-        return True
+        if dropped:
+            self._in_flight.pop(row["group_key"], None)
+        return dropped
 
     async def due(self, limit: int = 50) -> list[dict[str, Any]]:
         """Pending rows to hand off now: due, and not being delivered right now.
@@ -461,9 +389,9 @@ class SubagentWakeOutbox:
 
         now = self._clock()
         stale_ms = int(IN_FLIGHT_STALE_S * 1000)
-        rows = await self._storage.list_due_subagent_wakes(now, limit=limit)
         due: list[dict[str, Any]] = []
-        for row in rows:
+        for delivery in await self._outbox.due(limit):
+            row = subagent_wake_from_delivery(delivery)
             entry = self._in_flight.get(row["group_key"])
             if entry is not None and now - entry[1] < stale_ms:
                 continue

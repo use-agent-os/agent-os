@@ -35,6 +35,7 @@ from typing import Any, Final
 
 import structlog
 
+from agentos import run_kinds
 from agentos.gateway.task_runtime import (
     PEER_MESSAGE_TEXT_KEY,
     SHUTDOWN_INTERRUPTED_REASON,
@@ -83,6 +84,11 @@ def unstarted_peer_message(record: Any) -> peer_envelope.PeerEnvelope | None:
         return None
     details = _details(record)
     if details.get(REQUEUED_AS_KEY):
+        return None
+    if str(getattr(record, "run_kind", "") or "") in run_kinds.CHILD_RUN_KINDS:
+        # A parent's message to the child it spawned is that child's next
+        # task: the restart reports it to the parent as abandoned
+        # (``announce_restart_abandoned_children``), and the parent decides.
         return None
     text = details.get(PEER_MESSAGE_TEXT_KEY)
     if not isinstance(text, str) or not text:

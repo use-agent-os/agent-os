@@ -85,7 +85,12 @@ from agentos.scheduler.handlers import make_agent_run_handler
 from agentos.scheduler.payloads import make_agent_turn_payload
 from agentos.scheduler.types import CronJob, DeliveryConfig, DeliveryMode, SessionTarget
 from agentos.session.manager import SessionManager
-from agentos.session.storage import CHILD_REPORT_KEY, SessionStorage, StaleEpochError
+from agentos.session.storage import (
+    CHILD_REPORT_KEY,
+    SessionStorage,
+    StaleEpochError,
+    subagent_wake_delivery_id,
+)
 from agentos.tools.authority import AUTHORITY_METADATA_KEY
 from agentos.tools.builtin import agents as agents_tool
 from agentos.tools.builtin import sessions as sessions_tool
@@ -2940,8 +2945,8 @@ async def test_an_orphaned_hold_older_than_the_recovery_age_is_dropped_without_a
     turns = len(rebooted.team.turns)
     long_ago = int(time.time() * 1000) - 2 * 24 * 60 * 60 * 1000
     await storage.conn.execute(
-        "UPDATE subagent_wakes SET created_at = ?, updated_at = ? WHERE group_key = ?",
-        (long_ago, long_ago, key),
+        "UPDATE turn_deliveries SET created_at = ?, updated_at = ? WHERE delivery_id = ?",
+        (long_ago, long_ago, subagent_wake_delivery_id(key)),
     )
     await storage.conn.execute(
         "UPDATE sessions SET updated_at = ? WHERE session_key = ?", (long_ago, coordinator)
@@ -2972,17 +2977,23 @@ async def test_an_expired_hold_that_cannot_be_dropped_is_not_woken_with_a_newer_
     turns = len(rebooted.team.turns)
     long_ago = int(time.time() * 1000) - 2 * 24 * 60 * 60 * 1000
     await storage.conn.execute(
-        "UPDATE subagent_wakes SET created_at = ?, updated_at = ? WHERE group_key = ?",
-        (long_ago, long_ago, key),
+        "UPDATE turn_deliveries SET created_at = ?, updated_at = ? WHERE delivery_id = ?",
+        (long_ago, long_ago, subagent_wake_delivery_id(key)),
     )
     now = int(time.time() * 1000)
     newer = group_key(coordinator, "a-later-turn")
-    await storage.conn.execute(
-        "INSERT INTO subagent_wakes (group_key, parent_session_key, parent_task_id, state,"
-        " reason, created_at, updated_at) VALUES (?, ?, ?, 'dropped', ?, ?, ?)",
-        (newer, coordinator, "a-later-turn", PARENT_RECOVERING_REASON, now, now),
-    )
     await storage.conn.commit()
+    await storage.record_subagent_wake(
+        group_key=newer,
+        parent_session_key=coordinator,
+        parent_task_id="a-later-turn",
+        message="",
+        provenance={},
+        payloads=[],
+        now_ms=now,
+        state="dropped",
+        reason=PARENT_RECOVERING_REASON,
+    )
 
     async def _locked(**_kwargs: Any) -> None:
         raise RuntimeError("the outbox is locked")
