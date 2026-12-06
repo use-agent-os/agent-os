@@ -6,7 +6,12 @@ import {
   RefreshCw,
   TriangleAlert,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useRpc } from '@/app/providers'
+import type { LocatedNote } from '@/lib/diff-notes'
+import { useDiffNotes, type DiffNotes } from '@/lib/use-diff-notes'
+import { permissionSourceHint } from '@/services/approval-monitor'
+import { DiffNotesBar, NotedDiff } from '@/views/diff-notes/NotedDiff'
 import {
   changeStatus,
   changesReason,
@@ -17,7 +22,6 @@ import {
   shownPath,
   type ChangedFileWire,
 } from '@/lib/session-panel/changes'
-import { blockSize, highlightDiffBlocks, widestLine } from '@/lib/session-panel/diff-blocks'
 import { plain } from '@/lib/session-panel/text'
 import {
   diffGone,
@@ -105,12 +109,19 @@ function FileRow({
   )
 }
 
-function DiffBody({ sessionKey, file }: { sessionKey: string; file: ChangedFileWire }) {
+function DiffBody({
+  sessionKey,
+  file,
+  notes,
+  onLocate,
+}: {
+  sessionKey: string
+  file: ChangedFileWire
+  notes: DiffNotes
+  onLocate: (path: string, located: ReadonlyMap<string, LocatedNote | null>) => void
+}) {
   const query = useFileDiff(sessionKey, file)
   const text = query.data?.text ?? ''
-  // The tab stop of `.sv-diff__src` (session.css).
-  const blocks = useMemo(() => highlightDiffBlocks(text, 4), [text])
-  const widest = useMemo(() => widestLine(blocks), [blocks])
   const shownBytes = useMemo(() => new TextEncoder().encode(text).length, [text])
   const path = shownPath(file)
   const totalBytes = query.data?.total_bytes
@@ -169,24 +180,15 @@ function DiffBody({ sessionKey, file }: { sessionKey: string; file: ChangedFileW
           }
         />
       ) : null}
-      <div
-        className="sv-diff"
-        role="region"
-        aria-label={fill(t('sessionTab.diff.region'), { path })}
-        tabIndex={0}
-        data-selectable
-      >
-        <pre className="sv-diff__src" data-widest={widest}>
-          {blocks.map((block, i) => (
-            <code
-              key={i}
-              className="hljs sv-diff__block"
-              style={blockSize(block)}
-              // highlight.js output: escaped text in its own class-only spans.
-              dangerouslySetInnerHTML={{ __html: block.html }}
-            />
-          ))}
-        </pre>
+      {/* Line numbers take notes (views/diff-notes): click one, Shift-click another for a range. */}
+      <div className="sv-diff sv-diff--noted" data-selectable>
+        <NotedDiff
+          path={path}
+          text={text}
+          notes={notes}
+          label={fill(t('sessionTab.diff.region'), { path })}
+          onLocate={onLocate}
+        />
       </div>
     </>
   )
@@ -213,6 +215,30 @@ export function ChangesView({
   const files = useMemo(() => summary?.files ?? [], [summary])
   const [picked, setPicked] = useState<string | null>(null)
   const selected = files.find((file) => fileId(file) === picked) ?? firstFile(files)
+  const rpc = useRpc()
+  const notes = useDiffNotes(rpc, sessionKey)
+  // Where each opened file's notes are now (null: outdated), for the send.
+  const [located, setLocated] = useState<ReadonlyMap<string, LocatedNote | null>>(new Map())
+  const onLocate = useCallback(
+    (path: string, found: ReadonlyMap<string, LocatedNote | null>) =>
+      setLocated((prev) => {
+        const next = new Map(prev)
+        for (const note of notes.notes) if (note.path === path) next.delete(note.id)
+        for (const [id, at] of found) next.set(id, at)
+        return next
+      }),
+    [notes.notes],
+  )
+  // One message to the session that made these changes, as the composer sends one.
+  const sendNotes = useCallback(
+    async (message: string) => {
+      const params: Record<string, unknown> = { message, sessionKey }
+      const source = permissionSourceHint()
+      if (source) params._source = source
+      await rpc.call('chat.send', params)
+    },
+    [rpc, sessionKey],
+  )
 
   useEffect(() => back.current?.focus({ preventScroll: true }), [])
 
@@ -294,7 +320,14 @@ export function ChangesView({
                 </span>
               ) : null}
             </p>
-            <DiffBody key={fileId(selected)} sessionKey={sessionKey} file={selected} />
+            <DiffBody
+              key={fileId(selected)}
+              sessionKey={sessionKey}
+              file={selected}
+              notes={notes}
+              onLocate={onLocate}
+            />
+            <DiffNotesBar notes={notes} located={located} onSend={sendNotes} />
           </div>
         ) : null}
       </div>

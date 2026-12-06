@@ -388,7 +388,11 @@ with the desktop's own controls. For the subagent lifecycle behind it, see
   that changed files in several workspaces shows each file with its
   workspace's short name in front (`api/src/app.py`), never a path on the
   gateway's machine. **Refresh** recomputes the changes; the back arrow
-  returns to the overview.
+  returns to the overview. The diff's line numbers take notes as in the Web
+  UI ([line notes](web-ui.md#session-tab)): click a number, Shift-click another
+  in the same hunk for a range; notes are kept by the gateway, show as
+  outdated when their lines are gone, and **Send N notes** sends the
+  unresolved ones to the conversation as one message.
 - **Subagents.** One row per run the conversation spawned, in the order they
   were spawned: the subagent's own avatar with a status badge (queued,
   running, done, failed, cancelled), its label (cut with an ellipsis; hover
@@ -468,8 +472,13 @@ connection** instead: the app never starts or stops a gateway it does not
 manage).
 
 The tray icon beside it opens **Needs you**: approvals of every kind, agent
-questions (`ask_user`) and runtime issues in one list, with a count on the
-icon. Approve, deny, pick an answer or type a reply right there; the same
+questions (`ask_user`), subagent and coding-agent runs that ended and
+scheduled runs that failed or were held back for quota (the gateway's
+`activity.inbox`, with **Mark read**, shared with every console), and
+runtime issues in one list, with a count on the icon. Rows use the same
+state glyphs as the Web UI (working, needs you, done, failed, idle), and a
+conversation with a pending approval or question shows the "needs you" hand
+in the sidebar. Approve, deny, pick an answer or type a reply right there; the same
 command waiting in several sessions is grouped ("Seen in N sessions") and
 each occurrence links to its session. Runtime issues come from the doctor
 and the connection: open the fix steps in place, jump to the right

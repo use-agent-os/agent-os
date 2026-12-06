@@ -307,3 +307,15 @@
     animation: none;
   }
 }
+
+/* An ended run's last reply or a scheduled run's error: the agent's text, shown as text. */
+.attn__preview {
+  margin: 0;
+  max-height: 4.5em;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}

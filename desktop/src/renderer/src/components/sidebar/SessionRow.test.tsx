@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { MemoryRouter, useLocation } from 'react-router'
 import { toast } from 'sonner'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { useApprovals } from '@/services/approval-monitor'
 import { useSessionMarks } from '~/stores/session-marks'
 import { useSessionSelection } from '~/stores/session-selection'
 import type { SessionRow } from '~/stores/sessions'
@@ -370,5 +371,23 @@ describe('deleteOutcome', () => {
   it('does not take a key for one that merely starts the same', () => {
     const [short, long] = ['agent:main:webchat:s1', 'agent:main:webchat:s10']
     expect(deleteOutcome([short, long], { errors: [`${long}: gone`] }).failed).toEqual([long])
+  })
+})
+
+describe('SessionRowLink: the shared state glyphs', () => {
+  it('shows "needs you" where the state is drawn while a session has a pending approval', () => {
+    useApprovals.setState({
+      pending: [
+        { id: 'a1', namespace: 'exec', toolName: 'bash', command: 'ls', sessionKey: A.key },
+      ],
+      count: 1,
+    })
+    try {
+      mount()
+      expect(within(link(A)).getByRole('img', { name: 'Needs you' })).toBeInTheDocument()
+      expect(within(link(B)).queryByRole('img', { name: 'Needs you' })).toBeNull()
+    } finally {
+      useApprovals.setState({ pending: [], count: 0 })
+    }
   })
 })

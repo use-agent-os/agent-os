@@ -526,6 +526,46 @@
   color: var(--info);
 }
 
+/* The diff with line notes (views/diff-notes): its own rows scroll inside
+   this box; the line colours are the rows', so the highlighter's bands step
+   back. */
+.sv-diff--noted {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  --nd-gutter-bg: var(--background);
+}
+.sv-diff--noted .nd-root {
+  min-height: 0;
+  flex: 1;
+  padding: 0 0 8px;
+}
+.sv-diff--noted .nd-diff {
+  min-height: 0;
+  flex: 1;
+  padding: 8px 0 20px;
+  font: inherit;
+  line-height: 19px;
+  tab-size: 4;
+}
+.sv-diff--noted .nd-code.hljs {
+  display: inline;
+  padding: 0 12px 0 8px;
+}
+.sv-diff--noted .hljs :is(.hljs-addition, .hljs-deletion) {
+  display: inline;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  background: none;
+}
+.sv-diff--noted .nd-line[data-kind='add'] {
+  background: color-mix(in srgb, var(--ok) 13%, transparent);
+}
+.sv-diff--noted .nd-line[data-kind='del'] {
+  background: color-mix(in srgb, var(--danger) 13%, transparent);
+}
+
 /* ── Motion off ───────────────────────────────────────────────────────────── */
 
 /* The running badge stays a solid disk with its core: status, not motion. */
