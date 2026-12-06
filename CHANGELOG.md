@@ -61,6 +61,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   unchanged.
 
 ### Fixed
+- **An order's signing authority is held in the engine's memory, not in the
+  order row.** `TradingService._signing_authority` read the last two of its
+  four authorities off the row's `initiator` (`agent` -> the agent's guardrail
+  policy, `manual` -> the operator's session), safe only because the order's
+  seal covers `initiator`. The engine now records in memory what each order
+  was placed under when it places it -- the guardrails' verdict for an agent
+  order, the operator connection for a manual one -- and the signer reads
+  those two authorities from that record alone: a row whose `initiator` was
+  rewritten is not signed even with `initiator` dropped from the seal terms,
+  on every path to the key (`_place`, `_decide_batch` -> `_run_legs`,
+  `approve` -> `_run_legs`, and a DCA loop's leg). An order with no record --
+  an order in flight across a gateway restart, whose record is lost with the
+  engine that placed it -- fails with `trading.no_signing_authority` instead
+  of signing silently. A mandate's run now follows its order by order id, so
+  a failed leg whose `mandate_id` is gone no longer leaves the run `pending`
+  forever.
 - **A paired-devices file found tampered now ends the connections devices
   already hold.** A device admitted while the vault was locked (before the
   file's seal could be checked) kept its open connection, and the calls it
