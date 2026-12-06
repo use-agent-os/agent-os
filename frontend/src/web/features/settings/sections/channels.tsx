@@ -23,7 +23,6 @@ import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webCommon'
 import '@/i18n/en/webSetAccess'
 import { gate, requireConnection, type Gate } from '@/lib/disabled-reason'
-import { callWithSecret } from '@/lib/secret-write'
 import { cn } from '@/lib/utils'
 import {
   channelDisplay,
@@ -39,6 +38,7 @@ import {
   type MergedChannel,
   type RawChannel,
 } from '@/views/channels/logic'
+import { saveChannelEntry } from './channel-save'
 import { relTime } from '@/views/overview/logic'
 import {
   loadSettingsSnapshot,
@@ -583,11 +583,7 @@ function ChannelSetupDialog({
   const save = useMutation({
     mutationFn: async (entry: Record<string, unknown>) => {
       const expectedRevision = baseRevision ?? snapshotRevision
-      await rpc.call('onboarding.channel.probe', { entry })
-      return callWithSecret<UpsertResult>(rpc, 'onboarding.channel.upsert', {
-        entry,
-        ...(expectedRevision ? { expectedRevision } : {}),
-      })
+      return saveChannelEntry<UpsertResult>(rpc, entry, expectedRevision)
     },
     onMutate: () => setMessage(null),
     onSuccess: async (result) => {

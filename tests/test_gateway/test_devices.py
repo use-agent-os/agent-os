@@ -859,6 +859,15 @@ def test_operator_only_methods_are_signed_for_a_browser_session() -> None:
     assert unsigned == set(_UNSIGNED_OPERATOR_METHODS)
 
 
+def test_a_browser_signs_every_request_that_carries_a_channel_entry() -> None:
+    """An entry can hold the channel's token: checking one is signed like writing one."""
+    table = DEVICE_METHOD_CLASSES["device_session"]
+    assert table["onboarding.channel.upsert"] == "signed"
+    assert table["onboarding.channel.probe"] == "signed"
+    # The desktop app's device key is not a browser session.
+    assert DEVICE_METHOD_CLASSES["device"]["onboarding.channel.probe"] == "session"
+
+
 def test_a_device_is_the_operator_origin_a_remote_token_was() -> None:
     """Steering and setup read the origin; a device gets what ``remote`` got."""
     from agentos.gateway.rpc_sessions import _operator_origin

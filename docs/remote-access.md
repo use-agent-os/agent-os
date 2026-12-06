@@ -509,6 +509,13 @@ channels, and every answer to a tool approval. Reading, chatting, and the safe
 direction (reject, pause, stop, lock the vault, revoke a device) need no
 signature.
 
+Saving a channel is one signed request from a paired browser. Elsewhere the
+console first asks the gateway to check the entry (`onboarding.channel.probe`)
+and then writes it; an entry can hold the channel's token, so a paired browser
+skips the separate check and sends the entry once, inside the signed write,
+which runs the same check before it changes anything. The gateway refuses an
+unsigned `onboarding.channel.probe` from a paired browser as it does the write.
+
 The console signs these with the passkey. When the gateway asks, a sheet
 says what the request does in words (the same wording the desktop app's
 confirmation uses: the order's sides, amounts and wallet, a mandate's
