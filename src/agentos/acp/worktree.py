@@ -116,12 +116,93 @@ def _dir_name(name: str) -> str:
     return name.replace("/", "-")
 
 
+class WorktreeGitConfigError(WorktreeError):
+    """The repository's git config cannot be read, or names a filter the gateway
+    cannot switch off, so the gateway runs no git command there."""
+
+    code = "ACP_WORKTREE_GIT_CONFIG_REFUSED"
+
+
 #: The gateway's own git calls run no repository code: no hooks
-#: (``post-checkout`` on ``worktree add``) and no fsmonitor command.
-_GIT_SAFE_CONFIG = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
+#: (``post-checkout`` on ``worktree add``), no fsmonitor command, no external
+#: diff and no submodule recursion. Filter drivers are switched off by name
+#: (:func:`_filter_overrides`).
+_GIT_SAFE_CONFIG = (
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "diff.external=",
+    "-c",
+    "submodule.recurse=false",
+)
+#: A filter name the overrides can carry (``-c`` splits at the first ``=``).
+_FILTER_NAME_RE = re.compile(r"^[^=\n\x00]{1,200}$")
+_MAX_FILTERS = 64
 
 
-async def _git(*args: str, cwd: str | os.PathLike[str]) -> tuple[int, str, str]:
+async def _filter_overrides(cwd: str | os.PathLike[str]) -> tuple[str, ...]:
+    """``-c`` overrides that switch off every filter driver git sees at *cwd*.
+
+    Any worktree can define ``filter.<name>.smudge``/``clean``/``process`` in
+    the repository's shared config, and git runs them on checkout, ``status``
+    and ``diff``. The names are read from every scope git reads there
+    (includes and ``includeIf`` too), and each one's commands are set empty and
+    not required. Raises :class:`WorktreeGitConfigError` when they cannot be read.
+    """
+    rc, out, err = await _run_git(
+        "config", "--name-only", "-z", "--get-regexp", r"^filter\.", cwd=cwd
+    )
+    if rc == 1 and not out:
+        return ()
+    if rc != 0:
+        raise WorktreeGitConfigError(
+            f"cannot read the git config at {cwd} ({err or f'exit {rc}'}); "
+            "the gateway runs no git command there"
+        )
+    names: list[str] = []
+    for key in out.split("\x00"):
+        section, _, rest = key.partition(".")
+        name, dot, _var = rest.rpartition(".")
+        if section.lower() != "filter" or not dot or name in names:
+            continue
+        if not _FILTER_NAME_RE.match(name):
+            raise WorktreeGitConfigError(
+                f"the git config at {cwd} defines a filter whose name cannot be switched off; "
+                "the gateway runs no git command there"
+            )
+        names.append(name)
+    if len(names) > _MAX_FILTERS:
+        raise WorktreeGitConfigError(
+            f"the git config at {cwd} defines more than {_MAX_FILTERS} filters; "
+            "the gateway runs no git command there"
+        )
+    overrides: list[str] = []
+    for name in names:
+        for var, value in (("smudge", ""), ("clean", ""), ("process", ""), ("required", "false")):
+            overrides += ["-c", f"filter.{name}.{var}={value}"]
+    return tuple(overrides)
+
+
+async def _git(
+    *args: str,
+    cwd: str | os.PathLike[str],
+    also: Sequence[str | os.PathLike[str]] = (),
+) -> tuple[int, str, str]:
+    """Run a gateway git command at *cwd* with no repository code switched on.
+
+    Every gateway git call on a repository or worktree goes through here. The
+    filter drivers are read at *cwd* and at each directory in *also* (another
+    worktree the command reaches into, whose own ``config.worktree`` applies).
+    """
+    overrides: list[str] = []
+    for where in (cwd, *also):
+        overrides += await _filter_overrides(where)
+    return await _run_git(*overrides, *args, cwd=cwd)
+
+
+async def _run_git(*args: str, cwd: str | os.PathLike[str]) -> tuple[int, str, str]:
     env = dict(os.environ)
     env.setdefault("GIT_TERMINAL_PROMPT", "0")
     proc = await asyncio.create_subprocess_exec(
@@ -371,12 +452,23 @@ def find_worktree(root: str | os.PathLike[str], name_or_path: str) -> WorktreeIn
     return None
 
 
+#: ``status`` stays out of submodules: their own config is not read for filters.
+_STATUS = ("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=all")
+
+
 async def is_dirty(path: str | os.PathLike[str]) -> bool:
-    rc, out, _err = await _git("status", "--porcelain", "--untracked-files=normal", cwd=path)
+    rc, out, _err = await _git(*_STATUS, cwd=path)
     if rc != 0:
         # Unknown state: treat as dirty so nothing gets thrown away.
         return True
     return bool(out.strip())
+
+
+#: The report's ``notice`` when the repository's git config was not safe to run git under.
+WORKTREE_REPORT_SKIPPED = (
+    "changes not read: the repository's git config could not be read or defines a filter "
+    "the gateway cannot switch off, so the gateway ran no git command there"
+)
 
 
 async def worktree_report(info: dict[str, Any]) -> dict[str, Any] | None:
@@ -386,8 +478,9 @@ async def worktree_report(info: dict[str, Any]) -> dict[str, Any] | None:
     :class:`WorktreeInfo` dict), ``commits`` on the branch since it left the
     repository's history, ``diff_stat`` (``git diff --shortstat`` from that point
     to the worktree's files, so committed and uncommitted edits both count),
-    ``uncommitted`` (changed or new files not committed yet) and
-    ``merge_command``. ``None`` when *info* is not a worktree that still exists.
+    ``uncommitted`` (changed or new files not committed yet), ``merge_command``,
+    and a ``notice`` when the changes could not be read safely.
+    ``None`` when *info* is not a worktree that still exists.
     Nothing is merged or removed here.
     """
     path, branch, repo = info.get("path"), info.get("branch"), info.get("repo_root")
@@ -411,12 +504,23 @@ async def worktree_report(info: dict[str, Any]) -> dict[str, Any] | None:
             rc, count, _err = await _git("rev-list", "--count", f"{fork}..{branch}", cwd=repo)
             if rc == 0 and count.isdigit():
                 report["commits"] = int(count)
-            rc, stat, _err = await _git("diff", "--shortstat", fork, cwd=path)
+            rc, stat, _err = await _git(
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--ignore-submodules=all",
+                "--shortstat",
+                fork,
+                cwd=path,
+            )
             if rc == 0:
                 report["diff_stat"] = stat.strip()
-        rc, status, _err = await _git("status", "--porcelain", "--untracked-files=normal", cwd=path)
+        rc, status, _err = await _git(*_STATUS, cwd=path)
         if rc == 0:
             report["uncommitted"] = len([line for line in status.splitlines() if line.strip()])
+    except WorktreeGitConfigError:
+        report["notice"] = WORKTREE_REPORT_SKIPPED
+        return report
     except (WorktreeError, OSError):
         return report
     finally:
@@ -474,7 +578,8 @@ async def remove_worktree(
     if force:
         args.append("--force")
     args.append(str(path))
-    rc, _out, err = await _git(*args, cwd=info.repo_root)
+    # Its own status check runs in the worktree, under that worktree's config.
+    rc, _out, err = await _git(*args, cwd=info.repo_root, also=[path] if path.is_dir() else [])
     if rc != 0:
         if not force and path.exists():
             raise WorktreeError(f"git worktree remove failed: {err}")
@@ -560,9 +665,24 @@ async def create_worktree(
         raise WorktreeError(f"Worktree {branch!r} already exists at {path}")
     await _evict(base, cap=cap)
     path.parent.mkdir(parents=True, exist_ok=True)
-    rc, _out, err = await _git("worktree", "add", "-b", branch, str(path), ref, cwd=top)
+    # Checked out in a second step, from inside the new worktree: the checkout
+    # reads the config as that worktree sees it (``includeIf`` on its git
+    # directory or branch), so its filters are read there.
+    rc, _out, err = await _git(
+        "worktree", "add", "--no-checkout", "-b", branch, str(path), ref, cwd=top
+    )
     if rc != 0:
         raise WorktreeError(f"git worktree add failed: {err}")
+    try:
+        rc, _out, err = await _git(
+            "reset", "--hard", "--quiet", "--no-recurse-submodules", cwd=path
+        )
+    except WorktreeError:
+        await _discard_new_worktree(top, path, branch)
+        raise
+    if rc != 0:
+        await _discard_new_worktree(top, path, branch)
+        raise WorktreeError(f"git worktree add failed: checkout: {err}")
     info = WorktreeInfo(
         name=branch,
         branch=branch,
@@ -575,6 +695,15 @@ async def create_worktree(
     _write_meta(info)
     log.info("acp.worktree.created", name=branch, path=info.path, base_ref=ref)
     return info
+
+
+async def _discard_new_worktree(top: Path, path: Path, branch: str) -> None:
+    """Undo a ``worktree add`` whose checkout failed: the directory, its entry
+    and the branch it made."""
+    shutil.rmtree(path, ignore_errors=True)
+    with contextlib.suppress(WorktreeError, OSError):
+        await _git("worktree", "prune", cwd=top)
+        await _git("branch", "-D", branch, cwd=top)
 
 
 # --------------------------------------------------------------------------

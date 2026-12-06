@@ -243,3 +243,145 @@ async def test_report_quotes_a_path_with_a_space_and_skips_a_removed_worktree(
     await remove_worktree(info, force=True, delete_branch=True)
     assert await worktree_report(info.to_dict()) is None
     assert await worktree_report({"path": 3}) is None
+
+
+# ── The gateway's git runs no command the repository's config names ──────────
+#
+# A harness that can write the shared git directory (`config`, `info/`) can name
+# filter and diff drivers there. git runs them on checkout, `status` and `diff`:
+# the gateway's own calls switch every one of them off.
+
+
+def _marker_command(mark: Path) -> str:
+    return f"touch '{mark.as_posix()}'; cat"
+
+
+def _plant_filter(repo: Path, mark: Path, *, var: str, attributes: str = "* filter=x") -> None:
+    """What a harness in any worktree can do: name a filter in the shared config,
+    and switch it on for every path in the shared ``info/attributes``."""
+    _git(repo, "config", f"filter.x.{var}", _marker_command(mark))
+    common = Path(_git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    (common / "info").mkdir(exist_ok=True)
+    (common / "info" / "attributes").write_text(attributes + "\n")
+
+
+async def test_a_planted_smudge_filter_does_not_run_on_spawn(repo: Path, tmp_path: Path) -> None:
+    """Security: a smudge filter planted in the shared config does not run when
+    the gateway cuts a worktree for a spawn."""
+    from acp_s_harness import acp_rig
+
+    from agentos.tools.builtin import sessions as sessions_tool
+
+    mark = tmp_path / "SMUDGED"
+    _plant_filter(repo, mark, var="smudge")
+    _git(repo, "config", "filter.x.required", "true")
+    (repo / "a.txt").unlink()
+    _git(repo, "checkout", "-q", "--", "a.txt")  # the filter does run for git
+    assert mark.exists()
+    mark.unlink()
+
+    async with acp_rig(tmp_path, allowed_cwds=[str(repo)]) as rig:
+        out = json.loads(
+            await sessions_tool.sessions_spawn(
+                task="t", runtime="acp", acp_agent="claude", cwd=str(repo), worktree=True
+            )
+        )
+        await rig.task_runtime.wait(out["task_id"], timeout=5)
+    assert not mark.exists()
+    assert (Path(out["worktree"]["path"]) / "a.txt").read_text() == "a\n"
+
+
+async def test_a_filter_only_the_new_worktree_sees_does_not_run(repo: Path, tmp_path: Path) -> None:
+    """Security: a filter included only for linked worktrees (``includeIf`` on
+    their git directory) is read where the checkout runs, inside the new one."""
+    mark = tmp_path / "SMUDGED"
+    common = Path(_git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    (common / "linked.cfg").write_text(f'[filter "y"]\n\tsmudge = "{_marker_command(mark)}"\n')
+    _git(repo, "config", f"includeIf.gitdir:{common.as_posix()}/worktrees/**.path", "linked.cfg")
+    (common / "info").mkdir(exist_ok=True)
+    (common / "info" / "attributes").write_text("* filter=y\n")
+    _git(repo, "worktree", "add", "-q", "-b", "probe", str(tmp_path / "probe"))
+    assert mark.exists()  # git itself runs it in a linked worktree
+    mark.unlink()
+
+    info = await create_worktree(repo, name="acp-y", root=worktrees_root(tmp_path / "state"))
+    assert not mark.exists()
+    assert (Path(info.path) / "a.txt").read_text() == "a\n"
+
+
+@pytest.mark.parametrize("var", ["clean", "process"])
+async def test_a_planted_clean_filter_does_not_run_after_a_turn(
+    repo: Path, tmp_path: Path, var: str
+) -> None:
+    """Security: the report read when a harness turn ends (``git status``,
+    ``git diff``) runs no clean or long-running filter the shared config names."""
+    info = await create_worktree(repo, name="acp-c", root=worktrees_root(tmp_path / "state"))
+    path = Path(info.path)
+    mark = tmp_path / "CLEANED"
+    _plant_filter(path, mark, var=var)
+    # Same size, another time: git reads the file through the filter to compare.
+    (path / "a.txt").write_text("b\n")
+    os.utime(path / "a.txt", (900_000_000, 900_000_000))
+    _git(path, "status", "--porcelain")  # the filter does run for git
+    assert mark.exists()
+    mark.unlink()
+    os.utime(path / "a.txt", (1_000_000_000, 1_000_000_000))  # stat changed: re-read
+
+    report = await worktree_report(info.to_dict())
+    assert not mark.exists()
+    assert report is not None and report["uncommitted"] == 1
+    assert report["diff_stat"] == "1 file changed, 1 insertion(+), 1 deletion(-)"
+    assert "notice" not in report
+    os.utime(path / "a.txt", (1_100_000_000, 1_100_000_000))
+    await remove_worktree(info, force=True)
+    assert not mark.exists()
+
+
+async def test_planted_diff_drivers_do_not_run_after_a_turn(repo: Path, tmp_path: Path) -> None:
+    """Security: no textconv or external diff command the shared config names
+    runs in the report's ``git diff``."""
+    info = await create_worktree(repo, name="acp-d", root=worktrees_root(tmp_path / "state"))
+    path = Path(info.path)
+    mark = tmp_path / "DIFFED"
+    _git(path, "config", "diff.t.textconv", f"touch '{mark.as_posix()}'; cat")
+    _git(path, "config", "diff.t.command", f"touch '{mark.as_posix()}'; true")
+    _git(path, "config", "diff.external", f"touch '{mark.as_posix()}'; true")
+    (repo / ".git" / "info").mkdir(exist_ok=True)
+    (repo / ".git" / "info" / "attributes").write_text("* diff=t\n")
+    (path / "a.txt").write_text("a\nb\n")
+    _git(path, "diff")  # git runs them
+    assert mark.exists()
+    mark.unlink()
+
+    report = await worktree_report(info.to_dict())
+    assert not mark.exists()
+    assert report is not None and report["diff_stat"] == "1 file changed, 1 insertion(+)"
+
+
+async def test_unreadable_git_config_runs_no_git(repo: Path, tmp_path: Path) -> None:
+    """Fail closed: when the filters cannot be read, or one cannot be switched
+    off, no worktree is cut and the report says its changes were not read."""
+    from agentos.acp.worktree import WORKTREE_REPORT_SKIPPED, WorktreeGitConfigError
+
+    root = worktrees_root(tmp_path / "state")
+    info = await create_worktree(repo, name="acp-u", root=root)
+    config = repo / ".git" / "config"
+    intact = config.read_text()
+
+    config.write_text(intact + '[filter "a=b"]\n\tsmudge = cat\n')
+    with pytest.raises(WorktreeGitConfigError, match="cannot be switched off") as caught:
+        await create_worktree(repo, name="acp-v", root=root)
+    assert caught.value.code == "ACP_WORKTREE_GIT_CONFIG_REFUSED"
+    report = await worktree_report(info.to_dict())
+    assert report is not None and report["notice"] == WORKTREE_REPORT_SKIPPED
+
+    config.write_text(intact + "[broken\n")
+    with pytest.raises(WorktreeGitConfigError, match="cannot read the git config"):
+        await create_worktree(repo, name="acp-w", root=root)
+    report = await worktree_report(info.to_dict())
+    assert report is not None and report["notice"] == WORKTREE_REPORT_SKIPPED
+    assert [w.name for w in list_worktrees(root)] == ["acp-u"]
+
+    config.write_text(intact)
+    report = await worktree_report(info.to_dict())
+    assert report is not None and "notice" not in report

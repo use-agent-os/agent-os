@@ -1903,6 +1903,8 @@ def worktree_lines(payload: dict[str, Any]) -> list[str]:
         )
     if report.get("merge_command"):
         lines.append(f"merge_with={report['merge_command']} (nothing is merged for you)")
+    if report.get("notice"):
+        lines.append(f"notice={report['notice']}")
     prepared = report.get("prepared")
     if isinstance(prepared, dict):
         bits = []

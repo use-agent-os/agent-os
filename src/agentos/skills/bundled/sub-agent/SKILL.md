@@ -199,6 +199,7 @@ finished, failed, or needs an answer).
 | `ACP_WORKTREE_REQUIRED` | Your agent's harnesses run without prompts: spawn again with `worktree: true` or a `cwd` under `[acp] allowed_cwds`. |
 | `ACP_WORKTREE_REPO_OUTSIDE` | `worktree: true` on a directory that is only a folder inside a larger git repository. The parent repository is never checked out: tell the user to run `git init` there or add the repository's top to `[acp] allowed_cwds`. |
 | `ACP_WORKTREE_CONFIG_INVALID` / `ACP_WORKTREE_PREP_FAILED` | The repository's `.agentos/worktree.toml` or `.worktreeinclude` asks for something that cannot be used (the error names the file, key and path). Report it to the user; do not edit those files to get past it. |
+| `ACP_WORKTREE_GIT_CONFIG_REFUSED` | The repository's git config cannot be read or names a filter the gateway cannot switch off, so no worktree was cut. Report the error text to the user; do not edit the git config to get past it. |
 | `ACP_WORKTREE_SETUP_REFUSED` | The repository's worktree setup command was blocked, denied or needs an approval nobody can give here. Report the error text to the user. |
 | `ACP_WORKTREE_SETUP_FAILED` | The worktree setup command failed before the harness started; the error carries its last lines. Report them; spawn again only after the cause is fixed. |
 | `ACP_WORKTREE_SETUP_UNREAD` | The session's setup state could not be read, so neither the setup command nor the harness ran. Send the turn again; report it if it repeats. |

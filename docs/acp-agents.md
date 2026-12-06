@@ -430,6 +430,25 @@ worktree decides where the harness starts and keeps its
 edits off your checkout; it is not a sandbox: an `approve-all` harness has the
 host shell.
 
+**The repository's git directory.** A managed worktree shares its
+repository's git directory (the main checkout's `.git`: `config`, `info/`,
+`hooks/`, `worktrees/`), and a harness can write it from its worktree like any
+other file. git runs commands its config names: hooks, filter drivers
+(`filter.<name>.smudge`, `clean`, `process`), diff drivers and the fsmonitor.
+So write access to the repository's git directory amounts to code execution on
+the host the next time git runs there, your own `git status` included. The real
+boundary is the harness's sandbox: one that keeps `config`, `config.worktree`,
+`info/` and `hooks/` read-only. The gateway's own git calls (cutting a
+worktree, the report after each turn, eviction and removal) switch off what
+they know of: no hooks, no fsmonitor, every configured filter emptied, no external
+diff or textconv, no submodule recursion. The filters are read right before
+each call, so a harness that rewrites the config in between can still win that
+race. When they cannot be read, or one cannot be switched off, the gateway runs
+no git there: the spawn fails with `ACP_WORKTREE_GIT_CONFIG_REFUSED`, and the
+completion's worktree report says its changes were not read (`notice=`).
+Because every filter is switched off, Git LFS included, LFS files arrive in a
+new worktree as pointers: run `git lfs pull` in it when the work needs them.
+
 **Harness modes.** A harness has session modes of its own, and some stop it
 asking at all: Claude Code `bypassPermissions` (and `acceptEdits` for edits),
 Codex `full-access`, Gemini `yolo` / `autoEdit`. Its edits and commands then never
@@ -795,6 +814,12 @@ command, missing CLIs, and whether ACP `initialize` succeeds.
   written, or a path in it is missing, tracked, not ignored, a symlink, or over
   the 50 MiB budget. The error names the file, key and path; see
   [Preparing a worktree](#preparing-a-worktree).
+- **`ACP_WORKTREE_GIT_CONFIG_REFUSED`.** The repository's git config could not
+  be read (a syntax error, an unreadable include), or it names a filter driver
+  the gateway cannot switch off, so the gateway ran no git command there. Fix or
+  remove the entry `git config --list --show-origin` points at; see
+  [Permission modes](#permission-modes) for why the gateway's git runs no
+  repository command.
 - **`ACP_WORKTREE_SETUP_REFUSED`.** The setup command was blocked or denied by
   the requester's own command checks, or needs an approval nobody can give in
   that turn (a scheduled job also needs an `approve-all` grant).

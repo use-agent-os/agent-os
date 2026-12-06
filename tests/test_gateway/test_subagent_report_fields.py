@@ -88,6 +88,15 @@ def test_a_prepared_worktree_says_what_it_brought_in() -> None:
     )
 
 
+def test_a_report_whose_changes_were_not_read_says_so() -> None:
+    from agentos.acp.worktree import WORKTREE_REPORT_SKIPPED
+
+    lines = worktree_lines(_payload(worktree={**REPORT, "notice": WORKTREE_REPORT_SKIPPED}))
+
+    assert f"notice={WORKTREE_REPORT_SKIPPED}" in lines
+    assert not any(line.startswith("notice=") for line in worktree_lines(_payload(worktree=REPORT)))
+
+
 def test_a_malformed_record_is_ignored() -> None:
     odd = _payload(blocked_tools=["write_file", {"reason": "no tool"}, 3], worktree="x")
 
