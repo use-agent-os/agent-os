@@ -1157,6 +1157,8 @@ async def send_to_acp_session(
                 target_session_key=session_key,
                 target_session_id=_field(session, "session_id"),
                 source_tool=source_tool,
+                # Decided above from the session's own row, not from the call.
+                relation=peer_envelope.RELATION_PARENT,
                 # Ahead of what is queued, once that turn (and no other) is stopped.
                 delivery_mode=(
                     peer_envelope.PREEMPT if stop_only is not None else peer_envelope.FOLLOWUP

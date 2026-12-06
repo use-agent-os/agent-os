@@ -423,7 +423,12 @@ The receiving agent reads such a message inside a `<peer_message>` frame that
 names the sending session, and is told the text is another session's, not
 yours. Both tags of the frame carry a `boundary` code the sender never sees,
 so nothing in the text can end the frame early. The agent weighs the message
-as a peer's request, with no more tool access than the sender had. The transcript keeps the text as sent, marked with who sent it;
+as a peer's request, with no more tool access than the sender had. When the
+sender is the session that spawned the receiver, the frame also says
+`relation="parent"` and the agent is told the message is work its parent is
+handing it, not a stranger's request; the tool access rule is the same. The
+gateway works that out from the session's own record: nothing a sender
+passes or writes in the text can claim it. The transcript keeps the text as sent, marked with who sent it;
 the console shows it as "From session ...". The frame stays with the message:
 a later turn, a compaction summary and a coding harness all read it framed,
 and so does a message stored before the frame existed. When a compaction
@@ -670,7 +675,8 @@ and runs after the preempting message.
 
 Every message `sessions_send` delivers to an ACP coding session reaches the
 harness inside a `<peer_message>` frame that names its sender, the follow-ups
-of the session that spawned it included, and is kept in the harness session's
+of the session that spawned it included (their frame says
+`relation="parent"`; nobody else's does), and is kept in the harness session's
 transcript as that sender's message. The task given at spawn is the one
 prompt the harness reads unframed. A parent's follow-up is still the harness
 session's next task: its result is reported to the parent as before.

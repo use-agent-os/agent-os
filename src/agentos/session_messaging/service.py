@@ -47,6 +47,7 @@ from .envelope import (
     INTER_SESSION_KIND,
     NOTIFY,
     PREEMPT,
+    RELATION_PARENT,
     REQUEST,
     STEER,
     PeerEnvelope,
@@ -201,8 +202,12 @@ def new_envelope(
     source_tool: str,
     message_kind: str = NOTIFY,
     delivery_mode: str = FOLLOWUP,
+    relation: str | None = None,
 ) -> PeerEnvelope:
     """The envelope of a message *sender* sends.
+
+    *relation* is how the sender stands to the target, as the caller read it
+    from the session rows (:func:`relation_to`); never a value a model passed.
 
     It continues the exchange the sending turn belongs to, one hop deeper, or
     starts one. A ``request`` names the sending turn as where the reply goes.
@@ -235,7 +240,22 @@ def new_envelope(
         idempotency_key=f"peer:{sender.task_id or sender.session_key or 'none'}:{uuid.uuid4().hex}",
         delivery_mode=delivery_mode,
         source_tool=source_tool,
+        relation=relation,
     )
+
+
+def relation_to(sender: Sender | None, session: Any) -> str | None:
+    """How *sender* stands to the target whose row is *session*.
+
+    ``parent`` when the target's row names the sender's session as the one
+    that spawned it; ``None`` otherwise.
+    """
+    mine = sender.session_key if sender is not None else None
+    spawned_by = row_field(session, "spawned_by")
+    # Both are the key the spawn wrote: the row's from the spawning turn's own.
+    if not mine or spawned_by != mine:
+        return None
+    return RELATION_PARENT
 
 
 async def queue_turn(
@@ -404,6 +424,7 @@ async def send(
         source_tool=source_tool,
         message_kind=REQUEST if wants_reply else NOTIFY,
         delivery_mode=applied,
+        relation=relation_to(sender, session),
     )
     if exchange.counter is not None and envelope.conversation_id:
         counted = await exchange.counter.count_peer_message(

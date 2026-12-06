@@ -338,8 +338,11 @@ What makes this safe to leave running:
 - **The receiver knows who is talking.** The agent on B reads the message
   inside a `<peer_message>` frame naming A, and is told it is another
   session's text, not yours. The frame's two tags carry a code the sender
-  never sees, so the text cannot close it. The transcript keeps the text as
-  sent and marks the row with its sender.
+  never sees, so the text cannot close it. A message from the session that
+  spawned B says so in the frame (`relation="parent"`, set by the gateway
+  from B's record, never by the sender), and B is told it is work handed down
+  rather than a peer's request. The transcript keeps the text as sent and
+  marks the row with its sender.
 - **No more authority than the sender.** The turn on B runs with B's own
   route but no more tool access than A had; the reply's turn on A is clipped
   the same way to what the asking turn was allowed.

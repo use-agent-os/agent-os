@@ -219,7 +219,10 @@ close`, `subagents kill`) refuses new turns; the refusal is logged
 ended. Start a new chat to continue.") and sent as the normal `error` event,
 whose `error_message` carries the agent-facing detail (spawn a new one,
 `resume_session_id=...`). A follow-up reaches the harness inside a
-`<peer_message from="<sender's session>" ...>` frame, whoever sent it (see
+`<peer_message from="<sender's session>" ...>` frame, whoever sent it; the
+frame of the session that spawned the harness also carries
+`relation="parent"`, so the harness can tell its parent's next task from
+another session's message (see
 [Sessions](sessions.md#steering-and-stopping-another-session)). `subagents` lists ACP
 children with `runtime: "acp"`, `acp_idle` (finished, takes follow-ups) and
 `acp_closed`; `kill` cancels and closes one. `subagents` is a deferred tool:
