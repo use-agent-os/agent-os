@@ -299,6 +299,31 @@ async def test_a_retry_runs_in_the_previous_attempts_worktree(tmp_path: Path) ->
         assert "superseded_by" not in row.origin["attempt"]
 
 
+async def test_a_replaced_attempt_whose_close_fails_is_closed_on_its_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with acp_rig(tmp_path) as rig:
+        _make_repo(rig.workspace, setup=None)
+        first = await _spawn()
+        await rig.task_runtime.wait(first["task_id"], timeout=10)
+
+        async def _broken_close(*_args, **_kwargs) -> bool:
+            raise RuntimeError("harness close failed")
+
+        monkeypatch.setattr(rig.manager, "close", _broken_close)
+        retried = json.loads(await sessions_tool.sessions_spawn(retry_of=first["session_key"]))
+        await rig.task_runtime.wait(retried["task_id"], timeout=10)
+
+        # Still closed: no message starts its harness in the retry's worktree.
+        replaced = await rig.sessions.get_session(first["session_key"])
+        assert replaced.origin["closed"] is True
+        assert replaced.origin["closed_reason"] == "superseded_by_retry"
+        assert not await rig.sessions.is_open(first["session_key"])
+        with pytest.raises(AcpSessionClosedError):
+            await rig.manager.run_turn(first["session_key"], "one more thing")
+        assert await rig.sessions.is_open(retried["session_key"])
+
+
 def _sandbox_on(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from agentos.tools.builtin import shell
 

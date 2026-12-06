@@ -324,15 +324,22 @@ async def _close_attempt(mgr: Any, plan: RetryPlan) -> None:
             from agentos.acp.manager import get_acp_manager
 
             manager = get_acp_manager()
-            if manager is not None:
-                await manager.close(key, reason=SUPERSEDED_CLOSE_REASON)
+            if manager is None:
+                # No harness runtime: nothing runs there; the row is closed directly.
+                await _close_harness_row(mgr, key)
                 return
-            # No harness runtime: nothing runs there; the row is closed directly.
-            await write_origin_key(mgr, key, "closed", True)
-            await write_origin_key(mgr, key, "closed_reason", SUPERSEDED_CLOSE_REASON)
-            set_lifecycle = getattr(mgr, "set_lifecycle", None)
-            if callable(set_lifecycle):
-                await set_lifecycle(key, "closed")
+            try:
+                await manager.close(key, reason=SUPERSEDED_CLOSE_REASON)
+            except KeyError:
+                raise
+            except Exception:  # noqa: BLE001 - the row is closed below instead
+                # Left open, a message would start its harness again in the
+                # worktree the retry works in: close the row and its queue.
+                log.warning("subagent.retry.close_failed", previous=key, exc_info=True)
+                await _close_harness_row(mgr, key, cancel=True)
+                log.info("subagent.retry.closed_previous_row", previous=key)
+                return
+            log.info("subagent.retry.closed_previous", previous=key)
             return
         close = getattr(mgr, "close_session", None)
         if callable(close):
@@ -343,6 +350,23 @@ async def _close_attempt(mgr: Any, plan: RetryPlan) -> None:
         log.warning("subagent.retry.close_failed", previous=key, exc_info=True)
         return
     log.info("subagent.retry.closed_previous", previous=key)
+
+
+async def _close_harness_row(mgr: Any, key: str, *, cancel: bool = False) -> None:
+    """Close the harness session *key* on its row: every turn path refuses it.
+
+    With *cancel*, its queued and running turns are cancelled next (the
+    session manager's close does that; it leaves a harness row's
+    ``lifecycle`` to this).
+    """
+    await write_origin_key(mgr, key, "closed", True)
+    await write_origin_key(mgr, key, "closed_reason", SUPERSEDED_CLOSE_REASON)
+    set_lifecycle = getattr(mgr, "set_lifecycle", None)
+    if callable(set_lifecycle):
+        await set_lifecycle(key, "closed")
+    close = getattr(mgr, "close_session", None)
+    if cancel and callable(close):
+        await close(key, source=SUPERSEDED_CLOSE_REASON)
 
 
 async def finish_retry(mgr: Any, plan: RetryPlan, new_session_key: str) -> None:
