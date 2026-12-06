@@ -704,23 +704,50 @@ class GatewayClient:
 
         The params go out as the exact JSON text that was hashed and signed;
         a vault password or key is taken out of them first and sent beside
-        the signed part, never inside it (``gateway.signed_requests``).
+        the signed part, never inside it. The statement commits to those
+        beside it under a fresh random salt, sent with them and kept nowhere
+        (``gateway.signed_requests``).
         """
+        import base64
         import hashlib
+        import secrets as _secrets
 
         from agentos.cli import device_key
-        from agentos.gateway.signed_requests import SECRET_PARAMS
+        from agentos.gateway.signed_requests import (
+            SECRET_PARAMS,
+            SECRETS_SALT_BYTES,
+            STATEMENT_VERSION,
+            secrets_hash,
+        )
 
         challenge = await self._call_once("devices.challenge", {"method": method})
+        # A gateway that names no statement form predates secretsHash and
+        # would refuse what this signs; say which side to update, send nothing.
+        version = challenge.get("statementVersion")
+        if version != STATEMENT_VERSION:
+            newer = isinstance(version, int) and version > STATEMENT_VERSION
+            raise GatewayRPCError(
+                method,
+                code="device.statement_version",
+                message="The gateway takes signed requests in another form than this CLI. "
+                + (
+                    "Update the agentos CLI, then try again."
+                    if newer
+                    else "Update the gateway, then try again."
+                )
+                + " Nothing was sent.",
+            )
         body = dict(params or {})
         secret_values = {key: body.pop(key) for key in list(body) if key in SECRET_PARAMS}
         text = json.dumps(body, separators=(",", ":"), ensure_ascii=False)
+        salt = _secrets.token_bytes(SECRETS_SALT_BYTES)
         statement = json.dumps(
             {
                 "gatewayId": challenge.get("gatewayId"),
                 "deviceId": challenge.get("deviceId"),
                 "method": method,
                 "paramsHash": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                "secretsHash": secrets_hash(salt, secret_values),
                 "nonce": challenge.get("nonce"),
                 "expiresAt": challenge.get("expiresAt"),
             },
@@ -734,7 +761,12 @@ class GatewayClient:
                 message="This command needs a request signed by this machine's device key, "
                 "and the key could not sign it.",
             )
-        signed: dict[str, Any] = {"params": text, "statement": statement, "signature": signature}
+        signed: dict[str, Any] = {
+            "params": text,
+            "statement": statement,
+            "signature": signature,
+            "secretsSalt": base64.urlsafe_b64encode(salt).decode("ascii").rstrip("="),
+        }
         if secret_values:
             signed["secrets"] = secret_values
         return await self._call_once(method, {"signed": signed})

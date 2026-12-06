@@ -15,7 +15,10 @@
  * SHA-256 is the digest inside the params.
  */
 
-/** Never part of what is signed: sent beside it (`signed_requests.SECRET_PARAMS`). */
+/**
+ * Never inside what is signed: sent beside it, bound to the signature by a
+ * salted commitment (`signed_requests.SECRET_PARAMS`, `secrets-commitment`).
+ */
 export const SECRET_PARAM_NAMES = [
   'password',
   'newPassword',
@@ -2043,15 +2046,16 @@ function describeOther(method: string, params: Row): SignTerms | null {
       break
     }
     case 'wallet.unlock':
-      // The password is not in what is signed (it travels beside it), so
-      // an unlock has no params at all: one that carries any is not this.
+      // The password is not in the signed params (it travels beside them,
+      // bound by its commitment), so an unlock has no params at all: one
+      // that carries any is not this.
       if (Object.keys(params).length > 0) return null
       terms = {
         reason: 'unlock the wallet vault on your AgentOS gateway',
         lines: [
           'Unlock the wallet vault on your AgentOS gateway.',
           'While it is unlocked, orders you approve can be signed with its wallets.',
-          'The vault password you typed is sent with this request. It is not part of what is signed.',
+          'The vault password you typed is sent with this request, bound to its signature, and is not shown here.',
         ],
       }
       break
@@ -2165,7 +2169,7 @@ function describeOther(method: string, params: Row): SignTerms | null {
           reason: `set the variable ${name} on your AgentOS gateway`,
           lines: [
             `Set the environment variable ${name} in your gateway's .env file.`,
-            'Its value, as you typed it, is sent with this request. It is not part of what is signed, and is not shown here.',
+            'Its value, as you typed it, is sent with this request, bound to its signature, and is not shown here.',
             'Agents and tools on the gateway can use it from then on.',
           ],
         }

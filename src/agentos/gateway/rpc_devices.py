@@ -208,8 +208,10 @@ async def _devices_challenge(params: dict | None, ctx: RpcContext) -> dict[str, 
     builds the statement from what comes back, so it signs the gateway's id
     and its own device id as the gateway knows them. A browser also gets its
     passkey's ``credentialId`` and the ``rpId`` to ask the passkey with.
+    ``statementVersion`` names the statement form taken, so a client newer
+    or older than the gateway can say so before it signs.
     """
-    from agentos.gateway.signed_requests import get_challenge_store
+    from agentos.gateway.signed_requests import STATEMENT_VERSION, get_challenge_store
 
     body = params if isinstance(params, dict) else {}
     access = ctx.access
@@ -242,6 +244,7 @@ async def _devices_challenge(params: dict | None, ctx: RpcContext) -> dict[str, 
         "gatewayId": registry.gateway_id(),
         "deviceId": access.device_id,
         "method": method,
+        "statementVersion": STATEMENT_VERSION,
         **passkey,
     }
 

@@ -81,6 +81,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   character command and many seconds for a longer one, on the event loop. It
   is two searches a line now, and a command over 16,000 characters is asked
   about without being read.
+- **A signed request's passwords and keys are bound to its signature.** The
+  vault password, private keys and environment value sent beside a signed
+  request (`signed.secrets`) were not covered by the signature, so whatever
+  relayed the request after you confirmed it could replace them. The signed
+  statement now carries `secretsHash`, a SHA-256 over those values and 32
+  random bytes the device draws for that request and sends beside the
+  statement (`signed.secretsSalt`); the gateway checks it and stores the salt
+  nowhere, so the audit row is still no way to test password guesses. Every
+  signed request carries it, so a secret can be neither swapped, added nor
+  dropped. The CLI, the web console and the desktop app sign it; a client
+  from before this change is refused with `device.signature_invalid` and a
+  message to update it. `devices.challenge` now names the statement form
+  (`statementVersion`), so a client newer than its gateway says to update
+  the gateway and signs nothing. The signing sheet and the Touch ID dialog
+  say a vault password or environment value is bound to the signature
+  (they said it was not part of what is signed).
 - **A signed trading request names the paying wallet in the parameter the
   gateway reads.** A send, bridge, revoke, deposit, recurring buy, trigger
   or bracket that a paired browser signed was accepted with a `wallets` key

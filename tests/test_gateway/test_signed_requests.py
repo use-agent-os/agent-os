@@ -11,7 +11,8 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-from collections.abc import Iterator
+import os
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -66,6 +67,10 @@ class _Key:
         return base64.urlsafe_b64encode(signature).decode("ascii").rstrip("=")
 
 
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
+
+
 class _Clock:
     def __init__(self) -> None:
         self.now = 1_800_000_000_000
@@ -107,28 +112,32 @@ class Device:
         secrets: dict[str, Any] | None = None,
         key: _Key | None = None,
         claims: dict[str, Any] | None = None,
+        omit: tuple[str, ...] = (),
         sign_text: bool = True,
     ) -> dict[str, Any]:
         """A signed request: ``text`` overrides the params' JSON, ``claims`` the statement."""
         nonce, expires_at = signing.get_challenge_store().mint(self.id, method)
         body = text if text is not None else json.dumps(params or {}, separators=(",", ":"))
-        statement = json.dumps(
-            {
-                "gatewayId": self.registry.gateway_id(),
-                "deviceId": self.id,
-                "method": method,
-                "paramsHash": hashlib.sha256(body.encode("utf-8")).hexdigest(),
-                "nonce": nonce,
-                "expiresAt": expires_at,
-                **(claims or {}),
-            },
-            separators=(",", ":"),
-        )
+        salt = os.urandom(signing.SECRETS_SALT_BYTES)
+        claimed = {
+            "gatewayId": self.registry.gateway_id(),
+            "deviceId": self.id,
+            "method": method,
+            "paramsHash": hashlib.sha256(body.encode("utf-8")).hexdigest(),
+            "secretsHash": signing.secrets_hash(salt, secrets or {}),
+            "nonce": nonce,
+            "expiresAt": expires_at,
+            **(claims or {}),
+        }
+        for name in omit:
+            del claimed[name]
+        statement = json.dumps(claimed, separators=(",", ":"))
         signed: dict[str, Any] = {
             "params": body,
             "statement": statement,
             # sign_text=False: a statement that is not UTF-8 has no bytes to sign.
             "signature": (key or self.key).sign(request_message(statement if sign_text else "")),
+            "secretsSalt": _b64url(salt),
         }
         if secrets is not None:
             signed["secrets"] = secrets
@@ -298,6 +307,8 @@ async def test_a_signature_over_other_params_is_refused(
         {"deviceId": "0" * 16},
         {"gatewayId": "another-gateway"},
         {"paramsHash": "0" * 64},
+        {"secretsHash": "0" * 64},
+        {"secretsHash": None},
         {"nonce": "never-issued"},
         {"expiresAt": 1},
         {"expiresAt": "1800000000000"},
@@ -761,6 +772,12 @@ async def test_a_signed_unlock_leaves_no_trace_of_the_password(
     assert row["method"] == "wallet.unlock"
     # What was signed is the empty params: the same hash for every password.
     assert row["digest"] == hashlib.sha256(b"{}").hexdigest()
+    # The statement commits to the password under a salt that is kept nowhere.
+    salt = request["signed"]["secretsSalt"]
+    assert json.loads(row["statement"])["secretsHash"] == signing.secrets_hash(
+        base64.urlsafe_b64decode(salt + "=" * (-len(salt) % 4)), {"password": PASSWORD}
+    )
+    forbidden += [salt, signing.secrets_hash(bytes(32), {"password": PASSWORD})]
     haystack = json.dumps(row) + repr(logs) + caplog.text
     for needle in forbidden:
         assert needle not in haystack
@@ -781,6 +798,206 @@ async def test_a_key_export_from_a_device_is_signed_with_the_password_beside_it(
     assert res.ok, res.error
     (row,) = _approvals(stack)
     assert (row["subject_kind"], row["subject_id"]) == ("wallet", address)
+
+
+# ── The secrets beside the signature ─────────────────────────────────────────
+
+
+def _swapped(signed: dict[str, Any]) -> None:
+    signed["secrets"]["newPassword"] = "a password nobody confirmed"
+
+
+def _added(signed: dict[str, Any]) -> None:
+    signed["secrets"]["privateKey"] = "0x" + "33" * 32
+
+
+def _removed(signed: dict[str, Any]) -> None:
+    del signed["secrets"]["newPassword"]
+
+
+def _dropped(signed: dict[str, Any]) -> None:
+    del signed["secrets"]
+
+
+def _exchanged(signed: dict[str, Any]) -> None:
+    held = signed["secrets"]
+    held["password"], held["newPassword"] = held["newPassword"], held["password"]
+
+
+def _resalted(signed: dict[str, Any]) -> None:
+    # Another drawn salt: the binding refuses it, not the check on its form.
+    signed["secretsSalt"] = _b64url(bytes(range(signing.SECRETS_SALT_BYTES)))
+
+
+def _unsalted(signed: dict[str, Any]) -> None:
+    del signed["secretsSalt"]
+
+
+@pytest.mark.parametrize(
+    "change", [_swapped, _added, _removed, _dropped, _exchanged, _resalted, _unsalted]
+)
+async def test_a_secret_changed_after_signing_is_refused(
+    ctx: RpcContext,  # noqa: F811
+    stack: dict[str, Any],  # noqa: F811
+    device: Device,
+    change: Callable[[dict[str, Any]], None],
+) -> None:
+    """The statement commits to ``signed.secrets``: what relays the envelope cannot rewrite it."""
+    await _funded(ctx, stack)
+    secrets = {"password": PASSWORD, "newPassword": "the password the owner chose"}
+    request = device.envelope("wallet.changePassword", {}, secrets=secrets)
+    change(request["signed"])
+    res = await call("wallet.changePassword", request, device.ctx)
+    assert res.ok is False and res.error.code == "device.signature_invalid", change.__name__
+    assert _approvals(stack) == []
+    # The vault still opens with the password it had.
+    await call("wallet.lock", {}, ctx)
+    assert (await call("wallet.unlock", {"password": PASSWORD}, ctx)).ok
+
+
+async def test_a_secret_cannot_be_added_to_a_request_signed_without_one(
+    ctx: RpcContext,  # noqa: F811
+    stack: dict[str, Any],  # noqa: F811
+    device: Device,
+) -> None:
+    await _funded(ctx, stack)
+    params = {"label": "Imported"}
+    request = device.envelope("wallet.import", params)
+    request["signed"]["secrets"] = {"privateKey": "0x" + "55" * 32}
+    res = await call("wallet.import", request, device.ctx)
+    assert res.ok is False and res.error.code == "device.signature_invalid"
+    # Nor an empty block's commitment pass for another empty-looking one.
+    request = device.envelope("wallet.import", params, secrets={"privateKey": "0x" + "55" * 32})
+    request["signed"]["secrets"] = {"privateKey": "0x" + "66" * 32}
+    res = await call("wallet.import", request, device.ctx)
+    assert res.ok is False and res.error.code == "device.signature_invalid"
+    assert _approvals(stack) == []
+
+
+async def test_a_reordered_key_list_is_another_request(
+    ctx: RpcContext,  # noqa: F811
+    stack: dict[str, Any],  # noqa: F811
+    device: Device,
+) -> None:
+    """A list's order is part of it; the order of names in the object is not."""
+    await _funded(ctx, stack)
+    keys = ["0x" + "55" * 32, "0x" + "66" * 32]
+    request = device.envelope("wallet.importBatch", {}, secrets={"privateKeys": keys})
+    request["signed"]["secrets"]["privateKeys"] = keys[::-1]
+    res = await call("wallet.importBatch", request, device.ctx)
+    assert res.ok is False and res.error.code == "device.signature_invalid"
+
+    secrets = {"password": PASSWORD, "newPassword": "the password the owner chose"}
+    request = device.envelope("wallet.changePassword", {}, secrets=secrets)
+    request["signed"]["secrets"] = dict(reversed(list(secrets.items())))
+    res = await call("wallet.changePassword", request, device.ctx)
+    assert res.ok, res.error
+
+
+async def test_a_statement_without_secrets_hash_is_refused_with_a_word_on_why(
+    ctx: RpcContext,  # noqa: F811
+    stack: dict[str, Any],  # noqa: F811
+    device: Device,
+) -> None:
+    """The form a client signed before ``secretsHash`` is not taken, from any device."""
+    await _funded(ctx, stack)
+    await call("wallet.lock", {}, ctx)
+    request = device.envelope(
+        "wallet.unlock", {}, secrets={"password": PASSWORD}, omit=("secretsHash",)
+    )
+    res = await call("wallet.unlock", request, device.ctx)
+    assert res.ok is False and res.error.code == "device.signature_invalid"
+    assert "secretsHash" in res.error.message and "Update" in res.error.message
+    # Without a salt either, as such a client sends it: told the same.
+    request = device.envelope("wallet.unlock", {}, omit=("secretsHash",))
+    del request["signed"]["secretsSalt"]
+    res = await call("wallet.unlock", request, device.ctx)
+    assert res.ok is False and res.error.code == "device.signature_invalid"
+    assert "secretsHash" in res.error.message and "Update" in res.error.message
+    assert _approvals(stack) == []
+
+
+@pytest.mark.parametrize("byte", [0, 0x5A, 0xFF])
+async def test_a_salt_of_one_byte_repeated_is_refused(
+    ctx: RpcContext,  # noqa: F811
+    stack: dict[str, Any],  # noqa: F811
+    device: Device,
+    byte: int,
+) -> None:
+    """A constant salt would make the stored commitment a way to test guesses."""
+    await _funded(ctx, stack)
+    await call("wallet.lock", {}, ctx)
+    salt = bytes([byte]) * signing.SECRETS_SALT_BYTES
+    request = device.envelope("wallet.unlock", {}, secrets={"password": PASSWORD})
+    claims = json.loads(request["signed"]["statement"])
+    # Committed under that salt and signed as such: only its form is wrong.
+    claims["secretsHash"] = signing.secrets_hash(salt, {"password": PASSWORD})
+    statement = json.dumps(claims, separators=(",", ":"))
+    request["signed"]["statement"] = statement
+    request["signed"]["signature"] = device.key.sign(request_message(statement))
+    request["signed"]["secretsSalt"] = _b64url(salt)
+    res = await call("wallet.unlock", request, device.ctx)
+    assert res.ok is False and res.error.code == "device.signature_invalid"
+    assert "secretsSalt" in res.error.message
+    assert _approvals(stack) == []
+    # The same request under a drawn salt is taken.
+    request = device.envelope("wallet.unlock", {}, secrets={"password": PASSWORD})
+    assert (await call("wallet.unlock", request, device.ctx)).ok
+
+
+#: One commitment, built by hand: the TypeScript signer's tests assert the same
+#: bytes and hash (``frontend/src/lib/secrets-commitment.test.ts``).
+VECTOR_SALT = bytes(range(32))
+VECTOR_SECRETS: dict[str, Any] = {
+    "privateKeys": ["0xaa", "0xbb"],
+    "password": "correct horse",
+    "value": "caf\u00e9 \u2713",
+}
+VECTOR_HASH = "1a08dd6b06507420d44bfbe40b6cd2c0a9e0fa06627c11f52015c238745f4a45"
+VECTOR_EMPTY_HASH = "1a7591118677f18dfad69181d778bd510b29704fcc4ad142a3c4b1546bb34494"
+
+
+def test_the_secrets_commitment_is_a_fixed_encoding() -> None:
+    def field(text: str) -> bytes:
+        data = text.encode("utf-8")
+        return len(data).to_bytes(4, "big") + data
+
+    expected = (
+        b"agentos/device-request-secrets/v1\x00"
+        + VECTOR_SALT
+        + (3).to_bytes(4, "big")
+        + field("password")
+        + b"\x00"
+        + field("correct horse")
+        + field("privateKeys")
+        + b"\x01"
+        + (2).to_bytes(4, "big")
+        + field("0xaa")
+        + field("0xbb")
+        + field("value")
+        + b"\x00"
+        + field("caf\u00e9 \u2713")
+    )
+    assert signing.secrets_message(VECTOR_SALT, VECTOR_SECRETS) == expected
+    assert signing.secrets_hash(VECTOR_SALT, VECTOR_SECRETS) == VECTOR_HASH
+    assert signing.secrets_hash(VECTOR_SALT, {}) == VECTOR_EMPTY_HASH
+    # A string is not the list of that one string, and the salt is in it.
+    assert signing.secrets_hash(VECTOR_SALT, {"password": "x"}) != signing.secrets_hash(
+        VECTOR_SALT, {"password": ["x"]}
+    )
+    assert signing.secrets_hash(bytes(32), VECTOR_SECRETS) != VECTOR_HASH
+    with pytest.raises(SignedRequestError):
+        signing.secrets_message(bytes(16), {})
+
+
+def test_the_secrets_commitment_refuses_a_lone_surrogate() -> None:
+    """No UTF-8 spells one; the TypeScript signer refuses the same values."""
+    for lone in ("\ud800", "a\udc00", "\udbff\ud800"):
+        for secrets in ({"password": lone}, {"privateKeys": ["0xaa", lone]}):
+            with pytest.raises(SignedRequestError, match="not valid UTF-8"):
+                signing.secrets_message(VECTOR_SALT, secrets)
+    # U+FFFD typed as itself is text.
+    signing.secrets_message(VECTOR_SALT, {"password": "\ufffd"})
 
 
 # ── Challenges ───────────────────────────────────────────────────────────────
@@ -825,6 +1042,8 @@ async def test_devices_challenge_is_for_a_paired_devices_connection(
     assert res.payload["method"] == "trading.dca.approve"
     assert res.payload["expiresAt"] == device.clock.now + CHALLENGE_TTL_MS
     assert len(res.payload["nonce"]) >= 24
+    # The statement form it takes, so a client can tell an older gateway.
+    assert res.payload["statementVersion"] == signing.STATEMENT_VERSION == 2
 
     unknown = await call("devices.challenge", {"method": "no.such.method"}, device.ctx)
     assert unknown.ok is False and unknown.error.code == "INVALID_REQUEST"
@@ -845,6 +1064,8 @@ async def test_the_nonce_from_devices_challenge_signs_the_request(
     mandate = await _proposed(ctx, stack)
     method = "trading.dca.approve"
     challenge = (await call("devices.challenge", {"method": method}, device.ctx)).payload
+    assert challenge["statementVersion"] == 2
+    salt = os.urandom(signing.SECRETS_SALT_BYTES)
     text = json.dumps(
         {"mandateId": mandate["id"], "approvalDigest": mandate["approval"]["digest"]},
         separators=(",", ":"),
@@ -855,6 +1076,7 @@ async def test_the_nonce_from_devices_challenge_signs_the_request(
             "deviceId": challenge["deviceId"],
             "method": method,
             "paramsHash": hashlib.sha256(text.encode()).hexdigest(),
+            "secretsHash": signing.secrets_hash(salt, {}),
             "nonce": challenge["nonce"],
             "expiresAt": challenge["expiresAt"],
         }
@@ -863,6 +1085,7 @@ async def test_the_nonce_from_devices_challenge_signs_the_request(
         "params": text,
         "statement": statement,
         "signature": device.key.sign(request_message(statement)),
+        "secretsSalt": _b64url(salt),
     }
     res = await call(method, {"signed": signed}, device.ctx)
     assert res.ok, res.error

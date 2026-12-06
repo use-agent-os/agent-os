@@ -150,6 +150,8 @@ export class DeviceKeyStore {
     gatewayId: string
     method: string
     paramsHash: string
+    /** The renderer's commitment to the secrets sent beside the params. */
+    secretsHash: string
     nonce: string
     expiresAt: number
     /** Where the connection the request goes out on was opened. */
@@ -157,6 +159,7 @@ export class DeviceKeyStore {
   }): { statement: string; signature: string } | null {
     if (!isToken(parts.gatewayId, GATEWAY_ID_MAX) || !isToken(parts.nonce, NONCE_MAX)) return null
     if (!/^[0-9a-f]{64}$/.test(parts.paramsHash)) return null
+    if (!/^[0-9a-f]{64}$/.test(parts.secretsHash)) return null
     if (!Number.isSafeInteger(parts.expiresAt)) return null
     if (this.standing(parts.gatewayId, parts.url) !== 'paired') return null
     const key = this.load(false)
@@ -168,6 +171,7 @@ export class DeviceKeyStore {
         deviceId: info.deviceId,
         method: parts.method,
         paramsHash: parts.paramsHash,
+        secretsHash: parts.secretsHash,
         nonce: parts.nonce,
         expiresAt: parts.expiresAt,
       })

@@ -20,6 +20,7 @@ function input(over: Partial<SignRequestInput> & { params?: unknown } = {}): Sig
     gatewayId: 'gw-1',
     method: 'trading.dca.resume',
     paramsText: JSON.stringify(params ?? { mandateId: 'dca_1' }),
+    secretsHash: 'cd'.repeat(32),
     nonce: 'nonce-1',
     expiresAt: NOW + 60_000,
     canonical: null,
@@ -926,6 +927,9 @@ describe('parseSignRequest', () => {
       { ...raw, method: 'x' },
       { ...raw, nonce: 'a\0b' },
       { ...raw, paramsText: 5 },
+      { ...raw, secretsHash: undefined },
+      { ...raw, secretsHash: 'CD'.repeat(32) },
+      { ...raw, secretsHash: 'cd' },
       { ...raw, expiresAt: NOW },
       { ...raw, expiresAt: NOW + 60 * 60 * 1000 },
       { ...raw, expiresAt: 1.5 },
@@ -984,6 +988,8 @@ describe('signDeviceRequest', () => {
       nonce: 'nonce-1',
       expiresAt: NOW + 60_000,
       paramsHash: sha(req.paramsText),
+      // The renderer's commitment, passed through as it came.
+      secretsHash: req.secretsHash,
     })
   })
 
