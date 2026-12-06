@@ -41,12 +41,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   until it has had no turn from that browser for `[auth.devices]
   unlock_idle_minutes` (default 15; `0` turns unlocking off) or for
   `unlock_max_hours` at most (default 8). It also ends on `chat.lock`, sign-out,
-  revocation, a reset or deleted chat and a gateway restart, and takes effect
-  at the running turn's next tool call. Goals, scheduled jobs and queued turns
-  run at Ask. A browser on Auto or Bypass sees one unlock prompt per sitting
-  where it saw none; the desktop app, the CLI and a console on the gateway's
-  own machine are unchanged. See
+  revocation, a reset, cut or deleted chat, a config change that turns
+  unlocking off (a lower limit shortens live unlocks) and a gateway restart,
+  and takes effect at the running turn's next tool call. The signed request
+  names the terms the console showed (`mode`, `idleMinutes`, `maxHours`; on an
+  approval answer `unlockMode`, `unlockIdleMinutes`, `unlockMaxHours`) and is
+  refused with `chat.unlock_terms_changed` when they changed; the status
+  carries the gateway's clock (`now`). Goals, scheduled jobs and queued turns
+  run at Ask. While a chat is unlocked, a script in the console page holds the
+  same sign-in and can keep the unlock alive with its own turns up to
+  `unlock_max_hours`; lock the chat, sign out or revoke the device to end it.
+  A browser on Auto or Bypass sees one unlock prompt per sitting where it saw
+  none; the desktop app, the CLI and a console on the gateway's own machine
+  are unchanged. See
   [Remote access](docs/remote-access.md#chats-from-a-browser).
+
+- **Input to a background process is decided like a command.** `process`
+  write, submit and end of input run unasked only for a turn of the same
+  standing as the one that started the process, whose mode now allows both
+  the process's command and the line sent, at an elevation no lower than the
+  start; otherwise they ask, or are refused with nobody to answer. A turn of
+  another standing (a browser's chat, an agent connection) neither reads nor
+  feeds a process it did not start. `git_commit` (which runs the repository's
+  hooks) and `install_skill_deps` (which runs a package install) now take the
+  same decision as `exec_command`: under Ask they ask.
 
 - **An older config is moved onto the permission modes when it loads.** A
   config with `permissions.default_mode = "full"` or `"on"` and no `mode` gets

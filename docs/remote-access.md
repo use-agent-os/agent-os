@@ -861,6 +861,13 @@ chat for this browser's sign-in. The console offers it from the chat, and on
 the first approval card as **Allow and unlock this chat** (a signed
 `exec.approval.resolve` with `unlock: true`: the prompt is answered and the
 chat unlocked in one touch, held to the prompt's digest like any answer).
+Both name the terms the console showed (the mode, the idle minutes and the
+maximum hours) inside the signed request; when they are no longer what the
+gateway would grant, it refuses with `chat.unlock_terms_changed` and changes
+nothing, the prompt included, and the console shows the new terms. Only a
+prompt raised in the chat itself unlocks it: one raised in a subagent's or a
+coding harness's session, or a plugin's prompt, is answered and unlocks
+nothing.
 While a chat is unlocked, the turns this browser starts in it run at your
 configured mode, never above it: under Auto, what Auto asks about (a command
 that cannot be undone, a secret file) still asks.
@@ -871,11 +878,12 @@ locked. It ends, and the chat is locked again, when:
 
 | It ends when | |
 |---|---|
-| the chat has had no turn from that browser for `[auth.devices] unlock_idle_minutes` | default 15; each turn starts the time again |
+| the chat has had no turn from that browser for `[auth.devices] unlock_idle_minutes` | default 15; each turn starts the time again, tool calls do not (a single turn longer than this starts asking part way) |
 | `[auth.devices] unlock_max_hours` have passed since the touch | default 8, however busy the chat |
 | you lock it (`chat.lock`, unsigned) or sign out | |
 | the device is revoked, the paired devices stop checking out, or the browser's session ends | |
-| the chat is reset or deleted | |
+| the chat is reset (`/new`, `/reset`, a send that starts it over), its history is cut, or it is deleted | |
+| the owner sets `unlock_idle_minutes = 0` | at once, for every unlock; a lower idle time or maximum shortens the live ones the same way |
 | the gateway restarts | unlocks are kept in memory only |
 
 The gateway decides at each tool call, not when the turn starts: a turn
@@ -884,13 +892,25 @@ command already running is not stopped; Stop does that). Work that outlives
 the sitting runs locked: a turn queued or woken on the chat, a turn sent to
 another session, a goal and a scheduled job run at Ask even while the chat
 is unlocked, and nothing the gateway stores keeps an unlock. Only the turns
-the browser itself starts in the chat, and the subagents they start while the
-unlock lasts, follow it.
+the browser itself starts in the chat, and the subagents those turns start,
+follow it, while they run: such a subagent follows the chat's unlock as it is
+at each tool call, whether or not the chat was unlocked when it started.
+
+A background process keeps the standing of the turn that started it. Input to
+it (`process` write, submit or end of input) is decided like a new command at
+that call: it runs unasked only for a turn of the same standing whose mode now
+allows both the process's command and the line it sends, at an elevation no
+lower than the one the process started at; otherwise it asks. A browser's turn
+neither reads nor feeds a process another standing (your own turn, another
+browser session) started; stopping one is always allowed. `git_commit` and
+`install_skill_deps`, which run hooks and package installs, are decided like a
+command too.
 
 An unlock lifts the cap and nothing else: the turn is still not your own,
 and every request listed under [Signed requests](#signed-requests) still
-needs its own signature. `unlock_idle_minutes = 0` turns unlocking off:
-every change from a browser chat then asks. Both settings are
+needs its own signature. `unlock_idle_minutes = 0` turns unlocking off and
+ends every live unlock as soon as the change is applied: every change from a
+browser chat then asks. Both settings are
 `[auth.devices]` keys, so only the owner can change them (an agent's or an
 unproved connection's config write is refused).
 
@@ -900,9 +920,13 @@ affected: none of them is a browser's passkey session. `chat.unlock`,
 nothing.
 
 What remains: while a chat is unlocked, a script that got into the console
-page could have the agent run commands in that chat at your mode until the
-unlock lapses. One chat, a short idle time and decisions at each tool call
-bound it; a shorter `unlock_idle_minutes`, or `0`, tightens it.
+page holds the same sign-in, so it can have the agent run commands in that
+chat at your mode, and its own turns keep the unlock alive, up to
+`unlock_max_hours`. The idle time bounds only an unlock nobody uses any more.
+Binding the unlock to the sign-in keeps other browsers, other devices and a
+fresh sign-in out; it does not separate that script from you. Lock the chat,
+sign out or revoke the device to end it at once; a lower `unlock_max_hours`
+is the real bound, and `unlock_idle_minutes = 0` turns unlocking off.
 
 ### Losing a device
 
