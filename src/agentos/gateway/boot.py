@@ -72,6 +72,7 @@ from agentos.permissions import (
 from agentos.router_tiers import DEFAULT_ROUTER_STRATEGY
 from agentos.session.models import AgentTaskStatus
 from agentos.session.terminal_reply import build_terminal_reply, sanitize_agent_error
+from agentos.session_messaging import envelope as peer_envelope
 from agentos.tools.ssrf import clear_gateway_listener, set_gateway_listener
 
 log = structlog.get_logger(__name__)
@@ -446,9 +447,10 @@ class ServiceContainer:
             except Exception:
                 pass
             try:
-                from agentos.tools.builtin.sessions import set_task_runtime
+                from agentos.tools.builtin.sessions import set_peer_exchange, set_task_runtime
 
                 set_task_runtime(None)
+                set_peer_exchange(None, None)
             except Exception:
                 pass
         if self.usage_tracker is not None and hasattr(self.usage_tracker, "close"):
@@ -865,8 +867,6 @@ def build_peer_message_payload(run: Any) -> dict[str, Any] | None:
     already sees what was typed: without this frame a client watching the
     session sees a reply to nothing until it reloads history.
     """
-    from agentos.session_messaging import envelope as peer_envelope
-
     sent = peer_envelope.from_provenance(getattr(run, "input_provenance", None))
     if sent is None:
         return None
@@ -1089,6 +1089,12 @@ def build_task_runtime_run_kwargs(
         # takes it out wherever it sits (follow-ups land before the previous
         # turn's reply) instead of trimming whatever row came last.
         kwargs["persisted_user_message_id"] = persisted_user_message_id
+    elif peer_envelope.from_provenance(run.input_provenance) is not None:
+        # A message another session sent (``sessions_send``): nobody wrote its
+        # row before the turn, so the turn writes it as it starts. The target's
+        # history then shows who asked what, and the reply to a request is read
+        # as the answer to that very row (``peer_replies.read_answer``).
+        kwargs["persist_input"] = True
     return kwargs
 
 
@@ -1272,6 +1278,30 @@ async def _child_parent_key(session_manager: Any, session_key: str) -> str | Non
         return None
     parent = getattr(session, "parent_session_key", None) or getattr(session, "spawned_by", None)
     return parent if isinstance(parent, str) and parent else None
+
+
+def _make_session_lifecycle_announcer(event_emitter: Any, session_manager: Any) -> Any:
+    """``sessions.changed`` (reason ``lifecycle``) when a session opens, closes or is archived.
+
+    For ``SessionManager.attach_lifecycle_listener``. The payload says nothing
+    of a run (no ``run_status``): a session can be closed while its status
+    stays what its last run left. ``parent_session_key`` lets a client that
+    watches the parent update its list of children.
+    """
+
+    async def _announce(session_key: str, lifecycle: str) -> None:
+        await event_emitter(
+            session_key,
+            "sessions.changed",
+            build_sessions_changed_payload(
+                session_key,
+                "lifecycle",
+                lifecycle=lifecycle,
+                parent_session_key=await _child_parent_key(session_manager, session_key),
+            ),
+        )
+
+    return _announce
 
 
 async def _emit_child_run_state(
@@ -1690,6 +1720,8 @@ class GatewayServer:
     _services: ServiceContainer | None = field(default=None, repr=False)
     _background_completion_manager: Any = field(default=None, repr=False)
     _subagent_wake_worker: Any = field(default=None, repr=False)
+    _peer_reply_worker: Any = field(default=None, repr=False)
+    _peer_replies: Any = field(default=None, repr=False)
     _wake_outbox_installed: bool = field(default=False, repr=False)
     # The process-wide pid lock, released explicitly before an in-place
     # restart (``atexit`` does not run across ``execve``).
@@ -1918,6 +1950,23 @@ class GatewayServer:
             except Exception:
                 log.debug("gateway.subagent_wake_worker_stop_failed", exc_info=True)
             self._subagent_wake_worker = None
+        # Same for replies between sessions: what is pending stays in the
+        # outbox for the next boot.
+        # A message waiting to be queued again behind a resume stays in the
+        # ledger as it is; the next boot finds it. First: from here the boot's
+        # own recovery, if it is still running, no longer starts the worker.
+        if self._peer_replies is not None:
+            try:
+                await self._peer_replies.stop_waits()
+            except Exception:
+                log.debug("gateway.peer_requeue_stop_failed", exc_info=True)
+            self._peer_replies = None
+        if self._peer_reply_worker is not None:
+            try:
+                await self._peer_reply_worker.stop()
+            except Exception:
+                log.debug("gateway.peer_reply_worker_stop_failed", exc_info=True)
+            self._peer_reply_worker = None
         # Drain in-flight turns FIRST so replies are not lost.
         # task_runtime.shutdown() waits for all running turns to complete before
         # returning; only then do we stop channel delivery.
@@ -3745,11 +3794,55 @@ async def start_gateway_server(
     attach_runtime = getattr(svc.session_manager, "attach_task_runtime", None)
     if callable(attach_runtime):
         attach_runtime(task_runtime)
-    from agentos.tools.builtin.sessions import set_task_runtime
+    attach_lifecycle = getattr(svc.session_manager, "attach_lifecycle_listener", None)
+    if callable(attach_lifecycle):
+        attach_lifecycle(
+            _make_session_lifecycle_announcer(runtime_event_bridge.emit, svc.session_manager)
+        )
+
+    async def _stop_turn_children(session_key: str, task_id: str) -> list[str]:
+        from agentos.gateway.run_abort import stop_turn_children
+
+        return await stop_turn_children(task_runtime, svc.session_manager, session_key, task_id)
+
+    def _note_turn_stop(session_key: str, by: str) -> None:
+        # A coding-harness turn records who stopped it on the turn itself.
+        from agentos.acp.manager import get_acp_manager
+        from agentos.session.keys import is_acp_key
+
+        acp = get_acp_manager()
+        if acp is not None and is_acp_key(session_key):
+            acp.note_stop(session_key, by)
+
+    # A turn that is preempted takes what it started down with it.
+    task_runtime.set_turn_children_stopper(_stop_turn_children, note_stop=_note_turn_stop)
+    from agentos.tools.builtin.sessions import set_peer_exchange, set_task_runtime
     from agentos.tools.builtin.status_note import set_status_note_emitter
 
     set_task_runtime(task_runtime)
     set_status_note_emitter(runtime_event_bridge.emit)
+
+    # Replies between sessions: a request's answer goes back to the session
+    # that asked, through the durable outbox (agentos.session_messaging.replies).
+    peer_replies: Any = None
+    _reply_storage = get_session_storage(svc.session_manager)
+    if _reply_storage is not None and hasattr(_reply_storage, "put_turn_delivery"):
+        from agentos.gateway.peer_replies import build_peer_replies
+
+        peer_replies = build_peer_replies(
+            storage=_reply_storage,
+            session_manager=svc.session_manager,
+            task_runtime=task_runtime,
+            completion_manager=background_completion_manager,
+            # Created below: a message queued behind a person's interrupted
+            # turn is queued again only after that turn's resume.
+            turn_recovery_ref=lambda: svc.turn_recovery,
+        )
+        task_runtime.set_turn_end_listener(peer_replies.on_turn_end)
+    set_peer_exchange(
+        peer_replies.router if peer_replies is not None else None,
+        _reply_storage if peer_replies is not None else None,
+    )
 
     if config.goals.enabled:
         from agentos.gateway.goal_wiring import build_goal_service
@@ -4108,6 +4201,8 @@ async def start_gateway_server(
     server_handle._services = svc
     server_handle._background_completion_manager = background_completion_manager
     server_handle._subagent_wake_worker = subagent_wake_worker
+    server_handle._peer_reply_worker = peer_replies.worker if peer_replies is not None else None
+    server_handle._peer_replies = peer_replies
     server_handle._wake_outbox_installed = _wake_outbox is not None
     server_handle._pid_lock = _pid_lock
     server_handle.readiness = readiness
@@ -4261,6 +4356,11 @@ async def start_gateway_server(
         # retried from the durable outbox.
         if subagent_wake_worker is not None:
             subagent_wake_worker.start()
+        # Replies between sessions a previous process still owed: answer the
+        # requests whose turn ended with it, then retry what is pending.
+        # The worker starts once that is done: after the recovery scan.
+        if peer_replies is not None:
+            create_background_task(peer_replies.start())
 
         # Thaw detection, the channel health sweep and safe-mode
         # re-evaluation share one 30 s tick (gateway/maintenance.py).

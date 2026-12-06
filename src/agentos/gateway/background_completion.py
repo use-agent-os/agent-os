@@ -250,6 +250,123 @@ class BackgroundCompletionManager:
 
         task.add_done_callback(self._watch_tasks.discard)
 
+    async def origin_channel_of(
+        self, *, session_key: str, task_id: str, task_runtime: Any
+    ) -> dict[str, str | None] | None:
+        """The chat channel the running turn *task_id* answers to; ``None`` at the console.
+
+        For work that outlives the turn and answers later by a turn of its own
+        (a reply from another session): the target is read now, while the
+        turn's route is at hand.
+        """
+        target = await _capture_delivery_target(
+            session_manager=self._session_manager,
+            task_runtime=task_runtime,
+            parent_session_key=session_key,
+            parent_task_id=task_id,
+        )
+        if target is None:
+            return None
+        return {
+            "channel_name": target.channel_name,
+            "channel_id": target.channel_id,
+            "thread_id": target.thread_id,
+        }
+
+    async def deliver_to_origin_channel(
+        self,
+        *,
+        session_key: str,
+        target: dict[str, Any],
+        delivery_id: str,
+        send: Callable[[Any], Awaitable[Any]],
+        task_runtime: Any,
+    ) -> Any:
+        """Queue a turn through *send* and post its answer to the chat *target*.
+
+        *send* is given the stream sink that collects the turn's text and
+        returns the task handle; it raises when the turn was not queued. The
+        answer is posted once the turn ends, from this process only: a
+        gateway restart in between leaves it in the session's transcript.
+        Returns the handle.
+        """
+        collector = _SynthesisStreamCollector()
+        handle = await send(collector)
+        delivery_target = _delivery_target_from_fields(
+            channel_name=target.get("channel_name"),
+            channel_id=target.get("channel_id"),
+            thread_id=target.get("thread_id"),
+        )
+        task_id = getattr(handle, "task_id", None)
+        if (
+            delivery_target is None
+            or getattr(handle, "deduplicated", False) is True
+            or not isinstance(task_id, str)
+            or not task_id
+        ):
+            # No chat to post to, or this turn was queued before (a retried
+            # delivery): whoever queued it first watches it.
+            return handle
+        async with self._state_lock:
+            if self._closing:
+                return handle
+            watch = asyncio.create_task(
+                self._post_turn_answer(
+                    session_key=session_key,
+                    group_id=f"origin:{delivery_id}",
+                    task_id=task_id,
+                    collector=collector,
+                    delivery_target=delivery_target,
+                    task_runtime=task_runtime,
+                )
+            )
+            self._watch_tasks.add(watch)
+        watch.add_done_callback(self._watch_tasks.discard)
+        return handle
+
+    async def _post_turn_answer(
+        self,
+        *,
+        session_key: str,
+        group_id: str,
+        task_id: str,
+        collector: _SynthesisStreamCollector,
+        delivery_target: _DeliveryTarget,
+        task_runtime: Any,
+    ) -> None:
+        try:
+            record = await task_runtime.wait(task_id)
+        except Exception:  # noqa: BLE001 - the answer stays in the transcript
+            log.warning(
+                "background_completion.origin_turn_wait_failed",
+                session_key=session_key,
+                task_id=task_id,
+                exc_info=True,
+            )
+            return
+        answer = ""
+        if _status_value(getattr(record, "status", None)) == AgentTaskStatus.SUCCEEDED.value:
+            answer = collector.text()
+            if not answer.strip() or collector.silent():
+                answer = ""  # nothing to say, or it chose to say nothing
+        try:
+            delivery = await self._deliver_channel_final(
+                group_id=group_id,
+                parent_session_key=session_key,
+                content=answer,
+                delivery_target=delivery_target,
+            )
+        finally:
+            async with self._state_lock:
+                self._delivery_attempted.discard(group_id)
+        if delivery.status == "failed":
+            log.warning(
+                "background_completion.origin_answer_not_delivered",
+                session_key=session_key,
+                task_id=task_id,
+                error_class=delivery.error_class,
+            )
+
     async def emit_wake_dropped(
         self, parent_session_key: str, parent_task_id: str | None, reason: str
     ) -> None:

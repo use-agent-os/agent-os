@@ -20,7 +20,7 @@ from agentos.session_messaging.policy import (
 from agentos.session_messaging.service import Sender
 from agentos.tools.authority import api_restricted, authority_restricted, operator_caller
 from agentos.tools.policy_runtime import private_memory_read_tools_blocked
-from agentos.tools.types import CallerKind, ToolContext
+from agentos.tools.types import CallerKind, PeerTurn, ToolContext
 
 KEYS = KeyRules(
     canonical=canonicalize_session_key,
@@ -45,11 +45,47 @@ def caller_of(ctx: ToolContext | None) -> Caller | None:
     )
 
 
-def sender_of(ctx: ToolContext | None) -> Sender | None:
-    """The turn *ctx* runs in, as the sender of a message to another session."""
+def peer_turn_of(ctx: ToolContext | None, runtime: Any = None) -> PeerTurn | None:
+    """The exchange between sessions the turn *ctx* runs in is in right now.
+
+    Where its own input put it (``ToolContext.peer_conversation``), unless
+    the turn has since taken a steering message from another session: then
+    it is in that message's exchange, at the depth *runtime* (the task
+    runtime) recorded when it was taken.
+    """
     if ctx is None:
         return None
-    return Sender(session_key=ctx.session_key, agent_id=ctx.agent_id, task_id=ctx.task_id)
+    peer = ctx.peer_conversation
+    read = getattr(runtime, "joined_exchange", None)
+    joined = read(ctx.task_id) if callable(read) and ctx.task_id else None
+    if joined is None:
+        return peer
+    return PeerTurn(
+        conversation_id=joined[0],
+        hop=max(joined[1], peer.hop if peer is not None else 0),
+        requester_session_key=peer.requester_session_key if peer is not None else None,
+    )
+
+
+def sender_of(ctx: ToolContext | None, runtime: Any = None) -> Sender | None:
+    """The turn *ctx* runs in, as the sender of a message to another session.
+
+    With *runtime*, in the exchange the turn is in now (:func:`peer_turn_of`).
+    """
+    if ctx is None:
+        return None
+    peer = peer_turn_of(ctx, runtime)
+    return Sender(
+        session_key=ctx.session_key,
+        agent_id=ctx.agent_id,
+        task_id=ctx.task_id,
+        conversation_id=peer.conversation_id if peer is not None else None,
+        hop=peer.hop if peer is not None else 0,
+        answers=peer.requester_session_key if peer is not None else None,
+        # Set by the route only for a turn a person started themself; every
+        # turn the runtime derives (wake, cron, subagent) carries neither.
+        for_person=ctx.requester is not None or ctx.operator_origin is not None,
+    )
 
 
 def rules(

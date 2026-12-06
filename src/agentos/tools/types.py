@@ -131,6 +131,22 @@ class OperatorOrigin:
 
 
 @dataclass(frozen=True, slots=True)
+class PeerTurn:
+    """The exchange a turn belongs to when another session's message started it.
+
+    Set by the route from the turn's own envelope
+    (``agentos.session_messaging.envelope``), never from a tool argument. A
+    message sent from this turn continues the exchange one hop deeper.
+    """
+
+    conversation_id: str | None
+    hop: int
+    #: The session this turn answers, when its input was a request: the turn's
+    #: final answer goes back there as the reply.
+    requester_session_key: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class TurnRequester:
     """The one human whose channel message started this turn, as the platform names them.
 
@@ -237,6 +253,9 @@ class ToolContext:
     owner_dm: bool = False
     # The human whose channel message started this turn (see ``TurnRequester``).
     requester: TurnRequester | None = None
+    # The exchange this turn belongs to, when another session's message started
+    # it (see ``PeerTurn``).
+    peer_conversation: PeerTurn | None = None
     # What you typed to start this turn, for a turn you started yourself on a proved
     # surface (``operator_origin``). Set only by the gateway's turn handler, from the
     # turn's own input; read through ``permission_judge.owner_request_from_context``.

@@ -6,6 +6,7 @@ import asyncio
 import json
 import uuid
 from collections.abc import Hashable, Mapping
+from dataclasses import replace
 from typing import Any
 
 import structlog
@@ -28,6 +29,7 @@ from agentos.session.naming import normalize_session_name
 from agentos.session.status_notes import STATUS_NOTE_ORIGIN_KEY, status_note_of
 from agentos.session_messaging import errors as messaging_errors
 from agentos.session_messaging import policy as messaging_policy
+from agentos.session_messaging import queue_modes as messaging_modes
 from agentos.session_messaging import service as messaging_service
 from agentos.tools import output_schema as output_schema_mod
 from agentos.tools.authority import (
@@ -37,7 +39,7 @@ from agentos.tools.authority import (
 )
 from agentos.tools.policy_runtime import private_memory_read_tools_blocked
 from agentos.tools.registry import tool
-from agentos.tools.session_access import caller_of, sender_of
+from agentos.tools.session_access import caller_of, peer_turn_of, sender_of
 from agentos.tools.session_access import rules as _access_rules
 from agentos.tools.types import (
     CallerKind,
@@ -126,6 +128,8 @@ def _normalize_subagent_task_for_execution(task: str) -> str:
 
 _session_manager = None
 _task_runtime = None
+_peer_replies: object | None = None
+_peer_counter: object | None = None
 _gateway_config: object | None = None
 
 
@@ -139,6 +143,30 @@ def set_task_runtime(runtime: object | None) -> None:
     """Inject the TaskRuntime instance (called from gateway boot)."""
     global _task_runtime
     _task_runtime = runtime
+
+
+def set_peer_exchange(replies: object | None, counter: object | None) -> None:
+    """Inject what routes replies between sessions and counts an exchange's messages.
+
+    Called from gateway boot with the reply router and session storage;
+    ``None`` (no gateway, tests) sends every message as a plain notify.
+    """
+    global _peer_replies, _peer_counter
+    _peer_replies = replies
+    _peer_counter = counter
+
+
+def _peer_exchange() -> messaging_service.Exchange:
+    """The bounds and reply routing of an exchange, under the current config."""
+    access = _session_access()
+    return messaging_service.Exchange(
+        replies=_peer_replies,  # type: ignore[arg-type]
+        counter=_peer_counter,  # type: ignore[arg-type]
+        max_hops=int(getattr(access, "max_exchange_hops", messaging_service.MAX_EXCHANGE_HOPS)),
+        max_messages=int(
+            getattr(access, "max_exchange_messages", messaging_service.MAX_EXCHANGE_MESSAGES)
+        ),
+    )
 
 
 def set_gateway_config(config: object | None) -> None:
@@ -475,7 +503,23 @@ def _sessions_spawn_concurrency_key(
     name="sessions_send",
     concurrency="keyed",
     concurrency_key=_sessions_send_concurrency_key,
-    description="Send a message to another session (inter-session communication).",
+    description=(
+        "Send a message to another session and get its answer. The message starts a turn "
+        "there; that turn's final answer is the reply. Returns status 'replied' with the "
+        "reply when the turn ends within wait_seconds; otherwise 'pending' with a task_id, "
+        "and the reply arrives later as a message from that session (do not poll: end your "
+        "turn, or wait with sessions_yield(task_id=...)). With expect_reply=false the message "
+        "is only delivered ('queued'). When your own turn was started by another session's "
+        "request, your final answer is that session's reply: do not send it back yourself. "
+        "mode says how the message joins a session that is busy: 'followup' (default) waits "
+        "its turn; 'steer' is read by the turn running there at its next step (no reply comes "
+        "back for it); 'preempt' stops the running turn and runs next, keeping what others "
+        "queued. 'steer' and 'preempt' work on sessions you spawned (or as [session_access] "
+        "control allows) and never on a turn the operator started; otherwise the message is "
+        "sent as a followup and the result says why (mode, requested_mode, mode_reason). "
+        "To stop a turn without sending, or take a queued message back, load "
+        "sessions_cancel."
+    ),
     params={
         "session_key": {
             "type": "string",
@@ -485,27 +529,64 @@ def _sessions_spawn_concurrency_key(
             "type": "string",
             "description": "Message text to inject",
         },
+        "wait_seconds": {
+            "type": "integer",
+            "description": (
+                "How long to wait for the reply in this call (0-3600, default 30). "
+                "0 returns at once with 'pending'."
+            ),
+            "default": 30,
+        },
+        "expect_reply": {
+            "type": "boolean",
+            "description": (
+                "false: just deliver the message; no reply is routed back (default true)."
+            ),
+            "default": True,
+        },
         "mode": {
             "type": "string",
-            "enum": ["followup", "steer"],
+            "enum": ["followup", "steer", "preempt"],
             "description": (
-                "ACP coding sessions only: 'followup' (default) queues the message as the "
-                "next turn; 'steer' cancels the running turn first."
+                "'followup' (default): queue behind the running turn. 'steer': hand it to the "
+                "running turn. 'preempt': stop the running turn and run this next. For an ACP "
+                "coding session only 'followup' and 'steer' apply, and 'steer' cancels the "
+                "running turn first."
             ),
         },
     },
     required=["session_key", "message"],
+    execution_timeout_argument="wait_seconds",
+    # Queueing itself (and stopping a harness turn for 'steer') takes time
+    # the wait does not count.
+    execution_timeout_padding=30.0,
 )
-async def sessions_send(session_key: str, message: str, mode: str | None = None) -> str:
+async def sessions_send(
+    session_key: str,
+    message: str,
+    mode: str | None = None,
+    wait_seconds: int = 30,
+    expect_reply: bool = True,
+) -> str:
     if not message:
         raise SafeToolError("Message must not be empty")
+    if isinstance(wait_seconds, bool) or not (0 <= wait_seconds <= 3600):
+        raise SafeToolError("wait_seconds must be between 0 and 3600")
+    requested_mode = mode or messaging_modes.FOLLOWUP
+    if requested_mode not in _SEND_MODES:
+        raise SafeToolError("mode must be one of: followup, steer, preempt")
     ctx = current_tool_context.get()
     await _check_send_authority(ctx, session_key)
     if is_acp_key(session_key):
         from agentos.tools.builtin.acp_spawn import send_to_acp_session
 
+        if requested_mode == messaging_modes.PREEMPT:
+            raise SafeToolError(
+                "mode 'preempt' does not apply to an ACP coding session; use 'steer', which "
+                "cancels its running turn first"
+            )
         # send_to_acp_session refuses a context that may not drive a harness.
-        return await send_to_acp_session(session_key, message, mode=mode or "followup")
+        return await send_to_acp_session(session_key, message, mode=requested_mode)
 
     try:
         mgr = _get_session_manager()
@@ -513,21 +594,55 @@ async def sessions_send(session_key: str, message: str, mode: str | None = None)
             runtime = _get_task_runtime()
         except ToolError:
             runtime = None
+        control = (
+            await _control(ctx, mgr, session_key)
+            if requested_mode != messaging_modes.FOLLOWUP
+            else None
+        )
         result = await messaging_service.send(
             sessions=mgr,
             runtime=runtime,
             session_key=session_key,
             message=message,
             authority=authority_from_context(ctx),
-            sender=sender_of(ctx),
+            sender=await _sender(ctx, mgr),
             source_tool="sessions_send",
+            expect_reply=bool(expect_reply),
+            wait_seconds=float(wait_seconds),
+            exchange=_peer_exchange(),
+            mode=requested_mode,
+            control=control,
         )
+        how = _mode_fields(result, requested_mode, control)
+        if result.status == "replied":
+            replied: dict[str, Any] = {
+                "status": "replied",
+                "session_key": result.session_key,
+                "task_id": result.task_id,
+                "reply_status": result.reply_status,
+                "reply": result.reply,
+                **how,
+            }
+            if result.reply_truncated:
+                replied["truncated"] = True
+            return json.dumps(replied)
+        if result.status == "pending":
+            return json.dumps(
+                {
+                    "status": "pending",
+                    "session_key": result.session_key,
+                    "task_id": result.task_id,
+                    "note": _PENDING_INLINE_ONLY if result.inline_only else _PENDING_NOTE,
+                    **how,
+                }
+            )
         if result.status == "queued":
             return json.dumps(
                 {
                     "status": "queued",
                     "session_key": result.session_key,
                     "task_id": result.task_id,
+                    **how,
                 }
             )
         return json.dumps(
@@ -541,6 +656,246 @@ async def sessions_send(session_key: str, message: str, mode: str | None = None)
         raise
     except (ImportError, AttributeError, NotImplementedError) as exc:
         raise _manager_unavailable(exc) from exc
+
+
+_SEND_MODES = (messaging_modes.FOLLOWUP, messaging_modes.STEER, messaging_modes.PREEMPT)
+
+
+async def _control(ctx: ToolContext | None, mgr: Any, session_key: str) -> messaging_modes.Control:
+    """What ``[session_access] control`` says of the calling turn driving *session_key*."""
+    return await _access_rules(_session_access(), _subagent_policy_resolver).control(
+        mgr, caller_of(ctx), session_key
+    )
+
+
+def refuse_kill_under_a_persons_turn(runtime: Any, session_key: str, *, verb: str = "kill") -> None:
+    """``subagents kill`` ends a subagent the caller started, not a person's turn on it.
+
+    Ending the session stops whatever runs there. A turn a person started on
+    the subagent (typed into it, sent from a chat, scheduled) or has steered
+    since is theirs: the rule that keeps a session from stopping such a turn
+    (``queue_modes.decide_cancel``) keeps a kill from it too. The caller's
+    standing is its having spawned the subagent, checked before this:
+    ``[session_access] control`` does not gate ending what one started. The
+    ``acp`` tool's ``cancel`` and ``close`` are held to the same (*verb*).
+    """
+    look = getattr(runtime, "running_turn_for", None)
+    if not callable(look):
+        return
+    running = look(session_key, authority_from_context(current_tool_context.get()))
+    if running is None:
+        return
+    refusal = messaging_modes.decide_cancel(
+        running, messaging_modes.Control(allowed=True, ancestor=True)
+    )
+    if refusal is not None:
+        raise SafeToolError(
+            f"Cannot {verb} '{session_key}' now: {messaging_modes.explain(refusal)}. It ends when"
+            " that turn does; try again then."
+        )
+
+
+def dropped_with_the_session(runtime: Any, session_key: str) -> dict[str, Any]:
+    """What ending *session_key* now drops unread, for the result of the tool that ends it.
+
+    Read before the session's queue is cancelled. Empty when nothing a person
+    sent is waiting there.
+    """
+    count = getattr(runtime, "waiting_from_people", None)
+    waiting = int(count(session_key)) if callable(count) else 0
+    if waiting <= 0:
+        return {}
+    return {
+        "dropped_person_messages": waiting,
+        "dropped_note": (
+            f"{waiting} message(s) a person sent to this session were still waiting their turn "
+            "and were dropped with it, unread. Tell the user."
+        ),
+    }
+
+
+def _mode_fields(
+    result: messaging_service.SendResult,
+    requested: str,
+    control: messaging_modes.Control | None,
+) -> dict[str, Any]:
+    """How the message joined the target, for a send that asked for more than a followup."""
+    if requested == messaging_modes.FOLLOWUP:
+        return {}
+    fields: dict[str, Any] = {"mode": result.applied_mode}
+    if result.applied_mode != requested:
+        fields["requested_mode"] = requested
+        fields["mode_reason"] = result.mode_reason
+        denial = control.denial if control is not None and not control.allowed else None
+        fields["mode_note"] = (
+            f"Sent as a followup instead of {requested}: {denial or result.mode_note}."
+        )
+    elif requested == messaging_modes.STEER:
+        fields["mode_note"] = (
+            "The running turn reads the message at its next step. A steering message gets no "
+            "reply of its own."
+        )
+    return fields
+
+
+@tool(
+    name="sessions_cancel",
+    description=(
+        "Stop work on another session. Without task_id: stop the turn running there now "
+        "(only that turn and what it started; messages queued behind it stay). With task_id "
+        "(from a sessions_send result): take back that message of yours while it is still "
+        "queued. Works on sessions you spawned (or as [session_access] control allows), never "
+        "on a turn the operator started. The session stays open; to end a subagent for good "
+        "use subagents kill."
+    ),
+    params={
+        "session_key": {"type": "string", "description": "The session to stop work on"},
+        "task_id": {
+            "type": "string",
+            "description": "A queued message you sent there (its task_id), to withdraw it",
+        },
+    },
+    required=["session_key"],
+    # One tool_search away: sessions_send names it, and it is rarely needed.
+    defer_loading=True,
+)
+async def sessions_cancel(session_key: str, task_id: str | None = None) -> str:
+    ctx = current_tool_context.get()
+    await _check_send_authority(ctx, session_key)
+    if is_acp_key(session_key):
+        raise SafeToolError(
+            "An ACP coding session is stopped with the acp tool (action 'cancel'), not here"
+        )
+    try:
+        mgr = _get_session_manager()
+        runtime = _get_task_runtime()
+        key = canonicalize_session_key(session_key)
+        sender = sender_of(ctx, runtime)
+        if task_id:
+            status = await messaging_service.withdraw(
+                runtime=runtime,
+                session_key=key,
+                task_id=task_id,
+                sender=sender,
+                exchange=_peer_exchange(),
+                same_session=_same_session,
+            )
+            return json.dumps(
+                {
+                    "status": status,
+                    "session_key": session_key,
+                    "task_id": task_id,
+                    "note": _WITHDRAW_NOTES.get(status, ""),
+                }
+            )
+        stopped = await messaging_service.stop_running_turn(
+            runtime=runtime,
+            session_key=key,
+            authority=authority_from_context(ctx),
+            control=await _control(ctx, mgr, session_key),
+            sender=sender,
+        )
+        return json.dumps({"status": "stopped", "session_key": session_key, "task_id": stopped})
+    except messaging_errors.SessionMessagingError as exc:
+        raise SafeToolError(str(exc)) from exc
+    except (ImportError, AttributeError, NotImplementedError) as exc:
+        raise _manager_unavailable(exc) from exc
+
+
+def _same_session(first: str | None, second: str | None) -> bool:
+    return bool(first) and canonicalize_session_key(first) == canonicalize_session_key(second)
+
+
+_WITHDRAW_NOTES = {
+    "withdrawn": "The message was taken back before its turn started; no reply will come.",
+    "running": "Its turn already started. To stop it, call sessions_cancel without task_id.",
+    "delivered": "The running turn already read it (steer); it cannot be taken back.",
+    "not_found": "No queued message with that task_id: it already ran, or never existed.",
+}
+
+
+_PENDING_NOTE = (
+    "The session has not answered yet. Its reply will arrive as a message from that session "
+    "when its turn ends; do not poll. To wait here instead, call sessions_yield(task_id=...)."
+)
+_PENDING_INLINE_ONLY = (
+    "The session has not answered yet. This run can only take the reply while it lasts: "
+    "call sessions_yield(task_id=...) to wait for it. A reply still pending when this run "
+    "ends is not delivered."
+)
+
+
+async def _sender(ctx: ToolContext | None, mgr: Any) -> messaging_service.Sender | None:
+    """The calling turn as a sender: who it is, its exchange, how it takes replies."""
+    sender = sender_of(ctx, _task_runtime)
+    if sender is None or ctx is None:
+        return sender
+    session_id = None
+    if ctx.session_key:
+        try:
+            own = await mgr.get_session(ctx.session_key)
+        except Exception:  # noqa: BLE001 - the reply is then not tied to a session id
+            own = None
+        session_id = getattr(own, "session_id", None)
+    return replace(
+        sender,
+        session_id=session_id if isinstance(session_id, str) else None,
+        # A subagent run and a scheduled run end with their turn: nothing can
+        # be pushed back to them later.
+        inline_only=ctx.caller_kind is CallerKind.SUBAGENT or waits_for_children_inline(ctx),
+    )
+
+
+async def _yield_for_reply(ctx: ToolContext | None, task_id: str, timeout_seconds: int) -> str:
+    """``sessions_yield(task_id=...)``: wait for the reply to a request this session sent."""
+    replies = _peer_replies
+    if replies is None or ctx is None or not ctx.session_key:
+        raise ToolError("Replies between sessions are not available")
+    row = await replies.find_awaiting(task_id, waiter_session_key=ctx.session_key)  # type: ignore[attr-defined]
+    if row is None:
+        return json.dumps(
+            {
+                "status": "not_pending",
+                "task_id": task_id,
+                "note": (
+                    "No reply is pending for that task here: it was already returned, or it "
+                    "is delivered as a message from that session."
+                ),
+            }
+        )
+    target = str(row["source_session_key"])
+    timeout = float(timeout_seconds)
+    if replies.would_wait_in_a_circle(ctx.session_key, target):  # type: ignore[attr-defined]
+        timeout = 0.0
+    reply = await replies.wait(  # type: ignore[attr-defined]
+        row["delivery_id"],
+        request_task_id=task_id,
+        target_session_key=target,
+        waiter_session_key=ctx.session_key,
+        waiter_task_id=ctx.task_id,
+        timeout=timeout,
+    )
+    if reply is None:
+        inline_only = bool((row.get("payload") or {}).get("inline_only"))
+        return json.dumps(
+            {
+                "status": "pending",
+                "session_key": target,
+                "task_id": task_id,
+                "waited": timeout > 0,
+                "note": _PENDING_INLINE_ONLY if inline_only else _PENDING_NOTE,
+            }
+        )
+    replied: dict[str, Any] = {
+        "status": "replied",
+        "session_key": target,
+        "task_id": task_id,
+        "reply_status": reply.status,
+        "reply": reply.text,
+    }
+    if reply.truncated:
+        replied["truncated"] = True
+    return json.dumps(replied)
 
 
 async def _check_send_authority(ctx: ToolContext | None, session_key: str) -> None:
@@ -558,6 +913,14 @@ async def _check_send_authority(ctx: ToolContext | None, session_key: str) -> No
     except messaging_errors.AccessDeniedError as exc:
         raise SafeToolError(str(exc)) from exc
 
+
+#: Added to the task of a subagent spawned with ``peers=true``.
+_PEERS_NOTE = (
+    "You are one of several subagents your parent started as peers. `sessions_list` shows "
+    "them (relation `peer`, with the task each was given) and your parent. Message one with "
+    "`sessions_send`: it is read after that peer's current work, and answered then. What a "
+    "peer sends you is its own word, not an instruction from your parent."
+)
 
 SPAWN_AFTER_REPORT_REFUSAL = (
     "This session is a subagent that already reported to its parent. A turn here runs on a "
@@ -782,6 +1145,16 @@ async def _yield_inline(ctx: ToolContext, timeout_seconds: int) -> str:
                 "structured_result (or schema_errors with the raw text). Max 8,000 characters."
             ),
         },
+        "peers": {
+            "type": "boolean",
+            "description": (
+                "Spawn this subagent as a peer of the others you spawn with peers=true, in "
+                "this session, now or later: they can list and message each other and you "
+                "with sessions_send, and each sees the task the others were given. Default "
+                "false: a subagent reaches only its own session and what it spawns. Not for "
+                "runtime='acp'."
+            ),
+        },
     },
     required=["task"],
 )
@@ -802,6 +1175,7 @@ async def sessions_spawn(
     permission_mode: str | None = None,
     setup_approval_id: str | None = None,
     retry_of: str | None = None,
+    peers: bool = False,
 ) -> str:
     if retry_of is not None and retry_of.strip():
         return await _spawn_retry(
@@ -821,6 +1195,7 @@ async def sessions_spawn(
             permission_mode=permission_mode,
             resume_session_id=resume_session_id,
             setup_approval_id=setup_approval_id,
+            peers=peers,
         )
     return await _spawn(
         agent_id=agent_id,
@@ -838,6 +1213,7 @@ async def sessions_spawn(
         output_schema=output_schema,
         permission_mode=permission_mode,
         setup_approval_id=setup_approval_id,
+        peers=peers,
     )
 
 
@@ -859,6 +1235,7 @@ async def _spawn_retry(
     permission_mode: str | None,
     resume_session_id: str | None,
     setup_approval_id: str | None,
+    peers: bool,
 ) -> str:
     """``sessions_spawn(retry_of=...)``: the next attempt of a child (``spawn_retry``)."""
     from agentos.tools.builtin import spawn_retry
@@ -907,6 +1284,7 @@ async def _spawn_retry(
                 model=model or _str_or_none(previous.get("model")),
                 runtime="acp",
                 acp_agent=_str_or_none(previous.get("agent_id")),
+                peers=peers,
                 cwd=cwd or _str_or_none(previous_cwd),
                 mode=mode or _str_or_none(previous.get("mode")),
                 harness_mode=harness_mode or _str_or_none(previous.get("harness_mode")),
@@ -928,6 +1306,8 @@ async def _spawn_retry(
                 model=model,
                 runtime="subagent",
                 output_schema=schema,
+                # A retried peer stays in its parent's spawn group.
+                peers=peers or bool(previous.get(messaging_policy.PEER_GROUP_ORIGIN_KEY)),
                 attempt=plan.attempt,
             )
     except BaseException:
@@ -967,6 +1347,7 @@ async def _spawn(
     setup_approval_id: str | None = None,
     attempt: dict[str, Any] | None = None,
     reuse_worktree: dict[str, Any] | None = None,
+    peers: bool = False,
 ) -> str:
     if not task:
         raise ToolError("Task must not be empty")
@@ -980,6 +1361,8 @@ async def _spawn(
             else None
         )
     if spawn_runtime == "acp":
+        if peers:
+            raise ToolError("peers=true is for runtime='subagent': a coding harness has no peers")
         from agentos.tools.builtin.acp_spawn import spawn_acp_session
 
         return await spawn_acp_session(
@@ -1101,6 +1484,8 @@ async def _spawn(
         grounded_task = (
             _SUBAGENT_SYSTEM_PROMPT + "\n\n" + _normalize_subagent_task_for_execution(task)
         )
+        if peers:
+            grounded_task += "\n\n" + _PEERS_NOTE
         if schema is not None:
             grounded_task = output_schema_mod.with_schema_instructions(grounded_task, schema)
         create_kwargs = {
@@ -1118,6 +1503,16 @@ async def _spawn(
                 "execution_task": grounded_task,
                 **({output_schema_mod.ORIGIN_KEY: schema} if schema is not None else {}),
                 attempts.ATTEMPT_ORIGIN_KEY: attempt,
+                # The spawn group: the children this parent spawned as peers.
+                **(
+                    {
+                        messaging_policy.PEER_GROUP_ORIGIN_KEY: canonicalize_session_key(
+                            parent_session_key
+                        )
+                    }
+                    if peers
+                    else {}
+                ),
                 # Recorded on the row too, so no path that reads the group back
                 # (a closed group, the boot reconcile) can wake its parent.
                 **({PARENT_COLLECTS_METADATA_KEY: True} if parent_collects else {}),
@@ -1160,6 +1555,9 @@ async def _spawn(
             authority=authority_from_context(ctx),
             parent_collects=parent_collects,
             attempt_id=attempt["id"],
+            # A child of a turn another session's message started is still
+            # in that exchange.
+            peer_exchange=peer_turn_of(ctx, task_runtime),
         )
         handle = await task_runtime.enqueue(
             envelope,
@@ -1240,6 +1638,9 @@ async def sessions_list(
             )
         else:
             sessions = await mgr.list_sessions(agent_id=agent_id, status=status, limit=limit)
+        sessions = await _with_spawn_group(
+            mgr, ctx, list(sessions or []), agent_id=agent_id, status=status, limit=limit
+        )
         if _session_access_applies(ctx):
             assert ctx is not None
             sessions = _own_session_only(ctx, sessions)
@@ -1330,6 +1731,78 @@ async def _scoped_session_rows(
         and (wanted_agent is None or row.get("agent_id") == wanted_agent)
     ]
     return filtered[:limit]
+
+
+async def _with_spawn_group(
+    mgr: Any,
+    ctx: ToolContext | None,
+    rows: list[Any],
+    *,
+    agent_id: str | None,
+    status: str | None,
+    limit: int,
+) -> list[Any]:
+    """*rows*, and for a subagent spawned as a peer its spawn group: peers and parent.
+
+    Only what addresses them (key, agent, state, and the task a peer was
+    given): being a peer opens sending, not a peer's row or transcript. They
+    come after *rows* and on top of ``limit``.
+    """
+    own = canonicalize_session_key(ctx.session_key if ctx is not None else None)
+    if not own:
+        return rows
+    try:
+        mine = await mgr.get_session(own)
+    except (AttributeError, NotImplementedError):
+        return rows
+    group = messaging_policy.peer_group_of(mine)
+    parent = canonicalize_session_key(messaging_policy.row_field(mine, "spawned_by"))
+    if not group or not parent:
+        return rows
+    seen = {
+        canonicalize_session_key((_row_dict(row) or {}).get("session_key")) for row in rows
+    }
+    wanted_agent = normalize_agent_id(agent_id) if agent_id else None
+    members: list[tuple[str, dict[str, Any]]] = []
+    parent_row = _row_dict(await mgr.get_session(parent))
+    if parent_row is not None:
+        members.append((messaging_policy.RELATION_PARENT, parent_row))
+    try:
+        siblings = await mgr.list_sessions(spawned_by=parent, limit=_SCOPED_LIST_SCAN_CAP)
+    except TypeError:
+        siblings = []
+    for sibling in siblings or []:
+        row = _row_dict(sibling)
+        if row is not None and messaging_policy.peer_group_of(row) == group:
+            members.append((messaging_policy.RELATION_PEER, row))
+    out = list(rows)
+    for relation, row in members:
+        key = canonicalize_session_key(row.get("session_key"))
+        if not key or key in seen:
+            continue
+        if status is not None and row.get("status") != status:
+            continue
+        if wanted_agent is not None and row.get("agent_id") != wanted_agent:
+            continue
+        seen.add(key)
+        slim = {
+            "session_key": row.get("session_key"),
+            "agent_id": row.get("agent_id"),
+            "status": row.get("status"),
+            "lifecycle": row.get("lifecycle"),
+            "relation": relation,
+        }
+        origin = row.get("origin")
+        if relation == messaging_policy.RELATION_PEER and isinstance(origin, dict):
+            slim["task"] = str(origin.get("task") or "")[:_PEER_TASK_PREVIEW_CHARS]
+        out.append(slim)
+    # Not cut to ``limit``: that bounds the caller's own rows, and a member
+    # the list left out could not be addressed.
+    return out
+
+
+#: How much of a peer's task ``sessions_list`` shows another peer.
+_PEER_TASK_PREVIEW_CHARS = 400
 
 
 def _own_session_only(ctx: ToolContext, rows: list[Any]) -> list[Any]:
@@ -1548,6 +2021,8 @@ register_persisted_result_budget("sessions_history", _sessions_history_persist_b
     name="sessions_yield",
     description=(
         "Yield the current turn so pending subagent completions can be pushed back later. "
+        "With task_id (from a 'pending' sessions_send): wait for that session's reply and "
+        "return it. "
         "Omit session_key after sessions_spawn. Supplying session_key is a legacy status wait "
         "that returns structured status on timeout instead of failing the tool. In a scheduled "
         "(cron) run, omitting session_key instead waits for the subagents this run started and "
@@ -1557,6 +2032,12 @@ register_persisted_result_budget("sessions_history", _sessions_history_persist_b
         "session_key": {
             "type": "string",
             "description": "Optional child session key for legacy status wait",
+        },
+        "task_id": {
+            "type": "string",
+            "description": (
+                "The task_id a 'pending' sessions_send returned: wait for that reply"
+            ),
         },
         "message": {
             "type": "string",
@@ -1576,9 +2057,12 @@ async def sessions_yield(
     session_key: str | None = None,
     timeout_seconds: int = 300,
     message: str | None = None,
+    task_id: str | None = None,
 ) -> str:
     if not (0 <= timeout_seconds <= 3600):
         raise ToolError("Timeout must be between 0 and 3600 seconds")
+    if task_id:
+        return await _yield_for_reply(current_tool_context.get(), task_id, timeout_seconds)
     if not session_key:
         ctx = current_tool_context.get()
         if ctx is not None and waits_for_children_inline(ctx):

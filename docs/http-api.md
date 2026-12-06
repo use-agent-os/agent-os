@@ -886,6 +886,13 @@ A child's `sessions.changed` (`reason: task_running` / `task_terminal`) also
 carries `parent_session_key`, so a client watching a parent can update its
 child list without a lookup.
 
+`sessions.changed` with `reason: "lifecycle"` says a session was closed,
+archived or opened again (`lifecycle`: `closed` / `archived` / `open`), once
+per change. It carries no `run_status`: `status` says how the latest run
+ended, and a session can be closed without that changing (a finished
+subagent that is then closed stays `done`). A child's frame carries
+`parent_session_key` here too.
+
 ### The "needs you" inbox and diff notes (`activity.*`, `sessions.diff_notes.*`)
 
 The operator's own view. A connection the gateway recognises as an agent's is

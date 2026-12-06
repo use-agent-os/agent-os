@@ -537,14 +537,14 @@ malformed or repetitive tool calls terminate predictably.
 ### Deferred tools
 
 By default a request carries only the tools a typical turn needs. The long tail
-— 34 builtins: audio generation, project and skill administration, `browser`,
-`x_search`, `http_request`, `subagents`, `propose_setup`, the Image Flows tools (`flow_list`,
+— 35 builtins: audio generation, project and skill administration, `browser`,
+`x_search`, `http_request`, `subagents`, `sessions_cancel`, `propose_setup`, the Image Flows tools (`flow_list`,
 `flow_run`, `flow_publish`, `flow_get`, `flow_create`, `flow_update`), and a few more — is left out; the system prompt
 lists each by name with a one-line summary under "Tools that must be loaded
 first", and so does the `tool_search` tool. The model calls `tool_search` to
 load the ones a task needs, and they stay loaded for the rest of the session (a
 reset starts lean again). On a stock gateway a request carries 40 tool schemas
-instead of 73. The spreadsheet/document builders and the git tools stay loaded:
+instead of 74. The spreadsheet/document builders and the git tools stay loaded:
 with them one load away the model reached for the shell instead. Reading a skill with `skill_view` also loads the tools that skill
 lists in `requires_tools`. Policy still applies: a tool the session may not use
 is neither listed nor loadable. A surface narrowed by an allowlist (an agent's
@@ -1421,7 +1421,23 @@ console are exempt; the defaults change nothing. Details:
 visibility = "all"        # all (default) | agent | tree | self
 agent_to_agent = true     # false: no cross-agent spawn, send or read
 allow_pairs = []          # [[from, to], ...]; "*" matches any; empty = every pair
+max_exchange_hops = 8     # depth of one exchange of sessions_send messages (1-64)
+max_exchange_messages = 32  # sessions_send calls in one exchange, in all (1-1000)
+control = "tree"          # tree (default) | pairs | none: who may steer or stop a turn
+control_pairs = []        # [[from, to], ...] for control = "pairs"; "*" matches any
 ```
+
+The two `max_exchange_*` limits bound sessions that keep messaging each other
+and apply to every caller; see
+[Sessions](sessions.md#getting-an-answer-from-another-session).
+`control` says which sessions an agent may steer, preempt or stop
+(`sessions_send(mode="steer" | "preempt")`, `sessions_cancel`,
+`subagents steer`): the ones it spawned (`tree`), those and the agent pairs
+in `control_pairs` (`pairs`), or none. A subagent drives only what it
+spawned; under `pairs` one spawned with `peers=true` may also drive the other
+members of its spawn group when a pair names their agents. A turn you started yourself is never
+driven by a session; see
+[Sessions](sessions.md#steering-and-stopping-another-session).
 
 An `[[agents]]` entry's `skills` list (`None` by default = every skill, `[]` =
 none) narrows the skills offered to that agent; see

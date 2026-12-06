@@ -164,7 +164,9 @@ def _as_a_model_reads_it(entry: TranscriptEntry) -> str:
     if entry.role != "user" or not content:
         return content
     peer = peer_envelope.for_framing(peer_envelope.row_provenance(entry))
-    return peer_envelope.render_for_model(peer, content) if peer is not None else content
+    if peer is None:
+        return content
+    return peer_envelope.render_for_model(peer, content, message_id=entry.message_id)
 
 
 def _copy_provenance(source: TranscriptEntry, target: TranscriptEntry) -> None:
@@ -190,8 +192,10 @@ def _kept_row_sources(
 ) -> list[TranscriptEntry | None]:
     """For each kept row, the preserved row it is, or ``None``.
 
-    By message id first; a kept row without one is a preserved row only when
-    its role and text are that row's (as stored, or as a model reads it).
+    By message id: the compactor's callers name the rows they keep, and
+    nothing else says a kept row is another session's. A kept row without an
+    id is a preserved row only when that row is not a peer's and its role
+    and stored text are that row's.
     """
     by_id = {row.message_id: row for row in preserved}
     sources: list[TranscriptEntry | None] = []
@@ -211,7 +215,8 @@ def _kept_row_sources(
             if (
                 id(row) not in claimed
                 and row.role == raw.get("role")
-                and raw.get("content") in (row.content, _as_a_model_reads_it(row))
+                and raw.get("content") == row.content
+                and not _is_a_peers(row)
             ):
                 sources[index] = row
                 claimed.add(id(row))
@@ -323,6 +328,7 @@ class SessionManager:
         self._agent_registry = agent_registry
         self._task_runtime = task_runtime
         self._harness_closer: Callable[[str, str], Awaitable[Any]] | None = None
+        self._lifecycle_listener: Callable[[str, str], Awaitable[Any]] | None = None
         self._checkpoint_workspace_dir = (
             Path(checkpoint_workspace_dir).expanduser()
             if checkpoint_workspace_dir is not None
@@ -360,6 +366,38 @@ class SessionManager:
         under a session that ended.
         """
         self._harness_closer = closer
+
+    def attach_lifecycle_listener(
+        self, listener: Callable[[str, str], Awaitable[Any]] | None
+    ) -> None:
+        """Attach what is told when a session opens, closes or is archived.
+
+        ``listener(session_key, lifecycle)``, after the write, once per change
+        (a session closed twice is told once). The gateway announces it to
+        clients as ``sessions.changed``: ``status`` only says how the latest
+        run ended, and a closed session can keep the status it had.
+        """
+        self._lifecycle_listener = listener
+
+    async def _lifecycle_changed(
+        self, session_key: str, lifecycle: str, *, was: str | None
+    ) -> None:
+        """Tell the listener *session_key* went from *was* to *lifecycle*."""
+        listener = self._lifecycle_listener
+        if listener is None or (was is not None and str(was) == str(lifecycle)):
+            return
+        try:
+            await listener(session_key, str(SessionLifecycle(lifecycle).value))
+        except Exception:  # noqa: BLE001 - the change is made; telling is best effort
+            import structlog as _structlog
+
+            _structlog.get_logger(__name__).warning(
+                "session.lifecycle_listener_failed", session_key=session_key, exc_info=True
+            )
+
+    async def _lifecycle_of(self, session_key: str) -> str | None:
+        node = await self._storage.get_session(session_key)
+        return str(node.lifecycle) if node is not None else None
 
     def _resolve_time_prefix_tz(self) -> str:
         return self._time_prefix_tz or _resolve_local_tz_name()
@@ -626,8 +664,10 @@ class SessionManager:
         if await self._cascade_on_kill(node):
             await self._cascade_kill_children(session_key)
         if not _is_harness_session(node, session_key):
+            was = node.lifecycle
             await self._storage.set_session_lifecycle(session_key, SessionLifecycle.CLOSED)
             node.lifecycle = SessionLifecycle.CLOSED
+            await self._lifecycle_changed(session_key, SessionLifecycle.CLOSED, was=was)
         return node
 
     async def _children_of(self, parent_session_key: str) -> list[SessionNode]:
@@ -710,8 +750,10 @@ class SessionManager:
                 _structlog.get_logger(__name__).warning(
                     "session.harness_close_failed", session_key=session_key, exc_info=True
                 )
+        was = await self._lifecycle_of(session_key)
         if not await self._storage.set_session_lifecycle(session_key, SessionLifecycle.CLOSED):
             raise KeyError(f"Session not found: {session_key}")
+        await self._lifecycle_changed(session_key, SessionLifecycle.CLOSED, was=was)
 
     async def wait_for_completion(
         self,
@@ -1135,6 +1177,7 @@ class SessionManager:
             node.runtime_ms = now - node.started_at
         # Only the end itself: the row as read above may be stale by now.
         end: dict[str, Any] = {}
+        was = node.lifecycle
         if lifecycle is not None:
             end["lifecycle"] = SessionLifecycle(lifecycle)
             node.lifecycle = end["lifecycle"]
@@ -1145,6 +1188,8 @@ class SessionManager:
             runtime_ms=node.runtime_ms if node.started_at else None,
             **end,
         )
+        if lifecycle is not None:
+            await self._lifecycle_changed(session_key, end["lifecycle"], was=was)
         # Finished, not gone: a later turn (a follow-up to a child, a resume)
         # continues the same stream, so its position and replay buffer stay.
         self._evict_session_runtime_state(session_key, deleted=False)
@@ -2009,13 +2054,10 @@ class SessionManager:
             )
 
         # Insert kept entries, preserving original metadata where possible.
-        # A kept row is one of the preserved rows only when its message id says
-        # so, or its text is that row's text: never because of where it sits.
+        # A kept row is one of the preserved rows when its message id says
+        # so: never because of where it sits, and it is never another
+        # session's because of what its text looks like.
         sources = _kept_row_sources(kept_entries, preserved_entries)
-        claimed = {id(source) for source in sources if source is not None}
-        a_peers_row_is_missing = any(
-            id(row) not in claimed and _is_a_peers(row) for row in preserved_entries
-        )
         rewritten_entries: list[TranscriptEntry] = []
         for raw, source in zip(kept_entries, sources, strict=True):
             content = raw.get("content", "")
@@ -2037,25 +2079,14 @@ class SessionManager:
                 tool_call_id=raw.get("tool_call_id"),
                 turn_usage=raw.get("turn_usage"),
             )
-            frame = (
-                peer_envelope.strip_frame(content)
-                if entry.role == "user" and isinstance(content, str)
-                else None
-            )
-            if frame is not None:
-                # A row holds the text as sent; its frame is built on reading.
-                entry.content = frame.text
             if source is not None:
                 # Rewritten by the compactor, still whose it was.
                 _copy_provenance(source, entry)
-            elif frame is not None:
-                # Framed text of no row that is known: another session's.
-                entry.provenance_kind = peer_envelope.INTER_SESSION_KIND
-                entry.provenance_source_session_key = frame.source_session_key
-            elif entry.role == "user" and a_peers_row_is_missing:
-                # It may be the peer's row that is not among the kept ones:
-                # an unnamed session's, rather than the operator's by default.
-                entry.provenance_kind = peer_envelope.INTER_SESSION_KIND
+                if _is_a_peers(source) and isinstance(content, str):
+                    # A row holds the text as sent; its frame is built on reading.
+                    entry.content = peer_envelope.text_without_frame(content)
+            # A row nothing names is stored as handed back and carries no
+            # envelope: anyone can type text that looks like a frame.
             # The transcript is ordered by created_at; a kept row minted now
             # must not sort behind a follow-up that was appended earlier.
             if newer_entries and entry.created_at > newer_entries[0].created_at:
@@ -2159,8 +2190,10 @@ class SessionManager:
         """Open, archive or close a session. Raises ``KeyError`` when it is gone."""
         session_key = canonicalize_session_key(session_key)
         lifecycle = SessionLifecycle(lifecycle)
+        was = await self._lifecycle_of(session_key)
         if not await self._storage.set_session_lifecycle(session_key, lifecycle):
             raise KeyError(f"Session not found: {session_key}")
+        await self._lifecycle_changed(session_key, lifecycle, was=was)
 
     async def is_open(self, session_key: str) -> bool:
         """Whether the session exists and still takes messages."""

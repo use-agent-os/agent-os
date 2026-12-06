@@ -799,8 +799,9 @@ class AcpSessionManager:
         state.activity_kind = kind
 
     def note_stop(self, session_key: str, by: str) -> None:
-        """Record who is stopping this session's turn ("user" or "agent") just
-        before the cancel, so the turn's ``last_turn`` can say so."""
+        """Record who is stopping this session's turn ("user", "agent", or
+        "session" for another session's ``sessions_cancel`` / preempting
+        message) just before the cancel, so the turn's ``last_turn`` can say so."""
         self._state_for(session_key).stop_by = by
 
     def take_stop_note(self, session_key: str) -> str | None:

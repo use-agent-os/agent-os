@@ -1311,3 +1311,59 @@ async def test_start_gateway_server_wires_hooks(tmp_path) -> None:
         assert runner.tool_hooks == (toh,)
     finally:
         await server.close()
+
+
+def _run(**fields: object) -> SimpleNamespace:
+    base: dict[str, object] = {
+        "agent_id": "main",
+        "attachments": [],
+        "input_provenance": None,
+        "run_kind": "default",
+        "no_memory_capture": False,
+        "fresh_user_session": False,
+        "ingress_pipeline_steps": (),
+        "semantic_message": None,
+    }
+    return SimpleNamespace(**{**base, **fields})
+
+
+def _peer_request() -> dict:
+    from agentos.session_messaging import envelope as peer_envelope
+
+    return peer_envelope.PeerEnvelope(
+        message_kind=peer_envelope.REQUEST,
+        source_session_key="agent:main:webchat:asker",
+        target_session_key="agent:other:webchat:asked",
+        conversation_id="conv-1",
+        hop=1,
+        idempotency_key="peer:t:1",
+    ).to_provenance()
+
+
+def test_a_turn_another_session_started_writes_its_own_input_row() -> None:
+    """Nobody writes the row of a ``sessions_send`` message before its turn
+    (a live gateway run showed the target's transcript without it, and every
+    reply read as "cannot be told apart"): the turn is told to."""
+    run = _run(input_provenance=_peer_request())
+
+    kwargs = build_task_runtime_run_kwargs(run, tool_context=object(), model="model")
+
+    assert kwargs["persist_input"] is True
+
+
+def test_a_peer_message_whose_row_is_already_written_is_not_written_again() -> None:
+    run = _run(input_provenance=_peer_request(), persisted_user_message_id="m-steer")
+
+    kwargs = build_task_runtime_run_kwargs(run, tool_context=object(), model="model")
+
+    assert "persist_input" not in kwargs
+    assert kwargs["persisted_user_message_id"] == "m-steer"
+
+
+def test_any_other_turn_leaves_its_input_row_to_whoever_queued_it() -> None:
+    for provenance in (None, {"kind": "web_message"}, {"kind": "internal_system"}):
+        run = _run(input_provenance=provenance)
+
+        kwargs = build_task_runtime_run_kwargs(run, tool_context=object(), model="model")
+
+        assert "persist_input" not in kwargs

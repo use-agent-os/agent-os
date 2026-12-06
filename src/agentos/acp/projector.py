@@ -580,7 +580,7 @@ def last_turn_record(
 
 def stop_summary(stopped_by: str, tool_calls: int, clock: str) -> str:
     """User-facing line for a stopped turn: "Stopped by you after 3 tool calls (0:18)."."""
-    who = "you" if stopped_by == "user" else "the agent"
+    who = {"user": "you", "session": "another session"}.get(stopped_by, "the agent")
     return f"Stopped by {who} {tool_calls_phrase(tool_calls, clock)}."
 
 

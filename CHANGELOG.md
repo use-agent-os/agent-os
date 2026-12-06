@@ -7,6 +7,55 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- **An agent can steer, stop or cut in on a session it started.**
+  `sessions_send` takes `mode`: `followup` (default) waits its turn, `steer`
+  is read by the turn running there at its next step, `preempt` stops that
+  turn and runs next, keeping what others queued. The new `sessions_cancel`
+  stops the turn running on a session (and what that turn started), or with
+  `task_id` takes back a message of the caller's that is still queued. These
+  work on the sessions an agent spawned and never on a turn you started
+  yourself; a `steer` also needs the running turn to hold no more authority
+  than the sender. A mode that does not apply is sent as a followup and the
+  result says why (`mode`, `requested_mode`, `mode_reason`). `[session_access]
+  control` (`tree` by default, `pairs` with `control_pairs`, or `none`) sets
+  who may, for every agent including the one on your console. A turn a
+  person started (console, chat channel, schedule, webhook, API) is never
+  steered or stopped by a session, on a subagent's session either; for the
+  same reason `subagents kill` and a `steer` to a coding-harness session no
+  longer cut such a turn short (kill is refused until it ends, the
+  steer is sent as a followup), and the `acp` tool's `cancel` and `close`
+  are refused the same way when an agent calls them. A `steer` to a
+  coding-harness session now stops only the turn that was running and keeps
+  what is queued behind it (it used to cancel the whole queue, a message
+  somebody had typed into the harness included); a turn that took a message a
+  person steered into it is theirs from then on. When a session other than
+  the parent stops the parent's harness turn, the parent gets a `cancelled`
+  completion that names it (`stopped_by_session`). The `acp` tool's `cancel`,
+  called by an agent, now stops only the running turn and keeps what is
+  queued behind it (it used to cancel the whole queue); `agentos acp cancel`
+  and `acp.cancel` are unchanged. `subagents kill` and `acp` `close` end the
+  session and report how many waiting messages from a person they dropped
+  (`dropped_person_messages`). See
+  [Sessions](docs/sessions.md#steering-and-stopping-another-session).
+- **A message between sessions survives a restart.** One still queued when
+  the gateway stopped is queued again on the next boot and answered as usual;
+  one whose turn had started is not run twice, and its sender is told it was
+  abandoned. A request whose sender can no longer take the answer, and a
+  message to a paired chat whose pairing was revoked, are not run again. A
+  turn another session started is no longer resumed as if a person had asked
+  for it. See
+  [Sessions](docs/sessions.md#messages-across-a-restart).
+- **Subagents can work as a team.** `sessions_spawn(peers=true)` puts the
+  subagents one session spawns that way in a group: each can list the others
+  and the parent (`sessions_list`) and message them (`sessions_send`). They
+  do not read each other's transcripts, and do not steer or stop each other's
+  turns unless `[session_access] control = "pairs"` names their agents;
+  nothing outside the group opens, and `[session_access]` and
+  `subagents.allow_agents` still apply to every send. Off by default. See
+  [Sessions](docs/sessions.md#subagents-that-talk-to-each-other).
+- `sessions.changed` is sent with `reason: "lifecycle"` when a session is
+  closed, archived or opened again, so a client learns that a session stopped
+  taking messages even when its status did not change.
 - **Web console: a lock chip for a paired browser's chats.** On a browser
   passkey session the composer shows **Locked · Unlock** or **Unlocked · N min
   · Lock now** for the open chat. *Unlock* signs `chat.unlock` with the
@@ -30,6 +79,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   harness goes on. See [ACP agents](docs/acp-agents.md#permission-modes).
 
 ### Changed
+- **`subagents steer` now reaches the running turn.** The message is handed
+  to the turn running on the subagent, which reads it at its next step. Before,
+  it only queued a turn behind the running one, so a steer arrived after the
+  work it meant to change. When the subagent is idle, its turn takes no
+  steering, or it may do more than the caller, the message still runs as the
+  subagent's next turn and the result says so (`mode: "followup"`,
+  `mode_reason`).
+- Deferred tool loading. `sessions_cancel` joins the deferred set, which now
+  holds 35 rarely used builtins; deferral cuts a stock request from 74 to 40
+  tool schemas.
+- **`sessions_send` now waits for the other session's answer.** A message to
+  another session is a request by default: the call waits up to 30 seconds
+  (`wait_seconds`) and returns `replied` with the final answer of the turn it
+  started. An answer that comes later starts a turn in the sending session
+  instead (`pending`; `sessions_yield(task_id=...)` waits longer in the same
+  turn). Before, the call returned `queued` at once and nothing came back, so
+  an agent that used `sessions_send` only to notify now gets an extra turn per
+  message. Pass `expect_reply=false` to keep the old behaviour. An exchange is
+  bounded by `[session_access] max_exchange_hops` (8) and
+  `max_exchange_messages` (32), which also count messages sent by subagents
+  and wakes of the turns in it. See
+  [Sessions](docs/sessions.md#getting-an-answer-from-another-session).
 - **A coding harness follows your permission mode in `[acp] allowed_cwds`
   directories too, and Auto means Auto.** For a chain you started yourself,
   with `[acp] owner_worktree_mode` unset, a harness whose `cwd` is under a

@@ -1,8 +1,9 @@
-"""V026 (``activity_reads``, ``session_diff_notes``) on a database from before it.
+"""V027 (``activity_reads``, ``session_diff_notes``) on a database from before it.
 
-Migrations already merged are never edited: V026 adds two tables, and the
+Migrations already merged are never edited: V027 adds two tables, and the
 storage creates them on connect too, so a gateway database in the schema
-before V026 (rows and all) upgrades either way without losing a row.
+before V027 (rows and all, V026's ``peer_conversations`` included) upgrades
+either way without losing a row.
 """
 
 from __future__ import annotations
@@ -18,10 +19,10 @@ MIGRATIONS = Path(__file__).resolve().parents[2] / "migrations"
 NEW_TABLES = {"activity_reads", "session_diff_notes"}
 
 
-def _load_v026():
+def _load_v027():
     spec = importlib.util.spec_from_file_location(
-        "v026_activity_inbox_and_diff_notes",
-        MIGRATIONS / "V026__activity_inbox_and_diff_notes.py",
+        "v027_activity_inbox_and_diff_notes",
+        MIGRATIONS / "V027__activity_inbox_and_diff_notes.py",
     )
     assert spec is not None and spec.loader is not None
     migration = importlib.util.module_from_spec(spec)
@@ -38,8 +39,9 @@ def _tables(path: Path) -> set[str]:
         conn.close()
 
 
-async def _database_before_v026(path: Path) -> None:
-    """Today's schema less the two new tables, with a session and a remembered console."""
+async def _database_before_v027(path: Path) -> None:
+    """Today's schema less the two new tables, with a session, a remembered console
+    and an exchange between sessions (V026)."""
     store = SessionStorage(str(path))
     await store.connect()
     await store.close()
@@ -52,15 +54,16 @@ async def _database_before_v026(path: Path) -> None:
             "VALUES ('agent:main:webchat:owner', 's1', 1, 2, 'running')"
         )
         conn.execute("INSERT INTO operator_proofs VALUES ('p1', 'digest', 'laptop', 1, 2, 3)")
+        conn.execute("INSERT INTO peer_conversations VALUES ('c1', 3, 1, 2)")
         conn.commit()
     finally:
         conn.close()
     assert not NEW_TABLES & _tables(path)
 
 
-def test_v026_follows_v025_and_adds_its_tables_once() -> None:
-    migration = _load_v026()
-    assert migration.__depends__ == {"V025__transcript_provenance_envelope"}
+def test_v027_follows_v026_and_adds_its_tables_once() -> None:
+    migration = _load_v027()
+    assert migration.__depends__ == {"V026__peer_conversations"}
     conn = sqlite3.connect(":memory:")
     try:
         migration.apply_step(conn)
@@ -74,16 +77,21 @@ def test_v026_follows_v025_and_adds_its_tables_once() -> None:
         conn.close()
 
 
-async def test_v026_upgrades_a_database_with_rows(tmp_path: Path) -> None:
+async def test_v027_upgrades_a_database_with_rows(tmp_path: Path) -> None:
     path = tmp_path / "sessions.db"
-    await _database_before_v026(path)
+    await _database_before_v027(path)
     conn = sqlite3.connect(path)
     try:
-        _load_v026().apply_step(conn)
+        _load_v027().apply_step(conn)
         conn.commit()
     finally:
         conn.close()
     assert NEW_TABLES <= _tables(path)
+    conn = sqlite3.connect(path)
+    try:
+        assert conn.execute("SELECT * FROM peer_conversations").fetchall() == [("c1", 3, 1, 2)]
+    finally:
+        conn.close()
 
     store = SessionStorage(str(path))
     await store.connect()
@@ -98,9 +106,9 @@ async def test_v026_upgrades_a_database_with_rows(tmp_path: Path) -> None:
         await store.close()
 
 
-async def test_connect_creates_the_tables_on_a_database_before_v026(tmp_path: Path) -> None:
+async def test_connect_creates_the_tables_on_a_database_before_v027(tmp_path: Path) -> None:
     path = tmp_path / "sessions.db"
-    await _database_before_v026(path)
+    await _database_before_v027(path)
     store = SessionStorage(str(path))
     await store.connect()
     try:
@@ -113,3 +121,8 @@ async def test_connect_creates_the_tables_on_a_database_before_v026(tmp_path: Pa
     finally:
         await store.close()
     assert NEW_TABLES <= _tables(path)
+    conn = sqlite3.connect(path)
+    try:
+        assert conn.execute("SELECT * FROM peer_conversations").fetchall() == [("c1", 3, 1, 2)]
+    finally:
+        conn.close()

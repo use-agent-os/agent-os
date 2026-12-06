@@ -1841,6 +1841,10 @@ agentos agents unbind --agent ops --channel slack --team T012345   # exact match
 agentos agents unbind --index 2 [--agent ops --channel slack ...]  # one rule by #
 agentos agents unbind --agent ops --all
 agentos config set session_access.visibility tree   # agents' session tools: all|agent|tree|self
+agentos config set session_access.max_exchange_hops 4       # depth of one sessions_send exchange (default 8)
+agentos config set session_access.max_exchange_messages 16  # sessions_send calls in one exchange (default 32)
+agentos config set session_access.control none     # who may steer/stop another session's turn: tree (default)|pairs|none
+agentos config set session_access.control_pairs '[["coordinator","researcher"]]'   # with control = pairs
 agentos cron list
 agentos cron add --every 1h --text "Summarize important updates" --name hourly-summary
 agentos cron status <job-id>

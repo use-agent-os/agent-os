@@ -47,12 +47,12 @@ SESSION = "agent:main:deferred-test"
 MIN_SCHEMAS_SAVED = 19
 
 #: Pinned so the CHANGELOG, docs/configuration.md and the tool_search docstring
-#: cannot drift from the code: 34 builtins are marked deferred, all of them
+#: cannot drift from the code: 35 builtins are marked deferred, all of them
 #: visible on a stock gateway (builtins + skill + memory tools), whose request
-#: goes from 73 to 40 tool schemas.
-FLAGGED_BUILTINS = 34
-STOCK_DEFERRED = 34
-STOCK_FULL_SCHEMAS = 73
+#: goes from 74 to 40 tool schemas.
+FLAGGED_BUILTINS = 35
+STOCK_DEFERRED = 35
+STOCK_FULL_SCHEMAS = 74
 STOCK_REQUEST_SCHEMAS = 40
 
 

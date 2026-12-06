@@ -484,7 +484,10 @@ so nothing in the text can end the frame early. The agent weighs the message
 as a peer's request, with no more tool access than the sender had. The transcript keeps the text as sent, marked with who sent it;
 the console shows it as "From session ...". The frame stays with the message:
 a later turn, a compaction summary and a coding harness all read it framed,
-and so does a message stored before the frame existed. Such a message is not
+and so does a message stored before the frame existed. When a compaction
+rewrites a kept message it stays the sender's only if the compactor names the
+row it was (by its message id); nothing is taken to be another session's
+because its text looks like a frame. Such a message is not
 captured into memory as something you said
 (`[memory] capture_excluded_provenance_kinds` lists `inter_session` by
 default).
@@ -523,11 +526,345 @@ turn is not its delegated run:
 - The turn cannot be woken later, so `sessions_spawn` and `acp` spawns are
   refused in it. Do the work in that turn, or spawn from the sending session.
 
+## Getting an Answer From Another Session
+
+`sessions_send` asks, and the other session's answer comes back. The message
+starts a turn there; that turn's final answer is the reply. The sending agent
+does not have to be told to answer, and the answering agent does not send
+anything itself.
+The message is written to the other session's history as a message from the
+sending session, at the point its turn starts, and the reply is the answer to
+that very row: another sender's turn on the same session is never taken for it.
+
+```text
+sessions_send(session_key, message, wait_seconds=30, expect_reply=true)
+```
+
+| Result | Meaning |
+| --- | --- |
+| `replied` | The turn ended within `wait_seconds`. `reply` is its answer, `reply_status` how it ended (`succeeded`, `failed`, `cancelled`, ...). |
+| `pending` | It has not ended yet. `task_id` names the request. |
+| `queued` | `expect_reply=false`: the message is delivered and nothing comes back. |
+
+> **Behaviour change.** Before replies existed, `sessions_send` only queued
+> the message and returned `queued` at once. It now waits up to 30 seconds by
+> default, and an answer that comes later starts a turn in the sending
+> session. An agent that used `sessions_send` to notify another session
+> therefore gets one more turn (and its tokens) per message. To keep the old
+> behaviour, pass `expect_reply=false`: the message is delivered, the call
+> returns `queued`, and nothing comes back.
+
+A `pending` reply arrives on its own when the turn ends, as a message from that
+session that starts a turn in the sender. The agent should end its turn rather
+than poll. To wait longer in the same turn, `sessions_yield(task_id=...)`
+returns the reply (`replied`), or `pending` again when `timeout_seconds` runs
+out. A reply is delivered once: taken by `sessions_send` or `sessions_yield`,
+it is not also sent as a message.
+
+- **Every request is answered.** A turn that failed, was stopped, or was
+  withdrawn from the queue answers with how it ended instead of text. A turn
+  that said nothing answers that it said nothing. A reply longer than 16,000
+  characters is cut (`truncated: true`); `sessions_history` has the rest.
+- **The reply is the answer to that request.** It is the final answer of the
+  turn the request itself started, whatever the session ran before or since:
+  two sessions asking the same session each get their own answer. When that
+  turn can no longer be found in the transcript (it was compacted away before
+  the answer was read, which takes a restart in between), the reply says how
+  the turn ended and to read `sessions_history`; another turn's text is never
+  sent in its place. A turn that yields to subagents answers with what it
+  said before yielding.
+- **The reply survives a restart.** It is kept until delivered: after a
+  gateway restart, a request whose turn was cut short is answered with that
+  status, and a reply that could not be queued is retried.
+- **A turn answering a request does not message the requester.** Its final
+  answer is the reply, so `sessions_send` back to the session that asked is
+  refused. It may message any other session.
+- **No waiting in a circle.** When the target is itself waiting on the sender
+  (directly or through other sessions), `sessions_send` returns `pending` at
+  once instead of waiting.
+- **Subagents and scheduled runs take the reply inside their run.** Nothing
+  can be pushed to them after their turn ends, so a `pending` reply is theirs
+  only through `sessions_yield(task_id=...)`; one still pending when the run
+  ends is dropped.
+- **The reply runs with the asker's authority.** The turn the reply starts has
+  the tool access the asking turn had, not the answering session's. When the
+  asking turn is no longer on record (its task row was pruned), the turn the
+  reply starts can read and answer but runs no tools.
+- **A reply to a chat.** When a person's turn in Telegram, Slack or another
+  channel asked and ended before the answer came, the turn the reply starts
+  posts its answer to that chat. Only a turn a person started counts: turns
+  that other sessions started, and turns AgentOS started on the same session
+  (a subagent's report, a scheduled run, a heartbeat), post nothing to a
+  chat. If the gateway restarts between the reply and that turn's end, the
+  answer stays in the session's transcript only.
+
+Messages between sessions form an exchange: a message sent from a turn that
+another session's message started belongs to the same exchange, one hop
+deeper. So does a message sent from anything that turn caused: a subagent it
+spawned, and the turn that wakes it when a subagent or background command
+reports. Two limits in `[session_access]` stop agents that keep answering
+each other:
+
+```toml
+[session_access]
+max_exchange_hops = 8        # how deep one exchange may go (1-64)
+max_exchange_messages = 32   # sessions_send calls in one exchange, in all (1-1000)
+```
+
+A send past either limit is refused with a message telling the agent to finish
+with its answer. Replies do not count towards `max_exchange_messages`; the
+limits apply to every caller, the console's agents included. A message you type
+starts a new exchange.
+
+## Steering and Stopping Another Session
+
+A message waits its turn by default. An agent that started a session can also
+reach the turn running there:
+
+| `sessions_send(mode=...)` | What happens on a busy session |
+|---|---|
+| `followup` (default) | The message waits behind the running turn and what is already queued. |
+| `steer` | The running turn reads the message at its next step (after a tool batch, or before it would end) and carries on with it. No reply comes back for it. If the turn ends before reading it, the message runs as the next turn. |
+| `preempt` | The running turn is stopped and this message runs next. Messages other senders queued keep their place and run after it. |
+
+`sessions_cancel(session_key)` stops the running turn and sends nothing.
+`sessions_cancel(session_key, task_id)` takes back a message the caller itself
+sent (the `task_id` its `sessions_send` returned) while it is still queued; a
+request taken back gets no reply. The session stays open either way: to end a
+subagent for good use `subagents kill`. `subagents steer` is
+`sessions_send(mode="steer")` on a child, without waiting for a reply.
+`sessions_cancel` also stops a turn still running on a session that has been
+closed: closing ends what a session is sent, not the right to stop what it
+runs.
+
+On a session with no running turn every mode is a followup: the message
+simply starts the next turn.
+
+**Who may.** Three checks, on top of being allowed to send at all:
+
+1. `[session_access] control` lets the sender drive that session:
+
+   ```toml
+   [session_access]
+   control = "tree"          # tree (default) | pairs | none
+   control_pairs = [["coordinator", "researcher"]]   # for control = "pairs"
+   ```
+
+   `tree`: the sessions the sender spawned, at any depth. `pairs`: those, and
+   sessions of the agents `control_pairs` names (`[from, to]`, one way, `*`
+   for any agent). `none`: no session drives another. A group chat, a
+   scheduled run, a subagent or an API turn never drives a session outside
+   its own tree, whatever the pairs say (one exception: a subagent spawned
+   with `peers=true` is asked the pairs for the other members of its
+   [spawn group](#subagents-that-talk-to-each-other)). The setting binds every agent, the
+   one on your own console included: with `none` it does not steer or stop
+   its subagents through these tools either, and it never drives a session
+   it did not spawn unless a pair says so.
+2. The running turn is not a person's. A turn somebody started (typed in the
+   console or a paired browser, sent in a chat channel, fired by a schedule
+   or a webhook, or sent over the API) is never steered or stopped by a
+   session, whatever `control_pairs` lists and whichever session it runs on,
+   a subagent's included. Only turns a session or the runtime started (a
+   peer's message, a spawned task, a subagent's result, a wake) can be
+   driven.
+3. The sender has standing over the turn. For `preempt` and `sessions_cancel`:
+   it spawned the session, or it runs under the same authority as the turn.
+   For `steer` the running turn must also hold no more authority than the
+   sender (tools, sandbox, approvals, working directory), because the turn
+   acts on a steering message with its own authority; and the turn must be
+   one that takes steering (an agent turn that has started; not a
+   coding-harness turn).
+
+A `steer` or `preempt` that fails a check is not refused: it is sent as a
+followup, and the result says so:
+
+```json
+{"status": "queued", "task_id": "...", "mode": "followup",
+ "requested_mode": "steer", "mode_reason": "authority_not_covered",
+ "mode_note": "Sent as a followup instead of steer: the running turn may do more than this session, ..."}
+```
+
+`mode_reason` is one of `no_running_turn`, `control_not_allowed`,
+`operator_turn` (the running turn is a person's), `no_steerable_turn`,
+`authority_not_covered`, `no_standing`, `running_turn_changed`.
+`sessions_cancel` has nothing to fall back to and is refused with the same
+reason.
+
+The checks are made against one turn, and only that turn is steered or
+stopped. If it ends while the message is on its way and another turn has
+taken its place, a `steer` or `preempt` is sent as a followup with
+`running_turn_changed`, and `sessions_cancel` reports that nothing was
+stopped; the turn that replaced it is never stopped on a decision made
+about another.
+
+`subagents kill` ends a session for good and is not governed by `control`:
+an agent can always end what it spawned. It is refused, though, while the
+turn running there is a person's (`Cannot kill ... now: ...`); try again
+when that turn has ended, or let the person stop it. The `acp` tool's own
+`cancel` and `close` are unchanged.
+
+**What the target sees.** A steering message from another session is shown to
+the running turn as a message from that session, not as something you typed,
+and never widens what the turn may do. A stopped turn is recorded as
+cancelled with source `preempt` and the session that stopped it.
+
+**What a stop takes with it.** `preempt` and `sessions_cancel` also stop the
+subagents and coding harnesses the stopped turn itself started (children of
+earlier turns are left alone), and their held completion notices are dropped:
+there is no turn left to answer them. This differs from the console's
+`interrupt` (`sessions.send` with `queueMode: "interrupt"`), which clears the
+whole queue, other senders' messages included, and lets the replaced turn's
+children run on. `interrupt` is not offered to agents. When the stopped turn
+was a subagent's spawned run, that run reports to its parent once, as
+cancelled, like any other stop; a message that preempted it is answered to
+its sender as usual. That report wakes the parent only when somebody else
+stopped the run: a run its own parent preempted or cancelled is recorded as
+cancelled (source `preempt_by_parent`) without starting a turn on the parent
+to tell it what it just did. The children of a stopped turn are recorded
+with source `parent_preempted` and shown as stopped by another session, not
+by you. A turn that holds the session but has not started yet
+(it is waiting for a run slot) is not cancelled by `preempt`: it steps aside
+and runs after the preempting message.
+
+An ACP coding session keeps its own path: `sessions_send(mode="steer")` there
+stops the harness's turn and sends the new text, `preempt` is refused, and
+the `acp` tool's `cancel` stops it. A `steer` stops one turn: the one that was
+running when the sender was checked. What is queued behind it stays and runs
+after the new text, whoever queued it; if that turn has ended by the time the
+message is queued, or nothing was running yet, nothing is stopped and the
+message is sent as a followup (`mode_reason: "running_turn_changed"`). The
+same rule about a person's turn holds: a `steer` that would stop a turn
+somebody typed into the harness session is sent as a followup, with
+`requested_mode` and `mode_reason` in the result.
+
+The parent's own `steer` replaces its turn, so that turn's end is not
+reported back to it: the replacement's is. When a session other than the
+harness session's parent (one further up the chain) stops the parent's turn
+this way, the parent is told: a completion with `status: "cancelled"`,
+`stopped_by: "session"` and `stopped_by_session` naming who did it.
+
+A turn that takes a message a person steered into it (typed into the session
+while it ran) is that person's from then on: no session steers or stops it
+afterwards, the session that started it included.
+
+Ending a harness is not steering it. `subagents kill`, and the `acp` tool's
+`cancel` and `close`, work on a harness the caller spawned whatever
+`[session_access] control` says, `none` included. They are refused only while
+a person's own turn is running there, until it ends.
+
+The `acp` tool's `cancel` stops the turn that is running and nothing else:
+what is queued behind it, a message a person sent included, keeps its place
+and runs next. With no turn running it stops nothing (`cancelled: false`).
+`subagents kill` and `close` end the session, so what was waiting there is
+dropped with it; the result counts the messages a person sent among them in
+`dropped_person_messages`, so the agent can tell the user. (`agentos acp
+cancel` and the `acp.cancel` RPC speak for the operator and still clear the
+session's queue.)
+
+A turn that was steered answers in the exchange of the message it read: what
+it sends on afterwards (`sessions_send` to another session) carries that
+exchange's `conversation` and hop count, so the hop limit still bounds a
+chain that passes through a steer.
+
+## Subagents That Talk to Each Other
+
+A subagent reaches its own session and the sessions it spawns, nothing else:
+it cannot message its parent or the other subagents its parent started. An
+agent that wants a team spawns each member with `peers=true`:
+
+```text
+sessions_spawn(task="research the topic", peers=true)
+sessions_spawn(task="write the note from the research", peers=true)
+```
+
+The subagents one session spawned with `peers=true` form its spawn group.
+Every `peers=true` child of the same parent session is in the one group,
+whenever it was spawned: a member spawned later, for another piece of work,
+joins the earlier ones and they see each other's task. A parent that wants
+two separate teams spawns them from two sessions. A member can then:
+
+- **message** another member or the parent with `sessions_send`; the reply
+  comes back like any other (inline, or later as a message). A message waits
+  behind the work the other session is doing, so it is answered after that;
+- **list** them: its `sessions_list` adds each peer (`relation: "peer"`, with
+  the first 400 characters of the task it was given) and the parent
+  (`relation: "parent"`), key, agent and state only. These rows come on top
+  of `limit`, which bounds the caller's own rows.
+
+Nothing else opens. A member does not read a peer's transcript or its
+parent's, and reaches nothing outside the group: not the parent's other
+subagents, not what a peer spawned, not another parent's group. Each member
+is told about its peers in its task.
+
+Being a peer does not let a member drive another member's turn. Under the
+default `control = "tree"` a `steer` or `preempt` to a peer is sent as a
+followup (`control_not_allowed`) and `sessions_cancel` is refused: a
+subagent does not drive a session it did not spawn. `control = "pairs"`
+with a `control_pairs` entry naming the two agents lets a member steer a
+peer (and stop a peer's turn that runs under the same authority as its own);
+this is the one case where the pairs are asked for a subagent, and only for
+the members of its own group. Nobody steers its parent.
+
+The operator's settings still outrank the group. `visibility = "self"`
+keeps every member to itself; `agent_to_agent = false` and `allow_pairs`
+apply between members of different agents; the exchange limits
+(`max_exchange_hops`, `max_exchange_messages`) bound a conversation between
+peers like any other. `subagents.allow_agents` is asked of every member that
+sends to a session of another agent, as for any other send: the parent's
+right to hand work to that agent is not that agent's right to hand work
+back. `peers=true` is for native subagents, not `runtime="acp"`.
+
+Two waits are never entered in a circle. A member that asks a session which
+is itself waiting on it (directly, through other members, or because that
+session is the parent waiting inside its turn for the children it spawned)
+gets `pending` at once and the answer later, instead of both waiting out the
+timeout. And a subagent takes an answer only while its run lasts: when the
+run ends, a request of its that still waits its turn on the other session is
+taken back, so that session does not work on a question nobody will hear the
+answer to (one whose turn already started finishes, and its answer is
+dropped).
+
+## Messages Across a Restart
+
+A message one session sent another is not lost when the gateway restarts.
+
+- **Still queued** (its turn had not started): it is queued again on the next
+  boot with the same sender, kind and conversation. A reply the sender is owed
+  comes from the turn that ran after the restart. When the target session was
+  itself in the middle of a person's turn that the gateway resumes, the
+  message waits for that resume, as it waited for the turn before.
+- **Already running**: it is not run a second time, since it may have acted
+  already. A sender that asked for a reply is told the turn was abandoned and
+  can send again. Such a turn is never resumed as if a person had asked for
+  it.
+- **Not queued again**: a message to a session that was closed or deleted
+  meanwhile; one queued more than 24 hours before the boot; a request whose
+  answer nobody can take any more (the sender was waiting for it inside a
+  run that ended with the restart, or the sender's session was closed); and a
+  message to a session on a paired chat whose pairing was revoked meanwhile,
+  or cannot be checked. A sender that asked for a reply and can still receive
+  one is told it was abandoned.
+- **Outcome unknown**: when the record of a request's turn is gone, the
+  sender is told the outcome is unknown rather than left waiting.
+
+A message is queued again once: a second restart before it runs carries the
+replacing turn, not a second copy. When queueing it again fails, the message
+stays as it was for the next boot, and its sender is not told it was
+abandoned while it may still run: until then the sender hears nothing. The
+gateway logs a `peer_requeue.failed` warning with the task and delivery ids.
+The 24-hour limit above is the last stop: a boot after it tells the sender
+the message was abandoned.
+
+Replies are delivered only after the boot has finished looking for
+interrupted turns. A reply that would wake a session whose own interrupted
+turn is being resumed is held until that resume is over, so the wake does not
+run in place of the turn it interrupted.
+
 ## Session Access
 
 `[session_access]` decides which sessions an agent's session tools reach, and
 which agents may spawn or message each other. One check covers
-`sessions_send`, `sessions_list`, `sessions_history`, `sessions_yield` (with a
+`sessions_send`, `sessions_cancel`, `sessions_list`, `sessions_history`, `sessions_yield` (with a
 `session_key`), `session_pin`, `session_search`, the `acp` tool's per-session
 actions and its `sessions` listing, and `cron` jobs bound to a named session
 (`session_target = "session"`), and the `checkpoints.summary` / `checkpoints.diff`
