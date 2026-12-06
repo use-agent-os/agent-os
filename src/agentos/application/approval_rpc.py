@@ -131,7 +131,7 @@ def approval_resolve_rpc_payload(
     a dict is ignored.
 
     ``reason`` (a denial only) is why the owner denied it: the denied call's
-    result says ``Denied by owner: <reason>`` (``approval_denial``). A reason
+    result says ``Denied by owner: "<reason>"`` (``approval_denial``). A reason
     on an approval is refused. Raises ``ApprovalAnswerConflictError`` when the
     approval was already answered the other way.
     """

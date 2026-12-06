@@ -616,7 +616,7 @@ export class ApprovalMonitor {
    * error so the modal can re-enable its buttons; resolves on success.
    *
    * `reason` (a deny only) is why: the worker reads it in the denied call's
-   * result ("Denied by owner: <reason>"), never as a message. An approval
+   * result (`Denied by owner: "<reason>"`), never as a message. An approval
    * already answered elsewhere the other way (`approval.answer_conflict`: the
    * first answer stands) closes the prompt with a notice instead of an error.
    */

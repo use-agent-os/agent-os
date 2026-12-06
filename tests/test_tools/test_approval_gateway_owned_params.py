@@ -78,7 +78,7 @@ def test_a_denial_without_a_reason_keeps_no_earlier_record(tmp_path: Path) -> No
 
         other = queue.request("exec", _params())
         queue.resolve(other, False, denial=denial_record("owner", "not today"))
-        assert denial_message(queue.get(other).params, "D") == "Denied by owner: not today"
+        assert denial_message(queue.get(other).params, "D") == 'Denied by owner: "not today"'
     finally:
         queue.close()
 

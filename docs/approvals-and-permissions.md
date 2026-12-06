@@ -647,10 +647,12 @@ read as a denial.
 **Add Reason…** in the desktop app's prompt, or `reason` on
 `exec.approval.resolve` / `POST /api/approvals/resolve` (a denial only; a
 reason on an approval is refused). The agent reads it only in the denied
-call's own result, in fixed wording: `Denied by owner: <reason>` (a team
-coordinator's denial says `Denied by coordinator: <reason>`). The reason is
+call's own result, in fixed wording: `Denied by owner: "<reason>"` (a team
+coordinator's denial says `Denied by coordinator: "<reason>"`). The reason is
 cut to one line of plain text (control and bidi characters dropped) of at most
-300 characters, and it never enters a transcript as a message. A coding
+300 characters and quoted as one value; a reason that itself says "denied by"
+is refused, so it cannot name a role of its own. It never enters a transcript
+as a message. A coding
 harness (ACP) gets the rejection as before, with the same text in the
 response's `_meta` (`{"agentos": {"denial": ...}}`); ACP has no field of its
 own for it, so a harness that does not read `_meta` sees only the rejection.

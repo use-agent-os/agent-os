@@ -2,7 +2,7 @@
 
 ACP has no field for why a prompt was rejected: the bridge reads the denial
 off the approval row, and the client sends it in the response's ``_meta`` in
-the fixed wording ``Denied by <role>: <reason>``. It is never a prompt to the
+the fixed wording ``Denied by <role>: "<reason>"``. It is never a prompt to the
 harness, and an approval or a denial without a reason carries nothing.
 """
 
@@ -36,7 +36,7 @@ async def test_the_bridge_reads_the_reason_off_a_denied_row(tmp_path) -> None:
     row = await next_pending(queue, ACP_APPROVAL_NAMESPACE, seen=seen)
     queue.resolve(row["id"], False, denial=denial_record("coordinator", "use the\nfixture"))
     assert await task == "reject_once"
-    assert request.denial == "Denied by coordinator: use the fixture"
+    assert request.denial == 'Denied by coordinator: "use the fixture"'
 
     plain = perm_request(tool_kind="edit", title="Edit b.py")
     task = asyncio.create_task(bridge.decide(plain))

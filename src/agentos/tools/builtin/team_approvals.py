@@ -14,7 +14,7 @@ coordinator's specialists. A prompt of the owner's own session, of another
 team, or of a session the coordinator did not start is refused.
 
 The specialist reads the reason only in the denied call's result, as
-``Denied by coordinator: <reason>`` (``application.approval_denial``); it never
+``Denied by coordinator: "<reason>"`` (``application.approval_denial``); it never
 enters a transcript as a message. The first answer stands: a prompt the owner
 already approved is not denied (``answer_conflict``), and one already denied
 stays denied.
