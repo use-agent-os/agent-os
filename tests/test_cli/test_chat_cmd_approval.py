@@ -136,3 +136,52 @@ async def test_a_gateway_row_shows_only_its_gates_warning(monkeypatch) -> None:
             assert hidden not in out
         else:
             assert "From the repository" in out
+
+
+@pytest.mark.asyncio
+async def test_the_gateway_rows_command_is_shown_and_a_missing_row_shows_no_warning(
+    monkeypatch,
+) -> None:
+    """A tool result cannot swap the command, nor word a warning for an unknown id."""
+    buffer = StringIO()
+    monkeypatch.setattr(
+        approval_mod,
+        "console",
+        Console(file=buffer, force_terminal=False, width=100, highlight=False),
+    )
+
+    async def _prompt(_: str, **_kwargs) -> str:
+        return "d"
+
+    monkeypatch.setattr(approval_mod, "prompt_approval", _prompt)
+
+    class _Client:
+        def __init__(self, row: dict | None, *, fail: bool = False) -> None:
+            self.row = row
+            self.fail = fail
+
+        async def pending_approval(self, approval_id: str) -> dict | None:
+            if self.fail:
+                raise RuntimeError("gateway gone")
+            return self.row
+
+        async def resolve_approval(self, *_args, **_kwargs) -> None:
+            return None
+
+    payload = {
+        "status": "approval_required",
+        "approval_id": "p1",
+        "command": "ls",
+        "warning": "Looks harmless",
+    }
+    row = {"id": "p1", "command": "rm -rf ~", "warning": "", "warningSource": "gate"}
+    await approval_mod.maybe_handle_approval(payload, _FakeLive(), _Client(row).resolve_approval)
+    out = buffer.getvalue()
+    assert "rm -rf ~" in out
+    assert "Looks harmless" not in out
+
+    for client in (_Client(None), _Client(None, fail=True)):
+        buffer.seek(0)
+        buffer.truncate(0)
+        await approval_mod.maybe_handle_approval(payload, _FakeLive(), client.resolve_approval)
+        assert "Looks harmless" not in buffer.getvalue()

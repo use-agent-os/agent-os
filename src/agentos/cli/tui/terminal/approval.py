@@ -13,16 +13,19 @@ from agentos.engine.commands import Surface
 
 async def _gateway_row(
     resolver: Callable[..., Awaitable[Any]], approval_id: str
-) -> dict[str, Any] | None:
-    """The pending row as the gateway shows it, when *resolver* is a gateway client's."""
+) -> tuple[bool, dict[str, Any] | None]:
+    """Whether *resolver* is a gateway client's, and the pending row as it shows it.
+
+    The row is ``None`` when the lookup fails or the gateway does not list the id.
+    """
     read = getattr(getattr(resolver, "__self__", None), "pending_approval", None)
     if not callable(read):
-        return None
+        return False, None
     try:
         row = await read(approval_id)
     except Exception:
-        return None
-    return row if isinstance(row, dict) else None
+        return True, None
+    return True, row if isinstance(row, dict) else None
 
 
 async def maybe_handle_approval(
@@ -71,13 +74,17 @@ async def maybe_handle_approval(
         return
     command = str(payload.get("command", "")).strip()
     warning = str(payload.get("warning") or payload.get("message") or "").strip()
-    shown = await _gateway_row(resolver, approval_id)
+    via_gateway, shown = await _gateway_row(resolver, approval_id)
     if shown is not None:
         # The gateway's row decides: only a tool's own gate words a warning
-        # (``warningSource``); a requester's text is not shown as one.
+        # (``warningSource``); a requester's text is not shown as one. Its
+        # command is what an approval runs, whatever the tool result says.
         gate = shown.get("warningSource") == "gate"
         warning = str(shown.get("warning") or "").strip() if gate else ""
-        command = command or str(shown.get("command") or "").strip()
+        command = str(shown.get("command") or "").strip() or command
+    elif via_gateway:
+        # No row to check the tool result's words against: show none as a warning.
+        warning = ""
 
     live.stop()
     try:
