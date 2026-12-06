@@ -25,7 +25,7 @@
 import { t } from '@/i18n'
 import '@/i18n/en/webSign'
 import { b64url, fromB64url } from './device-webauthn'
-import { commitSecrets } from './secrets-commitment'
+import { commitSecrets, statementMismatch } from './secrets-commitment'
 import { useSignPrompt, type SignRow } from './sign-prompt'
 import {
   configTurnsDevicesOff,
@@ -222,6 +222,8 @@ async function prepare(
   ) {
     throw new Error(t('webSign.failed'))
   }
+  const outdated = statementMismatch(res.statementVersion)
+  if (outdated) throw new Error(t(outdated === 'app' ? 'webSign.appOutdated' : 'webSign.gatewayOutdated'))
   if (typeof credentialId !== 'string' || !credentialId || typeof rpId !== 'string' || !rpId) {
     throw new Error(t('webSign.notPasskey'))
   }
@@ -274,7 +276,8 @@ export async function signWithPasskey(
   const secrets: Record<string, unknown> = {}
   for (const name of secretParamNames(method)) {
     if (!Object.hasOwn(body, name)) continue
-    secrets[name] = body[name]
+    // Left `undefined` is not given, as JSON would have dropped it.
+    if (body[name] !== undefined) secrets[name] = body[name]
     delete body[name]
   }
   // What the request does, in words. An approval names its terms by a

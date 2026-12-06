@@ -24,7 +24,7 @@ export type { SignTerms }
  * sheet shows the terms the signature binds to.
  */
 
-/** Never part of what is signed; the renderer sends them beside it. */
+/** Never inside the signed params; the renderer sends them beside, under `secretsHash`. */
 export const SECRET_PARAMS: ReadonlySet<string> = new Set(SECRET_PARAM_NAMES)
 
 const METHOD = /^[a-z][A-Za-z0-9]*(\.[A-Za-z][A-Za-z0-9]*){1,4}$/

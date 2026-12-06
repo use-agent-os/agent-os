@@ -713,9 +713,30 @@ class GatewayClient:
         import secrets as _secrets
 
         from agentos.cli import device_key
-        from agentos.gateway.signed_requests import SECRET_PARAMS, SECRETS_SALT_BYTES, secrets_hash
+        from agentos.gateway.signed_requests import (
+            SECRET_PARAMS,
+            SECRETS_SALT_BYTES,
+            STATEMENT_VERSION,
+            secrets_hash,
+        )
 
         challenge = await self._call_once("devices.challenge", {"method": method})
+        # A gateway that names no statement form predates secretsHash and
+        # would refuse what this signs; say which side to update, send nothing.
+        version = challenge.get("statementVersion")
+        if version != STATEMENT_VERSION:
+            newer = isinstance(version, int) and version > STATEMENT_VERSION
+            raise GatewayRPCError(
+                method,
+                code="device.statement_version",
+                message="The gateway takes signed requests in another form than this CLI. "
+                + (
+                    "Update the agentos CLI, then try again."
+                    if newer
+                    else "Update the gateway, then try again."
+                )
+                + " Nothing was sent.",
+            )
         body = dict(params or {})
         secret_values = {key: body.pop(key) for key in list(body) if key in SECRET_PARAMS}
         text = json.dumps(body, separators=(",", ":"), ensure_ascii=False)

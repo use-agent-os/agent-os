@@ -305,7 +305,7 @@ describe('sign-terms', () => {
       lines: [
         'Unlock the wallet vault on your AgentOS gateway.',
         'While it is unlocked, orders you approve can be signed with its wallets.',
-        'The vault password you typed is sent with this request. It is not part of what is signed.',
+        'The vault password you typed is sent with this request, bound to its signature, and is not shown here.',
       ],
     })
     for (const params of [{ address: '0x1' }, { touchId: true }, { wait: 1 }])
@@ -1396,7 +1396,7 @@ describe('a write to the gateway environment', () => {
       reason: 'set the variable ACME_API_KEY on your AgentOS gateway',
       lines: [
         "Set the environment variable ACME_API_KEY in your gateway's .env file.",
-        'Its value, as you typed it, is sent with this request. It is not part of what is signed, and is not shown here.',
+        'Its value, as you typed it, is sent with this request, bound to its signature, and is not shown here.',
         'Agents and tools on the gateway can use it from then on.',
       ],
     })

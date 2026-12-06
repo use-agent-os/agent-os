@@ -49,7 +49,8 @@ person verified (Face ID, a fingerprint, the screen lock), for every request.
   signed with it. The salt is what keeps it from being a way to test
   guesses: the device draws it at random for each request, it travels
   beside the statement and not in it, and the gateway uses it for this
-  check and keeps it nowhere. The audit row (statement and signature) can
+  check and keeps it nowhere. Drawing it well is the device's duty; the
+  gateway refuses only one that is plainly not drawn (one byte repeated). The audit row (statement and signature) can
   still be checked against the device's key without it; what was secret
   cannot be recovered or guessed from the row.
 
@@ -90,6 +91,9 @@ REQUEST_CONTEXT = b"agentos/device-request/v1\x00"
 SECRETS_CONTEXT = b"agentos/device-request-secrets/v1\x00"
 #: The length of ``secretsSalt``, in bytes.
 SECRETS_SALT_BYTES = 32
+#: The statement form this gateway takes, as ``devices.challenge`` says it:
+#: 2 has ``secretsHash``. A client that finds none is talking to an older gateway.
+STATEMENT_VERSION = 2
 #: How long a challenge nonce can be spent.
 CHALLENGE_TTL_MS = 120_000
 #: Live challenges per device: a confirmation sheet takes one, a few may be open.
@@ -457,12 +461,6 @@ def verify_signed_request(
     if not isinstance(signature, str) or signature_bytes is None:
         raise _invalid("signed.signature must be base64")
     secret_values = _secrets_block(envelope.get("secrets"), method)
-    salt = _b64decode(envelope.get("secretsSalt"), max_chars=64)
-    if salt is None or len(salt) != SECRETS_SALT_BYTES:
-        raise _invalid(
-            f"signed.secretsSalt must be {SECRETS_SALT_BYTES} random bytes, base64url"
-            " (a client that predates it must be updated)"
-        )
 
     device = registry.get(device_id) if device_id else None
     if not device_id or device is None or registry.standing(device_id) is None:
@@ -479,6 +477,16 @@ def verify_signed_request(
         )
     if set(claims) != _STATEMENT_KEYS:
         raise _invalid("signed.statement must have exactly " + ", ".join(sorted(_STATEMENT_KEYS)))
+    # After the statement's shape, so a client that predates both is told so.
+    salt = _b64decode(envelope.get("secretsSalt"), max_chars=64)
+    # A salt of one byte repeated is a constant, not a draw: the commitment
+    # under it would be a way to test guesses. Its quality is the device's
+    # duty; this refuses only what is plainly not random.
+    if salt is None or len(salt) != SECRETS_SALT_BYTES or len(set(salt)) == 1:
+        raise _invalid(
+            f"signed.secretsSalt must be {SECRETS_SALT_BYTES} random bytes, base64url"
+            " (a client that predates it must be updated)"
+        )
     params_hash = hashlib.sha256(_utf8(text, "signed.params")).hexdigest()
     expires_at = claims["expiresAt"]
     if (
@@ -685,6 +693,7 @@ __all__ = [
     "REQUEST_CONTEXT",
     "SECRETS_CONTEXT",
     "SECRETS_SALT_BYTES",
+    "STATEMENT_VERSION",
     "SECRET_PARAMS",
     "ChallengeStore",
     "SignedRequest",

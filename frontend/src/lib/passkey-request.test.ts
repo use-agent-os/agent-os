@@ -26,6 +26,7 @@ const CHALLENGE = {
   method: 'config.patch',
   credentialId: 'AQID',
   rpId: 'box.example',
+  statementVersion: 2,
 }
 
 function assertion(): Credential {
@@ -379,6 +380,38 @@ describe('signWithPasskey', () => {
     expect(statement.secretsHash).toBe(await secretsHash(salt(drawn), { password: 'hunter2' }))
     expect(String(signed.statement)).not.toContain(drawn)
     expect(statement.secretsHash).not.toBe(await secretsHash(salt(drawn), { password: 'other' }))
+  })
+
+  it('treats a secret left undefined as not given', async () => {
+    const { call } = gateway([{ ...CHALLENGE, method: 'wallet.setup' }])
+    get.mockResolvedValueOnce(assertion())
+    const signing = signWithPasskey(
+      'wallet.setup',
+      { password: 'hunter2', keystorePassword: undefined },
+      call,
+    )
+    const prompt = await phase('ready')
+    expect(prompt.secrets).toEqual(['password'])
+    prompt.confirm()
+    const { signed } = (await signing) as { signed: Record<string, unknown> }
+    expect(signed.secrets).toEqual({ password: 'hunter2' })
+    const statement = JSON.parse(String(signed.statement)) as Record<string, unknown>
+    expect(statement.secretsHash).toBe(
+      await secretsHash(salt(String(signed.secretsSalt)), { password: 'hunter2' }),
+    )
+  })
+
+  it.each([
+    [undefined, 'update the gateway'],
+    [1, 'update the gateway'],
+    [3, 'reload the page'],
+  ])('signs nothing for a gateway of statement form %s', async (version, says) => {
+    const { call, calls } = gateway([{ ...CHALLENGE, statementVersion: version }])
+    const signing = signWithPasskey('config.patch', { patch: {} }, call)
+    await expect(signing).rejects.toThrow(says)
+    expect(get).not.toHaveBeenCalled()
+    expect(useSignPrompt.getState().prompt).toBeNull()
+    expect(calls.map(([method]) => method)).toEqual(['devices.challenge'])
   })
 
   it('signs nothing and sends nothing when the sheet is cancelled', async () => {

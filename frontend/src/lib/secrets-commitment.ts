@@ -21,6 +21,18 @@
 
 const SECRETS_CONTEXT = 'agentos/device-request-secrets/v1\0'
 export const SECRETS_SALT_BYTES = 32
+/**
+ * The statement form signed here, the one with `secretsHash`, as
+ * `devices.challenge` names it (`signed_requests.STATEMENT_VERSION`). A
+ * gateway that names none is older, and would refuse what is signed here.
+ */
+export const STATEMENT_VERSION = 2
+
+/** Which side must be updated before a request can be signed, or `null`. */
+export function statementMismatch(version: unknown): 'gateway' | 'app' | null {
+  if (version === STATEMENT_VERSION) return null
+  return typeof version === 'number' && version > STATEMENT_VERSION ? 'app' : 'gateway'
+}
 
 function u32(n: number): Uint8Array {
   const out = new Uint8Array(4)
@@ -28,12 +40,20 @@ function u32(n: number): Uint8Array {
   return out
 }
 
-/** The bytes `secretsHash` is the SHA-256 of. Throws for a value that is not text. */
+/** Half of a surrogate pair with no other half: no UTF-8 spells it. */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+
+/**
+ * The bytes `secretsHash` is the SHA-256 of. Throws for a value that is not
+ * text, and for text with a lone surrogate: `TextEncoder` would hash U+FFFD
+ * in its place, a value nobody typed, where the gateway refuses it.
+ */
 export function secretsMessage(salt: Uint8Array, secrets: Record<string, unknown>): Uint8Array {
   if (salt.length !== SECRETS_SALT_BYTES) throw new Error('secretsSalt must be 32 bytes')
   const encoder = new TextEncoder()
   const parts: Uint8Array[] = [encoder.encode(SECRETS_CONTEXT), salt]
   const field = (text: string) => {
+    if (LONE_SURROGATE.test(text)) throw new Error('signed.secrets is not valid UTF-8 text')
     const data = encoder.encode(text)
     parts.push(u32(data.length), data)
   }

@@ -43,6 +43,19 @@ describe('secretsHash', () => {
     expect(() => secretsMessage(SALT.slice(0, 16), {})).toThrow()
   })
 
+  it('refuses a lone surrogate before hashing, as the gateway does', async () => {
+    // `TextEncoder` would hash U+FFFD in its place, a value nobody typed.
+    for (const lone of ['\ud800', 'a\udc00', '\udbff\ud800'])
+      for (const secrets of [{ password: lone }, { privateKeys: ['0xaa', lone] }])
+        expect(() => secretsMessage(SALT, secrets)).toThrow('not valid UTF-8')
+    await expect(commitSecrets({ password: '\ud800' })).rejects.toThrow('not valid UTF-8')
+    // A whole pair, and U+FFFD typed as itself, are text.
+    expect(await secretsHash(SALT, { password: '\ud83d\ude00' })).toBe(
+      await secretsHash(SALT, { password: '😀' }),
+    )
+    expect(() => secretsMessage(SALT, { password: '\ufffd' })).not.toThrow()
+  })
+
   it('does not depend on the order of the names, only of a list’s items', async () => {
     const reordered = {
       value: SECRETS.value,

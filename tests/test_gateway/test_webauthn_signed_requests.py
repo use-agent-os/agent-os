@@ -283,6 +283,7 @@ async def test_devices_challenge_tells_a_browser_which_passkey_to_ask(
     assert res.payload["credentialId"] == browser.passkey.credential_id
     assert res.payload["rpId"] == RP_ID
     assert res.payload["deviceId"] == browser.id
+    assert res.payload["statementVersion"] == 2
 
     # The flow the console runs: statement from the answer, challenge from the statement.
     text = "{}"

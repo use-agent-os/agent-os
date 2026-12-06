@@ -1,4 +1,4 @@
-import { commitSecrets } from '@/lib/secrets-commitment'
+import { commitSecrets, statementMismatch } from '@/lib/secrets-commitment'
 import { type RequestSigner } from '@/lib/ws-rpc'
 import { t } from '~/i18n'
 import { TouchIdDeclined, toastTouchIdFailure, useTouchIdPrompt } from '~/lib/biometric-gate'
@@ -135,7 +135,8 @@ export async function signRequestParams(
   const secrets: Record<string, unknown> = {}
   for (const name of SECRET_PARAMS) {
     if (!Object.hasOwn(body, name)) continue
-    secrets[name] = body[name]
+    // Left `undefined` is not given, as JSON would have dropped it.
+    if (body[name] !== undefined) secrets[name] = body[name]
     delete body[name]
   }
   let canonical: string | null = null
@@ -149,6 +150,12 @@ export async function signRequestParams(
   const nonce = str(challenge?.nonce)
   const expiresAt = typeof challenge?.expiresAt === 'number' ? challenge.expiresAt : 0
   if (!gatewayId || !nonce || !expiresAt) throw new Error(t('trading.sign.failed'))
+  const outdated = statementMismatch(challenge.statementVersion)
+  if (outdated) {
+    throw new Error(
+      t(outdated === 'app' ? 'trading.sign.appOutdated' : 'trading.sign.gatewayOutdated'),
+    )
+  }
   const paramsText = JSON.stringify(body)
   // The statement main builds commits to the secrets under a salt drawn
   // here; main gets the commitment, never the secrets.

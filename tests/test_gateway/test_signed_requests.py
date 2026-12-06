@@ -625,7 +625,8 @@ def _exchanged(signed: dict[str, Any]) -> None:
 
 
 def _resalted(signed: dict[str, Any]) -> None:
-    signed["secretsSalt"] = _b64url(b"\x01" * signing.SECRETS_SALT_BYTES)
+    # Another drawn salt: the binding refuses it, not the check on its form.
+    signed["secretsSalt"] = _b64url(bytes(range(signing.SECRETS_SALT_BYTES)))
 
 
 def _unsalted(signed: dict[str, Any]) -> None:
@@ -707,13 +708,41 @@ async def test_a_statement_without_secrets_hash_is_refused_with_a_word_on_why(
     res = await call("wallet.unlock", request, device.ctx)
     assert res.ok is False and res.error.code == "device.signature_invalid"
     assert "secretsHash" in res.error.message and "Update" in res.error.message
-    # Without a salt either, as such a client sends it.
+    # Without a salt either, as such a client sends it: told the same.
     request = device.envelope("wallet.unlock", {}, omit=("secretsHash",))
     del request["signed"]["secretsSalt"]
     res = await call("wallet.unlock", request, device.ctx)
     assert res.ok is False and res.error.code == "device.signature_invalid"
-    assert "updated" in res.error.message
+    assert "secretsHash" in res.error.message and "Update" in res.error.message
     assert _approvals(stack) == []
+
+
+@pytest.mark.parametrize("byte", [0, 0x5A, 0xFF])
+async def test_a_salt_of_one_byte_repeated_is_refused(
+    ctx: RpcContext,  # noqa: F811
+    stack: dict[str, Any],  # noqa: F811
+    device: Device,
+    byte: int,
+) -> None:
+    """A constant salt would make the stored commitment a way to test guesses."""
+    await _funded(ctx, stack)
+    await call("wallet.lock", {}, ctx)
+    salt = bytes([byte]) * signing.SECRETS_SALT_BYTES
+    request = device.envelope("wallet.unlock", {}, secrets={"password": PASSWORD})
+    claims = json.loads(request["signed"]["statement"])
+    # Committed under that salt and signed as such: only its form is wrong.
+    claims["secretsHash"] = signing.secrets_hash(salt, {"password": PASSWORD})
+    statement = json.dumps(claims, separators=(",", ":"))
+    request["signed"]["statement"] = statement
+    request["signed"]["signature"] = device.key.sign(request_message(statement))
+    request["signed"]["secretsSalt"] = _b64url(salt)
+    res = await call("wallet.unlock", request, device.ctx)
+    assert res.ok is False and res.error.code == "device.signature_invalid"
+    assert "secretsSalt" in res.error.message
+    assert _approvals(stack) == []
+    # The same request under a drawn salt is taken.
+    request = device.envelope("wallet.unlock", {}, secrets={"password": PASSWORD})
+    assert (await call("wallet.unlock", request, device.ctx)).ok
 
 
 #: One commitment, built by hand: the TypeScript signer's tests assert the same
@@ -761,6 +790,16 @@ def test_the_secrets_commitment_is_a_fixed_encoding() -> None:
         signing.secrets_message(bytes(16), {})
 
 
+def test_the_secrets_commitment_refuses_a_lone_surrogate() -> None:
+    """No UTF-8 spells one; the TypeScript signer refuses the same values."""
+    for lone in ("\ud800", "a\udc00", "\udbff\ud800"):
+        for secrets in ({"password": lone}, {"privateKeys": ["0xaa", lone]}):
+            with pytest.raises(SignedRequestError, match="not valid UTF-8"):
+                signing.secrets_message(VECTOR_SALT, secrets)
+    # U+FFFD typed as itself is text.
+    signing.secrets_message(VECTOR_SALT, {"password": "\ufffd"})
+
+
 # ── Challenges ───────────────────────────────────────────────────────────────
 
 
@@ -803,6 +842,8 @@ async def test_devices_challenge_is_for_a_paired_devices_connection(
     assert res.payload["method"] == "trading.dca.approve"
     assert res.payload["expiresAt"] == device.clock.now + CHALLENGE_TTL_MS
     assert len(res.payload["nonce"]) >= 24
+    # The statement form it takes, so a client can tell an older gateway.
+    assert res.payload["statementVersion"] == signing.STATEMENT_VERSION == 2
 
     unknown = await call("devices.challenge", {"method": "no.such.method"}, device.ctx)
     assert unknown.ok is False and unknown.error.code == "INVALID_REQUEST"
@@ -823,6 +864,8 @@ async def test_the_nonce_from_devices_challenge_signs_the_request(
     mandate = await _proposed(ctx, stack)
     method = "trading.dca.approve"
     challenge = (await call("devices.challenge", {"method": method}, device.ctx)).payload
+    assert challenge["statementVersion"] == 2
+    salt = os.urandom(signing.SECRETS_SALT_BYTES)
     text = json.dumps(
         {"mandateId": mandate["id"], "approvalDigest": mandate["approval"]["digest"]},
         separators=(",", ":"),
@@ -833,7 +876,7 @@ async def test_the_nonce_from_devices_challenge_signs_the_request(
             "deviceId": challenge["deviceId"],
             "method": method,
             "paramsHash": hashlib.sha256(text.encode()).hexdigest(),
-            "secretsHash": signing.secrets_hash(b"\x07" * 32, {}),
+            "secretsHash": signing.secrets_hash(salt, {}),
             "nonce": challenge["nonce"],
             "expiresAt": challenge["expiresAt"],
         }
@@ -842,7 +885,7 @@ async def test_the_nonce_from_devices_challenge_signs_the_request(
         "params": text,
         "statement": statement,
         "signature": device.key.sign(request_message(statement)),
-        "secretsSalt": _b64url(b"\x07" * 32),
+        "secretsSalt": _b64url(salt),
     }
     res = await call(method, {"signed": signed}, device.ctx)
     assert res.ok, res.error

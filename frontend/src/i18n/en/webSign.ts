@@ -16,6 +16,10 @@ export const webSign = defineNamespace('webSign', {
   cancelled: 'Cancelled: nothing was sent.',
   unsupported: 'This browser cannot use a passkey here, so the change cannot be confirmed.',
   notPasskey: 'This connection has no passkey to confirm with. Sign in with your passkey again.',
+  gatewayOutdated:
+    'This gateway is older than this page and takes signed requests in another form. Nothing was signed: update the gateway, then reload.',
+  appOutdated:
+    'This gateway takes signed requests in a newer form than this page. Nothing was signed: reload the page.',
   busy: 'Another change is waiting for your passkey. Confirm or cancel it first.',
   noTerms:
     'The terms of this approval could not be read from the gateway, so it was not signed. Reload and try again.',

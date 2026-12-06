@@ -15,6 +15,7 @@ const CHALLENGE = {
   deviceId: 'dev-1',
   nonce: 'n-1',
   expiresAt: 1_800_000_060_000,
+  statementVersion: 2,
 }
 const SIGNED: DeviceSignResult = { ok: true, statement: 'STATEMENT', signature: 'SIG' }
 const SALT = /^[A-Za-z0-9_-]{43}$/
@@ -97,6 +98,34 @@ describe('signRequestParams', () => {
     const { secretsSalt } = (out as { signed: { secretsSalt: string } }).signed
     expect(sent.secretsHash).toBe(await secretsHash(salt(secretsSalt), { password: 'hunter2' }))
     expect(JSON.stringify(sent)).not.toContain(secretsSalt)
+  })
+
+  it('treats a secret left undefined as not given', async () => {
+    const out = await signRequestParams(call, 'wallet.setup', {
+      password: 'hunter2',
+      keystorePassword: undefined,
+    })
+    const sent = signRequest.mock.calls[0]![0]
+    expect(sent.paramsText).toBe('{}')
+    const { signed } = out as { signed: { secrets: unknown; secretsSalt: string } }
+    expect(signed.secrets).toEqual({ password: 'hunter2' })
+    expect(sent.secretsHash).toBe(
+      await secretsHash(salt(signed.secretsSalt), { password: 'hunter2' }),
+    )
+  })
+
+  it.each([
+    [undefined, 'update the gateway'],
+    [1, 'update the gateway'],
+    [3, 'update the app'],
+  ])('signs nothing for a gateway of statement form %s', async (version, says) => {
+    call.mockImplementation(async (method: string) =>
+      method === 'devices.challenge' ? { ...CHALLENGE, statementVersion: version } : {},
+    )
+    await expect(signRequestParams(call, 'wallet.unlock', { password: 'pw' })).rejects.toThrow(
+      says,
+    )
+    expect(signRequest).not.toHaveBeenCalled()
   })
 
   it('signs an approval with the text the card showed, when the card held it', async () => {
