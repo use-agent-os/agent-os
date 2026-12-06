@@ -8,9 +8,11 @@ connection may. For the methods in the ``signed`` class of
 
     signed = {
         "params":    "<the params, as the JSON text the device signed>",
-        "statement": "<JSON: gatewayId, deviceId, method, paramsHash, nonce, expiresAt>",
+        "statement": "<JSON: gatewayId, deviceId, method, paramsHash, secretsHash,
+                             nonce, expiresAt>",
         "signature": "<base64: the device key over the statement's bytes>",
-        "secrets":   {...}   # optional; never hashed, stored or logged
+        "secrets":   {...},  # optional; never stored or logged
+        "secretsSalt": "<base64url: 32 random bytes, drawn by the device per request>"
     }
 
 sent as the request's whole ``params`` (``{"signed": {...}}``).
@@ -35,9 +37,21 @@ person verified (Face ID, a fingerprint, the screen lock), for every request.
   would then be an unsalted single-round hash of the password inside a
   guessable JSON frame, and with the stored statement a way to test guesses
   offline, past the vault's own KDF. Such values travel in ``secrets``,
-  which is merged into the handler's params after the check and appears
-  nowhere else. Signing a password adds nothing: the password is its own
-  proof.
+  which is merged into the handler's params after the check.
+* The statement still commits to ``secrets``, or whatever relays the
+  envelope after the person said yes could swap the value an ``env.set``
+  writes, the key a ``wallet.import`` takes or a ``newPassword``.
+  ``secretsHash`` is the SHA-256 of :func:`secrets_message`: a context
+  string, the 32 bytes of ``secretsSalt``, then every name in ``secrets``
+  in sorted order with its value, each part length-prefixed. It is there on
+  every request, over an empty block when nothing is secret, so a secret
+  cannot be added to a request signed without one, nor taken out of one
+  signed with it. The salt is what keeps it from being a way to test
+  guesses: the device draws it at random for each request, it travels
+  beside the statement and not in it, and the gateway uses it for this
+  check and keeps it nowhere. The audit row (statement and signature) can
+  still be checked against the device's key without it; what was secret
+  cannot be recovered or guessed from the row.
 
 The device signature is checked here, at the RPC, and goes no further: the
 trading signer keeps its own authorities (a sealed mandate, an in-memory
@@ -72,6 +86,10 @@ log = structlog.get_logger(__name__)
 
 #: What a device signs for one request, before the statement's bytes.
 REQUEST_CONTEXT = b"agentos/device-request/v1\x00"
+#: What ``secretsHash`` hashes first (:func:`secrets_message`).
+SECRETS_CONTEXT = b"agentos/device-request-secrets/v1\x00"
+#: The length of ``secretsSalt``, in bytes.
+SECRETS_SALT_BYTES = 32
 #: How long a challenge nonce can be spent.
 CHALLENGE_TTL_MS = 120_000
 #: Live challenges per device: a confirmation sheet takes one, a few may be open.
@@ -118,9 +136,21 @@ DIGEST_REQUIRED: frozenset[str] = frozenset(
     }
 )
 
-_STATEMENT_KEYS = frozenset({"gatewayId", "deviceId", "method", "paramsHash", "nonce", "expiresAt"})
+_STATEMENT_KEYS = frozenset(
+    {"gatewayId", "deviceId", "method", "paramsHash", "secretsHash", "nonce", "expiresAt"}
+)
+#: The statement a client built before ``secretsHash``: refused, with a word on why.
+_STATEMENT_KEYS_V0 = _STATEMENT_KEYS - {"secretsHash"}
 _ENVELOPE_KEYS = frozenset(
-    {"params", "statement", "signature", "secrets", "authenticatorData", "clientDataJSON"}
+    {
+        "params",
+        "statement",
+        "signature",
+        "secrets",
+        "secretsSalt",
+        "authenticatorData",
+        "clientDataJSON",
+    }
 )
 _ADDRESS = re.compile(r"^0x[0-9a-fA-F]{40}$")
 
@@ -354,6 +384,42 @@ def _secrets_block(raw: Any, method: str) -> dict[str, Any]:
     return dict(raw)
 
 
+def _field(text: str) -> bytes:
+    data = _utf8(text, "signed.secrets")
+    return len(data).to_bytes(4, "big") + data
+
+
+def secrets_message(salt: bytes, secrets: dict[str, str | list[str]]) -> bytes:
+    """The bytes ``secretsHash`` is the SHA-256 of, for *secrets* under *salt*.
+
+    ``SECRETS_CONTEXT``, the salt (:data:`SECRETS_SALT_BYTES`), the count of
+    names, then per name in sorted order: the name, ``0x00`` and the value
+    for a string, or ``0x01``, the count and each item for a list. Every
+    count and every text's UTF-8 length is four bytes, big-endian, before
+    it. The clients build the same bytes (``frontend/src/lib/secrets-commitment.ts``).
+    """
+    if len(salt) != SECRETS_SALT_BYTES:
+        raise _invalid(f"signed.secretsSalt must be {SECRETS_SALT_BYTES} bytes")
+    out = bytearray(SECRETS_CONTEXT)
+    out += salt
+    out += len(secrets).to_bytes(4, "big")
+    for name in sorted(secrets):
+        value = secrets[name]
+        out += _field(name)
+        if isinstance(value, str):
+            out += b"\x00" + _field(value)
+        else:
+            out += b"\x01" + len(value).to_bytes(4, "big")
+            for item in value:
+                out += _field(item)
+    return bytes(out)
+
+
+def secrets_hash(salt: bytes, secrets: dict[str, str | list[str]]) -> str:
+    """``secretsHash``: the hex SHA-256 of :func:`secrets_message`."""
+    return hashlib.sha256(secrets_message(salt, secrets)).hexdigest()
+
+
 def verify_signed_request(
     registry: DeviceRegistry,
     challenges: ChallengeStore,
@@ -377,8 +443,8 @@ def verify_signed_request(
     envelope = params["signed"]
     if not isinstance(envelope, dict) or not set(envelope) <= _ENVELOPE_KEYS:
         raise _invalid(
-            "signed must be an object of params, statement, signature and secrets"
-            " (and authenticatorData, clientDataJSON from a passkey)"
+            "signed must be an object of params, statement, signature, secrets and"
+            " secretsSalt (and authenticatorData, clientDataJSON from a passkey)"
         )
     text = envelope.get("params")
     statement = envelope.get("statement")
@@ -391,6 +457,12 @@ def verify_signed_request(
     if not isinstance(signature, str) or signature_bytes is None:
         raise _invalid("signed.signature must be base64")
     secret_values = _secrets_block(envelope.get("secrets"), method)
+    salt = _b64decode(envelope.get("secretsSalt"), max_chars=64)
+    if salt is None or len(salt) != SECRETS_SALT_BYTES:
+        raise _invalid(
+            f"signed.secretsSalt must be {SECRETS_SALT_BYTES} random bytes, base64url"
+            " (a client that predates it must be updated)"
+        )
 
     device = registry.get(device_id) if device_id else None
     if not device_id or device is None or registry.standing(device_id) is None:
@@ -400,6 +472,11 @@ def verify_signed_request(
         claims = strict_json_object(statement)
     except ValueError as exc:
         raise _invalid(f"signed.statement is not acceptable JSON: {exc}") from exc
+    if set(claims) == _STATEMENT_KEYS_V0:
+        raise _invalid(
+            "signed.statement has no secretsHash: this client signs requests in a form"
+            " the gateway no longer takes. Update it."
+        )
     if set(claims) != _STATEMENT_KEYS:
         raise _invalid("signed.statement must have exactly " + ", ".join(sorted(_STATEMENT_KEYS)))
     params_hash = hashlib.sha256(_utf8(text, "signed.params")).hexdigest()
@@ -409,6 +486,8 @@ def verify_signed_request(
         or claims["deviceId"] != device_id
         or claims["method"] != method
         or claims["paramsHash"] != params_hash
+        # The secrets are bound here, before anything is merged or spent.
+        or claims["secretsHash"] != secrets_hash(salt, secret_values)
         or not isinstance(expires_at, int)
         or isinstance(expires_at, bool)
     ):
@@ -604,6 +683,8 @@ __all__ = [
     "MAX_SAFE_INTEGER",
     "METHOD_SECRET_PARAMS",
     "REQUEST_CONTEXT",
+    "SECRETS_CONTEXT",
+    "SECRETS_SALT_BYTES",
     "SECRET_PARAMS",
     "ChallengeStore",
     "SignedRequest",
@@ -615,6 +696,8 @@ __all__ = [
     "is_signed_envelope",
     "record_signed_request",
     "request_message",
+    "secrets_hash",
+    "secrets_message",
     "strict_json_object",
     "verify_signed_request",
 ]

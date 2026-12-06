@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import json
 import os
 import socket
 from collections.abc import AsyncIterator
@@ -365,6 +366,12 @@ async def test_the_client_signs_a_request_the_gateway_asks_a_signature_for(
             assert signed.device_id == device.device_id and signed.method == "devices.pair.mint"
             assert signed.signed_params == {"label": "phone"}
             assert "pw" not in signed.statement
+            # The statement commits to the password under a fresh salt sent beside it.
+            salt = base64.urlsafe_b64decode(sent[1][1]["signed"]["secretsSalt"] + "=")
+            assert len(salt) == signed_requests.SECRETS_SALT_BYTES
+            assert json.loads(signed.statement)["secretsHash"] == signed_requests.secrets_hash(
+                salt, {"password": "pw"}
+            )
             # A method that needs no signature goes out as it always did.
             assert (await client.call("devices.list"))["devices"][0]["current"] is True
             assert len(recorded) == 1

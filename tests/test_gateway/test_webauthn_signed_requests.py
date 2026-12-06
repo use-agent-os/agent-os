@@ -76,7 +76,7 @@ class Browser:
         )
         return RpcContext(conn_id="browser-conn", access=access, config=self.config)
 
-    def statement(self, method: str, text: str) -> str:
+    def statement(self, method: str, text: str, secrets_hash: str) -> str:
         nonce, expires_at = signing.get_challenge_store().mint(self.id, method)
         return json.dumps(
             {
@@ -84,6 +84,7 @@ class Browser:
                 "deviceId": self.id,
                 "method": method,
                 "paramsHash": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                "secretsHash": secrets_hash,
                 "nonce": nonce,
                 "expiresAt": expires_at,
             },
@@ -103,7 +104,8 @@ class Browser:
     ) -> dict[str, Any]:
         """A request signed by the passkey; ``challenge`` overrides what it answers."""
         text = json.dumps(params or {}, separators=(",", ":"))
-        statement = self.statement(method, text)
+        salt = os.urandom(signing.SECRETS_SALT_BYTES)
+        statement = self.statement(method, text, signing.secrets_hash(salt, secrets or {}))
         answer = (passkey or self.passkey).assertion(
             challenge if challenge is not None else request_challenge(statement), **assertion
         )
@@ -113,6 +115,7 @@ class Browser:
             "signature": _b64url(answer["signature"]),
             "authenticatorData": _b64url(answer["authenticator_data"]),
             "clientDataJSON": _b64url(answer["client_data_json"]),
+            "secretsSalt": _b64url(salt),
         }
         if secrets is not None:
             signed["secrets"] = secrets
@@ -162,6 +165,24 @@ async def test_a_request_signed_by_the_passkey_is_carried_out_and_recorded(
     assert set(kept) == {"signature", "authenticatorData", "clientDataJSON"}
     assert kept["signature"] == request["signed"]["signature"]
     assert PASSWORD not in json.dumps(row)
+
+
+async def test_a_secret_swapped_beside_a_passkey_signature_is_refused(
+    ctx: RpcContext,  # noqa: F811
+    stack: dict[str, Any],  # noqa: F811
+    browser: Browser,
+) -> None:
+    """The passkey's challenge is the statement's hash, and the statement commits to the secrets."""
+    await _funded(ctx, stack)
+    secrets = {"password": PASSWORD, "newPassword": "the password the owner chose"}
+    request = browser.envelope("wallet.changePassword", {}, secrets=secrets)
+    request["signed"]["secrets"]["newPassword"] = "a password nobody confirmed"
+    res = await call("wallet.changePassword", request, browser.ctx)
+    assert res.ok is False and res.error.code == "device.signature_invalid"
+    assert _approvals(stack) == []
+    request = browser.envelope("wallet.changePassword", {}, secrets=secrets)
+    res = await call("wallet.changePassword", request, browser.ctx)
+    assert res.ok, res.error
 
 
 @pytest.mark.parametrize(
@@ -271,6 +292,7 @@ async def test_devices_challenge_tells_a_browser_which_passkey_to_ask(
             "deviceId": res.payload["deviceId"],
             "method": "wallet.unlock",
             "paramsHash": hashlib.sha256(text.encode()).hexdigest(),
+            "secretsHash": signing.secrets_hash(b"\x07" * 32, {}),
             "nonce": res.payload["nonce"],
             "expiresAt": res.payload["expiresAt"],
         }
