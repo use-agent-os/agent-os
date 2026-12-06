@@ -73,7 +73,7 @@ describe('SignRequestSheet', () => {
 
   it('names the secrets sent beside the signature without showing them', () => {
     open({ rows: [], secrets: ['password'] })
-    expect(screen.getByText(/not signed and not shown: password/)).toBeInTheDocument()
+    expect(screen.getByText(/bound to the signature, not shown: password/)).toBeInTheDocument()
     expect(screen.getByText('This request carries no values.')).toBeInTheDocument()
   })
 

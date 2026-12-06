@@ -485,7 +485,21 @@ class GoalService:
             await self._save(session_key, goal)
             return goal
 
-    async def resume(self, session_key: str) -> Goal:
+    async def resume(
+        self,
+        session_key: str,
+        *,
+        origin_authority: dict[str, Any] | None = None,
+        narrow: Callable[[dict[str, Any] | None, dict[str, Any]], dict[str, Any] | None]
+        | None = None,
+    ) -> Goal:
+        """Continue a paused or exhausted goal and queue its next turn.
+
+        Resumed by someone with a ceiling (*origin_authority*), the goal's own
+        narrows to it as in :meth:`agent_update`: an objective set with the
+        operator's authority does not continue with it when someone with less
+        asked for the next turn.
+        """
         async with self._lock(session_key):
             goal = await self.get(session_key)
             if goal is None:
@@ -502,6 +516,12 @@ class GoalService:
             goal.status = ACTIVE
             goal.stop_reason = None
             goal.consecutive_errors = 0
+            if origin_authority is not None:
+                goal.origin_authority = (
+                    narrow(goal.origin_authority, origin_authority)
+                    if narrow is not None
+                    else origin_authority
+                )
             await self._save(session_key, goal)
         await self._queue_turn(session_key, goal)
         return goal
@@ -562,8 +582,20 @@ class GoalService:
             await self._save(session_key, goal)
             return goal
 
-    async def handle_command(self, session_key: str, args: str) -> tuple[str, Goal | None]:
-        """Run a parsed ``/goal`` and return ``(reply text, goal)``."""
+    async def handle_command(
+        self,
+        session_key: str,
+        args: str,
+        *,
+        origin_authority: dict[str, Any] | None = None,
+        narrow: Callable[[dict[str, Any] | None, dict[str, Any]], dict[str, Any] | None]
+        | None = None,
+    ) -> tuple[str, Goal | None]:
+        """Run a parsed ``/goal`` and return ``(reply text, goal)``.
+
+        *origin_authority* is the ceiling of whoever sent it (stored form), when
+        that is not the operator: a goal it sets, or resumes, runs its turns under it.
+        """
         cmd = parse_goal_command(args)
         if cmd.action == "show":
             goal = await self.get(session_key)
@@ -574,6 +606,7 @@ class GoalService:
                 cmd.objective,
                 max_turns=cmd.max_turns,
                 budget_tokens=cmd.budget_tokens,
+                origin_authority=origin_authority,
             )
             return "Goal set. " + format_status(goal), goal
         if cmd.action == "pause":
@@ -582,7 +615,7 @@ class GoalService:
                 return format_status(None), None
             return "Goal paused. Use /goal resume to continue.", goal
         if cmd.action == "resume":
-            goal = await self.resume(session_key)
+            goal = await self.resume(session_key, origin_authority=origin_authority, narrow=narrow)
             return "Goal resumed. " + format_status(goal), goal
         existed = await self.clear(session_key)
         return ("Goal cleared." if existed else format_status(None)), None

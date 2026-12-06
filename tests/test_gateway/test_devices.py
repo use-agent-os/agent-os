@@ -929,19 +929,21 @@ def test_a_device_is_the_operator_origin_a_remote_token_was() -> None:
     """Steering and setup read the origin; a device gets what ``remote`` got."""
     from agentos.gateway.rpc_sessions import _operator_origin
 
-    def origin(via: str | None, hint: dict[str, Any]) -> Any:
+    def origin(via: str | None, hint: dict[str, Any], *, signed: Any = None) -> Any:
         access = AccessContext(
             surface=ConnectionSurface.CONTROL,
             admitted=True,
             credential_verified=True,
             operator_via=via,
         )
-        found = _operator_origin(RpcContext(conn_id="t", access=access), hint)
+        found = _operator_origin(RpcContext(conn_id="t", access=access, signed=signed), hint)
         return None if found is None else found.surface
 
     for hint in ({}, {"caller_kind": "cli"}, {"channel_kind": "cli"}):
         assert origin("device", hint) == origin("remote", hint)
-        assert origin("device_session", hint) == origin("remote", hint)
+        # A browser's passkey session is the operator only on a signed send.
+        assert origin("device_session", hint, signed=object()) == origin("remote", hint)
+        assert origin("device_session", hint) is None
     assert origin("device", {}) == "console"
     assert origin(None, {}) is None
 

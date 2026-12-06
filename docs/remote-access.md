@@ -523,7 +523,8 @@ schedule, which key is exported) and, under it, every value being signed as
 plain text. **Confirm with passkey** then asks Face ID, Touch ID or the
 screen lock. That is one prompt per request, saving a settings page included.
 What is signed is exactly what the sheet lists; a vault password travels
-beside the signature and is never part of it. Dismissing the prompt signs
+beside the signed text, and the signature commits to it under a random salt
+that is never stored, so it cannot be swapped on the way. Dismissing the prompt signs
 nothing and sends nothing, and the sheet can be tapped again. The Trading
 page does not wait to be asked: it signs each of its writes before sending
 it, so a request that carries the vault password leaves the browser once,
@@ -554,8 +555,9 @@ in capitals saying so: which of the two runs is up to that program.
 The value of an environment variable is treated like a vault password. When
 a paired browser sets one (Settings, Environment, or a skill's missing key),
 the request is signed before it is sent, the sheet names the variable and
-not its value, and the value travels beside the signature: it is not in the
-signed text, not hashed, and not in the audit row. The gateway refuses a
+not its value, and the value travels beside the signed text: it is not in
+the signed text and not in the audit row, and the signature binds it only
+through a salted commitment whose salt is kept nowhere. The gateway refuses a
 signed `env.set` that carries its value inside what is signed
 (`device.secret_in_signed_params`). Showing a variable's value
 (`env.reveal`) is signed too, and the sheet names the variable. Other
@@ -606,7 +608,14 @@ unit) and the slippage limit, or, when the request names none, that the
 gateway's own default applies (`[trading] default_slippage_pct`). A swap
 that names a token by symbol instead of by address is not signed. The form
 shows the same swap by symbol before that; the addresses in the sheet are
-the ones to check. A liquidity
+the ones to check. Every trading request that spends from a wallet names
+it by its address, in the parameter the gateway reads: `wallets` for a
+swap (a list of addresses, each once, or `"all"`), `wallet` for everything
+else, never both (a liquidity collect or remove names the position, whose
+owner pays); and a
+term spelled two ways (`chainId` and `chain`, `to` and `recipients`) is
+refused, so the gateway never picks a wallet or reads a value the sheet did
+not show. A liquidity
 request names the position by its number (or, for a new one, the token's
 address, the fee tier, the deposit and the range as written, with what the
 notation means; a fee tier is read as the gateway reads it, so `500` is
@@ -628,7 +637,7 @@ automatic unless the gateway's `[trading] unlock_mode` is manual. A request
 for more new wallets than the gateway makes at once (30) has no wording and
 is shown value by value. A vault password, a private key and
 a keystore are never in the signed text: the sheet lists by name what is
-sent beside the signature.
+sent beside it, bound to the signature.
 
 A passkey's signature says that you, on your device, confirmed the request
 the page showed. It does not make the page itself trustworthy: a script
@@ -654,11 +663,84 @@ chatting, uploads and downloads, and also deleting a chat session
 (`sessions.delete`), sending a message out through a channel (`send`), and
 revoking another paired device (`devices.revoke`).
 
+Chatting from that session is not a way around the signature. A message sent
+from it without a signature starts a turn that is not counted as one you
+started yourself, and the work that turn starts (subagents, jobs, messages
+to other sessions) is not counted as yours either. The same holds for a goal
+it sets or resumes (`/goal`, `goal.command`): the goal's turns are not yours,
+even on a session where you are chatting at the same moment. A goal it set
+keeps that standing when you resume it, since its objective is still the
+browser's text; set it again to run it as yours. So:
+
+- a setup change the agent proposes waits as a card, approved with a
+  signature (`setup.proposals.approve`) instead of applying at once;
+- in Auto, the judge does not read the message as your request, so a
+  command it would have allowed on your words asks, and you answer with
+  the passkey;
+- the agent cannot create, run or edit a scheduled job that runs a script,
+  raises its tool policy or delegates, and its subagents and coding harnesses
+  do not run as a chain you started;
+- its message never joins a turn of other standing: sent with
+  `queueMode: "steer"` while a turn of yours runs (from any surface, a goal or
+  a wake of yours included), it waits for that turn to end
+  (`steer_fallback: "operator_turn"`) instead of being read inside it. The
+  same rule holds when a turn takes a message that was left waiting (the turn
+  it was sent to ended first): a turn of other standing leaves it, and it runs
+  afterwards as its own turn. Standing is the turn's ceiling, its operator
+  origin and its agent connection. Every unsigned browser session gets the
+  same ceiling, which does not name the device, so such a message steers any
+  turn started unsigned from a paired browser's session, this one or another
+  one's, and the turns of a goal such a session set. They all have the same
+  standing, so one gains nothing by steering another;
+- writing a message of any role into a transcript (`chat.inject`) is a signed
+  request.
+
+What it still does: the turn runs at `[permissions] mode` and keeps its tools,
+so what that mode lets run without asking still runs, on this machine. Under
+Bypass that is any command but the few every mode refuses. Under Auto (the
+default) it is every command the check does not hold for a question, which
+includes running a program or a script, and a program can change files and
+settings or read what the gateway can read. Whoever holds only the browser's
+session, without the passkey, can therefore have such programs run by asking
+the agent. If you use the console from a browser on another device, set
+`[permissions] mode = "ask"`: then every command and file change asks, and
+the answer is signed. With an older config that has `default_mode = "off"`
+and no `mode`, a mode you set earlier on that chat (`/elevated`) applies to
+its turns too. Capping these turns at Ask is tracked in
+[#4255](https://github.com/use-agent-os/agent-os/issues/4255). Text it writes
+unsigned that your own later turns read (memory, knowledge, project notes, a
+new chat's first message) and plain scheduled jobs the agent creates from
+such a turn (no elevation, no delegation) are tracked in
+[#4256](https://github.com/use-agent-os/agent-os/issues/4256).
+
+A desktop app or CLI paired with its own key, and the console on this
+machine, are not affected, with one exception for steering: the rule above
+applies to every connection that has not proved it is the operator's (a
+console tab on this machine that was never unlocked with
+`agentos console --unlock` and only holds the gateway token, which an agent
+process can hold too). Such a tab still steers its own turns and any other
+turn without a ceiling or operator origin; a message it sends to steer a turn
+of other standing (one started from an unlocked tab, the desktop app, a
+paired device or a browser session, or a wake or subagent turn with a
+ceiling) waits and runs after it instead. An unlocked tab steers any turn as
+before.
+
 The device asks for a nonce (`devices.challenge`), signs a statement naming
-the gateway, itself, the method, the hash of the exact params and that nonce,
-and sends the two together. The nonce is good for one request to that method
-for two minutes. Passwords and private keys travel beside the signed params
-and are never part of what is signed. An approval is bound to what the card
+the gateway, itself, the method, the hash of the exact params, a commitment
+to the passwords and keys sent beside them (`secretsHash`) and that nonce,
+and sends them together. The nonce is good for one request to that method
+for two minutes. Passwords and private keys travel beside the signed params,
+never inside them. The commitment is a SHA-256 over them and 32 random bytes
+the device draws for that request and sends beside the statement
+(`secretsSalt`); the gateway checks it and keeps the salt nowhere, so a
+secret cannot be swapped, added or dropped on the way, and the stored
+statement is no way to test password guesses. A request with no secret
+commits to that too, and a salt of one byte repeated is refused. A client
+older than this commitment is refused (`device.signature_invalid`, saying
+the client must be updated). The challenge names the statement form it takes
+(`statementVersion`), so a client newer than the gateway says the gateway
+must be updated and signs nothing. Update the CLI, the desktop app and
+reload the console together with the gateway. An approval is bound to what the card
 showed: the request carries the card's digest, and a change on the gateway
 after the card was drawn makes the approval fail rather than apply to
 something else. A password or key is refused anywhere inside the signed

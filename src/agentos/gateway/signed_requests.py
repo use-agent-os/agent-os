@@ -8,9 +8,11 @@ connection may. For the methods in the ``signed`` class of
 
     signed = {
         "params":    "<the params, as the JSON text the device signed>",
-        "statement": "<JSON: gatewayId, deviceId, method, paramsHash, nonce, expiresAt>",
+        "statement": "<JSON: gatewayId, deviceId, method, paramsHash, secretsHash,
+                             nonce, expiresAt>",
         "signature": "<base64: the device key over the statement's bytes>",
-        "secrets":   {...}   # optional; never hashed, stored or logged
+        "secrets":   {...},  # optional; never stored or logged
+        "secretsSalt": "<base64url: 32 random bytes, drawn by the device per request>"
     }
 
 sent as the request's whole ``params`` (``{"signed": {...}}``).
@@ -35,9 +37,23 @@ person verified (Face ID, a fingerprint, the screen lock), for every request.
   would then be an unsalted single-round hash of the password inside a
   guessable JSON frame, and with the stored statement a way to test guesses
   offline, past the vault's own KDF. Such values travel in ``secrets``,
-  which is merged into the handler's params after the check and appears
-  nowhere else. Signing a password adds nothing: the password is its own
-  proof.
+  which is merged into the handler's params after the check.
+* The statement still commits to ``secrets``, or whatever relays the
+  envelope after the person said yes could swap the value an ``env.set``
+  writes, the key a ``wallet.import`` takes or a ``newPassword``.
+  ``secretsHash`` is the SHA-256 of :func:`secrets_message`: a context
+  string, the 32 bytes of ``secretsSalt``, then every name in ``secrets``
+  in sorted order with its value, each part length-prefixed. It is there on
+  every request, over an empty block when nothing is secret, so a secret
+  cannot be added to a request signed without one, nor taken out of one
+  signed with it. The salt is what keeps it from being a way to test
+  guesses: the device draws it at random for each request, it travels
+  beside the statement and not in it, and the gateway uses it for this
+  check and keeps it nowhere. Drawing it well is the device's duty; the
+  gateway refuses only one that is plainly not drawn (one byte repeated).
+  The audit row (statement and signature) can still be checked against the
+  device's key without it; what was secret cannot be recovered or guessed
+  from the row.
 
 The device signature is checked here, at the RPC, and goes no further: the
 trading signer keeps its own authorities (a sealed mandate, an in-memory
@@ -72,6 +88,13 @@ log = structlog.get_logger(__name__)
 
 #: What a device signs for one request, before the statement's bytes.
 REQUEST_CONTEXT = b"agentos/device-request/v1\x00"
+#: What ``secretsHash`` hashes first (:func:`secrets_message`).
+SECRETS_CONTEXT = b"agentos/device-request-secrets/v1\x00"
+#: The length of ``secretsSalt``, in bytes.
+SECRETS_SALT_BYTES = 32
+#: The statement form this gateway takes, as ``devices.challenge`` says it:
+#: 2 has ``secretsHash``. A client that finds none is talking to an older gateway.
+STATEMENT_VERSION = 2
 #: How long a challenge nonce can be spent.
 CHALLENGE_TTL_MS = 120_000
 #: Live challenges per device: a confirmation sheet takes one, a few may be open.
@@ -118,9 +141,21 @@ DIGEST_REQUIRED: frozenset[str] = frozenset(
     }
 )
 
-_STATEMENT_KEYS = frozenset({"gatewayId", "deviceId", "method", "paramsHash", "nonce", "expiresAt"})
+_STATEMENT_KEYS = frozenset(
+    {"gatewayId", "deviceId", "method", "paramsHash", "secretsHash", "nonce", "expiresAt"}
+)
+#: The statement a client built before ``secretsHash``: refused, with a word on why.
+_STATEMENT_KEYS_V0 = _STATEMENT_KEYS - {"secretsHash"}
 _ENVELOPE_KEYS = frozenset(
-    {"params", "statement", "signature", "secrets", "authenticatorData", "clientDataJSON"}
+    {
+        "params",
+        "statement",
+        "signature",
+        "secrets",
+        "secretsSalt",
+        "authenticatorData",
+        "clientDataJSON",
+    }
 )
 _ADDRESS = re.compile(r"^0x[0-9a-fA-F]{40}$")
 
@@ -354,6 +389,42 @@ def _secrets_block(raw: Any, method: str) -> dict[str, Any]:
     return dict(raw)
 
 
+def _field(text: str) -> bytes:
+    data = _utf8(text, "signed.secrets")
+    return len(data).to_bytes(4, "big") + data
+
+
+def secrets_message(salt: bytes, secrets: dict[str, str | list[str]]) -> bytes:
+    """The bytes ``secretsHash`` is the SHA-256 of, for *secrets* under *salt*.
+
+    ``SECRETS_CONTEXT``, the salt (:data:`SECRETS_SALT_BYTES`), the count of
+    names, then per name in sorted order: the name, ``0x00`` and the value
+    for a string, or ``0x01``, the count and each item for a list. Every
+    count and every text's UTF-8 length is four bytes, big-endian, before
+    it. The clients build the same bytes (``frontend/src/lib/secrets-commitment.ts``).
+    """
+    if len(salt) != SECRETS_SALT_BYTES:
+        raise _invalid(f"signed.secretsSalt must be {SECRETS_SALT_BYTES} bytes")
+    out = bytearray(SECRETS_CONTEXT)
+    out += salt
+    out += len(secrets).to_bytes(4, "big")
+    for name in sorted(secrets):
+        value = secrets[name]
+        out += _field(name)
+        if isinstance(value, str):
+            out += b"\x00" + _field(value)
+        else:
+            out += b"\x01" + len(value).to_bytes(4, "big")
+            for item in value:
+                out += _field(item)
+    return bytes(out)
+
+
+def secrets_hash(salt: bytes, secrets: dict[str, str | list[str]]) -> str:
+    """``secretsHash``: the hex SHA-256 of :func:`secrets_message`."""
+    return hashlib.sha256(secrets_message(salt, secrets)).hexdigest()
+
+
 def verify_signed_request(
     registry: DeviceRegistry,
     challenges: ChallengeStore,
@@ -377,8 +448,8 @@ def verify_signed_request(
     envelope = params["signed"]
     if not isinstance(envelope, dict) or not set(envelope) <= _ENVELOPE_KEYS:
         raise _invalid(
-            "signed must be an object of params, statement, signature and secrets"
-            " (and authenticatorData, clientDataJSON from a passkey)"
+            "signed must be an object of params, statement, signature, secrets and"
+            " secretsSalt (and authenticatorData, clientDataJSON from a passkey)"
         )
     text = envelope.get("params")
     statement = envelope.get("statement")
@@ -400,8 +471,23 @@ def verify_signed_request(
         claims = strict_json_object(statement)
     except ValueError as exc:
         raise _invalid(f"signed.statement is not acceptable JSON: {exc}") from exc
+    if set(claims) == _STATEMENT_KEYS_V0:
+        raise _invalid(
+            "signed.statement has no secretsHash: this client signs requests in a form"
+            " the gateway no longer takes. Update it."
+        )
     if set(claims) != _STATEMENT_KEYS:
         raise _invalid("signed.statement must have exactly " + ", ".join(sorted(_STATEMENT_KEYS)))
+    # After the statement's shape, so a client that predates both is told so.
+    salt = _b64decode(envelope.get("secretsSalt"), max_chars=64)
+    # A salt of one byte repeated is a constant, not a draw: the commitment
+    # under it would be a way to test guesses. Its quality is the device's
+    # duty; this refuses only what is plainly not random.
+    if salt is None or len(salt) != SECRETS_SALT_BYTES or len(set(salt)) == 1:
+        raise _invalid(
+            f"signed.secretsSalt must be {SECRETS_SALT_BYTES} random bytes, base64url"
+            " (a client that predates it must be updated)"
+        )
     params_hash = hashlib.sha256(_utf8(text, "signed.params")).hexdigest()
     expires_at = claims["expiresAt"]
     if (
@@ -409,6 +495,8 @@ def verify_signed_request(
         or claims["deviceId"] != device_id
         or claims["method"] != method
         or claims["paramsHash"] != params_hash
+        # The secrets are bound here, before anything is merged or spent.
+        or claims["secretsHash"] != secrets_hash(salt, secret_values)
         or not isinstance(expires_at, int)
         or isinstance(expires_at, bool)
     ):
@@ -493,19 +581,59 @@ def verify_signed_request(
 
 # ── What a signature must spell out ──────────────────────────────────────────
 
-#: Per trading write: the params that name a token or a counterparty, and
-#: whether the wallet must be named. In a signed request each must be an
-#: address: the engine resolves a symbol or a missing wallet itself, and the
-#: person would then have signed "USDC" while the engine picked the contract.
-_ADDRESS_PARAMS: dict[str, tuple[tuple[str, ...], bool]] = {
-    "trading.swap": (("tokenIn", "tokenOut"), True),
-    "trading.send": (("token", "to"), True),
-    "trading.bridge.create": (("token", "to"), True),
-    "trading.dca.create": (("token", "quote"), True),
-    "trading.trigger.create": (("token", "quote"), True),
-    "trading.bracket.create": (("token", "quote"), True),
-    "trading.lp.add": (("token", "quote"), True),
-    "trading.allowances.revoke": (("token", "spender"), True),
+
+@dataclass(frozen=True, slots=True)
+class _Spelled:
+    """What one signed trading write must spell out, in the params its handler reads.
+
+    ``names``: params that name a token or a counterparty; each must be an
+    address. ``wallet``: how the spending wallet is named -- ``"wallet"`` (an
+    address in ``params.wallet``; ``params.wallets`` is not read and is
+    refused), ``"wallets"`` (``params.wallets`` as a list of addresses or
+    ``"all"``, or ``params.wallet`` as one address, never both: the handler
+    reads ``wallets`` first). ``one_of``: spellings of which the handler reads
+    only the first one present, so at most one may be sent (for a chain, a
+    key counts as sent when it is there at all). ``unread``:
+    params the handler ignores that a person would read as a term.
+    """
+
+    names: tuple[str, ...]
+    wallet: str = "wallet"
+    one_of: tuple[tuple[str, ...], ...] = ()
+    unread: tuple[str, ...] = ()
+
+
+#: Every handler reads ``chainId`` before ``chain``.
+_CHAIN = ("chainId", "chain")
+_TO_CHAIN = ("toChainId", "toChain")
+#: Spellings the handler reads whenever the first key is there, even as null
+#: or "": both keys present is refused, not only both filled in.
+_READ_WHEN_PRESENT = (_CHAIN, _TO_CHAIN)
+
+#: Per trading write a browser signs. In a signed request each token,
+#: counterparty and spending wallet must be an address, named in the param the
+#: handler reads: the engine resolves a symbol or a missing wallet itself, and
+#: the person would then have signed "USDC" while the engine picked the
+#: contract. (``trading.lp.collect`` / ``lp.remove`` name a position, whose
+#: owner pays; the other signed trading writes name a mandate, a trigger or an
+#: order by id, or are held to an ``approvalDigest``.)
+_ADDRESS_PARAMS: dict[str, _Spelled] = {
+    "trading.swap": _Spelled(("tokenIn", "tokenOut"), "wallets", (_CHAIN,)),
+    # ``recipients`` replaces ``to`` when both are sent.
+    "trading.send": _Spelled(("token", "to"), one_of=(_CHAIN, ("recipients", "to"))),
+    # A bridge lands in the same wallet on the other chain: there is no ``to``.
+    "trading.bridge.create": _Spelled(
+        ("token",), one_of=(_CHAIN, _TO_CHAIN), unread=("to", "recipients")
+    ),
+    "trading.dca.create": _Spelled(("token", "quote"), one_of=(_CHAIN,)),
+    "trading.trigger.create": _Spelled(("token", "quote"), one_of=(_CHAIN,)),
+    "trading.bracket.create": _Spelled(("token", "quote"), one_of=(_CHAIN,)),
+    # ``target`` and ``poolId`` are other names for ``token``.
+    "trading.lp.add": _Spelled(
+        ("token", "target", "poolId", "quote"), one_of=(_CHAIN, ("token", "target", "poolId"))
+    ),
+    "trading.allowances.revoke": _Spelled(("token", "spender"), one_of=(_CHAIN,)),
+    "trading.unwrap": _Spelled((), one_of=(_CHAIN,)),
 }
 
 
@@ -513,33 +641,73 @@ def _ambiguous(message: str) -> SignedRequestError:
     return SignedRequestError("trading.signed_params_ambiguous", message)
 
 
+def _is_address(value: Any) -> bool:
+    return isinstance(value, str) and _ADDRESS.fullmatch(value) is not None
+
+
 def check_unambiguous(method: str, params: dict[str, Any]) -> None:
     """Refuse a signed trading write that leaves the engine something to pick.
 
-    Amounts as a share of the balance (``amountPct``), ``wallets: "all"`` and
-    a quote refreshed inside the signed slippage are fine: those are terms,
-    and they are in what was signed.
+    Amounts as a share of the balance (``amountPct``), ``wallets: "all"`` on a
+    swap (the one write that reads ``wallets``) and a quote refreshed inside
+    the signed slippage are fine: those are terms, and they are in what was
+    signed.
     """
     rule = _ADDRESS_PARAMS.get(method)
     if rule is None:
         return
-    names, wallet_required = rule
-    for name in names:
+    for names in rule.one_of:
+        if names in _READ_WHEN_PRESENT:
+            sent = [name for name in names if name in params]
+        else:
+            sent = [name for name in names if params.get(name) not in (None, "")]
+        if len(sent) > 1:
+            raise _ambiguous(
+                f"Send one of params.{' or params.'.join(sent)} in a signed request:"
+                f" {method} reads only params.{sent[0]}."
+            )
+    for name in rule.unread:
+        if name in params:
+            raise _ambiguous(
+                f"{method} does not read params.{name}: leave it out of what is signed."
+            )
+    for name in rule.names:
         value = params.get(name)
-        if value is not None and not (isinstance(value, str) and _ADDRESS.match(value)):
+        if value is not None and not _is_address(value):
             raise _ambiguous(
                 f"params.{name} must be a contract address in a signed request, not a symbol."
             )
     wallet = params.get("wallet")
     wallets = params.get("wallets")
-    if wallet_required and wallets is None:
-        if not (isinstance(wallet, str) and _ADDRESS.match(wallet)):
+    if rule.wallet == "wallets" and "wallets" in params:
+        # Read whenever the key is there, even as null: null is the primary.
+        if wallet is not None:
+            raise _ambiguous(
+                f"Send one of params.wallet or params.wallets in a signed request:"
+                f" {method} reads only params.wallets."
+            )
+        if wallets != "all" and not (
+            isinstance(wallets, list) and wallets and all(_is_address(w) for w in wallets)
+        ):
+            raise _ambiguous(
+                'params.wallets must be a list of wallet addresses or "all" in a signed request.'
+            )
+        # The engine sells once per wallet; a repeat would be counted twice on the sheet.
+        if isinstance(wallets, list) and len({w.lower() for w in wallets}) != len(wallets):
+            raise _ambiguous("params.wallets must name each wallet once in a signed request.")
+    else:
+        if "wallets" in params:
+            raise _ambiguous(
+                f"{method} does not read params.wallets: name the wallet's address in"
+                " params.wallet."
+            )
+        if not _is_address(wallet):
             raise _ambiguous("params.wallet must name the wallet's address in a signed request.")
     recipients = params.get("recipients")
     if isinstance(recipients, list):
         for item in recipients:
             to = item.get("to") if isinstance(item, dict) else None
-            if not (isinstance(to, str) and _ADDRESS.match(to)):
+            if not _is_address(to):
                 raise _ambiguous(
                     "Every recipient must be an address in a signed request, not a name."
                 )
@@ -604,6 +772,9 @@ __all__ = [
     "MAX_SAFE_INTEGER",
     "METHOD_SECRET_PARAMS",
     "REQUEST_CONTEXT",
+    "SECRETS_CONTEXT",
+    "SECRETS_SALT_BYTES",
+    "STATEMENT_VERSION",
     "SECRET_PARAMS",
     "ChallengeStore",
     "SignedRequest",
@@ -615,6 +786,8 @@ __all__ = [
     "is_signed_envelope",
     "record_signed_request",
     "request_message",
+    "secrets_hash",
+    "secrets_message",
     "strict_json_object",
     "verify_signed_request",
 ]

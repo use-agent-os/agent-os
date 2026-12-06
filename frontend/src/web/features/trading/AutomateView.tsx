@@ -1,12 +1,13 @@
 import { useId, useState, type FormEvent, type ReactNode } from 'react'
 import { t, type MessageKey } from '@/i18n'
 import '@/i18n/en/webTrading'
-import { chainName, errorText } from '@/views/trading/logic'
-import { CHAINS, type Token, type Wallet } from '@/views/trading/types'
+import { chainName, errorText, sameAddress } from '@/views/trading/logic'
+import { CHAINS, type Holding, type Token, type Wallet } from '@/views/trading/types'
 import { Button } from '@/web/components/ui/button'
 import { Card, CardHeader } from '@/web/components/ui/card'
 import { Input } from '@/web/components/ui/input'
 import { EVERY_CHOICES, positive } from './AutomationControls'
+import { USD_STABLE } from './BridgeView'
 import { clampSym } from './safety'
 import { HoldingField, WalletField, holdingKey, usePayer, type Payer } from './ticket'
 import { TokenField } from './TokenField'
@@ -117,6 +118,71 @@ export function ChainField({
   )
 }
 
+/**
+ * What a standing order pays with, or sells for: one of the paying wallet's
+ * own holdings on the order's network (its coin, or a token the engine has
+ * verified), never the token the order is about. It starts on the network's
+ * USD stable when the wallet holds it, or on the network's coin when that
+ * stable is the token itself, as the gateway would choose. The address shown
+ * under it is the one the request names, so the signing sheet names it too;
+ * "not chosen" sends none and leaves the choice to the gateway.
+ */
+function useQuote(payer: Payer, chainId: number | undefined, target: string | undefined) {
+  // null: not touched, so the default stands; '': "not chosen", on purpose.
+  const [key, setKey] = useState<string | null>(null)
+  const choices = payer.holdings.filter(
+    (h) =>
+      h.chainId === chainId &&
+      (h.token.native || h.token.verified) &&
+      !(target && sameAddress(h.token.address, target)),
+  )
+  const stable = (h: Holding) =>
+    !h.token.native && h.token.verified && h.token.symbol === USD_STABLE[h.chainId]
+  const targetIsStable = payer.holdings.some(
+    (h) => h.chainId === chainId && stable(h) && !!target && sameAddress(h.token.address, target),
+  )
+  const usual =
+    choices.find(stable) ?? (targetIsStable ? choices.find((h) => h.token.native) : null) ?? null
+  const chosen = key ? choices.find((h) => holdingKey(h) === key) : undefined
+  const quote = key === '' ? null : (chosen ?? usual)
+  return { quote, choices, pick: setKey }
+}
+
+function QuoteField({
+  id,
+  label,
+  quote,
+  choices,
+  pick,
+}: { id: string; label: string } & ReturnType<typeof useQuote>) {
+  return (
+    <Field id={id} label={label} hint={quote ? undefined : t('webTrading.autoQuoteUnnamed')}>
+      <select
+        id={id}
+        className="trd-select"
+        value={quote ? holdingKey(quote) : ''}
+        onChange={(e) => pick(e.target.value)}
+      >
+        <option value="">{t('webTrading.autoQuoteNone')}</option>
+        {choices.map((h) => (
+          <option key={holdingKey(h)} value={holdingKey(h)}>
+            {clampSym(h.token.symbol)}
+          </option>
+        ))}
+      </select>
+      {quote ? (
+        <p className="trd-note break-all font-mono" data-testid="trd-auto-quote">
+          {quote.token.address}
+        </p>
+      ) : null}
+    </Field>
+  )
+}
+
+/** The `quote` a request carries: the address shown, or nothing at all. */
+const named = (quote: Holding | null): { quote?: string } =>
+  quote ? { quote: quote.token.address } : {}
+
 /** Sends one create request and reports it; a closed sheet leaves the form as it was. */
 function useCreate(onSubmitted: () => void) {
   const write = useTradingWrite()
@@ -183,6 +249,7 @@ function DcaForm({ payer, onSubmitted }: FormProps) {
   const [guard, setGuard] = useState('')
   const { create, problem, pending } = useCreate(onSubmitted)
   const picked = token && token.chainId === chainId ? token : null
+  const pay = useQuote(payer, chainId, picked?.address)
   const eachUsd = positive(each)
   const capUsd = cap.trim() === '' ? undefined : positive(cap)
   const runsMax = runs.trim() === '' ? undefined : positive(runs)
@@ -197,6 +264,7 @@ function DcaForm({ payer, onSubmitted }: FormProps) {
     create('trading.dca.create', {
       chainId,
       token: picked.address,
+      ...named(pay.quote),
       usdPerRun: eachUsd,
       everySeconds: every,
       ...(capUsd ? { capUsd } : {}),
@@ -215,6 +283,7 @@ function DcaForm({ payer, onSubmitted }: FormProps) {
         value={picked}
         onChange={setToken}
       />
+      <QuoteField id={`${id}-quote`} label={t('webTrading.autoPayWith')} {...pay} />
       <Field id={`${id}-each`} label={t('webTrading.dcaEach')}>
         <Text id={`${id}-each`} value={each} onChange={setEach} placeholder="50" />
       </Field>
@@ -281,6 +350,7 @@ function TriggerForm({ payer, onSubmitted }: FormProps) {
     kind === 'sell'
       ? held && { chainId: held.chainId, address: held.token.address, symbol: held.token.symbol }
       : picked && { chainId, address: picked.address, symbol: picked.symbol }
+  const counter = useQuote(payer, target?.chainId, target?.address)
   // Only a sell can trail: a buy or an alert has no peak to fall from.
   const way: Direction = kind !== 'sell' && direction === 'trail' ? 'below' : direction
   const line = parsePriceLine(price)
@@ -298,6 +368,8 @@ function TriggerForm({ payer, onSubmitted }: FormProps) {
       chainId: target.chainId,
       kind,
       token: target.address,
+      // An alert trades nothing, so it names nothing to trade against.
+      ...(kind === 'alert' ? {} : named(counter.quote)),
       direction: way,
       ...(way === 'trail' ? { trailPct } : { price: line }),
       ...(kind === 'sell' ? { amountPct: sizePct } : kind === 'buy' ? { amountUsd: spendUsd } : {}),
@@ -337,6 +409,13 @@ function TriggerForm({ payer, onSubmitted }: FormProps) {
             onChange={setToken}
           />
         </>
+      )}
+      {kind === 'alert' ? null : (
+        <QuoteField
+          id={`${id}-quote`}
+          label={t(kind === 'buy' ? 'webTrading.autoPayWith' : 'webTrading.autoSellFor')}
+          {...counter}
+        />
       )}
       <Field id={`${id}-dir`} label={t('webTrading.triggerWhen')}>
         <select
@@ -409,6 +488,7 @@ function BracketForm({ payer, onSubmitted }: FormProps) {
   const [size, setSize] = useState('100')
   const { create, problem, pending } = useCreate(onSubmitted)
   const held = payer.holdings.find((h) => holdingKey(h) === heldKey) ?? null
+  const counter = useQuote(payer, held?.chainId, held?.token.address)
   const takeLine = parsePriceLine(take)
   const stopLine = parsePriceLine(stop)
   const trailPct = share(trail)
@@ -424,6 +504,7 @@ function BracketForm({ payer, onSubmitted }: FormProps) {
     create('trading.bracket.create', {
       chainId: held.chainId,
       token: held.token.address,
+      ...named(counter.quote),
       takeProfit: takeLine,
       ...(trailing ? { trailPct } : { stopLoss: stopLine }),
       amountPct: sizePct,
@@ -439,6 +520,7 @@ function BracketForm({ payer, onSubmitted }: FormProps) {
         value={held}
         onChange={setHeldKey}
       />
+      <QuoteField id={`${id}-quote`} label={t('webTrading.autoSellFor')} {...counter} />
       <Field
         id={`${id}-take`}
         label={t('webTrading.bracketTake')}

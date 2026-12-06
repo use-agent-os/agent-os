@@ -7,7 +7,7 @@
  * (`gateway/signed_requests.py`). For a passkey the signature is a WebAuthn
  * assertion whose challenge is the hash of the statement:
  *
- *     statement = JSON { gatewayId, deviceId, method, paramsHash, nonce, expiresAt }
+ *     statement = JSON { gatewayId, deviceId, method, paramsHash, secretsHash, nonce, expiresAt }
  *     challenge = SHA-256("agentos/device-request/v1\0" + statement)
  *
  * The console first shows the user every value the signature covers
@@ -17,12 +17,15 @@
  * come between the two. A dismissed prompt signs nothing, and the next tap
  * uses a fresh nonce.
  *
- * Passwords and keys are never part of what is signed (a hash of them would
- * be a way to test guesses): they travel beside the signature, in `secrets`.
+ * Passwords and keys are never part of the signed params (a hash of them
+ * would be a way to test guesses): they travel beside the signature, in
+ * `secrets`, and the statement commits to them under a salt drawn for this
+ * request (`secrets-commitment`).
  */
 import { t } from '@/i18n'
 import '@/i18n/en/webSign'
 import { b64url, fromB64url } from './device-webauthn'
+import { commitSecrets, statementMismatch } from './secrets-commitment'
 import { useSignPrompt, type SignRow } from './sign-prompt'
 import {
   configTurnsDevicesOff,
@@ -203,7 +206,12 @@ interface Held {
 }
 
 /** A nonce for `method`, and the passkey question that answers it. */
-async function prepare(call: Call, method: string, paramsHash: string): Promise<Held> {
+async function prepare(
+  call: Call,
+  method: string,
+  paramsHash: string,
+  secretsHash: string,
+): Promise<Held> {
   const res = await call<Record<string, unknown>>('devices.challenge', { method })
   const { nonce, expiresAt, gatewayId, deviceId, credentialId, rpId } = res ?? {}
   if (
@@ -214,10 +222,21 @@ async function prepare(call: Call, method: string, paramsHash: string): Promise<
   ) {
     throw new Error(t('webSign.failed'))
   }
+  const outdated = statementMismatch(res.statementVersion)
+  if (outdated)
+    throw new Error(t(outdated === 'app' ? 'webSign.appOutdated' : 'webSign.gatewayOutdated'))
   if (typeof credentialId !== 'string' || !credentialId || typeof rpId !== 'string' || !rpId) {
     throw new Error(t('webSign.notPasskey'))
   }
-  const statement = JSON.stringify({ gatewayId, deviceId, method, paramsHash, nonce, expiresAt })
+  const statement = JSON.stringify({
+    gatewayId,
+    deviceId,
+    method,
+    paramsHash,
+    secretsHash,
+    nonce,
+    expiresAt,
+  })
   return {
     statement,
     expiresAt,
@@ -258,7 +277,8 @@ export async function signWithPasskey(
   const secrets: Record<string, unknown> = {}
   for (const name of secretParamNames(method)) {
     if (!Object.hasOwn(body, name)) continue
-    secrets[name] = body[name]
+    // Left `undefined` is not given, as JSON would have dropped it.
+    if (body[name] !== undefined) secrets[name] = body[name]
     delete body[name]
   }
   // What the request does, in words. An approval names its terms by a
@@ -291,6 +311,8 @@ export async function signWithPasskey(
   // Checked again: the first check was before the terms were read.
   if (useSignPrompt.getState().prompt) throw new Error(t('webSign.busy'))
   const paramsHash = hex(await sha256(signedText))
+  // One salt for this request, whichever nonce ends up signing it.
+  const { secretsHash, secretsSalt } = await commitSecrets(secrets)
 
   return new Promise((resolve, reject) => {
     let held: Held | null = null
@@ -307,7 +329,7 @@ export async function signWithPasskey(
     }
     /** Fetch a nonce; the one held stays usable until the new one lands. */
     const load = () => {
-      prepare(call, method, paramsHash).then(
+      prepare(call, method, paramsHash, secretsHash).then(
         (next) => {
           if (closed) return
           held = next
@@ -357,6 +379,7 @@ export async function signWithPasskey(
                 authenticatorData: b64url(answer.authenticatorData),
                 clientDataJSON: b64url(answer.clientDataJSON),
                 ...(Object.keys(secrets).length ? { secrets } : {}),
+                secretsSalt,
               },
             }),
           )

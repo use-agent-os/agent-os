@@ -151,6 +151,11 @@ export const webTrading = defineNamespace('webTrading', {
   autoKindTrigger: 'Price trigger',
   autoKindBracket: 'Bracket (take profit + stop loss)',
   autoNetwork: 'Network',
+  autoPayWith: 'Pay with',
+  autoSellFor: 'Sell for',
+  autoQuoteNone: 'Not chosen',
+  autoQuoteUnnamed:
+    'The request names no token here: the gateway uses the network’s USDC, and refuses on a network that has none. The signing sheet will say it is not named.',
   autoPosition: 'Position',
   autoPrice: 'Price',
   autoPriceHint: 'Dollars (3800), or a move from the price now (-10%, +15%).',

@@ -48,12 +48,67 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   unchanged.
 
 ### Fixed
+- **A paired browser's unsigned chat message is no longer a turn you started
+  yourself.** With `[auth.devices] mode = "required"`, a browser's passkey
+  session signs every write, spend and reconfiguration, but a plain
+  `chat.send` / `sessions.send` from it ran as the owner's own console turn:
+  a setup change the agent proposed applied at once, Auto's judge read the
+  message as your request, and the agent could set up script, elevated or
+  delegating scheduled jobs and start an owner-rooted chain. Such a turn now carries
+  no operator origin and records the browser session as who asked, for itself
+  and for the work it starts: the proposal waits for a signed approval and a
+  command the mode asks about waits for a signed answer. The same holds for a
+  goal the browser sets or resumes (`goal.command`), also on a session where
+  you are chatting at that moment; a goal it set keeps that standing when you
+  resume it (set it again to run it as yours). Its message no longer steers a
+  turn of yours (from any surface, a goal or wake included), whether it was
+  sent while that turn ran or left waiting for the next turn: it runs
+  afterwards as its own turn. It still steers turns of the same standing, the
+  unsigned turns of any paired browser's session. `chat.inject` is now a
+  signed request for a browser.
+  The turn still runs at `[permissions] mode`, so under Auto or Bypass the
+  commands that mode allows still run without asking; set `mode = "ask"` when
+  you use the console from a browser elsewhere (capping these turns is
+  tracked in #4255; text written unsigned that later turns read, in #4256).
+  A signed send, a desktop app or CLI paired with its own key, and the
+  console on this machine are unchanged, except that a console tab that was
+  never unlocked (`agentos console --unlock`) no longer steers a turn of
+  other standing either: its message waits and runs after it.
+  See [Signed requests](docs/remote-access.md#signed-requests).
 - **A long shell command no longer stalls the gateway while Auto decides
   whether to ask.** The check for SQL that removes data was one pattern tried
   again from every character of the command: about a second for an 8,000
   character command and many seconds for a longer one, on the event loop. It
   is two searches a line now, and a command over 16,000 characters is asked
   about without being read.
+- **A signed request's passwords and keys are bound to its signature.** The
+  vault password, private keys and environment value sent beside a signed
+  request (`signed.secrets`) were not covered by the signature, so whatever
+  relayed the request after you confirmed it could replace them. The signed
+  statement now carries `secretsHash`, a SHA-256 over those values and 32
+  random bytes the device draws for that request and sends beside the
+  statement (`signed.secretsSalt`); the gateway checks it and stores the salt
+  nowhere, so the audit row is still no way to test password guesses. Every
+  signed request carries it, so a secret can be neither swapped, added nor
+  dropped. The CLI, the web console and the desktop app sign it; a client
+  from before this change is refused with `device.signature_invalid` and a
+  message to update it. `devices.challenge` now names the statement form
+  (`statementVersion`), so a client newer than its gateway says to update
+  the gateway and signs nothing. The signing sheet and the Touch ID dialog
+  say a vault password or environment value is bound to the signature
+  (they said it was not part of what is signed).
+- **A signed trading request names the paying wallet in the parameter the
+  gateway reads.** A send, bridge, revoke, deposit, recurring buy, trigger
+  or bracket that a paired browser signed was accepted with a `wallets` key
+  and no `wallet`, although those methods read only `wallet`: the gateway
+  then picked the primary wallet itself. Now `wallets` is refused on every
+  trading write but a swap, a swap's `wallets` must be a list of addresses
+  or `"all"` (and not sent beside `wallet`), a signed `trading.unwrap` names
+  its wallet by address, two spellings of one term (`chainId` and `chain`,
+  `toChainId` and `toChain`, `to` and `recipients`, `token` and
+  `target`/`poolId`) are refused, a swap names each wallet once, and a
+  bridge carries no `to`. What the web
+  console signs is unchanged (#4248).
 
 ## [2026.12.5] - 2026-12-05
 

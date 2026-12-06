@@ -33,6 +33,12 @@ export interface DeviceSignRequest {
   method: string
   /** The exact JSON text of the params, without passwords or keys. */
   paramsText: string
+  /**
+   * The commitment to the passwords and keys sent beside the params, under a
+   * salt the renderer drew (`secrets-commitment`): hex SHA-256, over an
+   * empty block when there are none. Main never sees the secrets themselves.
+   */
+  secretsHash: string
   nonce: string
   expiresAt: number
   /** For an approval: the text its `approvalDigest` hashes (`approval.canonical`). */
