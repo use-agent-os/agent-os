@@ -597,18 +597,30 @@ async def _evict(root: Path, *, cap: int) -> None:
     excess = len(infos) - cap + 1
     if excess <= 0:
         return
-    merged_by_repo: dict[str, set[str]] = {}
+    # One repository's git config the gateway cannot run git under skips only
+    # that repository's worktrees (kept, as if dirty), not every spawn at the cap.
+    merged_by_repo: dict[str, set[str] | None] = {}
     ranked: list[tuple[int, float, WorktreeInfo]] = []
     for info in infos:
         if info.repo_root not in merged_by_repo:
-            merged_by_repo[info.repo_root] = await _merged_branches(info.repo_root)
-        merged = info.branch in merged_by_repo[info.repo_root]
-        ranked.append((0 if merged else 1, info.created_at, info))
+            try:
+                merged_by_repo[info.repo_root] = await _merged_branches(info.repo_root)
+            except WorktreeGitConfigError as exc:
+                log.warning("acp.worktree.evict_skipped", repo=info.repo_root, error=str(exc))
+                merged_by_repo[info.repo_root] = None
+        merged_set = merged_by_repo[info.repo_root]
+        if merged_set is None:
+            continue
+        ranked.append((0 if info.branch in merged_set else 1, info.created_at, info))
     ranked.sort(key=lambda item: (item[0], item[1]))
     for _rank, _created, info in ranked:
         if excess <= 0:
             break
-        if Path(info.path).exists() and await is_dirty(info.path):
+        try:
+            if Path(info.path).exists() and await is_dirty(info.path):
+                continue
+        except WorktreeGitConfigError as exc:
+            log.warning("acp.worktree.evict_skipped", path=info.path, error=str(exc))
             continue
         try:
             await remove_worktree(info, force=False)

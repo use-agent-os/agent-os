@@ -388,6 +388,27 @@ async def test_unreadable_git_config_runs_no_git(repo: Path, tmp_path: Path) -> 
     assert report is not None and "notice" not in report
 
 
+async def test_one_repositorys_unsafe_git_config_does_not_block_eviction_elsewhere(
+    repo: Path, tmp_path: Path
+) -> None:
+    """At the global cap, a repository the gateway cannot run git under is skipped."""
+    other = tmp_path / "other"
+    other.mkdir()
+    _git(other, "init", "-q", "-b", "main")
+    (other / "b.txt").write_text("b\n")
+    _git(other, "add", "b.txt")
+    _git(other, "commit", "-q", "-m", "init")
+    root = worktrees_root(tmp_path / "state")
+    await create_worktree(repo, name="acp-a", root=root)
+    kept = await create_worktree(other, name="acp-b", root=root)
+    config = repo / ".git" / "config"
+    config.write_text(config.read_text() + '[filter "a=b"]\n\tsmudge = cat\n')
+
+    await create_worktree(other, name="acp-c", root=root, cap=2)
+    assert {w.name for w in list_worktrees(root)} == {"acp-a", "acp-c"}
+    assert not Path(kept.path).exists()
+
+
 # ── Guards of the main-checkout resolver, one test each ──────────────────────
 
 
