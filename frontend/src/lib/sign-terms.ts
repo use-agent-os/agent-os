@@ -1178,10 +1178,10 @@ function describePrompt(method: string, params: Row, canonical: Row | null): Des
   const length = c.commandChars as number
   // A command the gateway cut names its whole length and hash, and carries
   // its end; one it did not cut is as long as it says and carries no end.
-  const ending = c.commandEnd === undefined ? null : c.commandEnd
+  const ending = Object.hasOwn(c, 'commandEnd') ? c.commandEnd : undefined
   if (length < command.length || (length > 0 && !HEX_64.test(c.commandDigest as string)))
     return { ok: false, reason: 'mismatch' }
-  if (length === command.length ? ending !== null : typeof ending !== 'string' || !ending)
+  if (length === command.length ? ending !== undefined : typeof ending !== 'string' || !ending)
     return { ok: false, reason: 'mismatch' }
   const end = Array.from(typeof ending === 'string' ? ending : '')
   if (end.length > COMMAND_END_SHOWN || command.length + end.length > length)
