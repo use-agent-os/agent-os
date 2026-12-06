@@ -651,6 +651,42 @@ def test_two_spellings_of_one_term_are_refused(method: str, params: dict[str, An
     assert err.value.code == "trading.signed_params_ambiguous"
 
 
+@pytest.mark.parametrize(
+    ("method", "params"),
+    [
+        # The handler reads chainId whenever the key is there, even empty.
+        ("trading.send", {"chainId": None, "chain": 8453, "token": USDC, "to": OTHER}),
+        ("trading.send", {"chainId": "", "chain": 8453, "token": USDC, "to": OTHER}),
+        ("trading.bridge.create", {"chainId": 8453, "toChainId": None, "toChain": 46630,
+                                   "token": USDC}),
+    ],
+)  # fmt: skip
+def test_an_empty_spelling_beside_the_other_is_refused(method: str, params: dict[str, Any]) -> None:
+    with pytest.raises(SignedRequestError) as err:
+        check_unambiguous(method, {**params, "wallet": WALLET})
+    assert err.value.code == "trading.signed_params_ambiguous"
+
+
+@pytest.mark.parametrize("wallets", [[WALLET, WALLET], [WALLET, WALLET.upper().replace("X", "x")]])
+def test_a_signed_swap_names_each_wallet_once(wallets: list[str]) -> None:
+    # The engine sells once per wallet; the sheet would count the repeat.
+    with pytest.raises(SignedRequestError) as err:
+        check_unambiguous("trading.swap", {"tokenIn": USDC, "tokenOut": WETH, "wallets": wallets})
+    assert err.value.code == "trading.signed_params_ambiguous"
+
+
+def test_an_address_is_the_whole_value() -> None:
+    for name, value in (
+        ("wallet", WALLET + "\n"),
+        ("token", USDC + "\n"),
+        ("wallet", WALLET + " "),
+    ):
+        with pytest.raises(SignedRequestError) as err:
+            check_unambiguous("trading.send", {"wallet": WALLET, "token": USDC, "to": OTHER,
+                                               name: value})  # fmt: skip
+        assert err.value.code == "trading.signed_params_ambiguous"
+
+
 def test_a_signed_deposit_names_its_pool_by_address_under_any_spelling() -> None:
     for name in ("target", "poolId"):
         with pytest.raises(SignedRequestError) as err:

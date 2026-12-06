@@ -504,7 +504,8 @@ class _Spelled:
     refused), ``"wallets"`` (``params.wallets`` as a list of addresses or
     ``"all"``, or ``params.wallet`` as one address, never both: the handler
     reads ``wallets`` first). ``one_of``: spellings of which the handler reads
-    only the first one present, so at most one may be sent. ``unread``:
+    only the first one present, so at most one may be sent (for a chain, a
+    key counts as sent when it is there at all). ``unread``:
     params the handler ignores that a person would read as a term.
     """
 
@@ -516,6 +517,10 @@ class _Spelled:
 
 #: Every handler reads ``chainId`` before ``chain``.
 _CHAIN = ("chainId", "chain")
+_TO_CHAIN = ("toChainId", "toChain")
+#: Spellings the handler reads whenever the first key is there, even as null
+#: or "": both keys present is refused, not only both filled in.
+_READ_WHEN_PRESENT = (_CHAIN, _TO_CHAIN)
 
 #: Per trading write a browser signs. In a signed request each token,
 #: counterparty and spending wallet must be an address, named in the param the
@@ -530,7 +535,7 @@ _ADDRESS_PARAMS: dict[str, _Spelled] = {
     "trading.send": _Spelled(("token", "to"), one_of=(_CHAIN, ("recipients", "to"))),
     # A bridge lands in the same wallet on the other chain: there is no ``to``.
     "trading.bridge.create": _Spelled(
-        ("token",), one_of=(_CHAIN, ("toChainId", "toChain")), unread=("to", "recipients")
+        ("token",), one_of=(_CHAIN, _TO_CHAIN), unread=("to", "recipients")
     ),
     "trading.dca.create": _Spelled(("token", "quote"), one_of=(_CHAIN,)),
     "trading.trigger.create": _Spelled(("token", "quote"), one_of=(_CHAIN,)),
@@ -549,7 +554,7 @@ def _ambiguous(message: str) -> SignedRequestError:
 
 
 def _is_address(value: Any) -> bool:
-    return isinstance(value, str) and _ADDRESS.match(value) is not None
+    return isinstance(value, str) and _ADDRESS.fullmatch(value) is not None
 
 
 def check_unambiguous(method: str, params: dict[str, Any]) -> None:
@@ -564,7 +569,10 @@ def check_unambiguous(method: str, params: dict[str, Any]) -> None:
     if rule is None:
         return
     for names in rule.one_of:
-        sent = [name for name in names if params.get(name) not in (None, "")]
+        if names in _READ_WHEN_PRESENT:
+            sent = [name for name in names if name in params]
+        else:
+            sent = [name for name in names if params.get(name) not in (None, "")]
         if len(sent) > 1:
             raise _ambiguous(
                 f"Send one of params.{' or params.'.join(sent)} in a signed request:"
@@ -596,6 +604,9 @@ def check_unambiguous(method: str, params: dict[str, Any]) -> None:
             raise _ambiguous(
                 'params.wallets must be a list of wallet addresses or "all" in a signed request.'
             )
+        # The engine sells once per wallet; a repeat would be counted twice on the sheet.
+        if isinstance(wallets, list) and len({w.lower() for w in wallets}) != len(wallets):
+            raise _ambiguous("params.wallets must name each wallet once in a signed request.")
     else:
         if "wallets" in params:
             raise _ambiguous(

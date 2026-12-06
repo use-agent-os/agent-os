@@ -63,7 +63,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   or `"all"` (and not sent beside `wallet`), a signed `trading.unwrap` names
   its wallet by address, two spellings of one term (`chainId` and `chain`,
   `toChainId` and `toChain`, `to` and `recipients`, `token` and
-  `target`/`poolId`) are refused, and a bridge carries no `to`. What the web
+  `target`/`poolId`) are refused, a swap names each wallet once, and a
+  bridge carries no `to`. What the web
   console signs is unchanged (#4248).
 
 ## [2026.12.5] - 2026-12-05
