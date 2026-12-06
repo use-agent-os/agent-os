@@ -260,6 +260,8 @@ async def release_retry(mgr: Any, plan: RetryPlan) -> None:
     )
     if left is not None:
         await _stop_attempt(mgr, left, event="subagent.retry.stopped_released")
+    # Its harness may run in the worktree again (a retry suspended it).
+    _resume_attempt(plan)
 
 
 #: Deliveries of held completions still running (a strong reference each).
@@ -285,6 +287,45 @@ async def _run_held(step: Any, previous_key: str) -> None:
         await step()
     except Exception:  # noqa: BLE001 - logged; nothing else waits on it
         log.warning("subagent.retry.held_completion_failed", previous=previous_key, exc_info=True)
+
+
+async def suspend_attempt(mgr: Any, plan: RetryPlan) -> None:
+    """Before a harness retry starts in the previous attempt's worktree: stop that one.
+
+    Its running turn is stopped and its harness process closed, and it
+    refuses turns until the retry's outcome (``AcpSessionManager.suspend``):
+    a started retry closes it for good (:func:`finish_retry`), a failed one
+    lets it take turns again (:func:`release_retry`). Raises when the
+    harness could not be stopped: the retry does not start next to it.
+    """
+    if plan.worktree is None:
+        return
+    await _stop_attempt(mgr, plan.previous_key, event="subagent.retry.stopped_before_spawn")
+    from agentos.acp.manager import get_acp_manager
+
+    manager = get_acp_manager()
+    if manager is None:
+        return
+    try:
+        await manager.suspend(plan.previous_key, reason=SUPERSEDED_CLOSE_REASON)
+    except Exception as exc:
+        log.warning("subagent.retry.suspend_failed", previous=plan.previous_key, exc_info=True)
+        raise ToolError(
+            f"{plan.previous_key} could not be stopped before its retry starts in the "
+            "same worktree; try again"
+        ) from exc
+    log.info("subagent.retry.suspended_previous", previous=plan.previous_key)
+
+
+def _resume_attempt(plan: RetryPlan) -> None:
+    if plan.worktree is None:
+        return
+    from agentos.acp.manager import get_acp_manager
+
+    manager = get_acp_manager()
+    resume = getattr(manager, "resume", None) if manager is not None else None
+    if callable(resume):
+        resume(plan.previous_key)
 
 
 async def _stop_attempt(mgr: Any, session_key: str, *, event: str) -> None:

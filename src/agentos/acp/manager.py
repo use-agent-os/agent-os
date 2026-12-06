@@ -111,6 +111,8 @@ class _SessionState:
     last_stop_reason: str | None = None
     last_error: str | None = None
     closed: bool = False
+    #: Refusing turns, harness stopped, but not closed (:meth:`suspend`).
+    suspended: bool = False
     #: A ``oneshot`` session between turns: no process, resumable.
     idle: bool = False
     holds_slot: bool = False
@@ -763,6 +765,7 @@ class AcpSessionManager:
             and s.in_use == 0
             and not s.lock.locked()
             and not s.holds_slot
+            and not s.suspended
         ]
         overflow = len(idle) - _MAX_IDLE_STATES
         if overflow <= 0:
@@ -888,7 +891,7 @@ class AcpSessionManager:
         state = self._state_for(session_key)
         epoch = state.epoch
         async with state.lock:
-            if state.closed or state.epoch != epoch:
+            if state.closed or state.suspended or state.epoch != epoch:
                 raise AcpSessionClosedError(f"ACP session {session_key} was closed")
             if spec is None:
                 spec = await self._spec_from_row(session_key)
@@ -1237,6 +1240,39 @@ class AcpSessionManager:
         self._forget_permissions(session_key)
         return had_handle
 
+    async def suspend(self, session_key: str, *, reason: str) -> bool:
+        """Stop the session's turn and harness, and refuse turns until :meth:`resume`.
+
+        Unlike :meth:`close`, nothing is written as closed: the row stays
+        open and resumable, so :meth:`resume` (or a restart) restores it. A
+        retry suspends the attempt it replaces before its own harness starts
+        in the same worktree. Returns whether a harness process was running.
+        """
+        state = self._state_for(session_key)
+        state.suspended = True
+        state.epoch += 1
+        had_handle = state.handle is not None
+        turn = state.active_turn
+        if turn is not None:
+            await self._cancel_turn(state, turn, reason=reason)
+        try:
+            async with asyncio.timeout(_CLOSE_GRACE_S + self._cancel_grace_s):
+                async with state.lock:
+                    await self._close_handle(state, discard=False, reason=reason)
+        except TimeoutError:
+            log.warning("acp.manager.suspend_lock_timeout", session_key=session_key)
+            await self._close_handle(state, discard=False, reason=reason)
+        if had_handle and not state.closed:
+            state.idle = True
+            await self.update_origin(session_key, idle=True)
+        return had_handle
+
+    def resume(self, session_key: str) -> None:
+        """Take turns again after :meth:`suspend` (its harness starts on the next one)."""
+        state = self._states.get(session_key)
+        if state is not None:
+            state.suspended = False
+
     async def _close_lifecycle(self, session_key: str) -> None:
         """Record on the session row that it takes no further message (best effort)."""
         set_lifecycle = getattr(self._session_manager, "set_lifecycle", None)
@@ -1255,7 +1291,7 @@ class AcpSessionManager:
         state = self._state_for(session_key)
         if state.handle is not None and state.handle.status not in ("closed", "unhealthy"):
             return state.handle
-        if state.closed:
+        if state.closed or state.suspended:
             raise AcpSessionClosedError(f"ACP session {session_key} was closed")
         async with state.lock:
             spec = await self._spec_from_row(session_key)

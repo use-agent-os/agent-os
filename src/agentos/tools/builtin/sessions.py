@@ -1273,6 +1273,8 @@ async def _spawn_retry(
                 raise ToolError(
                     "retry_of runs in the previous attempt's managed worktree: drop cwd"
                 )
+            # The previous harness stops before the retry's starts in that worktree.
+            await spawn_retry.suspend_attempt(mgr, plan)
             previous_cwd = previous.get("cwd")
             schema = (
                 output_schema

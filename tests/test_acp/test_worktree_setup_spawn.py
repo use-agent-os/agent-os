@@ -5,6 +5,7 @@ spawning call and runs in the worktree before the harness starts."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import dataclasses
 import json
@@ -14,6 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from acp_s_fakes import FakeRuntime, Script, text_script
 from acp_s_harness import PARENT_KEY, acp_rig
 
 from agentos.acp.manager import AcpSessionClosedError
@@ -322,6 +324,107 @@ async def test_a_replaced_attempt_whose_close_fails_is_closed_on_its_row(
         with pytest.raises(AcpSessionClosedError):
             await rig.manager.run_turn(first["session_key"], "one more thing")
         assert await rig.sessions.is_open(retried["session_key"])
+
+
+def _first_turn_blocks() -> FakeRuntime:
+    calls = iter(range(1_000_000))
+    return FakeRuntime(lambda _text: Script(block=True) if next(calls) == 0 else text_script())
+
+
+async def _completions_of(rig, child: str) -> list[dict]:
+    entries = await rig.sessions.read_transcript(PARENT_KEY, limit=200)
+    out = []
+    for entry in entries:
+        content = entry.get("content") or ""
+        if entry.get("role") == "system" and "subagent_completion" in content:
+            payload = json.loads(content)
+            if payload.get("child_session_key") == child:
+                out.append(payload)
+    return out
+
+
+async def test_the_replaced_harness_stops_before_the_retrys_starts_in_its_worktree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentos.tools.builtin import spawn_retry
+
+    async with acp_rig(tmp_path, _first_turn_blocks()) as rig:
+        _make_repo(rig.workspace, setup=None)
+        first = await _spawn()
+        first_key = first["session_key"]
+        await rig.runtime.turn_started.wait()
+        old_handle = rig.runtime.handles[-1]
+        seen: dict = {}
+        ensure = rig.runtime.ensure_session
+
+        async def _ensure(spec, *, session_key: str):
+            if session_key != first_key and not seen:
+                # The retry's harness is about to start in the shared worktree.
+                seen["old_turn_active"] = rig.manager.is_turn_active(first_key)
+                seen["old_process"] = old_handle.status
+                try:
+                    await rig.manager.run_turn(first_key, "sneak in")
+                except AcpSessionClosedError:
+                    seen["old_refuses"] = True
+            return await ensure(spec, session_key=session_key)
+
+        rig.runtime.ensure_session = _ensure
+        finish = spawn_retry.finish_retry
+
+        async def _late_finish(*args, **kwargs):
+            # The retry's harness comes up before its spawn returns.
+            for _ in range(500):
+                if seen:
+                    break
+                await asyncio.sleep(0.01)
+            await finish(*args, **kwargs)
+
+        monkeypatch.setattr(spawn_retry, "finish_retry", _late_finish)
+        retried = json.loads(await sessions_tool.sessions_spawn(retry_of=first_key))
+        await rig.task_runtime.wait(retried["task_id"], timeout=10)
+
+        assert seen == {"old_turn_active": False, "old_process": "closed", "old_refuses": True}
+        assert not await rig.sessions.is_open(first_key)
+        assert await _completions_of(rig, first_key) == []
+
+
+async def test_a_failed_harness_retry_leaves_the_stopped_attempt_open_and_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentos.tools.builtin import spawn_retry
+
+    async with acp_rig(tmp_path, _first_turn_blocks()) as rig:
+        _make_repo(rig.workspace, setup=None)
+        first = await _spawn()
+        first_key = first["session_key"]
+        await rig.runtime.turn_started.wait()
+
+        async def _broken(*_args, **_kwargs):
+            raise ToolError("harness unavailable")
+
+        monkeypatch.setattr(rig.task_runtime, "enqueue", _broken)
+        with pytest.raises(ToolError, match="harness unavailable"):
+            await sessions_tool.sessions_spawn(retry_of=first_key)
+        monkeypatch.undo()
+        await rig.task_runtime.wait(first["task_id"], timeout=10)
+        while spawn_retry._deliveries:
+            await asyncio.gather(*spawn_retry._deliveries)
+
+        # Its turn was stopped before the retry's spawn; the spawn failed, so it
+        # is current and open again, takes turns, and its stop reached the parent once.
+        assert not rig.manager.is_turn_active(first_key)
+        assert await rig.sessions.is_open(first_key)
+        assert "closed_reason" not in (await rig.sessions.get_session(first_key)).origin
+        for _ in range(500):
+            if await _completions_of(rig, first_key):
+                break
+            await asyncio.sleep(0.01)
+        while spawn_retry._deliveries:
+            await asyncio.gather(*spawn_retry._deliveries)
+        (report,) = await _completions_of(rig, first_key)
+        assert report["outcome"] == "failed"
+        result = await rig.manager.run_turn(first_key, "carry on")
+        assert result.stop_reason == "end_turn"
 
 
 def _sandbox_on(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
