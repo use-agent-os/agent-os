@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from agentos.application.approval_events import approval_display_item
+from agentos.application.approval_events import approval_display_item, approval_terms
 from agentos.application.approval_queue import get_approval_queue
 from agentos.application.approval_rpc import (
     approval_forget_rpc_payload,
@@ -149,9 +149,39 @@ async def _handle_exec_approval_forget(params: dict | None, ctx: RpcContext) -> 
     return approval_forget_rpc_payload(cache, target)
 
 
+def require_signed_terms(params: dict | None, ctx: RpcContext) -> None:
+    """A signed answer must name the prompt's terms as they are now.
+
+    The signature of a paired browser covers the params, and the params
+    carry ``approvalDigest``: the digest of what was asked
+    (:func:`approval_terms`). An answer whose digest is not this prompt's was
+    signed for something else, or for nothing, and is refused before the
+    queue is touched. An answer that is not signed is not checked: it comes
+    from a connection the gateway trusts without a signature.
+    """
+    if ctx.signed is None:
+        return
+    if not isinstance(params, dict) or not isinstance(params.get("id"), str):
+        raise ValueError("params.id is required")
+    try:
+        entry = get_approval_queue().get(params["id"])
+    except KeyError as exc:
+        raise RpcHandlerError(
+            "approval.not_found", "This request is no longer waiting for an answer."
+        ) from exc
+    want = approval_terms(entry.approval_id, entry.namespace, entry.params)["digest"]
+    got = params.get("approvalDigest")
+    if entry.resolved or not isinstance(got, str) or got.strip().lower() != want:
+        raise RpcHandlerError(
+            "approval.terms_changed",
+            "What you signed is not what this request asks. Open it again and read it.",
+        )
+
+
 @_d.method("exec.approval.resolve")
 async def _handle_exec_approval_resolve(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     require_human(ctx, "Answering an approval")
+    require_signed_terms(params, ctx)
     return await run_idempotent(
         "exec.approval.resolve", params, lambda: _exec_approval_resolve(params)
     )
@@ -242,6 +272,7 @@ async def _handle_plugin_approval_wait_decision(
 @_d.method("plugin.approval.resolve")
 async def _handle_plugin_approval_resolve(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     require_human(ctx, "Answering an approval")
+    require_signed_terms(params, ctx)
     return await run_idempotent(
         "plugin.approval.resolve", params, lambda: _plugin_approval_resolve(params)
     )

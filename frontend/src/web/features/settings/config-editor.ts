@@ -2,6 +2,7 @@ import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-quer
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { create } from 'zustand'
 import { useRpc } from '@/app/providers'
+import { callWithSecret } from '@/lib/secret-write'
 import { configValueAt, type ConfigData } from '@/views/config/logic'
 import { SETTINGS_SNAPSHOT_QUERY_KEY } from '@/views/settings/snapshot'
 import { fieldErrors, isRevisionConflict, isWriteBlocked } from './config-errors'
@@ -173,7 +174,7 @@ export function useConfigEditor(): ConfigEditor {
     async (revision: string | null | undefined, patches: Record<string, unknown>) => {
       setState({ kind: 'saving' })
       try {
-        const result = await rpc.call<SaveResult>('config.patch', {
+        const result = await callWithSecret<SaveResult>(rpc, 'config.patch', {
           patches,
           ...(revision ? { expectedRevision: revision } : {}),
         })

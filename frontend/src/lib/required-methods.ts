@@ -26,6 +26,7 @@ export const REQUIRED_METHODS: readonly string[] = [
   'agents.delete',
   'agents.list',
   'agents.update',
+  'approval.list',
   'artifacts.download',
   'auth.status',
   'auth.xai.login.poll',

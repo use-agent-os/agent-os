@@ -25,6 +25,38 @@ export const SECRET_PARAM_NAMES = [
   'keystorePassword',
 ] as const
 
+/**
+ * Per method: top-level params that are a secret in that method alone
+ * (`signed_requests.METHOD_SECRET_PARAMS`). The value of an environment
+ * variable is an API key or a password as often as not.
+ */
+export const METHOD_SECRET_PARAM_NAMES: Readonly<Record<string, readonly string[]>> = {
+  'env.set': ['value'],
+}
+
+/** Every top-level param of `method` that is sent beside the signature, never inside it. */
+export function secretParamNames(method: string): readonly string[] {
+  const own = Object.hasOwn(METHOD_SECRET_PARAM_NAMES, method)
+    ? METHOD_SECRET_PARAM_NAMES[method]!
+    : []
+  return [...SECRET_PARAM_NAMES, ...own]
+}
+
+/**
+ * Answers to an approval prompt (a command an agent wants to run, a plugin's
+ * permissions). Signed on a paired browser, and like an approval they name
+ * the digest of what was asked (`approval_events.approval_terms`).
+ */
+const PROMPT_ANSWERS: ReadonlySet<string> = new Set([
+  'exec.approval.resolve',
+  'plugin.approval.resolve',
+])
+
+/** Whether `method` answers an approval prompt. */
+export function isPromptAnswer(method: string): boolean {
+  return PROMPT_ANSWERS.has(method)
+}
+
 type Approved = 'order' | 'mandate' | 'trigger' | 'bracket'
 
 /** Approvals: the params carry the digest of the terms being agreed to. */
@@ -45,7 +77,7 @@ const APPROVAL_ID: Readonly<Record<Approved, string>> = {
 
 /** Whether `method` approves terms held on the gateway, named by a digest. */
 export function isApproval(method: string): boolean {
-  return Object.hasOwn(APPROVALS, method)
+  return Object.hasOwn(APPROVALS, method) || PROMPT_ANSWERS.has(method)
 }
 
 /**
@@ -1783,6 +1815,43 @@ function describeOther(method: string, params: Row): SignTerms | null {
     case 'config.patch':
     case 'config.apply':
       return describeConfig(method, params)
+    case 'env.set':
+    case 'env.unset':
+    case 'env.import': {
+      // A variable is named as the gateway reads it (trimmed), and by a name
+      // that can be one: what follows it on the line is not the name's.
+      const name = typeof params.name === 'string' ? params.name.trim() : ''
+      if (!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(name)) return null
+      used.add('name')
+      if (method === 'env.set') {
+        terms = {
+          reason: `set the variable ${name} on your AgentOS gateway`,
+          lines: [
+            `Set the environment variable ${name} in your gateway's .env file.`,
+            'Its value, as you typed it, is sent with this request. It is not part of what is signed, and is not shown here.',
+            'Agents and tools on the gateway can use it from then on.',
+          ],
+        }
+      } else if (method === 'env.unset') {
+        terms = {
+          reason: `remove the variable ${name} from your AgentOS gateway`,
+          lines: [`Remove the environment variable ${name} from your gateway's .env file.`],
+        }
+      } else {
+        const source = typeof params.sourceId === 'string' ? params.sourceId.trim() : ''
+        if (!source || text(source, 80) !== source) return null
+        used.add('sourceId')
+        terms = {
+          reason: `copy the credential ${name} into your AgentOS gateway`,
+          lines: [
+            `Copy the credential ${name} into your gateway's .env file.`,
+            `From: ${source} (a place on the gateway's machine that already holds it)`,
+            'Agents and tools on the gateway can use it from then on.',
+          ],
+        }
+      }
+      break
+    }
     default:
       return null
   }
@@ -1812,6 +1881,133 @@ function names(approval: Approved, canonical: Row, id: unknown): boolean {
   return rows.length > 0 && rows.every((row) => row.group_id === id)
 }
 
+/**
+ * The most of a command shown whole on the sheet. A longer one is shown by
+ * its start and its end, with the count of what lies between: what a command
+ * does can sit in its last words, and padding must not push them off the
+ * sheet. Counted in characters as the gateway counts them (code points).
+ */
+const MAX_COMMAND_SHOWN = 1200
+const COMMAND_START_SHOWN = 800
+const COMMAND_END_SHOWN = 400
+const plural = (count: number, one: string, many: string): string =>
+  `${exactNumber(count)} ${count === 1 ? one : many}`
+const HEX_64 = /^[0-9a-f]{64}$/
+const ELEVATIONS: Readonly<Record<string, readonly string[]>> = {
+  elevatedMode: ['on', 'bypass', 'full'],
+  permissionMode: ['ask', 'auto', 'bypass'],
+}
+
+/**
+ * An answer to an approval prompt, from the prompt's canonical terms and the
+ * answer's own params. `mismatch` for terms that are not this prompt's or
+ * not of the shape the gateway writes; `unsupported` for an answer that
+ * carries what there are no words for.
+ */
+function describePrompt(method: string, params: Row, canonical: Row | null): DescribedRequest {
+  const plugin = method === 'plugin.approval.resolve'
+  const known = new Set(
+    plugin
+      ? ['id', 'approvalDigest', 'approved']
+      : ['id', 'approvalDigest', 'approved', 'allowAlways', 'rememberIntent', 'payload'].concat(
+          Object.keys(ELEVATIONS),
+        ),
+  )
+  if (Object.keys(params).some((key) => !known.has(key)))
+    return { ok: false, reason: 'unsupported' }
+  if (!canonical) return { ok: false, reason: 'mismatch' }
+  const c = canonical
+  const words = ['id', 'namespace', 'tool', 'command', 'commandDigest', 'agent', 'session']
+  if (
+    c.v !== 1 ||
+    c.kind !== 'prompt' ||
+    words.some((key) => typeof c[key] !== 'string') ||
+    typeof params.id !== 'string' ||
+    !params.id ||
+    c.id !== params.id ||
+    whole(c.commandChars) === null ||
+    whole(c.argsChars) === null ||
+    (c.commandChars as number) < 0 ||
+    (c.argsChars as number) < 0 ||
+    typeof c.argsDigest !== 'string' ||
+    !HEX_64.test(c.argsDigest) ||
+    (c.namespace === 'plugin') !== plugin
+  )
+    return { ok: false, reason: 'mismatch' }
+  // Characters as the gateway counts them: code points, not UTF-16 units.
+  const command = Array.from(c.command as string)
+  const length = c.commandChars as number
+  // A command the gateway cut names its whole length and hash, and carries
+  // its end; one it did not cut is as long as it says and carries no end.
+  const ending = Object.hasOwn(c, 'commandEnd') ? c.commandEnd : undefined
+  if (length < command.length || (length > 0 && !HEX_64.test(c.commandDigest as string)))
+    return { ok: false, reason: 'mismatch' }
+  if (length === command.length ? ending !== undefined : typeof ending !== 'string' || !ending)
+    return { ok: false, reason: 'mismatch' }
+  const end = Array.from(typeof ending === 'string' ? ending : '')
+  // The kept start and the kept end overlap in a command just over the
+  // gateway's cut; what is shown (the first 800 and that end) never does.
+  if (end.length > COMMAND_END_SHOWN) return { ok: false, reason: 'mismatch' }
+  if (typeof params.approved !== 'boolean') return { ok: false, reason: 'unsupported' }
+  for (const flag of ['allowAlways', 'rememberIntent'])
+    if (params[flag] !== undefined && typeof params[flag] !== 'boolean')
+      return { ok: false, reason: 'unsupported' }
+
+  const yes = params.approved
+  const tool = remark(c.tool, 80)
+  const lines = [
+    `${yes ? 'ALLOW' : 'DENY'} what an agent asked to do on your AgentOS gateway.`,
+    `Request: ${remark(c.id, 80)} (${remark(c.namespace, 40)})`,
+  ]
+  if (tool) lines.push(`${plugin ? 'Plugin' : 'Tool'}: ${tool}`)
+  const rest = 'this signature covers all of it, and the approval card shows it'
+  if (command.length) {
+    if (length <= MAX_COMMAND_SHOWN) lines.push(`Command: ${ascii(command.join(''))}`)
+    else {
+      // Its two ends. Of a command the page holds whole, the end is its own
+      // last characters; of one the gateway cut, the end the gateway kept.
+      const start = command.slice(0, COMMAND_START_SHOWN)
+      const last = end.length ? end : command.slice(-COMMAND_END_SHOWN)
+      lines.push(
+        `Command: ${exactNumber(length)} characters, too long to show whole; ${rest}.`,
+        `It starts: ${ascii(start.join(''))}`,
+        `(${plural(length - start.length - last.length, 'character is', 'characters are')} left out here)`,
+        `It ends: ${ascii(last.join(''))}`,
+      )
+    }
+    lines.push(`With it: the request's other details (where it runs, its options); ${rest}.`)
+  } else {
+    lines.push(
+      `What it asks: ${exactNumber(c.argsChars as number)} characters of details, not shown here; ${rest}.`,
+    )
+  }
+  const agent = remark(c.agent, 80)
+  const session = remark(c.session, 120)
+  if (agent || session)
+    lines.push(`Asked by: ${agent || 'an agent'}${session ? `, in session ${session}` : ''}`)
+  if (params.allowAlways === true)
+    lines.push('Also: ALWAYS allow requests like this one, without asking again.')
+  if (params.rememberIntent === true) lines.push('Also: remember this answer for the same request.')
+  for (const [field, values] of Object.entries(ELEVATIONS)) {
+    const value = params[field]
+    if (value === undefined || value === null) continue
+    if (typeof value !== 'string' || !values.includes(value))
+      return { ok: false, reason: 'unsupported' }
+    lines.push(
+      `Also: switch the session's permission mode (${field} = "${value}"). In auto, bypass or full, later commands run WITHOUT asking you.`,
+    )
+  }
+  if (params.payload !== undefined && params.payload !== null) {
+    if (!isRow(params.payload)) return { ok: false, reason: 'unsupported' }
+    lines.push('With the answers you entered in its form (shown below, value by value).')
+  }
+  return {
+    ok: true,
+    reason: `${yes ? 'allow' : 'deny'} ${tool ? `"${tool}"` : 'a request'} asked by an agent, shown before this`,
+    lines,
+  }
+}
+
 /** Why a request is not described, and so not signed. */
 export type TermsRefusal = 'invalid' | 'mismatch' | 'unsupported'
 
@@ -1837,9 +2033,10 @@ export function describeRequest(
   canonical: Record<string, unknown> | null,
 ): DescribedRequest {
   cut = false
-  for (const name of SECRET_PARAM_NAMES) {
+  for (const name of secretParamNames(method)) {
     if (Object.hasOwn(params, name)) return { ok: false, reason: 'invalid' }
   }
+  if (PROMPT_ANSWERS.has(method)) return describePrompt(method, params, canonical)
   // YAML text is one long string to whoever reads the sheet, and what it
   // turns off is not said: the gateway takes no signed YAML, so none is
   // signed. A console reads the text first (`config.parse`).
