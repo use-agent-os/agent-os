@@ -74,6 +74,8 @@ PROCESS_OWNER = uuid.uuid4().hex
 RETENTION_S = 7 * 24 * 60 * 60
 #: How often the worker prunes.
 PRUNE_INTERVAL_S = 60 * 60
+#: Most pages of due rows one worker pass reads (each page moves at least one row).
+_MAX_ROUNDS_PER_PASS = 200
 #: Why a row the worker gave up on was dropped.
 DELIVERY_TIMEOUT_REASON = "delivery_timeout"
 
@@ -253,7 +255,13 @@ class DurableOutbox:
         )
 
     async def recover(self) -> int:
-        """Take back rows a previous process was still holding; how many."""
+        """Take back rows a previous process was still holding; how many.
+
+        Every hold not this process's own is treated as a dead process's. That
+        is only true while one gateway process uses the database, which the
+        gateway's pid lock guarantees; two live processes on one database
+        would each take the other's rows back and send them twice.
+        """
 
         released = await self._storage.release_turn_delivery_leases(
             self._kind, self._owner, self._clock()
@@ -483,7 +491,7 @@ class DurableOutbox:
         since = row.get("staged_at") or row.get("created_at") or now
         return now - int(since) >= self._max_pending_age_ms
 
-    async def _give_up(self, row: dict[str, Any], *, attempts: int, error: str | None) -> None:
+    async def _give_up(self, row: dict[str, Any], *, attempts: int, error: str | None) -> bool:
         delivery_id = row["delivery_id"]
         log.warning(
             "turn_outbox.dropped_after_retries",
@@ -500,33 +508,46 @@ class DurableOutbox:
         }
         if error:
             fields["last_error"] = error[:500]
+        # Only as the row was read: a sender that took it since then decides.
         dropped = await self._storage.update_turn_delivery(
-            delivery_id, kind=self._kind, expected_state=PENDING, **fields
+            delivery_id,
+            kind=self._kind,
+            expected_state=PENDING,
+            expected_next_attempt_at=int(row.get("next_attempt_at") or 0),
+            lease_owner=None,
+            **fields,
         )
         if dropped and self._on_dropped is not None:
             try:
                 await self._on_dropped(row, DELIVERY_TIMEOUT_REASON)
             except Exception:  # noqa: BLE001 - a listener never blocks the outbox
                 log.warning("turn_outbox.drop_listener_failed", kind=self._kind, exc_info=True)
+        return dropped
 
     async def expire(self, row: dict[str, Any]) -> bool:
-        """Drop *row* when it is past the age limit; ``True`` if it was."""
+        """Drop *row* (from :meth:`due`) when it is past the age limit; ``True`` if it was.
+
+        A row another sender took since it was read is left to that sender.
+        """
 
         if not self._too_old(row, self._clock()):
             return False
-        self._attempts.pop(row["delivery_id"], None)
-        await self._give_up(
+        dropped = await self._give_up(
             row,
             attempts=int(row.get("attempts") or 0),
             error=row.get("last_error") or "not delivered in time",
         )
-        return True
+        if dropped:
+            self._attempts.pop(row["delivery_id"], None)
+        return dropped
 
     async def due(self, limit: int = 50) -> list[dict[str, Any]]:
         """Pending rows that may be sent now, oldest first.
 
         A row someone is sending is not due until that hold lapses, so the
-        rows held never crowd the ones that can be sent out of the page.
+        rows held never crowd the ones that can be sent out of the page. A
+        destination's rows come due one at a time, in the order they were
+        recorded: a later row waits for the earlier one to be settled.
         :meth:`take` one before sending it.
         """
 
@@ -615,13 +636,32 @@ class OutboxWorker:
                 pass
 
     async def run_once(self) -> int:
-        """Hand every due row off once; return how many were handed off."""
+        """Hand every due row off once; return how many were handed off.
+
+        A destination's rows come due one at a time, so the pass reads the due
+        rows again for as long as it settled or handed off any: a backlog for
+        one destination goes out in one pass, in order, unless a row fails or
+        its outcome is still out.
+        """
 
         handed_off = 0
+        for _ in range(_MAX_ROUNDS_PER_PASS):
+            sent, moved = await self._round()
+            handed_off += sent
+            if not moved or self._stopping.is_set():
+                break
+        return handed_off
+
+    async def _round(self) -> tuple[int, bool]:
+        """One page of due rows: how many were handed off, and whether any row moved."""
+
+        handed_off = 0
+        moved = False
         for row in await self._outbox.due():
             if self._stopping.is_set():
                 break
             if await self._outbox.expire(row):
+                moved = True
                 continue
             if not await self._outbox.take(row):
                 continue  # settled, or taken by another sender, since the pass began
@@ -636,7 +676,8 @@ class OutboxWorker:
                 await self._outbox.release(delivery_id)
                 raise
             handed_off += 1
-        return handed_off
+            moved = True
+        return handed_off, moved
 
     async def _prune(self) -> None:
         try:

@@ -24,7 +24,7 @@ KEY = "agent:main:webchat:aaaa"
 
 
 class TaskQueueFullError(Exception):
-    """Named like the runtime's own error; the service matches it by name."""
+    """Named like the runtime's own error, and unrelated to it."""
 
 
 class _Sessions:
@@ -134,6 +134,31 @@ async def test_an_ended_session_is_refused(status: str) -> None:
 
 async def test_a_full_queue_is_refused_in_words_the_model_can_act_on() -> None:
     with pytest.raises(QueueFullError, match="task queue is full"):
+        await service.send(
+            sessions=_Sessions(),
+            runtime=_Runtime(error=QueueFullError("full")),
+            session_key=KEY,
+            message="hi",
+            authority=None,
+        )
+
+
+async def test_the_runtimes_own_full_queue_error_is_the_one_refused() -> None:
+    from agentos.gateway.task_runtime import TaskQueueFullError as RuntimeQueueFull
+
+    assert issubclass(RuntimeQueueFull, QueueFullError)
+    with pytest.raises(QueueFullError, match="Try again after queued work completes"):
+        await service.send(
+            sessions=_Sessions(),
+            runtime=_Runtime(error=RuntimeQueueFull(session_key=KEY, max_pending=1)),
+            session_key=KEY,
+            message="hi",
+            authority=None,
+        )
+
+
+async def test_an_error_that_only_shares_the_name_is_not_a_full_queue() -> None:
+    with pytest.raises(TaskQueueFullError):
         await service.send(
             sessions=_Sessions(),
             runtime=_Runtime(error=TaskQueueFullError("full")),

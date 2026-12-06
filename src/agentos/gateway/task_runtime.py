@@ -53,6 +53,7 @@ from agentos.session.terminal_reply import (
     is_context_payload_too_large,
     sanitize_agent_error,
 )
+from agentos.session_messaging.errors import QueueFullError
 from agentos.tools.authority import (
     API_REQUESTER,
     AUTHORITY_METADATA_KEY,
@@ -455,8 +456,12 @@ class TaskRuntimeNotAdmittingError(RuntimeError):
         super().__init__("the gateway is restarting and is not accepting new turns")
 
 
-class TaskQueueFullError(RuntimeError):
-    """Raised when a session's waiting queue reaches its configured limit."""
+class TaskQueueFullError(RuntimeError, QueueFullError):
+    """Raised when a session's waiting queue reaches its configured limit.
+
+    Also a ``session_messaging`` :class:`QueueFullError`, so a sender that
+    only knows that package recognises a full queue by type.
+    """
 
     def __init__(self, *, session_key: str, max_pending: int) -> None:
         super().__init__(

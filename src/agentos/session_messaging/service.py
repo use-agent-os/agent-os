@@ -130,11 +130,9 @@ async def send(
             source_tool=source_tool,
             authority=authority,
         )
-    except Exception as exc:
-        if type(exc).__name__ == "TaskQueueFullError":
-            raise QueueFullError(
-                f"Session '{session_key}' task queue is full. "
-                "Try again after queued work completes."
-            ) from exc
-        raise
+    except QueueFullError as exc:
+        # The runtime's own error for this derives from QueueFullError.
+        raise QueueFullError(
+            f"Session '{session_key}' task queue is full. Try again after queued work completes."
+        ) from exc
     return SendResult(status="queued", session_key=session_key, task_id=handle.task_id)

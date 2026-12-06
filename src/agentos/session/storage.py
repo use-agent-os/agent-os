@@ -2316,12 +2316,24 @@ class SessionStorage:
     async def list_due_turn_deliveries(
         self, kind: str, now_ms: int, limit: int = 50
     ) -> list[dict[str, Any]]:
-        """Pending rows of *kind* whose next attempt is due, oldest first."""
+        """Pending rows of *kind* whose next attempt is due, oldest first.
 
+        A destination takes its rows in the order they were recorded: a row is
+        not due while an older pending row for the same destination is still
+        waiting (held by a sender, or backing off after a failure).
+        """
+
+        columns = ", ".join(f"d.{column}" for column in _TURN_DELIVERY_COLUMNS)
         async with self.conn.execute(
-            f"SELECT {', '.join(_TURN_DELIVERY_COLUMNS)} FROM turn_deliveries "
-            "WHERE kind = ? AND state = 'pending' AND next_attempt_at <= ? "
-            "ORDER BY created_at ASC, rowid ASC LIMIT ?",
+            f"SELECT {columns} FROM turn_deliveries AS d "
+            "WHERE d.kind = ? AND d.state = 'pending' AND d.next_attempt_at <= ? "
+            "AND NOT EXISTS ("
+            "SELECT 1 FROM turn_deliveries AS older "
+            "WHERE older.kind = d.kind AND older.dest_session_key = d.dest_session_key "
+            "AND older.state = 'pending' "
+            "AND (older.created_at < d.created_at "
+            "OR (older.created_at = d.created_at AND older.rowid < d.rowid))) "
+            "ORDER BY d.created_at ASC, d.rowid ASC LIMIT ?",
             (kind, now_ms, limit),
         ) as cur:
             rows = await cur.fetchall()

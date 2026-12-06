@@ -337,13 +337,84 @@ async def test_two_workers_send_a_due_row_once(storage: SessionStorage, clock: _
 async def test_held_rows_do_not_crowd_due_ones_out(storage: SessionStorage, clock: _Clock) -> None:
     outbox = DurableOutbox(storage, KIND, clock=clock)
     for index in range(60):
-        await outbox.stage(_delivery(f"held-{index:02d}", text="x"))
+        await outbox.stage(_to(f"held-{index:02d}", f"agent:main:webchat:{index:02d}"))
     other = DurableOutbox(storage, KIND, clock=clock)
     await other.stage(_delivery("late", text="x"))
     await other.failed("late", "boom")
     clock.advance(BACKOFF_S[0])
 
     assert [r["delivery_id"] for r in await outbox.due(limit=50)] == ["late"]
+
+
+def _to(delivery_id: str, dest: str) -> Delivery:
+    return Delivery(
+        delivery_id=delivery_id, source_session_key=SOURCE, dest_session_key=dest, payload={}
+    )
+
+
+async def test_a_destination_gets_its_deliveries_in_order(
+    outbox: DurableOutbox, clock: _Clock
+) -> None:
+    """A row waiting out a backoff keeps the later rows of its destination behind it."""
+    await outbox.stage(_to("first", DEST))
+    clock.advance(1)
+    await outbox.stage(_to("second", DEST))
+    await outbox.stage(_to("elsewhere", "agent:main:webchat:other"))
+    await outbox.failed("first", "boom")  # retried in BACKOFF_S[0]
+    await outbox.failed("second", "boom")
+    await outbox.failed("elsewhere", "boom")
+    clock.advance(BACKOFF_S[0])
+    await outbox.failed("first", "boom")  # now in its second, longer backoff
+    clock.advance(BACKOFF_S[1] - 1)
+
+    # 'second' is due by its own clock, but 'first' has not gone yet.
+    assert [r["delivery_id"] for r in await outbox.due()] == ["elsewhere"]
+    clock.advance(1)
+    assert [r["delivery_id"] for r in await outbox.due()] == ["first", "elsewhere"]
+
+    [first, _] = await outbox.due()
+    assert await outbox.take(first)
+    assert [r["delivery_id"] for r in await outbox.due()] == ["elsewhere"]  # still behind it
+    await outbox.delivered("first")
+    assert [r["delivery_id"] for r in await outbox.due()] == ["second", "elsewhere"]
+
+
+async def test_a_row_that_is_settled_or_not_yet_answered_holds_nothing_back(
+    outbox: DurableOutbox, clock: _Clock
+) -> None:
+    await outbox.expect(_to("unanswered", DEST))
+    await outbox.stage(_to("gone", DEST))
+    await outbox.drop("gone", reason="test")
+    clock.advance(1)
+    await outbox.stage(_to("next", DEST))
+    await outbox.failed("next", "boom")
+    clock.advance(BACKOFF_S[0])
+
+    assert [r["delivery_id"] for r in await outbox.due()] == ["next"]
+
+
+async def test_an_old_row_another_sender_just_took_is_not_dropped_under_it(
+    storage: SessionStorage, clock: _Clock
+) -> None:
+    dropped: list[str] = []
+
+    async def on_dropped(row: dict[str, Any], _reason: str) -> None:
+        dropped.append(row["delivery_id"])
+
+    slow = DurableOutbox(storage, KIND, clock=clock, on_dropped=on_dropped, owner="slow")
+    quick = DurableOutbox(storage, KIND, clock=clock, on_dropped=on_dropped, owner="quick")
+    await slow.stage(_delivery(text="x"))
+    await slow.failed("d1", "boom")
+    clock.advance(MAX_PENDING_AGE_S)
+    [seen_by_slow] = await slow.due()
+    [seen_by_quick] = await quick.due()
+    assert await quick.take(seen_by_quick)  # it is sending the row now
+
+    assert not await slow.expire(seen_by_slow)
+
+    assert await _state(slow) == PENDING and dropped == []
+    await quick.failed("d1", "boom again", attempt=quick._attempts["d1"])
+    assert await _state(slow) == DROPPED and dropped == ["d1"]  # its holder gives up on it
 
 
 async def test_reporter_records_only_the_first_outcome(
