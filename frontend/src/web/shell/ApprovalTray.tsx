@@ -15,6 +15,7 @@ import {
   useApprovals,
   gateWarningOf,
   isOnceOnly,
+  useApprovalSurface,
   type Approval,
   type ApprovalAction,
 } from '@/services/approval-monitor'
@@ -339,6 +340,8 @@ function trackScrollEdges(el: HTMLElement | null) {
  * never disappears while a request is pending.
  */
 export function ApprovalTray() {
+  // The tray and the open chat's dock show and announce every approval: no toast.
+  useApprovalSurface()
   const pending = useApprovals((s) => s.pending)
   const { pathname } = useLocation()
   const openKey = pathname.startsWith('/chat/') ? pathToSessionKey(pathname) : null

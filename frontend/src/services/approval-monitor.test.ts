@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { renderHook } from '@testing-library/react'
 import { toast } from 'sonner'
 import { bindGatewaySocket } from '@/lib/api-origin'
 import { expectDeviceSession, storeDeviceSession } from '@/lib/credentials'
@@ -26,6 +27,7 @@ import {
   setBrowserPermissionChoice,
   saveApprovalMode,
   setBrowserElevated,
+  useApprovalSurface,
   useApprovals,
   type Approval,
   type ApprovalEventSource,
@@ -878,6 +880,18 @@ describe('approval-monitor service', () => {
       )
       rpc.setState('connected')
       await flush()
+      expect(toast.warning).toHaveBeenCalledTimes(1)
+    })
+
+    it('raises none while a surface that shows each approval itself is on screen', () => {
+      const rpc = fakeRpc()
+      makeMonitor().start(rpc)
+      const surface = renderHook(() => useApprovalSurface())
+      rpc.emit('approval.requested', { id: 'a1', namespace: 'exec' })
+      expect(useApprovals.getState().count).toBe(1)
+      expect(toast.warning).not.toHaveBeenCalled()
+      surface.unmount()
+      rpc.emit('approval.requested', { id: 'a2', namespace: 'exec' })
       expect(toast.warning).toHaveBeenCalledTimes(1)
     })
   })

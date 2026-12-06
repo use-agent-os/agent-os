@@ -21,6 +21,7 @@
  * dock; the desktop's approval dialog) renders off React state. elevatedMode
  * persistence, the toast-on-new-pending hook, and pollNow are preserved.
  */
+import { useEffect } from 'react'
 import { create } from 'zustand'
 import { apiUrl, gatewayHttpReachable } from '@/lib/api-origin'
 import { deviceSessionReady } from '@/lib/credentials'
@@ -631,8 +632,10 @@ export class ApprovalMonitor {
   }
 
   // one toast per approval that newly enters the
-  // queue (a repeated frame or a backfill that only confirms it stays quiet).
+  // queue (a repeated frame or a backfill that only confirms it stays quiet),
+  // unless a surface that shows and announces each one is on screen.
   private toastRequired(): void {
+    if (approvalSurfaces > 0) return
     toast.warning('Approval required', { id: 'approval-required', duration: 2500 })
   }
 
@@ -872,6 +875,23 @@ export async function saveApprovalMode(mode: string): Promise<void> {
     body: JSON.stringify({ mode }),
   })
   if (!resp.ok) throw new Error('HTTP ' + resp.status)
+}
+
+let approvalSurfaces = 0
+
+/**
+ * Marks a surface that shows every pending approval and announces each new
+ * one itself (the web console's tray, with the open chat's dock): while one is
+ * mounted, no "Approval required" toast is raised. The toast said the same,
+ * and floated over the page and the tray.
+ */
+export function useApprovalSurface(): void {
+  useEffect(() => {
+    approvalSurfaces += 1
+    return () => {
+      approvalSurfaces -= 1
+    }
+  }, [])
 }
 
 // The app-wide singleton wired by AppProviders / the desktop GatewayProviders
