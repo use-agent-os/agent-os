@@ -367,6 +367,9 @@ function lpSides(value: unknown, read: (side: unknown) => unknown): [string, str
   return base !== null && quote !== null ? [base, quote] : null
 }
 
+/** The last tick a Uniswap pool has (`v4_math.MAX_TICK`); the first is its negative. */
+const LP_MAX_TICK = 887272
+
 const lpAmountRaw = (side: unknown): unknown =>
   isRow(side) && only(side, LP_AMOUNT_FIELDS) ? side.raw : null
 
@@ -471,7 +474,22 @@ function lpPlanLines(kind: string, plan: unknown, leg: Row): string[] | null {
     if (!low || !high) return null
     prices = `, price ${low} to ${high} as the gateway worked it out`
   }
-  lines.push(`Range: ticks ${lower} to ${upper}${prices}${asked}`)
+  // The widest range the pool's tick spacing allows (`lp_write.resolve_ticks`,
+  // `v4_math.min_usable_tick`), told from the ticks themselves and not from
+  // what the plan says was asked. Its two prices are numbers of forty digits
+  // and more that say nothing a person can read, so the words stand for them.
+  const widest = Math.floor(LP_MAX_TICK / spacing) * spacing
+  if (spacing > 0 && lower === -widest && upper === widest) {
+    lines.push(
+      `Range: THE FULL RANGE, every price (ticks ${lower} to ${upper}, the widest this pool allows)${asked}`,
+    )
+  } else {
+    lines.push(`Range: ticks ${lower} to ${upper}${prices}${asked}`)
+    // A price alone does not say of what in what (`lp.Side.price_at`: the
+    // plan's token, priced in the token it is paired with).
+    if (prices)
+      lines.push(`Range prices are: how much of ${coin(paired)} one whole ${coin(base)} costs`)
+  }
 
   const bounds = lpSides(plan.bounds, (side) => side)
   const expected = lpSides(plan.expected, lpAmountRaw)
@@ -1482,8 +1500,14 @@ function lpAddLines(params: Row, used: Set<string>): string[] | null {
       if (typeof params.quote !== 'string' || !ADDRESS.test(params.quote)) return null
       used.add('quote')
       lines.push(`Paired with: ${own(params.quote)}`)
-    } else
+    } else if (!given(params.toPosition))
       lines.push('Paired with: NOT NAMED (the gateway picks the pool, and with it the other token)')
+    // A position has its pool already (`lp_write.plan_add`): nothing is
+    // picked, and a token named here only has to be one of that pool's two.
+    if (given(params.toPosition))
+      lines.push(
+        "Pool: the position's own (the gateway refuses this if a token named here is not one of its two)",
+      )
   } else if (!given(params.toPosition)) return null
   if (given(params.feePct)) {
     const fee = lpFee(params.feePct)

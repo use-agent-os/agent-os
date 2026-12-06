@@ -611,7 +611,9 @@ request names the position by its number (or, for a new one, the token's
 address, the fee tier, the deposit and the range as written, with what the
 notation means; a fee tier is read as the gateway reads it, so `500` is
 shown as 0.05% and `100` as 0.01%, and a range left empty or a bare `above`
-or `below` is shown as the 20% it defaults to) and says that it only creates an order: nothing moves
+or `below` is shown as the 20% it defaults to; a deposit into a position
+that exists says the pool is the position's own, since the gateway picks
+none there) and says that it only creates an order: nothing moves
 until that order is approved, which is signed separately. A wallet or
 vault request says what it does in a line or two: a removal names every
 wallet by its whole address, in capitals (each once, however it is written;
@@ -698,7 +700,9 @@ your yes.
    remove a share or all, collect), the pool by its two token addresses, fee
    and hook (a hook contract is called out; the zero address is called the
    chain's own coin), the range in ticks with the prices the gateway worked
-   out, the most
+   out and what they are prices of (how much of the paired token one of the
+   order's token costs; the full range is said in those words instead of by
+   its two prices), the most
    that can be spent or the least that comes back per token, and every
    allowance the order grants. A plan with a field the dialog does not know,
    or whose chain or slippage is not its order's, is not signed. Prices, dollar amounts and percentages are shown to their

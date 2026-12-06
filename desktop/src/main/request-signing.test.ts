@@ -446,6 +446,7 @@ describe('describeSignRequest', () => {
         'Pool hook: none',
         'Pool id: 0x90333bb05c258fe0dddb2840ef66f1a05165aa7dac6815d24e807cc6ebd943a0',
         'Range: ticks -201370 to -199350, price 1,799.0749566441466 to 2,201.7720656042325 as the gateway worked it out (asked as pct:10)',
+        `Range prices are: how much of ${T1} one whole ${T0} costs`,
         `Spend at most: 24055344800029127 base units of ${T0} (expected 23817173069335769)`,
         `Spend at most: 52889309 base units of ${T1} (expected 52365652)`,
         `Allowance granted: 24055344800029127 base units of ${T0} to Permit2`,
@@ -469,6 +470,7 @@ describe('describeSignRequest', () => {
       expect(first('top_up')).toContain(
         'Range: ticks -201320 to -199320, price 1,808.092405398926 to 2,208.3869684547626 as the gateway worked it out (asked as position:7001)',
       )
+      expect(first('top_up')).toContain(`Range prices are: how much of ${T1} one whole ${T0} costs`)
       const remove = first('remove')
       expect(remove).toContain('Liquidity: REMOVE 50% of the position #7001')
       expect(remove).toContain(
@@ -538,6 +540,46 @@ describe('describeSignRequest', () => {
         },
       })
       expect(bare.ok && bare.lines).toContain('Range: ticks -201370 to -199350 (asked as pct:10)')
+      // With no prices there is nothing to say the unit of.
+      expect(bare.ok && bare.lines.some((l) => l.startsWith('Range prices are'))).toBe(false)
+    })
+
+    it('says the full range in words, told from the ticks and not from what was asked', () => {
+      const add = leg('add')
+      const ranged = (range: object, more: object = {}) =>
+        one({
+          ...add,
+          plan: { ...add.plan, range: { ...(add.plan.range as object), ...range }, ...more },
+        })
+      const of = (said: ReturnType<typeof one>) =>
+        said.ok ? said.lines.filter((l) => l.trim().startsWith('Range')).map((l) => l.trim()) : null
+      // Tick spacing 10: the widest usable ticks are -887270 and 887270.
+      const prices = { priceLower: 2.9389568e-27, priceUpper: 3.4025678e50 }
+      const full = { tickLower: -887270, tickUpper: 887270, ...prices }
+      expect(of(ranged(full, { rangeSpec: 'full' }))).toEqual([
+        'Range: THE FULL RANGE, every price (ticks -887270 to 887270, the widest this pool allows) (asked as full)',
+      ])
+      // Asked another way, or not said how: the ticks decide.
+      expect(of(ranged(full))).toEqual([
+        'Range: THE FULL RANGE, every price (ticks -887270 to 887270, the widest this pool allows) (asked as pct:10)',
+      ])
+      // One tick step short on either side is a range like any other, with
+      // its prices and their unit, whatever the plan says was asked.
+      for (const near of [
+        { ...full, tickLower: -887260 },
+        { ...full, tickUpper: 887260 },
+      ]) {
+        const said = of(ranged(near, { rangeSpec: 'full' }))
+        expect(said).toHaveLength(2)
+        expect(said![0]).toMatch(
+          /^Range: ticks -?8872[67]0 to 8872[67]0, price .* \(asked as full\)$/,
+        )
+        expect(said![1]).toBe(`Range prices are: how much of ${T1} one whole ${T0} costs`)
+      }
+      // The raw last ticks are not on this pool's spacing: not the full range.
+      expect(of(ranged({ ...full, tickLower: -887272, tickUpper: 887272 }))).toHaveLength(2)
+      // A price of another shape is still refused, full range or not.
+      expect(ranged({ ...full, priceLower: 'low' }).ok).toBe(false)
     })
 
     it('refuses a plan it cannot word whole', () => {
