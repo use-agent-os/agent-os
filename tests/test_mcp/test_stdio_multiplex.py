@@ -93,13 +93,13 @@ async def test_a_fast_call_returns_while_a_slow_call_is_in_flight() -> None:
 
         slow = asyncio.create_task(call("sleep", {"seconds": 1.5}))
         await asyncio.sleep(0.1)  # the slow request is on the wire
-        started = time.perf_counter()
         fast = await call("search", {"query": "q"})
-        elapsed = time.perf_counter() - started
 
+        # The claim is the order: the fast answer is here and the slow call
+        # is not done. A stopwatch on the fast call ("under 1 s") measured the
+        # runner instead: on a busy one it took 2.6 s with the order intact.
         assert fast == "results for q"
         assert not slow.done()
-        assert elapsed < 1.0
         assert await slow == "slept 1.5"
         assert finished == ["search", "sleep"]
     finally:
