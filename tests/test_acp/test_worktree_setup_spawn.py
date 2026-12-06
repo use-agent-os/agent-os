@@ -11,6 +11,7 @@ import dataclasses
 import json
 import os
 import subprocess
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1259,3 +1260,63 @@ async def test_a_decoy_named_by_core_worktree_is_never_cut_or_read(tmp_path: Pat
         with _mode(rig, "full"), pytest.raises(ToolError, match="core.worktree"):
             await _spawn(worktree_name="b")
         assert not list(tmp_path.rglob("PWNED"))
+
+
+async def test_the_parents_follow_up_reaches_the_current_attempt_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The parent's follow-up is a message between sessions: never to a replaced attempt.
+
+    Refused while the retry spawns (the old harness is suspended) and after;
+    the current attempt takes it, framed as the parent's, as its next task,
+    and an idle-stopped harness is reloaded once for it.
+    """
+    from agentos.session_messaging import envelope as peer_envelope
+    from agentos.tools.builtin import spawn_retry
+    from agentos.tools.builtin.acp_spawn import send_to_acp_session
+    from agentos.tools.types import SafeToolError
+
+    async with acp_rig(tmp_path, persistent_idle_s=60) as rig:
+        _make_repo(rig.workspace, setup=None)
+        first = await _spawn(mode="persistent")
+        first_key = first["session_key"]
+        await rig.task_runtime.wait(first["task_id"], timeout=10)
+        refused: list[str] = []
+        finish = spawn_retry.finish_retry
+
+        async def _finish(*args, **kwargs):
+            # The retry's harness is up; the old one is suspended, not yet closed.
+            with pytest.raises(SafeToolError, match="was replaced by a retry") as raised:
+                await send_to_acp_session(first_key, "one more thing")
+            refused.append(str(raised.value))
+            await finish(*args, **kwargs)
+
+        monkeypatch.setattr(spawn_retry, "finish_retry", _finish)
+        retried = json.loads(await sessions_tool.sessions_spawn(retry_of=first_key))
+        monkeypatch.undo()
+        second_key = retried["session_key"]
+        await rig.task_runtime.wait(retried["task_id"], timeout=10)
+        assert len(refused) == 1
+        with pytest.raises(SafeToolError, match="is closed"):
+            await send_to_acp_session(first_key, "one more thing")
+
+        # The current attempt's harness is stopped for being idle.
+        for handle in rig.runtime.handles:
+            handle.agent_capabilities = {"loadSession": True}
+        assert await rig.manager.hibernate_idle(now=time.monotonic() + 61) == [second_key]
+        ensures = len(_ensures(rig))
+        turns = len([c for c in rig.runtime.calls if c[0] == "start_turn"])
+
+        sent = json.loads(await send_to_acp_session(second_key, "carry on"))
+        record = await rig.task_runtime.wait(sent["task_id"], timeout=10)
+        assert str(getattr(record.status, "value", record.status)) == "succeeded"
+        assert record.run_kind == "acp"  # the child's next task, on its own route
+
+        told = [call[1] for call in rig.runtime.calls if call[0] == "start_turn"]
+        assert len(told) == turns + 1  # this one turn; the refused ones started none
+        frame = peer_envelope.strip_frame(told[-1])
+        assert frame is not None
+        assert (frame.source_session_key, frame.text) == (PARENT_KEY, "carry on")
+        assert ' relation="parent"' in told[-1].split("\n")[0]
+        (reload,) = _ensures(rig)[ensures:]
+        assert reload[1].resume_session_id
