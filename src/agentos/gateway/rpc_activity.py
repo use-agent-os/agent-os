@@ -76,6 +76,10 @@ async def _handle_activity_inbox(params: dict | None, ctx: RpcContext) -> dict[s
 async def _handle_activity_mark_read(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     """Mark inbox items read for every client: ``ids`` (at most 200) or ``all: true``.
 
+    ``all`` marks every unread item that came in up to ``before`` (epoch ms,
+    default now; a client sends the ``now`` of the inbox it showed), not only
+    the ones a page lists.
+
     Approvals and questions wait for an answer and leave the inbox when
     answered: naming one is refused (``activity.needs_input``, the ids in
     ``details.ids``); ``all`` skips them.
@@ -87,6 +91,9 @@ async def _handle_activity_mark_read(params: dict | None, ctx: RpcContext) -> di
         raise RpcHandlerError("activity.storage_unsupported", "No gateway database")
     all_items = params.get("all") is True
     ids = params.get("ids")
+    before = params.get("before")
+    if before is not None and (isinstance(before, bool) or not isinstance(before, int)):
+        raise ValueError("params.before is a time in epoch milliseconds")
     if not all_items:
         if not isinstance(ids, list) or not ids:
             raise ValueError("params.ids (a list of item ids) or params.all is required")
@@ -102,6 +109,7 @@ async def _handle_activity_mark_read(params: dict | None, ctx: RpcContext) -> di
             scheduler=getattr(ctx, "cron_scheduler", None),
             ids=ids if not all_items else None,
             all_items=all_items,
+            before_ms=before if all_items else None,
         )
     except activity_inbox.NeedsInputError as exc:
         raise RpcHandlerError(

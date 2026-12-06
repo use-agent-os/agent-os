@@ -266,6 +266,36 @@ async def test_a_child_ends_in_the_inbox_as_in_the_session_tree(mgr: SessionMana
         assert ("done" if tree == "done" else "failed") == state, key
 
 
+async def test_mark_all_read_reaches_past_the_listed_page_up_to_its_cursor(
+    mgr: SessionManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentos.gateway import activity_inbox
+
+    monkeypatch.setattr(activity_inbox, "MAX_LIMIT", 3)
+    await mgr.create(PARENT, agent_id="main")
+    keys = [f"agent:main:subagent:m{i}" for i in range(6)]
+    for key in keys:
+        await mgr.create(key, agent_id="main", spawned_by=PARENT)
+        await mgr.finish(key)
+        await asyncio.sleep(0.002)
+    ctx = _operator(mgr)
+    shown = (await _call(ctx, "activity.inbox")).payload
+    assert len(shown["items"]) == 3, "a page lists only MAX_LIMIT children"
+    cursor = shown["now"]
+    await asyncio.sleep(0.002)
+    late = "agent:main:subagent:late"
+    await mgr.create(late, agent_id="main", spawned_by=PARENT)
+    await mgr.finish(late)
+
+    marked = await _call(ctx, "activity.mark_read", {"all": True, "before": cursor})
+    assert marked.ok and marked.payload["marked"] == 6
+    left = (await _call(ctx, "activity.inbox")).payload["items"]
+    # What came in after the list the client showed stays unread.
+    assert [i["sessionKey"] for i in left] == [late]
+    bad = await _call(ctx, "activity.mark_read", {"all": True, "before": "soon"})
+    assert not bad.ok
+
+
 async def test_mark_read_takes_only_inbox_ids(mgr: SessionManager) -> None:
     ctx = _operator(mgr)
     for params in ({}, {"ids": []}, {"ids": ["nope:1"]}, {"ids": [3]}, {"ids": ["child:x"] * 201}):

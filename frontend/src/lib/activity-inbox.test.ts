@@ -70,6 +70,16 @@ describe('activity inbox store', () => {
     expect(readableActivity(useActivityInbox.getState())).toEqual([])
   })
 
+  it('marks all read on the gateway up to the time of the list it showed', async () => {
+    const rpc = new FakeRpc()
+      .handle('activity.inbox', { items: [wire('child:a', 'child', 5)], now: 1_000 })
+      .handle('activity.mark_read', { marked: 7 })
+    await loadActivityInbox(rpc)
+    await markActivityRead(rpc, 'all')
+    // Every unread item up to then, past the page listed: not the ids on screen.
+    expect(rpc.callsTo('activity.mark_read')).toEqual([{ all: true, before: 1_000 }])
+  })
+
   it('joins the attention inbox after the questions, newest first', () => {
     const items = [
       wire('child:old', 'child', 1),

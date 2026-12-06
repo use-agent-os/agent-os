@@ -44,7 +44,9 @@ interface ActivityState {
   loaded: boolean
   /** Ids marked read here and not yet confirmed by a reload. */
   hidden: string[]
-  set(items: ActivityItem[]): void
+  /** The gateway's time of the list shown (its `now`): "mark all read" reaches what came in up to it. */
+  asOf: number | null
+  set(items: ActivityItem[], asOf?: number | null): void
   hide(ids: string[]): void
   unhide(ids: string[]): void
   reset(): void
@@ -54,10 +56,11 @@ export const useActivityInbox = create<ActivityState>((set) => ({
   items: [],
   loaded: false,
   hidden: [],
-  set: (items) => set({ items, loaded: true, hidden: [] }),
+  asOf: null,
+  set: (items, asOf = null) => set({ items, loaded: true, hidden: [], asOf }),
   hide: (ids) => set((s) => ({ hidden: [...new Set([...s.hidden, ...ids])] })),
   unhide: (ids) => set((s) => ({ hidden: s.hidden.filter((id) => !ids.includes(id)) })),
-  reset: () => set({ items: [], loaded: false, hidden: [] }),
+  reset: () => set({ items: [], loaded: false, hidden: [], asOf: null }),
 }))
 
 const KINDS: readonly ActivityKind[] = ['approval', 'question', 'child', 'cron']
@@ -125,11 +128,15 @@ export function loadActivityInbox(rpc: CallRpc): Promise<void> {
     do {
       again = false
       try {
-        const answer = await rpc.call<{ items?: unknown } | null>('activity.inbox', {})
+        const answer = await rpc.call<{ items?: unknown; now?: unknown } | null>(
+          'activity.inbox',
+          {},
+        )
         const items = (Array.isArray(answer?.items) ? answer.items : [])
           .map(parseActivityItem)
           .filter((item): item is ActivityItem => item !== null)
-        useActivityInbox.getState().set(items)
+        const asOf = Number.isSafeInteger(answer?.now) ? (answer!.now as number) : null
+        useActivityInbox.getState().set(items, asOf)
       } catch {
         // An older gateway, or a refusal: nothing to list from here.
         if (!useActivityInbox.getState().loaded) useActivityInbox.getState().set([])
@@ -153,8 +160,9 @@ export function bindActivityInbox(rpc: EventRpc): () => void {
 }
 
 /**
- * Mark items read for every client (or `'all'`). They leave the list at once;
- * when the gateway refuses, they come back and the error is thrown.
+ * Mark items read for every client (or `'all'`: every unread item up to the
+ * list's time, past the ones listed too, on the gateway). They leave the list
+ * at once; when the gateway refuses, they come back and the error is thrown.
  */
 export async function markActivityRead(rpc: CallRpc, ids: string[] | 'all'): Promise<void> {
   const store = useActivityInbox.getState()
@@ -165,7 +173,14 @@ export async function markActivityRead(rpc: CallRpc, ids: string[] | 'all'): Pro
   if (targets.length === 0) return
   store.hide(targets)
   try {
-    await rpc.call('activity.mark_read', ids === 'all' ? { all: true } : { ids: targets })
+    await rpc.call(
+      'activity.mark_read',
+      ids !== 'all'
+        ? { ids: targets }
+        : store.asOf !== null
+          ? { all: true, before: store.asOf }
+          : { all: true },
+    )
   } catch (error) {
     useActivityInbox.getState().unhide(targets)
     throw error

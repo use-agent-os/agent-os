@@ -46,6 +46,8 @@ DEFAULT_LIMIT = 100
 MAX_LIMIT = 200
 #: How many ids one ``activity.mark_read`` may name.
 MAX_MARK_IDS = 200
+#: How many items of each source "mark all read" reaches (the inbox lists 200).
+MAX_MARK_ALL = 5000
 MAX_ITEM_ID_CHARS = 600
 PREVIEW_CHARS = 240
 #: Sessions read for ``ask_user`` questions.
@@ -167,7 +169,9 @@ async def _last_reply(storage: Any, session_id: str) -> str:
     return ""
 
 
-async def _child_items(storage: Any, since_ms: int, limit: int) -> list[dict[str, Any]]:
+async def _child_items(
+    storage: Any, since_ms: int, limit: int, *, previews: bool = True
+) -> list[dict[str, Any]]:
     from agentos.gateway.rpc_session_children import child_state
     from agentos.session import attempts
     from agentos.session.keys import canonicalize_session_key
@@ -214,7 +218,7 @@ async def _child_items(storage: Any, since_ms: int, limit: int) -> list[dict[str
                 "sessionKey": row.session_key,
                 "parentKey": row.spawned_by,
                 "title": row.derived_title or row.session_key,
-                "preview": _preview(await _last_reply(storage, row.session_id)),
+                "preview": _preview(await _last_reply(storage, row.session_id)) if previews else "",
                 "status": str(row.status),
                 "outcome": "failed" if failed else "succeeded",
                 "agentId": row.agent_id,
@@ -257,6 +261,42 @@ async def _cron_items(scheduler: Any, since: datetime, limit: int) -> list[dict[
     return items
 
 
+async def _collect(
+    *, storage: Any, scheduler: Any, now: int, source_limit: int = MAX_LIMIT
+) -> list[dict[str, Any]]:
+    """Every item of every source (up to *source_limit* each), with its ``read`` mark."""
+    since_ms = now - LOOKBACK_DAYS * 24 * 3600 * 1000
+    items: list[dict[str, Any]] = []
+    try:
+        items.extend(_approval_items())
+    except Exception:
+        log.warning("activity.approvals_failed", exc_info=True)
+    if storage is not None:
+        for source in (
+            _question_items(storage),
+            # Marking every item read needs no transcript read per child.
+            _child_items(storage, since_ms, source_limit, previews=source_limit <= MAX_LIMIT),
+        ):
+            try:
+                items.extend(await source)
+            except Exception:
+                log.warning("activity.source_failed", exc_info=True)
+    if scheduler is not None:
+        since = datetime.fromtimestamp(since_ms / 1000, tz=UTC)
+        try:
+            items.extend(await _cron_items(scheduler, since, source_limit))
+        except Exception:
+            log.warning("activity.cron_failed", exc_info=True)
+
+    readable = [item["id"] for item in items if not item["needsInput"]]
+    read: set[str] = set()
+    if readable and storage is not None and callable(getattr(storage, "list_activity_reads", None)):
+        read = await storage.list_activity_reads(readable)
+    for item in items:
+        item["read"] = item["id"] in read
+    return items
+
+
 async def build_inbox(
     *,
     storage: Any,
@@ -267,34 +307,7 @@ async def build_inbox(
 ) -> dict[str, Any]:
     """The inbox as ``activity.inbox`` returns it."""
     now = now_ms if now_ms is not None else int(time.time() * 1000)
-    since_ms = now - LOOKBACK_DAYS * 24 * 3600 * 1000
-    items: list[dict[str, Any]] = []
-    try:
-        items.extend(_approval_items())
-    except Exception:
-        log.warning("activity.approvals_failed", exc_info=True)
-    if storage is not None:
-        for source in (
-            _question_items(storage),
-            _child_items(storage, since_ms, MAX_LIMIT),
-        ):
-            try:
-                items.extend(await source)
-            except Exception:
-                log.warning("activity.source_failed", exc_info=True)
-    if scheduler is not None:
-        since = datetime.fromtimestamp(since_ms / 1000, tz=UTC)
-        try:
-            items.extend(await _cron_items(scheduler, since, MAX_LIMIT))
-        except Exception:
-            log.warning("activity.cron_failed", exc_info=True)
-
-    readable = [item["id"] for item in items if not item["needsInput"]]
-    read: set[str] = set()
-    if readable and storage is not None and callable(getattr(storage, "list_activity_reads", None)):
-        read = await storage.list_activity_reads(readable)
-    for item in items:
-        item["read"] = item["id"] in read
+    items = await _collect(storage=storage, scheduler=scheduler, now=now)
     if not include_read:
         items = [item for item in items if not item["read"]]
     items.sort(key=lambda item: (item.get("createdAt") or 0, item["id"]), reverse=True)
@@ -313,15 +326,29 @@ async def mark_read(
     scheduler: Any,
     ids: list[str] | None,
     all_items: bool,
+    before_ms: int | None = None,
     now_ms: int | None = None,
 ) -> dict[str, Any]:
-    """Mark items read; an item that needs input is refused (``ValueError``)."""
+    """Mark items read; an item that needs input is refused (``ValueError``).
+
+    ``all_items`` marks every unread item that came in up to *before_ms*
+    (default now), however many: not only the ones a page of the inbox
+    lists. An item that came in after it (one the client had not shown yet)
+    stays unread.
+    """
     now = now_ms if now_ms is not None else int(time.time() * 1000)
     if all_items:
-        listed = await build_inbox(
-            storage=storage, scheduler=scheduler, limit=MAX_LIMIT, now_ms=now
+        cursor = now if before_ms is None else min(before_ms, now)
+        listed = await _collect(
+            storage=storage, scheduler=scheduler, now=now, source_limit=MAX_MARK_ALL
         )
-        targets = [item["id"] for item in listed["items"] if not item["needsInput"]]
+        targets = [
+            item["id"]
+            for item in listed
+            if not item["needsInput"]
+            and not item["read"]
+            and (item.get("createdAt") or 0) <= cursor
+        ]
     else:
         targets = list(dict.fromkeys(ids or []))
         waiting = [item_id for item_id in targets if item_kind(item_id) in NEEDS_INPUT_KINDS]
