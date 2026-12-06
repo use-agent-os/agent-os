@@ -199,7 +199,12 @@ come back, an external deposit: net balance right, small realized-PnL noise.
   - `agentos trade orders --kind bridge`
 - RPC: `trading.bridge.quote`, `trading.bridge.create` (`chainId|chain`,
   `toChainId|toChain`, `token`, exactly one of `amount` / `amountUsd` /
-  `amountPct`, `wallet`, `note`, `clientOrderId`, `wait`),
+  `amountPct`, `wallet`, `note`, `clientOrderId`, `wait`; `create` also takes
+  `minOutRaw` and `expectedOutRaw`, integer strings in the arriving token's
+  base units, the figures of a quote the caller was shown: the order is
+  refused with `trading.price_moved` when the bridge now commits to less than
+  `minOutRaw` or expects less than `expectedOutRaw` by more than the 1%
+  re-quote tolerance, and it never commits to less than `minOutRaw` later),
   `trading.bridge.status` (`orderId` or `requestId`), `trading.bridge.routes`.
 - Desktop: the full desk's ticket switches **Swap | Bridge**, and the BOOK
   beside the chat has a **Bridge** tab. Both are the same form over

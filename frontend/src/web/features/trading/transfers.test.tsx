@@ -295,8 +295,33 @@ describe('the bridge form', () => {
     const submit = screen.getByRole('button', { name: 'Bridge 100 USDC to Robinhood Chain' })
     await waitFor(() => expect(submit).toBeEnabled())
     fireEvent.click(submit)
-    await waitFor(() => expect(rpc.callsTo('trading.bridge.create')).toEqual([request]))
+    // The figures on screen go with the request, so the sheet can name them.
+    const quoted = bridgeQuote()
+    await waitFor(() =>
+      expect(rpc.callsTo('trading.bridge.create')).toEqual([
+        { ...request, minOutRaw: quoted.minOutRaw, expectedOutRaw: quoted.expectedOutRaw },
+      ]),
+    )
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Bridge submitted'))
+  })
+
+  it('says the price moved and prices the bridge again when the gateway refuses the figures', async () => {
+    const rpc = tradingRpc()
+      .handle('trading.bridge.quote', { quote: bridgeQuote() })
+      .handle('trading.bridge.create', () => {
+        throw Object.assign(new Error('price moved'), { code: 'trading.price_moved' })
+      })
+    renderWeb(<TradingPage />, { rpc })
+    await openTicket('Bridge')
+    await pick('Asset', USDC_KEY)
+    fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '100' } })
+    const submit = screen.getByRole('button', { name: 'Bridge 100 USDC to Robinhood Chain' })
+    await waitFor(() => expect(submit).toBeEnabled())
+    const asked = rpc.callsTo('trading.bridge.quote').length
+    fireEvent.click(submit)
+    expect(await screen.findByText(/bridge price moved since you looked/)).toBeInTheDocument()
+    await waitFor(() => expect(rpc.callsTo('trading.bridge.quote').length).toBeGreaterThan(asked))
+    expect(toast.success).not.toHaveBeenCalled()
   })
 
   it('says so when the bridge promises no refund, and why when there is no price', async () => {

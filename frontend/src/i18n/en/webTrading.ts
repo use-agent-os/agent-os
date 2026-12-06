@@ -245,6 +245,8 @@ export const webTrading = defineNamespace('webTrading', {
   bridgeSubmit: 'Bridge {amount} {symbol} to {to}',
   bridgeSubmitIdle: 'Bridge',
   bridgeSent: 'Bridge submitted',
+  bridgePriceMoved:
+    'The bridge price moved since you looked. Check the new figures and bridge again.',
   bridgeSignNote:
     'Your passkey signs the bridge. The signing sheet shows it exactly as it is sent.',
 

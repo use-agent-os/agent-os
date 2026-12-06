@@ -649,6 +649,29 @@ describe('sign-terms', () => {
           reason: 'unsupported',
         })
       }
+      // With the figures of the quote on screen: the floor is named, in the unit it is sent in.
+      const floored = describeRequest(
+        'trading.bridge.create',
+        { ...bridge, minOutRaw: '99500000', expectedOutRaw: '99900000' },
+        null,
+      )
+      expect(floored.ok && floored.lines.slice(4)).toEqual([
+        "Least that arrives: 99500000 (in the arriving token's smallest unit); refused if the bridge commits to less",
+        'Quoted: 99900000 (same unit); refused if the bridge expects clearly less by now',
+      ])
+      expect(floored.ok && floored.lines.join('\n')).not.toContain('NOT NAMED')
+      for (const change of [
+        { minOutRaw: 99500000 },
+        { minOutRaw: '99.5' },
+        { minOutRaw: '-1' },
+        { minOutRaw: '' },
+        { expectedOutRaw: 1 },
+        { expectedOutRaw: '1e6' },
+      ])
+        expect(
+          describeRequest('trading.bridge.create', { ...bridge, ...change }, null),
+          JSON.stringify(change),
+        ).toEqual({ ok: false, reason: 'unsupported' })
       // The gateway also takes `toChain`; there are no words for it, so it is shown as rows.
       const { toChainId: _to, ...named } = bridge
       void _to

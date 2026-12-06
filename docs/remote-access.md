@@ -586,8 +586,11 @@ value instead); a send to the zero address says in capitals that what is
 sent there is destroyed, a send of a token to that token's own contract says
 in capitals that a token contract does not give it back, and a send or a bridge that names its token by
 symbol instead of by address is not signed. A bridge says what leaves, from which network to which, and
-that the request names no least amount: the gateway prices the bridge when
-it sends. A revoke names the spender and the token. A standing order set up
+the least that may arrive (in the arriving token's smallest unit) with the
+amount that was quoted: the page sends the figures of the price on screen,
+and the gateway refuses the bridge (`trading.price_moved`) if it can no
+longer keep to them. A bridge request that names no least amount says so:
+the gateway then prices the bridge when it sends. A revoke names the spender and the token. A standing order set up
 from the page (a recurring buy, a trigger, a bracket) starts without a
 second approval, so the sheet lists every term the request carries, and
 says in capitals what it does not carry: a recurring buy with no price
