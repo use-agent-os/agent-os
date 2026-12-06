@@ -310,10 +310,14 @@ class ReplyRouter:
     def would_wait_in_a_circle(self, waiter_session_key: str, target_session_key: str) -> bool:
         """Whether *target* (or a session it waits on) is itself waiting on *waiter*.
 
-        A turn that waited then would wait on a turn that waits on it.
+        A turn that waited then would wait on a turn that waits on it. Two
+        kinds of wait count: for a reply (:meth:`wait`), and a turn's wait,
+        inside itself, for the children it spawned (the runtime's
+        ``sessions_awaited_inline_by``).
         """
         if waiter_session_key == target_session_key:
             return True
+        for_children = getattr(self._runtime, "sessions_awaited_inline_by", None)
         seen: set[str] = set()
         frontier = [target_session_key]
         while frontier:
@@ -324,6 +328,8 @@ class ReplyRouter:
                 continue
             seen.add(current)
             frontier.extend(self._waits.get(current, ()))
+            if callable(for_children):
+                frontier.extend(for_children(current))
         return False
 
     def enter_wait(self, delivery_id: str, waiter: str | None, target: str | None) -> None:
@@ -457,10 +463,28 @@ class ReplyRouter:
             )
 
     async def _drop_replies_to(self, session_key: str, task_id: str) -> None:
+        """The run *task_id* ended: nobody is left to take the answers it could only take inline.
+
+        Each such request that still waits its turn is taken back with its
+        reply, so the asked session does not work on a question nobody will
+        hear the answer to. One whose turn already runs is left to finish.
+        """
+        withdraw = getattr(self._runtime, "withdraw", None)
         for row in await self._outbox.awaiting(dest_session_key=session_key):
             payload = row.get("payload") or {}
             if row.get("dest_task_id") == task_id and payload.get("inline_only"):
                 await self._outbox.drop(row["delivery_id"], reason=REASON_REQUESTER_RUN_ENDED)
+                request_task_id = payload.get("request_task_id")
+                if not callable(withdraw) or not isinstance(request_task_id, str):
+                    continue
+                try:
+                    await withdraw(request_task_id, session_key=row.get("source_session_key"))
+                except Exception:  # noqa: BLE001 - the reply is dropped either way
+                    log.debug(
+                        "peer_replies.withdraw_failed",
+                        request_task_id=request_task_id,
+                        exc_info=True,
+                    )
 
     async def _settle_if_ended(self, delivery_id: str) -> None:
         row = await self._outbox.get(delivery_id)

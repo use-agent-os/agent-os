@@ -441,11 +441,9 @@ class AccessRules:
             raise AccessDeniedError(
                 f"sessions_send cannot reach '{session_key}' from here: {denial}"
             )
-        if grouped:
-            # ``subagents.allow_agents`` is about whom an agent may hand work
-            # to. The parent held that right for every member it spawned; the
-            # members talking to each other hand nothing new to anyone.
-            return
+        # ``subagents.allow_agents`` is asked of this sender whoever it sends
+        # to, its spawn group included: the parent's right to hand work to
+        # another agent is not that agent's right to hand work back.
         sender_agent_id = caller.agent_id or self.keys.agent_of(caller.session_key or "")
         await self.check_cross_agent(
             mgr,
@@ -471,15 +469,16 @@ class AccessRules:
           names for the caller's agent (``[from, to]``, ``*`` for any).
         * ``none``: no session drives another.
 
-        Under ``tree`` and ``pairs`` a subagent spawned with ``peers=true``
-        may also steer (not stop) the other subagents of its spawn group.
-
         Every caller is an agent's tool call and is asked, the agent on the
         operator's own console included: a person drives a session through the
         console itself (the RPCs), not through this rule. A caller confined to
         its own tree (a group chat, cron, a subagent, an API turn) drives
-        nothing outside it whatever the pairs say. Nobody drives its own
-        session: the turn asking is the one running there.
+        nothing outside it whatever the pairs say, with one exception: a
+        subagent spawned with ``peers=true`` is asked the pairs for the other
+        subagents of its spawn group, the sessions it may already message.
+        Being a peer opens nothing here by itself: under ``tree`` peers do not
+        steer or stop each other. Nobody drives its own session: the turn
+        asking is the one running there.
         """
         if caller is None or not caller.session_key:
             return Control(allowed=False, denial="Only a session's own turn can drive another")
@@ -499,11 +498,10 @@ class AccessRules:
             )
         if ancestor:
             return Control(allowed=True, ancestor=True)
-        if await self.group_relation(mgr, caller, session_key) == RELATION_PEER:
-            # Peers steer each other: a followup would arrive after the peer
-            # has finished and reported. They do not stop each other.
-            return Control(allowed=True, steer_only=True)
-        if mode == "pairs" and not (caller.confined or caller.api):
+        if mode == "pairs" and (
+            not (caller.confined or caller.api)
+            or await self.group_relation(mgr, caller, session_key) == RELATION_PEER
+        ):
             source = self.caller_agent_id(caller)
             dest = await self.session_agent_id(mgr, session_key)
             for pair in getattr(self.access, "control_pairs", None) or ():

@@ -278,6 +278,28 @@ async def test_every_change_of_lifecycle_is_told_once(manager: SessionManager) -
     assert told == [(ROOT, "archived"), (ROOT, "open"), (CHILD, "closed")]
 
 
+async def test_a_cascade_tells_each_session_it_closes_once(manager: SessionManager) -> None:
+    """Killing a parent closes what is under it: one notice per session closed,
+    none for one that was closed already."""
+    told: list[tuple[str, str]] = []
+
+    async def listener(session_key: str, lifecycle: str) -> None:
+        told.append((session_key, lifecycle))
+
+    grandchild = CHILD + ":deeper"
+    already = CHILD + ":closed-before"
+    await manager.create(ROOT)
+    await manager.create(CHILD, spawned_by=ROOT, parent_session_key=ROOT)
+    await manager.create(grandchild, spawned_by=CHILD, parent_session_key=CHILD)
+    await manager.create(already, spawned_by=ROOT, parent_session_key=ROOT)
+    await manager.close_session(already)
+    manager.attach_lifecycle_listener(listener)
+
+    await manager.kill_session(ROOT)
+
+    assert sorted(told) == sorted([(ROOT, "closed"), (CHILD, "closed"), (grandchild, "closed")])
+
+
 async def test_closing_a_finished_session_is_told(manager: SessionManager) -> None:
     told: list[tuple[str, str]] = []
 

@@ -1981,6 +1981,40 @@ class TaskRuntime:
         await self._unpark(waiter, task_id)
         return await self.status(task_id)
 
+    def sessions_awaited_inline_by(self, session_key: str) -> set[str]:
+        """The sessions a turn of *session_key* is waiting for inside itself, right now.
+
+        A turn parked in :meth:`wait_inline` waits on the task it named, and,
+        when it is a parent waiting for the children it spawned
+        (``sessions_yield`` of a turn that cannot be woken), on every one of
+        them still at work: it goes from one to the next. A session that waits
+        for an answer from *session_key* meanwhile would wait on a turn that
+        waits on it (``ReplyRouter.would_wait_in_a_circle``).
+        """
+        key = canonicalize_session_key(session_key)
+        parked = {
+            task.task_id
+            for task in self._tasks.values()
+            if task.parked
+            and task.envelope.session_key == key
+            and task.status not in TERMINAL_STATUSES
+        }
+        if not parked:
+            return set()
+        awaited: set[str] = set()
+        for target_id, waiters in self._inline_waiters.items():
+            target = self._tasks.get(target_id)
+            if target is not None and waiters & parked:
+                awaited.add(target.envelope.session_key)
+        for task in self._tasks.values():
+            if (
+                task.status not in TERMINAL_STATUSES
+                and task.envelope.metadata.get("parent_task_id") in parked
+            ):
+                awaited.add(task.envelope.session_key)
+        awaited.discard(key)
+        return awaited
+
     def _park(self, task: _RuntimeTask, target_id: str) -> None:
         """Give *task*'s slot back while it waits on *target_id*.
 
