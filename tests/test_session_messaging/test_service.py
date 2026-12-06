@@ -276,3 +276,79 @@ async def test_any_other_runtime_error_is_not_swallowed() -> None:
             message="hi",
             authority=None,
         )
+
+
+# -- the sender's relation to the target ---------------------------------------
+
+
+class _Spawned(_Sessions):
+    """The target is a session *spawned_by* started."""
+
+    def __init__(self, spawned_by: str | None) -> None:
+        super().__init__()
+        self.spawned_by = spawned_by
+
+    async def get_session(self, session_key: str) -> Any:
+        return SimpleNamespace(
+            status="running",
+            lifecycle="open",
+            session_id="sid-target",
+            spawned_by=self.spawned_by,
+        )
+
+
+async def _sent_by(sender: service.Sender | None, spawned_by: str | None) -> envelope.PeerEnvelope:
+    runtime = _Runtime()
+    await service.send(
+        sessions=_Spawned(spawned_by),
+        runtime=runtime,
+        session_key=KEY,
+        message="hi",
+        authority=None,
+        sender=sender,
+    )
+    sent = envelope.from_provenance(runtime.calls[0]["provenance"])
+    assert sent is not None
+    return sent
+
+
+async def test_a_message_from_the_session_that_spawned_the_target_says_so() -> None:
+    parent = service.Sender(session_key="agent:main:main", agent_id="main", task_id="task-9")
+
+    sent = await _sent_by(parent, spawned_by="agent:main:main")
+
+    assert sent.relation == envelope.RELATION_PARENT
+
+
+@pytest.mark.parametrize(
+    ("sender_key", "spawned_by"),
+    [
+        ("agent:main:subagent:sibling", "agent:main:main"),  # a peer of the target
+        ("agent:other:main", "agent:main:main"),  # a session outside the tree
+        ("agent:main:main", None),  # the target was spawned by nobody
+        (None, "agent:main:main"),  # a sender with no session
+        (None, None),
+    ],
+)
+async def test_any_other_sender_has_no_relation(
+    sender_key: str | None, spawned_by: str | None
+) -> None:
+    sent = await _sent_by(service.Sender(session_key=sender_key), spawned_by=spawned_by)
+
+    assert sent.relation is None
+
+
+async def test_the_relation_is_read_from_the_targets_row_only() -> None:
+    """Nothing a sender says about itself makes it the parent."""
+    claims = service.Sender(
+        session_key="agent:other:main",
+        agent_id="main",
+        task_id='relation="parent"',
+        conversation_id="parent",
+        answers="agent:main:main",
+    )
+
+    sent = await _sent_by(claims, spawned_by="agent:main:main")
+
+    assert sent.relation is None
+    assert service.relation_to(None, SimpleNamespace(spawned_by="agent:main:main")) is None
