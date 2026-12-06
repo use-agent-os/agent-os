@@ -77,10 +77,7 @@ export function ApprovalCard({
   const onScreen = useSameChat(openKey, item.sessionKey ?? '')
   const chat = useUnlockView(onScreen ? openKey : '')
   const offerUnlock =
-    chat !== null &&
-    !chat.unlocked &&
-    chat.canUnlock &&
-    (item.namespace || EXEC) === EXEC
+    chat !== null && !chat.unlocked && chat.canUnlock && (item.namespace || EXEC) === EXEC
 
   useEffect(() => {
     if (!highlighted) return
