@@ -86,6 +86,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   harness goes on. See [ACP agents](docs/acp-agents.md#permission-modes).
 
 ### Changed
+- **A spawn group's wake of its parent is a delivery between sessions.** The
+  wake that tells a parent its subagents are done is now a row of the same
+  durable outbox that carries replies between sessions (`turn_deliveries`,
+  kind `subagent_wake`) instead of a table of its own. Nothing changes in
+  when a parent is woken or how often: once per spawn group, across restarts
+  too. Migration `V027` copies the rows of `subagent_wakes` over at the next
+  gateway start, the wakes still owed and the ones already sent alike, so a
+  wake that was under way before the upgrade is sent once after it; the old
+  table is kept, unused, and rolling `V027` back writes the wakes back to
+  it. To go back to an earlier release, roll `V027` back before you start
+  it: the old table still holds the wakes as they were at the upgrade, so
+  without the rollback a wake already sent since then can be sent again.
+  Two things an operator can notice: the log events of a wake's retries
+  are the outbox's (`turn_outbox.delivery_failed`,
+  `turn_outbox.dropped_after_retries`, `turn_outbox.pruned`, each with
+  `kind=subagent_wake`) rather than `subagent_wakes.*`; and the thirty
+  minutes a wake has to reach its parent count from when the children's
+  results were written, no longer from when the parent started waiting, so
+  subagents that ran longer than that no longer lose their wake to a single
+  failed attempt.
 - **A message from the session that spawned you says so.** The
   `<peer_message>` frame around a message between sessions carries
   `relation="parent"` when its sender is the session that spawned the
