@@ -4,6 +4,7 @@ and the next turn reloads the conversation (``session/load``)."""
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import time
 
@@ -218,8 +219,10 @@ async def test_wiring_blocker_sees_a_peer_message_waiting_for_its_turn(
         await runtime.shutdown()
 
 
-async def test_peer_messages_to_a_hibernated_session_reload_it_once(sessions) -> None:
-    """Two messages arriving together for a stopped process: one reload, one process."""
+async def test_two_turns_arriving_together_for_a_hibernated_session_reload_it_once(
+    sessions,
+) -> None:
+    """Two turns arriving together for a stopped process: one reload, one process."""
     await _acp_row(sessions)
     runtime = FakeRuntime()
     manager = _manager(runtime, sessions, persistent_idle_s=60)
@@ -232,6 +235,40 @@ async def test_peer_messages_to_a_hibernated_session_reload_it_once(sessions) ->
     assert [s.resume_session_id for s in ensures] == [None, "sess-1"]
     assert manager.live_count == 1
     await manager.shutdown()
+
+
+async def test_peer_messages_to_a_hibernated_session_reload_it_once(tmp_path) -> None:
+    """Two messages another session sends together, through sessions_send and the
+    task runtime, to a harness whose process was stopped: one reload, one process."""
+    from acp_s_harness import acp_rig
+
+    from agentos.tools.builtin import sessions as sessions_tool
+
+    async with acp_rig(tmp_path, persistent_idle_s=60) as rig:
+        out = json.loads(
+            await sessions_tool.sessions_spawn(
+                runtime="acp", acp_agent="claude", task="one", mode="persistent"
+            )
+        )
+        key = out["session_key"]
+        await rig.task_runtime.wait(out["task_id"], timeout=5)
+        _loadable(rig.runtime)
+        assert await rig.manager.hibernate_idle(now=_later(61)) == [key]
+
+        sent = await asyncio.gather(
+            *(
+                sessions_tool.sessions_send(key, text, wait_seconds=0, expect_reply=False)
+                for text in ("from peer a", "from peer b")
+            )
+        )
+        for result in sent:
+            await rig.task_runtime.wait(json.loads(result)["task_id"], timeout=5)
+
+        ensures = [c[1] for c in rig.runtime.calls if c[0] == "ensure_session"]
+        assert [s.resume_session_id for s in ensures] == [None, "sess-1"]
+        prompts = [c[1] for c in rig.runtime.calls if c[0] == "start_turn"]
+        assert any("from peer a" in p for p in prompts) and any("from peer b" in p for p in prompts)
+        assert rig.manager.live_count == 1
 
 
 async def test_real_harness_reloads_its_conversation_after_hibernation(sessions, tmp_path) -> None:
