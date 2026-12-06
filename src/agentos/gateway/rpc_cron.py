@@ -64,6 +64,7 @@ from agentos.scheduler.types import (
     job_health,
     normalize_concurrency,
     preview_summary,
+    run_status,
 )
 from agentos.tools.policy_config import normalize_tool_profile
 
@@ -1593,7 +1594,7 @@ async def _handle_cron_runs(params: dict | None, ctx: RpcContext) -> list[dict]:
             "started_at": r.started_at.isoformat() if r.started_at else None,
             "finished_at": r.finished_at.isoformat() if r.finished_at else None,
             "success": r.success,
-            "status": "ok" if r.success else "error",
+            "status": run_status(r),
             "duration_ms": (
                 int((r.finished_at - r.started_at).total_seconds() * 1000)
                 if r.started_at and r.finished_at

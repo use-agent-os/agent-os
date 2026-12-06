@@ -90,6 +90,7 @@ HTTP_RPC_METHODS: frozenset[str] = frozenset(
         "usage.status",
         "usage.cost",
         "usage.daily",
+        "usage.quota",
         "cron.list",
         "cron.status",
         "cron.runs",

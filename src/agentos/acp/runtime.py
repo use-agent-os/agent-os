@@ -63,6 +63,7 @@ from agentos.acp.types import (
     ElicitationBridge,
     PermissionBridge,
 )
+from agentos.subscription_quota import observe_claude_meta, observe_codex_session_soon
 
 if TYPE_CHECKING:
     from acp.client.connection import ClientSideConnection
@@ -142,6 +143,8 @@ class _Live:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     turn: _Turn | None = None
     closing: bool = False
+    #: The harness's ``CODEX_HOME`` (Codex), where it writes its session files.
+    codex_home: str | None = None
 
 
 def _int(value: Any) -> int:
@@ -617,6 +620,7 @@ class AcpRuntimeImpl:
             conn=conn,
             client=client,
             turn_timeout_s=timeout,
+            codex_home=env.get("CODEX_HOME") if aid == "codex" else None,
         )
         await self._apply_initial_settings(live)
         return live
@@ -771,6 +775,7 @@ class AcpRuntimeImpl:
         timed_out = False
         outcome: AcpTurnResult | None = None
         failure: AcpError | None = None
+        resp: Any = None
         try:
             turn.prompt_task = asyncio.create_task(
                 live.conn.prompt(session_id=session_id, prompt=blocks)
@@ -786,7 +791,7 @@ class AcpRuntimeImpl:
             # Everything the harness sent before its response is in the queue
             # (the SDK waits for in-flight session/update handlers).
             pt = turn.prompt_task
-            resp: Any = None
+            resp = None
             err: BaseException | None = None
             if pt.done() and not pt.cancelled():
                 err = pt.exception()
@@ -886,6 +891,11 @@ class AcpRuntimeImpl:
             with contextlib.suppress(Exception):
                 await self.close(h, discard=False)
 
+        if h.agent_id == "codex":
+            # The subscription windows Codex wrote for this turn (``usage.quota``).
+            observe_codex_session_soon(h.acp_session_id, home=live.codex_home)
+        if resp is not None and h.agent_id == "claude":
+            observe_claude_meta(getattr(resp, "field_meta", None))
         _log.info(
             "acp.turn.finished",
             agent_id=h.agent_id,

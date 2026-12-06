@@ -847,6 +847,7 @@ _UNSIGNED_OPERATOR_METHODS: dict[str, str] = {
     "operator.session.list": _READS,
     "usage.cost": _READS,
     "usage.daily": _READS,
+    "usage.quota": _READS,
     "mcp.disconnect": _SAFE,
     "operator.session.forget": _SAFE,
     "operator.session.revoke": _SAFE,

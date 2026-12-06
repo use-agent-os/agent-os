@@ -222,6 +222,7 @@ export const REQUIRED_METHODS: readonly string[] = [
   'updates.status',
   'usage.cost',
   'usage.daily',
+  'usage.quota',
   'usage.status',
   'wallet.balances',
   'wallet.changePassword',

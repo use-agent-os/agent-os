@@ -38,4 +38,21 @@ export const usage = defineNamespace('usage', {
   relMinutes: '{count}m ago',
   relHours: '{count}h ago',
   relDays: '{count}d ago',
+
+  // Subscription quota windows (QuotaCard, `usage.quota`).
+  quotaTitle: 'Subscription windows',
+  quotaHint: 'Claude Code and Codex, as their CLIs reported in runs this gateway made.',
+  quotaEmpty:
+    'No readings yet. They are recorded when a Claude Code or Codex run reports its windows.',
+  quotaFailed: 'Could not load the quota windows.',
+  quotaWindow5h: '5-hour',
+  quotaWindowWeekly: 'Weekly',
+  quotaUsed: '{pct}% used',
+  quotaResetsIn: 'resets in {when}',
+  quotaReset: 'reset since this reading',
+  quotaStale: 'Stale',
+  quotaObserved: 'seen {when}',
+  quotaDefer: 'Scheduled runs wait for the reset at {pct}% used.',
+  quotaDeferOff: 'Scheduled runs never wait for a window.',
+  quotaAccount: 'Account: {account}',
 } as const)

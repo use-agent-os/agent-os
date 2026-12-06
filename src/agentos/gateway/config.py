@@ -2927,6 +2927,21 @@ class SchedulerConfig(BaseModel):
     startup_agent_delay_seconds: float = Field(default=120.0, ge=0)
 
 
+class UsageConfig(BaseModel):
+    """Subscription quota windows (``[usage]``).
+
+    ``quota_defer_pct``: a scheduled run that would use a Claude Code or Codex
+    subscription (an agent on ``claude_cli`` / ``codex_cli``, or a job whose
+    harness grant names ``claude`` / ``codex``) waits for the window to reset
+    while that harness's latest fresh reading of its 5-hour or weekly window
+    is at or over this share used. ``0`` turns deferral off.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    quota_defer_pct: int = Field(default=90, ge=0, le=100)
+
+
 GatewayBindMode = Literal["loopback", "lan", "tailnet", "custom"]
 GATEWAY_BIND_MODES: tuple[str, ...] = ("loopback", "lan", "tailnet", "custom")
 
@@ -3417,6 +3432,7 @@ class GatewayConfig(BaseSettings):
     updates: UpdatesConfig = Field(default_factory=UpdatesConfig)
     gateway_control: GatewayControlConfig = Field(default_factory=GatewayControlConfig)
     scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
+    usage: UsageConfig = Field(default_factory=UsageConfig)
     trading: TradingConfig = Field(default_factory=TradingConfig)
     gateway: GatewayServeConfig = Field(default_factory=GatewayServeConfig)
     artifacts: ArtifactsConfig = Field(default_factory=ArtifactsConfig)

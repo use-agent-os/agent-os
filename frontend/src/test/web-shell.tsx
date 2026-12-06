@@ -42,6 +42,7 @@ export function shellRpc(sessions: Record<string, unknown>[] = []): FakeRpc {
       .handle('status', { uptime_seconds: 60, provider: 'openrouter' })
       .handle('config.get', {})
       .handle('usage.status', { sessions: [] })
+      .handle('usage.quota', { harnesses: [], now: NOW / 1000, deferPct: 90 })
       .handle('cron.list', { jobs: [] })
   )
 }

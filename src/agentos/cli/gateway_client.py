@@ -1004,6 +1004,9 @@ class GatewayClient:
     async def usage_cost(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         return cast(dict[str, Any], await self._call("usage.cost", params or {}))
 
+    async def usage_quota(self) -> dict[str, Any]:
+        return cast(dict[str, Any], await self._call("usage.quota", {}))
+
     async def diagnostics_status(self) -> dict[str, Any]:
         return cast(dict[str, Any], await self._call("diagnostics.status", {}))
 

@@ -3055,6 +3055,14 @@ async def build_services(
             ledger_db_path=ledger_db_path,
         )
 
+    # ── Subscription quota windows (``usage.quota``) ──────────────────
+    # Readings of the Claude Code / Codex subscription windows the CLIs report
+    # in runs the gateway performs; kept beside the other usage state files.
+    if session_db_path != ":memory:":
+        from agentos.subscription_quota import configure_quota_store
+
+        configure_quota_store(_state_path(config, "usage"))
+
     # ── Auxiliary LLM client (needs the tracker above to bill side tasks) ──
     try:
         from agentos.provider.auxiliary import configure_auxiliary
@@ -3931,6 +3939,13 @@ async def start_gateway_server(
         log.info("gateway.cron_handler_registered", handler_key="static_message")
         log.info("gateway.cron_handler_registered", handler_key="system_event")
         log.info("gateway.cron_handler_registered", handler_key="script_run")
+        # Agent jobs on a used-up subscription window wait for its reset
+        # ([usage] quota_defer_pct, read live so a config reload applies).
+        set_quota_gate = getattr(svc.cron_scheduler, "set_quota_gate", None)
+        if set_quota_gate is not None:
+            from agentos.scheduler.quota_gate import make_quota_gate
+
+            set_quota_gate(make_quota_gate(lambda: getattr(svc, "config", None) or config))
         # Dream was removed; pause any cron rows an older install left behind
         # so they cannot keep firing against a handler that no longer exists.
         await _pause_orphaned_dream_crons(

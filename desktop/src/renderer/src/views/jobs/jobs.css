@@ -170,6 +170,9 @@
   margin-top: 18px;
   padding: 0 10px 0 12px;
 }
+.jobs-quota {
+  margin: 18px 10px 12px 12px;
+}
 .jobs-blueprints__title {
   padding: 0 10px 6px;
   font-size: 10.5px;

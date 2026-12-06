@@ -118,6 +118,9 @@ AGENT_REFUSED_CONFIG_ROOTS: tuple[str, ...] = (
     "search_use_env_proxy",
     # Spend ceilings: an agent raising them lifts its own limit.
     "budgets",
+    # When scheduled runs wait for a subscription window to reset: an agent
+    # turning it off spends the owner's interactive quota on its jobs.
+    "usage.quota_defer_pct",
     # Agent definitions: each one's tools, model, workspace and prompt
     # (``agents.create`` / ``agents.update`` write here).
     "agents",
@@ -202,6 +205,8 @@ UNBOUND_REFUSED_CONFIG_ROOTS: tuple[str, ...] = (
     # How long a retry_of chain may grow: the owner's limit (task hygiene;
     # a fresh spawn of the same task is not counted).
     "subagents.max_retries",
+    # Whether scheduled runs wait for a subscription quota window to reset.
+    "usage.quota_defer_pct",
 )
 
 #: Roots an agent may only change through a setup proposal, refused to *every*

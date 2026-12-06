@@ -2004,6 +2004,22 @@ Restart the gateway after changing it. Environment override:
 `AGENTOS_GATEWAY_SCHEDULER__STARTUP_AGENT_DELAY_SECONDS=300`. See
 [Scheduling](scheduling.md#sleep-restarts-and-clock-changes).
 
+## Subscription Quota Deferral
+
+```toml
+[usage]
+quota_defer_pct = 90   # 0-100; 0 = scheduled runs never wait
+```
+
+A scheduled agent run that would use a Claude Code or Codex subscription waits
+for the window to reset when the latest fresh reading of its 5-hour or weekly
+window is at or over this share. A job uses a subscription when its agent runs
+on `claude_cli` / `codex_cli`, or when its harness grant names `claude` /
+`codex`. The value is read at each run, so `agentos config reload` applies it.
+Only you can change it: agents are refused, and so is an unbound connection.
+See
+[Usage and Cost](usage-and-cost.md#subscription-quota-windows).
+
 ## Update Notifications
 
 On commands that connect to the gateway, the CLI checks PyPI at most once every

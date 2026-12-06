@@ -46,6 +46,7 @@ available without `uv tool list` or `pip show`.
 | `agentos flows` | List, inspect and run Image Flows (node-graph image workflows built in the desktop app): `list`, `show`, `nodes`, `models`, `run`, `runs`, `stop`. |
 | `agentos cost` | Inspect usage and estimated cost. |
 | `agentos cost savings` | Report what the Pilot Router saved against the priciest configured tier. |
+| `agentos usage quota` | Show the Claude Code and Codex subscription windows (5-hour, weekly). |
 | `agentos context` | Show the fixed per-request context cost and what each tool profile would cost. |
 | `agentos diagnostics` | Enable or disable runtime diagnostics logging. |
 | `agentos replay` | Replay a recorded turn from the decision log. |
@@ -2416,6 +2417,22 @@ agentos cost --export /path/to/export.csv
 | `--tool-name` | Filter by tool name. |
 | `--skill` | Filter by skill name. |
 | `--export` | Path to export results (JSON/CSV). |
+
+### `agentos usage quota`
+
+Shows the 5-hour and weekly subscription windows of Claude Code and Codex,
+one row per harness, account and window. Each row has the share used
+(`(stale)` once the window has reset since the reading), the reset time, how
+old the reading is, and its source. The figures come from runs the gateway
+made (the `rate_limit_event` in Claude Code's stream-json output, and the
+`token_count` event in a Codex session file). Nothing is fetched online. The
+last line says at what share scheduled runs wait for a reset (`[usage]
+quota_defer_pct`). RPC: `usage.quota`, refused to agents
+(`usage.operator_required`).
+
+```sh
+agentos usage quota [--json]
+```
 
 ### `agentos cost savings`
 

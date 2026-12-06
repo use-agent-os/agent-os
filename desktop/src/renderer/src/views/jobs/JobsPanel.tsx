@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 import { useRpc } from '@/app/providers'
 import { ModalShell } from '@/components/ModalShell'
 import { filterJobs, type DeliveryTargetMap, type RawJob, type SaveBuild } from '@/views/cron/logic'
+import { QuotaCard } from '@/views/usage/QuotaCard'
 import '@/i18n/en/cron'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
@@ -346,6 +347,11 @@ function ConnectedJobs({ titleId, onClose }: { titleId: string; onClose: () => v
                   <span className="jobs-blueprint__name">{bp.name}</span>
                 </button>
               ))}
+            </div>
+
+            {/* Jobs on a Claude Code / Codex subscription wait for a used-up window. */}
+            <div className="jobs-quota">
+              <QuotaCard />
             </div>
           </div>
         </section>
