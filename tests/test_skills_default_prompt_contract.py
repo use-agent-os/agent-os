@@ -38,6 +38,7 @@ DEFAULTS = (
         "ai-video-script",
         "cron",
         "cron-watchers",
+        "debate",
         "deep-research",
         "docx",
         "git-diff",
@@ -109,6 +110,9 @@ def _ctx(
                 "memory_save",
                 "memory_search",
                 "process",
+                "sessions_send",
+                "sessions_spawn",
+                "sessions_yield",
             }
         )
     ]

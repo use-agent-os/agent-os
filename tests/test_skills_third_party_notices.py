@@ -12,6 +12,7 @@ ORIGINALS = {
     "agentos",
     "cron",
     "cron-watchers",
+    "debate",
     "deep-research",
     "docx",
     "git-diff",

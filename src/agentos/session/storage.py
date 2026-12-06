@@ -2474,15 +2474,16 @@ class SessionStorage:
         kind: str | None = None,
         expected_state: str | tuple[str, ...] | None = None,
         expected_next_attempt_at: int | None = None,
+        expected_reason: str | None = None,
         **fields: Any,
     ) -> bool:
         """Set *fields* on a delivery row; ``True`` when a row was changed.
 
         The change is one conditional ``UPDATE``: only a row of *kind*, still
-        in *expected_state* (one state, or any of several) and with
-        *expected_next_attempt_at* unchanged, is written. Of two writers racing
-        for one transition, or for one attempt at sending, exactly one sees
-        ``True``.
+        in *expected_state* (one state, or any of several), with
+        *expected_next_attempt_at* unchanged and still carrying
+        *expected_reason*, is written. Of two writers racing for one
+        transition, or for one attempt at sending, exactly one sees ``True``.
         """
 
         unknown = set(fields) - _TURN_DELIVERY_UPDATABLE
@@ -2507,6 +2508,9 @@ class SessionStorage:
         if expected_next_attempt_at is not None:
             where += " AND next_attempt_at = ?"
             params.append(expected_next_attempt_at)
+        if expected_reason is not None:
+            where += " AND reason = ?"
+            params.append(expected_reason)
         cur = await self.conn.execute(
             f"UPDATE turn_deliveries SET {assignments} WHERE {where}", params
         )
@@ -2576,11 +2580,19 @@ class SessionStorage:
         *,
         source_task_id: str | None = None,
         dest_session_key: str | None = None,
+        reason: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Rows of *kind* in *state*, oldest first, optionally of one source run or destination."""
+        """Rows of *kind* in *state*, oldest first.
+
+        Optionally of one source run, of one destination, or carrying one
+        *reason*.
+        """
 
         where = "kind = ? AND state = ?"
         params: list[Any] = [kind, state]
+        if reason is not None:
+            where += " AND reason = ?"
+            params.append(reason)
         if source_task_id is not None:
             where += " AND source_task_id = ?"
             params.append(source_task_id)
