@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from agentos.session_messaging import service
+from agentos.session_messaging import envelope, service
 from agentos.session_messaging.errors import (
     QueueFullError,
     SessionNotFoundError,
@@ -37,7 +37,9 @@ class _Sessions:
     async def get_session(self, session_key: str) -> Any:
         if self.status is None:
             return None
-        return SimpleNamespace(status=self.status, lifecycle=self.lifecycle)
+        return SimpleNamespace(
+            status=self.status, lifecycle=self.lifecycle, session_id="sid-target"
+        )
 
     async def inject_message(self, session_key: str, message: str, provenance: Any = None) -> bool:
         self.injected.append((session_key, message, provenance))
@@ -55,6 +57,7 @@ class _Runtime:
         message: str,
         provenance: dict[str, Any] | None = None,
         *,
+        idempotency_key: str | None = None,
         authority: ToolAuthority | None = None,
     ) -> Any:
         if self.error is not None:
@@ -64,6 +67,7 @@ class _Runtime:
                 "session_key": session_key,
                 "message": message,
                 "provenance": provenance,
+                "idempotency_key": idempotency_key,
                 "authority": authority,
             }
         )
@@ -83,17 +87,78 @@ async def test_send_queues_a_turn_on_the_senders_authority() -> None:
     call = runtime.calls[0]
     assert call["session_key"] == KEY
     assert call["message"] == "hi"
-    assert call["provenance"] == {"kind": "inter_session", "source_tool": "sessions_send"}
     assert call["authority"] is authority
+    sent = envelope.from_provenance(call["provenance"])
+    assert sent is not None
+    assert sent.source_tool == "sessions_send"
+    assert sent.message_kind == envelope.NOTIFY
+    assert sent.delivery_mode == envelope.FOLLOWUP
+    assert (sent.target_session_key, sent.target_session_id) == (KEY, "sid-target")
+    assert sent.hop == 1 and sent.conversation_id and sent.idempotency_key
+    # What older readers of provenance filter on is still where they look.
+    assert call["provenance"]["kind"] == "inter_session"
+    assert call["provenance"]["source_tool"] == "sessions_send"
 
 
-async def test_the_source_tool_is_recorded_in_the_provenance() -> None:
+async def test_the_envelope_says_who_sent_the_message() -> None:
+    runtime = _Runtime()
+    sender = service.Sender(session_key="agent:main:main", agent_id="main", task_id="task-9")
+
+    await service.send(
+        sessions=_Sessions(),
+        runtime=runtime,
+        session_key=KEY,
+        message="hi",
+        authority=None,
+        sender=sender,
+    )
+
+    sent = envelope.from_provenance(runtime.calls[0]["provenance"])
+    assert sent is not None
+    assert sent.source_session_key == "agent:main:main"
+    assert sent.source_agent_id == "main"
+    assert sent.source_task_id == "task-9"
+    assert sent.idempotency_key is not None and sent.idempotency_key.startswith("peer:task-9:")
+
+
+async def test_two_sends_are_two_exchanges_with_their_own_keys() -> None:
     runtime = _Runtime()
 
-    await service.queue_turn(runtime, KEY, "hi", source_tool="acp", authority=None)
+    for _ in range(2):
+        await service.send(
+            sessions=_Sessions(), runtime=runtime, session_key=KEY, message="hi", authority=None
+        )
 
-    assert runtime.calls[0]["provenance"] == {"kind": "inter_session", "source_tool": "acp"}
+    first, second = (envelope.from_provenance(call["provenance"]) for call in runtime.calls)
+    assert first is not None and second is not None
+    assert first.conversation_id != second.conversation_id
+    assert first.idempotency_key != second.idempotency_key
+
+
+async def test_queue_turn_carries_the_envelope_it_is_given() -> None:
+    runtime = _Runtime()
+    sent = service.new_envelope(
+        None, target_session_key=KEY, target_session_id=None, source_tool="acp"
+    )
+
+    await service.queue_turn(runtime, KEY, "hi", envelope=sent, authority=None)
+
+    assert runtime.calls[0]["provenance"] == sent.to_provenance()
+    assert runtime.calls[0]["provenance"]["source_tool"] == "acp"
     assert runtime.calls[0]["authority"] is None
+    # A send made once has nothing to be deduplicated against.
+    assert runtime.calls[0]["idempotency_key"] is None
+
+
+async def test_a_delivery_that_may_be_retried_holds_the_runtime_to_its_key() -> None:
+    runtime = _Runtime()
+    sent = service.new_envelope(
+        None, target_session_key=KEY, target_session_id=None, source_tool="acp"
+    )
+
+    await service.queue_turn(runtime, KEY, "hi", envelope=sent, authority=None, once=True)
+
+    assert runtime.calls[0]["idempotency_key"] == sent.idempotency_key
 
 
 async def test_without_a_task_runtime_the_message_is_only_written() -> None:
@@ -104,7 +169,10 @@ async def test_without_a_task_runtime_the_message_is_only_written() -> None:
     )
 
     assert result == service.SendResult(status="delivered", session_key=KEY, queued=True)
-    assert sessions.injected == [(KEY, "hi", "inter_session")]
+    [(key, text, provenance)] = sessions.injected
+    assert (key, text) == (KEY, "hi")
+    written = envelope.from_provenance(provenance)
+    assert written is not None and written.target_session_key == KEY
 
 
 async def test_an_unknown_session_is_refused() -> None:

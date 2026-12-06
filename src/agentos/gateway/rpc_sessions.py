@@ -73,6 +73,7 @@ from agentos.session.keys import canonicalize_session_key, normalize_agent_id, p
 from agentos.session.naming import normalize_session_name
 from agentos.session.runtime_state import evict_session_runtime_state
 from agentos.session.terminal_reply import build_terminal_reply, sanitize_agent_error
+from agentos.session_messaging.envelope import INTER_SESSION_KIND
 from agentos.session_messaging.queue_modes import (
     STEER_FALLBACK_OPERATOR_TURN,  # noqa: F401 - kept importable from here
     resolve_runtime_mode,
@@ -612,6 +613,14 @@ def _normalize_memory_capture_controls(params: dict[str, Any]) -> dict[str, Any]
         input_provenance = {"kind": str(provenance_kind)}
     elif input_provenance is not None and "kind" not in input_provenance and provenance_kind:
         input_provenance["kind"] = str(provenance_kind)
+    if input_provenance is not None:
+        # Only the sending service says a message is another session's: a
+        # client that could would pose as any session, and its text would be
+        # shown and weighed as that session's.
+        if str(input_provenance.get("kind") or "").strip().lower() == INTER_SESSION_KIND:
+            raise ValueError("input provenance kind 'inter_session' cannot be set by a client")
+        # ...and none of its provenance is a versioned envelope.
+        input_provenance.pop("v", None)
 
     run_kind = params.get("run_kind", params.get("runKind"))
     if run_kind is None:
@@ -1315,6 +1324,9 @@ async def _sessions_send_impl(
     key = _require_key(params)
     if not isinstance(params, dict) or "message" not in params:
         raise ValueError("params.message is required")
+    # Refused here, before the send resets a session, stores an attachment or
+    # writes a row: a send that poses as another session changes nothing.
+    capture_controls = _normalize_memory_capture_controls(params)
 
     message_text: str = params["message"]
     source_hint = _normalize_session_send_source_hint(params)
@@ -1479,7 +1491,6 @@ async def _sessions_send_impl(
             )
             get_chat_unlocks().touch(*browser, key)
 
-    capture_controls = _normalize_memory_capture_controls(params)
     input_provenance = capture_controls["input_provenance"]
     if input_provenance is not None:
         input_provenance = dict(input_provenance)

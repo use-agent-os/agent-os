@@ -3,10 +3,10 @@
 The entry point for a turn that asks another session to do something: the
 ``sessions_send`` tool comes through :func:`send`, and a follow-up to a coding
 harness session that has no parent through :func:`queue_turn`, so what a
-message carries, where it is queued and what the sender is told are decided
-once. (A follow-up to a harness session a parent spawned is queued by the
-``acp`` tool itself: it runs in the child's own route, not as a message from
-another session.)
+message carries (:mod:`agentos.session_messaging.envelope`), where it is queued
+and what the sender is told are decided once. (A follow-up to a harness
+session a parent spawned is queued by the ``acp`` tool itself: it runs in the
+child's own route, not as a message from another session.)
 
 The task runtime and the session manager are passed in by the caller (the
 tools hold the ones the gateway installed). The caller has already checked
@@ -20,14 +20,22 @@ new turn. Only an archived or closed session refuses.
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from .envelope import FOLLOWUP, INTER_SESSION_KIND, NOTIFY, PeerEnvelope, new_conversation_id
 from .errors import QueueFullError, SessionNotFoundError, SessionNotOpenError
-from .policy import lifecycle_denial
+from .policy import lifecycle_denial, row_field
 
-#: The provenance kind of a message another session sent.
-INTER_SESSION_KIND = "inter_session"
+__all__ = [
+    "INTER_SESSION_KIND",
+    "SendResult",
+    "Sender",
+    "new_envelope",
+    "queue_turn",
+    "send",
+]
 
 
 class TaskHandleLike(Protocol):
@@ -43,6 +51,7 @@ class SendRuntime(Protocol):
         message: str,
         provenance: dict[str, Any] | None = None,
         *,
+        idempotency_key: str | None = None,
         authority: Any = None,
     ) -> TaskHandleLike: ...
 
@@ -55,6 +64,15 @@ class SendSessions(Protocol):
     async def inject_message(
         self, session_key: str, message: str, provenance: Any = ...
     ) -> bool: ...
+
+
+@dataclass(frozen=True, slots=True)
+class Sender:
+    """The turn a message is sent from."""
+
+    session_key: str | None = None
+    agent_id: str | None = None
+    task_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,9 +89,37 @@ class SendResult:
     queued: bool | None = None
 
 
-def inter_session_provenance(source_tool: str) -> dict[str, Any]:
-    """The provenance of a message one session sends another through *source_tool*."""
-    return {"kind": INTER_SESSION_KIND, "source_tool": source_tool}
+def new_envelope(
+    sender: Sender | None,
+    *,
+    target_session_key: str,
+    target_session_id: str | None,
+    source_tool: str,
+    message_kind: str = NOTIFY,
+    delivery_mode: str = FOLLOWUP,
+) -> PeerEnvelope:
+    """The envelope of a message that starts an exchange.
+
+    The idempotency key names this one send: the sending task and a value made
+    here. (A tool is not told the id of the call that runs it, so the key
+    cannot be derived from it.) It is recorded with the turn; a caller that
+    may queue the same envelope twice asks :func:`queue_turn` to hold the
+    runtime to it.
+    """
+    sender = sender or Sender()
+    return PeerEnvelope(
+        message_kind=message_kind,
+        source_session_key=sender.session_key,
+        source_agent_id=sender.agent_id,
+        source_task_id=sender.task_id,
+        target_session_key=target_session_key,
+        target_session_id=target_session_id,
+        conversation_id=new_conversation_id(),
+        hop=1,
+        idempotency_key=f"peer:{sender.task_id or sender.session_key or 'none'}:{uuid.uuid4().hex}",
+        delivery_mode=delivery_mode,
+        source_tool=source_tool,
+    )
 
 
 async def queue_turn(
@@ -81,19 +127,33 @@ async def queue_turn(
     session_key: str,
     message: str,
     *,
-    source_tool: str,
+    envelope: PeerEnvelope,
     authority: Any,
+    once: bool = False,
 ) -> TaskHandleLike:
     """Queue *message* as a turn on *session_key*, on the sender's authority.
 
-    The turn runs on the target session but is clipped to *authority* (the
-    sender's ``ToolAuthority``): never more tools or elevation than the turn
-    that asked for it.
+    The turn carries *envelope* as its provenance. It runs on the target
+    session but is clipped to *authority* (the sender's ``ToolAuthority``):
+    never more tools or elevation than the turn that asked for it.
+
+    With *once*, the runtime is given the envelope's idempotency key: queued
+    again with the same envelope (a delivery retried after a crash), it is the
+    same turn. A send made once, with a key made for it, has nothing to be
+    deduplicated against and skips that lookup.
     """
+    if once and envelope.idempotency_key:
+        return await runtime.send(
+            session_key,
+            message,
+            provenance=envelope.to_provenance(),
+            idempotency_key=envelope.idempotency_key,
+            authority=authority,
+        )
     return await runtime.send(
         session_key,
         message,
-        provenance=inter_session_provenance(source_tool),
+        provenance=envelope.to_provenance(),
         authority=authority,
     )
 
@@ -105,6 +165,7 @@ async def send(
     session_key: str,
     message: str,
     authority: Any,
+    sender: Sender | None = None,
     source_tool: str = "sessions_send",
 ) -> SendResult:
     """Send *message* to the session *session_key*.
@@ -121,15 +182,24 @@ async def send(
     closed = lifecycle_denial(session_key, session)
     if closed is not None:
         raise SessionNotOpenError(closed)
+    session_id = row_field(session, "session_id")
+    envelope = new_envelope(
+        sender,
+        target_session_key=session_key,
+        target_session_id=session_id if isinstance(session_id, str) else None,
+        source_tool=source_tool,
+    )
     if runtime is None:
-        queued = await sessions.inject_message(session_key, message, provenance=INTER_SESSION_KIND)
+        queued = await sessions.inject_message(
+            session_key, message, provenance=envelope.to_provenance()
+        )
         return SendResult(status="delivered", session_key=session_key, queued=queued)
     try:
         handle = await queue_turn(
             runtime,
             session_key,
             message,
-            source_tool=source_tool,
+            envelope=envelope,
             authority=authority,
         )
     except QueueFullError as exc:

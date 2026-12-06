@@ -53,6 +53,7 @@ from agentos.session.terminal_reply import (
     is_context_payload_too_large,
     sanitize_agent_error,
 )
+from agentos.session_messaging import envelope as peer_envelope
 from agentos.session_messaging.errors import QueueFullError
 from agentos.tools.authority import (
     API_REQUESTER,
@@ -141,6 +142,11 @@ DeferredUserInput = Callable[[], Awaitable[tuple[str, str | None]]]
 #: user row is written: a crash before then must not lose the message
 #: (restart recovery writes the row, ``agentos.gateway.turn_recovery``).
 DEFERRED_USER_TEXT_KEY = "deferred_user_text"
+#: Task-ledger ``details`` key holding the text of a message another session
+#: sent, from the moment it is queued and for as long as the task row lives
+#: (``DEFERRED_USER_TEXT_KEY`` is dropped when the task ends): what was asked
+#: stays readable next to the envelope in ``input_provenance``.
+PEER_MESSAGE_TEXT_KEY = "peer_message_text"
 
 #: Queue mode of a message meant for the running turn (mid-turn steering).
 STEER_QUEUE_MODE = "steer"
@@ -794,6 +800,11 @@ class TaskRuntime:
                 "route": route_snapshot(envelope),
             },
         )
+        if (
+            isinstance(record.details, dict)
+            and peer_envelope.from_provenance(envelope.input_provenance) is not None
+        ):
+            record.details[PEER_MESSAGE_TEXT_KEY] = message
         if deferred_input is not None and isinstance(record.details, dict):
             record.details["deferred_user_message"] = True
             record.details[DEFERRED_USER_TEXT_KEY] = message

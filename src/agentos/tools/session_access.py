@@ -17,6 +17,7 @@ from agentos.session_messaging.policy import (
     KeyRules,
     SubagentPolicyResolver,
 )
+from agentos.session_messaging.service import Sender
 from agentos.tools.authority import api_restricted, authority_restricted, operator_caller
 from agentos.tools.policy_runtime import private_memory_read_tools_blocked
 from agentos.tools.types import CallerKind, ToolContext
@@ -42,6 +43,13 @@ def caller_of(ctx: ToolContext | None) -> Caller | None:
         restricted=authority_restricted(ctx),
         confined=private_memory_read_tools_blocked(ctx),
     )
+
+
+def sender_of(ctx: ToolContext | None) -> Sender | None:
+    """The turn *ctx* runs in, as the sender of a message to another session."""
+    if ctx is None:
+        return None
+    return Sender(session_key=ctx.session_key, agent_id=ctx.agent_id, task_id=ctx.task_id)
 
 
 def rules(

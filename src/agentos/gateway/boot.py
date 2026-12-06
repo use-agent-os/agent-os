@@ -849,6 +849,27 @@ def _end_once_intent_grants_for_user_turn(run: Any) -> None:
         log.debug("intent_cache.clear_once_failed", exc_info=True)
 
 
+def build_peer_message_payload(run: Any) -> dict[str, Any] | None:
+    """The ``session.event.peer_message`` payload for *run*; ``None`` for any other turn.
+
+    A turn another session's message starts has no user at a keyboard who
+    already sees what was typed: without this frame a client watching the
+    session sees a reply to nothing until it reloads history.
+    """
+    from agentos.session_messaging import envelope as peer_envelope
+
+    sent = peer_envelope.from_provenance(getattr(run, "input_provenance", None))
+    if sent is None:
+        return None
+    return {
+        "session_key": run.session_key,
+        "run_id": _run_id(run),
+        "text": run.message,
+        "envelope": sent.to_provenance(),
+        "timestamp": int(time.time() * 1000),
+    }
+
+
 async def dispatch_task_runtime_turn(
     run: Any,
     *,
@@ -897,6 +918,9 @@ async def dispatch_task_runtime_turn(
 
     apply_restart_recovery_tool_policy(tool_context, run.envelope)
     _end_once_intent_grants_for_user_turn(run)
+    peer_message = build_peer_message_payload(run)
+    if peer_message is not None and event_emitter is not None:
+        await event_emitter(run.session_key, "session.event.peer_message", peer_message)
     session = None
     if session_manager is not None and hasattr(session_manager, "get_session"):
         session = await session_manager.get_session(run.session_key)
@@ -1076,6 +1100,7 @@ def build_cron_result_payload(
             "provenanceKind": getattr(entry, "provenance_kind", None),
             "provenanceSourceTool": getattr(entry, "provenance_source_tool", None),
             "provenanceSourceSessionKey": getattr(entry, "provenance_source_session_key", None),
+            "provenanceEnvelope": getattr(entry, "provenance_envelope", None),
         },
     }
 
