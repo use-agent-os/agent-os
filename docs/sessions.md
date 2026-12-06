@@ -766,6 +766,27 @@ taken back, so that session does not work on a question nobody will hear the
 answer to (one whose turn already started finishes, and its answer is
 dropped).
 
+## Messages Across a Restart
+
+A message one session sent another is not lost when the gateway restarts.
+
+- **Still queued** (its turn had not started): it is queued again on the next
+  boot with the same sender, kind and conversation, and answered as if nothing
+  happened. A reply the sender is owed comes from the turn that ran after the
+  restart. When the target session was itself in the middle of a person's
+  turn that the gateway resumes, the message waits for that resume, as it
+  waited for the turn before.
+- **Already running**: it is not run a second time, since it may have acted
+  already. A sender that asked for a reply is told the turn was abandoned and
+  can send again. Such a turn is never resumed as if a person had asked for
+  it.
+- **Not queued again**: a message to a session that was closed or deleted
+  meanwhile, and one queued more than 24 hours before the boot. A sender that
+  asked for a reply is told it was abandoned.
+
+A message is queued again once: a second restart before it runs carries the
+replacing turn, not a second copy.
+
 ## Session Access
 
 `[session_access]` decides which sessions an agent's session tools reach, and

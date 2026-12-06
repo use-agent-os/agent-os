@@ -8,13 +8,20 @@ from a transcript, and the chat channel a person's turn was asked from.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import structlog
 
+from agentos.gateway.peer_requeue import (
+    STOPPED_UNDER_REASONS,
+    requeue_unstarted,
+    unstarted_peer_message,
+)
 from agentos.session_messaging import envelope as peer_envelope
 from agentos.session_messaging import replies as replies_mod
 from agentos.session_messaging.outbox import RETENTION_S, DurableOutbox, OutboxWorker
@@ -65,6 +72,12 @@ class PeerReplies:
     router: ReplyRouter
     worker: OutboxWorker
     storage: Any
+    #: For queueing again what a restart found unstarted (``peer_requeue``).
+    runtime: Any = None
+    sessions: Any = None
+    #: The gateway's ``TurnRecovery``, once there is one.
+    turn_recovery_ref: Callable[[], Any] | None = None
+    _waits: set[asyncio.Task[None]] = field(default_factory=set)
 
     async def on_turn_end(
         self,
@@ -75,6 +88,12 @@ class PeerReplies:
         reason: str | None,
     ) -> None:
         """``TaskRuntime``'s turn-end listener."""
+        if status == "abandoned" and reason in STOPPED_UNDER_REASONS:
+            if await self._never_started(task_id):
+                # The gateway is stopping and this message's turn never began:
+                # the next boot queues it again (``recover``). Answering its
+                # sender "abandoned" now would answer a request that still runs.
+                return
         await self.router.on_task_terminal(
             task_id=task_id,
             session_key=session_key,
@@ -83,11 +102,39 @@ class PeerReplies:
             reason=reason,
         )
 
-    async def recover(self) -> None:
-        """At boot, once the runtime is up: settle what the previous process left."""
-        now_ms = int(time.time() * 1000)
+    async def _never_started(self, task_id: str) -> bool:
+        status = getattr(self.runtime, "status", None)
+        if not callable(status):
+            return False
         try:
-            await self.router.reconcile(now_ms=now_ms)
+            record = await status(task_id)
+        except Exception:  # noqa: BLE001 - unknown: treat it as a turn that ran
+            return False
+        return unstarted_peer_message(record) is not None
+
+    async def recover(self) -> None:
+        """At boot, once the runtime is up: settle what the previous process left.
+
+        First the messages it left queued are queued again; then the requests
+        whose turn did end (or was cut short) are answered. In that order: a
+        request queued again is not answered as abandoned.
+        """
+        now_ms = int(time.time() * 1000)
+        held: set[str] = set()
+        if self.runtime is not None and self.sessions is not None:
+            outcome = await requeue_unstarted(
+                storage=self.storage,
+                runtime=self.runtime,
+                sessions=self.sessions,
+                now_ms=now_ms,
+                queued=self.router.queued,
+                gave_up=self.router.settle_if_ended,
+                turn_recovery=self.turn_recovery_ref() if self.turn_recovery_ref else None,
+                spawn=self._in_background,
+            )
+            held = outcome.held
+        try:
+            await self.router.reconcile(now_ms=now_ms, skip=held)
         except Exception:  # noqa: BLE001 - the worker still retries pending rows
             log.warning("peer_replies.reconcile_failed", exc_info=True)
         prune = getattr(self.storage, "prune_peer_conversations", None)
@@ -98,12 +145,31 @@ class PeerReplies:
                 log.debug("peer_replies.prune_conversations_failed", exc_info=True)
 
 
+    def _in_background(self, work: Any) -> asyncio.Task[None]:
+        task: asyncio.Task[None] = asyncio.get_running_loop().create_task(
+            work, name="peer-requeue-wait"
+        )
+        self._waits.add(task)
+        task.add_done_callback(self._waits.discard)
+        return task
+
+    async def stop_waits(self) -> None:
+        """Stop the requeues still waiting for a resume; the next boot finds their rows."""
+        waits = list(self._waits)
+        for task in waits:
+            task.cancel()
+        for task in waits:
+            with contextlib.suppress(BaseException):
+                await task
+
+
 def build_peer_replies(
     *,
     storage: Any,
     session_manager: Any,
     task_runtime: Any,
     completion_manager: Any | None,
+    turn_recovery_ref: Callable[[], Any] | None = None,
 ) -> PeerReplies:
     """Wire the reply router for *task_runtime* over *storage*."""
     from agentos.gateway.subagent_announce import answer_to_input
@@ -131,4 +197,11 @@ def build_peer_replies(
             else None
         ),
     )
-    return PeerReplies(router=router, worker=OutboxWorker(outbox, router.deliver), storage=storage)
+    return PeerReplies(
+        router=router,
+        worker=OutboxWorker(outbox, router.deliver),
+        storage=storage,
+        runtime=task_runtime,
+        sessions=session_manager,
+        turn_recovery_ref=turn_recovery_ref,
+    )

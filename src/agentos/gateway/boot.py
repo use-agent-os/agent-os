@@ -1708,6 +1708,7 @@ class GatewayServer:
     _background_completion_manager: Any = field(default=None, repr=False)
     _subagent_wake_worker: Any = field(default=None, repr=False)
     _peer_reply_worker: Any = field(default=None, repr=False)
+    _peer_replies: Any = field(default=None, repr=False)
     _wake_outbox_installed: bool = field(default=False, repr=False)
     # The process-wide pid lock, released explicitly before an in-place
     # restart (``atexit`` does not run across ``execve``).
@@ -1944,6 +1945,14 @@ class GatewayServer:
             except Exception:
                 log.debug("gateway.peer_reply_worker_stop_failed", exc_info=True)
             self._peer_reply_worker = None
+        # A message waiting to be queued again behind a resume stays in the
+        # ledger as it is; the next boot finds it.
+        if self._peer_replies is not None:
+            try:
+                await self._peer_replies.stop_waits()
+            except Exception:
+                log.debug("gateway.peer_requeue_stop_failed", exc_info=True)
+            self._peer_replies = None
         # Drain in-flight turns FIRST so replies are not lost.
         # task_runtime.shutdown() waits for all running turns to complete before
         # returning; only then do we stop channel delivery.
@@ -3795,6 +3804,9 @@ async def start_gateway_server(
             session_manager=svc.session_manager,
             task_runtime=task_runtime,
             completion_manager=background_completion_manager,
+            # Created below: a message queued behind a person's interrupted
+            # turn is queued again only after that turn's resume.
+            turn_recovery_ref=lambda: svc.turn_recovery,
         )
         task_runtime.set_turn_end_listener(peer_replies.on_turn_end)
     set_peer_exchange(
@@ -4150,6 +4162,7 @@ async def start_gateway_server(
     server_handle._background_completion_manager = background_completion_manager
     server_handle._subagent_wake_worker = subagent_wake_worker
     server_handle._peer_reply_worker = peer_replies.worker if peer_replies is not None else None
+    server_handle._peer_replies = peer_replies
     server_handle._wake_outbox_installed = _wake_outbox is not None
     server_handle._pid_lock = _pid_lock
     server_handle.readiness = readiness
