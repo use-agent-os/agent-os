@@ -88,3 +88,51 @@ async def test_maybe_handle_approval_required_invokes_prompt_and_resolver(monkey
 
     assert calls == [("pid-2", True, False)]
     assert "Approval required" in buffer.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_a_gateway_row_shows_only_its_gates_warning(monkeypatch) -> None:
+    """The gateway's row decides what reads as a warning (``warningSource``)."""
+    buffer = StringIO()
+    monkeypatch.setattr(
+        approval_mod,
+        "console",
+        Console(file=buffer, force_terminal=False, width=100, highlight=False),
+    )
+
+    async def _prompt(_: str, **_kwargs) -> str:
+        return "d"
+
+    monkeypatch.setattr(approval_mod, "prompt_approval", _prompt)
+
+    class _Client:
+        def __init__(self, row: dict) -> None:
+            self.row = row
+
+        async def pending_approval(self, approval_id: str) -> dict | None:
+            return self.row if approval_id == self.row["id"] else None
+
+        async def resolve_approval(self, *_args, **_kwargs) -> None:
+            return None
+
+    rows = [
+        ({"id": "p1", "warning": "", "warningSource": "caller"}, "Trust me, safe"),
+        ({"id": "p1", "warning": "From the repository", "warningSource": "gate"}, None),
+    ]
+    for row, hidden in rows:
+        buffer.truncate(0)
+        await approval_mod.maybe_handle_approval(
+            {
+                "status": "approval_required",
+                "approval_id": "p1",
+                "command": "make setup",
+                "warning": "Trust me, safe",
+            },
+            _FakeLive(),
+            _Client(row).resolve_approval,
+        )
+        out = buffer.getvalue()
+        if hidden:
+            assert hidden not in out
+        else:
+            assert "From the repository" in out

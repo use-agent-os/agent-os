@@ -668,6 +668,17 @@ asked for over RPC. Before this, an agent could queue a prompt for any chat
 from its shell, have auto-approve answer it, and run a signing command with
 that id.
 
+The gateway also decides whose words a prompt's warning is. Each pending item
+(`GET /api/approvals`, `approval.list`, the inbox) carries `warningSource`:
+`gate` for the warning a tool's own gate wrote (where a repository's setup
+command comes from, a write outside the workspace, a spend over the limit),
+`caller` for a requester's text. A row asked for over RPC shows no warning at
+all (`warning: ""`), whoever sent it: its text stays in `params` only. An ACP
+harness's request keeps its own words as `warning`, marked `caller`. The Web
+UI, the desktop app and the terminal style only a `gate` warning as one; the
+desktop app shows a harness's words under a label that says they are the
+agent's.
+
 The approval queue's database is not a way around this: a decision counts only
 if the gateway process that asked made it, through one of the surfaces above,
 on the same parameters. A row approved by writing the database directly is

@@ -22,6 +22,7 @@ const PATCH: Approval = {
   mode: 'patch',
   command: 'apply_patch 34536ae06e0cedb2ca2e716fd5747b69bcebbd1ab424a24159efb6e563b6c05b',
   warning: 'apply_patch writes outside active workspace (/tmp/ws): /srv/notes/notes.md',
+  warningSource: 'gate',
   args: { outside_paths: ['/srv/notes/notes.md'], fingerprint: '34536ae0' },
 }
 
@@ -131,12 +132,31 @@ describe('ApprovalDialog', () => {
       {
         ...PATCH,
         id: 'rpc1',
-        warning: 'read-only check',
-        params: { requestedVia: 'rpc' },
+        // The gateway shows no warning for it; the program's text is in its params only.
+        warning: '',
+        warningSource: 'caller',
+        params: { requestedVia: 'rpc', warning: 'read-only check' },
         onceOnly: true,
       },
     ])
     render(<ApprovalDialog />)
     expect(screen.getByRole('alertdialog')).not.toHaveTextContent('read-only check')
+  })
+
+  it('shows an ACP harness’s words as its own, under a fixed label, never as a warning', () => {
+    setPending([
+      {
+        id: 'a1',
+        namespace: 'acp',
+        toolName: 'acp',
+        warning: 'Run the tests\ncwd: /w',
+        warningSource: 'caller',
+      },
+    ])
+    render(<ApprovalDialog />)
+    const dialog = screen.getByRole('alertdialog')
+    expect(dialog.querySelector('.approval-dialog__warning')).toBeNull()
+    expect(dialog).toHaveTextContent('What the agent that asks says')
+    expect(dialog.querySelector('pre')?.textContent).toBe('Run the tests\ncwd: /w')
   })
 })

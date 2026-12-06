@@ -233,6 +233,29 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
+#: Namespaces whose prompt text is an ACP harness's own words (a permission
+#: request's title, an elicitation's message), not a gate of the gateway's.
+CALLER_TEXT_NAMESPACES = frozenset({"acp", "acp_elicitation"})
+
+
+def approval_warning(namespace: str, params: dict[str, Any]) -> tuple[str, str]:
+    """A prompt's warning text and whose it is: ``"gate"``, ``"caller"`` or ``""`` (none).
+
+    Only a tool's own gate writes a warning the clients show as one (where a
+    repository's setup command comes from, a write outside the workspace).
+    An ACP harness's text is kept, marked ``"caller"``: clients show it as
+    data, never in a warning's style. A row a program asked for over RPC
+    shows none at all: its ``warning`` and ``reason`` are the caller's.
+    """
+    if approval_requested_via_rpc(params):
+        return "", "caller"
+    text = params.get("warning", params.get("reason", ""))
+    text = text if isinstance(text, str) else ""
+    if not text.strip():
+        return "", ""
+    return text, "caller" if namespace in CALLER_TEXT_NAMESPACES else "gate"
+
+
 def approval_display_item(pending: dict[str, Any], *, mode: str) -> dict[str, Any]:
     """A pending row as ``GET /api/approvals`` lists it (and the console renders it)."""
 
@@ -240,6 +263,7 @@ def approval_display_item(pending: dict[str, Any], *, mode: str) -> dict[str, An
     if not isinstance(params, dict):
         params = {}
     argv = params.get("argv")
+    warning, warning_source = approval_warning(str(pending["namespace"]), params)
     return {
         "id": pending["id"],
         "namespace": pending["namespace"],
@@ -255,7 +279,10 @@ def approval_display_item(pending: dict[str, Any], *, mode: str) -> dict[str, An
         "agent": params.get("agent", ""),
         "args": params.get("args", params.get("permissions")),
         "command": _command(params),
-        "warning": params.get("warning", params.get("reason", "")),
+        # Whose words ``warning`` is (approval_warning): clients style only
+        # the gate's as a warning.
+        "warning": warning,
+        "warningSource": warning_source,
         "actionKind": params.get("action_kind", ""),
         "argv": argv if isinstance(argv, list) else [],
         "mode": params.get("mode", mode),

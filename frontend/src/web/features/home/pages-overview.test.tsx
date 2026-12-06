@@ -889,6 +889,7 @@ describe('Approval card: the gate’s own warning', () => {
           toolName: 'worktree_setup',
           command: 'uv sync --frozen',
           warning: 'This command comes from the repository, not from the agent.',
+          warningSource: 'gate',
           params: { source: 'repository' },
           onceOnly: true,
         },
@@ -897,9 +898,18 @@ describe('Approval card: the gate’s own warning', () => {
           namespace: 'exec',
           toolName: 'shell',
           command: 'rm -rf build',
-          warning: 'read-only check',
-          params: { requestedVia: 'rpc' },
+          // The gateway shows no warning for it; the program's text is in its params only.
+          warning: '',
+          warningSource: 'caller',
+          params: { requestedVia: 'rpc', warning: 'read-only check' },
           onceOnly: true,
+        },
+        {
+          id: 'a1',
+          namespace: 'acp',
+          toolName: 'acp',
+          warning: 'Claude Code asks to run the tests',
+          warningSource: 'caller',
         },
       ],
       'prompt',
@@ -910,5 +920,8 @@ describe('Approval card: the gate’s own warning', () => {
     )
     expect(notes.every((n) => n.getAttribute('role') === 'note')).toBe(true)
     expect(screen.queryByText('read-only check')).toBeNull()
+    // A harness's own words are shown, as data: never in the gate's warning.
+    const said = await screen.findAllByText('Claude Code asks to run the tests')
+    expect(said.some((n) => n.getAttribute('role') === 'note')).toBe(false)
   })
 })

@@ -57,6 +57,12 @@ export interface Approval {
   agent?: string
   command?: string
   warning?: string
+  /**
+   * Whose words `warning` is (gateway `warningSource`): `gate` for a tool's
+   * own gate, the only one shown as a warning; `caller` for a requester's
+   * (an ACP harness), shown as data. Missing on an older gateway.
+   */
+  warningSource?: 'gate' | 'caller' | ''
   argv?: unknown[]
   args?: unknown
   params?: unknown
@@ -875,12 +881,11 @@ export const approvalMonitor = new ApprovalMonitor()
 /**
  * The warning a tool's own gate put on its prompt (where a repository's setup
  * command comes from, a write outside the workspace, a spend over the limit).
- * A row a program asked for over RPC (`requestedVia: "rpc"`, set by the
- * gateway) carries the caller's own text, so it shows none: no caller's words
- * read as the gateway's warning.
+ * The gateway decides whose words a warning is (`warningSource`): a program's
+ * text on a row it asked for over RPC, or an ACP harness's, is never shown as
+ * the gateway's warning. A row from a gateway that does not say shows none.
  */
 export function gateWarningOf(item: Approval): string {
-  const params = (item.params ?? {}) as { requestedVia?: unknown }
-  if (params.requestedVia === 'rpc' || typeof item.warning !== 'string') return ''
+  if (item.warningSource !== 'gate' || typeof item.warning !== 'string') return ''
   return item.warning.trim()
 }

@@ -79,6 +79,9 @@ export function ApprovalDialog() {
     }
   }
 
+  const callerText =
+    item.warningSource === 'caller' && typeof item.warning === 'string' ? item.warning.trim() : ''
+
   return (
     <ModalShell
       role="alertdialog"
@@ -110,6 +113,12 @@ export function ApprovalDialog() {
         {/* The gate's own warning only (a repository's command, a signing one), never a caller's text. */}
         {gateWarningOf(item) ? (
           <p className="approval-dialog__warning">{gateWarningOf(item)}</p>
+        ) : callerText ? (
+          // An ACP harness's own words, as data under a fixed label.
+          <>
+            <p className="approval-dialog__lead">{t('approval.callerSays')}</p>
+            <pre className="approval-dialog__command">{callerText}</pre>
+          </>
         ) : null}
         {item.sessionKey ? (
           <p className="approval-dialog__meta">

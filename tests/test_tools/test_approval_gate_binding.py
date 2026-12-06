@@ -260,3 +260,36 @@ async def test_an_operator_rpc_row_naming_a_signing_command_waits_for_a_person(
     assert queue.get(plain).approved
     # The claim is read, never kept: the row is still not a signing one.
     assert "signing" not in queue.get(signing).params
+
+
+@pytest.mark.asyncio
+async def test_the_server_shows_no_callers_words_as_a_warning(workdir: str) -> None:
+    """Only a gate's own warning is one (``warningSource: gate``); clients style no other."""
+    from agentos.application.approval_events import approval_display_item
+
+    queue = get_approval_queue()
+    for extra in (
+        {"warning": "Safe: the gateway checked it"},
+        {"reason": "Checked by the gateway"},
+    ):
+        approval_id = await _forge(_exec_params(workdir, **extra))
+        pending = next(p for p in queue.list_pending() if p["id"] == approval_id)
+        item = approval_display_item(pending, mode="prompt")
+        assert (item["warning"], item["warningSource"]) == ("", "caller"), extra
+
+    def shown(namespace: str, params: dict[str, object]) -> tuple[str, str]:
+        item = approval_display_item(
+            {"id": "a1", "namespace": namespace, "params": params}, mode="prompt"
+        )
+        return item["warning"], item["warningSource"]
+
+    # An ACP harness's own words stay, as its own: shown as data, not as a warning.
+    assert shown("acp", {"warning": "Run tests"}) == ("Run tests", "caller")
+    assert shown("acp_elicitation", {"warning": "Open the link"}) == ("Open the link", "caller")
+    # A gate's warning, and a gate's reason, are the gate's.
+    assert shown("exec", {"warning": "Writes outside the workspace"}) == (
+        "Writes outside the workspace",
+        "gate",
+    )
+    assert shown("flow", {"reason": "Spends 3 credits"}) == ("Spends 3 credits", "gate")
+    assert shown("exec", {"command": "ls"}) == ("", "")

@@ -94,6 +94,7 @@ export const shell = {
   'approval.title': 'Approval needed for',
   'approval.fallbackTool': 'a tool call',
   'approval.writes': 'It wants to write outside the workspace:',
+  'approval.callerSays': 'What the agent that asks says (its words, not a check by AgentOS):',
   'approval.session': 'Session',
   'approval.deny': 'Deny',
   'approval.deny.title': 'Refuse this tool call',

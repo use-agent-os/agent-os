@@ -68,6 +68,8 @@ async def test_remembering_a_setup_approval_neither_remembers_nor_switches(workd
     approval_id = await _ask(workdir, setup=True)
     item = approval_display_item(queue.status(approval_id), mode="prompt")
     assert item["onceOnly"] is True
+    # Where the command comes from is the gate's own warning.
+    assert item["warningSource"] == "gate" and item["warning"].strip()
 
     queue.resolve(
         approval_id, True, allow_always=True, remember_intent=True, elevated_mode="bypass"

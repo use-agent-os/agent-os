@@ -11,6 +11,20 @@ from agentos.cli.ui import console, notice_panel
 from agentos.engine.commands import Surface
 
 
+async def _gateway_row(
+    resolver: Callable[..., Awaitable[Any]], approval_id: str
+) -> dict[str, Any] | None:
+    """The pending row as the gateway shows it, when *resolver* is a gateway client's."""
+    read = getattr(getattr(resolver, "__self__", None), "pending_approval", None)
+    if not callable(read):
+        return None
+    try:
+        row = await read(approval_id)
+    except Exception:
+        return None
+    return row if isinstance(row, dict) else None
+
+
 async def maybe_handle_approval(
     result: Any,
     live: Any,
@@ -57,6 +71,13 @@ async def maybe_handle_approval(
         return
     command = str(payload.get("command", "")).strip()
     warning = str(payload.get("warning") or payload.get("message") or "").strip()
+    shown = await _gateway_row(resolver, approval_id)
+    if shown is not None:
+        # The gateway's row decides: only a tool's own gate words a warning
+        # (``warningSource``); a requester's text is not shown as one.
+        gate = shown.get("warningSource") == "gate"
+        warning = str(shown.get("warning") or "").strip() if gate else ""
+        command = command or str(shown.get("command") or "").strip()
 
     live.stop()
     try:

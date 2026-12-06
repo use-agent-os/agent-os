@@ -1043,6 +1043,15 @@ class GatewayClient:
         """Set the global approval queue mode (prompt / auto-approve / auto-deny)."""
         return cast(dict[str, Any], await self._call("exec.approvals.set", {"mode": mode}))
 
+    async def pending_approval(self, approval_id: str) -> dict[str, Any] | None:
+        """A pending approval as the consoles show it (``approval.list``), or None."""
+        listed = await self._call("approval.list", {"display": True})
+        pending = listed.get("pending") if isinstance(listed, dict) else None
+        for item in pending if isinstance(pending, list) else []:
+            if isinstance(item, dict) and item.get("id") == approval_id:
+                return item
+        return None
+
     async def resolve_approval(
         self,
         approval_id: str,
