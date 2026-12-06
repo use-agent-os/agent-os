@@ -7,7 +7,7 @@ import '@/test/web'
 import { renderWeb } from '@/test/render-web'
 import { NO_DEVICE_GATE, useDeviceGate } from '@/lib/device-gate'
 import { useConnection } from '@/stores/connection'
-import { ETH, USDC, WALLET_A, token, tradingRpc } from '@/test/web-trading'
+import { ETH, USDC, WALLET_A, portfolio, token, tradingRpc } from '@/test/web-trading'
 import { parsePriceLine } from './AutomateView'
 import { positive } from './AutomationControls'
 import { reloadBalancePrivacy } from './safety'
@@ -17,6 +17,7 @@ vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
 const DEGEN = token('DEGEN', { name: 'Degen' })
 const USDC_KEY = `8453:${USDC.address.toLowerCase()}`
+const ETH_KEY = `8453:${ETH.address.toLowerCase()}`
 
 const MANDATE = {
   id: 'dca_1',
@@ -205,6 +206,9 @@ describe('setting up a standing order', () => {
     fireEvent.change(screen.getByLabelText('Buy'), { target: { value: 'DEG' } })
     fireEvent.click(await screen.findByRole('button', { name: /^DEGEN\b/ }))
     fireEvent.change(screen.getByLabelText('Each buy ($)'), { target: { value: '50' } })
+    // It pays with the wallet's USD stable, and shows the address it will name.
+    await waitFor(() => expect(screen.getByLabelText('Pay with')).toHaveValue(USDC_KEY))
+    expect(screen.getByTestId('trd-auto-quote')).toHaveTextContent(USDC.address)
     expect(screen.getByRole('button', { name: 'Set up' })).toBeDisabled()
     fireEvent.change(screen.getByLabelText('Number of buys'), { target: { value: '2.5' } })
     expect(screen.getByRole('button', { name: 'Set up' })).toBeDisabled()
@@ -216,6 +220,7 @@ describe('setting up a standing order', () => {
         {
           chainId: 8453,
           token: DEGEN.address,
+          quote: USDC.address,
           usdPerRun: 50,
           everySeconds: 86400,
           runsMax: 10,
@@ -243,6 +248,12 @@ describe('setting up a standing order', () => {
     fireEvent.change(screen.getByLabelText('Sell (% of the position)'), {
       target: { value: '50' },
     })
+    // Selling the USD stable itself: it is sold for the network's coin, as
+    // the gateway would choose, and the token itself is not on offer.
+    const sellFor = screen.getByLabelText('Sell for')
+    expect(sellFor).toHaveValue(ETH_KEY)
+    expect(within(sellFor).queryByRole('option', { name: 'USDC' })).toBeNull()
+    expect(screen.getByTestId('trd-auto-quote')).toHaveTextContent(ETH.address)
     fireEvent.click(screen.getByRole('button', { name: 'Arm the trigger on USDC' }))
     await waitFor(() =>
       expect(rpc.callsTo('trading.trigger.create')).toEqual([
@@ -250,6 +261,7 @@ describe('setting up a standing order', () => {
           chainId: 8453,
           kind: 'sell',
           token: USDC.address,
+          quote: ETH.address,
           direction: 'trail',
           trailPct: 8,
           amountPct: 50,
@@ -269,12 +281,14 @@ describe('setting up a standing order', () => {
     fireEvent.click(await screen.findByRole('button', { name: /^DEGEN\b/ }))
     fireEvent.change(screen.getByLabelText('Price'), { target: { value: '-10%' } })
     fireEvent.change(screen.getByLabelText('Spend ($)'), { target: { value: '25' } })
+    expect(screen.getByLabelText('Pay with')).toHaveValue(USDC_KEY)
     fireEvent.click(screen.getByRole('button', { name: 'Arm the trigger on DEGEN' }))
     await waitFor(() =>
       expect(rpc.callsTo('trading.trigger.create').at(-1)).toEqual({
         chainId: 8453,
         kind: 'buy',
         token: DEGEN.address,
+        quote: USDC.address,
         direction: 'below',
         price: '-10%',
         amountUsd: 25,
@@ -282,6 +296,53 @@ describe('setting up a standing order', () => {
         initiator: 'manual',
       }),
     )
+    // Another choice is the one sent.
+    fireEvent.change(screen.getByLabelText('Pay with'), { target: { value: ETH_KEY } })
+    expect(screen.getByTestId('trd-auto-quote')).toHaveTextContent(ETH.address)
+    fireEvent.click(screen.getByRole('button', { name: 'Arm the trigger on DEGEN' }))
+    await waitFor(() =>
+      expect(rpc.callsTo('trading.trigger.create').at(-1)).toMatchObject({ quote: ETH.address }),
+    )
+    // "Not chosen" names none, says so, and stays that way.
+    fireEvent.change(screen.getByLabelText('Pay with'), { target: { value: '' } })
+    expect(screen.queryByTestId('trd-auto-quote')).toBeNull()
+    expect(screen.getByText(/names no token here/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Arm the trigger on DEGEN' }))
+    await waitFor(() => expect(rpc.callsTo('trading.trigger.create')).toHaveLength(4))
+    expect(rpc.callsTo('trading.trigger.create').at(-1)).not.toHaveProperty('quote')
+    // An alert trades nothing: it has no such choice and names nothing.
+    fireEvent.change(screen.getByLabelText('When it fires'), { target: { value: 'alert' } })
+    expect(screen.queryByLabelText('Pay with')).toBeNull()
+    expect(screen.queryByLabelText('Sell for')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Arm the trigger on DEGEN' }))
+    await waitFor(() => expect(rpc.callsTo('trading.trigger.create')).toHaveLength(5))
+    expect(rpc.callsTo('trading.trigger.create').at(-1)).toEqual({
+      chainId: 8453,
+      kind: 'alert',
+      token: DEGEN.address,
+      direction: 'below',
+      price: '-10%',
+      wallet: WALLET_A,
+      initiator: 'manual',
+    })
+  })
+
+  it('a wallet that holds nothing to pay with names no token, and says so', async () => {
+    const rpc = tradingRpc()
+      .handle('trading.portfolio', portfolio({ holdings: [] }))
+      .handle('trading.tokens.search', { tokens: [DEGEN] })
+      .handle('trading.dca.create', { mandate: { id: 'dca_9' } })
+    renderWeb(<TradingPage />, { rpc })
+    await openAutomate()
+    fireEvent.change(screen.getByLabelText('Buy'), { target: { value: 'DEG' } })
+    fireEvent.click(await screen.findByRole('button', { name: /^DEGEN\b/ }))
+    fireEvent.change(screen.getByLabelText('Each buy ($)'), { target: { value: '50' } })
+    fireEvent.change(screen.getByLabelText('Number of buys'), { target: { value: '3' } })
+    expect(screen.getByLabelText('Pay with')).toHaveValue('')
+    expect(screen.getByText(/names no token here/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Buy $50 of DEGEN on a schedule' }))
+    await waitFor(() => expect(rpc.callsTo('trading.dca.create')).toHaveLength(1))
+    expect(rpc.callsTo('trading.dca.create')[0]).not.toHaveProperty('quote')
   })
 
   it('a bracket takes a take-profit and one kind of stop', async () => {
@@ -298,6 +359,7 @@ describe('setting up a standing order', () => {
         {
           chainId: 8453,
           token: USDC.address,
+          quote: ETH.address,
           takeProfit: '+20%',
           stopLoss: '0.95',
           amountPct: 100,
