@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from datetime import datetime
 from typing import Any, cast
@@ -16,11 +17,25 @@ from agentos.cli.ui import ACCENT_HEADER, console
 app = typer.Typer(help="Show subscription quota windows (Claude Code, Codex).")
 
 
+def _finite(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
+
+
 def _when(epoch: Any, now: float) -> str:
-    if not isinstance(epoch, int | float):
+    value = _finite(epoch)
+    if value is None:
         return "-"
-    stamp = datetime.fromtimestamp(float(epoch)).strftime("%a %H:%M")
-    delta = float(epoch) - now
+    try:
+        stamp = datetime.fromtimestamp(value).strftime("%a %H:%M")
+    except (OverflowError, OSError, ValueError):
+        return "-"
+    delta = value - now
     if delta <= 0:
         return f"{stamp} (passed)"
     hours, rest = divmod(int(delta), 3600)
@@ -28,9 +43,10 @@ def _when(epoch: Any, now: float) -> str:
 
 
 def _ago(epoch: Any, now: float) -> str:
-    if not isinstance(epoch, int | float):
+    value = _finite(epoch)
+    if value is None:
         return "-"
-    minutes = max(0, int(now - float(epoch)) // 60)
+    minutes = max(0, int(now - value) // 60)
     return f"{minutes}m ago" if minutes < 120 else f"{minutes // 60}h ago"
 
 
@@ -59,7 +75,8 @@ def quota(
     for harness in payload.get("harnesses") or []:
         for account in harness.get("accounts") or []:
             for window in account.get("windows") or []:
-                used = f"{float(window.get('used_pct') or 0):.0f}%"
+                pct = _finite(window.get("used_pct"))
+                used = "-" if pct is None else f"{min(max(pct, 0.0), 100.0):.0f}%"
                 if window.get("stale"):
                     used += " (stale)"
                 table.add_row(

@@ -213,8 +213,10 @@ reading came from and how old it is.
 Where the readings come from, all offline:
 
 - **Claude Code:** the `rate_limit_event` line that `claude -p --output-format
-  stream-json` prints (`claude_cli` provider runs). A harness run is read only
-  when its ACP adapter forwards that event in `_meta`.
+  stream-json` prints (`claude_cli` provider runs). For a harness run, the
+  ACP adapter forwards that event on a `usage_update`, under the
+  `_claude/rateLimit` key of its `_meta`; nothing else in `_meta` is read, so
+  tool output cannot pass for a reading.
 - **Codex:** the `token_count` event with `rate_limits` that Codex writes into
   its session file (`$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl`), read
   after each harness turn and each `codex_cli` turn. An ephemeral `codex_cli`
@@ -226,8 +228,15 @@ shows nothing. No online usage endpoint is implemented.
 The account is the CLI's own config directory when it is moved off the default
 (`CLAUDE_CONFIG_DIR`, `CODEX_HOME` in the gateway's environment), otherwise
 `default`. A Codex harness running in AgentOS's isolated Codex home uses a copy
-of your login, so its readings count for your default account. Readings are
-kept in `~/.agentos/state/usage/quota.json`.
+of your login, so its readings count for your default account; one given its
+own `CODEX_HOME` (an `[acp.agents.codex] env` override) counts for that
+directory. Readings are kept in `~/.agentos/state/usage/quota.json` (mode
+0600).
+
+A reading no CLI could give is dropped: a share over 1000 %, a time more than
+5 minutes ahead of the gateway's clock, or a reset further after the reading
+than the window lasts (6 hours for the 5-hour window, 8 days for the weekly
+one). A share over 100 % shows as 100 %.
 
 A window's share used only grows until the window resets, so a reading is a
 lower bound until its reset time. After the reset time passes, the reading is

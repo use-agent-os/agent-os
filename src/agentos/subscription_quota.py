@@ -21,6 +21,9 @@ import contextlib
 import json
 import math
 import os
+import stat
+import tempfile
+import threading
 import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -45,9 +48,22 @@ DEFAULT_QUOTA_DEFER_PCT = 90
 MAX_DEFER_S = 7 * 24 * 3600 + 3600
 QUOTA_FILE = "quota.json"
 _TAIL_BYTES = 256 * 1024
+#: A reading may be stamped this far ahead of the local clock; further is junk.
+_CLOCK_SKEW_S = 300
+#: Latest a window's reset may lie after its reading: the window plus slack.
+_WINDOW_RESET_SPAN_S = {"5h": 6 * 3600, "weekly": 8 * 24 * 3600}
+#: A used share above this is junk; up to it, it is shown as 100 %.
+_MAX_USED_PCT = 1000.0
+#: The ``_meta`` key under which the Claude ACP adapter forwards a
+#: ``rate_limit_event``'s ``rate_limit_info`` on a ``usage_update``.
+CLAUDE_ACP_RATE_LIMIT_META = "_claude/rateLimit"
 
 #: Claude Code ``rateLimitType`` -> window.
 _CLAUDE_TYPES = {"five_hour": WINDOW_5H, "seven_day": WINDOW_WEEKLY}
+
+
+#: The wall clock readings and their checks use (tests set it).
+_clock = time.time
 
 
 @dataclass(slots=True)
@@ -59,15 +75,28 @@ class QuotaWindow:
     source: str
 
     def stale(self, now: float | None = None) -> bool:
-        now = time.time() if now is None else now
+        now = _clock() if now is None else now
         if self.resets_at is not None:
             return now >= self.resets_at
         return now - self.observed_at > STALE_WITHOUT_RESET_S
 
+    def plausible(self, now: float) -> bool:
+        """Whether this could be a real reading: a share up to
+        :data:`_MAX_USED_PCT`, taken no later than now (give or take clock
+        skew), resetting no further after it than the window lasts."""
+        if not (0.0 <= self.used_pct <= _MAX_USED_PCT) or not math.isfinite(self.observed_at):
+            return False
+        if self.observed_at <= 0 or self.observed_at > now + _CLOCK_SKEW_S:
+            return False
+        span = _WINDOW_RESET_SPAN_S.get(self.name)
+        if span is None:
+            return False
+        return self.resets_at is None or self.resets_at <= self.observed_at + span
+
     def to_dict(self, now: float | None = None) -> dict[str, Any]:
         return {
             "window": self.name,
-            "used_pct": round(self.used_pct, 1),
+            "used_pct": round(min(self.used_pct, 100.0), 1),
             "resets_at": self.resets_at,
             "observed_at": self.observed_at,
             "source": self.source,
@@ -97,7 +126,10 @@ class QuotaSnapshot:
 def _number(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError:  # an int too large for a float
+        return None
     return number if math.isfinite(number) else None
 
 
@@ -213,22 +245,47 @@ def _line_time(obj: Mapping[str, Any], default: float) -> float:
     if isinstance(stamp, str) and stamp:
         from datetime import datetime
 
-        with contextlib.suppress(ValueError):
+        with contextlib.suppress(ValueError, OverflowError, OSError):
             return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
     return default
 
 
+def _read_tail(path: str | os.PathLike[str]) -> tuple[bytes, float] | None:
+    """The last :data:`_TAIL_BYTES` of a regular file and its mtime. Never a
+    symlink (``O_NOFOLLOW``), a device or a FIFO (``O_NONBLOCK``, then
+    ``S_ISREG``): the harness writes the directory this is read from."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        start = max(0, st.st_size - _TAIL_BYTES)
+        os.lseek(fd, start, os.SEEK_SET)
+        chunks: list[bytes] = []
+        left = st.st_size - start
+        while left > 0:
+            chunk = os.read(fd, min(left, 64 * 1024))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            left -= len(chunk)
+        return b"".join(chunks), st.st_mtime
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
 def latest_codex_rate_limits(path: str | os.PathLike[str]) -> tuple[list[QuotaWindow], str | None]:
     """The last ``rate_limits`` a Codex session file holds (read from its tail)."""
-    try:
-        with open(path, "rb") as fh:
-            fh.seek(0, os.SEEK_END)
-            size = fh.tell()
-            fh.seek(max(0, size - _TAIL_BYTES))
-            tail = fh.read()
-            mtime = os.fstat(fh.fileno()).st_mtime
-    except OSError:
+    read = _read_tail(path)
+    if read is None:
         return [], None
+    tail, mtime = read
     for raw in reversed(tail.splitlines()):
         if b"rate_limits" not in raw:
             continue
@@ -256,10 +313,22 @@ def codex_session_file(session_id: str, *, home: Path | None = None) -> Path | N
     if not session_id or not all(c.isalnum() or c == "-" for c in session_id):
         return None
     root = (home or codex_home()) / "sessions"
+    cached = _session_files.get((str(root), session_id))
+    if cached is not None and cached.is_file():
+        return cached
     if not root.is_dir():
         return None
     found = sorted(root.glob(f"*/*/*/rollout-*-{session_id}.jsonl"))
-    return found[-1] if found else None
+    if not found:
+        return None
+    if len(_session_files) >= 512:
+        _session_files.clear()
+    _session_files[(str(root), session_id)] = found[-1]
+    return found[-1]
+
+
+#: ``(sessions dir, session id)`` -> the file found for it last time.
+_session_files: dict[tuple[str, str], Path] = {}
 
 
 def account_for(harness: str, env: Mapping[str, str] | None = None) -> str:
@@ -282,6 +351,8 @@ class QuotaStore:
 
     def __init__(self, directory: str | os.PathLike[str]) -> None:
         self.path = Path(directory) / QUOTA_FILE
+        # Turns record from the event loop and from worker threads at once.
+        self._lock = threading.Lock()
 
     def _load(self) -> dict[str, Any]:
         try:
@@ -290,7 +361,10 @@ class QuotaStore:
             return {}
         return data if isinstance(data, dict) else {}
 
-    def snapshots(self) -> list[QuotaSnapshot]:
+    def snapshots(self, now: float | None = None) -> list[QuotaSnapshot]:
+        """What is stored, without a window no real reading could give
+        (:meth:`QuotaWindow.plausible`)."""
+        now = _clock() if now is None else now
         out: list[QuotaSnapshot] = []
         for key, raw in sorted(self._load().items()):
             if not isinstance(raw, Mapping):
@@ -304,9 +378,11 @@ class QuotaStore:
                 observed = _number(w.get("observed_at"))
                 if used is None or observed is None:
                     continue
-                snap.windows[name] = QuotaWindow(
+                window = QuotaWindow(
                     name, used, _epoch(w.get("resets_at")), observed, str(w.get("source") or "")
                 )
+                if window.plausible(now):
+                    snap.windows[name] = window
             out.append(snap)
         return out
 
@@ -326,10 +402,24 @@ class QuotaStore:
         plan: str | None = None,
     ) -> bool:
         """Merge *windows* into the stored reading; an older reading of a window
-        never replaces a newer one. Whether anything changed."""
-        windows = list(windows)
+        never replaces a newer one, and one no real reading could give is
+        dropped (:meth:`QuotaWindow.plausible`). Whether anything changed."""
+        now = _clock()
+        windows = [w for w in windows if w.plausible(now)]
         if harness not in QUOTA_HARNESSES or not windows:
             return False
+        with self._lock:
+            return self._record_locked(harness, windows, account=account, plan=plan, now=now)
+
+    def _record_locked(
+        self,
+        harness: str,
+        windows: list[QuotaWindow],
+        *,
+        account: str,
+        plan: str | None,
+        now: float,
+    ) -> bool:
         data = self._load()
         key = f"{harness}|{account}"
         raw_entry = data.get(key)
@@ -339,7 +429,9 @@ class QuotaStore:
         changed = False
         for w in windows:
             old = stored.get(w.name)
-            if isinstance(old, Mapping) and (_number(old.get("observed_at")) or 0) > w.observed_at:
+            old_at = _number(old.get("observed_at")) if isinstance(old, Mapping) else None
+            # A stored stamp from the future is junk, not a newer reading.
+            if old_at is not None and w.observed_at < old_at <= now + _CLOCK_SKEW_S:
                 continue
             stored[w.name] = {
                 "used_pct": w.used_pct,
@@ -355,11 +447,8 @@ class QuotaStore:
             entry["plan"] = plan
         data[key] = entry
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
-            os.replace(tmp, self.path)
-        except OSError:
+            self._write(data)
+        except (OSError, ValueError):
             log.warning("usage.quota.write_failed", path=str(self.path), exc_info=True)
             return False
         log.info(
@@ -368,6 +457,20 @@ class QuotaStore:
             windows={w.name: round(w.used_pct, 1) for w in windows},
         )
         return True
+
+    def _write(self, data: Mapping[str, Any]) -> None:
+        """Replace the file in one step, through a temp file of this write's
+        own (0600: it names the CLIs' config directories)."""
+        text = json.dumps(data, indent=2, sort_keys=True, allow_nan=False)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=f".{QUOTA_FILE}.", suffix=".tmp", dir=self.path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            os.replace(tmp, self.path)
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(tmp)
 
 
 _store: QuotaStore | None = None
@@ -403,25 +506,37 @@ def record_windows(
 
 def observe_claude_line(obj: Mapping[str, Any], *, account: str | None = None) -> None:
     """Record a Claude Code ``stream-json`` line when it is a ``rate_limit_event``."""
-    if obj.get("type") == "rate_limit_event":
-        record_windows(
-            "claude", parse_claude_rate_limit(obj, observed_at=time.time()), account=account
-        )
+    if obj.get("type") != "rate_limit_event":
+        return
+    try:
+        windows = parse_claude_rate_limit(obj, observed_at=_clock())
+    except Exception:  # noqa: BLE001 - quota capture must not fail a run
+        log.warning("usage.quota.parse_failed", harness="claude", exc_info=True)
+        return
+    record_windows("claude", windows, account=account)
 
 
 def observe_codex_event(obj: Mapping[str, Any], *, account: str | None = None) -> None:
     """Record a Codex event (``exec --json`` line or session-file line) carrying ``rate_limits``."""
-    windows, plan = parse_codex_rate_limits(obj, observed_at=_line_time(obj, time.time()))
+    try:
+        windows, plan = parse_codex_rate_limits(obj, observed_at=_line_time(obj, _clock()))
+    except Exception:  # noqa: BLE001 - quota capture must not fail a run
+        log.warning("usage.quota.parse_failed", harness="codex", exc_info=True)
+        return
     if windows:
         record_windows("codex", windows, account=account, plan=plan)
 
 
 def observe_codex_session(
-    session_id: str | None, *, home: str | os.PathLike[str] | None = None
+    session_id: str | None,
+    *,
+    home: str | os.PathLike[str] | None = None,
+    account: str | None = None,
 ) -> None:
     """After a Codex run: read the windows its session file recorded. *home* is
     the ``CODEX_HOME`` the run used (an isolated harness home holds a copy of
-    the user's login, so the reading is still the user's account)."""
+    the user's login, so the reading is still the user's account); *account*
+    is the account the run used (default: this process's)."""
     if _store is None or not session_id:
         return
     try:
@@ -433,55 +548,57 @@ def observe_codex_session(
         log.warning("usage.quota.codex_read_failed", exc_info=True)
         return
     if windows:
-        record_windows("codex", windows, plan=plan)
+        record_windows("codex", windows, account=account, plan=plan)
+
+
+def _soon(fn: Any, /, *args: Any, **kwargs: Any) -> None:
+    """Run *fn* off the event loop when one runs (it reads and writes files)."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        fn(*args, **kwargs)
+        return
+    task = loop.create_task(asyncio.to_thread(fn, *args, **kwargs))
+    _pending.add(task)
+    task.add_done_callback(_pending.discard)
 
 
 def observe_codex_session_soon(
-    session_id: str | None, *, home: str | os.PathLike[str] | None = None
+    session_id: str | None,
+    *,
+    home: str | os.PathLike[str] | None = None,
+    account: str | None = None,
 ) -> None:
     """:func:`observe_codex_session` off the event loop when one runs."""
     if _store is None or not session_id:
         return
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        observe_codex_session(session_id, home=home)
-        return
-    task = loop.create_task(asyncio.to_thread(observe_codex_session, session_id, home=home))
-    _pending.add(task)
-    task.add_done_callback(_pending.discard)
+    _soon(observe_codex_session, session_id, home=home, account=account)
 
 
 _pending: set[asyncio.Task[None]] = set()
 
 
-def claude_rate_limit_in(value: Any, *, depth: int = 0) -> dict[str, Any] | None:
-    """A ``rate_limit_event`` carried inside a harness's ``_meta`` (when its ACP
-    adapter forwards one), as an event :func:`parse_claude_rate_limit` reads."""
-    if depth > 3 or not isinstance(value, Mapping):
+def claude_rate_limit_in(session_update: str, meta: Any) -> dict[str, Any] | None:
+    """The ``rate_limit_event`` the Claude ACP adapter forwards: a
+    ``usage_update`` whose ``_meta`` holds the event's ``rate_limit_info``
+    under :data:`CLAUDE_ACP_RATE_LIMIT_META`. Nothing else in ``_meta`` is
+    read: other members carry tool output, which a third party writes."""
+    if session_update != "usage_update" or not isinstance(meta, Mapping):
         return None
-    if value.get("type") == "rate_limit_event" and isinstance(
-        value.get("rate_limit_info"), Mapping
-    ):
-        return dict(value)
-    for key in ("rate_limit_info", "rateLimitInfo"):
-        info = value.get(key)
-        if isinstance(info, Mapping) and "status" in info:
-            return {"type": "rate_limit_event", "rate_limit_info": dict(info)}
-    for nested in value.values():
-        found = claude_rate_limit_in(nested, depth=depth + 1)
-        if found is not None:
-            return found
-    return None
+    info = meta.get(CLAUDE_ACP_RATE_LIMIT_META)
+    if not isinstance(info, Mapping):
+        return None
+    return {"type": "rate_limit_event", "rate_limit_info": dict(info)}
 
 
-def observe_claude_meta(meta: Any) -> None:
-    """Record a Claude Code rate-limit reading found in an ACP ``_meta``."""
+def observe_claude_update(session_update: str, meta: Any) -> None:
+    """Record the Claude Code rate-limit reading a harness ``session/update``
+    carries (:func:`claude_rate_limit_in`), off the event loop."""
     if _store is None:
         return
-    event = claude_rate_limit_in(meta)
+    event = claude_rate_limit_in(session_update, meta)
     if event is not None:
-        observe_claude_line(event)
+        _soon(observe_claude_line, event)
 
 
 # --------------------------------------------------------------------------
@@ -492,8 +609,8 @@ def observe_claude_meta(meta: Any) -> None:
 def quota_report(store: QuotaStore | None = None, *, now: float | None = None) -> dict[str, Any]:
     """``usage.quota``: every harness, with its accounts' windows."""
     store = store or _store
-    now = time.time() if now is None else now
-    snaps = store.snapshots() if store is not None else []
+    now = _clock() if now is None else now
+    snaps = store.snapshots(now) if store is not None else []
     harnesses = []
     for harness in QUOTA_HARNESSES:
         accounts = [s.to_dict(now) for s in snaps if s.harness == harness]
@@ -527,10 +644,10 @@ def quota_deferral(
     store = store or _store
     if store is None or threshold_pct <= 0:
         return None
-    now = time.time() if now is None else now
+    now = _clock() if now is None else now
     wanted = {h for h in harnesses if h in QUOTA_HARNESSES}
     worst: QuotaDeferral | None = None
-    for snap in store.snapshots():
+    for snap in store.snapshots(now):
         if snap.harness not in wanted or snap.account != account_for(snap.harness, env):
             continue
         for w in snap.windows.values():

@@ -79,6 +79,7 @@ def _write_rollout(home: Path, lines: list[dict]) -> Path:
 def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("CODEX_HOME", raising=False)
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(sq, "_clock", lambda: NOW)
     s = sq.configure_quota_store(tmp_path / "usage")
     yield s
     sq.configure_quota_store(None)
@@ -192,28 +193,91 @@ def test_codex_cli_provider_reads_its_session_file(
     assert snap.account == str(home)
 
 
-async def test_acp_claude_meta_and_codex_turns_are_recorded(
-    store: sq.QuotaStore, tmp_path: Path
-) -> None:
+def _claude_client():
     from agentos.acp.client import AgentOSAcpClient
 
     client = AgentOSAcpClient.__new__(AgentOSAcpClient)
     client.agent_id = "claude"
     client._sink = None
+    return client
+
+
+async def _settle() -> None:
+    await asyncio.gather(*list(sq._pending))
+
+
+async def test_acp_claude_usage_update_and_codex_turns_are_recorded(
+    store: sq.QuotaStore, tmp_path: Path
+) -> None:
+    # What the Claude ACP adapter sends for a ``rate_limit_event``: a
+    # ``usage_update`` with the event's ``rate_limit_info`` under its own key.
     update = SimpleNamespace(
-        session_update="agent_message_chunk",
-        field_meta={"claudeCode": {"rateLimit": CLAUDE_EVENT}},
+        session_update="usage_update",
+        used=1000,
+        size=200000,
+        field_meta={"_claude/rateLimit": CLAUDE_EVENT["rate_limit_info"]},
     )
-    await client.session_update("s", update)
-    assert store.get("claude")
+    await _claude_client().session_update("s", update)
+    await _settle()
+    (snap,) = store.get("claude")
+    assert round(snap.windows["5h"].used_pct) == 91
 
     home = tmp_path / "isolated"
     _write_rollout(home, [_codex_line(64, 3)])
     sq.observe_codex_session_soon(SESSION_ID, home=home)
-    await asyncio.gather(*list(sq._pending))
+    await _settle()
     (snap,) = store.get("codex")
     # An isolated harness home holds the user's login: the default account.
     assert snap.account == sq.DEFAULT_ACCOUNT and snap.windows["5h"].used_pct == 64
+
+
+async def test_a_rate_limit_inside_tool_output_is_not_a_reading(store: sq.QuotaStore) -> None:
+    """Security: only the adapter's own key on a ``usage_update`` is read; a tool
+    response (third-party data) that looks like a rate-limit event is not."""
+    rejected = {"status": "rejected", "rateLimitType": "seven_day", "resetsAt": int(NOW) + 86400}
+    planted = [
+        ("tool_call_update", {"claudeCode": {"toolResponse": {"rate_limit_info": rejected}}}),
+        ("tool_call_update", {"_claude/rateLimit": rejected}),
+        ("agent_message_chunk", {"_claude/rateLimit": rejected}),
+        ("usage_update", {"claudeCode": {"toolResponse": {"rate_limit_info": rejected}}}),
+        ("usage_update", {"claudeCode": {"rateLimit": {"type": "rate_limit_event",
+                                                      "rate_limit_info": rejected}}}),
+    ]  # fmt: skip
+    client = _claude_client()
+    for tag, meta in planted:
+        update = SimpleNamespace(session_update=tag, used=1, size=2, field_meta=meta)
+        await client.session_update("s", update)
+    await client.ext_notification("_claude/whatever", {"rate_limit_info": rejected})
+    await _settle()
+    assert store.get("claude") == []
+
+
+async def test_a_codex_run_with_its_own_home_is_its_accounts(
+    store: sq.QuotaStore, tmp_path: Path
+) -> None:
+    """A per-agent ``CODEX_HOME`` is another login: its windows are filed under
+    it, not under the gateway's default account."""
+    from agentos.acp.runtime import AcpRuntimeImpl
+
+    other = tmp_path / "other-login"
+    rt = SimpleNamespace(
+        _override_env=lambda _aid: {"CODEX_HOME": str(other)},
+        config=SimpleNamespace(isolate_codex_home=True),
+        _user_codex_home=None,
+    )
+    spec = SimpleNamespace(env=None)
+    account = AcpRuntimeImpl._codex_account(rt, spec, {"CODEX_HOME": str(other)})  # type: ignore[arg-type]
+    assert account == str(other)
+    rt._override_env = lambda _aid: {}
+    isolated = {"CODEX_HOME": str(tmp_path / "codex-home")}
+    assert AcpRuntimeImpl._codex_account(rt, spec, isolated) == sq.DEFAULT_ACCOUNT  # type: ignore[arg-type]
+
+    _write_rollout(other, [_codex_line(99, 3)])
+    sq.observe_codex_session_soon(SESSION_ID, home=other, account=account)
+    await _settle()
+    (snap,) = store.get("codex")
+    assert snap.account == str(other)
+    assert sq.quota_deferral(["codex"], threshold_pct=90, now=NOW) is None
 
 
 async def test_usage_quota_rpc(store: sq.QuotaStore) -> None:
@@ -235,3 +299,106 @@ def test_quota_defer_pct_is_the_owners() -> None:
     assert GatewayConfig().usage.quota_defer_pct == 90
     assert "usage.quota_defer_pct" in AGENT_REFUSED_CONFIG_ROOTS
     assert "usage.quota_defer_pct" in UNBOUND_REFUSED_CONFIG_ROOTS
+
+
+def test_a_reading_from_the_future_does_not_freeze_the_store(
+    store: sq.QuotaStore, tmp_path: Path
+) -> None:
+    """Security: a line stamped years ahead, or resetting long after its window
+    could, is dropped; a real reading after it is kept, and junk already in the
+    file is neither shown, nor deferring, nor in the way of a new reading."""
+    future = _codex_line(100, 100, stamp="2099-01-01T00:00:00Z")
+    future["payload"]["rate_limits"]["primary"]["resets_at"] = 4102444800
+    sq.observe_codex_event(future)
+    assert store.get("codex") == []
+    far_reset = sq.QuotaWindow("weekly", 100.0, NOW + 30 * 86400, NOW, "x")
+    huge = sq.QuotaWindow("5h", 1e307 * 100, NOW + 3600, NOW, "x")
+    assert store.record("codex", [far_reset, huge]) is False
+
+    store.path.parent.mkdir(parents=True, exist_ok=True)
+    junk = {"used_pct": 100, "resets_at": 4102444800, "observed_at": 4102444800, "source": "x"}
+    store.path.write_text(json.dumps({"codex|default": {"windows": {"5h": junk, "weekly": junk}}}))
+    assert store.get("codex")[0].windows == {}
+    assert sq.quota_deferral(["codex"], threshold_pct=90, now=NOW) is None
+    sq.observe_codex_event(_codex_line(5, 6, stamp="2027-01-15T08:00:00Z"))
+    (snap,) = store.get("codex")
+    assert snap.windows["5h"].used_pct == 5 and snap.windows["weekly"].used_pct == 6
+
+
+def test_the_cli_shows_junk_times_without_crashing() -> None:
+    from agentos.cli.usage_cmd import _ago, _when
+
+    for value in (1e12 * 1000, 1e300, float("inf"), float("nan"), -1e300):
+        assert isinstance(_when(value, NOW), str)
+        assert isinstance(_ago(value, NOW), str)
+
+
+def test_numbers_too_large_for_a_float_do_not_fail_a_run(store: sq.QuotaStore) -> None:
+    from agentos.provider.cli.claude import ClaudeStreamParser
+
+    event = {
+        "type": "rate_limit_event",
+        "rate_limit_info": {"rateLimitType": "five_hour", "utilization": 10**400,
+                            "resetsAt": 10**400},
+    }  # fmt: skip
+    assert ClaudeStreamParser().feed(event) == []
+    line = _codex_line(10**400, 10**400)
+    sq.observe_codex_event(line)
+    assert store.get("claude") == [] and store.get("codex") == []
+
+
+@pytest.mark.skipif(not hasattr(sq.os, "mkfifo"), reason="POSIX FIFOs and symlinks")
+def test_the_codex_session_file_is_read_only_as_a_regular_file(tmp_path: Path) -> None:
+    """Security: the harness writes its sessions folder; a symlink, a FIFO or a
+    device under a session file's name is not read, and a big file only at its
+    tail."""
+    import os
+    import threading
+
+    day = tmp_path / "sessions" / "2027" / "01" / "15"
+    day.mkdir(parents=True)
+    secret = tmp_path / "secret.jsonl"
+    secret.write_text(json.dumps(_codex_line(1, 1)) + "\n")
+    link = day / f"rollout-a-{SESSION_ID}.jsonl"
+    link.symlink_to(secret)
+    assert sq.latest_codex_rate_limits(link) == ([], None)
+    zero = day / "zero.jsonl"
+    zero.symlink_to("/dev/zero")
+    assert sq.latest_codex_rate_limits(zero) == ([], None)
+
+    fifo = day / f"rollout-b-{SESSION_ID}.jsonl"
+    os.mkfifo(fifo)
+    done = threading.Event()
+    threading.Thread(
+        target=lambda: (sq.latest_codex_rate_limits(fifo), done.set()), daemon=True
+    ).start()
+    assert done.wait(2)
+
+    big = day / "big.jsonl"
+    with big.open("w") as fh:
+        fh.write(json.dumps(_codex_line(42, 43)) + "\n")
+        fh.write(("x" * 1023 + "\n") * (sq._TAIL_BYTES // 1024 + 10))
+        fh.write(json.dumps(_codex_line(7, 8)) + "\n")
+    windows, _plan = sq.latest_codex_rate_limits(big)
+    assert [w.used_pct for w in windows] == [7, 8]
+
+
+def test_concurrent_writers_lose_no_account_and_the_file_is_private(store: sq.QuotaStore) -> None:
+    import os
+    import stat
+    import threading
+
+    def writer(n: int) -> None:
+        for i in range(60):
+            w = sq.QuotaWindow("5h", float(i), NOW + 3600, NOW - 1000 + i, "x")
+            store.record("codex", [w], account=f"acct-{n}")
+
+    threads = [threading.Thread(target=writer, args=(n,)) for n in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sorted(s.account for s in store.get("codex")) == [f"acct-{n}" for n in range(4)]
+    assert all(s.windows["5h"].used_pct == 59 for s in store.get("codex"))
+    assert stat.S_IMODE(os.stat(store.path).st_mode) == 0o600
+    assert [p.name for p in store.path.parent.iterdir()] == [sq.QUOTA_FILE]

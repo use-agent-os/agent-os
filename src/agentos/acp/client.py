@@ -48,7 +48,7 @@ from agentos.acp.types import (
     PermissionRequest,
     ToolCallStatus,
 )
-from agentos.subscription_quota import observe_claude_meta
+from agentos.subscription_quota import observe_claude_update
 
 _log = structlog.get_logger("agentos.acp.client")
 
@@ -292,11 +292,9 @@ class AgentOSAcpClient:
 
     async def session_update(self, session_id: str, update: Any, **kwargs: Any) -> None:
         tag = str(getattr(update, "session_update", "") or "")
-        if self.agent_id == "claude":
-            meta = getattr(update, "field_meta", None)
-            if meta:
-                # Subscription windows, when the adapter forwards them (``usage.quota``).
-                observe_claude_meta(meta)
+        if self.agent_id == "claude" and tag == "usage_update":
+            # Subscription windows, when the adapter forwards them (``usage.quota``).
+            observe_claude_update(tag, getattr(update, "field_meta", None))
         if tag == "current_mode_update":
             self.current_mode_id = str(update.current_mode_id)
         elif tag == "config_option_update":
@@ -474,8 +472,6 @@ class AgentOSAcpClient:
         raise RequestError.method_not_found(f"_{method}")
 
     async def ext_notification(self, method: str, params: dict[str, Any]) -> None:
-        if self.agent_id == "claude":
-            observe_claude_meta(params)
         return None
 
     def on_connect(self, conn: Any) -> None:

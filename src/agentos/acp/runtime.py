@@ -63,7 +63,7 @@ from agentos.acp.types import (
     ElicitationBridge,
     PermissionBridge,
 )
-from agentos.subscription_quota import observe_claude_meta, observe_codex_session_soon
+from agentos.subscription_quota import account_for, observe_codex_session_soon
 
 if TYPE_CHECKING:
     from acp.client.connection import ClientSideConnection
@@ -145,6 +145,8 @@ class _Live:
     closing: bool = False
     #: The harness's ``CODEX_HOME`` (Codex), where it writes its session files.
     codex_home: str | None = None
+    #: The Codex account it runs as (``account_for``), its readings' owner.
+    codex_account: str | None = None
 
 
 def _int(value: Any) -> int:
@@ -479,6 +481,20 @@ class AcpRuntimeImpl:
         extra.update({str(k): str(v) for k, v in (spec.env or {}).items()})
         return acp_process.harness_env(lease_id=lease_id, base=self._base_env, extra=extra)
 
+    def _codex_account(self, spec: AcpSessionSpec, env: Mapping[str, str]) -> str:
+        """The Codex login a harness uses: a ``CODEX_HOME`` set for it (an
+        ``[acp]`` override or the spawn's env), else the one the isolated home
+        copies its login from, else its own ``CODEX_HOME``."""
+        own = self._override_env("codex").get("CODEX_HOME")
+        own = str((spec.env or {}).get("CODEX_HOME") or own or "")
+        if own:
+            return account_for("codex", {"CODEX_HOME": own})
+        if self.config.isolate_codex_home:
+            if self._user_codex_home is not None:
+                return account_for("codex", {"CODEX_HOME": str(self._user_codex_home)})
+            return account_for("codex")
+        return account_for("codex", env)
+
     def _client_capabilities(self) -> Any:
         from acp.schema import (
             ClientCapabilities,
@@ -621,6 +637,7 @@ class AcpRuntimeImpl:
             client=client,
             turn_timeout_s=timeout,
             codex_home=env.get("CODEX_HOME") if aid == "codex" else None,
+            codex_account=self._codex_account(spec, env) if aid == "codex" else None,
         )
         await self._apply_initial_settings(live)
         return live
@@ -893,9 +910,9 @@ class AcpRuntimeImpl:
 
         if h.agent_id == "codex":
             # The subscription windows Codex wrote for this turn (``usage.quota``).
-            observe_codex_session_soon(h.acp_session_id, home=live.codex_home)
-        if resp is not None and h.agent_id == "claude":
-            observe_claude_meta(getattr(resp, "field_meta", None))
+            observe_codex_session_soon(
+                h.acp_session_id, home=live.codex_home, account=live.codex_account
+            )
         _log.info(
             "acp.turn.finished",
             agent_id=h.agent_id,
