@@ -16,8 +16,14 @@ from typing import Any
 import pytest
 
 import agentos
+from agentos.trading import guardrails
 from agentos.trading.chains import BASE
-from agentos.trading.service import TradingError, TradingService, _ApprovalBinding
+from agentos.trading.service import (
+    TradingError,
+    TradingService,
+    _ApprovalBinding,
+    _PlacementAuthority,
+)
 from tests.test_trading import test_dca as dca_suite
 from tests.test_trading.test_dca import World
 
@@ -88,10 +94,12 @@ def _service(
     mandates: dict[str, Any] | None = None,
     triggers: dict[str, Any] | None = None,
     verdict: str | None = "ok",
+    placements: dict[str, _PlacementAuthority] | None = None,
 ) -> TradingService:
     """A signer over rows held in memory, each under a seal that reads *verdict*."""
     service = TradingService.__new__(TradingService)
     service._approval_bindings = bindings or {}
+    service._placement_authorities = placements or {}
     rows = {"mandate": mandates or {}, "trigger": triggers or {}}
 
     def check_sealed(kind: str, ident: str) -> tuple[dict[str, Any] | None, str | None]:
@@ -111,6 +119,24 @@ def _row(**fields: Any) -> dict[str, Any]:
         "chain_id": 8453,
         **fields,
     }
+
+
+def _placed(
+    initiator: str, *, session_key: str | None = None, decision: str = "allow"
+) -> _PlacementAuthority:
+    """What the engine remembers of an order it placed: who placed it, on what word."""
+    return _PlacementAuthority(
+        initiator=initiator,
+        session_key=session_key,
+        verdict=guardrails.GuardVerdict(
+            decision=decision,  # type: ignore[arg-type]
+            value_usd=10.0,
+            spent_today_usd=0.0,
+            daily_cap_usd=1000.0,
+            threshold_usd=100.0,
+            reason="",
+        ),
+    )
 
 
 def test_an_approved_order_signs_on_its_approval() -> None:
@@ -226,17 +252,57 @@ def test_an_orders_authority_is_never_handed_in() -> None:
 
 
 def test_an_agent_order_the_guardrails_let_through() -> None:
-    assert _service()._signing_authority(_row(initiator="agent")) == "agent_policy"
+    """The policy the row carries is the one the engine holds in memory of it."""
+    service = _service(placements={"ord_1": _placed("agent")})
+    assert service._signing_authority(_row(initiator="agent")) == "agent_policy"
 
 
 def test_the_operators_own_order() -> None:
-    assert _service()._signing_authority(_row(initiator="manual")) == "operator_session"
+    """The session the row carries is the one the engine holds in memory of it."""
+    service = _service(placements={"ord_1": _placed("manual", session_key="sess_1")})
+    assert service._signing_authority(_row(initiator="manual")) == "operator_session"
 
 
 @pytest.mark.parametrize("initiator", ["", None, "system", "Agent"])
 def test_a_row_from_no_one_does_not_sign(initiator: Any) -> None:
     with pytest.raises(TradingError) as err:
         _service()._signing_authority(_row(initiator=initiator))
+    assert err.value.code == "trading.no_signing_authority"
+
+
+@pytest.mark.parametrize("initiator", ["agent", "manual"])
+def test_a_row_rewritten_to_the_other_initiator_does_not_sign(initiator: str) -> None:
+    """The engine's memory, not the row, says who placed it (#4266).
+
+    The seal over ``initiator`` is one record of who placed an order; this is
+    the second. In the ledger-integrity suite the seal is taken away on
+    purpose and the rewrite is still refused there.
+    """
+    other = "manual" if initiator == "agent" else "agent"
+    service = _service(placements={"ord_1": _placed(initiator)})
+    with pytest.raises(TradingError) as err:
+        service._signing_authority(_row(initiator=other))
+    assert err.value.code == "trading.no_signing_authority"
+
+
+def test_an_order_in_flight_across_a_restart_is_not_signed() -> None:
+    """A gateway restart loses the record of who placed it; it never signs silently.
+
+    Nothing about the row changed -- the seal holds -- but the engine that
+    placed it is gone, and with it the only record of the order's authority.
+    """
+    with pytest.raises(TradingError) as err:
+        _service()._signing_authority(_row(initiator="agent"))
+    assert err.value.code == "trading.no_signing_authority"
+    assert "not placed by this engine" in str(err.value)
+
+
+def test_an_agent_order_the_guardrails_parked_has_no_policy_to_sign_on() -> None:
+    """Parked by the guardrails: only an approval releases it, never the row."""
+    service = _service(placements={"ord_1": _placed("agent", decision="needs_approval")})
+    with pytest.raises(TradingError) as err:
+        # The status rewritten to look mid-flight; the verdict is in memory.
+        service._signing_authority(_row(initiator="agent", status="executing"))
     assert err.value.code == "trading.no_signing_authority"
 
 

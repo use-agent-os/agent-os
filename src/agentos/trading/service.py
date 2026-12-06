@@ -478,6 +478,26 @@ SigningAuthority = Literal["order_approval", "mandate_approval", "agent_policy",
 
 
 @dataclass
+class _PlacementAuthority:
+    """The authority an order was placed under, as the engine placed it (#4266).
+
+    Held in memory only, beside the signer: the guardrails' verdict for an
+    agent order, the operator connection for a manual one. The signer reads an
+    order's ``agent_policy`` / ``operator_session`` from here, never from the
+    row, and a row that no longer names who placed it is not signed. A gateway
+    restart loses the record, and with it the order's authority: an order in
+    flight then has no one's word to sign on.
+    """
+
+    #: Who the engine placed the order for: ``agent`` or ``manual``.
+    initiator: str
+    #: The operator connection (session) a manual order was placed on.
+    session_key: str | None = None
+    #: The guardrails' verdict for an agent order, once it has been judged.
+    verdict: guardrails.GuardVerdict | None = None
+
+
+@dataclass
 class _AuthPause:
     """A chain whose RPC refused the credentials, and when the background sync asks again."""
 
@@ -563,6 +583,9 @@ class TradingService:
         # puts one here, and only for the legs it claimed; the signer refuses
         # an approved order that has none (``_check_approval_binding``).
         self._approval_bindings: dict[str, _ApprovalBinding] = {}
+        # Order id -> whose authority the engine placed it under. Memory only:
+        # the row's ``initiator`` decides nothing at the signature.
+        self._placement_authorities: dict[str, _PlacementAuthority] = {}
         self._sync_lock = asyncio.Lock()
         # One DCA pass (or buy-now) at a time: a slow run must not overlap the
         # next tick's pass and fire the same mandate twice.
@@ -3333,7 +3356,7 @@ class TradingService:
         for (to, raw), value in zip(legs, values, strict=True):
             order_id = new_order_id()
             try:
-                self.ledger.insert_order(
+                self._insert_order(
                     {
                         "order_id": order_id,
                         "created_at": now,
@@ -3386,6 +3409,8 @@ class TradingService:
         wait: bool,
     ) -> None:
         """Park, refuse or run a set of freshly quoted orders on one verdict."""
+        for order_id in order_ids:
+            self._placed_verdict(order_id, verdict)
         if verdict.decision == "blocked_daily_cap":
             for order_id in order_ids:
                 self.ledger.update_order(order_id, status="rejected", reason=verdict.reason)
@@ -3496,7 +3521,7 @@ class TradingService:
             )
         order_id = new_order_id()
         now = self._now()
-        self.ledger.insert_order(
+        self._insert_order(
             {
                 "order_id": order_id,
                 "created_at": now,
@@ -3891,7 +3916,7 @@ class TradingService:
         order_id = new_order_id()
         now = self._now()
         try:
-            self.ledger.insert_order(
+            self._insert_order(
                 {
                     "order_id": order_id,
                     "created_at": now,
@@ -4150,7 +4175,7 @@ class TradingService:
         order_id = new_order_id()
         now = self._now()
         try:
-            self.ledger.insert_order(
+            self._insert_order(
                 {
                     "order_id": order_id,
                     "created_at": now,
@@ -5126,7 +5151,7 @@ class TradingService:
             except Exception as exc:  # one wallet failing never blocks the batch
                 error = _err(exc)
                 if self.ledger.get_order(order_id) is None:
-                    self.ledger.insert_order(
+                    self._insert_order(
                         {
                             "order_id": order_id,
                             "created_at": self._now(),
@@ -5195,6 +5220,28 @@ class TradingService:
             return await evm.get_balance(record.address)
         return await evm.erc20_balance_of(meta.address, record.address)
 
+    def _insert_order(self, row: dict[str, Any]) -> None:
+        """Place *row*, and remember in memory whose authority it was placed under.
+
+        Every order the engine places goes through here: swap, send, revoke,
+        bridge and LP legs. The record left beside the row is the signer's only
+        source for its ``agent_policy`` / ``operator_session``, and the one the
+        row cannot rewrite; the guardrails' verdict an agent order was judged by
+        is noted once one has been. It lives and dies with the gateway process
+        (#4266).
+        """
+        self._placement_authorities[str(row["order_id"])] = _PlacementAuthority(
+            initiator=str(row.get("initiator") or ""),
+            session_key=row.get("session_key"),
+        )
+        self.ledger.insert_order(row)
+
+    def _placed_verdict(self, order_id: str, verdict: guardrails.GuardVerdict) -> None:
+        """Note the guardrails' verdict an order this engine placed was judged by."""
+        placed = self._placement_authorities.get(order_id)
+        if placed is not None:
+            placed.verdict = verdict
+
     def _new_order(
         self,
         order_id: str,
@@ -5237,7 +5284,7 @@ class TradingService:
             row["mandate_id"] = mandate_id
         if trigger_id is not None:
             row["trigger_id"] = trigger_id
-        self.ledger.insert_order(row)
+        self._insert_order(row)
         return row
 
     async def _process_order(self, row: dict[str, Any], *, wait: bool) -> None:
@@ -5298,6 +5345,7 @@ class TradingService:
             # them), and the automation behind them was approved with its size.
             automated=bool(row.get("mandate_id") or row.get("trigger_id")),
         )
+        self._placed_verdict(str(row["order_id"]), verdict)
         # The cap is decided first: an order it refuses is rejected outright,
         # whatever quote the client says it confirmed. A client-declared
         # ``expectedOutRaw`` used to park an over-cap (or cap = 0) agent swap
@@ -5363,9 +5411,17 @@ class TradingService:
           lookups and the wait for the wallet's lock. The leg must also be
           the mandate's or trigger's own: same wallet, same chain.
         * ``agent_policy``: an agent's order the guardrails let through
-          without parking (under the threshold, inside the cap).
-        * ``operator_session``: the operator's own order, placed on a
-          connection that proved the operator.
+          without parking (under the threshold, inside the cap), as this
+          engine placed it.
+        * ``operator_session``: the operator's own order, placed by this
+          engine on a connection that proved the operator.
+
+        ``agent_policy`` and ``operator_session`` are read from the engine's
+        own memory of the placement (``_placement_authorities``), never from
+        the row: a row whose ``initiator`` no longer names who placed it is
+        not signed, whatever else it carries, and so is an order with no
+        record at all -- an order in flight across a gateway restart, whose
+        record died with the engine that placed it.
 
         An ``approved`` row with no held approval, a parked row
         (``awaiting_approval``) nobody approved, a leg naming a mandate or
@@ -5374,6 +5430,15 @@ class TradingService:
         authority and are not signed.
         """
         order_id = str(row.get("order_id") or "")
+        # Whose order this is comes from the engine's memory, not the row: the
+        # seal over ``initiator`` is one record of it, and this is the second.
+        placed = self._placement_authorities.get(order_id)
+        if placed is not None and str(row.get("initiator") or "") != placed.initiator:
+            raise TradingError(
+                "trading.no_signing_authority",
+                f"order {order_id} no longer names who placed it "
+                f"({row.get('initiator')!r}, not {placed.initiator!r}); it is not signed",
+            )
         bound = self._approval_bindings.get(order_id)
         if bound is not None:
             if not bound.verified:
@@ -5426,10 +5491,25 @@ class TradingService:
                     "it is not signed",
                 )
             return "mandate_approval"
-        initiator = str(row.get("initiator") or "")
-        if initiator == "agent":
+        if placed is None:
+            # Not placed by this engine: either a row from no one, or one in
+            # flight across a gateway restart, whose record of who placed it
+            # is gone. Never signed silently.
+            raise TradingError(
+                "trading.no_signing_authority",
+                f"order {order_id} was not placed by this engine (a restart drops the "
+                "record of who placed it); it is not signed",
+            )
+        if placed.initiator == "agent":
+            if placed.verdict is None or placed.verdict.decision != "allow":
+                # The guardrails parked it: no policy stands behind it.
+                raise TradingError(
+                    "trading.no_signing_authority",
+                    f"order {order_id} was parked by the guardrails and no approval of "
+                    "it is held; it is not signed",
+                )
             return "agent_policy"
-        if initiator == "manual":
+        if placed.initiator == "manual":
             return "operator_session"
         raise TradingError(
             "trading.no_signing_authority",
@@ -8088,9 +8168,15 @@ class TradingService:
         return self.ledger.get_run(run_id)
 
     async def _dca_on_order(self, order_id: str) -> bool:
-        """Move the run of a mandate's order to what the order became. ``True`` if it moved."""
+        """Move the run of a mandate's order to what the order became. ``True`` if it moved.
+
+        The run is found by order id, not through the order's ``mandate_id``:
+        a leg that failed with its ``mandate_id`` gone (rewritten, or the
+        seal's refusal carrying it away) still belongs to its run, which must
+        not be left open on a leg that will never fill (#4266).
+        """
         order = self.ledger.get_order(order_id)
-        if order is None or not order.get("mandate_id"):
+        if order is None:
             return False
         run = self.ledger.run_for_order(order_id)
         if run is None or run["status"] not in dca.RUN_OPEN_STATUSES:
