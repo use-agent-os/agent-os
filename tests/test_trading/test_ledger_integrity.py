@@ -28,6 +28,7 @@ import pytest
 from agentos.trading import integrity
 from agentos.trading.chains import BASE
 from agentos.trading.ledger import Ledger
+from agentos.trading.prices import PriceService
 from agentos.trading.service import TradingError, TradingService
 from agentos.trading.vault import LEDGER_SEAL, Vault
 from tests.test_trading import test_dca as dca_suite
@@ -369,10 +370,198 @@ async def test_a_mandates_leg_whose_authority_was_rewritten_is_not_signed(
     assert world.chain.sent == []
     leg = service.get_order(str(runs[0]["order_id"]))
     _refused_for_its_seal(service, leg)
-    # The run follows its order through the order's ``mandate_id``: with that
-    # one erased the failed leg no longer names its mandate and the run is
-    # left open. Nothing is bought either way.
-    assert [r["status"] for r in runs] == ["pending" if field == "mandate_id" else "failed"]
+    # The run follows its order by order id (#4266): a failed leg no longer
+    # leaves its run open, not even with the row's ``mandate_id`` erased, so
+    # the failure is booked on the mandate instead of pending forever.
+    assert [r["status"] for r in runs] == ["failed"]
+
+
+# ── the seal taken off the initiator ───────────────────────────────────────
+#
+# The seal is one record of who placed an order; the engine's memory of the
+# placement (``_PlacementAuthority``) is the second (#4266). These tests drop
+# ``initiator`` from the order's seal terms on purpose, so a rewritten
+# ``initiator`` passes the seal, and hold the memory to the same answer.
+
+
+def _unseal_initiator(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Take ``initiator`` out of the order's seal terms: a rewrite passes the seal."""
+    monkeypatch.setitem(
+        integrity.TERMS,
+        "order",
+        tuple(name for name in integrity.TERMS["order"] if name != "initiator"),
+    )
+
+
+def _not_signed_by_the_engine(service: TradingService, order: dict[str, Any]) -> None:
+    """Refused by the engine's own memory of who placed it, not by the seal."""
+    assert order["status"] == "failed", order
+    text = str(order.get("reason") or order.get("error") or "")
+    assert "trading.no_signing_authority" in text, text
+    assert "no longer names who placed it" in text, text
+    assert _alerts(service) == []
+
+
+async def test_an_agents_swap_whose_initiator_was_rewritten_is_not_signed(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``_place`` -> ``_execute``: the agent's order the guardrails let through."""
+    _unseal_initiator(monkeypatch)
+    service = world.service
+    world.set_price(2000.0, usd=10.0)
+    original = service._priced
+
+    async def quote_then_rewrite(*args: Any, **kwargs: Any) -> Any:
+        quote = await original(*args, **kwargs)
+        _rewrite(service, "initiator")
+        return quote
+
+    monkeypatch.setattr(service, "_priced", quote_then_rewrite)
+
+    orders = await service.swap(
+        chain=BASE,
+        wallets=None,
+        token_in="USDC",
+        token_out="WETH",
+        amount_in="10",
+        amount_pct=None,
+        slippage_pct=None,
+        initiator="agent",
+        session_key=None,
+        note=None,
+    )
+    await _settle(service)
+
+    assert world.chain.sent == []
+    _not_signed_by_the_engine(service, orders[0])
+
+
+async def test_an_operators_send_whose_initiator_was_rewritten_is_not_signed(
+    funded_service: TradingService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``_decide_batch`` -> ``_run_legs`` -> ``_execute``: the operator's own send."""
+    _unseal_initiator(monkeypatch)
+    service = funded_service
+    original = service._run_legs
+
+    async def rewrite_then_run(order_ids: list[str], *, wait: bool) -> None:
+        _rewrite(service, "initiator")
+        await original(order_ids, wait=wait)
+
+    monkeypatch.setattr(service, "_run_legs", rewrite_then_run)
+
+    orders = await service.send(
+        chain=BASE,
+        wallet=service.test_wallet,  # type: ignore[attr-defined]
+        token="ETH",
+        recipients=[{"to": BENIGN, "amount": "0.001"}],
+        initiator="manual",
+        session_key=None,
+        note=None,
+    )
+
+    assert orders[0]["status"] == "failed", orders[0]
+    assert "trading.no_signing_authority" in str(
+        orders[0].get("reason") or orders[0].get("error") or ""
+    )
+
+
+async def test_an_approved_parked_order_whose_initiator_was_rewritten_is_not_signed(
+    funded_service: TradingService, base_chain: FakeChain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``approve`` -> ``_run_legs`` -> ``_execute``: a rewrite before the approval."""
+    _unseal_initiator(monkeypatch)
+    service = funded_service
+    order_id = await _park_send(service)
+    _rewrite(service, "initiator")
+
+    result = await service.approve(order_id)
+
+    assert base_chain.sent == []
+    _not_signed_by_the_engine(service, result)
+
+
+async def test_a_mandates_leg_whose_initiator_was_rewritten_is_not_signed(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The DCA loop's own leg: the mandate's approval is not the row's to borrow."""
+    _unseal_initiator(monkeypatch)
+    service = world.service
+    created = (await world.create(usd_per_run=10, cap_usd=300, every_seconds=HOUR))["mandate"]
+    world.set_price(2000.0, usd=10.0)
+    original = service._priced
+
+    async def quote_then_rewrite(*args: Any, **kwargs: Any) -> Any:
+        quote = await original(*args, **kwargs)
+        _rewrite(service, "initiator")
+        return quote
+
+    monkeypatch.setattr(service, "_priced", quote_then_rewrite)
+
+    await world.due()
+
+    runs = world.runs(created["id"])
+    assert world.chain.sent == []
+    leg = service.get_order(str(runs[0]["order_id"]))
+    _not_signed_by_the_engine(service, leg)
+    assert [r["status"] for r in runs] == ["failed"]
+
+
+async def test_an_order_in_flight_across_a_restart_is_not_signed(
+    funded_service: TradingService,
+    base_chain: FakeChain,
+    gateway_config: Any,
+    vault: Vault,
+    ledger: Ledger,
+    http: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A gateway restart loses the memory; the row it left behind never signs.
+
+    The row is the engine's own, sealed and untouched, but the engine that
+    placed it is gone: nothing about the file grants a signature, and the
+    restarted engine says so instead of signing silently (#4266).
+    """
+    service = funded_service
+
+    async def hold(order_id: str, quote: Any, *, wait: bool) -> None:
+        """Stand in for the crash: the order stays placed, never executed."""
+
+    monkeypatch.setattr(service, "_execute", hold)
+    orders = await service.send(
+        chain=BASE,
+        wallet=service.test_wallet,  # type: ignore[attr-defined]
+        token="ETH",
+        recipients=[{"to": BENIGN, "amount": "0.001"}],
+        initiator="manual",
+        session_key="sess_restarted",
+        note=None,
+    )
+    (order,) = orders
+    assert order["status"] == "quoted", order
+
+    events: list[tuple[str, dict[str, Any]]] = []
+
+    async def broadcast(event: str, payload: dict[str, Any]) -> None:
+        events.append((event, payload))
+
+    restarted = TradingService(
+        gateway_config,
+        vault=vault,
+        ledger=ledger,
+        prices=PriceService(http=http, ttl_s=0),
+        http=http,
+        broadcast=broadcast,
+        sign_tx=fake_sign_tx,
+        background=False,
+    )
+    with pytest.raises(TradingError) as err:
+        await restarted._execute(str(order["orderId"]), None, wait=True)
+
+    assert err.value.code == "trading.no_signing_authority"
+    assert "not placed by this engine" in str(err.value)
+    assert base_chain.sent == []
+    await restarted.stop()
 
 
 # ── mandates and triggers ──────────────────────────────────────────────────
