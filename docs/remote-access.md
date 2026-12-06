@@ -568,6 +568,13 @@ its host and the count of what follows. This holds inside lists too (a
 channel's token in the list of channels), and whatever sits under a secret
 key is hidden whole.
 
+The same holds for the list of exact values under the sheet's words, and so
+for requests the sheet has no words for: saving a channel (its `token`,
+`app_token`, `signing_secret`, passwords) and the setup forms for a provider,
+search, images, audio, memory and the router (`apiKey`, `judgeApiKey`,
+`jevApiKey`; a name in camel case is read by its words). The name of a
+variable that holds a key (`apiKeyEnv`) is shown.
+
 The web console's Trading page offers a paired browser the first of these:
 approving or rejecting what waits for you (orders, recurring buys, triggers,
 brackets), unlocking or locking the vault, swapping, sending, bridging,
