@@ -596,7 +596,9 @@ simply starts the next turn.
    sessions of the agents `control_pairs` names (`[from, to]`, one way, `*`
    for any agent). `none`: no session drives another. A group chat, a
    scheduled run, a subagent or an API turn never drives a session outside
-   its own tree, whatever the pairs say. The setting binds every agent, the
+   its own tree, whatever the pairs say (one exception: a subagent spawned
+   with `peers=true` is asked the pairs for the other members of its
+   [spawn group](#subagents-that-talk-to-each-other)). The setting binds every agent, the
    one on your own console included: with `none` it does not steer or stop
    its subagents through these tools either, and it never drives a session
    it did not spawn unless a pair says so.
@@ -705,6 +707,64 @@ A turn that was steered answers in the exchange of the message it read: what
 it sends on afterwards (`sessions_send` to another session) carries that
 exchange's `conversation` and hop count, so the hop limit still bounds a
 chain that passes through a steer.
+
+## Subagents That Talk to Each Other
+
+A subagent reaches its own session and the sessions it spawns, nothing else:
+it cannot message its parent or the other subagents its parent started. An
+agent that wants a team spawns each member with `peers=true`:
+
+```text
+sessions_spawn(task="research the topic", peers=true)
+sessions_spawn(task="write the note from the research", peers=true)
+```
+
+The subagents one session spawned with `peers=true` form its spawn group.
+Every `peers=true` child of the same parent session is in the one group,
+whenever it was spawned: a member spawned later, for another piece of work,
+joins the earlier ones and they see each other's task. A parent that wants
+two separate teams spawns them from two sessions. A member can then:
+
+- **message** another member or the parent with `sessions_send`; the reply
+  comes back like any other (inline, or later as a message). A message waits
+  behind the work the other session is doing, so it is answered after that;
+- **list** them: its `sessions_list` adds each peer (`relation: "peer"`, with
+  the first 400 characters of the task it was given) and the parent
+  (`relation: "parent"`), key, agent and state only. These rows come on top
+  of `limit`, which bounds the caller's own rows.
+
+Nothing else opens. A member does not read a peer's transcript or its
+parent's, and reaches nothing outside the group: not the parent's other
+subagents, not what a peer spawned, not another parent's group. Each member
+is told about its peers in its task.
+
+Being a peer does not let a member drive another member's turn. Under the
+default `control = "tree"` a `steer` or `preempt` to a peer is sent as a
+followup (`control_not_allowed`) and `sessions_cancel` is refused: a
+subagent does not drive a session it did not spawn. `control = "pairs"`
+with a `control_pairs` entry naming the two agents lets a member steer a
+peer (and stop a peer's turn that runs under the same authority as its own);
+this is the one case where the pairs are asked for a subagent, and only for
+the members of its own group. Nobody steers its parent.
+
+The operator's settings still outrank the group. `visibility = "self"`
+keeps every member to itself; `agent_to_agent = false` and `allow_pairs`
+apply between members of different agents; the exchange limits
+(`max_exchange_hops`, `max_exchange_messages`) bound a conversation between
+peers like any other. `subagents.allow_agents` is asked of every member that
+sends to a session of another agent, as for any other send: the parent's
+right to hand work to that agent is not that agent's right to hand work
+back. `peers=true` is for native subagents, not `runtime="acp"`.
+
+Two waits are never entered in a circle. A member that asks a session which
+is itself waiting on it (directly, through other members, or because that
+session is the parent waiting inside its turn for the children it spawned)
+gets `pending` at once and the answer later, instead of both waiting out the
+timeout. And a subagent takes an answer only while its run lasts: when the
+run ends, a request of its that still waits its turn on the other session is
+taken back, so that session does not work on a question nobody will hear the
+answer to (one whose turn already started finishes, and its answer is
+dropped).
 
 ## Session Access
 

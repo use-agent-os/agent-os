@@ -53,6 +53,13 @@ Action = Literal["read", "send"]
 #: ``sessions.lifecycle`` of a session that takes messages.
 LIFECYCLE_OPEN = "open"
 
+#: ``origin`` field of a subagent spawned with ``peers=true``: its spawn group.
+PEER_GROUP_ORIGIN_KEY = "peer_group"
+
+#: How a session of the caller's spawn group stands to it (:meth:`AccessRules.group_relation`).
+RELATION_PEER = "peer"
+RELATION_PARENT = "parent"
+
 SEND_SCOPE_REFUSAL = (
     "From this context sessions_send can only reach this session and the sessions it spawned"
 )
@@ -144,6 +151,13 @@ def row_field(row: object, name: str) -> Any:
     return getattr(row, name, None)
 
 
+def peer_group_of(row: object) -> str | None:
+    """The spawn group written on a session row, if it was spawned into one."""
+    origin = row_field(row, "origin") if row is not None else None
+    group = origin.get(PEER_GROUP_ORIGIN_KEY) if isinstance(origin, dict) else None
+    return group if isinstance(group, str) and group else None
+
+
 @dataclass(frozen=True, slots=True)
 class AccessRules:
     """The rules, with what they are applied with."""
@@ -233,6 +247,44 @@ class AccessRules:
             current = self.keys.canonical(parent)
         return False
 
+    async def group_relation(
+        self, mgr: Any, caller: Caller | None, session_key: str
+    ) -> str | None:
+        """How *session_key* belongs to the caller's spawn group, or ``None``.
+
+        A subagent spawned with ``peers=true`` is in a group with the other
+        subagents its parent spawned that way. ``RELATION_PEER`` for one of
+        them, ``RELATION_PARENT`` for the parent itself. Both rows must name
+        the same group and the same ``spawned_by``: the group is the parent's
+        doing, and a value copied onto a row elsewhere joins nothing. What a
+        peer spawned, and the parent's other children, are outside it.
+        """
+        own = self.keys.canonical(caller.session_key if caller is not None else None)
+        target = self.keys.canonical(session_key)
+        if not own or not target or own == target:
+            return None
+        try:
+            mine = await mgr.get_session(own)
+        except (AttributeError, NotImplementedError):
+            return None
+        group = peer_group_of(mine)
+        parent = self.keys.canonical(row_field(mine, "spawned_by")) if group else ""
+        if not group or not parent:
+            return None
+        if target == parent:
+            return RELATION_PARENT
+        try:
+            theirs = await mgr.get_session(target)
+        except (AttributeError, NotImplementedError):
+            return None
+        if (
+            theirs is not None
+            and peer_group_of(theirs) == group
+            and self.keys.canonical(row_field(theirs, "spawned_by")) == parent
+        ):
+            return RELATION_PEER
+        return None
+
     async def visibility_denial(
         self,
         mgr: Any,
@@ -241,6 +293,7 @@ class AccessRules:
         *,
         child_answer: bool = False,
         legacy_parent: bool = False,
+        grouped: bool = False,
     ) -> str | None:
         """Why ``[session_access]`` hides *session_key* from this caller, or None.
 
@@ -256,6 +309,9 @@ class AccessRules:
         is -- the rest of a completion this session was already handed.
         *legacy_parent* also counts a row with only ``parent_session_key`` as
         spawned, for a caller that already admits such a row as its child.
+        *grouped* is for a send to a session of the caller's spawn group
+        (:meth:`group_relation`): it stands where a spawned session does,
+        except that the pair policy is still asked between two agents.
         """
         if caller is None or caller.operator:
             return None
@@ -273,6 +329,10 @@ class AccessRules:
             if in_tree and child_answer:
                 return None
             return "session_access.visibility is 'self'"
+        if grouped:
+            return self.pair_denial(
+                self.caller_agent_id(caller), await self.session_agent_id(mgr, target)
+            )
         if in_tree:
             return None
         if mode == "tree":
@@ -356,8 +416,12 @@ class AccessRules:
         """Gate which sessions this caller may queue work on."""
         if caller is None:
             return
+        grouped = False
         if caller.confined and not await self.in_caller_scope(mgr, caller, session_key):
-            raise AccessDeniedError(SEND_SCOPE_REFUSAL)
+            # A subagent spawned as a peer also reaches its group.
+            grouped = await self.group_relation(mgr, caller, session_key) is not None
+            if not grouped:
+                raise AccessDeniedError(SEND_SCOPE_REFUSAL)
         if caller.operator or (caller.console and access_is_default(self.access)):
             # The operator's own console may message any session, as before;
             # the queued turn still carries the console's authority. A turn
@@ -366,7 +430,7 @@ class AccessRules:
             # with the defaults the console envelope keeps the exemption it
             # always had.
             return
-        denial = await self.visibility_denial(mgr, caller, session_key)
+        denial = await self.visibility_denial(mgr, caller, session_key, grouped=grouped)
         if denial is not None:
             _log.warning(
                 "session_access.send_denied",
@@ -377,6 +441,9 @@ class AccessRules:
             raise AccessDeniedError(
                 f"sessions_send cannot reach '{session_key}' from here: {denial}"
             )
+        # ``subagents.allow_agents`` is asked of this sender whoever it sends
+        # to, its spawn group included: the parent's right to hand work to
+        # another agent is not that agent's right to hand work back.
         sender_agent_id = caller.agent_id or self.keys.agent_of(caller.session_key or "")
         await self.check_cross_agent(
             mgr,
@@ -406,8 +473,12 @@ class AccessRules:
         operator's own console included: a person drives a session through the
         console itself (the RPCs), not through this rule. A caller confined to
         its own tree (a group chat, cron, a subagent, an API turn) drives
-        nothing outside it whatever the pairs say. Nobody drives its own
-        session: the turn asking is the one running there.
+        nothing outside it whatever the pairs say, with one exception: a
+        subagent spawned with ``peers=true`` is asked the pairs for the other
+        subagents of its spawn group, the sessions it may already message.
+        Being a peer opens nothing here by itself: under ``tree`` peers do not
+        steer or stop each other. Nobody drives its own session: the turn
+        asking is the one running there.
         """
         if caller is None or not caller.session_key:
             return Control(allowed=False, denial="Only a session's own turn can drive another")
@@ -427,7 +498,10 @@ class AccessRules:
             )
         if ancestor:
             return Control(allowed=True, ancestor=True)
-        if mode == "pairs" and not (caller.confined or caller.api):
+        if mode == "pairs" and (
+            not (caller.confined or caller.api)
+            or await self.group_relation(mgr, caller, session_key) == RELATION_PEER
+        ):
             source = self.caller_agent_id(caller)
             dest = await self.session_agent_id(mgr, session_key)
             for pair in getattr(self.access, "control_pairs", None) or ():

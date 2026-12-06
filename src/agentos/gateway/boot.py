@@ -1267,6 +1267,30 @@ async def _child_parent_key(session_manager: Any, session_key: str) -> str | Non
     return parent if isinstance(parent, str) and parent else None
 
 
+def _make_session_lifecycle_announcer(event_emitter: Any, session_manager: Any) -> Any:
+    """``sessions.changed`` (reason ``lifecycle``) when a session opens, closes or is archived.
+
+    For ``SessionManager.attach_lifecycle_listener``. The payload says nothing
+    of a run (no ``run_status``): a session can be closed while its status
+    stays what its last run left. ``parent_session_key`` lets a client that
+    watches the parent update its list of children.
+    """
+
+    async def _announce(session_key: str, lifecycle: str) -> None:
+        await event_emitter(
+            session_key,
+            "sessions.changed",
+            build_sessions_changed_payload(
+                session_key,
+                "lifecycle",
+                lifecycle=lifecycle,
+                parent_session_key=await _child_parent_key(session_manager, session_key),
+            ),
+        )
+
+    return _announce
+
+
 async def _emit_child_run_state(
     event: TaskLifecycleEvent, *, event_emitter: Any, session_manager: Any = None
 ) -> None:
@@ -3733,6 +3757,11 @@ async def start_gateway_server(
     attach_runtime = getattr(svc.session_manager, "attach_task_runtime", None)
     if callable(attach_runtime):
         attach_runtime(task_runtime)
+    attach_lifecycle = getattr(svc.session_manager, "attach_lifecycle_listener", None)
+    if callable(attach_lifecycle):
+        attach_lifecycle(
+            _make_session_lifecycle_announcer(runtime_event_bridge.emit, svc.session_manager)
+        )
 
     async def _stop_turn_children(session_key: str, task_id: str) -> list[str]:
         from agentos.gateway.run_abort import stop_turn_children

@@ -1424,7 +1424,9 @@ and apply to every caller; see
 `control` says which sessions an agent may steer, preempt or stop
 (`sessions_send(mode="steer" | "preempt")`, `sessions_cancel`,
 `subagents steer`): the ones it spawned (`tree`), those and the agent pairs
-in `control_pairs` (`pairs`), or none. A turn you started yourself is never
+in `control_pairs` (`pairs`), or none. A subagent drives only what it
+spawned; under `pairs` one spawned with `peers=true` may also drive the other
+members of its spawn group when a pair names their agents. A turn you started yourself is never
 driven by a session; see
 [Sessions](sessions.md#steering-and-stopping-another-session).
 
