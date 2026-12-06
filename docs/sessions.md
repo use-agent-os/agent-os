@@ -389,9 +389,21 @@ session:
   harness session through the harness's close, with `closed_reason:
   superseded_by_retry`): a message to it is refused, so nothing starts a
   turn there again, nor a harness in the worktree the retry now works in.
+  From the moment the retry is claimed, before its spawn and whether or not
+  that close later succeeds or a restart comes first, a message to the
+  previous attempt is refused with `Session '<key>' was replaced by a retry
+  and takes no new messages`: `sessions_send` in every mode, `subagents
+  steer`, a send to a harness session and a reply to a request it made. A
+  message to it that a restart finds unstarted is not queued again
+  (`target_superseded`; its sender is told it was abandoned), nor a request
+  it made (`requester_superseded`). A turn on a harness attempt is refused
+  even when you type it into its chat; a subagent attempt's own chat still
+  takes what you type there.
   When the retry's spawn fails, the previous attempt stays open and current
   (a harness attempt stopped before the spawn takes turns again, and its
-  stop is reported to the parent like any other end).
+  stop is reported to the parent like any other end); it takes messages
+  again, and one refused while the spawn ran is not delivered later (its
+  sender had the refusal).
   Only the newest attempt reports to the parent: a completion that still
   arrives from a replaced attempt (its stop, or a late result) is logged as
   `subagent_announce.stale_attempt_ignored` and goes nowhere.
