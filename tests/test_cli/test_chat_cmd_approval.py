@@ -185,3 +185,53 @@ async def test_the_gateway_rows_command_is_shown_and_a_missing_row_shows_no_warn
         buffer.truncate(0)
         await approval_mod.maybe_handle_approval(payload, _FakeLive(), client.resolve_approval)
         assert "Looks harmless" not in buffer.getvalue()
+
+
+async def test_with_a_gateway_the_tool_results_command_is_never_shown_nor_answered(
+    monkeypatch,
+) -> None:
+    """No row: a fixed line and no question; a row without a command: "(not shown)"."""
+    buffer = StringIO()
+    monkeypatch.setattr(
+        approval_mod,
+        "console",
+        Console(file=buffer, force_terminal=False, width=200, highlight=False),
+    )
+    asked: list[str] = []
+
+    async def _prompt(question: str, **_kwargs) -> str:
+        asked.append(question)
+        return "o"
+
+    monkeypatch.setattr(approval_mod, "prompt_approval", _prompt)
+
+    class _Client:
+        def __init__(self, row: dict | None, *, fail: bool = False) -> None:
+            self.row = row
+            self.fail = fail
+            self.resolved: list[tuple] = []
+
+        async def pending_approval(self, approval_id: str) -> dict | None:
+            if self.fail:
+                raise RuntimeError("reconnecting")
+            return self.row
+
+        async def resolve_approval(self, *args, **kwargs) -> None:
+            self.resolved.append(args)
+
+    payload = {"status": "approval_required", "approval_id": "p1", "command": "ls -la /srv"}
+    for client in (_Client(None), _Client(None, fail=True)):
+        buffer.seek(0)
+        buffer.truncate(0)
+        await approval_mod.maybe_handle_approval(payload, _FakeLive(), client.resolve_approval)
+        out = buffer.getvalue()
+        assert "ls -la /srv" not in out
+        assert approval_mod.GATEWAY_ROW_UNREADABLE in out
+        assert asked == [] and client.resolved == []
+
+    buffer.seek(0)
+    buffer.truncate(0)
+    client = _Client({"id": "p1", "command": "", "warning": "", "warningSource": ""})
+    await approval_mod.maybe_handle_approval(payload, _FakeLive(), client.resolve_approval)
+    out = buffer.getvalue()
+    assert "ls -la /srv" not in out and "(not shown)" in out

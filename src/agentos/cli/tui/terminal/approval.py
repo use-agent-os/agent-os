@@ -10,6 +10,11 @@ from agentos.cli.tui.terminal.prompt import prompt_approval
 from agentos.cli.ui import console, notice_panel
 from agentos.engine.commands import Surface
 
+#: Shown instead of a prompt when the gateway's row for an approval cannot be read.
+GATEWAY_ROW_UNREADABLE = (
+    "Could not read this approval from the gateway; answer it in the web console's Approvals."
+)
+
 
 async def _gateway_row(
     resolver: Callable[..., Awaitable[Any]], approval_id: str
@@ -75,16 +80,22 @@ async def maybe_handle_approval(
     command = str(payload.get("command", "")).strip()
     warning = str(payload.get("warning") or payload.get("message") or "").strip()
     via_gateway, shown = await _gateway_row(resolver, approval_id)
+    if via_gateway and shown is None:
+        # No row to check the tool result's words against: ask nothing on them.
+        live.stop()
+        try:
+            console.print()
+            console.print(f"[yellow]{GATEWAY_ROW_UNREADABLE}[/yellow]")
+        finally:
+            live.start()
+        return
     if shown is not None:
         # The gateway's row decides: only a tool's own gate words a warning
         # (``warningSource``); a requester's text is not shown as one. Its
         # command is what an approval runs, whatever the tool result says.
         gate = shown.get("warningSource") == "gate"
         warning = str(shown.get("warning") or "").strip() if gate else ""
-        command = str(shown.get("command") or "").strip() or command
-    elif via_gateway:
-        # No row to check the tool result's words against: show none as a warning.
-        warning = ""
+        command = str(shown.get("command") or "").strip()
 
     live.stop()
     try:

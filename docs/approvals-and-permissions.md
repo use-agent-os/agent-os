@@ -681,7 +681,9 @@ all (`warning: ""`), whoever sent it: its text stays in `params` only. An ACP
 harness's request keeps its own words as `warning`, marked `caller`. The Web
 UI, the desktop app and the terminal style only a `gate` warning as one; the
 desktop app shows a harness's words under a label that says they are the
-agent's.
+agent's. A terminal chat on a gateway shows the command from the gateway's
+row, never the one in the tool result; when it cannot read that row, it asks
+nothing and says to answer the prompt in the web console.
 
 The approval queue's database is not a way around this: a decision counts only
 if the gateway process that asked made it, through one of the surfaces above,
