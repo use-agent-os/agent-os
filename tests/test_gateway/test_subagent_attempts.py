@@ -287,6 +287,7 @@ async def test_a_retry_whose_spawn_fails_leaves_the_previous_attempt_current(
         await rig.spawn(retry_of=key)
     row = await rig.manager.get_session(key)
     assert not attempts.stale_attempt(row.origin, None)
+    assert await rig.manager.is_open(key)
     # The row the failed spawn left does not count as its retry.
     monkeypatch.setattr(rig.runtime, "enqueue", enqueue)
     assert (await rig.spawn(retry_of=key))["attempt"] == 2
@@ -315,11 +316,36 @@ async def test_a_retry_that_fails_after_its_child_started_leaves_one_live_attemp
     left = (await rig.manager.get_session(left_key)).origin
     assert attempts.stale_attempt(left, None)
     assert not attempts.stale_attempt((await rig.manager.get_session(first_key)).origin, None)
+    assert await rig.manager.is_open(first_key)
     await _until(lambda: any(e.child_session_key == left_key for e in rig.reported), "its end")
     rig.workers.gate(left_key).set()
     rig.workers.gate(first_key).set()
     await _until(lambda: any(e.child_session_key == first_key for e in rig.reported), "A's end")
     assert [r["child_session_key"] for r in await rig.completions()] == [first_key]
+
+
+async def test_a_started_retry_closes_the_replaced_attempt_to_messages(rig: _Rig) -> None:
+    from agentos.session_messaging import service
+    from agentos.session_messaging.errors import SessionNotOpenError
+
+    first_key = (await rig.spawn(task="t"))["session_key"]
+    rig.workers.gate(first_key).set()
+    await _until(lambda: any(e.child_session_key == first_key for e in rig.reported), "A's end")
+    assert await rig.manager.is_open(first_key)
+
+    second_key = (await rig.spawn(retry_of=first_key))["session_key"]
+
+    assert not await rig.manager.is_open(first_key)
+    assert await rig.manager.is_open(second_key)
+    with pytest.raises(SessionNotOpenError, match="is closed and takes no new messages"):
+        await service.send(
+            sessions=rig.manager,
+            runtime=rig.runtime,
+            session_key=first_key,
+            message="one more thing",
+            authority=None,
+        )
+    assert rig.workers.started.count(first_key) == 1
 
 
 def test_max_retries_defaults_to_three_and_is_the_operators() -> None:

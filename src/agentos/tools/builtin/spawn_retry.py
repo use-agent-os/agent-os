@@ -3,10 +3,12 @@
 A retry starts a new child session for the same work, in the previous
 attempt's managed worktree when it had one (an ACP harness), and marks the
 previous attempt superseded, so a late completion from it is ignored
-(``session.attempts.stale_attempt``). Only the parent session that spawned the
-child may retry it, from a turn of the same requester (a turn with no human
-sender of its own -- a wake, a queued turn -- is the parent's own), and only
-the latest attempt of a chain. ``[subagents] max_retries`` (default 3) caps
+(``session.attempts.stale_attempt``). Once the retry has started, the previous
+attempt's session is closed (``lifecycle``), so no message restarts it; a
+retry whose spawn fails leaves it open and current. Only the parent session
+that spawned the child may retry it, from a turn of the same requester (a
+turn with no human sender of its own -- a wake, a queued turn -- is the
+parent's own), and only the latest attempt of a chain. ``[subagents] max_retries`` (default 3) caps
 the retries of one chain.
 """
 
@@ -265,8 +267,47 @@ async def _stop_attempt(mgr: Any, session_key: str, *, event: str) -> None:
         log.info(event, session=session_key, stopped=stopped)
 
 
+#: ``closed_reason`` / close source of an attempt a retry replaced.
+SUPERSEDED_CLOSE_REASON = "superseded_by_retry"
+
+
+async def _close_attempt(mgr: Any, plan: RetryPlan) -> None:
+    """Close the replaced attempt's session: it takes no further message.
+
+    A message to it (a peer's ``sessions_send``) would otherwise start a turn
+    there again, for a harness in the worktree the retry now works in. A
+    harness session is closed by the harness manager (process, ``origin.closed``,
+    ``lifecycle``), any other through the session manager.
+    """
+    key = plan.previous_key
+    try:
+        if plan.runtime == "acp" or is_acp_key(key):
+            from agentos.acp.manager import get_acp_manager
+
+            manager = get_acp_manager()
+            if manager is not None:
+                await manager.close(key, reason=SUPERSEDED_CLOSE_REASON)
+                return
+            # No harness runtime: nothing runs there; the row is closed directly.
+            await write_origin_key(mgr, key, "closed", True)
+            await write_origin_key(mgr, key, "closed_reason", SUPERSEDED_CLOSE_REASON)
+            set_lifecycle = getattr(mgr, "set_lifecycle", None)
+            if callable(set_lifecycle):
+                await set_lifecycle(key, "closed")
+            return
+        close = getattr(mgr, "close_session", None)
+        if callable(close):
+            await close(key, source=SUPERSEDED_CLOSE_REASON)
+    except KeyError:
+        return  # the row is gone
+    except Exception:  # noqa: BLE001 - the retry runs either way; its fence still holds
+        log.warning("subagent.retry.close_failed", previous=key, exc_info=True)
+        return
+    log.info("subagent.retry.closed_previous", previous=key)
+
+
 async def finish_retry(mgr: Any, plan: RetryPlan, new_session_key: str) -> None:
-    """The new attempt runs: name it on the previous one and stop what is left of that."""
+    """The new attempt runs: name it on the previous one, stop and close that one."""
     previous_record = dict(plan.previous_record)
     previous_record["superseded_by_session"] = new_session_key
     try:
@@ -274,3 +315,4 @@ async def finish_retry(mgr: Any, plan: RetryPlan, new_session_key: str) -> None:
     except Exception:  # noqa: BLE001 - the in-process mark still fences it
         log.warning("subagent.retry.mark_failed", previous=plan.previous_key, exc_info=True)
     await _stop_attempt(mgr, plan.previous_key, event="subagent.retry.stopped_previous")
+    await _close_attempt(mgr, plan)

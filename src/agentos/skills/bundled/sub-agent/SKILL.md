@@ -143,7 +143,8 @@ finished, failed, or needs an answer).
   not: error, timeout, stop). To try a failed child again in its own
   worktree, `sessions_spawn(retry_of="agent:<you>:acp:<id>")` (task defaults
   to the previous one; add a better `task` when you know why it failed).
-  Only the newest attempt reports back. `RETRY_LIMIT_REACHED` means the
+  Only the newest attempt reports back, and the replaced one is closed:
+  messages to it are refused. `RETRY_LIMIT_REACHED` means the
   retries for this task are used up: report the failure to the user instead
   of spawning the job again from scratch.
 - The user may type into a child session directly. Those turns are theirs:

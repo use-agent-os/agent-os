@@ -381,6 +381,12 @@ session:
   attempt's managed worktree (no new worktree is cut; `worktree`, `cwd` and
   `resume_session_id` are refused with `retry_of`).
 - The previous attempt is marked superseded and stopped if it still runs.
+  Once the retry has started, the previous attempt's session is closed
+  (`lifecycle: closed`, through the same close as `subagents kill`; an ACP
+  harness session through the harness's close, with `closed_reason:
+  superseded_by_retry`): a message to it is refused, so nothing starts a
+  turn there again, nor a harness in the worktree the retry now works in.
+  When the retry's spawn fails, the previous attempt stays open and current.
   Only the newest attempt reports to the parent: a completion that still
   arrives from a replaced attempt (its stop, or a late result) is logged as
   `subagent_announce.stale_attempt_ignored` and goes nowhere.

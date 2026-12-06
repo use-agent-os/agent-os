@@ -685,7 +685,8 @@ async def _yield_inline(ctx: ToolContext, timeout_seconds: int) -> str:
                 "runtime, agent and harness: a different agent_id or acp_agent is refused; an "
                 "ACP harness reuses that child's managed worktree). "
                 "task defaults to the previous task. Only the latest attempt reports back; "
-                "a late result of the replaced one is ignored. [subagents] max_retries "
+                "the replaced one is closed (messages to it are refused) and its late "
+                "result is ignored. [subagents] max_retries "
                 "(default 3) caps the retries per task: past it the spawn is refused with "
                 "RETRY_LIMIT_REACHED."
             ),

@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 from acp_s_harness import PARENT_KEY, acp_rig
 
+from agentos.acp.manager import AcpSessionClosedError
 from agentos.acp.worktree import list_worktrees, worktrees_root
 from agentos.gateway.approval_queue import get_approval_queue, reset_approval_queue
 from agentos.tools.builtin import sessions as sessions_tool
@@ -278,6 +279,14 @@ async def test_a_retry_runs_in_the_previous_attempts_worktree(tmp_path: Path) ->
         assert _ensures(rig)[-1][1].cwd == wt
         origin = (await rig.sessions.get_session(retried["session_key"])).origin
         assert origin["attempt"]["retry_of"] == first["session_key"]
+        # The replaced harness session is closed: no message starts it again
+        # in the worktree the retry now works in.
+        replaced = await rig.sessions.get_session(first["session_key"])
+        assert replaced.origin["closed_reason"] == "superseded_by_retry"
+        assert not await rig.sessions.is_open(first["session_key"])
+        assert await rig.sessions.is_open(retried["session_key"])
+        with pytest.raises(AcpSessionClosedError):
+            await rig.manager.run_turn(first["session_key"], "one more thing")
         assert origin["task"] == "fix it"
         with pytest.raises(ToolError, match="drop worktree"):
             await sessions_tool.sessions_spawn(retry_of=retried["session_key"], worktree=True)
