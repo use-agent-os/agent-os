@@ -127,6 +127,9 @@ RELEASED = "released"
 STARTED = "started"
 
 _PENDING_RETRIES: dict[str, list[Any]] = {}
+#: Outcomes of retries whose spawn ended, oldest first: at :data:`_OUTCOMES_MAX`
+#: the oldest goes. A retry still starting has no entry here (it is in
+#: :data:`_PENDING_RETRIES`, which nothing evicts), so none is ever dropped.
 _RETRY_OUTCOMES: dict[str, str] = {}
 _OUTCOMES_MAX = 4096
 
@@ -141,8 +144,9 @@ def retry_pending(attempt_id: str) -> None:
 def _resolve(attempt_id: str, outcome: str) -> list[Any]:
     held = _PENDING_RETRIES.pop(attempt_id, [])
     if attempt_id:
-        if len(_RETRY_OUTCOMES) >= _OUTCOMES_MAX:
-            _RETRY_OUTCOMES.clear()
+        _RETRY_OUTCOMES.pop(attempt_id, None)  # the newest again
+        while len(_RETRY_OUTCOMES) >= _OUTCOMES_MAX:
+            del _RETRY_OUTCOMES[next(iter(_RETRY_OUTCOMES))]
         _RETRY_OUTCOMES[attempt_id] = outcome
     return held
 

@@ -719,6 +719,25 @@ def test_an_event_payload_carries_outcome_and_attempt() -> None:
     assert "attempt=2 (retry_of=agent:main:subagent:c0)" in wake
 
 
+def test_the_outcome_cache_drops_its_oldest_and_never_a_pending_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(attempts, "_OUTCOMES_MAX", 3)
+    monkeypatch.setattr(attempts, "_RETRY_OUTCOMES", {})
+    monkeypatch.setattr(attempts, "_PENDING_RETRIES", {})
+    attempts.retry_pending("still-starting")
+    for name in ("a", "b", "c", "d"):
+        attempts.retry_pending(name)
+        attempts.retry_released(name)
+    # Only the oldest went; the retry still starting holds what arrives for it.
+    assert attempts.hold_completion("a", object()) is None
+    assert [attempts.hold_completion(n, object()) for n in "bcd"] == [attempts.RELEASED] * 3
+    assert attempts.hold_completion("still-starting", object()) == attempts.HELD
+    attempts.retry_started("still-starting")
+    assert attempts.hold_completion("b", object()) is None
+    assert attempts.hold_completion("still-starting", object()) == attempts.STARTED
+
+
 def test_stale_attempt_rules() -> None:
     current = {"attempt": {"id": "a2", "number": 2}}
     replaced = {"attempt": {"id": "a1", "number": 1, "superseded_by": "a2"}}
