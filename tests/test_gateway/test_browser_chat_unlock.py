@@ -688,6 +688,9 @@ async def test_the_owner_and_an_unlocked_chat_feed_their_own_shells_as_before(
     assert "status" in json.loads(
         await _tool(await _turn(desktop), ws, lambda: shell.process("poll", session_id=theirs))
     )
+    # Both end here: a live one keeps the exec window open for whatever runs next.
+    for sid in (mine, theirs):
+        await _tool(await _turn(desktop), ws, lambda s=sid: shell.process("kill", session_id=s))
 
 
 def _repo(ws: Path) -> None:
