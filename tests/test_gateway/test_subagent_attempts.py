@@ -518,6 +518,44 @@ async def test_a_second_cancel_during_the_release_loses_nothing(
     assert (await rig.spawn(retry_of=first_key))["attempt"] == 2
 
 
+@pytest.mark.parametrize("starts", [True, False], ids=["retry-started", "retry-failed"])
+async def test_replaying_a_held_end_after_a_restart_neither_resurrects_nor_repeats_it(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch, starts: bool
+) -> None:
+    """The next boot announces A's end again (a sweep, an outbox replay): rows decide."""
+    first_key = (await rig.spawn(task="t"))["session_key"]
+    await _until(lambda: first_key in rig.workers.started, "A to start")
+    enqueue = rig.runtime.enqueue
+
+    async def _a_ends_then_outcome(*args: Any, **kwargs: Any) -> Any:
+        rig.workers.gate(first_key).set()
+        await _until(lambda: any(e.child_session_key == first_key for e in rig.reported), "A")
+        if not starts:
+            raise ToolError("harness unavailable")
+        return await enqueue(*args, **kwargs)
+
+    monkeypatch.setattr(rig.runtime, "enqueue", _a_ends_then_outcome)
+    if starts:
+        second_key = (await rig.spawn(retry_of=first_key))["session_key"]
+    else:
+        with pytest.raises(ToolError, match="harness unavailable"):
+            await rig.spawn(retry_of=first_key)
+    monkeypatch.setattr(rig.runtime, "enqueue", enqueue)
+    await _settled()
+    before = [r["child_session_key"] for r in await rig.completions()]
+    assert before == ([] if starts else [first_key])
+
+    # A restart: nothing of this process's attempt state is left.
+    monkeypatch.setattr(attempts, "_SUPERSEDED", set())
+    monkeypatch.setattr(attempts, "_RETRY_OUTCOMES", {})
+    monkeypatch.setattr(attempts, "_PENDING_RETRIES", {})
+    (event,) = [e for e in rig.reported if e.child_session_key == first_key]
+    await rig._announce(event)
+    assert [r["child_session_key"] for r in await rig.completions()] == before
+    if starts:
+        rig.workers.gate(second_key).set()
+
+
 async def test_a_started_retry_closes_the_replaced_attempt_to_messages(rig: _Rig) -> None:
     from agentos.session_messaging import queue_modes, service
     from agentos.session_messaging.errors import SessionNotOpenError
