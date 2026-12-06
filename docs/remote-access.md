@@ -655,7 +655,9 @@ from it without a signature starts a turn that is not counted as one you
 started yourself, and the work that turn starts (subagents, jobs, messages
 to other sessions) is not counted as yours either. The same holds for a goal
 it sets or resumes (`/goal`, `goal.command`): the goal's turns are not yours,
-even on a session where you are chatting at the same moment. So:
+even on a session where you are chatting at the same moment. A goal it set
+keeps that standing when you resume it, since its objective is still the
+browser's text; set it again to run it as yours. So:
 
 - a setup change the agent proposes waits as a card, approved with a
   signature (`setup.proposals.approve`) instead of applying at once;
@@ -668,8 +670,15 @@ even on a session where you are chatting at the same moment. So:
 - its message never joins a turn of other standing: sent with
   `queueMode: "steer"` while a turn of yours runs (from any surface, a goal or
   a wake of yours included), it waits for that turn to end
-  (`steer_fallback: "operator_turn"`) instead of being read inside it. It still
-  steers a turn the same browser session started;
+  (`steer_fallback: "operator_turn"`) instead of being read inside it. The
+  same rule holds when a turn takes a message that was left waiting (the turn
+  it was sent to ended first): a turn of other standing leaves it, and it runs
+  afterwards as its own turn. Standing is the turn's ceiling, its operator
+  origin and its agent connection. Every unsigned browser session gets the
+  same ceiling, which does not name the device, so such a message steers any
+  turn started unsigned from a paired browser's session, this one or another
+  one's, and the turns of a goal such a session set. They all have the same
+  standing, so one gains nothing by steering another;
 - writing a message of any role into a transcript (`chat.inject`) is a signed
   request.
 
@@ -692,7 +701,16 @@ such a turn (no elevation, no delegation) are tracked in
 [#4256](https://github.com/use-agent-os/agent-os/issues/4256).
 
 A desktop app or CLI paired with its own key, and the console on this
-machine, are not affected.
+machine, are not affected, with one exception for steering: the rule above
+applies to every connection that has not proved it is the operator's (a
+console tab on this machine that was never unlocked with
+`agentos console --unlock` and only holds the gateway token, which an agent
+process can hold too). Such a tab still steers its own turns and any other
+turn without a ceiling or operator origin; a message it sends to steer a turn
+of other standing (one started from an unlocked tab, the desktop app, a
+paired device or a browser session, or a wake or subagent turn with a
+ceiling) waits and runs after it instead. An unlocked tab steers any turn as
+before.
 
 The device asks for a nonce (`devices.challenge`), signs a statement naming
 the gateway, itself, the method, the hash of the exact params and that nonce,
