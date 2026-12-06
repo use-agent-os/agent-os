@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -277,6 +278,10 @@ async def git_diff(
             ),
         },
         "workdir": {"type": "string", "description": "Git repository directory (default: cwd)."},
+        "approval_id": {
+            "type": "string",
+            "description": "If the commit asked: the approved id, to retry.",
+        },
     },
     required=["message"],
     exposed_by_default=False,
@@ -295,8 +300,16 @@ async def git_commit(
     message: str,
     files: list[str] | None = None,
     workdir: str | None = None,
+    approval_id: str | None = None,
 ) -> str:
     cwd = _effective_workdir(workdir)
+    # It writes the repository and runs its hooks: decided like a command.
+    from agentos.tools.builtin.shell import command_permission
+
+    shown = f"git commit -m {message!r}" + (" (all changes)" if files is None else "")
+    refusal = await command_permission("git_commit", shown, workdir=cwd, approval_id=approval_id)
+    if refusal is not None:
+        return json.dumps(refusal)
     # ``files`` omitted (None) means "stage everything"; an explicitly empty
     # list means "stage nothing" and commit what the caller already staged.
     # Collapsing the two with ``if files:`` swept untracked files the caller

@@ -683,6 +683,79 @@ async def test_the_owner_and_an_unlocked_chat_feed_their_own_shells_as_before(
     )
 
 
+def _repo(ws: Path) -> None:
+    import subprocess
+
+    for args in (["init", "-q"], ["config", "user.email", "t@e.st"], ["config", "user.name", "T"]):
+        subprocess.run(["git", *args], cwd=ws, check=True)
+    (ws / "change.txt").write_text("x", encoding="utf-8")
+
+
+def _commits(ws: Path) -> int:
+    import subprocess
+
+    out = subprocess.run(["git", "rev-list", "--all", "--count"], cwd=ws, capture_output=True)
+    return int(out.stdout or 0)
+
+
+@posix_shell
+async def test_a_locked_browser_turn_asks_before_a_git_commit(
+    owner: Browser,
+    layout: dict[str, Path],  # noqa: F811
+) -> None:
+    from agentos.tools.builtin import git
+
+    ws = layout["workspace"]
+    _repo(ws)
+    locked = await _turn(_conn(owner, _RecordingTurnRunner(), _session(owner)))
+
+    out = await _tool(locked, ws, lambda: git.git_commit("m", workdir=str(ws)))
+
+    assert _asked(out) and _commits(ws) == 0
+    out = await _tool(
+        await _turn(_desktop(owner)), ws, lambda: git.git_commit("m", workdir=str(ws))
+    )
+    assert _commits(ws) == 1, out
+
+
+async def test_a_locked_browser_turn_asks_before_installing_skill_dependencies(
+    owner: Browser,
+    layout: dict[str, Path],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import MagicMock
+
+    from agentos.tools.builtin import skill_tools
+    from agentos.tools.registry import get_default_registry
+
+    ran: list[list[str]] = []
+
+    async def _run(argv: list[str]) -> tuple[int, str, str, bool]:
+        ran.append(argv)
+        return 0, "", "", False
+
+    monkeypatch.setattr(skill_tools, "_loader", None)
+    skill_tools.create_skill_tools(MagicMock())
+    monkeypatch.setattr(
+        skill_tools, "_find_install_spec", lambda *_: MagicMock(kind="uv", label="dep", id="i")
+    )
+    monkeypatch.setattr(skill_tools, "_argv_for_install_spec", lambda _: ["uv", "tool", "x"])
+    monkeypatch.setattr(skill_tools, "_run_install_argv", _run)
+    handler = get_default_registry().get("install_skill_deps").handler
+    locked = await _turn(_conn(owner, _RecordingTurnRunner(), _session(owner)))
+    ws = layout["workspace"]
+
+    out = await _tool(locked, ws, lambda: handler(skill_name="s", install_id="i", confirmed=True))
+
+    assert _asked(out) and ran == []
+    await _tool(
+        await _turn(_desktop(owner)),
+        ws,
+        lambda: handler(skill_name="s", install_id="i", confirmed=True),
+    )
+    assert ran == [["uv", "tool", "x"]]
+
+
 @posix_shell
 async def test_input_asks_when_the_turn_now_runs_lower_than_the_shell_started(
     owner: Browser,

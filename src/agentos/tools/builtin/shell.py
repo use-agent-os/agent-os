@@ -2166,6 +2166,34 @@ def _apply_approval_elevated_mode(entry: object) -> None:
 ASK_MODE_WARNING = "Ask mode: file changes and commands ask first"
 
 
+async def command_permission(
+    tool_name: str, shown: str, *, workdir: str | None, approval_id: str | None
+) -> dict[str, object] | None:
+    """For a tool that runs commands of its own: ``None`` when it may run now.
+
+    ``git_commit`` runs the repository's hooks and ``install_skill_deps`` a
+    package manager: each is decided as a ``command`` under this call's mode,
+    as ``exec_command`` is, and asks (or is refused with nobody to answer)
+    where that would. The result is the envelope to return otherwise.
+    """
+    if decide(ActionClass.COMMAND, _permission_mode()) is Verdict.ALLOW:
+        return None
+    prior = _approval_elevation_state()
+    try:
+        return await _check_exec_approval(
+            tool_name=tool_name,
+            command=shown,
+            workdir=workdir,
+            warning=ASK_MODE_WARNING,
+            approval_id=approval_id,
+            background=False,
+            action=ActionClass.COMMAND,
+        )
+    finally:
+        # An approval lets this call run; it elevates nothing after it.
+        _restore_approval_elevation(prior)
+
+
 def _command_action(
     command: str,
     result: Any,
