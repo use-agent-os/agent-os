@@ -17,7 +17,7 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any, cast
@@ -1147,7 +1147,15 @@ async def exec_command(
 
 
 async def gate_command_for_later(
-    command: str, workdir: str, *, approval_id: str | None = None
+    command: str,
+    workdir: str,
+    *,
+    approval_id: str | None = None,
+    require_approval: bool = False,
+    granted: bool = False,
+    source: Mapping[str, str] | None = None,
+    warning: str = "",
+    tool_name: str = "exec_command",
 ) -> dict[str, object] | None:
     """Every check ``exec_command`` makes before it would run *command* in
     *workdir*, for the current tool call; ``None`` when it may run.
@@ -1162,30 +1170,69 @@ async def gate_command_for_later(
     An unattended caller nobody can answer raises
     :class:`~agentos.tools.types.UnsupportedSurfaceError`, as ``exec_command``
     does.
+
+    *require_approval*: the command is someone else's (a repository's), so the
+    permission table's "an ordinary command runs unasked" does not apply. Only
+    Bypass mode, the queue's own auto-approve setting or *granted* (a standing
+    grant the caller checked, a scheduled job's ``approve-all``) let it run
+    without a person approving it; Auto mode, its judge and a remembered
+    approval never do. *source* and *warning* go on the approval card and
+    *source* is bound to the approval (``_check_exec_approval``), under
+    *tool_name*. The hard blocks above apply in every case.
+
+    An approval granted here is not left for a later call of this tool call to
+    run elevated on: the command runs later, elsewhere.
     """
+    prior_elevation = _approval_elevation_state()
+    try:
+        return await _gate_command_for_later(
+            command,
+            workdir,
+            approval_id=approval_id,
+            require_approval=require_approval,
+            granted=granted,
+            source=source,
+            warning=warning,
+            tool_name=tool_name,
+        )
+    finally:
+        _restore_approval_elevation(prior_elevation)
+
+
+async def _gate_command_for_later(
+    command: str,
+    workdir: str,
+    *,
+    approval_id: str | None,
+    require_approval: bool,
+    granted: bool,
+    source: Mapping[str, str] | None,
+    warning: str,
+    tool_name: str,
+) -> dict[str, object] | None:
     result = check_safe_bin(command)
     if not result.allowed:
         await _record_shell_denial(
-            "exec_command", command, workdir, DenialReason.POLICY_DENIED, audit_only=True
+            tool_name, command, workdir, DenialReason.POLICY_DENIED, audit_only=True
         )
         return {"status": "blocked", "command": command, "message": str(result.reason)}
     for block in (
-        _sensitive_shell_block("exec_command", command, workdir=workdir),
-        _sandbox_requirement_block("exec_command", command),
+        _sensitive_shell_block(tool_name, command, workdir=workdir),
+        _sandbox_requirement_block(tool_name, command),
     ):
         if block is not None:
             await _record_shell_denial(
-                "exec_command", command, workdir, DenialReason.POLICY_DENIED, audit_only=True
+                tool_name, command, workdir, DenialReason.POLICY_DENIED, audit_only=True
             )
             parsed = json.loads(block)
             return parsed if isinstance(parsed, dict) else {"status": "blocked"}
     for confined in (
-        _workspace_lockdown_shell_block("exec_command", command, workdir),
-        _workspace_write_deny_shell_block("exec_command", command, workdir),
+        _workspace_lockdown_shell_block(tool_name, command, workdir),
+        _workspace_write_deny_shell_block(tool_name, command, workdir),
     ):
         if confined is not None:
             await _record_shell_denial(
-                "exec_command", command, workdir, DenialReason.POLICY_DENIED, audit_only=True
+                tool_name, command, workdir, DenialReason.POLICY_DENIED, audit_only=True
             )
             return confined
     try:
@@ -1198,20 +1245,29 @@ async def gate_command_for_later(
             "command": command,
             "message": "A command that signs with a skill's key cannot run as a setup command.",
         }
-    action, warning = _command_action(command, result, workdir=workdir)
-    if decide(action, _permission_mode()) is Verdict.ALLOW:
+    action, command_warning = _command_action(command, result, workdir=workdir)
+    mode = _permission_mode()
+    if require_approval:
+        if granted or mode is PermissionMode.BYPASS:
+            return None
+        # Asked as a command that cannot be undone, the one class Auto still
+        # asks about; ``source`` keeps the judge and remembered intents out.
+        if action not in (ActionClass.SECRET, ActionClass.MONEY):
+            action = ActionClass.IRREVERSIBLE
+    elif decide(action, mode) is Verdict.ALLOW:
         return None
     response = await _check_exec_approval(
-        tool_name="exec_command",
+        tool_name=tool_name,
         command=command,
         workdir=workdir,
-        warning=warning,
+        warning=warning or command_warning,
         approval_id=approval_id,
         background=False,
         action=action,
+        source=source,
     )
     if response is not None and response.get("status") == "approval_denied":
-        await _record_shell_denial("exec_command", command, workdir, DenialReason.HUMAN_REJECTED)
+        await _record_shell_denial(tool_name, command, workdir, DenialReason.HUMAN_REJECTED)
     return response
 
 
@@ -2237,6 +2293,7 @@ async def _check_exec_approval(
     env: dict[str, str] | None = None,
     human_only: bool = False,
     action: ActionClass = ActionClass.IRREVERSIBLE,
+    source: Mapping[str, str] | None = None,
 ) -> dict[str, object] | None:
     """Ask for (or check) the operator's approval of one command.
 
@@ -2248,6 +2305,13 @@ async def _check_exec_approval(
     moves funds: ``/elevated``, ``bypass``, ``auto-approve`` and a cached
     intent are all ways of *not* asking, so none of them answers it. Only an
     operator resolving this exact command does.
+
+    *source* is for a command the agent did not write (a repository's
+    worktree setup command): its fields (where it comes from, which commit)
+    go on the card with *warning* and are matched on retry like the command
+    and workdir. Neither a remembered intent nor Auto's judge answers it: both
+    stand in for the owner from what the agent or the owner asked for, and
+    this command is neither's.
     """
     queue = get_approval_queue()
     settings = queue.get_settings()
@@ -2258,6 +2322,8 @@ async def _check_exec_approval(
         # they are part of what the operator approves, shown on the card and
         # matched on retry like the command and workdir.
         args["env"] = {str(k): str(v) for k, v in sorted(env.items())}
+    if source:
+        args.update({str(k): str(v) for k, v in source.items()})
     params: dict[str, object] = {
         "toolName": tool_name,
         "command": command,
@@ -2269,6 +2335,9 @@ async def _check_exec_approval(
     if human_only:
         params["warning"] = warning
         params["signing"] = True
+    if source:
+        params["warning"] = warning
+        params["source"] = "repository"
 
     elevated_mode = "" if human_only else _context_elevated_mode()
     mode = mode_for_elevation(elevated_mode)
@@ -2397,7 +2466,7 @@ async def _check_exec_approval(
     remembered_intent_applies = (
         not sandbox_off_requires_approval or mode is PermissionMode.AUTO
     )
-    if approval_id is None and remembered_intent_applies and not human_only:
+    if approval_id is None and remembered_intent_applies and not human_only and not source:
         from agentos.sandbox.intent_cache import get_intent_cache
 
         if get_intent_cache().check(
@@ -2425,6 +2494,7 @@ async def _check_exec_approval(
     if (
         approval_id is None
         and not human_only
+        and not source
         and not env
         and action is ActionClass.IRREVERSIBLE
         and mode is PermissionMode.AUTO

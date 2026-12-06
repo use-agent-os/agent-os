@@ -306,20 +306,30 @@ line, blank lines and lines starting with `#` skipped. Its paths are added to
   with it.
 - **Shared directories** are symlinks to the checkout's own directory: what
   the harness writes there (an install, a cleanup) lands in your checkout.
-- **The setup command** goes through the same checks and approval as the
-  requesting agent's own `exec_command`, under its permission mode, in the
-  `sessions_spawn` call: the denylist and protected paths apply, Ask mode asks
-  you, and a turn nobody can answer is refused (`ACP_WORKTREE_SETUP_REFUSED`).
-  When the approval is still open, the spawn returns `approval_required` and
-  keeps no worktree; once you approve, the agent spawns again with the same
-  `worktree_name` and `setup_approval_id`. A scheduled job runs a setup
-  command only when its harness grant is `approve-all`. The command then runs
-  once, in the worktree, in a shell, at the start of the child's first turn
-  and before the harness starts, with AgentOS's provider credentials removed
-  from its environment. A non-zero exit, a timeout or an interruption fails
-  that turn and every later one with `ACP_WORKTREE_SETUP_FAILED` and the last
-  40 lines of its output; the harness never starts in a half-prepared
-  worktree.
+- **The setup command always asks you.** The repository wrote it, not the
+  agent, so the permission table's "ordinary commands run unasked" does not
+  apply: under Ask, Auto and a turn you did not start the `sessions_spawn`
+  call raises an approval (tool `worktree_setup`), and neither Auto's judge
+  nor a remembered approval answers it. The card says the command comes from
+  the repository and names the repository, the base ref and the commit the
+  worktree was cut at; the approval holds only for that command, worktree
+  and commit. Only Bypass mode, the approval queue's own `auto-approve`
+  setting, or a scheduled job whose harness grant is `approve-all` run it
+  without a prompt (a job with any other grant is refused). The exec checks
+  apply in every case: the denylist, protected paths, a sandboxed turn's
+  requirement, workspace lockdown and write-deny refuse it with
+  `ACP_WORKTREE_SETUP_REFUSED`, and so does a turn nobody can answer. When the
+  approval is still open, the spawn returns `approval_required` and keeps no
+  worktree; once you approve, the agent spawns again with the same
+  `worktree_name` and `setup_approval_id`.
+- **How it runs.** Once, in the worktree, in a shell, at the start of the
+  child's first turn and before the harness starts. Like any approved
+  `exec_command`, an approved setup command runs on the host, outside the exec
+  sandbox, as the gateway's user. AgentOS's provider credentials are removed
+  from its environment. A non-zero exit, a timeout or
+  an interruption fails that turn and every later one with
+  `ACP_WORKTREE_SETUP_FAILED` and the last 40 lines of its output; the
+  harness never starts in a half-prepared worktree.
 - The worktree's metadata (`<name>.json` beside it) and the completion's
   worktree report record what was copied and linked and how the setup ended
   (`prepared=copied .env; shared node_modules; setup ok`).

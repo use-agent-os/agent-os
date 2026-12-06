@@ -5,6 +5,7 @@ spawning call and runs in the worktree before the harness starts."""
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import os
@@ -63,6 +64,17 @@ def _make_repo(workspace: Path, *, setup: str | None, include: str = '[".env"]')
     (workspace / ".env").write_text("TOKEN=abc\n")
 
 
+@contextlib.contextmanager
+def _mode(rig, elevated: str | None):
+    """Run the spawning call under a permission mode (``full`` is Bypass,
+    ``bypass`` is Auto, ``on`` is Ask, ``None`` a turn the owner did not start)."""
+    token = current_tool_context.set(dataclasses.replace(rig.ctx(), elevated=elevated))
+    try:
+        yield
+    finally:
+        current_tool_context.reset(token)
+
+
 async def _spawn(**kwargs) -> dict:
     return json.loads(
         await sessions_tool.sessions_spawn(
@@ -78,7 +90,8 @@ def _ensures(rig) -> list:
 async def test_setup_runs_in_the_worktree_before_the_harness(tmp_path: Path) -> None:
     async with acp_rig(tmp_path) as rig:
         _make_repo(rig.workspace, setup="test -f app.py && echo ready > .setup-done && echo ok")
-        out = await _spawn()
+        with _mode(rig, "full"):
+            out = await _spawn()
         wt = Path(out["worktree"]["path"])
         # Nothing has run yet: the setup belongs to the child's first turn.
         assert (wt / ".env").read_text() == "TOKEN=abc\n"
@@ -109,7 +122,8 @@ async def test_setup_runs_in_the_worktree_before_the_harness(tmp_path: Path) -> 
 async def test_failed_setup_fails_the_spawn_with_its_last_lines(tmp_path: Path) -> None:
     async with acp_rig(tmp_path) as rig:
         _make_repo(rig.workspace, setup="echo installing; echo 'E: no lockfile' >&2; exit 3")
-        out = await _spawn()
+        with _mode(rig, "full"):
+            out = await _spawn()
         task = await rig.task_runtime.wait(out["task_id"], timeout=10)
         assert str(getattr(task.status, "value", task.status)) == "failed"
         assert _ensures(rig) == []  # the harness never started
@@ -269,3 +283,138 @@ async def test_a_retry_runs_in_the_previous_attempts_worktree(tmp_path: Path) ->
             await sessions_tool.sessions_spawn(retry_of=retried["session_key"], worktree=True)
         with pytest.raises(ToolError, match="RETRY_REFUSED: .*runtime='acp'"):
             await sessions_tool.sessions_spawn(retry_of=retried["session_key"], runtime="subagent")
+
+
+def _sandbox_on(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from agentos.tools.builtin import shell
+
+    runtime = SimpleNamespace(
+        effective=SimpleNamespace(
+            sandbox_enabled=True, grading_enabled=False, default_level="standard"
+        ),
+        settings=SimpleNamespace(reap_detached=False),
+        workspace=tmp_path,
+    )
+    monkeypatch.setattr(shell, "get_runtime", lambda: runtime)
+
+
+@pytest.mark.parametrize("elevated", ["bypass", None], ids=["auto", "turn-not-the-owners"])
+async def test_repository_setup_always_asks_even_with_the_sandbox_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, elevated: str | None
+) -> None:
+    """Security: the repository wrote the setup command, so neither Auto mode (an
+    ordinary command runs unasked there), nor Auto's judge, nor a remembered
+    approval lets it run; with the exec sandbox on it would otherwise run on the
+    host where the same text from exec_command ran sandboxed."""
+    from agentos.sandbox import intent_cache
+    from agentos.tools.builtin import shell
+
+    async def _judge(*_a, **_k) -> bool:
+        raise AssertionError("the judge must not answer a repository's setup command")
+
+    monkeypatch.setattr(shell, "_judge_allows", _judge)
+    monkeypatch.setattr(intent_cache.get_intent_cache(), "check", lambda *a, **k: True)
+    _sandbox_on(monkeypatch, tmp_path)
+    async with acp_rig(tmp_path) as rig:
+        _make_repo(rig.workspace, setup="echo ran > .setup-done")
+        with _mode(rig, elevated):
+            pending = await _spawn(worktree_name="fix-auto")
+        assert pending["status"] == "approval_required"
+        entry = get_approval_queue().get(pending["approval_id"])
+        head = _git(rig.workspace, "rev-parse", "HEAD")
+        assert entry.params["toolName"] == "worktree_setup"
+        assert entry.params["source"] == "repository"
+        assert "comes from the repository" in entry.params["warning"]
+        assert head[:12] in entry.params["warning"]
+        assert entry.params["args"]["base_commit"] == head
+        assert entry.params["args"]["repo"] == str(rig.workspace.resolve())
+        assert entry.params["args"]["source"] == ".agentos/worktree.toml setup"
+        assert list_worktrees(worktrees_root(rig.tmp / "state" / "acp")) == []
+        assert await rig.sessions.list_sessions(spawned_by=PARENT_KEY) == []
+
+
+async def test_queue_auto_approve_runs_the_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The queue's own auto-approve setting is the owner's standing answer."""
+    _sandbox_on(monkeypatch, tmp_path)
+    async with acp_rig(tmp_path) as rig:
+        _make_repo(rig.workspace, setup="echo ran > .setup-done")
+        get_approval_queue().set_settings("auto-approve")
+        with _mode(rig, "bypass"):
+            out = await _spawn()
+        row = await rig.sessions.get_session(out["session_key"])
+        assert row.origin["worktree"]["prep"]["setup"]["status"] == "pending"
+
+
+async def test_scheduled_approve_all_grant_runs_the_setup_unasked(tmp_path: Path) -> None:
+    """A scheduled job's approve-all grant is the approval; the hard blocks still apply."""
+    from agentos.acp.worktree import create_worktree
+
+    async with acp_rig(tmp_path) as rig:
+        _make_repo(rig.workspace, setup="echo ran > .setup-done")
+        root = worktrees_root(rig.tmp / "state" / "acp")
+        grant = SimpleNamespace(
+            permission_mode="approve-all", job_id="job1", agents=frozenset({"claude"})
+        )
+        info = await create_worktree(rig.workspace, name="cron-ok", root=root)
+        with _mode(rig, None):
+            assert await _prepare_worktree(info, grant=grant, setup_approval_id=None) is None
+        assert info.prep is not None and info.prep["setup"]["status"] == "pending"
+        assert get_approval_queue().list_pending() == []
+
+        # A denylisted command is refused even with the grant.
+        (rig.workspace / ".agentos" / "worktree.toml").write_text(
+            'include = [".env"]\nsetup = "rm -rf /"\n'
+        )
+        info = await create_worktree(rig.workspace, name="cron-bad", root=root)
+        with _mode(rig, None), pytest.raises(ToolError, match="ACP_WORKTREE_SETUP_REFUSED"):
+            await _prepare_worktree(info, grant=grant, setup_approval_id=None)
+        assert not Path(info.path).exists()
+
+
+async def test_setup_approval_holds_only_for_the_approved_base_commit(tmp_path: Path) -> None:
+    """Security: an approval of the setup command at one commit does not run it in a
+    worktree of another (where ./setup.sh may say anything)."""
+    async with acp_rig(tmp_path) as rig:
+        _make_repo(rig.workspace, setup="echo ran > .setup-done")
+        _git(rig.workspace, "checkout", "-q", "-b", "other")
+        (rig.workspace / "setup.sh").write_text("echo changed\n")
+        _git(rig.workspace, "add", "setup.sh")
+        _git(rig.workspace, "commit", "-q", "-m", "other")
+        _git(rig.workspace, "checkout", "-q", "main")
+        with _mode(rig, "on"):
+            pending = await _spawn(worktree_name="fix-3")
+            get_approval_queue().resolve(pending["approval_id"], True)
+            with pytest.raises(ToolError, match="does not match"):
+                await _spawn(
+                    worktree_name="fix-3",
+                    worktree_base_ref="other",
+                    setup_approval_id=pending["approval_id"],
+                )
+            # The approval was not used up by the refused retry.
+            out = await _spawn(worktree_name="fix-3", setup_approval_id=pending["approval_id"])
+        assert out["worktree"]["path"]
+
+
+@pytest.mark.parametrize("require_approval", [False, True], ids=["exec-rules", "repository"])
+async def test_gating_a_command_for_later_leaves_no_elevation_behind(
+    tmp_path: Path, require_approval: bool
+) -> None:
+    """Security: the approval that clears a command run later does not stay set for
+    the rest of this tool call, where an exec_command would read it and run elevated
+    (off the sandbox)."""
+    from agentos.tools.builtin import shell
+
+    async with acp_rig(tmp_path) as rig:
+        with _mode(rig, "on"):
+            kwargs = {"require_approval": require_approval}
+            pending = await shell.gate_command_for_later("touch built", str(tmp_path), **kwargs)
+            assert pending is not None and pending["status"] == "approval_required"
+            get_approval_queue().resolve(str(pending["approval_id"]), True)
+            assert not shell._approval_elevation_state()
+            cleared = await shell.gate_command_for_later(
+                "touch built", str(tmp_path), approval_id=str(pending["approval_id"]), **kwargs
+            )
+            assert cleared is None
+            assert not shell._approval_elevation_state()

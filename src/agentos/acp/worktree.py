@@ -157,6 +157,14 @@ async def repo_root(path: str | os.PathLike[str]) -> Path:
     return Path(out).resolve()
 
 
+async def head_commit(path: str | os.PathLike[str]) -> str:
+    """The commit checked out at *path* (a new worktree: its base ref, resolved)."""
+    rc, out, err = await _git("rev-parse", "--verify", "HEAD^{commit}", cwd=path)
+    if rc != 0 or not out:
+        raise WorktreeError(f"Cannot resolve HEAD in {path} ({err or 'rev-parse failed'})")
+    return out
+
+
 def _meta_path(info_path: Path) -> Path:
     return info_path.parent / f"{info_path.name}.json"
 

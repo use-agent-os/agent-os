@@ -509,10 +509,14 @@ async def _prepare_worktree(info: Any, *, grant: Any, setup_approval_id: str | N
 
     Files are copied and directories linked now (``acp.worktree.prepare_worktree``).
     The setup command goes through the caller's own ``exec_command`` checks
-    and approval (``shell.gate_command_for_later``) here, in the spawning
-    call, and is recorded ``pending``: the child's first turn runs it in the
-    worktree before the harness starts. A scheduled run's grant must be
-    ``approve-all`` for it: the job's harness may run commands unasked only then.
+    (``shell.gate_command_for_later``) here, in the spawning call, and is
+    recorded ``pending``: the child's first turn runs it in the worktree
+    before the harness starts. The repository wrote it, not the agent or the
+    owner, so it always needs approval: only Bypass mode, the approval queue's
+    auto-approve setting or a scheduled run's ``approve-all`` grant run it
+    without one (any other grant is refused: the job's harness may run
+    commands unasked only then). The approval names the repository and the
+    commit the worktree was cut at, and holds only for that commit.
     Returns the tool result when the approval is still open (the worktree is
     removed; spawning again with the same ``worktree_name`` and
     ``setup_approval_id`` picks the approval up). Any refusal removes the
@@ -520,6 +524,7 @@ async def _prepare_worktree(info: Any, *, grant: Any, setup_approval_id: str | N
     """
     from agentos.acp.worktree import (
         WorktreeError,
+        head_commit,
         load_worktree_config,
         prepare_worktree,
         record_prep,
@@ -548,9 +553,27 @@ async def _prepare_worktree(info: Any, *, grant: Any, setup_approval_id: str | N
                     f"{','.join(sorted(grant.agents))} --acp-mode approve-all` "
                     "from their own terminal."
                 )
+            base_commit = await head_commit(info.path)
             try:
                 response = await gate_command_for_later(
-                    config.setup, info.path, approval_id=setup_approval_id
+                    config.setup,
+                    info.path,
+                    approval_id=setup_approval_id,
+                    require_approval=True,
+                    granted=grant is not None,
+                    source={
+                        "source": WORKTREE_SETUP_SOURCE,
+                        "repo": str(info.repo_root),
+                        "base_ref": str(info.base_ref),
+                        "base_commit": base_commit,
+                    },
+                    warning=(
+                        f"This command comes from the repository, not from the agent: the "
+                        f"setup command in {info.repo_root}/.agentos/worktree.toml, run in a "
+                        f"new worktree of {info.base_ref} ({base_commit[:12]}). Approve it "
+                        "only if you trust this repository at that commit."
+                    ),
+                    tool_name="worktree_setup",
                 )
             except UnsupportedSurfaceError as exc:
                 raise ToolError(
