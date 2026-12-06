@@ -784,6 +784,7 @@ export const TRADING_WRITES = [
   'trading.bracket.reject',
   'trading.bracket.pause',
   'trading.bracket.stop',
+  'wallet.changePassword',
   'wallet.export',
   'wallet.remove',
   'wallet.removeBatch',

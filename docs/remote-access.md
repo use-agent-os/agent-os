@@ -585,10 +585,19 @@ address, the fee tier, the deposit and the range as written, with what the
 notation means; a fee tier is read as the gateway reads it, so `500` is
 shown as 0.05% and `100` as 0.01%, and a range left empty or a bare `above`
 or `below` is shown as the 20% it defaults to) and says that it only creates an order: nothing moves
-until that order is approved, which is signed separately. The wallet
-actions it does not have yet (creating, importing, exporting, renaming or
-removing a wallet) are not there to sign either; use the desktop app for
-those.
+until that order is approved, which is signed separately. A wallet or
+vault request says what it does in a line or two: a removal names every
+wallet by its whole address, in capitals (each once, however it is written;
+the Wallets view removes at most 20 at a time so that all of them fit), and
+says that their recurring buys, triggers and brackets end with them; an
+export names the wallet and says whether it is the keystore or the PRIVATE
+KEY; creating the vault and changing the unlock mode say which mode and
+what it means, and a vault created with no mode named says that this is
+automatic unless the gateway's `[trading] unlock_mode` is manual. A request
+for more new wallets than the gateway makes at once (30) has no wording and
+is shown value by value. A vault password, a private key and
+a keystore are never in the signed text: the sheet lists by name what is
+sent beside the signature.
 
 A passkey's signature says that you, on your device, confirmed the request
 the page showed. It does not make the page itself trustworthy: a script

@@ -242,6 +242,7 @@ const WRITE_GATES: Readonly<Record<TradingWrite, WriteGate>> = {
   'trading.bracket.reject': null,
   'trading.bracket.pause': null,
   'trading.bracket.stop': null,
+  'wallet.changePassword': unknownWriteGate('wallet.changePassword'),
   'wallet.export': vaultGate('export'),
   'wallet.remove': vaultGate('remove'),
   'wallet.removeBatch': async (params) => {

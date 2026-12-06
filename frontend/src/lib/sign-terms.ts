@@ -1085,6 +1085,9 @@ function oneWallet(value: unknown): string | null {
   return typeof value === 'string' && ADDRESS.test(value) ? `From wallet: ${addr(value)}` : null
 }
 
+/** The most wallets the gateway makes in one request (`trading/service.py`). */
+const MAX_NEW_WALLETS = 30
+
 /** The most recipients a send is worded for; more are shown value by value. */
 const MAX_RECIPIENTS = 20
 
@@ -1380,7 +1383,11 @@ function dcaCreateLines(params: Row, used: Set<string>): string[] | null {
   if (!each || !span) return null
   if (!given(params.capUsd) && !given(params.runsMax)) return null
   for (const key of ['chainId', 'token', 'usdPerRun', 'everySeconds']) used.add(key)
-  const pay = quoteLine(params, used, 'Pay with')
+  // A recurring buy is paid in the chain's USDC when it names nothing;
+  // unlike a trigger it has no second choice (buying that USDC is refused).
+  const pay = given(params.quote)
+    ? quoteLine(params, used, 'Pay with')
+    : "Pay with: NOT NAMED (the gateway uses the chain's USDC)"
   if (!pay) return null
   const lines = [
     `Start a recurring buy on chain ${chain(params.chainId)}`,
@@ -1715,6 +1722,126 @@ function describeOther(method: string, params: Row): SignTerms | null {
       }
       break
     }
+    case 'wallet.setup':
+    case 'wallet.setUnlockMode': {
+      // The password travels beside the signature; what is signed is the mode.
+      const key = method === 'wallet.setup' ? 'unlockMode' : 'mode'
+      const mode = params[key]
+      if (method === 'wallet.setUnlockMode' && !given(mode)) return null
+      if (given(mode) && mode !== 'auto' && mode !== 'manual') return null
+      if (given(mode)) used.add(key)
+      const how =
+        mode === 'auto'
+          ? 'Unlock mode: auto (the gateway keeps the password on its disk and unlocks by itself)'
+          : mode === 'manual'
+            ? 'Unlock mode: manual (the password is asked again after each gateway start)'
+            : "Unlock mode: NOT NAMED, so auto (the gateway keeps the password on its disk and unlocks by itself) unless the gateway's [trading] unlock_mode is manual"
+      terms =
+        method === 'wallet.setup'
+          ? {
+              reason: 'create the wallet vault on this gateway',
+              lines: [
+                'Create the wallet vault on this gateway, under the password sent with this.',
+                how,
+              ],
+            }
+          : {
+              reason: `set the wallet vault's unlock mode to ${String(mode)}`,
+              lines: ['Change how the wallet vault unlocks.', how],
+            }
+      break
+    }
+    case 'wallet.changePassword':
+      terms = {
+        reason: 'change the password of the wallet vault',
+        lines: [
+          'Change the password of the wallet vault.',
+          'Every wallet in it is encrypted again under the new password.',
+        ],
+      }
+      break
+    case 'wallet.create':
+    case 'wallet.createBatch':
+    case 'wallet.import':
+    case 'wallet.importBatch': {
+      let first: string
+      if (method === 'wallet.createBatch') {
+        const count = params.count
+        if (typeof count !== 'number' || !Number.isSafeInteger(count)) return null
+        if (count <= 0 || count > MAX_NEW_WALLETS) return null
+        used.add('count')
+        first = `Create ${count} new wallet${count === 1 ? '' : 's'} in the vault.`
+      } else if (method === 'wallet.create') first = 'Create one new wallet in the vault.'
+      else if (method === 'wallet.import')
+        first = 'Import one wallet into the vault, from the key sent with this.'
+      else first = 'Import wallets into the vault, from the private keys sent with this.'
+      const lines = [first]
+      if (given(params.label)) {
+        if (typeof params.label !== 'string') return null
+        used.add('label')
+        if (params.label) lines.push(`Name: "${remark(params.label)}"`)
+      }
+      lines.push('The keys are kept on this gateway. No money moves.')
+      terms = {
+        reason: `${method.startsWith('wallet.create') ? 'create' : 'import'} a wallet in the vault`,
+        lines,
+      }
+      break
+    }
+    case 'wallet.rename': {
+      if (typeof params.address !== 'string' || !ADDRESS.test(params.address)) return null
+      if (typeof params.label !== 'string' || !params.label) return null
+      used.add('address')
+      used.add('label')
+      terms = {
+        reason: 'rename a wallet',
+        lines: [
+          `Rename wallet ${addr(params.address)}`,
+          `New name: "${remark(params.label)}"`,
+          'No money moves.',
+        ],
+      }
+      break
+    }
+    case 'wallet.setPrimary': {
+      if (typeof params.address !== 'string' || !ADDRESS.test(params.address)) return null
+      used.add('address')
+      terms = {
+        reason: 'change the primary wallet',
+        lines: [
+          `Make wallet ${addr(params.address)} the primary wallet.`,
+          'A request that names no wallet uses the primary one.',
+        ],
+      }
+      break
+    }
+    case 'wallet.remove':
+    case 'wallet.removeBatch': {
+      const listed = method === 'wallet.remove' ? [params.address] : params.addresses
+      if (!Array.isArray(listed) || listed.length === 0 || listed.length > MAX_RECIPIENTS)
+        return null
+      // Each wallet once, however often and in whatever case it is written.
+      const gone: string[] = []
+      const seen = new Set<string>()
+      for (const one of listed) {
+        if (typeof one !== 'string' || !ADDRESS.test(one)) return null
+        if (seen.has(one.toLowerCase())) continue
+        seen.add(one.toLowerCase())
+        gone.push(addr(one))
+      }
+      used.add(method === 'wallet.remove' ? 'address' : 'addresses')
+      const many = gone.length > 1
+      terms = {
+        reason: `REMOVE ${many ? `${gone.length} wallets` : 'a wallet'} from the vault`,
+        lines: [
+          `REMOVE ${many ? `${gone.length} wallets` : 'one wallet'} from the vault:`,
+          ...gone,
+          `${many ? 'Their keys are' : 'Its key is'} deleted from this gateway. Without a backup of ${many ? 'a' : 'the'} key, what that wallet holds cannot be moved again.`,
+          `${many ? 'Their' : 'Its'} recurring buys, triggers and brackets end with ${many ? 'them' : 'it'}.`,
+        ],
+      }
+      break
+    }
     case 'wallet.unlock':
       // The password is not in what is signed (it travels beside it), so
       // an unlock has no params at all: one that carries any is not this.
@@ -1729,8 +1856,15 @@ function describeOther(method: string, params: Row): SignTerms | null {
       }
       break
     case 'wallet.export': {
+      // As the gateway reads it: nothing named is the keystore. What is
+      // named must be one of the two words exactly: the gateway trims what
+      // is written, so a "privateKey " read loosely here would be worded as
+      // a keystore and answered with the key.
+      const format = params.format ?? 'keystore'
+      if (format !== 'keystore' && format !== 'privateKey') return null
       used.add('format')
-      const what = params.format === 'privateKey' ? 'PRIVATE KEY' : 'keystore'
+      const what = format === 'privateKey' ? 'PRIVATE KEY' : 'keystore'
+      if (typeof params.address !== 'string' || !ADDRESS.test(params.address)) return null
       used.add('address')
       terms = {
         reason: `export the ${what.toLowerCase()} of a wallet, shown before this`,

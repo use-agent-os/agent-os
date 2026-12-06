@@ -152,7 +152,20 @@ describe('trading write guard', () => {
         'trading.trigger.reject',
         'trading.trigger.resume',
         'trading.trigger.stop',
+        'wallet.changePassword',
+        'wallet.create',
+        'wallet.createBatch',
+        'wallet.export',
+        'wallet.exportBatch',
+        'wallet.import',
+        'wallet.importBatch',
         'wallet.lock',
+        'wallet.remove',
+        'wallet.removeBatch',
+        'wallet.rename',
+        'wallet.setPrimary',
+        'wallet.setUnlockMode',
+        'wallet.setup',
         'wallet.unlock',
       ].sort(),
     )
@@ -184,7 +197,7 @@ describe('trading write guard', () => {
     const rpc = new FakeRpc().handle('trading.unwrap', {})
     for (const method of [
       'trading.unwrap',
-      'wallet.export',
+      'trading.sync',
       'trading.orders.list',
       'trading.quote',
     ]) {

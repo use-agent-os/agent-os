@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useCallback, useState } from 'react'
 import { toast } from 'sonner'
 import { useRpc } from '@/app/providers'
 import { useDeviceGate } from '@/lib/device-gate'
@@ -55,7 +56,20 @@ export const TRADING_WRITE_METHODS = [
   'trading.trigger.reject',
   'trading.trigger.resume',
   'trading.trigger.stop',
+  'wallet.changePassword',
+  'wallet.create',
+  'wallet.createBatch',
+  'wallet.export',
+  'wallet.exportBatch',
+  'wallet.import',
+  'wallet.importBatch',
   'wallet.lock',
+  'wallet.remove',
+  'wallet.removeBatch',
+  'wallet.rename',
+  'wallet.setPrimary',
+  'wallet.setUnlockMode',
+  'wallet.setup',
   'wallet.unlock',
 ] as const
 
@@ -196,4 +210,29 @@ export function useTradingWrite() {
     },
     onSettled: () => void queryClient.invalidateQueries({ queryKey: [TRADING_ROOT] }),
   })
+}
+
+/**
+ * A vault write: one whose request or answer may hold a password or a key.
+ * It is sent outside the mutation cache, which would keep both for minutes
+ * after the answer; the caller holds the answer only as long as it shows it.
+ * Whatever happened, what is on screen is read again.
+ */
+export function useVaultWrite() {
+  const rpc = useRpc()
+  const queryClient = useQueryClient()
+  const [pending, setPending] = useState(false)
+  const run = useCallback(
+    async <T>(method: TradingWriteMethod, params: Record<string, unknown> = {}): Promise<T> => {
+      setPending(true)
+      try {
+        return await write<T>(rpc, method, params)
+      } finally {
+        setPending(false)
+        void queryClient.invalidateQueries({ queryKey: [TRADING_ROOT] })
+      }
+    },
+    [rpc, queryClient],
+  )
+  return { run, pending }
 }

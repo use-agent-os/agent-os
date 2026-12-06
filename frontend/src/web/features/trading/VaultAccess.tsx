@@ -1,11 +1,12 @@
 import { Lock } from 'lucide-react'
 import { useId, useState, type FormEvent } from 'react'
+import { toast } from 'sonner'
 import { t } from '@/i18n'
 import '@/i18n/en/webTrading'
 import { errorText } from '@/views/trading/logic'
 import { Button } from '@/web/components/ui/button'
 import { Input } from '@/web/components/ui/input'
-import { isSignCancelled, useTradingWrite } from './writes'
+import { isSignCancelled, useTradingWrite, useVaultWrite } from './writes'
 
 // Unlocking and locking the vault from a paired browser. The password is
 // typed here, leaves this component's state the moment it is sent, and
@@ -16,24 +17,20 @@ import { isSignCancelled, useTradingWrite } from './writes'
 export function UnlockForm() {
   const [password, setPassword] = useState('')
   const [problem, setProblem] = useState<string | null>(null)
-  const write = useTradingWrite()
+  // Outside the mutation cache, which would keep the password after the answer.
+  const vault = useVaultWrite()
   const id = useId()
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    if (!password || write.isPending) return
+    if (!password || vault.pending) return
     const secret = password
     // Not kept while the signing sheet is up: a dismissed sheet asks again.
     setPassword('')
     setProblem(null)
-    write.mutate(
-      {
-        method: 'wallet.unlock',
-        params: { password: secret },
-        done: t('webTrading.unlocked'),
-        quiet: true,
-      },
-      { onError: (err) => setProblem(isSignCancelled(err) ? null : errorText(err)) },
-    )
+    vault
+      .run('wallet.unlock', { password: secret })
+      .then(() => toast.success(t('webTrading.unlocked')))
+      .catch((err: unknown) => setProblem(isSignCancelled(err) ? null : errorText(err)))
   }
   return (
     <form
@@ -58,8 +55,8 @@ export function UnlockForm() {
           {problem}
         </p>
       ) : null}
-      <Button type="submit" variant="primary" disabled={!password || write.isPending}>
-        {write.isPending ? t('webTrading.unlocking') : t('webTrading.unlock')}
+      <Button type="submit" variant="primary" disabled={!password || vault.pending}>
+        {vault.pending ? t('webTrading.unlocking') : t('webTrading.unlock')}
       </Button>
     </form>
   )

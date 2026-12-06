@@ -6,8 +6,7 @@
  * `tests/test_console_required_methods.py` parses this array and fails when
  * a name is not registered in the gateway's RPC registry. Add a method here
  * in the same change that starts calling it, names built at runtime included
- * (the desk's `trading.dca|trigger|bracket.<action>` writes, the vault's
- * `wallet.*`).
+ * (the desk's `trading.dca|trigger|bracket.<action>` writes).
  *
  * Plain quoted strings only, one per entry: the test reads them with a regex.
  */
@@ -50,16 +49,4 @@ export const DESKTOP_REQUIRED_METHODS: readonly string[] = [
   'trading.tokens.resolve',
   'trading.unwrap',
   'updates.verifyData',
-  'wallet.create',
-  'wallet.createBatch',
-  'wallet.export',
-  'wallet.exportBatch',
-  'wallet.import',
-  'wallet.importBatch',
-  'wallet.remove',
-  'wallet.removeBatch',
-  'wallet.rename',
-  'wallet.setPrimary',
-  'wallet.setUnlockMode',
-  'wallet.setup',
 ]
