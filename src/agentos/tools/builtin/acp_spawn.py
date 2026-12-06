@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import os
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -503,7 +503,23 @@ _SETUP_APPROVAL_WAITING = ("approval_required", "approval_pending")
 WORKTREE_SETUP_SOURCE = ".agentos/worktree.toml setup"
 
 
-async def _prepare_worktree(info: Any, *, grant: Any, setup_approval_id: str | None) -> str | None:
+def _skip_preparation(info: Any, reason: str) -> None:
+    """Leave *info* unprepared, saying why where the spawn result and the
+    worktree report show it."""
+    from agentos.acp.worktree import record_prep
+
+    log.warning("acp.worktree.prep_skipped", path=info.path, reason=reason)
+    info.prep = {"skipped": reason}
+    record_prep(info.path, info.prep)
+
+
+async def _prepare_worktree(
+    info: Any,
+    *,
+    grant: Any,
+    setup_approval_id: str | None,
+    allowed_roots: Sequence[str | os.PathLike[str]] | None = None,
+) -> str | None:
     """Bring in what the repository's ``.agentos/worktree.toml`` /
     ``.worktreeinclude`` ask for, and clear its setup command with the caller.
 
@@ -516,11 +532,14 @@ async def _prepare_worktree(info: Any, *, grant: Any, setup_approval_id: str | N
     auto-approve setting or a scheduled run's ``approve-all`` grant run it
     without one (any other grant is refused: the job's harness may run
     commands unasked only then). The approval names the repository and the
-    commit the worktree was cut at, and holds only for that commit.
-    Returns the tool result when the approval is still open (the worktree is
-    removed; spawning again with the same ``worktree_name`` and
-    ``setup_approval_id`` picks the approval up). Any refusal removes the
-    worktree and raises.
+    commit the worktree was cut at, with the files copied in and the
+    directories shared, and holds only for that commit and those bytes.
+    Preparation is skipped, saying so (``info.prep["skipped"]``), when the
+    repository has a config but its main checkout cannot be found or is
+    outside *allowed_roots*. Returns the tool result when the approval is
+    still open (the worktree is removed; spawning again with the same
+    ``worktree_name`` and ``setup_approval_id`` picks the approval up). Any
+    refusal removes the worktree and raises.
     """
     from agentos.acp.worktree import (
         WorktreeError,
@@ -538,17 +557,40 @@ async def _prepare_worktree(info: Any, *, grant: Any, setup_approval_id: str | N
     try:
         # Read from the repository's main checkout, never from the worktree the
         # new one was cut from: a harness may write a managed worktree freely.
-        main = await main_checkout(info.repo_root)
+        found = await main_checkout(info.repo_root)
+        main = found.path
+        skipped: str | None = None
         if main is None:
-            if load_worktree_config(info.repo_root) is not None:
+            if found.bare and load_worktree_config(info.repo_root) is not None:
                 raise WorktreePrepError(
                     f"{info.repo_root} is a worktree of a bare repository: there is no main "
                     "checkout to read .agentos/worktree.toml / .worktreeinclude from, and a "
                     "worktree's own copy is not used"
                 )
+            if load_worktree_config(info.repo_root) is not None:
+                skipped = (
+                    f"the main checkout of {info.repo_root} could not be found (its git "
+                    "directory is kept apart and names no core.worktree), so "
+                    ".agentos/worktree.toml / .worktreeinclude were not read: a worktree's own "
+                    "copy is not used. Nothing was copied, linked or set up."
+                )
+            config = None
+        elif allowed_roots is not None and not any(
+            _within(main, _real(Path(root))) for root in allowed_roots
+        ):
+            if load_worktree_config(main) is not None:
+                skipped = (
+                    f"the repository's main checkout {main}, where .agentos/worktree.toml / "
+                    ".worktreeinclude are read from, is outside the directories a harness may "
+                    "use here (the workspace, the project, [acp] allowed_cwds). Nothing was "
+                    "copied, linked or set up; the owner can add it to [acp] allowed_cwds."
+                )
             config = None
         else:
             config = load_worktree_config(main)
+        if skipped is not None:
+            _skip_preparation(info, skipped)
+            return None
         if main is None or config is None or config.empty:
             if setup_approval_id:
                 raise ToolError(
@@ -580,12 +622,17 @@ async def _prepare_worktree(info: Any, *, grant: Any, setup_approval_id: str | N
                         "repo": str(main),
                         "base_ref": str(info.base_ref),
                         "base_commit": base_commit,
+                        "include": ", ".join(config.include) or "-",
+                        "include_sha256": str(prep.get("copied_sha256") or ""),
+                        "shared_dirs": ", ".join(config.shared_dirs) or "-",
                     },
                     warning=(
                         f"This command comes from the repository, not from the agent: the "
                         f"setup command in {main}/.agentos/worktree.toml, run in a "
-                        f"new worktree of {info.base_ref} ({base_commit[:12]}). Approve it "
-                        "only if you trust this repository at that commit."
+                        f"new worktree of {info.base_ref} ({base_commit[:12]})"
+                        + _setup_inputs_note(config, main)
+                        + ". Approve it only if you trust this repository at that commit "
+                        "and those files."
                     ),
                     tool_name="worktree_setup",
                 )
@@ -626,6 +673,22 @@ async def _prepare_worktree(info: Any, *, grant: Any, setup_approval_id: str | N
         await _discard_worktree(info.to_dict())
         raise
     return None
+
+
+def _setup_inputs_note(config: Any, main: Path) -> str:
+    """What else the setup command reads from the main checkout, for its card."""
+    parts = []
+    if config.include:
+        parts.append(
+            f"; it runs with these ignored files copied in from {main} (bound to this "
+            f"approval by content): {', '.join(config.include)}"
+        )
+    if config.shared_dirs:
+        parts.append(
+            f"; these directories are linked to {main}'s own, as they are when it runs: "
+            f"{', '.join(config.shared_dirs)}"
+        )
+    return "".join(parts)
 
 
 async def spawn_acp_session(
@@ -824,25 +887,27 @@ async def spawn_acp_session(
     if worktree:
         from agentos.acp.worktree import WorktreeError, create_worktree, worktrees_root
 
+        project_dir = chain_workspace(ctx, gateway_config)
+        # The repository's own top, and the main checkout preparation reads.
+        repo_roots: list[str | os.PathLike[str]] = [
+            *allowed_cwd_roots(
+                workspace_dir=workspace_dir, acp_config=acp_cfg, state_dir=state_dir
+            ),
+            *([project_dir] if project_dir is not None else []),
+        ]
         try:
-            project_dir = chain_workspace(ctx, gateway_config)
             info = await create_worktree(
                 resolved_cwd,
                 name=(worktree_name or f"acp-{run_id}").strip(),
                 root=worktrees_root(state_dir),
                 base_ref=worktree_base_ref,
                 # Its own repository, never a larger one the directory sits in.
-                allowed_roots=[
-                    *allowed_cwd_roots(
-                        workspace_dir=workspace_dir, acp_config=acp_cfg, state_dir=state_dir
-                    ),
-                    *([project_dir] if project_dir is not None else []),
-                ],
+                allowed_roots=repo_roots,
             )
         except WorktreeError as exc:
             raise ToolError(f"{exc.code}: {exc}") from exc
         pending_approval = await _prepare_worktree(
-            info, grant=grant, setup_approval_id=setup_approval_id
+            info, grant=grant, setup_approval_id=setup_approval_id, allowed_roots=repo_roots
         )
         if pending_approval is not None:
             return pending_approval
@@ -986,6 +1051,9 @@ async def spawn_acp_session(
             "branch": shown_worktree.get("branch"),
             "base_ref": shown_worktree.get("base_ref"),
         }
+        prep = shown_worktree.get("prep")
+        if isinstance(prep, Mapping) and prep.get("skipped"):
+            payload["worktree"]["preparation_skipped"] = prep["skipped"]
     if not scheduled:
         # A scheduled run has neither tool: its harness ends with the run.
         payload["followup"] = "sessions_send(session_key, message, mode='followup'|'steer')"

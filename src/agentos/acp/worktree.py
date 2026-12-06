@@ -115,11 +115,17 @@ def _dir_name(name: str) -> str:
     return name.replace("/", "-")
 
 
+#: The gateway's own git calls run no repository code: no hooks
+#: (``post-checkout`` on ``worktree add``) and no fsmonitor command.
+_GIT_SAFE_CONFIG = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
+
+
 async def _git(*args: str, cwd: str | os.PathLike[str]) -> tuple[int, str, str]:
     env = dict(os.environ)
     env.setdefault("GIT_TERMINAL_PROMPT", "0")
     proc = await asyncio.create_subprocess_exec(
         "git",
+        *_GIT_SAFE_CONFIG,
         *args,
         cwd=os.fspath(cwd),
         stdout=asyncio.subprocess.PIPE,
@@ -157,18 +163,64 @@ async def repo_root(path: str | os.PathLike[str]) -> Path:
     return Path(out).resolve()
 
 
-async def main_checkout(path: str | os.PathLike[str]) -> Path | None:
-    """The main working tree of the repository *path* is in, whichever of its
-    worktrees that is (git lists the main one first); ``None`` for a bare
-    repository, which has none."""
-    rc, out, err = await _git("worktree", "list", "--porcelain", "-z", cwd=path)
-    fields = out.split("\0")
-    if rc != 0 or not fields[0].startswith("worktree "):
-        raise WorktreeError(f"Cannot list the worktrees of {path} ({err or 'git worktree failed'})")
-    block = fields[: fields.index("")] if "" in fields else fields
-    if "bare" in block:
+@dataclass(frozen=True, slots=True)
+class MainCheckout:
+    """Where a repository's main working tree is, as :func:`main_checkout` found it.
+
+    ``path`` is ``None`` when there is none (``bare``) or it cannot be told: a
+    linked worktree of a repository whose git directory lives apart from its
+    checkout (``git init --separate-git-dir``) and names no ``core.worktree``.
+    """
+
+    path: Path | None
+    bare: bool = False
+
+
+async def _common_config(common: Path, key: str, *opts: str) -> str:
+    rc, out, _err = await _git(
+        "config", "--file", str(common / "config"), "--includes", *opts, "--get", key, cwd=common
+    )
+    return out if rc == 0 else ""
+
+
+async def _common_dir(path: str | os.PathLike[str]) -> Path | None:
+    rc, out, _err = await _git("rev-parse", "--git-common-dir", cwd=path)
+    if rc != 0 or not out:
         return None
-    return Path(fields[0].removeprefix("worktree ")).resolve()
+    return Path(os.path.realpath(Path(path) / out))
+
+
+async def main_checkout(path: str | os.PathLike[str]) -> MainCheckout:
+    """The main working tree of the repository whose worktree *path* is the top of.
+
+    Only ``rev-parse --git-dir/--git-common-dir`` and ``config``, which every
+    git in use has. *path* is the main checkout when its git directory is the
+    repository's (a submodule or a separate git directory included). From a
+    linked worktree: the common directory's ``core.worktree`` (a submodule's),
+    else the directory holding a common directory named ``.git``; the result
+    must name the same common directory back.
+    """
+    top = Path(os.path.realpath(path))
+    rc, out, _err = await _git("rev-parse", "--git-dir", "--git-common-dir", cwd=top)
+    lines = out.splitlines()
+    if rc != 0 or len(lines) != 2:
+        return MainCheckout(None)
+    git_dir = Path(os.path.realpath(top / lines[0]))
+    common = Path(os.path.realpath(top / lines[1]))
+    if git_dir == common:
+        return MainCheckout(top)
+    if await _common_config(common, "core.bare", "--bool") == "true":
+        return MainCheckout(None, bare=True)
+    configured = await _common_config(common, "core.worktree")
+    if configured:
+        candidate = Path(os.path.realpath(common / configured))
+    elif common.name == ".git":
+        candidate = common.parent
+    else:
+        return MainCheckout(None)
+    if not candidate.is_dir() or await _common_dir(candidate) != common:
+        return MainCheckout(None)
+    return MainCheckout(candidate)
 
 
 async def head_commit(path: str | os.PathLike[str]) -> str:
@@ -441,11 +493,7 @@ async def create_worktree(
     # Recorded against the main checkout even when *repo* is another worktree
     # (a managed one, say): that is where preparation is read from, and it
     # outlives the worktree the new one was cut from.
-    main = await main_checkout(top)
-    if main is not None and main.is_dir():
-        home = main
-    else:
-        home = top
+    home = (await main_checkout(top)).path or top
     fingerprint = repo_fingerprint(home)
     base = Path(root)
     path = base / fingerprint / _dir_name(branch)
@@ -759,7 +807,8 @@ def _open_dir_beneath(root: Path, parts: Sequence[str], *, create: bool) -> int:
 def _open_beneath(root: Path, rel: str, flags: int, mode: int = 0o600, *, create: bool) -> int:
     """``os.open`` of ``root/rel`` that refuses a symlink anywhere below *root*,
     in the last component too. Without ``dir_fd`` support (Windows) the path
-    is opened directly and checked to still be what it was planned to be."""
+    is checked and then opened, best effort: a swap between the two is not
+    caught."""
     parts = rel.split("/")
     if os.open in os.supports_dir_fd and _O_NOFOLLOW:
         dir_fd = _open_dir_beneath(root, parts[:-1], create=create)
@@ -782,7 +831,9 @@ def _budget_error(limit: int) -> WorktreePrepError:
     )
 
 
-def _copy_file(main: Path, worktree: Path, rel: str, *, budget: int, limit: int) -> int:
+def _copy_file(
+    main: Path, worktree: Path, rel: str, *, budget: int, limit: int, digest: Any = None
+) -> int:
     """Copy the regular file ``main/rel`` to the new file ``worktree/rel``; the
     bytes copied, which may not exceed *budget*.
 
@@ -790,7 +841,9 @@ def _copy_file(main: Path, worktree: Path, rel: str, *, budget: int, limit: int)
     a directory on its way) swapped for a symlink after planning is refused,
     not copied as a link or followed, and a special file is refused. The copy
     is created 0600 and only then given its mode (the source's, or 0600 for
-    a name that looks like a secret); the size limit counts the bytes read.
+    a name that looks like a secret; permission bits only, never setuid,
+    setgid or sticky); the size limit counts the bytes read, and *digest*
+    (a ``hashlib`` object) is fed the path and a hash of the bytes copied.
     """
     try:
         src = _open_beneath(main, rel, os.O_RDONLY | _O_NONBLOCK, create=False)
@@ -802,9 +855,7 @@ def _copy_file(main: Path, worktree: Path, rel: str, *, budget: int, limit: int)
         st = os.fstat(src)
         if not stat.S_ISREG(st.st_mode):
             raise WorktreePrepError(f"include {rel!r}: is no longer a regular file")
-        mode = (
-            0o600 if _SECRET_NAME_RE.search(PurePosixPath(rel).name) else stat.S_IMODE(st.st_mode)
-        )
+        mode = 0o600 if _SECRET_NAME_RE.search(PurePosixPath(rel).name) else st.st_mode & 0o777
         try:
             dst = _open_beneath(
                 worktree, rel, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, create=True
@@ -813,13 +864,18 @@ def _copy_file(main: Path, worktree: Path, rel: str, *, budget: int, limit: int)
             raise WorktreePrepError(f"include {rel!r}: cannot create the copy ({exc})") from exc
         try:
             copied = 0
+            content = hashlib.sha256()
             while chunk := os.read(src, _COPY_CHUNK):
                 copied += len(chunk)
                 if copied > budget:
                     raise _budget_error(limit)
+                content.update(chunk)
                 view = memoryview(chunk)
                 while view:
                     view = view[os.write(dst, view) :]
+            if digest is not None:
+                name = rel.encode("utf-8", "surrogateescape")
+                digest.update(len(name).to_bytes(4, "big") + name + content.digest())
             if hasattr(os, "fchmod"):
                 os.fchmod(dst, mode)
             else:  # Windows before Python 3.13
@@ -877,16 +933,18 @@ async def prepare_worktree(
 
     copied: list[dict[str, Any]] = []
     total = 0
+    digest = hashlib.sha256()
     for rel, _source, files in planned:
         _target_in(worktree, rel, where="include")
         copied_here = 0
-        for path, _size in files:
+        for path, _size in sorted(files):
             size = _copy_file(
                 main,
                 worktree,
                 path.relative_to(main).as_posix(),
                 budget=budget_bytes - total,
                 limit=budget_bytes,
+                digest=digest,
             )
             copied_here += size
             total += size
@@ -913,6 +971,8 @@ async def prepare_worktree(
         "sources": list(config.sources),
         "copied": copied,
         "copied_bytes": total,
+        # What was copied, path and content: a setup approval holds for these bytes.
+        "copied_sha256": digest.hexdigest(),
         "shared_dirs": [rel for rel, _source in shared],
         "skipped_links": skipped,
         "setup": None,
@@ -959,9 +1019,10 @@ async def run_setup(
 
     ``status`` is ``ok``, ``failed`` (non-zero exit or it could not start) or
     ``timeout``; ``tail`` holds the last :data:`SETUP_TAIL_LINES` lines of its
-    combined output. When it ends, times out or is cancelled the whole process
-    group is killed, so nothing it started in the background outlives it
-    (cancellation re-raises).
+    combined output. When it ends, times out or is cancelled its process group
+    is killed, so what it left running in that group does not outlive it
+    (cancellation re-raises). A process that leaves the group (``setsid``, a
+    daemon that double-forks) is not reached, as with ``exec_command``.
     """
     started = time.monotonic()
     lines: deque[str] = deque(maxlen=SETUP_TAIL_LINES)

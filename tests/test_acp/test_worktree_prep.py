@@ -189,6 +189,18 @@ async def test_prepare_copies_ignored_files_and_links_shared_dirs(
     assert report["prepared"]["shared_dirs"] == ["node_modules"]
 
 
+@posix_only
+async def test_a_copy_keeps_permission_bits_only(repo: Path, tmp_path: Path) -> None:
+    script = repo / "fixtures" / "run.sh"
+    script.write_text("#!/bin/sh\n")
+    script.chmod(0o4755)
+    if not script.stat().st_mode & stat.S_ISUID:
+        pytest.skip("this filesystem drops the setuid bit")
+    info = await _worktree(repo, tmp_path)
+    await prepare_worktree(info, WorktreePrepConfig(include=("fixtures",)))
+    assert stat.S_IMODE((Path(info.path) / "fixtures" / "run.sh").stat().st_mode) == 0o755
+
+
 async def test_prepare_refuses_tracked_unignored_and_missing_paths(
     repo: Path, tmp_path: Path
 ) -> None:

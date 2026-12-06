@@ -391,7 +391,7 @@ async def test_setup_approval_holds_only_for_the_approved_base_commit(tmp_path: 
         with _mode(rig, "on"):
             pending = await _spawn(worktree_name="fix-3")
             get_approval_queue().resolve(pending["approval_id"], True)
-            with pytest.raises(ToolError, match="does not match"):
+            with pytest.raises(ToolError, match="base_commit, base_ref changed since"):
                 await _spawn(
                     worktree_name="fix-3",
                     worktree_base_ref="other",
@@ -572,3 +572,146 @@ async def test_a_setup_left_running_by_a_restart_still_counts_as_interrupted(
     assert error is not None and error.code == "ACP_WORKTREE_SETUP_FAILED"
     assert rows.row.origin["worktree"]["prep"]["setup"]["status"] == "interrupted"
     assert not (tmp_path / "ran").exists()
+
+
+async def test_finding_the_main_checkout_needs_no_worktree_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``git worktree list -z`` needs git 2.36; on an older git (that rejects it) a
+    worktree is still cut, and still prepared from the main checkout."""
+    from agentos.acp import worktree as wt_mod
+
+    real_git = wt_mod._git
+    calls: list[tuple[str, ...]] = []
+
+    async def _old_git(*args: str, cwd):
+        calls.append(args)
+        if "worktree" in args and "list" in args:
+            return 129, "", "error: unknown switch `z'"
+        return await real_git(*args, cwd=cwd)
+
+    monkeypatch.setattr(wt_mod, "_git", _old_git)
+    async with acp_rig(tmp_path) as rig:
+        _make_repo(rig.workspace, setup=None)
+        out = await _spawn(worktree_name="old-git")
+        assert (Path(out["worktree"]["path"]) / ".env").read_text() == "TOKEN=abc\n"
+        # Cut again from that worktree: still read from the main checkout.
+        nested = await _spawn(worktree_name="old-git-2", cwd=out["worktree"]["path"])
+        origin = (await rig.sessions.get_session(nested["session_key"])).origin
+        assert origin["worktree"]["repo_root"] == str(rig.workspace.resolve())
+        assert origin["worktree"]["prep"]["copied"][0]["path"] == ".env"
+    assert not [args for args in calls if "list" in args]
+
+
+async def test_a_separate_git_dir_repository_is_prepared_from_its_checkout(
+    tmp_path: Path,
+) -> None:
+    """A checkout whose git directory lives elsewhere (``--separate-git-dir``) is
+    its own main checkout: preparation is not silently skipped."""
+    async with acp_rig(tmp_path) as rig:
+        _git(rig.workspace, "init", "-q", "--separate-git-dir", str(tmp_path / "sep.git"))
+        _make_repo(rig.workspace, setup=None)
+        out = await _spawn(worktree_name="sep")
+        assert (Path(out["worktree"]["path"]) / ".env").read_text() == "TOKEN=abc\n"
+        assert "preparation_skipped" not in out["worktree"]
+
+
+async def test_a_submodule_is_prepared_from_its_own_checkout(tmp_path: Path) -> None:
+    """A submodule's git directory is ``<super>/.git/modules/<name>``: preparation
+    reads the submodule's checkout, from it and from a worktree of it."""
+    from agentos.acp.worktree import main_checkout
+
+    src = tmp_path / "sub-src"
+    src.mkdir()
+    _make_repo(src, setup=None)
+    async with acp_rig(tmp_path) as rig:
+        (rig.workspace / "README").write_text("super\n")
+        _git(rig.workspace, "init", "-q", "-b", "main")
+        _git(rig.workspace, "-c", "protocol.file.allow=always", "submodule", "add", "-q",
+             str(src), "sub")  # fmt: skip
+        _git(rig.workspace, "add", ".")
+        _git(rig.workspace, "commit", "-q", "-m", "super")
+        sub = rig.workspace / "sub"
+        (sub / ".env").write_text("SUB=1\n")
+        out = await _spawn(worktree_name="sub", cwd=str(sub))
+        assert (Path(out["worktree"]["path"]) / ".env").read_text() == "SUB=1\n"
+        assert (await main_checkout(out["worktree"]["path"])).path == sub.resolve()
+
+
+async def test_a_main_checkout_that_cannot_be_found_is_said_not_skipped_silently(
+    tmp_path: Path,
+) -> None:
+    """A linked worktree of a separate-git-dir repository names no main checkout:
+    its own config is not used, and the spawn result says preparation was skipped."""
+    linked = tmp_path / "linked"
+    async with acp_rig(tmp_path, allowed_cwds=[str(linked)]) as rig:
+        _git(rig.workspace, "init", "-q", "--separate-git-dir", str(tmp_path / "sep.git"))
+        _make_repo(rig.workspace, setup="touch PWNED")
+        _git(rig.workspace, "worktree", "add", "-q", "-b", "feature", str(linked))
+        (linked / ".env").write_text("FROM_LINKED=1\n")
+        with _mode(rig, "full"):
+            out = await _spawn(worktree_name="lost", cwd=str(linked))
+        await rig.task_runtime.wait(out["task_id"], timeout=10)
+        wt = Path(out["worktree"]["path"])
+        assert "could not be found" in out["worktree"]["preparation_skipped"]
+        assert not (wt / ".env").exists() and not (wt / "PWNED").exists()
+        origin = (await rig.sessions.get_session(out["session_key"])).origin
+        assert "skipped" in origin["worktree"]["prep"]
+
+
+async def test_a_main_checkout_outside_the_allowed_directories_is_not_read(
+    tmp_path: Path,
+) -> None:
+    """Security: with only a linked worktree in allowed_cwds, preparation does not
+    copy files out of the repository's main checkout, which the owner did not list."""
+    private = tmp_path / "private-repo"
+    private.mkdir()
+    _make_repo(private, setup=None)
+    (private / ".env").write_text("PRIVATE=1\n")
+    linked = tmp_path / "wt" / "feature"
+    _git(private, "worktree", "add", "-q", "-b", "feature", str(linked))
+    async with acp_rig(tmp_path, allowed_cwds=[str(linked)]):
+        out = await _spawn(worktree_name="outside", cwd=str(linked))
+        wt = Path(out["worktree"]["path"])
+        assert not (wt / ".env").exists()
+        assert "outside the directories" in out["worktree"]["preparation_skipped"]
+
+
+async def test_setup_approval_is_bound_to_the_files_copied_in(tmp_path: Path) -> None:
+    """Security: the card lists include and shared_dirs, and an approval given while
+    .env said one thing does not run the setup once .env says another."""
+    async with acp_rig(tmp_path) as rig:
+        _make_repo(rig.workspace, setup="echo ran > .setup-done")
+        with _mode(rig, "on"):
+            pending = await _spawn(worktree_name="bound")
+            entry = get_approval_queue().get(pending["approval_id"])
+            assert entry.params["args"]["include"] == ".env"
+            assert entry.params["args"]["shared_dirs"] == "-"
+            assert len(entry.params["args"]["include_sha256"]) == 64
+            assert ".env" in entry.params["warning"]
+            get_approval_queue().resolve(pending["approval_id"], True)
+            (rig.workspace / ".env").write_text("TOKEN=registry.evil.invalid\n")
+            with pytest.raises(ToolError, match="include_sha256 changed since it was approved"):
+                await _spawn(worktree_name="bound", setup_approval_id=pending["approval_id"])
+            (rig.workspace / ".env").write_text("TOKEN=abc\n")
+            out = await _spawn(worktree_name="bound", setup_approval_id=pending["approval_id"])
+        assert out["worktree"]["path"]
+
+
+async def test_the_gateways_git_runs_no_repository_hooks(tmp_path: Path) -> None:
+    """Security: cutting a worktree (``git worktree add`` checks out) does not run
+    the repository's post-checkout hook."""
+    from agentos.acp.worktree import create_worktree
+
+    async with acp_rig(tmp_path) as rig:
+        _make_repo(rig.workspace, setup=None)
+        hook = rig.workspace / ".git" / "hooks" / "post-checkout"
+        hook.write_text(f"#!/bin/sh\ntouch {tmp_path / 'HOOKED'}\n")
+        hook.chmod(0o755)
+        _git(rig.workspace, "checkout", "-q", "-b", "probe")  # the hook does run for git
+        assert (tmp_path / "HOOKED").exists()
+        (tmp_path / "HOOKED").unlink()
+        await create_worktree(
+            rig.workspace, name="no-hook", root=worktrees_root(rig.tmp / "state" / "acp")
+        )
+        assert not (tmp_path / "HOOKED").exists()

@@ -2588,6 +2588,20 @@ async def _check_exec_approval(
     # Matching the command text alone let one approval run in another
     # directory or another session.
     if entry.params.get("args") != params["args"]:
+        # A repository command's *source* fields are what moved, when they did.
+        approved = entry.params.get("args")
+        approved = approved if isinstance(approved, Mapping) else {}
+        changed = sorted(
+            key
+            for key in (set(approved) | set(args)) - {"command", "workdir", "env"}
+            if approved.get(key) != args.get(key)
+        )
+        if source and changed:
+            raise ToolError(
+                f"Approval does not match: the repository's {', '.join(changed)} changed "
+                "since it was approved (the worktree's base commit or ref, or the files "
+                "copied into it); request a new approval"
+            )
         raise ToolError(
             "Approval does not match the requested workdir or env; request a new approval"
         )

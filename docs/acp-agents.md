@@ -278,9 +278,15 @@ from the repository's main checkout (the one `git clone` or `git init` made):
 never from the new worktree, and never from another worktree, even when the
 new one is cut from a managed worktree (`cwd` inside it). The files to copy and
 the `.gitignore` that decides what is ignored come from the main checkout too.
-A worktree of a bare repository has no main checkout, so a
-`.agentos/worktree.toml` or `.worktreeinclude` there fails the spawn with
-`ACP_WORKTREE_PREP_FAILED`.
+A submodule and a repository made with `git init --separate-git-dir` are
+their own main checkouts; a worktree of a submodule is read from the
+submodule's checkout. A worktree of a bare repository has no main checkout, so
+a `.agentos/worktree.toml` or `.worktreeinclude` there fails the spawn with
+`ACP_WORKTREE_PREP_FAILED`. The worktree is still made, unprepared, and the
+spawn result says why (`worktree.preparation_skipped`) when the main checkout
+cannot be found (a worktree of a `--separate-git-dir` repository) or lies
+outside the workspace, the project and `allowed_cwds` (only a linked worktree
+of the repository is listed there).
 
 ```toml
 include = [".env", "config/local.json"]   # copied into each new worktree
@@ -321,8 +327,11 @@ line, blank lines and lines starting with `#` skipped. Its paths are added to
   call raises an approval (tool `worktree_setup`), and neither Auto's judge
   nor a remembered approval answers it. The card says the command comes from
   the repository and names the repository, the base ref and the commit the
-  worktree was cut at; the approval holds only for that command, worktree
-  and commit. The card offers only allow once or deny: an "always allow" or
+  worktree was cut at, and lists the `include` files copied in and the
+  `shared_dirs` linked; the approval holds only for that command, worktree,
+  commit and the bytes copied (a changed `.env` or `.npmrc` needs a new
+  approval). A shared directory is a link to your checkout's live
+  directory, so its contents are not part of the approval. The card offers only allow once or deny: an "always allow" or
   a mode switch sent for it is ignored, so approving it never lets the
   agent's own `exec_command` run the same text unasked. Only Bypass mode, the approval queue's own `auto-approve`
   setting, or a scheduled job whose harness grant is `approve-all` run it
@@ -338,9 +347,10 @@ line, blank lines and lines starting with `#` skipped. Its paths are added to
   `exec_command`, an approved setup command runs on the host, outside the exec
   sandbox, as the gateway's user. AgentOS's provider credentials are removed
   from its environment, and it gets no gateway agent token: it cannot act on
-  the gateway as the requesting agent. When it ends, everything it started in
-  its process group is killed, success included, so a watcher or daemon it
-  left in the background does not outlive it. A non-zero exit, a timeout or
+  the gateway as the requesting agent. When it ends, everything it left in
+  its process group is killed, success included, so a watcher it left in the
+  background does not outlive it (a process that leaves the group, with
+  `setsid` or a daemon's double fork, is not reached). A non-zero exit, a timeout or
   an interruption fails that turn and every later one with
   `ACP_WORKTREE_SETUP_FAILED` and the last 40 lines of its output; the
   harness never starts in a half-prepared worktree.
