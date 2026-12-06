@@ -31,6 +31,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+import structlog
+
 from .envelope import (
     FOLLOWUP,
     INTER_SESSION_KIND,
@@ -49,6 +51,8 @@ from .errors import (
 )
 from .policy import lifecycle_denial, row_field
 from .replies import ReplyRouter
+
+log = structlog.get_logger(__name__)
 
 #: ``[session_access]`` defaults; the gateway passes the configured values.
 MAX_EXCHANGE_HOPS = 8
@@ -129,6 +133,10 @@ class Sender:
     #: The sender takes replies only while this run lasts (a subagent run:
     #: it ends with its report, and no later turn of its own follows).
     inline_only: bool = False
+    #: A person started the sending turn themself (a chat message of theirs,
+    #: the operator at the console). A turn the runtime started (a wake, a
+    #: scheduled run, a heartbeat) is nobody's, at whatever depth.
+    for_person: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -316,9 +324,10 @@ async def send(
         return SendResult(status="queued", session_key=session_key, task_id=handle.task_id)
 
     origin_channel = None
-    if sender.hop == 0 and not sender.inline_only and sender.session_key and sender.task_id:
+    if sender.for_person and not sender.inline_only and sender.session_key and sender.task_id:
         # Asked from a person's own turn: when the answer comes back as a
-        # later turn, a chat that turn was asked from hears it.
+        # later turn, a chat that turn was asked from hears it. A turn the
+        # runtime started on the same session has nobody waiting in the chat.
         origin_channel = await replies.capture_origin_channel(sender.session_key, sender.task_id)
     delivery_id = await replies.register(
         envelope, inline_only=sender.inline_only, origin_channel=origin_channel
@@ -332,12 +341,17 @@ async def send(
         listed = True
     try:
         handle = await _queue(runtime, session_key, message, envelope, authority)
-        await replies.queued(delivery_id, handle.task_id)
     except BaseException:
         if listed:
             replies.leave_wait(delivery_id, sender.session_key, session_key)
         await replies.not_queued(delivery_id)
         raise
+    try:
+        await replies.queued(delivery_id, handle.task_id)
+    except Exception:  # noqa: BLE001 - the request is queued: its reply stays owed
+        # The end of the request's turn notes the task itself; only a wait by
+        # task id before then cannot find the row.
+        log.warning("session_messaging.reply_task_not_noted", exc_info=True)
     if listed:
         reply = await replies.wait(
             delivery_id,

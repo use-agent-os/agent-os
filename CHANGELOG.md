@@ -30,6 +30,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   harness goes on. See [ACP agents](docs/acp-agents.md#permission-modes).
 
 ### Changed
+- **`sessions_send` now waits for the other session's answer.** A message to
+  another session is a request by default: the call waits up to 30 seconds
+  (`wait_seconds`) and returns `replied` with the final answer of the turn it
+  started. An answer that comes later starts a turn in the sending session
+  instead (`pending`; `sessions_yield(task_id=...)` waits longer in the same
+  turn). Before, the call returned `queued` at once and nothing came back, so
+  an agent that used `sessions_send` only to notify now gets an extra turn per
+  message. Pass `expect_reply=false` to keep the old behaviour. An exchange is
+  bounded by `[session_access] max_exchange_hops` (8) and
+  `max_exchange_messages` (32), which also count messages sent by subagents
+  and wakes of the turns in it. See
+  [Sessions](docs/sessions.md#getting-an-answer-from-another-session).
 - **A coding harness follows your permission mode in `[acp] allowed_cwds`
   directories too, and Auto means Auto.** For a chain you started yourself,
   with `[acp] owner_worktree_mode` unset, a harness whose `cwd` is under a

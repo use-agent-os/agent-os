@@ -1126,6 +1126,9 @@ async def sessions_spawn(
             # inside what the parent itself could do.
             authority=authority_from_context(ctx),
             parent_collects=parent_collects,
+            # A child of a turn another session's message started is still
+            # in that exchange.
+            peer_exchange=ctx.peer_conversation if ctx else None,
         )
         handle = await task_runtime.enqueue(
             envelope,

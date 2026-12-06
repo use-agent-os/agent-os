@@ -393,14 +393,19 @@ async def test_a_reply_to_a_person_in_a_chat_is_answered_in_that_chat(
                     session_key=ASKED,
                     message="what is the status?",
                     authority=None,
-                    sender=service.Sender(session_key=PERSON, agent_id="main", task_id=run.task_id),
+                    sender=service.Sender(
+                        session_key=PERSON, agent_id="main", task_id=run.task_id, for_person=True
+                    ),
                     expect_reply=True,
                     wait_seconds=0.0,
                     exchange=service.Exchange(replies=peers.router, counter=storage),
                 )
             )
         elif run.session_key == ASKED:
-            await manager.append_message(ASKED, "user", run.message)
+            # As the turn runner writes it: the input row carries the envelope.
+            await manager.append_message(
+                ASKED, "user", run.message, provenance=run.envelope.input_provenance
+            )
             await manager.append_message(
                 ASKED, "assistant", "Everything is on schedule; nothing is blocked today."
             )

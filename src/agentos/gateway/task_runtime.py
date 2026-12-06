@@ -195,6 +195,21 @@ def same_standing(turn: RouteEnvelope, sender: RouteEnvelope) -> bool:
     )
 
 
+def _in_exchange(route: RouteEnvelope, exchange: dict[str, Any] | None) -> RouteEnvelope:
+    """*route* for a turn in *exchange* (``peer_envelope.exchange_metadata``), or in none.
+
+    A turn the runtime queues is in the exchange of the turn that caused it
+    and in no other: whatever the route it is built from carried is replaced.
+    """
+    key = peer_envelope.EXCHANGE_METADATA_KEY
+    if exchange is None and key not in route.metadata:
+        return route
+    metadata = {name: value for name, value in route.metadata.items() if name != key}
+    if exchange is not None:
+        metadata[key] = exchange
+    return replace(route, metadata=metadata)
+
+
 def _api_derived_route(base: RouteEnvelope) -> RouteEnvelope:
     """The route for a turn an OpenAI-compatible API turn led to, queued on *base*'s session.
 
@@ -1013,10 +1028,15 @@ class TaskRuntime:
         continues it as the subagent it is, on its spawn route: its end is
         reported to the coordinator's own parent like the first turn's would
         have been (:meth:`_continued_child_route`).
+
+        A turn caused by one that belongs to an exchange between sessions
+        belongs to it too, at the same depth (:meth:`_task_exchange`): a
+        message sent from the wake counts against that exchange's limits.
         """
         session_key = canonicalize_session_key(session_key)
         child_route: RouteEnvelope | None = None
         owner_route: RouteEnvelope | None = None
+        exchange = await self._task_exchange(origin_task_id) if origin_task_id else None
         if authority is None and origin_task_id:
             authority = await self._task_ceiling(origin_task_id)
             child_route = await self._continued_child_route(
@@ -1027,7 +1047,7 @@ class TaskRuntime:
         if idempotency_key is None:
             if child_route is not None:
                 return await self._send_as_child(
-                    child_route, message, provenance, stream_event_sink
+                    child_route, message, provenance, stream_event_sink, exchange=exchange
                 )
             return await self._send(
                 session_key,
@@ -1036,6 +1056,7 @@ class TaskRuntime:
                 stream_event_sink,
                 authority=authority,
                 owner_route=owner_route,
+                exchange=exchange,
             )
         async with self._idempotent_send_lock:
             existing = await self._task_with_idempotency_key(session_key, idempotency_key)
@@ -1048,6 +1069,7 @@ class TaskRuntime:
                     provenance,
                     stream_event_sink,
                     idempotency_key=idempotency_key,
+                    exchange=exchange,
                 )
             return await self._send(
                 session_key,
@@ -1057,6 +1079,7 @@ class TaskRuntime:
                 idempotency_key=idempotency_key,
                 authority=authority,
                 owner_route=owner_route,
+                exchange=exchange,
             )
 
     def _note_owner_spawn(self, child: RouteEnvelope) -> None:
@@ -1165,8 +1188,10 @@ class TaskRuntime:
         stream_event_sink: TaskStreamEventSink | None,
         *,
         idempotency_key: str | None = None,
+        exchange: dict[str, Any] | None = None,
     ) -> TaskHandle:
         envelope = replace(route, input_provenance=provenance or route.input_provenance)
+        envelope = _in_exchange(envelope, exchange)
         return await self.enqueue(
             envelope,
             message,
@@ -1202,7 +1227,14 @@ class TaskRuntime:
             )
 
     async def task_ceiling(self, task_id: str) -> ToolAuthority | None:
-        """The authority ceiling the turn *task_id* ran under, if it had one."""
+        """The authority ceiling the turn *task_id* ran under; ``None`` when it had none.
+
+        Raises ``LookupError`` when no such turn is on record (never one, or
+        its ledger row is gone): the caller must not take that for "no
+        ceiling".
+        """
+        if task_id not in self._tasks and await self._storage.get_agent_task(task_id) is None:
+            raise LookupError(f"no turn {task_id!r} on record")
         return await self._task_ceiling(task_id)
 
     async def _task_ceiling(self, task_id: str) -> ToolAuthority | None:
@@ -1222,6 +1254,26 @@ class TaskRuntime:
             return None
         return authority_from_stored_metadata(details.get("metadata"))
 
+    async def _task_exchange(self, task_id: str) -> dict[str, Any] | None:
+        """The exchange between sessions the turn *task_id* belongs to, as route metadata.
+
+        ``None`` when it is in none, or is on no record. Read from the live
+        task, else from the ledger row (as :meth:`_task_ceiling`).
+        """
+        live = self._tasks.get(task_id)
+        if live is not None:
+            provenance: Any = live.envelope.input_provenance
+            metadata: Any = live.envelope.metadata
+        else:
+            row = await self._storage.get_agent_task(task_id)
+            details = getattr(row, "details", None)
+            if not isinstance(details, dict):
+                return None
+            provenance = details.get("input_provenance")
+            metadata = details.get("metadata")
+        found = peer_envelope.exchange_of(provenance, metadata)
+        return peer_envelope.exchange_metadata(*found) if found is not None else None
+
     async def _send(
         self,
         session_key: str,
@@ -1232,11 +1284,15 @@ class TaskRuntime:
         idempotency_key: str | None = None,
         authority: ToolAuthority | None = None,
         owner_route: RouteEnvelope | None = None,
+        exchange: dict[str, Any] | None = None,
     ) -> TaskHandle:
         cached = self._last_envelope_by_session.get(session_key)
         if cached is not None:
             # A turn the runtime sends is derived work, never the operator's own.
             cached = without_operator_origin(cached)
+            # ... and is in the exchange of the turn that caused it (*exchange*),
+            # not in whichever one the session's last route was in.
+            cached = _in_exchange(cached, exchange)
         if authority is not None:
             # Built from the target's route (reply target, channel admission)
             # but not its authority: the cached envelope's elevation is the
@@ -1264,6 +1320,7 @@ class TaskRuntime:
                 metadata=metadata,
                 input_provenance=provenance or base.input_provenance or {"kind": "runtime_send"},
             )
+            bound = _in_exchange(bound, exchange)
             return await self.enqueue(
                 bound,
                 message,
@@ -1280,11 +1337,16 @@ class TaskRuntime:
                 session_key=session_key,
                 input_provenance=provenance or {"kind": "runtime_send"},
             )
+            envelope = _in_exchange(envelope, exchange)
             return await self.enqueue(
                 envelope,
                 message,
                 mode="followup",
                 stream_event_sink=stream_event_sink,
+                # A provenance the caller gave is this one turn's (see below):
+                # cached, the session's next plain send would carry it again,
+                # a peer's envelope and its idempotency key included.
+                update_envelope_cache=provenance is None,
                 idempotency_key=idempotency_key,
             )
         if provenance is None:

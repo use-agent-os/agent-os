@@ -66,7 +66,12 @@ class Gateway:
         self.ran: list[Any] = []
         self.answers: dict[str, str] = {}
         self.gate: asyncio.Event | None = None
-        self.runtime = TaskRuntime(storage=_Ledger(), turn_handler=self._turn, cancel_grace_s=0.0)
+        ledger = _Ledger()
+        # The asking turn of ``_asker()``: on record, and it ran with no ceiling.
+        ledger.records["t-asker"] = AgentTaskRecord(
+            task_id="t-asker", session_key=ASKER, agent_id="main", source_kind="web"
+        )
+        self.runtime = TaskRuntime(storage=ledger, turn_handler=self._turn, cancel_grace_s=0.0)
         self.router = replies.ReplyRouter(
             DurableOutbox(storage, replies.KIND),
             runtime=self.runtime,
@@ -91,10 +96,11 @@ class Gateway:
         self.ran.append(run)
         if self.gate is not None and run.session_key == ASKED:
             await self.gate.wait()
-        self.answers[run.session_key] = f"answer to: {run.message}"
+        key = (run.envelope.input_provenance or {}).get("idempotency_key") or run.session_key
+        self.answers[key] = f"answer to: {run.message}"
 
-    async def _read_answer(self, session_key: str) -> str:
-        return self.answers.get(session_key, "")
+    async def _read_answer(self, session_key: str, request_key: str) -> str | None:
+        return self.answers.get(request_key)
 
     def hold(self) -> asyncio.Event:
         self.gate = asyncio.Event()
@@ -204,7 +210,7 @@ async def test_send_without_expect_reply_is_only_queued(gateway: Gateway) -> Non
 
 
 async def test_a_long_reply_is_cut_and_says_so(gateway: Gateway) -> None:
-    async def long_answer(_session_key: str) -> str:
+    async def long_answer(_session_key: str, _request_key: str) -> str:
         return "x" * (replies.REPLY_MAX_CHARS + 500)
 
     gateway.router._read_answer = long_answer  # type: ignore[attr-defined]

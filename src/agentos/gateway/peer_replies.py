@@ -15,11 +15,22 @@ from typing import Any
 
 import structlog
 
+from agentos.session_messaging import envelope as peer_envelope
 from agentos.session_messaging import replies as replies_mod
 from agentos.session_messaging.outbox import RETENTION_S, DurableOutbox, OutboxWorker
 from agentos.session_messaging.replies import ReplyRouter, SendWake
 
 log = structlog.get_logger(__name__)
+
+#: How far back a request's input row is looked for when its answer is read.
+_ANSWER_SCAN_ROWS = 500
+
+
+def _is_request(row: Any, request_key: str) -> bool:
+    """Whether transcript *row* is the input the request *request_key* became."""
+    provenance = row.get("provenance_envelope") if isinstance(row, dict) else None
+    sent = peer_envelope.from_provenance(provenance)
+    return sent is not None and sent.idempotency_key == request_key
 
 
 class _OriginChannelGate:
@@ -95,14 +106,15 @@ def build_peer_replies(
     completion_manager: Any | None,
 ) -> PeerReplies:
     """Wire the reply router for *task_runtime* over *storage*."""
-    from agentos.gateway.subagent_announce import read_child_answer
+    from agentos.gateway.subagent_announce import answer_to_input
+    from agentos.tools.types import ToolAuthority
 
-    async def read_answer(session_key: str) -> str:
-        # ``final_answer``: the text of the turn that just ended (nothing from
-        # before its input row), and its answer rather than its narration.
-        return await read_child_answer(
-            session_key, session_manager=session_manager, final_answer=True
-        )
+    async def read_answer(session_key: str, request_key: str) -> str | None:
+        # The answer of the turn the request itself started: the rows after
+        # the input row carrying the request's key, up to the session's next
+        # input. Never "the latest turn": that may be another sender's.
+        rows = await session_manager.read_recent_transcript(session_key, _ANSWER_SCAN_ROWS)
+        return answer_to_input(rows, lambda row: _is_request(row, request_key))
 
     outbox = DurableOutbox(storage, replies_mod.KIND)
     router = ReplyRouter(
@@ -110,6 +122,9 @@ def build_peer_replies(
         runtime=task_runtime,
         sessions=session_manager,
         read_answer=read_answer,
+        # A wake whose asking turn is on no record may still be read and
+        # answered in text; it runs no tool.
+        unknown_ceiling=ToolAuthority(allowed_tools=frozenset(), restricted=True),
         origin_channel=(
             _OriginChannelGate(completion_manager, lambda: task_runtime)
             if completion_manager is not None

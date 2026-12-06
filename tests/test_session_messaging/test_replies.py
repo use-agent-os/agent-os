@@ -20,7 +20,11 @@ from agentos.session.manager import SessionManager
 from agentos.session.models import AgentTaskRecord, AgentTaskStatus
 from agentos.session.storage import SessionStorage
 from agentos.session_messaging import envelope, replies, service
-from agentos.session_messaging.errors import ExchangeLimitError, ReplyToRequesterError
+from agentos.session_messaging.errors import (
+    ExchangeLimitError,
+    QueueFullError,
+    ReplyToRequesterError,
+)
 from agentos.session_messaging.outbox import (
     AWAITING,
     CLAIMED,
@@ -37,8 +41,8 @@ B = "agent:main:webchat:asker"
 C = "agent:main:webchat:third"
 
 
-class TaskQueueFullError(Exception):
-    """Named like the runtime's own error; the service matches it by name."""
+class TaskQueueFullError(RuntimeError, QueueFullError):
+    """Shaped like the runtime's own error: a ``QueueFullError`` by type."""
 
 
 class _Ledger:
@@ -88,7 +92,10 @@ class World:
         self.manager = manager
         self.ledger = _Ledger()
         self.ran: list[Any] = []
+        #: What each request's turn said, by the request's idempotency key.
         self.answers: dict[str, str] = {}
+        #: Sessions whose transcript no longer shows which turn a request started.
+        self.unmatched: set[str] = set()
         self.gates: dict[str, asyncio.Event] = {}
         self.fail: set[str] = set()
         self.silent: set[str] = set()
@@ -143,13 +150,28 @@ class World:
             await gate.wait()
         if run.session_key in self.fail:
             raise RuntimeError("boom")
+        key = (run.input_provenance or {}).get("idempotency_key") or run.session_key
         if run.session_key in self.silent:
-            self.answers[run.session_key] = ""
+            self.answers[key] = ""
         else:
-            self.answers[run.session_key] = f"answer to: {run.message}"
+            self.answers[key] = f"answer to: {run.message}"
 
-    async def _read_answer(self, session_key: str) -> str:
-        return self.answers.get(session_key, "")
+    async def _read_answer(self, session_key: str, request_key: str) -> str | None:
+        # By request, as a transcript is read: the latest turn of the session
+        # may be another sender's by the time the answer is read.
+        if session_key in self.unmatched:
+            return None
+        return self.answers.get(request_key)
+
+    def on_record(self, task_id: str, session_key: str = B) -> None:
+        """Put a finished turn *task_id* in the ledger: one that ran with no ceiling."""
+        self.ledger.records[task_id] = AgentTaskRecord(
+            task_id=task_id,
+            session_key=session_key,
+            agent_id="main",
+            source_kind="web",
+            status=AgentTaskStatus.SUCCEEDED,
+        )
 
     def hold(self, session_key: str) -> asyncio.Event:
         self.gates[session_key] = asyncio.Event()
@@ -320,6 +342,185 @@ async def test_two_senders_each_get_their_own_answer(world: World) -> None:
 
 
 # -- a request that does not end well ---------------------------------------
+
+
+async def test_two_waiting_requesters_each_get_their_own_answer(world: World) -> None:
+    release = world.hold(A)
+    b = asyncio.create_task(
+        world.ask(text="from b", sender=service.Sender(session_key=B), wait_seconds=5)
+    )
+    c = asyncio.create_task(
+        world.ask(text="from c", sender=service.Sender(session_key=C), wait_seconds=5)
+    )
+    await asyncio.sleep(0.05)
+    release.set()
+    rb, rc = await asyncio.gather(b, c)
+    await world.settle()
+
+    assert (rb.status, rb.reply) == ("replied", "answer to: from b")
+    assert (rc.status, rc.reply) == ("replied", "answer to: from c")
+
+
+async def test_the_answer_is_on_the_row_before_the_asked_sessions_next_turn(world: World) -> None:
+    # Recorded as the turn ends, while the session's next turn cannot have
+    # started: a waiter that gets to it late reads what was recorded.
+    release = world.hold(A)
+    asking = asyncio.create_task(world.ask(text="first", wait_seconds=5))
+    await asyncio.sleep(0.02)
+    seen: list[Any] = []
+    recorded = world.outbox.annotate
+
+    async def _annotate(delivery_id: str, payload: dict[str, Any]) -> bool:
+        seen.append((payload.get("reply"), len(world.turns_on(A))))
+        return await recorded(delivery_id, payload)
+
+    world.outbox.annotate = _annotate  # type: ignore[method-assign]
+    await world.runtime.send(A, "second")
+    release.set()
+    result = await asking
+    await world.settle()
+
+    assert result.reply == "answer to: first"
+    assert ("answer to: first", 1) in seen
+
+
+async def test_an_answer_that_cannot_be_matched_to_its_request_is_not_guessed(
+    world: World,
+) -> None:
+    world.unmatched.add(A)
+
+    result = await world.ask(text="ping", wait_seconds=5)
+    await world.settle()
+
+    assert result.status == "replied" and result.reply_status == "succeeded"
+    assert "answer to" not in (result.reply or "")
+    assert "sessions_history" in (result.reply or "")
+
+
+async def test_a_wake_carries_the_requests_own_answer_whatever_ran_since(world: World) -> None:
+    release = world.hold(A)
+    await world.ask(text="mine", wait_seconds=0)
+    await world.ask(text="theirs", sender=service.Sender(session_key=C), wait_seconds=0)
+    release.set()
+    await world.settle()
+
+    assert [run.message for run in world.turns_on(B)] == ["answer to: mine"]
+    assert [run.message for run in world.turns_on(C)] == ["answer to: theirs"]
+
+
+async def test_a_delivery_that_hangs_does_not_hold_the_asked_sessions_next_turn(
+    world: World,
+) -> None:
+    stuck = asyncio.Event()
+
+    async def task_ceiling(task_id: str) -> None:
+        await stuck.wait()
+
+    world.runtime.task_ceiling = task_ceiling  # type: ignore[method-assign]
+    await world.ask(sender=service.Sender(session_key=B, task_id="t-b"), wait_seconds=0)
+    await world.runtime.send(A, "next")
+    for _ in range(200):
+        if len(world.turns_on(A)) == 2:
+            break
+        await asyncio.sleep(0.005)
+
+    assert len(world.turns_on(A)) == 2
+    assert world.turns_on(B) == []
+    stuck.set()
+    await world.settle()
+    assert len(world.turns_on(B)) == 1
+
+
+async def test_a_delivery_that_takes_too_long_is_left_to_the_worker(world: World) -> None:
+    stuck = asyncio.Event()
+
+    async def task_ceiling(task_id: str) -> None:
+        await stuck.wait()
+
+    world.runtime.task_ceiling = task_ceiling  # type: ignore[method-assign]
+    world.router = replies.ReplyRouter(
+        world.outbox,
+        runtime=world,  # type: ignore[arg-type]
+        sessions=world.manager,
+        read_answer=world._read_answer,
+        deliver_timeout_s=0.02,
+    )
+    await world.ask(sender=service.Sender(session_key=B, task_id="t-b"), wait_seconds=0)
+    for _ in range(200):
+        await world.settle()
+        [row] = (await world.rows())[PENDING]
+        if row["attempts"]:
+            break
+        await asyncio.sleep(0.005)
+
+    assert row["attempts"] == 1 and "not delivered within" in row["last_error"]
+    assert world.turns_on(B) == []
+
+    stuck.set()
+    await world.storage.update_turn_delivery(row["delivery_id"], next_attempt_at=0)
+    assert await OutboxWorker(world.outbox, world.router.deliver).run_once() == 1
+    await world.settle()
+    assert [run.message for run in world.turns_on(B)] == ["answer to: ping"]
+
+
+async def test_a_wake_whose_asking_turn_is_not_on_record_runs_without_tools(world: World) -> None:
+    narrowest = ToolAuthority(allowed_tools=frozenset(), restricted=True)
+    world.router = replies.ReplyRouter(
+        world.outbox,
+        runtime=world,  # type: ignore[arg-type]
+        sessions=world.manager,
+        read_answer=world._read_answer,
+        unknown_ceiling=narrowest,
+    )
+    release = world.hold(A)
+    # "t-gone" is in no ledger: its row was pruned, or it never was a turn.
+    await world.ask(sender=service.Sender(session_key=B, task_id="t-gone"), wait_seconds=0)
+    release.set()
+    await world.settle()
+
+    assert len(world.turns_on(B)) == 1
+    assert world.sent_kwargs["authority"] is narrowest
+
+
+async def test_without_a_narrowest_ceiling_such_a_wake_is_dropped(world: World) -> None:
+    release = world.hold(A)
+    await world.ask(sender=service.Sender(session_key=B, task_id="t-gone"), wait_seconds=0)
+    release.set()
+    await world.settle()
+
+    assert world.turns_on(B) == []
+    rows = await world.rows()
+    assert [row["reason"] for row in rows[DROPPED]] == [replies.REASON_REQUESTER_TURN_UNKNOWN]
+
+
+async def test_a_turn_that_ran_with_no_ceiling_wakes_with_none(world: World) -> None:
+    asker = await world.runtime.send(B, "the asking turn")
+    await world.settle()
+    release = world.hold(A)
+    await world.ask(sender=service.Sender(session_key=B, task_id=asker.task_id), wait_seconds=0)
+    release.set()
+    await world.settle()
+
+    assert len(world.turns_on(B)) == 2
+    assert world.sent_kwargs["authority"] is None
+
+
+async def test_a_request_that_was_queued_keeps_its_reply_when_noting_its_task_fails(
+    world: World,
+) -> None:
+    async def queued(delivery_id: str, request_task_id: str) -> None:
+        raise RuntimeError("database is locked")
+
+    world.router.queued = queued  # type: ignore[method-assign]
+    release = world.hold(A)
+
+    result = await world.ask(wait_seconds=0)
+    assert result.status == "pending" and result.task_id
+    release.set()
+    await world.settle()
+
+    assert [run.message for run in world.turns_on(B)] == ["answer to: ping"]
+    assert not (await world.rows())[DROPPED]
 
 
 async def test_a_failed_turn_is_answered_with_how_it_ended(world: World) -> None:
@@ -549,7 +750,7 @@ async def test_a_subagents_reply_is_never_a_later_turn(world: World) -> None:
 
     # The same run can still take it, and gets what the turn said then, not
     # what the session said since.
-    world.answers[A] = "something later"
+    world.answers.clear()
     reply = await world.router.wait(
         row["delivery_id"],
         request_task_id=result.task_id or "",
@@ -600,7 +801,9 @@ async def test_a_persons_turn_has_its_wake_answer_posted_to_their_chat(world: Wo
     channel = world.with_channel(target)
     release = world.hold(A)
 
-    await world.ask(sender=service.Sender(session_key=B, task_id="t-b"), wait_seconds=0)
+    world.on_record("t-b")
+    person = service.Sender(session_key=B, task_id="t-b", for_person=True)
+    await world.ask(sender=person, wait_seconds=0)
     release.set()
     await world.settle()
 
@@ -613,6 +816,7 @@ async def test_a_persons_turn_has_its_wake_answer_posted_to_their_chat(world: Wo
 async def test_a_turn_a_peer_started_posts_nothing_to_a_chat(world: World) -> None:
     channel = world.with_channel({"channel_name": "telegram", "channel_id": "42"})
     release = world.hold(A)
+    world.on_record("t-b")
     peer_started = service.Sender(session_key=B, task_id="t-b", conversation_id="c1", hop=1)
 
     await world.ask(sender=peer_started, wait_seconds=0)
@@ -623,11 +827,28 @@ async def test_a_turn_a_peer_started_posts_nothing_to_a_chat(world: World) -> No
     assert len(world.turns_on(B)) == 1  # the wake itself still runs
 
 
+async def test_a_turn_the_runtime_started_posts_nothing_to_a_chat(world: World) -> None:
+    # A subagent's announce wake, a cron turn, a heartbeat on a chat session:
+    # depth 0, on a session with a chat, and nobody asked from that chat.
+    channel = world.with_channel({"channel_name": "telegram", "channel_id": "42"})
+    release = world.hold(A)
+
+    world.on_record("t-wake")
+    await world.ask(sender=service.Sender(session_key=B, task_id="t-wake"), wait_seconds=0)
+    release.set()
+    await world.settle()
+
+    assert channel.captured == [] and channel.delivered == []
+    assert len(world.turns_on(B)) == 1
+
+
 async def test_a_console_turn_has_no_chat_to_post_to(world: World) -> None:
     channel = world.with_channel(None)
     release = world.hold(A)
 
-    await world.ask(sender=service.Sender(session_key=B, task_id="t-b"), wait_seconds=0)
+    world.on_record("t-b")
+    person = service.Sender(session_key=B, task_id="t-b", for_person=True)
+    await world.ask(sender=person, wait_seconds=0)
     release.set()
     await world.settle()
 

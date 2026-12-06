@@ -57,6 +57,9 @@ def sender_of(ctx: ToolContext | None) -> Sender | None:
         conversation_id=peer.conversation_id if peer is not None else None,
         hop=peer.hop if peer is not None else 0,
         answers=peer.requester_session_key if peer is not None else None,
+        # Set by the route only for a turn a person started themself; every
+        # turn the runtime derives (wake, cron, subagent) carries neither.
+        for_person=ctx.requester is not None or ctx.operator_origin is not None,
     )
 
 

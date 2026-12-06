@@ -17,6 +17,18 @@ conditional update, so a waiter and the end of the target's turn racing for
 one answer cannot both win, and a restart between the answer and its delivery
 loses nothing: the row is still there for the next boot.
 
+The answer is the one of the request's own turn. It is read by the request's
+idempotency key (the turn's input row carries it), never as "the latest turn
+of the session": the target may have run other senders' turns by the time
+anyone reads. It is written on the row as the turn ends, while the target's
+next turn cannot have started. An answer that cannot be matched to its
+request is not guessed: the sender is told how the turn ended and where to
+read.
+
+Recording happens on the path that ends the target's turn; handing the reply
+over (the wake's ceiling, queueing, a chat post) does not: it runs off that
+path under a time limit, and the outbox worker retries what it leaves.
+
 A sender that is a subagent run takes answers inline only. Its run ends with
 its report to its parent; an answer arriving after that has no turn to go to,
 and its row is dropped when the run ends.
@@ -56,9 +68,18 @@ REASON_REQUESTER_RUN_ENDED = "requester_run_ended"
 REASON_REQUESTER_GONE = "requester_gone"
 REASON_REQUESTER_CLOSED = "requester_closed"
 REASON_REQUESTER_RESET = "requester_reset"
+REASON_REQUESTER_TURN_UNKNOWN = "requester_turn_unknown"
 
-#: Reads the answer the latest turn of a session gave (``""`` when it gave none).
-ReadAnswer = Callable[[str], Awaitable[str]]
+#: Reading a turn's answer as it ends may take this long; past it the answer
+#: is read when it is handed over.
+RECORD_TIMEOUT_S = 10.0
+#: One attempt to hand a staged reply over; the worker retries past it.
+DELIVER_TIMEOUT_S = 30.0
+
+#: Reads the answer the turn a request started gave: ``(target session, the
+#: request's idempotency key)`` to its text, ``""`` when the turn said nothing,
+#: ``None`` when the transcript no longer shows which turn that was.
+ReadAnswer = Callable[[str, str], Awaitable[str | None]]
 #: Queues the wake turn, streaming to the sink it is given; returns the task handle.
 SendWake = Callable[[Any], Awaitable[Any]]
 
@@ -83,7 +104,12 @@ class ReplyRuntime(Protocol):
         self, task_id: str, *, waiter_task_id: str | None, timeout: float | None = None
     ) -> Any: ...
 
-    async def task_ceiling(self, task_id: str) -> Any: ...
+    async def task_ceiling(self, task_id: str) -> Any:
+        """The ceiling the turn ran under (``None``: it had none).
+
+        Raises ``LookupError`` when no such turn is on record.
+        """
+        ...
 
 
 class ReplySessions(Protocol):
@@ -130,9 +156,20 @@ def _status_of(record: Any) -> str:
     return str(getattr(status, "value", status) or "")
 
 
-def reply_text(status: str, answer: str, *, reason: str | None = None) -> tuple[str, bool]:
+def request_key_of(delivery_id: str) -> str:
+    """The idempotency key of the request the outbox row *delivery_id* stands for."""
+    return delivery_id[len(KIND) + 1 :]
+
+
+def reply_text(status: str, answer: str | None, *, reason: str | None = None) -> tuple[str, bool]:
     """What the sender reads, and whether the answer was cut."""
     if status == "succeeded":
+        if answer is None:
+            return (
+                "[The session finished the request, but its answer can no longer be told"
+                " apart from its other turns. Read it with sessions_history.]",
+                False,
+            )
         if not answer.strip():
             return "(The session finished the request without a text answer.)", False
         if len(answer) > REPLY_MAX_CHARS:
@@ -158,7 +195,12 @@ class ReplyRouter:
         sessions: ReplySessions,
         read_answer: ReadAnswer,
         origin_channel: OriginChannel | None = None,
+        unknown_ceiling: Any = None,
+        record_timeout_s: float = RECORD_TIMEOUT_S,
+        deliver_timeout_s: float = DELIVER_TIMEOUT_S,
     ) -> None:
+        """*unknown_ceiling* is the authority of a wake whose asking turn is on no
+        record (the narrowest there is); without one such a wake is dropped."""
         if outbox.kind != KIND:
             raise ValueError(f"the reply router needs the {KIND!r} outbox")
         self._outbox = outbox
@@ -166,6 +208,9 @@ class ReplyRouter:
         self._sessions = sessions
         self._read_answer = read_answer
         self._origin_channel = origin_channel
+        self._unknown_ceiling = unknown_ceiling
+        self._record_timeout_s = record_timeout_s
+        self._deliver_timeout_s = deliver_timeout_s
         #: Deliveries a turn is waiting on inline right now, with how many waits.
         self._inline: dict[str, int] = {}
         #: Who waits inline on whom: waiting session -> target session -> waits.
@@ -321,8 +366,8 @@ class ReplyRouter:
                 ended = None
             if ended is not None and _status_of(ended) in TERMINAL_STATUSES:
                 # Taken while this wait is still listed: the end of the turn
-                # leaves the answer to a listed waiter, so nothing else stages
-                # it between the turn's end and this claim.
+                # only records the answer for a listed waiter, so nothing
+                # stages it between the turn's end and this claim.
                 row = await self._outbox.get(delivery_id)
                 kept = (row or {}).get("payload") or {}
                 claimed = await self._outbox.claim(delivery_id)
@@ -337,14 +382,17 @@ class ReplyRouter:
             return None
         status = _status_of(ended)
         if isinstance(kept.get("reply"), str):
-            # Written when the turn ended and nobody was waiting: the session
-            # may have answered other messages since.
+            # Written as the turn ended.
             return Reply(
                 status=str(kept.get("status") or status),
                 text=kept["reply"],
                 truncated=bool(kept.get("truncated")),
             )
-        text, truncated = await self._text_for(target_session_key, status, _reason_of(ended))
+        # This wait was woken before the turn's end was recorded: read the
+        # request's own turn (by its key, whatever the session ran since).
+        text, truncated = await self._text_for(
+            target_session_key, request_key_of(delivery_id), status, _reason_of(ended)
+        )
         return Reply(status=status, text=text, truncated=truncated)
 
     async def find_awaiting(
@@ -375,7 +423,13 @@ class ReplyRouter:
         request = envelope_mod.from_provenance(provenance)
         delivery_id = delivery_id_of(request) if request is not None else None
         if delivery_id is not None:
-            await self._settle(delivery_id, task_id=task_id, status=status, reason=reason)
+            await self._settle(
+                delivery_id,
+                task_id=task_id,
+                status=status,
+                reason=reason,
+                read_within=self._record_timeout_s,
+            )
 
     async def _drop_replies_to(self, session_key: str, task_id: str) -> None:
         for row in await self._outbox.awaiting(dest_session_key=session_key):
@@ -401,26 +455,52 @@ class ReplyRouter:
             )
 
     async def _settle(
-        self, delivery_id: str, *, task_id: str, status: str, reason: str | None
+        self,
+        delivery_id: str,
+        *,
+        task_id: str,
+        status: str,
+        reason: str | None,
+        read_within: float | None = None,
     ) -> None:
-        if self._inline.get(delivery_id):
-            return  # a waiter is on it and takes the answer itself
+        """The request's turn ended: write its answer on the row, then leave it
+        to the sender's wait or stage it as a wake.
+
+        Called on the path that ends the target's turn (*read_within* bounds
+        the read there), after a wait ran out, and at boot. Only the record is
+        made here; the hand-over runs off this call's path.
+        """
         row = await self._outbox.get(delivery_id)
         if row is None or row.get("state") != AWAITING:
             return
         payload = dict(row.get("payload") or {})
-        text, truncated = await self._text_for(row["source_session_key"], status, reason)
-        payload.update(
-            {
-                "request_task_id": task_id,
-                "status": status,
-                "reply": text,
-                "truncated": truncated,
-            }
-        )
-        if payload.get("inline_only"):
-            # Only its sender's own wait may take it: keep the answer on the
-            # row for that wait (``sessions_yield(task_id=...)``).
+        if not isinstance(payload.get("reply"), str):
+            # Not yet recorded (an earlier call may have: a wait that ran out
+            # after the turn's end settles the same row again).
+            try:
+                text, truncated = await asyncio.wait_for(
+                    self._text_for(
+                        row["source_session_key"], request_key_of(delivery_id), status, reason
+                    ),
+                    read_within,
+                )
+            except TimeoutError:
+                # Read off this path instead: by the request's key the answer
+                # is the same one later.
+                log.warning("peer_reply.record_timed_out", delivery_id=delivery_id)
+                self._in_background(self._settle_if_ended(delivery_id))
+                return
+            payload.update(
+                {
+                    "request_task_id": task_id,
+                    "status": status,
+                    "reply": text,
+                    "truncated": truncated,
+                }
+            )
+        if self._inline.get(delivery_id) or payload.get("inline_only"):
+            # A waiter is on it, or only its sender's own wait may take it
+            # (``sessions_yield(task_id=...)``): the answer stays on the row.
             await self._outbox.annotate(delivery_id, payload)
             return
         staged = Delivery(
@@ -434,21 +514,28 @@ class ReplyRouter:
         )
         if not await self._outbox.stage(staged):
             return
-        report = self._outbox.reporter(delivery_id)
+        self._in_background(self._hand_over({**row, "payload": payload}))
+
+    async def _hand_over(self, row: dict[str, Any]) -> None:
+        """One bounded attempt to deliver a reply just staged; the worker has the rest."""
+        report = self._outbox.reporter(row["delivery_id"])
         try:
-            await self.deliver({**row, "payload": payload}, report)
+            await asyncio.wait_for(self.deliver(row, report), self._deliver_timeout_s)
+        except TimeoutError:
+            await report(TimeoutError(f"not delivered within {self._deliver_timeout_s:g}s"))
         except Exception as exc:  # noqa: BLE001 - recorded; the worker retries
             await report(exc)
 
     async def _text_for(
-        self, target_session_key: str, status: str, reason: str | None
+        self, target_session_key: str, request_key: str, status: str, reason: str | None
     ) -> tuple[str, bool]:
-        answer = ""
+        answer: str | None = ""
         if status == "succeeded":
             try:
-                answer = await self._read_answer(target_session_key)
-            except Exception:  # noqa: BLE001 - an unreadable answer is an empty one
+                answer = await self._read_answer(target_session_key, request_key)
+            except Exception:  # noqa: BLE001 - an unreadable answer is not guessed
                 log.warning("peer_reply.read_answer_failed", exc_info=True)
+                answer = None
         return reply_text(status, answer, reason=reason)
 
     # ── delivering a wake ────────────────────────────────────────────────────
@@ -484,7 +571,17 @@ class ReplyRouter:
         # The wake runs with what the asking turn was allowed, whatever the
         # session's own route would grant. A ledger error propagates: the
         # delivery is retried rather than sent without the ceiling it owes.
-        authority = await self._runtime.task_ceiling(dest_task_id) if dest_task_id else None
+        # A turn that is on no record (its ledger row pruned) is not a turn
+        # without a ceiling: its wake gets the narrowest one, or is dropped.
+        authority = None
+        if dest_task_id:
+            try:
+                authority = await self._runtime.task_ceiling(dest_task_id)
+            except LookupError:
+                if self._unknown_ceiling is None:
+                    await self._outbox.drop(delivery_id, reason=REASON_REQUESTER_TURN_UNKNOWN)
+                    return
+                authority = self._unknown_ceiling
         text = str(payload.get("reply") or "")
 
         async def send(sink: Any = None) -> Any:
@@ -524,7 +621,8 @@ class ReplyRouter:
 
         A reply only a waiting turn could take has no waiter left. A request
         whose turn already ended (abandoned by the restart, or ended just
-        before it) is answered with how it ended. One never queued is dropped.
+        before it) is answered with what its own turn said, or with how it
+        ended. One never queued is dropped.
         """
         for row in await self._outbox.awaiting(limit=1000):
             delivery_id = row["delivery_id"]
