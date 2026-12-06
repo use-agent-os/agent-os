@@ -108,6 +108,69 @@ def forget_superseded(attempt_id: str) -> None:
     _SUPERSEDED.discard(attempt_id)
 
 
+# -- Completions held while a retry starts ----------------------------------
+#
+# Between the retry's claim (the previous attempt is marked superseded) and
+# its spawn's outcome, a completion of the previous attempt is neither stale
+# nor current: the spawn may still fail and make that attempt current again.
+# Such a completion is held (:func:`hold_completion`). A retry that starts
+# drops it (:func:`retry_started`); one whose spawn fails hands it back for
+# delivery (:func:`retry_released`), after the attempt is current again.
+# Each step runs without an ``await`` in between, so a completion that lands
+# at the same moment as the outcome is either held and handed back, or sees
+# the outcome and is delivered (released) or ignored (started) on the spot.
+# The hold is in this process only: a restart before the outcome loses it
+# (the spawn that would decide it is gone with the process).
+
+HELD = "held"
+RELEASED = "released"
+STARTED = "started"
+
+_PENDING_RETRIES: dict[str, list[Any]] = {}
+_RETRY_OUTCOMES: dict[str, str] = {}
+_OUTCOMES_MAX = 4096
+
+
+def retry_pending(attempt_id: str) -> None:
+    """A retry of *attempt_id* was claimed; its spawn has not ended yet."""
+    if attempt_id:
+        _PENDING_RETRIES.setdefault(attempt_id, [])
+        _RETRY_OUTCOMES.pop(attempt_id, None)
+
+
+def _resolve(attempt_id: str, outcome: str) -> list[Any]:
+    held = _PENDING_RETRIES.pop(attempt_id, [])
+    if attempt_id:
+        if len(_RETRY_OUTCOMES) >= _OUTCOMES_MAX:
+            _RETRY_OUTCOMES.clear()
+        _RETRY_OUTCOMES[attempt_id] = outcome
+    return held
+
+
+def retry_released(attempt_id: str) -> list[Any]:
+    """The retry of *attempt_id* did not start: the completions held for it."""
+    return _resolve(attempt_id, RELEASED)
+
+
+def retry_started(attempt_id: str) -> list[Any]:
+    """The retry of *attempt_id* started: the completions held for it, to drop."""
+    return _resolve(attempt_id, STARTED)
+
+
+def hold_completion(attempt_id: str, held: Any) -> str | None:
+    """Hold *held* while a retry of *attempt_id* is starting.
+
+    Returns :data:`HELD` when it was held, :data:`RELEASED` / :data:`STARTED`
+    when that retry's outcome is already known, and ``None`` when no retry
+    of *attempt_id* was claimed in this process.
+    """
+    pending = _PENDING_RETRIES.get(attempt_id)
+    if pending is not None:
+        pending.append(held)
+        return HELD
+    return _RETRY_OUTCOMES.get(attempt_id)
+
+
 async def retried_by(storage: Any, session_key: str, spawned_by: Any) -> str | None:
     """The session that retries the child *session_key*, read from the retry's row.
 

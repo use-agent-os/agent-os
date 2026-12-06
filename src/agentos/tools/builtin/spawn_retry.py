@@ -3,7 +3,9 @@
 A retry starts a new child session for the same work, in the previous
 attempt's managed worktree when it had one (an ACP harness), and marks the
 previous attempt superseded, so a late completion from it is ignored
-(``session.attempts.stale_attempt``). Once the retry has started, the previous
+(``session.attempts.stale_attempt``); one that arrives while the retry is
+still starting is held until its spawn's outcome, and reported when the
+spawn fails (``attempts.hold_completion``). Once the retry has started, the previous
 attempt's session is closed (``lifecycle``), so no message restarts it; a
 retry whose spawn fails leaves it open and current. Only the parent session
 that spawned the child may retry it, from a turn of the same requester (a
@@ -191,8 +193,16 @@ async def claim_retry(
         # A child spawned before attempts were recorded gets its record now.
         previous_record = dict(record) if record is not None else attempts.first_attempt()
         previous_record["superseded_by"] = attempt["id"]
-        attempts.note_superseded(str(previous_record["id"]))
-        await write_attempt(mgr, previous_key, previous_record)
+        previous_id = str(previous_record["id"])
+        attempts.note_superseded(previous_id)
+        # Until the spawn's outcome, a completion of the previous attempt is held.
+        attempts.retry_pending(previous_id)
+        try:
+            await write_attempt(mgr, previous_key, previous_record)
+        except BaseException:
+            attempts.forget_superseded(previous_id)
+            _deliver_held(attempts.retry_released(previous_id), previous_key)
+            raise
     worktree = origin.get("worktree") if previous_runtime == "acp" else None
     log.info(
         "subagent.retry.claimed",
@@ -244,8 +254,37 @@ async def release_retry(mgr: Any, plan: RetryPlan) -> None:
                 left = None
     except Exception:  # noqa: BLE001 - the spawn's own error is what the caller sees
         log.warning("subagent.retry.release_failed", previous=plan.previous_key, exc_info=True)
+    # The previous attempt is current again: what it reported meanwhile is delivered.
+    _deliver_held(
+        attempts.retry_released(str(plan.previous_record.get("id") or "")), plan.previous_key
+    )
     if left is not None:
         await _stop_attempt(mgr, left, event="subagent.retry.stopped_released")
+
+
+#: Deliveries of held completions still running (a strong reference each).
+_deliveries: set[asyncio.Task[None]] = set()
+
+
+def _deliver_held(held: list[Any], previous_key: str) -> None:
+    """Deliver the completions held while a retry of *previous_key* was starting.
+
+    Each goes through the completion announce as if it arrived now, so its
+    report to the parent is claimed once like any other. It runs on its own,
+    as a child's report does, not inside the parent's failed tool call.
+    """
+    for item in held:
+        log.info("subagent.retry.held_completion_delivered", previous=previous_key)
+        task = asyncio.get_running_loop().create_task(_run_held(item.deliver, previous_key))
+        _deliveries.add(task)
+        task.add_done_callback(_deliveries.discard)
+
+
+async def _run_held(step: Any, previous_key: str) -> None:
+    try:
+        await step()
+    except Exception:  # noqa: BLE001 - logged; nothing else waits on it
+        log.warning("subagent.retry.held_completion_failed", previous=previous_key, exc_info=True)
 
 
 async def _stop_attempt(mgr: Any, session_key: str, *, event: str) -> None:
@@ -308,6 +347,10 @@ async def _close_attempt(mgr: Any, plan: RetryPlan) -> None:
 
 async def finish_retry(mgr: Any, plan: RetryPlan, new_session_key: str) -> None:
     """The new attempt runs: name it on the previous one, stop and close that one."""
+    for item in attempts.retry_started(str(plan.previous_record.get("id") or "")):
+        # The retry runs: a completion of the previous attempt held meanwhile is stale.
+        log.info("subagent.retry.held_completion_dropped", previous=plan.previous_key)
+        await _run_held(item.drop, plan.previous_key)
     previous_record = dict(plan.previous_record)
     previous_record["superseded_by_session"] = new_session_key
     try:

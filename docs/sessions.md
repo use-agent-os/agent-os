@@ -390,6 +390,12 @@ session:
   Only the newest attempt reports to the parent: a completion that still
   arrives from a replaced attempt (its stop, or a late result) is logged as
   `subagent_announce.stale_attempt_ignored` and goes nowhere.
+  A completion of the previous attempt that arrives while the retry is
+  still starting is held: dropped once the retry has started, and reported
+  to the parent once (like any report) when the retry's spawn fails and the
+  previous attempt is current again. The hold lives in the gateway process:
+  a restart before the retry's spawn ended loses it, and that attempt's
+  result is not reported.
 - Each spawn records an attempt id; completions carry `attempt_id`, `attempt`
   (1 for a first spawn) and, for a retry, `retry_of`.
 - Only the session that spawned the child may retry it, only from a turn of

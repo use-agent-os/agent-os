@@ -324,6 +324,98 @@ async def test_a_retry_that_fails_after_its_child_started_leaves_one_live_attemp
     assert [r["child_session_key"] for r in await rig.completions()] == [first_key]
 
 
+async def _settled() -> None:
+    from agentos.tools.builtin import spawn_retry
+
+    while getattr(spawn_retry, "_deliveries", None):
+        await asyncio.gather(*spawn_retry._deliveries)
+
+
+async def test_an_attempt_that_ends_while_its_failing_retry_starts_still_reports(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first_key = (await rig.spawn(task="t"))["session_key"]
+    await _until(lambda: first_key in rig.workers.started, "A to start")
+
+    async def _a_ends_then_broken(*_args: Any, **_kwargs: Any) -> Any:
+        # A finishes while the retry's harness is still starting; then the spawn fails.
+        rig.workers.gate(first_key).set()
+        await _until(lambda: any(e.child_session_key == first_key for e in rig.reported), "A")
+        assert await rig.completions() == []  # held, not dropped
+        raise ToolError("harness unavailable")
+
+    monkeypatch.setattr(rig.runtime, "enqueue", _a_ends_then_broken)
+    with pytest.raises(ToolError, match="harness unavailable"):
+        await rig.spawn(retry_of=first_key)
+
+    await _settled()
+    reports = await rig.completions()
+    assert [r["child_session_key"] for r in reports] == [first_key]
+    assert reports[0]["status"] == "succeeded" and reports[0]["attempt"] == 1
+    assert not attempts.stale_attempt((await rig.manager.get_session(first_key)).origin, None)
+    # Delivered once: announcing the same end again is refused by the report claim.
+    (event,) = [e for e in rig.reported if e.child_session_key == first_key]
+    await rig._announce(event)
+    assert len(await rig.completions()) == 1
+
+
+async def test_an_end_read_before_a_failed_retry_released_still_reports(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first_key = (await rig.spawn(task="t"))["session_key"]
+    await _until(lambda: first_key in rig.workers.started, "A to start")
+    read_stale, resume = asyncio.Event(), asyncio.Event()
+    read_row = subagent_announce._read_child_row
+
+    async def _paused_read(key: str, **kwargs: Any) -> Any:
+        row = await read_row(key, **kwargs)
+        if key == first_key and not read_stale.is_set():
+            # A's end has read its row as superseded; the release lands now.
+            read_stale.set()
+            await resume.wait()
+        return row
+
+    monkeypatch.setattr(subagent_announce, "_read_child_row", _paused_read)
+
+    async def _a_ends_then_broken(*_args: Any, **_kwargs: Any) -> Any:
+        rig.workers.gate(first_key).set()
+        await read_stale.wait()
+        raise ToolError("harness unavailable")
+
+    monkeypatch.setattr(rig.runtime, "enqueue", _a_ends_then_broken)
+    with pytest.raises(ToolError, match="harness unavailable"):
+        await rig.spawn(retry_of=first_key)
+    resume.set()
+
+    await _until(lambda: any(e.child_session_key == first_key for e in rig.reported), "A's end")
+    await _settled()
+    assert [r["child_session_key"] for r in await rig.completions()] == [first_key]
+
+
+async def test_an_end_held_while_the_retry_starts_is_dropped_once_it_started(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first_key = (await rig.spawn(task="t"))["session_key"]
+    await _until(lambda: first_key in rig.workers.started, "A to start")
+    enqueue = rig.runtime.enqueue
+
+    async def _a_ends_then_started(*args: Any, **kwargs: Any) -> Any:
+        rig.workers.gate(first_key).set()
+        await _until(lambda: any(e.child_session_key == first_key for e in rig.reported), "A")
+        return await enqueue(*args, **kwargs)
+
+    monkeypatch.setattr(rig.runtime, "enqueue", _a_ends_then_started)
+    second_key = (await rig.spawn(retry_of=first_key))["session_key"]
+    monkeypatch.setattr(rig.runtime, "enqueue", enqueue)
+
+    await _settled()
+    assert await rig.completions() == []
+    assert str((await rig.manager.get_session(first_key)).status) != "running"
+    rig.workers.gate(second_key).set()
+    await _until(lambda: any(e.child_session_key == second_key for e in rig.reported), "B's end")
+    assert [r["child_session_key"] for r in await rig.completions()] == [second_key]
+
+
 async def test_a_started_retry_closes_the_replaced_attempt_to_messages(rig: _Rig) -> None:
     from agentos.session_messaging import queue_modes, service
     from agentos.session_messaging.errors import SessionNotOpenError

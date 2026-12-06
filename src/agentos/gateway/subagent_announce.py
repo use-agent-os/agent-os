@@ -189,12 +189,21 @@ async def announce_subagent_completion(
     parent = None
     parent_task_id = event.parent_task_id
     wake: _ParentWake | None = None
-    if session_manager is not None and await _from_stale_attempt(
-        event, session_manager=session_manager
-    ):
-        # A retry replaced this child (``sessions_spawn(retry_of=...)``): only
-        # the new attempt reports to the parent.
-        return
+    if session_manager is not None:
+
+        async def _again() -> None:
+            await announce_subagent_completion(
+                event,
+                session_manager=session_manager,
+                event_emitter=event_emitter,
+                channel_manager=channel_manager,
+                task_runtime=task_runtime,
+            )
+
+        if await _from_stale_attempt(event, session_manager=session_manager, again=_again):
+            # A retry replaced this child (``sessions_spawn(retry_of=...)``):
+            # only the new attempt reports to the parent.
+            return
     if session_manager is not None and await _is_superseded_acp_turn(
         event, session_manager=session_manager
     ):
@@ -1048,16 +1057,55 @@ async def reconcile_awaiting_wakes(
     return woken
 
 
-async def _from_stale_attempt(event: SubagentCompletionEvent, *, session_manager: Any) -> bool:
+@dataclass(frozen=True)
+class _HeldCompletion:
+    """A completion held while a retry of its attempt starts (``attempts.hold_completion``)."""
+
+    #: Announce it again: the retry did not start, its attempt is current.
+    deliver: Callable[[], Awaitable[None]]
+    #: The retry started: it is stale after all.
+    drop: Callable[[], Awaitable[None]]
+
+
+async def _from_stale_attempt(
+    event: SubagentCompletionEvent,
+    *,
+    session_manager: Any,
+    again: Callable[[], Awaitable[None]] | None = None,
+) -> bool:
     """Whether *event* ends a run of an attempt a retry superseded.
 
     Logged and ignored: the child's own row is still finished (it is over),
     but nothing reaches its parent -- no transcript entry, event, chat
-    notice or wake.
+    notice or wake. While that retry is still starting, the completion is
+    held instead (*again* announces it once the retry's spawn failed), and
+    one that sees the spawn already failed is not stale.
     """
     row = await _read_child_row(event.child_session_key, session_manager=session_manager)
     origin = _origin_from_session(row) if row is not None else None
     record = attempts.attempt_of(origin) or {}
+    attempt_id = str(record.get("id") or "")
+    if (
+        again is not None
+        and attempt_id
+        and (not event.attempt_id or event.attempt_id == attempt_id)
+        and attempts.stale_attempt(origin, event.attempt_id)
+    ):
+
+        async def _drop() -> None:
+            await _ignore_stale(event, record, session_manager=session_manager)
+
+        decision = attempts.hold_completion(attempt_id, _HeldCompletion(again, _drop))
+        if decision == attempts.HELD:
+            log.info(
+                "subagent_announce.held_for_retry",
+                child_session_key=event.child_session_key,
+                task_id=event.task_id,
+                attempt_id=attempt_id,
+            )
+            return True
+        if decision == attempts.RELEASED:
+            return False  # the retry did not start: this attempt is current again
     if not attempts.stale_attempt(origin, event.attempt_id):
         if row is None:
             return False
@@ -1071,6 +1119,19 @@ async def _from_stale_attempt(event: SubagentCompletionEvent, *, session_manager
         # The mark was lost (a whole-row write, a restart): the retry's row says it.
         if record:
             attempts.note_superseded(str(record["id"]))
+    await _ignore_stale(event, record, session_manager=session_manager, row=row)
+    return True
+
+
+async def _ignore_stale(
+    event: SubagentCompletionEvent,
+    record: dict[str, Any],
+    *,
+    session_manager: Any,
+    row: Any = None,
+) -> None:
+    if row is None:
+        row = await _read_child_row(event.child_session_key, session_manager=session_manager)
     log.info(
         "subagent_announce.stale_attempt_ignored",
         child_session_key=event.child_session_key,
@@ -1083,7 +1144,6 @@ async def _from_stale_attempt(event: SubagentCompletionEvent, *, session_manager
     )
     if row is not None and _session_status(row) not in _TERMINAL_SESSION_STATUSES:
         await _mark_child_terminal(event, session_manager=session_manager)
-    return True
 
 
 async def _is_superseded_acp_turn(
