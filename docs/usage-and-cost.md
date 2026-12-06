@@ -254,7 +254,9 @@ A cron job uses a subscription when its agent's model is on `claude_cli` /
 `codex_cli`, or when its harness grant (`--acp`) names `claude` or `codex`.
 If a fresh reading of one of those windows is at or over `quota_defer_pct`
 when the job is due, the run is held back until the window resets (at most 7
-days and 1 hour). The run history shows a run with status `deferred` and the
+days and 1 hour). That covers a run missed while the gateway was down and run
+at start, and the new run a `replace` / `allow` job starts while its previous
+one is still going (the running one is left alone). The run history shows a run with status `deferred` and the
 summary `deferred: quota (<harness> <window> window at <n>% used)`. The
 gateway log gets a `quota_deferred` line, and `agentos cron list` shows the
 new next run time. A stale reading, or no reading, never holds a run back.

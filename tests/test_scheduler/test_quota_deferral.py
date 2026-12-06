@@ -129,3 +129,89 @@ async def test_a_job_runs_normally_without_a_fresh_reading_over_the_threshold(
         assert ran == [job_id]
         (run,) = await store.list_executions(job_id)
         assert run_status(run) == "ok"
+
+
+class _Hold:
+    def __init__(self, until: float) -> None:
+        self.until = until
+
+    def reason(self) -> str:
+        return "deferred: quota (claude 5h window at 99% used)"
+
+
+@pytest.mark.asyncio
+async def test_a_missed_job_run_at_startup_waits_for_its_reset_too() -> None:
+    """With no startup delay a missed agent job runs at start: through the gate."""
+    ran: list[str] = []
+
+    async def handler(job) -> str:
+        ran.append(job.id)
+        return "ok"
+
+    reset = datetime.now(UTC).timestamp() + 3600
+
+    async def gate(_job):
+        return _Hold(reset)
+
+    async with JobStore(":memory:") as store:
+        job_id = await _due_job(store)
+        timer = SchedulerTimer(
+            store=store, handlers={"agent_run": handler}, startup_agent_delay_seconds=0
+        )
+        timer.set_quota_gate(gate)
+        await timer.startup_catchup()
+        await asyncio.gather(*list(timer._catchup_tasks), return_exceptions=True)
+        assert ran == []
+        (run,) = await store.list_executions(job_id)
+        assert run_status(run) == "deferred"
+        job = await store.get(job_id)
+        assert job is not None and job.next_run_at is not None
+        assert abs(job.next_run_at.timestamp() - reset) < 1
+
+
+@pytest.mark.asyncio
+async def test_a_replace_job_does_not_take_over_on_a_used_up_window() -> None:
+    """An overlap takeover (``replace`` / ``allow``) is a new run: through the gate.
+    The running run is left alone, and the held slot is recorded once."""
+    from agentos.scheduler.types import ConcurrencyPolicy, JobStatus
+
+    release = asyncio.Event()
+    started: list[int] = []
+
+    async def handler(_job) -> str:
+        started.append(len(started) + 1)
+        await release.wait()
+        return "ok"
+
+    hold: list[_Hold] = []
+
+    async def gate(_job):
+        return hold[0] if hold else None
+
+    async with JobStore(":memory:") as store:
+        job_id = await _due_job(store, concurrency=ConcurrencyPolicy.REPLACE)
+        timer = SchedulerTimer(store=store, handlers={"agent_run": handler})
+        timer.set_quota_gate(gate)
+        try:
+            await timer._tick()
+            for _ in range(5):
+                await asyncio.sleep(0)
+            assert started == [1]
+            hold.append(_Hold(datetime.now(UTC).timestamp() + 7200))
+            job = await store.get(job_id)
+            assert job is not None
+            # The next slot of the running job is due.
+            later = datetime.now(UTC) + timedelta(seconds=3700)
+            await timer._handle_overlaps(later, free_slots=1)
+            await timer._handle_overlaps(later, free_slots=1)
+            for _ in range(5):
+                await asyncio.sleep(0)
+            assert started == [1]
+            job = await store.get(job_id)
+            assert job is not None and job.status == JobStatus.RUNNING
+            runs = await store.list_executions(job_id)
+            assert [run_status(r) for r in runs] == ["deferred"]
+        finally:
+            release.set()
+            await asyncio.gather(*list(timer._running.values()), return_exceptions=True)
+            await timer.stop()
