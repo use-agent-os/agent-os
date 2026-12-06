@@ -561,3 +561,47 @@ async def test_max_exchange_messages_bounds_what_peers_send_each_other(
     with pytest.raises(SafeToolError, match="2 messages"):
         await _send(_in_it(first, 2), session_key=second, message="three")
     assert "three" not in gateway.messages_on(second)
+
+
+async def test_control_pairs_without_the_pair_keeps_peers_from_driving_each_other(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``pairs`` alone opens nothing: the operator has to name the two agents."""
+    first, second = await _team(gateway)
+    monkeypatch.setattr(sessions_tool, "_gateway_config", _pairs(["main", "other"]))
+    work = await gateway.running_on(_run_of(second))
+
+    for mode in ("steer", "preempt"):
+        out = await _send(_member(first), session_key=second, mode=mode, message=f"{mode} it")
+        assert (out["mode"], out["mode_reason"]) == ("followup", "control_not_allowed"), mode
+    with pytest.raises(SafeToolError, match="Cannot stop"):
+        await _cancel(_member(first), session_key=second)
+
+    await gateway.checked()
+    assert gateway.took == [None]
+    assert gateway.runtime.is_task_active(work.task_id)
+
+
+async def test_a_named_pair_lets_a_peer_steer_but_stopping_still_needs_standing(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pair gives control. Stopping a turn asks for more: having spawned
+    the session, or running under the very ceiling its turn runs under. A peer
+    under another ceiling has neither."""
+    from agentos.tools.authority import ToolAuthority
+
+    first, second = await _team(gateway)
+    monkeypatch.setattr(sessions_tool, "_gateway_config", _pairs(["main", "main"]))
+    work = await gateway.running_on(_run_of(second))
+    other = ToolAuthority(
+        caller_kind="subagent", restricted=True, allowed_tools=frozenset({"read_file"})
+    )
+    member = _member(first, authority_ceiling=other)
+
+    out = await _send(member, session_key=second, mode="preempt", message="mine first")
+    assert (out["mode"], out["mode_reason"]) == ("followup", "no_standing"), out
+    with pytest.raises(SafeToolError, match="Cannot stop"):
+        await _cancel(member, session_key=second)
+
+    await gateway.checked()
+    assert gateway.runtime.is_task_active(work.task_id)

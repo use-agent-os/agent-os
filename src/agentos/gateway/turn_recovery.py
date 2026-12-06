@@ -61,8 +61,13 @@ from agentos.gateway.task_runtime import (
 from agentos.gateway.turn_recovery_route import envelope_from_task
 from agentos.session.keys import canonicalize_session_key
 from agentos.session.models import AgentTaskStatus
+from agentos.session_messaging import envelope as peer_envelope
 
 log = structlog.get_logger(__name__)
+
+#: Route metadata key of a peer message queued again after a restart
+#: (``agentos.gateway.peer_requeue.REQUEUE_KEY``).
+PEER_REQUEUE_KEY: Final = "peer_requeue"
 
 #: Terminal reasons of a turn the gateway stopped under (not a user cancel).
 RECOVERABLE_TERMINAL_REASONS: Final = (
@@ -344,6 +349,28 @@ def _joined_another_turn(record: Any) -> bool:
     return getattr(record, "terminal_reason", None) == STEERED_TERMINAL_REASON
 
 
+def _from_another_session(record: Any) -> bool:
+    """Whether a message from another session started (or was to start) *record*."""
+    return peer_envelope.from_provenance(_details(record).get("input_provenance")) is not None
+
+
+def _queued_peer_message(record: Any) -> bool:
+    """A peer message that has not run: left by the restart, queued since, or its replacement.
+
+    Also one queued by this process before the scan looked (a reply's wake):
+    it waits behind the turn, it is not newer work than it.
+    """
+    if not _from_another_session(record):
+        return False
+    metadata = _details(record).get("metadata")
+    requeued = isinstance(metadata, dict) and isinstance(metadata.get(PEER_REQUEUE_KEY), dict)
+    return requeued or (
+        _status_value(record.status)
+        in (AgentTaskStatus.ABANDONED.value, AgentTaskStatus.QUEUED.value)
+        and not getattr(record, "started_at", None)
+    )
+
+
 def _is_cron_session(session_key: str) -> bool:
     return session_key.startswith("cron:") or ":cron:" in session_key
 
@@ -524,6 +551,24 @@ class TurnRecovery:
         recovery = self._by_session.get(canonicalize_session_key(session_key))
         return recovery is not None and not recovery.held_wakes_failed
 
+    async def wait_settled(self, session_key: str) -> None:
+        """Wait until the resume of *session_key*'s interrupted turn is over (never raises).
+
+        Returns at once when there is none. For work that was queued behind
+        the interrupted turn and must not run ahead of its resume.
+        """
+        recovery = self._by_session.get(canonicalize_session_key(session_key))
+        runner = recovery.runner if recovery is not None else None
+        if runner is None:
+            return
+        try:
+            await asyncio.shield(runner)
+        except asyncio.CancelledError:
+            if not runner.cancelled():
+                raise  # the caller is being cancelled, not the resume
+        except Exception:  # noqa: BLE001 - a failed resume is over too
+            return
+
     async def wait_scanned(self) -> None:
         """Wait for the boot scan to finish (never raises)."""
 
@@ -552,6 +597,10 @@ class TurnRecovery:
         )
         newest_by_session: dict[str, Any] = {}
         for record in candidates:
+            if _from_another_session(record):
+                # Not a person's turn. One still queued is queued again
+                # (``peer_requeue``); one that had started is not run twice.
+                continue
             newest_by_session.setdefault(record.session_key, record)
         resume_enabled = self._auto_resume and not self._safe_mode_active()
         for session_key, record in newest_by_session.items():
@@ -666,6 +715,11 @@ class TurnRecovery:
         for task in reversed(newest):
             if _joined_another_turn(task):
                 continue
+            if task.task_id != record.task_id and _queued_peer_message(task):
+                # A message another session queued behind the turn (or the
+                # task that replaced it after the restart): it waited for
+                # this turn and does not supersede it.
+                continue
             return bool(task.task_id == record.task_id)
         return True
 
@@ -692,6 +746,9 @@ class TurnRecovery:
             and isinstance(_details(task).get(DEFERRED_USER_TEXT_KEY), str)
             and _details(task)[DEFERRED_USER_TEXT_KEY]
             and not _details(task).get("persisted_user_message_id")
+            # Another session's steering message is not the person's: written
+            # here it would lose its envelope. It is queued again instead.
+            and not _from_another_session(task)
         ]
         if not untaken:
             return 0
@@ -760,6 +817,10 @@ class TurnRecovery:
 
     async def _eligible(self, origin: Any) -> bool:
         if str(origin.source_kind) not in _USER_FACING_SOURCES:
+            return False
+        if _from_another_session(origin):
+            # It ran on the session's console or chat route, but nobody there
+            # asked for it.
             return False
         if str(origin.run_kind) in _EXCLUDED_RUN_KINDS:
             return False
@@ -831,6 +892,11 @@ class TurnRecovery:
             envelope.runtime_state.channel_admission = admission
             envelope.runtime_state.channel_admission_validator = validator
         return envelope, ""
+
+    def revalidate_admission(self, grant: dict[str, Any]) -> tuple[Any, Any]:
+        """The admission and validator of a recorded pairing *grant*; ``(None, None)``
+        once it no longer stands. Also for a message queued again after a restart."""
+        return self._revalidate_admission(grant)
 
     def _revalidate_admission(self, grant: dict[str, Any]) -> tuple[Any, Any]:
         from agentos.channel_pairing import ChannelAdmission

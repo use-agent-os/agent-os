@@ -41,7 +41,7 @@ reached are passed in.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -70,6 +70,8 @@ REASON_REQUESTER_CLOSED = "requester_closed"
 REASON_REQUESTER_RESET = "requester_reset"
 REASON_REQUESTER_TURN_UNKNOWN = "requester_turn_unknown"
 REASON_WITHDRAWN_BY_SENDER = "withdrawn_by_sender"
+#: In the answer to a request whose task is on no record any more.
+REASON_TASK_RECORD_GONE = "no record of its turn is left, so its outcome is not known"
 
 #: Reading a turn's answer as it ends may take this long; past it the answer
 #: is read when it is handed over.
@@ -486,6 +488,10 @@ class ReplyRouter:
                         exc_info=True,
                     )
 
+    async def settle_if_ended(self, delivery_id: str) -> None:
+        """Answer the request of *delivery_id* if the task standing for it has ended."""
+        await self._settle_if_ended(delivery_id)
+
     async def _settle_if_ended(self, delivery_id: str) -> None:
         row = await self._outbox.get(delivery_id)
         if row is None or row.get("state") != AWAITING:
@@ -496,6 +502,12 @@ class ReplyRouter:
         try:
             record = await self._runtime.status(task_id)
         except KeyError:
+            # No record of the task is left (pruned): how it ended will never
+            # be known. Say so once, instead of leaving the asker waiting
+            # until the row is pruned in silence.
+            await self._settle(
+                delivery_id, task_id=task_id, status="unknown", reason=REASON_TASK_RECORD_GONE
+            )
             return
         status = _status_of(record)
         if status in TERMINAL_STATUSES:
@@ -667,16 +679,20 @@ class ReplyRouter:
 
     # ── boot ─────────────────────────────────────────────────────────────────
 
-    async def reconcile(self, *, now_ms: int) -> None:
+    async def reconcile(self, *, now_ms: int, skip: Collection[str] = ()) -> None:
         """Settle what a previous process left ``awaiting``.
 
         A reply only a waiting turn could take has no waiter left. A request
         whose turn already ended (abandoned by the restart, or ended just
         before it) is answered with what its own turn said, or with how it
-        ended. One never queued is dropped.
+        ended. One never queued is dropped. The deliveries in *skip* are left
+        as they are: their request is about to be queued again
+        (:meth:`queued`), or given up (:meth:`settle_if_ended`).
         """
         for row in await self._outbox.awaiting(limit=1000):
             delivery_id = row["delivery_id"]
+            if delivery_id in skip:
+                continue
             payload = row.get("payload") or {}
             try:
                 if payload.get("inline_only"):

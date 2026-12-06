@@ -766,6 +766,42 @@ taken back, so that session does not work on a question nobody will hear the
 answer to (one whose turn already started finishes, and its answer is
 dropped).
 
+## Messages Across a Restart
+
+A message one session sent another is not lost when the gateway restarts.
+
+- **Still queued** (its turn had not started): it is queued again on the next
+  boot with the same sender, kind and conversation. A reply the sender is owed
+  comes from the turn that ran after the restart. When the target session was
+  itself in the middle of a person's turn that the gateway resumes, the
+  message waits for that resume, as it waited for the turn before.
+- **Already running**: it is not run a second time, since it may have acted
+  already. A sender that asked for a reply is told the turn was abandoned and
+  can send again. Such a turn is never resumed as if a person had asked for
+  it.
+- **Not queued again**: a message to a session that was closed or deleted
+  meanwhile; one queued more than 24 hours before the boot; a request whose
+  answer nobody can take any more (the sender was waiting for it inside a
+  run that ended with the restart, or the sender's session was closed); and a
+  message to a session on a paired chat whose pairing was revoked meanwhile,
+  or cannot be checked. A sender that asked for a reply and can still receive
+  one is told it was abandoned.
+- **Outcome unknown**: when the record of a request's turn is gone, the
+  sender is told the outcome is unknown rather than left waiting.
+
+A message is queued again once: a second restart before it runs carries the
+replacing turn, not a second copy. When queueing it again fails, the message
+stays as it was for the next boot, and its sender is not told it was
+abandoned while it may still run: until then the sender hears nothing. The
+gateway logs a `peer_requeue.failed` warning with the task and delivery ids.
+The 24-hour limit above is the last stop: a boot after it tells the sender
+the message was abandoned.
+
+Replies are delivered only after the boot has finished looking for
+interrupted turns. A reply that would wake a session whose own interrupted
+turn is being resumed is held until that resume is over, so the wake does not
+run in place of the turn it interrupted.
+
 ## Session Access
 
 `[session_access]` decides which sessions an agent's session tools reach, and

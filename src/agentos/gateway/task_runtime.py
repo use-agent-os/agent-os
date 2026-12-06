@@ -2795,15 +2795,23 @@ class TaskRuntime:
         """
         if task.terminal_emitted or not asyncio_task.cancelled():
             return
+        status = AgentTaskStatus.CANCELLED
+        terminal_reason = (
+            "dropped_by_overflow" if task.overflow_dropped else "cancelled_before_start"
+        )
+        if (
+            task.cancel_source == SHUTDOWN_CANCEL_SOURCE
+            and not task.overflow_dropped
+            and peer_envelope.from_provenance(task.envelope.input_provenance) is not None
+        ):
+            # Nobody cancelled it: the gateway stopped before it ran. A
+            # message between sessions is recorded like a turn the shutdown
+            # cut short, so the next boot queues it again (``peer_requeue``).
+            status = AgentTaskStatus.ABANDONED
+            terminal_reason = SHUTDOWN_INTERRUPTED_REASON
         try:
             finalizer = asyncio.ensure_future(
-                self._mark_terminal(
-                    task,
-                    AgentTaskStatus.CANCELLED,
-                    terminal_reason=(
-                        "dropped_by_overflow" if task.overflow_dropped else "cancelled_before_start"
-                    ),
-                )
+                self._mark_terminal(task, status, terminal_reason=terminal_reason)
             )
         except RuntimeError:
             return
