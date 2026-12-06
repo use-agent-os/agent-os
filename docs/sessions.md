@@ -392,6 +392,24 @@ session:
 - `[subagents] max_retries` (default `3`, owner-only) caps the retries of one
   task. Past it the spawn is refused with `RETRY_LIMIT_REACHED`.
 
+## Child Status Notes
+
+A subagent (a team specialist included) reports progress without waking its
+parent with the `set_status` tool: `phase` is `working`, `blocked`,
+`in_review` or `done`, `note` one line of at most 280 characters. Only
+spawned subagent sessions have the tool; a coding harness child (ACP) has no
+AgentOS tools and so sets none.
+
+- The note is stored on the child's session row and shown as plain text
+  (control and bidi characters dropped) in the session list and the Session
+  tab's child rows of the console and the desktop app; `sessions.list` and
+  `sessions.children` return it as `status_note`.
+- It never enters any transcript, never starts a turn and never wakes the
+  parent; no agent reads it as a message.
+- At most one note per session is written every 10 seconds. A note set sooner
+  replaces any note still waiting and is written when the 10 seconds are up
+  (the latest wins).
+
 ## Structured Subagent Results
 
 `sessions_spawn` takes an optional `output_schema`, a JSON Schema object the

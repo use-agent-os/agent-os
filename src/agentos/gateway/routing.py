@@ -22,6 +22,7 @@ from agentos.permissions import (
 )
 from agentos.session.attempts import ATTEMPT_METADATA_KEY
 from agentos.session.keys import normalize_agent_id, parse_agent_id
+from agentos.session.status_notes import SET_STATUS_TOOL
 from agentos.tools.authority import (
     AUTHORITY_METADATA_KEY,
     apply_authority_ceiling,
@@ -669,6 +670,8 @@ def tool_context_from_envelope(
         # A subagent has no elevation of its own: it runs at its chain's, when you
         # started the chain or elevated the scheduled job it runs under.
         ctx.elevated = inherited_elevation(ctx)
+        # Its progress note for the session tree (never a message to anyone).
+        ctx.surfaced_tools = {*(ctx.surfaced_tools or ()), SET_STATUS_TOOL}
     if rooted_subagent(ctx) is not None:
         # A chain you started yourself: its subagents keep scheduled jobs, their
         # own helpers and their own harness sessions. The ceiling below takes

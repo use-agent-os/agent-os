@@ -4,7 +4,7 @@
 // out of the console's first load.
 import { Ban, Check, Clock3, X } from 'lucide-react'
 import { childFromSessionRow, type SubagentStatus } from '@/lib/session-panel/children'
-import { statusLabel } from '@/web/features/chat/panels/session/SubagentRow'
+import { noteLabel, statusLabel } from '@/web/features/chat/panels/session/SubagentRow'
 import { SubagentAvatar } from '@/web/features/chat/panels/session/SubagentAvatar'
 import '@/web/styles/session-panel.css'
 import type { SessionRow } from './session-list'
@@ -34,11 +34,21 @@ export function ChildAvatar({ row }: { row: SessionRow }) {
   )
 }
 
-/** The child's state in words, as the Session tab says it. */
+/** The child's state in words, as the Session tab says it, and its own progress note. */
 export function ChildStatus({ row }: { row: SessionRow }) {
+  const child = childFromSessionRow(row)
+  const note = child.statusNote ? noteLabel(child.statusNote) : null
   return (
-    <span data-child-status>
-      {statusLabel(childFromSessionRow(row))}
+    <span data-child-status title={note ?? undefined}>
+      {statusLabel(child)}
+      {note ? (
+        <>
+          <span aria-hidden>{' · '}</span>
+          <span data-child-note data-phase={child.statusNote?.phase}>
+            {note}
+          </span>
+        </>
+      ) : null}
       <span aria-hidden>{' · '}</span>
     </span>
   )

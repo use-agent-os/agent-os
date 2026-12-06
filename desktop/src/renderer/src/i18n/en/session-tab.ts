@@ -40,6 +40,11 @@ export const sessionTab = {
   'sessionTab.status.timeout': 'Failed (timed out)',
   'sessionTab.status.abandoned': 'Failed (abandoned)',
   'sessionTab.status.interrupted': 'Failed (interrupted)',
+  'sessionTab.note.working': 'Working',
+  'sessionTab.note.blocked': 'Blocked',
+  'sessionTab.note.inReview': 'In review',
+  'sessionTab.note.done': 'Done',
+  'sessionTab.note': '{phase}: {note}',
 
   // Session › Changes (views/session/ChangesView.tsx).
   'sessionTab.diff.back': 'Back to the session',

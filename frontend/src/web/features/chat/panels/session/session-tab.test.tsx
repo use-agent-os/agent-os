@@ -238,6 +238,37 @@ describe('Session tab: subagents', () => {
     )
   })
 
+  it("shows a child's own status note as plain text, and its attempt", async () => {
+    renderTab(
+      sessionRpc({
+        children: [
+          child('d'),
+          child('n', {
+            status: 'running',
+            ended_at: null,
+            started_at: Date.now() - 5_000,
+            attempt: 2,
+            status_note: {
+              phase: 'blocked',
+              note: '<img src=x onerror=alert(1)>\nwaiting\u202e for the key',
+              updated_at: T0,
+            },
+          }),
+        ],
+      }),
+    )
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    const [plainRow, noted] = rows()
+    expect(plainRow!.querySelector('.ws-subagent-note')).toBeNull()
+    const note = noted!.querySelector('.ws-subagent-note')
+    expect(note).toHaveAttribute('data-phase', 'blocked')
+    // Text, never markup: no element is made from it, and no line break or bidi control survives.
+    expect(note).toHaveTextContent('Blocked: <img src=x onerror=alert(1)> waiting for the key')
+    expect(note!.querySelector('img')).toBeNull()
+    expect(noted).toHaveAccessibleName(/^Child n, Running, attempt 2, [56]s\. Open session$/)
+    expect(noted).toHaveAttribute('title', expect.stringContaining('\nBlocked: <img'))
+  })
+
   it('says so when the session has no subagents', async () => {
     renderTab(sessionRpc({ children: [] }))
     expect(await screen.findByRole('heading', { name: 'No subagents yet' })).toBeInTheDocument()

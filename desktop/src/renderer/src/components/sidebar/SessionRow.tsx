@@ -25,7 +25,7 @@ import { useSessionView } from '~/stores/session-view'
 import { isPinned, type SessionRow } from '~/stores/sessions'
 import { fill } from '~/views/files/text'
 import { SESSION_DRAG_TYPE } from '~/views/projects/logic'
-import { statusLabel, subagentCount } from '~/views/session/logic'
+import { noteLabel, statusLabel, subagentCount } from '~/views/session/logic'
 import { SubagentAvatar } from '~/views/session/SubagentAvatar'
 import { useSessionActions } from './session-actions'
 import { SessionBulkMenuItems } from './SessionBulk'
@@ -212,6 +212,8 @@ function SessionRowItem({
   const status = isSubagentRow(row) ? childFromSessionRow(row.raw as ListedSession) : null
   const StatusIcon = status && status.status !== 'running' ? STATUS_ICON[status.status] : null
   const statusText = status ? statusLabel(status) : ''
+  // A subagent's own progress note (`set_status`): tooltip text, never markup.
+  const noteText = status?.statusNote ? noteLabel(status.statusNote) : ''
   const age = row.updatedAt ? shortAge(row.updatedAt) : ''
 
   const stateGlyph = status ? (
@@ -295,7 +297,13 @@ function SessionRowItem({
           data-unread={unread}
           data-archived={archived}
           data-selected={selected}
-          title={status ? `${name}\n${[statusText, age].filter(Boolean).join(' · ')}` : row.title}
+          title={
+            status
+              ? [name, [statusText, age].filter(Boolean).join(' · '), noteText]
+                  .filter(Boolean)
+                  .join('\n')
+              : row.title
+          }
           data-status={status?.status}
           draggable
           onKeyDown={onKeyDown}
@@ -325,6 +333,7 @@ function SessionRowItem({
             {status ? (
               <span className="sr-only">
                 {`, ${statusText}`}
+                {noteText ? `, ${noteText}` : ''}
                 {unread ? `, ${t('session.unread')}` : ''}
               </span>
             ) : null}

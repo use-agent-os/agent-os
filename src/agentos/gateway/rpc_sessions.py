@@ -72,6 +72,7 @@ from agentos.session.compaction_lifecycle import (
 from agentos.session.keys import canonicalize_session_key, normalize_agent_id, parse_agent_id
 from agentos.session.naming import normalize_session_name
 from agentos.session.runtime_state import evict_session_runtime_state
+from agentos.session.status_notes import status_note_of
 from agentos.session.terminal_reply import build_terminal_reply, sanitize_agent_error
 from agentos.tools.authority import narrow_authority
 from agentos.tools.types import OperatorOrigin, ToolAuthority
@@ -1038,6 +1039,8 @@ async def _handle_sessions_list(params: dict | None, ctx: RpcContext) -> dict:
             "spawned_by": getattr(s, "spawned_by", None),
             "spawnedBy": getattr(s, "spawned_by", None),
             "origin": getattr(s, "origin", None),
+            # A child's own progress note (``set_status``): display data only.
+            "status_note": status_note_of(getattr(s, "origin", None)),
             "message_count": entry_count,
             "entry_count": entry_count,
             "size_bytes": None,

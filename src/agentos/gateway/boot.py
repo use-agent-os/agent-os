@@ -3673,8 +3673,10 @@ async def start_gateway_server(
     if callable(attach_runtime):
         attach_runtime(task_runtime)
     from agentos.tools.builtin.sessions import set_task_runtime
+    from agentos.tools.builtin.status_note import set_status_note_emitter
 
     set_task_runtime(task_runtime)
+    set_status_note_emitter(runtime_event_bridge.emit)
 
     if config.goals.enabled:
         from agentos.gateway.goal_wiring import build_goal_service

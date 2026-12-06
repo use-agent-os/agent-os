@@ -3,7 +3,7 @@ import { Link } from 'react-router'
 import { childDurationMs, type SubagentChild } from '@/lib/session-panel/children'
 import { formatDuration } from '@/lib/session-panel/duration'
 import { sessionPath } from '~/components/sidebar/SessionRow'
-import { rowName, statusLabel } from './logic'
+import { noteLabel, rowName, statusLabel } from './logic'
 import { SubagentAvatar } from './SubagentAvatar'
 
 const BADGE_ICON = { queued: Clock3, done: Check, failed: X, cancelled: Ban } as const
@@ -21,13 +21,15 @@ export function SubagentRow({ child, now }: { child: SubagentChild; now: number 
   const duration = elapsed === null ? null : formatDuration(elapsed)
   const agent = child.agentName ?? child.agentId
   const Icon = child.status === 'running' ? null : BADGE_ICON[child.status]
+  // The child's own words (`set_status`): shown as text, never as markup.
+  const note = child.statusNote ? noteLabel(child.statusNote) : null
   return (
     <Link
       to={sessionPath(child.key)}
       className="sv-row sv-subagent"
       data-status={child.status}
       aria-label={rowName(child, status, duration)}
-      title={`${child.label}\n${status}${agent ? ` · ${agent}` : ''}`}
+      title={`${child.label}\n${status}${agent ? ` · ${agent}` : ''}${note ? `\n${note}` : ''}`}
       draggable={false}
     >
       <span className="sv-subagent__avatar" aria-hidden="true">
@@ -40,7 +42,14 @@ export function SubagentRow({ child, now }: { child: SubagentChild; now: number 
           )}
         </span>
       </span>
-      <span className="sv-row__label">{child.label}</span>
+      <span className="sv-subagent__text">
+        <span className="sv-row__label">{child.label}</span>
+        {note ? (
+          <span className="sv-subagent__note" data-phase={child.statusNote?.phase}>
+            {note}
+          </span>
+        ) : null}
+      </span>
       <span className="sv-subagent__time" aria-hidden="true">
         {duration ?? status}
       </span>

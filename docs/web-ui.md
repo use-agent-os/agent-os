@@ -1183,6 +1183,13 @@ list each refused tool with the reason it was given, and the completion card
 in the transcript reads **Refused tool calls: …**. A harness that worked in a
 managed worktree adds its worktree path, branch and diff stat to that card.
 
+A subagent can say what it is doing with its `set_status` tool: a phase
+(**Working**, **Blocked**, **In review**, **Done**) and a one-line note. The
+row shows it as a second, muted line under the label (red while blocked), the
+tooltip repeats it, and the session list's child row says it after the state.
+The note is the agent's own text, shown as plain text only. A retried child
+says which attempt it is in its name for screen readers (`attempt 2`).
+
 ![A done subagent whose row reads "0s · 3 refused"](assets/refused-tools/session-row-refused-light.png)
 
 ![The same, dark](assets/refused-tools/session-row-refused-dark.png)

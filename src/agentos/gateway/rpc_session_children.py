@@ -27,7 +27,9 @@ from agentos.gateway.rpc_sessions import (
 )
 from agentos.gateway.session_read_access import authorize_session_read
 from agentos.gateway.session_services import get_session_storage
+from agentos.session.attempts import attempt_fields
 from agentos.session.keys import canonicalize_session_key
+from agentos.session.status_notes import status_note_of
 
 _d = get_dispatcher()
 
@@ -202,6 +204,13 @@ def child_row(
             for item in blocked
             if isinstance(item, dict) and item.get("tool")
         ]
+    note = status_note_of(origin)
+    if note is not None:
+        # The child's own progress note (``set_status``): display data only.
+        row["status_note"] = note
+    attempt = attempt_fields(origin)
+    if attempt:
+        row.update(attempt)
     state = _child_state(session, tasks, first_start)
     row.update(state)
     row["duration_ms"] = _duration_ms(state, int(time.time() * 1000) if now_ms is None else now_ms)

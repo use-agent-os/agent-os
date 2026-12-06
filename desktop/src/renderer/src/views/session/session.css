@@ -235,6 +235,23 @@
 .sv-subagent:is([data-status='running'], [data-status='queued']) .sv-row__label {
   color: var(--foreground);
 }
+.sv-subagent__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+/* The child's own progress note: one muted line under its label. */
+.sv-subagent__note {
+  overflow: hidden;
+  font-size: 11px;
+  color: var(--muted-foreground);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sv-subagent__note[data-phase='blocked'] {
+  color: var(--destructive);
+}
 .sv-subagent__time {
   flex-shrink: 0;
   font-size: 11.5px;

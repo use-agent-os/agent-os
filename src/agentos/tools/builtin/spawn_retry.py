@@ -63,8 +63,8 @@ def _refused(message: str) -> ToolError:
     return ToolError(f"{attempts.RETRY_REFUSED}: {message}")
 
 
-async def write_attempt(mgr: Any, session_key: str, record: dict[str, Any]) -> None:
-    """Write *record* as the attempt of *session_key* without rewriting the row."""
+async def write_origin_key(mgr: Any, session_key: str, key: str, value: Any) -> None:
+    """Write one ``origin`` key of *session_key* without rewriting the rest of the row."""
     from agentos.gateway.session_services import get_session_storage
 
     storage = get_session_storage(mgr)
@@ -78,16 +78,24 @@ async def write_attempt(mgr: Any, session_key: str, record: dict[str, Any]) -> N
             guard = getattr(manager, "row_guard", None)
             if callable(guard):
                 async with guard(session_key):
-                    await write(session_key, attempts.ATTEMPT_ORIGIN_KEY, record)
+                    await write(session_key, key, value)
                 return
-        await write(session_key, attempts.ATTEMPT_ORIGIN_KEY, record)
+        await write(session_key, key, value)
         return
     row = await mgr.get_session(session_key)
     if row is None:
         return
     origin = dict(_field(row, "origin") or {})
-    origin[attempts.ATTEMPT_ORIGIN_KEY] = record
+    if value is None:
+        origin.pop(key, None)
+    else:
+        origin[key] = value
     await mgr.update(session_key, origin=origin)
+
+
+async def write_attempt(mgr: Any, session_key: str, record: dict[str, Any]) -> None:
+    """Write *record* as the attempt of *session_key*."""
+    await write_origin_key(mgr, session_key, attempts.ATTEMPT_ORIGIN_KEY, record)
 
 
 async def claim_retry(

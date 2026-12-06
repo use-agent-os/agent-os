@@ -387,6 +387,34 @@ describe('Session tab: overview', () => {
   })
 })
 
+describe('Session tab: a status note', () => {
+  it("shows a child's own note as plain text under its label", async () => {
+    rpc.handle(
+      'sessions.children',
+      children([
+        child('n1', {
+          label: 'Fix the flaky test',
+          status_note: {
+            phase: 'blocked',
+            note: '<b>waiting</b>\nfor the\u202e fixture',
+            updated_at: T0,
+          },
+        }),
+      ]),
+    )
+    mount()
+    const noted = await row(/Fix the flaky test/)
+    const note = noted.querySelector('.sv-subagent__note')
+    expect(note).toHaveAttribute('data-phase', 'blocked')
+    expect(note).toHaveTextContent('Blocked: <b>waiting</b> for the fixture')
+    expect(note!.querySelector('b')).toBeNull()
+    expect(noted).toHaveAttribute(
+      'title',
+      'Fix the flaky test\nDone · main\nBlocked: <b>waiting</b> for the fixture',
+    )
+  })
+})
+
 describe('Session tab: opening a subagent', () => {
   it('opens the child conversation on click and on Enter, pushed so Back returns', async () => {
     const user = userEvent.setup()

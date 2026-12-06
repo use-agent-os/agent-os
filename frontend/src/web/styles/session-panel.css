@@ -235,12 +235,29 @@
       0 0 0 1px var(--border-strong),
       0 0 0 3px var(--surface-1);
   }
+  .ws-subagent-text {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+  }
   .ws-subagent-label {
     flex: 1;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  /* The child's own progress note: one muted line under its label. */
+  .ws-subagent-note {
+    overflow: hidden;
+    color: var(--text-muted);
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ws-subagent-note[data-phase='blocked'] {
+    color: var(--danger);
   }
   /* Finished rows sit back; the one running keeps full contrast. */
   .ws-subagent .ws-subagent-label {
