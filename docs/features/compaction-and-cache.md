@@ -113,7 +113,9 @@ turns. In practice:
   affect cache continuity.
 
 Cache continuity is best-effort. Routing, tools, attachments, provider changes,
-or a large new context can reduce cache reuse.
+or a large new context can reduce cache reuse. For how Pilot Router avoids
+needless model switches within a session, see
+[Pilot Router and the Prompt Cache](router-and-prompt-cache.md).
 
 ### Prompt Cache Configuration
 
