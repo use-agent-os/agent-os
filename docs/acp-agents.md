@@ -795,6 +795,9 @@ command, missing CLIs, and whether ACP `initialize` succeeds.
 - **`ACP_WORKTREE_SETUP_FAILED`.** The setup command exited non-zero, timed out
   (`setup_timeout_s`) or was interrupted; the error carries its last lines.
   Fix it and spawn a new session.
+- **`ACP_WORKTREE_SETUP_UNREAD`.** The session's row could not be read before
+  its first turn, so its setup state is unknown: the setup command is not run
+  and the harness is not started. The setup stays pending; send the turn again.
 - **`ACP_PERMISSION_PROMPT_UNAVAILABLE`.** A harness asked for permission in a
   session nobody can answer (`ask` or `approve-reads`). Same fixes as
   `unattended_requester`; `non_interactive_permissions = "deny"` rejects such

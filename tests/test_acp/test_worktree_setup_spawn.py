@@ -574,6 +574,33 @@ async def test_a_setup_left_running_by_a_restart_still_counts_as_interrupted(
     assert not (tmp_path / "ran").exists()
 
 
+async def test_a_row_that_cannot_be_read_runs_no_setup(tmp_path: Path) -> None:
+    """The turn's own copy of the row says ``pending``; it may be older than a
+    setup another turn ran or failed, so it is never what decides."""
+    from agentos.gateway.acp_dispatch import run_pending_worktree_setup
+
+    origin = {
+        "worktree": {
+            "path": str(tmp_path),
+            "prep": {"setup": {"command": "touch ran", "timeout_s": 10, "status": "pending"}},
+        }
+    }
+
+    class _Unreadable(_Rows):
+        async def get_session(self, _key: str):
+            raise OSError("database is locked")
+
+    class _Gone(_Rows):
+        async def get_session(self, _key: str):
+            return None
+
+    for rows in (_Unreadable(origin), _Gone(origin)):
+        error = await run_pending_worktree_setup(rows, "child", origin)
+        assert error is not None and error.code == "ACP_WORKTREE_SETUP_UNREAD"
+        assert not (tmp_path / "ran").exists()
+        assert rows.row.origin["worktree"]["prep"]["setup"]["status"] == "pending"
+
+
 async def test_finding_the_main_checkout_needs_no_worktree_list(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -325,6 +325,9 @@ async def _write_turn(
 
 #: Code of a turn refused because its worktree's setup command did not succeed.
 SETUP_FAILED_CODE = "ACP_WORKTREE_SETUP_FAILED"
+#: Code of a turn refused because the session row (and so its setup state) could
+#: not be read: the setup is not run from an older copy.
+SETUP_UNREAD_CODE = "ACP_WORKTREE_SETUP_UNREAD"
 _SETUP_ACTIVITY = "Running the worktree setup command"
 
 
@@ -436,9 +439,22 @@ async def run_pending_worktree_setup(
         try:
             row = await session_manager.get_session(session_key)
         except Exception:  # noqa: BLE001
+            log.warning("acp.dispatch.worktree_setup_row_unread", session_key=session_key)
             row = None
-        current = session_origin(row) if row is not None else dict(origin)
-        return await _run_pending_setup(session_manager, session_key, current, manager=manager)
+        if row is None:
+            # Never decided from this turn's copy: it may be older than a
+            # setup another turn already ran, or failed.
+            return ProjectedError(
+                message=(
+                    "The worktree setup state of this session could not be read, so its "
+                    "setup command was not run and the harness was not started. Try the "
+                    "turn again."
+                ),
+                code=SETUP_UNREAD_CODE,
+            )
+        return await _run_pending_setup(
+            session_manager, session_key, session_origin(row), manager=manager
+        )
     finally:
         _SETUPS_IN_PROGRESS.pop(session_key, None)
         mine.set()
