@@ -194,3 +194,40 @@ async def test_no_alias_is_read_and_the_answer_is_no_longer_than_its_text() -> N
     ):
         out = await _handle_config_parse({"config_yaml": text}, _ctx())
         assert len(json.dumps(out)) < 3 * len(text) + 64
+
+
+def _path_bomb(levels: int) -> str:
+    """Aliases under distinct keys: 702 characters at eight levels name 54 million paths."""
+    lines = ["a0: &a0 {" + ", ".join(f"k{j}: 1" for j in range(9)) + "}"]
+    for n in range(1, levels):
+        lines.append(f"a{n}: &a{n} {{" + ", ".join(f"k{j}: *a{n - 1}" for j in range(9)) + "}")
+    return "\n".join(lines) + "\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", [_bomb(12), _merge_bomb(12), _path_bomb(8), _path_bomb(12)])
+async def test_an_unsigned_apply_reads_its_yaml_with_the_bounded_reader(text: str) -> None:
+    """``config.apply`` walks what it read; with plain ``safe_load`` a path bomb
+    of eight levels held the event loop for some twenty seconds and six GiB."""
+    ctx = _ctx()
+    before = ctx.config.model_dump()
+    for params in (
+        {"config_yaml": text},
+        {"config_yaml": "a: 1\n", "baseline_yaml": text},
+    ):
+        started = time.monotonic()
+        with pytest.raises(ValueError, match="aliases are not read"):
+            await _handle_config_apply(params, ctx)
+        assert time.monotonic() - started < 2
+    assert ctx.config.model_dump() == before
+
+
+@pytest.mark.asyncio
+async def test_an_unsigned_apply_refuses_yaml_that_is_too_long_or_not_settings() -> None:
+    ctx = _ctx()
+    with pytest.raises(ValueError, match="too long"):
+        await _handle_config_apply({"config_yaml": "#" * 262_145}, ctx)
+    with pytest.raises(ValueError, match="mapping of settings"):
+        await _handle_config_apply({"config_yaml": "- a\n- b\n"}, ctx)
+    with pytest.raises(ValueError, match="not valid YAML"):
+        await _handle_config_apply({"config_yaml": "a: [1\n"}, ctx)
