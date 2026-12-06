@@ -60,12 +60,15 @@ def approval_request_rpc_payload(
     namespace: str,
     params: dict[str, Any],
     node_id: str | None = None,
+    from_agent: bool = False,
 ) -> dict[str, Any]:
     """Create an approval request and return its status payload.
 
     The row is marked as asked for over RPC (``requestedVia``), so no tool's
     gate takes it as the answer to its own prompt, and the keys only those
-    gates write (:data:`GATE_SET_PARAMS`) are dropped from the caller's.
+    gates write (:data:`GATE_SET_PARAMS`) are dropped from the caller's. A
+    request *from_agent* (an agent's own connection) waits for a person even
+    under the queue's ``auto-approve`` setting; ``auto-deny`` still denies it.
     """
 
     settings = queue.get_settings(node_id=node_id)
@@ -73,7 +76,11 @@ def approval_request_rpc_payload(
     request_params["approvalMode"] = settings.mode
     request_params[REQUESTED_VIA_PARAMS_KEY] = REQUESTED_VIA_RPC
     approval_id = queue.request(namespace=namespace, params=request_params)
-    if settings.mode == "auto-approve" and not approval_needs_a_person(request_params):
+    if (
+        settings.mode == "auto-approve"
+        and not from_agent
+        and not approval_needs_a_person(request_params)
+    ):
         queue.resolve(approval_id, True, resolved_by="policy")
     elif settings.mode == "auto-deny":
         queue.resolve(approval_id, False, resolved_by="policy")

@@ -85,12 +85,16 @@ async def _gate(workdir: str, approval_id: str | None, **kwargs: object) -> obje
 
 
 @pytest.mark.asyncio
-async def test_an_auto_approved_rpc_row_does_not_answer_a_signing_command(workdir: str) -> None:
+async def test_an_approved_rpc_row_does_not_answer_a_signing_command(workdir: str) -> None:
     get_approval_queue().set_settings("auto-approve")
     control = await _gate(workdir, None, human_only=True)
     assert isinstance(control, dict) and control["status"] == "approval_required"
 
     approval_id = await _forge(_exec_params(workdir, signing=True))
+    # An agent's own request is never auto-approved; approved by hand, it is
+    # still not the gate's.
+    assert not get_approval_queue().get(approval_id).resolved
+    get_approval_queue().resolve(approval_id, True)
     entry = get_approval_queue().get(approval_id)
     assert entry.approved
     assert "signing" not in entry.params

@@ -101,23 +101,40 @@ async def _handle_exec_approval_request(params: dict | None, ctx: RpcContext) ->
     for field in ("toolName", "args", "sessionKey"):
         if field not in params:
             raise ValueError(f"params.{field} is required")
-    binding = recognized_agent(ctx)
-    if binding is not None:
-        # An agent asks for its own chat only: the prompt is shown as that
-        # chat's, and a switch of another chat to Bypass never sweeps it up.
-        if not binding.session_key:
-            raise RpcHandlerError(
-                "approvals.agent_session_required",
-                "An agent's connection that is bound to no chat cannot ask for an approval.",
-                details=binding.to_dict(),
-            )
-        params = {**params, "sessionKey": binding.session_key}
+    params, from_agent = _agent_request(params, ctx)
     return approval_request_rpc_payload(
         get_approval_queue(),
         namespace="exec",
         params=params,
         node_id=params.get("nodeId"),
+        from_agent=from_agent,
     )
+
+
+#: Prompt text a caller may set that the card shows as the gateway's own
+#: warning (``warning``, else ``reason``): never taken from an agent.
+_AGENT_DROPPED_PARAMS = frozenset({"warning", "reason"})
+
+
+def _agent_request(params: dict[str, Any], ctx: RpcContext) -> tuple[dict[str, Any], bool]:
+    """*params* as an approval request may carry them, and whether an agent asks.
+
+    An agent asks for its own chat only: the prompt is shown as that chat's,
+    and a switch of another chat to Bypass never sweeps it up. It cannot word
+    the card's warning, and its request is never approved by the queue's
+    auto-approve setting (see ``approval_request_rpc_payload``).
+    """
+    binding = recognized_agent(ctx)
+    if binding is None:
+        return params, False
+    if not binding.session_key:
+        raise RpcHandlerError(
+            "approvals.agent_session_required",
+            "An agent's connection that is bound to no chat cannot ask for an approval.",
+            details=binding.to_dict(),
+        )
+    kept = {k: v for k, v in params.items() if k not in _AGENT_DROPPED_PARAMS}
+    return {**kept, "sessionKey": binding.session_key}, True
 
 
 @_d.method("exec.approval.waitDecision")
@@ -285,10 +302,12 @@ async def _handle_plugin_approval_request(params: dict | None, ctx: RpcContext) 
     for field in ("pluginId", "version", "permissions"):
         if field not in params:
             raise ValueError(f"params.{field} is required")
+    params, from_agent = _agent_request(params, ctx)
     return approval_request_rpc_payload(
         get_approval_queue(),
         namespace="plugin",
         params=params,
+        from_agent=from_agent,
     )
 
 

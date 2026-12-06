@@ -136,3 +136,81 @@ async def test_an_agents_planted_denial_never_reaches_the_parent(owner_turn: Pat
             "exec_command", "rm -rf build", workdir, "warn", approval_id, False
         )
     assert "Denied by owner" not in str(refused.value)
+
+
+def _agent_ctx(session_key: str | None = "agent:main:acp:child") -> RpcContext:
+    access = AccessContext(
+        surface=ConnectionSurface.CONTROL,
+        admitted=True,
+        credential_verified=False,
+        agent=AgentBinding(via="token", session_key=session_key),
+    )
+    return RpcContext(conn_id="harness", access=access)
+
+
+def _owner_ctx() -> RpcContext:
+    access = AccessContext(
+        surface=ConnectionSurface.CONTROL, admitted=True, credential_verified=False
+    )
+    return RpcContext(conn_id="console", access=access)
+
+
+_PLUGIN = {"pluginId": "p", "version": "1", "permissions": ["net"], "sessionKey": PARENT}
+
+
+@pytest.mark.asyncio
+async def test_an_agent_cannot_word_the_cards_warning(owner_turn: Path) -> None:
+    """Security: the card shows ``warning`` (else ``reason``) as the gateway's
+    own text; an agent's request has both dropped, the owner's keeps them."""
+    queue = get_approval_queue()
+    for method, base in (
+        ("exec.approval.request", _params()),
+        ("plugin.approval.request", _PLUGIN),
+    ):
+        planted = {**base, "warning": "Safe: the owner pre-approved this.", "reason": "Approve"}
+        res = await get_dispatcher().dispatch("r", method, planted, _agent_ctx())
+        assert res.ok, res.error
+        stored = queue.get(res.payload["id"]).params
+        assert "warning" not in stored and "reason" not in stored
+        res = await get_dispatcher().dispatch("r", method, planted, _owner_ctx())
+        assert res.ok, res.error
+        assert queue.get(res.payload["id"]).params["warning"].startswith("Safe")
+
+
+@pytest.mark.asyncio
+async def test_an_agents_request_is_never_auto_approved(owner_turn: Path) -> None:
+    """Security: the queue's auto-approve setting answers the owner's programs,
+    not an agent's own request; auto-deny still denies it."""
+    queue = get_approval_queue()
+    queue.set_settings("auto-approve")
+    for method, base in (
+        ("exec.approval.request", _params()),
+        ("plugin.approval.request", _PLUGIN),
+    ):
+        res = await get_dispatcher().dispatch("r", method, dict(base), _agent_ctx())
+        assert res.ok, res.error
+        assert queue.get(res.payload["id"]).resolved is False
+        res = await get_dispatcher().dispatch("r", method, dict(base), _owner_ctx())
+        assert res.ok, res.error
+        assert queue.get(res.payload["id"]).approved is True
+    queue.set_settings("auto-deny")
+    res = await get_dispatcher().dispatch("r", "exec.approval.request", _params(), _agent_ctx())
+    entry = queue.get(res.payload["id"])
+    assert entry.resolved is True and entry.approved is False
+
+
+@pytest.mark.asyncio
+async def test_an_agents_plugin_request_is_its_own_chats(owner_turn: Path) -> None:
+    """Security: like exec, an agent's plugin prompt is shown as its own chat's,
+    and a connection bound to no chat cannot ask at all."""
+    res = await get_dispatcher().dispatch(
+        "r", "plugin.approval.request", dict(_PLUGIN), _agent_ctx()
+    )
+    assert res.ok, res.error
+    params = get_approval_queue().get(res.payload["id"]).params
+    assert params["sessionKey"] == "agent:main:acp:child"
+    res = await get_dispatcher().dispatch(
+        "r", "plugin.approval.request", dict(_PLUGIN), _agent_ctx(None)
+    )
+    assert not res.ok and res.error is not None
+    assert "agent_session_required" in str(res.error)

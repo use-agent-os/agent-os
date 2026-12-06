@@ -644,8 +644,12 @@ set by the gateway), and no tool's gate (`exec_command`, `apply_patch`,
 prompt, whatever the queue's auto-approve setting answered. The keys only those
 gates write (`signing`, `source`, `permissionMode`, `approvalMode`, `ownerTurn`,
 `requestedVia`) are dropped from such a request. An agent's connection asks for
-its own chat only: the `sessionKey` it names is replaced by its own, and one
-bound to no chat is refused (`approvals.agent_session_required`). A gate also
+its own chat only, with either method: the `sessionKey` it names is replaced
+by its own, and one bound to no chat is refused
+(`approvals.agent_session_required`). Its `warning` and `reason`, which the
+card would show as the gateway's own warning, are dropped, and the queue's
+auto-approve setting never answers its request (auto-deny still denies it):
+you answer it yourself. A gate also
 checks its row carries the flag it set: a command that signs needs a row asked
 for as a signing command, a repository's setup command one asked for as the
 repository's. Switching a chat to Bypass approves neither of those, nor a row
