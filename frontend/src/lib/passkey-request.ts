@@ -24,7 +24,6 @@
  */
 import { t } from '@/i18n'
 import '@/i18n/en/webSign'
-import { readUnlockTerms } from './chat-unlock'
 import { b64url, fromB64url } from './device-webauthn'
 import { commitSecrets, statementMismatch } from './secrets-commitment'
 import { useSignPrompt, type SignRow } from './sign-prompt'
@@ -41,7 +40,6 @@ import {
   printable,
   SECRET_PARAM_NAMES,
   under,
-  type UnlockTerms,
 } from './sign-terms'
 
 type Call = <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>
@@ -292,31 +290,36 @@ export async function signWithPasskey(
   // What the request does, in words. An approval names its terms by a
   // digest, so they are read from the gateway and held to that digest first;
   // an approval whose terms cannot be shown is not signed. An unlock of a
-  // chat (alone, or with a yes to a prompt) is worded from what the gateway
-  // says it grants now, and is not signed when that cannot be read. Any
+  // chat (alone, or with a yes to a prompt) is worded from the terms its
+  // signed params carry, which the gateway refuses when they are not what it
+  // grants now; the chat a prompt came from is the queue's own row. Any
   // other request without words of its own is shown value by value.
   let canonical: Record<string, unknown> | null = null
-  let unlock: UnlockTerms | null = null
+  let chat: string | null = null
   if (isApproval(method)) {
     const terms = await approvalTerms(call, method, body)
     body.approvalDigest = terms.digest
     canonical = terms.canonical
-    if (isPromptAnswer(method) && body.unlock !== undefined) {
-      unlock = await readUnlockTerms(call, terms.sessionKey)
-      if (!unlock) throw new Error(t('webSign.noUnlock'))
-    }
-  } else if (method === CHAT_UNLOCK) {
-    unlock = await readUnlockTerms(call, str(body.sessionKey))
-    if (!unlock) throw new Error(t('webSign.noUnlock'))
+    chat = terms.sessionKey || null
   }
   // The text that is signed is fixed here, and everything the sheet shows is
   // read back from it: not from `params`, which its caller still holds and
   // could change, and which may hold what JSON drops or rewrites.
   const signedText = JSON.stringify(body)
   const signed = JSON.parse(signedText) as Record<string, unknown>
-  const described = describeRequest(method, signed, canonical, unlock)
+  const described = describeRequest(method, signed, canonical, chat)
   if (!described.ok && (needsWords(method) || described.reason === 'invalid')) {
-    throw new Error(t(described.reason === 'mismatch' ? 'webSign.changed' : 'webSign.noTerms'))
+    const unlocks =
+      method === CHAT_UNLOCK || (isPromptAnswer(method) && signed.unlock !== undefined)
+    throw new Error(
+      t(
+        described.reason === 'mismatch'
+          ? 'webSign.changed'
+          : unlocks
+            ? 'webSign.noUnlock'
+            : 'webSign.noTerms',
+      ),
+    )
   }
   // A request with no words of its own is shown value by value. Turning
   // paired devices off is said in words even then.

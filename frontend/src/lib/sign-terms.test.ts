@@ -16,7 +16,6 @@ import {
   secretParamNames,
   TO_TOKEN_CONTRACT,
   TWO_COMMANDS,
-  type UnlockTerms,
 } from './sign-terms'
 
 // The cases live with the desktop's main process, which reads the same file
@@ -1514,27 +1513,26 @@ describe('a write to the gateway environment', () => {
 
 describe('an unlock of a chat', () => {
   const KEY = 'agent:main:web:chat-1'
-  const UNLOCK: UnlockTerms = { sessionKey: KEY, mode: 'auto', idleMinutes: 15, maxHours: 8 }
+  const UNLOCK = { sessionKey: KEY, mode: 'auto', idleMinutes: 15, maxHours: 8 }
   const GRANTS = [
     "Let this chat run commands and change files at this gateway's permission mode (Auto) until it has been idle for 15 minutes, and for 8 hours at most.",
     `Chat: ${KEY}, from this browser only.`,
     'What that mode still asks about (a command that cannot be undone, a protected path) still asks.',
-    'It does not unlock money, keys or settings: trading and wallet writes, config, environment, skills, agents, schedules and pairing still ask for your passkey each time.',
+    'It does not unlock money, keys or settings: from this browser, trading and wallet writes, config, environment, skills, agents, schedules and pairing still ask for your passkey each time.',
     'Lock now ends it at once, as does signing out.',
   ]
 
-  it('says what it grants, from the mode and idle time the gateway gave, and what it does not', () => {
-    expect(describeRequest('chat.unlock', { sessionKey: KEY }, null, UNLOCK)).toEqual({
+  it('says what it grants from the terms in the signed params, and what it does not', () => {
+    expect(describeRequest('chat.unlock', UNLOCK, null)).toEqual({
       ok: true,
       reason: 'unlock this chat until it has been idle for 15 minutes',
       lines: ['UNLOCK this chat on your AgentOS gateway.', ...GRANTS],
     })
-    const bypass = describeRequest('chat.unlock', { sessionKey: KEY }, null, {
-      ...UNLOCK,
-      mode: 'bypass',
-      idleMinutes: 1,
-      maxHours: 1,
-    })
+    const bypass = describeRequest(
+      'chat.unlock',
+      { ...UNLOCK, mode: 'bypass', idleMinutes: 1, maxHours: 1 },
+      null,
+    )
     expect(bypass.ok && bypass.lines.slice(1, 4)).toEqual([
       "Let this chat run commands and change files at this gateway's permission mode (Bypass) until it has been idle for 1 minute, and for 1 hour at most.",
       `Chat: ${KEY}, from this browser only.`,
@@ -1542,7 +1540,7 @@ describe('an unlock of a chat', () => {
     ])
   })
 
-  it('is never shown value by value, and has no words without the gateway terms', () => {
+  it('is never shown value by value, and has no words without its terms signed', () => {
     expect(needsWords('chat.unlock')).toBe(true)
     expect(needsWords('chat.lock')).toBe(false)
     expect(describeRequest('chat.unlock', { sessionKey: KEY }, null)).toEqual({
@@ -1551,17 +1549,22 @@ describe('an unlock of a chat', () => {
     })
   })
 
-  it('is not signed for another chat, an unknown mode, or with anything else in it', () => {
-    const no = (params: Record<string, unknown>, unlock: UnlockTerms) =>
-      describeRequest('chat.unlock', params, null, unlock).ok
-    expect(no({ sessionKey: KEY }, { ...UNLOCK, sessionKey: 'agent:main:web:other' })).toBe(false)
-    expect(no({ sessionKey: KEY }, { ...UNLOCK, mode: 'full' })).toBe(false)
-    expect(no({ sessionKey: KEY }, { ...UNLOCK, idleMinutes: 0 })).toBe(false)
-    expect(no({ sessionKey: KEY, extra: 1 }, UNLOCK)).toBe(false)
-    expect(no({ sessionKey: `${KEY}\u202e` }, { ...UNLOCK, sessionKey: `${KEY}\u202e` })).toBe(
-      false,
-    )
-    expect(no({}, UNLOCK)).toBe(false)
+  it('is not signed for terms it cannot word, out of the gateway bounds, or with anything else', () => {
+    const no = (params: Record<string, unknown>) => describeRequest('chat.unlock', params, null).ok
+    expect(no({ ...UNLOCK, mode: 'full' })).toBe(false)
+    expect(no({ ...UNLOCK, mode: undefined })).toBe(false)
+    expect(no({ ...UNLOCK, idleMinutes: 0 })).toBe(false)
+    expect(no({ ...UNLOCK, idleMinutes: 24 * 60 + 1 })).toBe(false)
+    expect(no({ ...UNLOCK, idleMinutes: 1.5 })).toBe(false)
+    expect(no({ ...UNLOCK, idleMinutes: '15' })).toBe(false)
+    expect(no({ ...UNLOCK, maxHours: 0 })).toBe(false)
+    expect(no({ ...UNLOCK, maxHours: 7 * 24 + 1 })).toBe(false)
+    expect(no({ ...UNLOCK, extra: 1 })).toBe(false)
+    expect(no({ ...UNLOCK, sessionKey: `${KEY}\u202e` })).toBe(false)
+    expect(no({ ...UNLOCK, sessionKey: undefined })).toBe(false)
+    expect(
+      describeRequest('chat.unlock', { ...UNLOCK, idleMinutes: 24 * 60, maxHours: 168 }, null).ok,
+    ).toBe(true)
   })
 
   describe('with a yes to a prompt', () => {
@@ -1587,11 +1590,14 @@ describe('an unlock of a chat', () => {
       allowAlways: false,
       rememberIntent: false,
       unlock: true,
+      unlockMode: 'auto',
+      unlockIdleMinutes: 15,
+      unlockMaxHours: 8,
       ...over,
     })
 
-    it('says both things it does: allows the request and unlocks its chat', () => {
-      const said = describeRequest('exec.approval.resolve', answer(), terms, UNLOCK)
+    it('says both things it does, from the unlock terms signed beside the answer', () => {
+      const said = describeRequest('exec.approval.resolve', answer(), terms, KEY)
       expect(said.ok && said.reason).toBe(
         'allow "exec_command" asked by an agent and unlock its chat, shown before this',
       )
@@ -1602,31 +1608,61 @@ describe('an unlock of a chat', () => {
         'Also: UNLOCK the chat this request came from.',
         ...GRANTS,
       ])
+      const bypass = describeRequest(
+        'exec.approval.resolve',
+        answer({ unlockMode: 'bypass', unlockIdleMinutes: 5, unlockMaxHours: 2 }),
+        terms,
+        KEY,
+      )
+      expect(bypass.ok && bypass.lines.slice(-5, -2)).toEqual([
+        "Let this chat run commands and change files at this gateway's permission mode (Bypass) until it has been idle for 5 minutes, and for 2 hours at most.",
+        `Chat: ${KEY}, from this browser only.`,
+        'In Bypass, its commands run WITHOUT asking you.',
+      ])
     })
 
-    it('comes only with a plain yes and the gateway terms', () => {
-      const no = (params: Record<string, unknown>, unlock: UnlockTerms | null = UNLOCK) =>
-        describeRequest('exec.approval.resolve', params, terms, unlock).ok
+    it('comes only with a plain yes, its chat named, and terms it can word', () => {
+      const no = (params: Record<string, unknown>, chat: string | null = KEY) =>
+        describeRequest('exec.approval.resolve', params, terms, chat).ok
       expect(no(answer(), null)).toBe(false)
       expect(no(answer({ approved: false }))).toBe(false)
       expect(no(answer({ allowAlways: true }))).toBe(false)
       expect(no(answer({ permissionMode: 'auto' }))).toBe(false)
       expect(no(answer({ unlock: 'yes' }))).toBe(false)
       expect(no(answer({ unlock: false }))).toBe(false)
-      // Without `unlock`, the terms of an unlock change nothing.
+      expect(no(answer({ unlockMode: undefined }))).toBe(false)
+      expect(no(answer({ unlockMode: 'full' }))).toBe(false)
+      expect(no(answer({ unlockIdleMinutes: 0 }))).toBe(false)
+      expect(no(answer({ unlockMaxHours: 169 }))).toBe(false)
+      // Terms of an unlock without `unlock: true` are not signed either.
+      expect(no(answer({ unlock: undefined }))).toBe(false)
+      // A plain yes is worded as before, with no unlock in it.
       const plain = describeRequest(
         'exec.approval.resolve',
-        answer({ unlock: undefined }),
+        answer({
+          unlock: undefined,
+          unlockMode: undefined,
+          unlockIdleMinutes: undefined,
+          unlockMaxHours: undefined,
+        }),
         terms,
-        UNLOCK,
+        KEY,
       )
       expect(plain.ok && plain.lines.some((line) => line.includes('UNLOCK'))).toBe(false)
       expect(
         describeRequest(
           'plugin.approval.resolve',
-          { id: 'ap_2', approvalDigest: DIGEST, approved: true, unlock: true },
+          {
+            id: 'ap_2',
+            approvalDigest: DIGEST,
+            approved: true,
+            unlock: true,
+            unlockMode: 'auto',
+            unlockIdleMinutes: 15,
+            unlockMaxHours: 8,
+          },
           { ...terms, namespace: 'plugin' },
-          UNLOCK,
+          KEY,
         ).ok,
       ).toBe(true)
     })

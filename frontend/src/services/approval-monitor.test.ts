@@ -219,7 +219,8 @@ describe('approval-monitor service', () => {
       }
     })
 
-    it('sends a yes that unlocks the chat only signed, with `unlock` inside the signed params', async () => {
+    /** A gateway that holds one prompt from `KEY`, and answers a signed yes with `answer`. */
+    function unlockingGateway(answers: Array<() => unknown>, status: unknown = UNLOCK_STATUS) {
       const calls: Array<[string, Record<string, unknown> | undefined]> = []
       const signed: Array<[string, Record<string, unknown> | undefined]> = []
       const rpc = {
@@ -228,39 +229,152 @@ describe('approval-monitor service', () => {
         async call<T>(method: string, params?: Record<string, unknown>): Promise<T> {
           calls.push([method, params])
           if (method === 'approval.list') {
-            return { pending: [{ id: 'u1', namespace: 'exec' }], mode: 'prompt' } as T
+            return {
+              pending: [{ id: 'u1', namespace: 'exec', sessionKey: KEY }],
+              mode: 'prompt',
+            } as T
+          }
+          if (method === 'chat.unlock.status') {
+            return (typeof status === 'function' ? status() : status) as T
           }
           return {} as T
         },
         async callSigned<T>(method: string, params?: Record<string, unknown>): Promise<T> {
           signed.push([method, params])
-          return {} as T
+          return answers.shift()!() as T
         },
       }
+      return { rpc, calls, signed }
+    }
+    const KEY = 'agent:main:web:a'
+    const UNLOCK_STATUS = {
+      sessionKey: KEY,
+      applies: true,
+      unlocked: false,
+      mode: 'auto',
+      idleExpiresAt: null,
+      expiresAt: null,
+      idleMinutes: 15,
+      maxHours: 8,
+      available: true,
+      now: 1_000_000,
+    }
+    const UNLOCKED = {
+      ...UNLOCK_STATUS,
+      unlocked: true,
+      idleExpiresAt: 1_000_000 + 15 * 60_000,
+      expiresAt: 1_000_000 + 8 * 3_600_000,
+    }
+    const UNLOCKING = {
+      id: 'u1',
+      approved: true,
+      allowAlways: false,
+      rememberIntent: false,
+      unlock: true,
+      unlockMode: 'auto',
+      unlockIdleMinutes: 15,
+      unlockMaxHours: 8,
+    }
+
+    async function withBrowser<T>(
+      rpc: Parameters<typeof bindGatewaySocket>[0],
+      run: () => Promise<T>,
+    ) {
       const unbind = bindGatewaySocket(rpc)
       useDeviceGate.setState({ required: true, enroll: false, via: 'device_session' })
       try {
-        const mon = makeMonitor()
-        mon.start(rpc)
-        rpc.setState('connected')
-        await flush()
-        await mon.resolve({ id: 'u1', namespace: 'exec', sessionKey: 'agent:main:web:a' }, 'unlock')
-        expect(signed).toEqual([
-          [
-            'exec.approval.resolve',
-            { id: 'u1', approved: true, allowAlways: false, rememberIntent: false, unlock: true },
-          ],
-        ])
-        expect(calls.some(([method]) => method.endsWith('.resolve'))).toBe(false)
-        expect(fetchMock).not.toHaveBeenCalled()
-        expect(toast.success).toHaveBeenCalledWith(
-          'Approval granted, chat unlocked',
-          expect.anything(),
-        )
+        return await run()
       } finally {
         useDeviceGate.setState({ ...NO_DEVICE_GATE })
         unbind()
       }
+    }
+
+    it('sends a yes that unlocks the chat only signed, with the unlock terms inside the signed params', async () => {
+      const { rpc, calls, signed } = unlockingGateway([() => ({ unlock: UNLOCKED })])
+      await withBrowser(rpc, async () => {
+        const mon = makeMonitor()
+        mon.start(rpc)
+        rpc.setState('connected')
+        await flush()
+        const unlocked = await mon.resolve(
+          { id: 'u1', namespace: 'exec', sessionKey: KEY },
+          'unlock',
+        )
+        expect(signed).toEqual([['exec.approval.resolve', UNLOCKING]])
+        expect(calls).toContainEqual(['chat.unlock.status', { sessionKey: KEY }])
+        expect(calls.some(([method]) => method.endsWith('.resolve'))).toBe(false)
+        expect(fetchMock).not.toHaveBeenCalled()
+        expect(unlocked).toMatchObject({ sessionKey: KEY, unlocked: true })
+        expect(toast.success).toHaveBeenCalledWith(
+          'Approval granted, chat unlocked',
+          expect.anything(),
+        )
+      })
+    })
+
+    it('says the chat was not unlocked when the answer does not carry an unlock', async () => {
+      for (const answer of [{}, { unlock: { ...UNLOCK_STATUS } }, { unlock: 'yes' }, null]) {
+        vi.mocked(toast.success).mockClear()
+        const { rpc } = unlockingGateway([() => answer])
+        await withBrowser(rpc, async () => {
+          const mon = makeMonitor()
+          mon.start(rpc)
+          rpc.setState('connected')
+          await flush()
+          const unlocked = await mon.resolve(
+            { id: 'u1', namespace: 'exec', sessionKey: KEY },
+            'unlock',
+          )
+          expect(unlocked).toBeNull()
+          expect(toast.success).toHaveBeenCalledWith(
+            'Approval granted; the chat was not unlocked',
+            expect.anything(),
+          )
+          expect(toast.success).not.toHaveBeenCalledWith(
+            'Approval granted, chat unlocked',
+            expect.anything(),
+          )
+          mon.stop()
+        })
+      }
+    })
+
+    it('reads the terms again and shows them once more when the gateway says they changed', async () => {
+      let mode = 'auto'
+      const changed = () => {
+        mode = 'bypass'
+        throw Object.assign(new Error('terms changed'), { code: 'chat.unlock_terms_changed' })
+      }
+      const { rpc, signed } = unlockingGateway(
+        [changed, () => ({ unlock: { ...UNLOCKED, mode: 'bypass' } }), changed],
+        () => ({ ...UNLOCK_STATUS, mode }),
+      )
+      await withBrowser(rpc, async () => {
+        const mon = makeMonitor()
+        mon.start(rpc)
+        rpc.setState('connected')
+        await flush()
+        await mon.resolve({ id: 'u1', namespace: 'exec', sessionKey: KEY }, 'unlock')
+        expect(signed).toEqual([
+          ['exec.approval.resolve', UNLOCKING],
+          ['exec.approval.resolve', { ...UNLOCKING, unlockMode: 'bypass' }],
+        ])
+      })
+    })
+
+    it('sends no unlocking yes when the gateway allows no unlock of its chat', async () => {
+      const { rpc, signed } = unlockingGateway([], { ...UNLOCK_STATUS, available: false })
+      await withBrowser(rpc, async () => {
+        const mon = makeMonitor()
+        mon.start(rpc)
+        rpc.setState('connected')
+        await flush()
+        await expect(
+          mon.resolve({ id: 'u1', namespace: 'exec', sessionKey: KEY }, 'unlock'),
+        ).rejects.toThrow(/cannot be unlocked now/)
+        expect(signed).toEqual([])
+      })
     })
 
     it('sends no unlocking yes on a connection that cannot sign, nor for a once-only request', async () => {

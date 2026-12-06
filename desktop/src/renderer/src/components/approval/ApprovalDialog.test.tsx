@@ -27,7 +27,7 @@ const PATCH: Approval = {
 
 describe('ApprovalDialog', () => {
   beforeEach(() => {
-    resolveSpy.mockReset().mockResolvedValue(undefined)
+    resolveSpy.mockReset().mockResolvedValue(null)
     setPending([])
   })
   afterEach(() => setPending([]))

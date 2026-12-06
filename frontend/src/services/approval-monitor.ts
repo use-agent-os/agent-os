@@ -24,6 +24,12 @@
 import { create } from 'zustand'
 import { apiUrl, gatewayHttpReachable } from '@/lib/api-origin'
 import { deviceSessionReady } from '@/lib/credentials'
+import {
+  isTermsChanged,
+  readUnlockStatus,
+  readUnlockTerms,
+  type UnlockStatus,
+} from '@/lib/chat-unlock'
 import { useDeviceGate } from '@/lib/device-gate'
 import { authenticatedHeaders } from '@/lib/http-auth'
 import { toast } from 'sonner'
@@ -620,10 +626,12 @@ export class ApprovalMonitor {
    * store so the prompt closes at once, toasts the outcome, and backfills.
    * A second decision on the same approval while one is in flight is ignored;
    * decisions on different approvals go out independently. Rejects on HTTP
-   * error so the modal can re-enable its buttons; resolves on success.
+   * error so the modal can re-enable its buttons; resolves on success, with
+   * the chat's new status when the answer unlocked its chat (`unlock`), and
+   * null otherwise.
    */
-  async resolve(item: Approval, action: ApprovalAction): Promise<void> {
-    if (this.resolving.has(item.id)) return
+  async resolve(item: Approval, action: ApprovalAction): Promise<UnlockStatus | null> {
+    if (this.resolving.has(item.id)) return null
     this.resolving.add(item.id)
     const approved =
       action === 'once' || action === 'always' || action === 'bypass' || action === 'unlock'
@@ -641,15 +649,43 @@ export class ApprovalMonitor {
       rememberIntent,
     }
     if (elevatedMode) body.elevatedMode = elevatedMode
+    let unlocked: UnlockStatus | null = null
     try {
       const viaSocket = socketRoute()
       if (action === 'unlock') {
         // Inside the signed params or not at all: a bare `unlock` is never
-        // sent, to be refused and sent again.
+        // sent, to be refused and sent again. The terms of the unlock are
+        // signed beside it, as the gateway says it grants them now; when they
+        // changed before the answer landed, the gateway answers nothing and
+        // they are read again for the sheet to show (once).
         const rpc = socketRpc
-        if (onceOnly || !rpc?.callSigned) throw new Error('This answer can only be sent signed')
+        if (onceOnly || !rpc?.callSigned || !rpc.call)
+          throw new Error('This answer can only be sent signed')
         const { namespace, ...params } = body
-        await rpc.callSigned(resolveMethod(String(namespace)), { ...params, unlock: true })
+        const send = async () => {
+          const terms = await readUnlockTerms(
+            (method, args) => rpc.call!(method, args),
+            item.sessionKey ?? '',
+          )
+          if (!terms) throw new Error('This chat cannot be unlocked now')
+          return rpc.callSigned!(resolveMethod(String(namespace)), {
+            ...params,
+            unlock: true,
+            unlockMode: terms.mode,
+            unlockIdleMinutes: terms.idleMinutes,
+            unlockMaxHours: terms.maxHours,
+          })
+        }
+        let result: unknown
+        try {
+          result = await send()
+        } catch (err) {
+          if (!isTermsChanged(err)) throw err
+          result = await send()
+        }
+        // The gateway names `unlock` only when it unlocked the chat.
+        const status = readUnlockStatus((result as { unlock?: unknown } | null)?.unlock)
+        unlocked = status?.unlocked ? status : null
       } else if (viaSocket) {
         const { namespace, ...params } = body
         await viaSocket(resolveMethod(String(namespace)), params)
@@ -669,8 +705,13 @@ export class ApprovalMonitor {
       // the port maps info→toast.success. So bypass toasts success, not warning.
       if (elevatedMode) {
         toast.success('Permission mode: Auto', { id: 'approval-outcome', duration: 2500 })
-      } else if (action === 'unlock') {
+      } else if (unlocked) {
         toast.success('Approval granted, chat unlocked', {
+          id: 'approval-outcome',
+          duration: 2500,
+        })
+      } else if (action === 'unlock') {
+        toast.success('Approval granted; the chat was not unlocked', {
           id: 'approval-outcome',
           duration: 2500,
         })
@@ -690,6 +731,7 @@ export class ApprovalMonitor {
     // other queued items server-side). The decision is already recorded, so
     // the guard is released first and a slow backfill blocks nothing.
     await this.poll()
+    return unlocked
   }
 }
 

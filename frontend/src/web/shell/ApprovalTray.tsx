@@ -20,7 +20,7 @@ import { copyWithFallback } from '@/lib/clipboard'
 import { gate, requireConnection } from '@/lib/disabled-reason'
 import { cn } from '@/lib/utils'
 import { Button } from '@/web/components/ui/button'
-import { refreshUnlock, useUnlockStatus } from '@/web/features/chat/chat-unlock'
+import { putStatus, refreshUnlock, sameChat, useUnlockView } from '@/web/features/chat/chat-unlock'
 import { useDisplayedConnection } from './use-displayed-connection'
 import { pathToSessionKey, sessionKeyToPath } from './session-url'
 import { usePhone } from './use-media-query'
@@ -63,13 +63,20 @@ export function ApprovalCard({
   const detail = approvalDetail(item)
   const tool = item.toolName || item.title || item.namespace || EXEC
   const rpc = useRpc()
+  const { pathname } = useLocation()
   // On a paired browser's passkey session, a yes can also unlock the chat
-  // the prompt came from: offered while that chat is locked and can be
-  // unlocked (never on a gateway without an unlock, nor for an answer that
-  // is once only).
-  const chat = useUnlockStatus(item.sessionKey ?? '')
+  // the prompt came from: offered only while that chat is the one on screen
+  // (not a subagent's prompt shown in its parent's chat, nor one in the
+  // inbox), is locked and can be unlocked, and never for an answer that is
+  // once only or on a gateway without an unlock.
+  const openKey = pathname.startsWith('/chat/') ? pathToSessionKey(pathname) : null
+  const onScreen = openKey !== null && sameChat(openKey, item.sessionKey ?? '')
+  const chat = useUnlockView(onScreen ? openKey : '')
   const offerUnlock =
-    chat !== null && !chat.unlocked && !ONCE_ONLY_NAMESPACES.has(item.namespace || EXEC)
+    chat !== null &&
+    !chat.unlocked &&
+    chat.canUnlock &&
+    !ONCE_ONLY_NAMESPACES.has(item.namespace || EXEC)
 
   useEffect(() => {
     if (!highlighted) return
@@ -81,8 +88,9 @@ export function ApprovalCard({
     setBusy(true)
     setError(null)
     try {
-      await approvalMonitor.resolve(item, action)
-      if (action === 'unlock' && item.sessionKey) void refreshUnlock(rpc, item.sessionKey)
+      const unlocked = await approvalMonitor.resolve(item, action)
+      if (unlocked) putStatus(unlocked)
+      else if (action === 'unlock' && openKey) void refreshUnlock(rpc, openKey)
     } catch (e) {
       setError(t('webShell.trayFailed', { message: errorMessage(e) }))
     } finally {

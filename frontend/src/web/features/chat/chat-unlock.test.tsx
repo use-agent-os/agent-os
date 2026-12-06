@@ -8,11 +8,15 @@ import { useConnection } from '@/stores/connection'
 import { FakeRpc } from '@/test/fake-rpc'
 import { renderWeb } from '@/test/render-web'
 import { ApprovalCard } from '@/web/shell/ApprovalTray'
-import { useUnlockStore } from './chat-unlock'
+import { sessionKeyToPath } from '@/web/shell/session-url'
+import { clearUnlocks, useUnlockStore } from './chat-unlock'
 import { UnlockChip } from './composer/UnlockChip'
 
 const KEY = 'agent:main:web:chat-1'
+/** The browser's wall clock. */
 const NOW = Date.UTC(2026, 11, 6, 12, 0, 0)
+/** The gateway's clock: three hours behind the browser's, unless a test says otherwise. */
+const GATEWAY = NOW - 3 * 60 * 60_000
 const MIN = 60_000
 
 function status(over: Record<string, unknown> = {}) {
@@ -26,15 +30,18 @@ function status(over: Record<string, unknown> = {}) {
     idleMinutes: 15,
     maxHours: 8,
     available: true,
+    now: GATEWAY,
     ...over,
   }
 }
 
-function unlocked(idleIn: number, over: Record<string, unknown> = {}) {
+/** Unlocked for `idleIn` more minutes on the gateway's clock (`at`). */
+function unlocked(idleIn: number, over: Record<string, unknown> = {}, at = GATEWAY) {
   return status({
     unlocked: true,
-    idleExpiresAt: NOW + idleIn * MIN,
-    expiresAt: NOW + 8 * 60 * MIN,
+    idleExpiresAt: at + idleIn * MIN,
+    expiresAt: at + 8 * 60 * MIN,
+    now: at,
     ...over,
   })
 }
@@ -58,26 +65,39 @@ async function settle() {
   for (let i = 0; i < 5; i++) await act(async () => {})
 }
 
-/** The chip under a composer whose turn can be started and ended. */
+const chipOf = (container: HTMLElement) => container.querySelector('[data-chat-unlock]')
+
+/** The chip under a composer whose turn can be started and ended, on a chat that can be switched. */
 function Turns() {
   const [running, setRunning] = useState(false)
+  const [key, setKey] = useState(KEY)
   return (
     <>
       <button type="button" onClick={() => setRunning(!running)}>
         turn
       </button>
-      <UnlockChip sessionKey={KEY} running={running} />
+      <button type="button" onClick={() => setKey('agent:main:web:other')}>
+        switch
+      </button>
+      <UnlockChip sessionKey={key} running={running} />
     </>
   )
 }
 
 const browser = () => useDeviceGate.setState({ required: true, via: 'device_session' })
 
+let visibility: DocumentVisibilityState = 'visible'
+
 beforeEach(() => {
-  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
   vi.setSystemTime(NOW)
-  useUnlockStore.setState({ statuses: {}, unsupported: false })
+  clearUnlocks()
   useConnection.getState().setState('connected')
+  visibility = 'visible'
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    get: () => visibility,
+  })
 })
 
 afterEach(() => {
@@ -92,24 +112,17 @@ describe('the lock chip', () => {
       useDeviceGate.setState({ required: via !== null, via })
       const rpc = gatewayWith()
       const view = renderWeb(<UnlockChip sessionKey={KEY} running={false} />, { rpc })
-      await act(async () => {})
-      expect(view.container.querySelector('[data-chat-unlock]')).toBeNull()
+      await settle()
+      expect(chipOf(view.container)).toBeNull()
       expect(rpc.callsTo('chat.unlock.status')).toEqual([])
       view.unmount()
     }
   })
 
-  it('reads a locked chat when it opens, and unlocks it with a signed request', async () => {
+  it('reads a locked chat when it opens, and signs the terms it shows to unlock it', async () => {
     browser()
     const rpc = gatewayWith()
-    rpc.handle('chat.unlock', () => ({
-      sessionKey: KEY,
-      applies: true,
-      unlocked: true,
-      mode: 'auto',
-      idleExpiresAt: NOW + 15 * MIN,
-      expiresAt: NOW + 8 * 60 * MIN,
-    }))
+    rpc.handle('chat.unlock', () => unlocked(15))
     renderWeb(<UnlockChip sessionKey={KEY} running={false} />, { rpc })
     const chip = await screen.findByRole('button', {
       name: 'This chat is locked: the agent asks before it changes anything. Unlock',
@@ -117,10 +130,11 @@ describe('the lock chip', () => {
     expect(chip).toHaveTextContent('LockedUnlock')
     expect(rpc.callsTo('chat.unlock.status')).toEqual([{ sessionKey: KEY }])
 
-    rpc.handle('chat.unlock.status', unlocked(15))
     await userEvent.click(chip)
     expect(rpc.signedCalls).toEqual(['chat.unlock'])
-    expect(rpc.callsTo('chat.unlock')).toEqual([{ sessionKey: KEY }])
+    expect(rpc.callsTo('chat.unlock')).toEqual([
+      { sessionKey: KEY, mode: 'auto', idleMinutes: 15, maxHours: 8 },
+    ])
     await waitFor(() => expect(chip).toHaveTextContent('Unlocked · 15 min'))
     expect(chip).toHaveAccessibleName(
       'This chat is unlocked for 15 more min: the agent works at this gateway’s permission mode (Auto). Lock now',
@@ -128,18 +142,49 @@ describe('the lock chip', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Chat unlocked.')
   })
 
-  it('counts down, and locks now with an unsigned request', async () => {
+  it('shows the new terms again when the gateway says they changed, and never signs them unseen', async () => {
     browser()
+    const rpc = gatewayWith()
+    let refusals = 0
+    rpc.handle('chat.unlock', (params: Record<string, unknown>) => {
+      if (params.mode === 'auto') {
+        refusals += 1
+        rpc.handle('chat.unlock.status', status({ mode: 'bypass', idleMinutes: 5 }))
+        throw Object.assign(new Error('terms changed'), { code: 'chat.unlock_terms_changed' })
+      }
+      return unlocked(5, { mode: 'bypass', idleMinutes: 5 })
+    })
+    renderWeb(<UnlockChip sessionKey={KEY} running={false} />, { rpc })
+    const chip = await screen.findByRole('button', { name: /locked/ })
+    await userEvent.click(chip)
+    await waitFor(() => expect(chip).toHaveTextContent('Unlocked · 5 min'))
+    expect(refusals).toBe(1)
+    // Each try went through the signing sheet, the second with the new terms.
+    expect(rpc.signedCalls).toEqual(['chat.unlock', 'chat.unlock'])
+    expect(rpc.callsTo('chat.unlock')).toEqual([
+      { sessionKey: KEY, mode: 'auto', idleMinutes: 15, maxHours: 8 },
+      { sessionKey: KEY, mode: 'bypass', idleMinutes: 5, maxHours: 8 },
+    ])
+  })
+
+  it('counts the gateway’s time down on the page’s own clock, whatever the browser’s clock says', async () => {
+    browser()
+    // The gateway's clock is three hours behind the browser's: the unlock's
+    // end is long past on the browser's clock, and 12 minutes away on the
+    // gateway's.
     const rpc = gatewayWith(unlocked(12))
-    rpc.handle('chat.lock', { sessionKey: KEY, applies: true, unlocked: false })
+    rpc.handle('chat.lock', status())
     renderWeb(<UnlockChip sessionKey={KEY} running={false} />, { rpc })
     const chip = await screen.findByRole('button', { name: /unlocked for 12 more min/ })
     expect(chip).toHaveTextContent('Unlocked · 12 min')
     expect(chip).toHaveTextContent('Lock now')
     act(() => vi.advanceTimersByTime(2 * MIN + 1_000))
     expect(chip).toHaveTextContent('Unlocked · 10 min')
+    // A wall clock set forward a day changes nothing.
+    act(() => vi.setSystemTime(NOW + 24 * 60 * MIN))
+    act(() => vi.advanceTimersByTime(10_000))
+    expect(chip).toHaveTextContent('Unlocked · 10 min')
 
-    rpc.handle('chat.unlock.status', status())
     await userEvent.click(chip)
     expect(rpc.callsTo('chat.lock')).toEqual([{ sessionKey: KEY }])
     expect(rpc.signedCalls).toEqual([])
@@ -147,10 +192,69 @@ describe('the lock chip', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Chat locked')
   })
 
-  it('follows the gateway pushes, and reads again after a turn and on reconnect', async () => {
+  it('reads again when the gateway’s time is up, and shows what that read says', async () => {
+    browser()
+    // The gateway's clock is ahead of the browser's this time.
+    const ahead = NOW + 3 * 60 * MIN
+    const rpc = gatewayWith(unlocked(1, {}, ahead))
+    const view = renderWeb(<UnlockChip sessionKey={KEY} running={false} />, { rpc })
+    const chip = await screen.findByRole('button', { name: /unlocked for 1 more min/ })
+    // A turn moved the end on: the fresh read says unlocked, so it is.
+    rpc.handle('chat.unlock.status', unlocked(15, {}, ahead + MIN))
+    act(() => vi.advanceTimersByTime(MIN + 10_000))
+    await settle()
+    expect(rpc.callsTo('chat.unlock.status')).toHaveLength(2)
+    expect(chip).toHaveTextContent('Unlocked · 15 min')
+    expect(chip).toHaveTextContent('Lock now')
+    // No turn this time: the fresh read says locked, so it is.
+    rpc.handle('chat.unlock.status', status({ now: ahead + 16 * MIN }))
+    act(() => vi.advanceTimersByTime(15 * MIN + 10_000))
+    await settle()
+    expect(rpc.callsTo('chat.unlock.status')).toHaveLength(3)
+    expect(chip).toHaveTextContent('LockedUnlock')
+    // Nothing more is asked while nothing changes.
+    act(() => vi.advanceTimersByTime(5 * MIN))
+    await settle()
+    expect(rpc.callsTo('chat.unlock.status')).toHaveLength(3)
+    view.unmount()
+  })
+
+  it('shows an unlock without the gateway’s clock as unlocked, with no minutes, until the next read', async () => {
+    browser()
+    const rpc = gatewayWith(unlocked(1, { now: undefined }))
+    rpc.handle('chat.lock', status({ now: undefined }))
+    renderWeb(<UnlockChip sessionKey={KEY} running={false} />, { rpc })
+    const chip = await screen.findByRole('button', {
+      name: 'This chat is unlocked: the agent works at this gateway’s permission mode (Auto). Lock now',
+    })
+    expect(chip).toHaveTextContent('UnlockedLock now')
+    // Its end, held against the browser's clock, is long past: not counted.
+    act(() => vi.advanceTimersByTime(30 * MIN))
+    await settle()
+    expect(chip).toHaveTextContent('UnlockedLock now')
+    expect(rpc.callsTo('chat.unlock.status')).toHaveLength(1)
+    await userEvent.click(chip)
+    await waitFor(() => expect(chip).toHaveTextContent('LockedUnlock'))
+  })
+
+  it('keeps Lock now for an unlocked chat where the gateway allows no new unlock', async () => {
+    browser()
+    const rpc = gatewayWith(unlocked(10, { available: false, idleMinutes: 0 }))
+    rpc.handle('chat.lock', status({ available: false, idleMinutes: 0 }))
+    const view = renderWeb(<UnlockChip sessionKey={KEY} running={false} />, { rpc })
+    const chip = await screen.findByRole('button', { name: /unlocked for 10 more min.*Lock now$/ })
+    expect(chip).toBeEnabled()
+    await userEvent.click(chip)
+    expect(rpc.callsTo('chat.lock')).toEqual([{ sessionKey: KEY }])
+    // Locked, and no unlock to offer: the chip goes.
+    await waitFor(() => expect(chipOf(view.container)).toBeNull())
+    expect(rpc.signedCalls).toEqual([])
+  })
+
+  it('follows the gateway pushes, and reads again after a turn, on reconnect, on return and on a chat switch', async () => {
     browser()
     const rpc = gatewayWith()
-    renderWeb(<Turns />, { rpc })
+    const view = renderWeb(<Turns />, { rpc })
     const chip = await screen.findByRole('button', { name: /locked/ })
     act(() => rpc.emit('chat.unlock.changed', unlocked(15)))
     expect(chip).toHaveTextContent('Unlocked · 15 min')
@@ -167,39 +271,97 @@ describe('the lock chip', () => {
     act(() => rpc.setState('connected'))
     await settle()
     expect(rpc.callsTo('chat.unlock.status')).toHaveLength(4)
-  })
-
-  it('reads as locked once its time is up, and asks the gateway again', async () => {
-    browser()
-    const rpc = gatewayWith(unlocked(1))
-    renderWeb(<UnlockChip sessionKey={KEY} running={false} />, { rpc })
-    const chip = await screen.findByRole('button', { name: /unlocked for 1 more min/ })
-    rpc.handle('chat.unlock.status', status())
-    act(() => vi.advanceTimersByTime(MIN + 10_000))
-    expect(chip).toHaveTextContent('LockedUnlock')
+    // The tab is hidden, then shown again.
+    visibility = 'hidden'
+    act(() => void document.dispatchEvent(new Event('visibilitychange')))
     await settle()
-    expect(rpc.callsTo('chat.unlock.status')).toHaveLength(2)
+    expect(rpc.callsTo('chat.unlock.status')).toHaveLength(4)
+    visibility = 'visible'
+    act(() => void document.dispatchEvent(new Event('visibilitychange')))
+    await settle()
+    expect(rpc.callsTo('chat.unlock.status')).toHaveLength(5)
+    await userEvent.click(screen.getByRole('button', { name: 'switch' }))
+    await settle()
+    expect(rpc.callsTo('chat.unlock.status').at(-1)).toEqual({ sessionKey: 'agent:main:web:other' })
+    view.unmount()
   })
 
-  it('is not shown on an older gateway, nor where the gateway allows no unlock', async () => {
+  it('forgets what it knew when the connection goes, and on sign-out', async () => {
     browser()
-    const cases: FakeRpc[] = [
-      gatewayWith(notFound()),
-      gatewayWith(status({ applies: false })),
-      gatewayWith(status({ available: false, idleMinutes: 0 })),
-    ]
-    const listed = gatewayWith()
-    listed.methods = ['chat.history', 'sessions.send']
-    cases.push(listed)
-    for (const rpc of cases) {
-      useUnlockStore.setState({ statuses: {}, unsupported: false })
+    const rpc = gatewayWith(unlocked(15))
+    const view = renderWeb(<UnlockChip sessionKey={KEY} running={false} />, { rpc })
+    await screen.findByRole('button', { name: /unlocked for 15/ })
+    act(() => rpc.setState('disconnected'))
+    expect(chipOf(view.container)).toBeNull()
+    act(() => rpc.setState('connected'))
+    await settle()
+    expect(chipOf(view.container)).toHaveTextContent('Unlocked · 15 min')
+    act(() => useDeviceGate.setState({ ...NO_DEVICE_GATE }))
+    expect(chipOf(view.container)).toBeNull()
+    expect(useUnlockStore.getState().statuses).toEqual({})
+  })
+
+  it('follows a chat the gateway names in its own form of the key', async () => {
+    browser()
+    const asked = 'agent:Main:web:chat-1'
+    const rpc = gatewayWith(status())
+    const view = renderWeb(<UnlockChip sessionKey={asked} running={false} />, { rpc })
+    const chip = await screen.findByRole('button', { name: /locked/ })
+    expect(rpc.callsTo('chat.unlock.status')).toEqual([{ sessionKey: asked }])
+    act(() => rpc.emit('chat.unlock.changed', unlocked(15)))
+    expect(chip).toHaveTextContent('Unlocked · 15 min')
+    view.unmount()
+  })
+
+  describe('is not shown', () => {
+    /** Renders the chip on `rpc`, waits for its read to be answered and taken in, and says whether it shows. */
+    async function shownWith(rpc: FakeRpc): Promise<boolean> {
+      clearUnlocks()
       const view = renderWeb(<UnlockChip sessionKey={KEY} running={false} />, { rpc })
-      await act(async () => {})
-      expect(view.container.querySelector('[data-chat-unlock]')).toBeNull()
+      await settle()
+      expect(rpc.callsTo('chat.unlock.status')).toHaveLength(1)
+      const store = useUnlockStore.getState()
+      // The answer was taken in: kept for the chat, or the gateway marked as having no unlock.
+      expect(store.unsupported || Object.hasOwn(store.statuses, KEY)).toBe(true)
+      const shown = chipOf(view.container) !== null
       view.unmount()
+      return shown
     }
-    // A gateway whose method list leaves it out is not asked at all.
-    expect(listed.callsTo('chat.unlock.status')).toEqual([])
+
+    it('on an older gateway, off a browser session, or where no unlock can be had', async () => {
+      browser()
+      // The same steps show it for a chat that can be unlocked.
+      expect(await shownWith(gatewayWith(status()))).toBe(true)
+      expect(await shownWith(gatewayWith(notFound()))).toBe(false)
+      expect(await shownWith(gatewayWith(status({ applies: false })))).toBe(false)
+      expect(await shownWith(gatewayWith(status({ available: false, idleMinutes: 0 })))).toBe(false)
+      // A mode the sheet has no words for is never offered.
+      expect(await shownWith(gatewayWith(status({ mode: 'full' })))).toBe(false)
+    })
+
+    it('for a status out of the gateway’s own bounds', async () => {
+      browser()
+      for (const over of [{ idleMinutes: 1e9 }, { maxHours: 169 }, { idleMinutes: 2.5 }]) {
+        clearUnlocks()
+        const rpc = gatewayWith(status(over))
+        const view = renderWeb(<UnlockChip sessionKey={KEY} running={false} />, { rpc })
+        await settle()
+        expect(rpc.callsTo('chat.unlock.status')).toHaveLength(1)
+        expect(chipOf(view.container)).toBeNull()
+        view.unmount()
+      }
+    })
+
+    it('where the gateway’s method list leaves it out, which is not asked at all', async () => {
+      browser()
+      const listed = gatewayWith()
+      listed.methods = ['chat.history', 'sessions.send']
+      const view = renderWeb(<UnlockChip sessionKey={KEY} running={false} />, { rpc: listed })
+      await settle()
+      expect(useUnlockStore.getState().unsupported).toBe(true)
+      expect(chipOf(view.container)).toBeNull()
+      expect(listed.callsTo('chat.unlock.status')).toEqual([])
+    })
   })
 })
 
@@ -211,19 +373,26 @@ describe('the approval card', () => {
     command: 'npm test',
     sessionKey: KEY,
   }
+  const ON_SCREEN = [sessionKeyToPath(KEY)]
 
-  function cardRpc(answer: unknown) {
+  function cardRpc(answer: unknown, resolved: unknown = { unlock: unlocked(15) }) {
     const rpc = gatewayWith(answer)
     rpc.handle('approval.list', { pending: [ITEM], mode: 'prompt' })
-    rpc.handle('exec.approval.resolve', {})
+    rpc.handle('exec.approval.resolve', resolved)
     approvalMonitor.start(rpc.asClient())
     return rpc
   }
 
-  it('offers Allow once and Allow and unlock; the second goes out signed with `unlock`', async () => {
+  it('offers Allow and unlock for the chat on screen; it goes out signed with the unlock terms', async () => {
     browser()
     const rpc = cardRpc(status())
-    renderWeb(<ApprovalCard item={ITEM} />, { rpc })
+    const view = renderWeb(
+      <>
+        <UnlockChip sessionKey={KEY} running={false} />
+        <ApprovalCard item={ITEM} />
+      </>,
+      { rpc, initialEntries: ON_SCREEN },
+    )
     const both = await screen.findByRole('button', { name: 'Allow and unlock this chat' })
     expect(screen.getByRole('button', { name: 'Allow once' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument()
@@ -232,8 +401,19 @@ describe('the approval card', () => {
     await settle()
     expect(rpc.signedCalls).toEqual(['exec.approval.resolve'])
     expect(rpc.callsTo('exec.approval.resolve')).toEqual([
-      { id: 'ap_1', approved: true, allowAlways: false, rememberIntent: false, unlock: true },
+      {
+        id: 'ap_1',
+        approved: true,
+        allowAlways: false,
+        rememberIntent: false,
+        unlock: true,
+        unlockMode: 'auto',
+        unlockIdleMinutes: 15,
+        unlockMaxHours: 8,
+      },
     ])
+    // The answer's own `unlock` moves the chip.
+    expect(chipOf(view.container)).toHaveTextContent('Unlocked · 15 min')
   })
 
   it('offers only Allow once on an older gateway, off a browser session, or once unlocked', async () => {
@@ -244,10 +424,45 @@ describe('the approval card', () => {
     ]
     for (const [connect, answer] of cases) {
       connect()
-      useUnlockStore.setState({ statuses: {}, unsupported: false })
+      clearUnlocks()
       const rpc = cardRpc(answer)
-      const view = renderWeb(<ApprovalCard item={ITEM} />, { rpc })
-      await act(async () => {})
+      const view = renderWeb(<ApprovalCard item={ITEM} />, { rpc, initialEntries: ON_SCREEN })
+      await settle()
+      expect(rpc.callsTo('chat.unlock.status')).toHaveLength(
+        useDeviceGate.getState().via === 'device_session' ? 1 : 0,
+      )
+      expect(screen.getByRole('button', { name: 'Allow once' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Allow and unlock this chat' })).toBeNull()
+      view.unmount()
+      approvalMonitor.stop()
+    }
+  })
+
+  it('offers no unlock for a prompt whose chat is not the one on screen', async () => {
+    browser()
+    const child: Approval = {
+      ...ITEM,
+      sessionKey: `subagent:${KEY}:task-1`,
+      audienceSessionKeys: [KEY],
+    }
+    for (const [item, where] of [
+      // A subagent's prompt, shown in its parent's chat.
+      [child, ON_SCREEN],
+      // The chat's own prompt, in the inbox.
+      [ITEM, ['/inbox']],
+    ] as const) {
+      clearUnlocks()
+      const rpc = cardRpc(status())
+      // The parent chat's chip on screen reads the parent chat: unlockable.
+      const view = renderWeb(
+        <>
+          <UnlockChip sessionKey={KEY} running={false} />
+          <ApprovalCard item={item} />
+        </>,
+        { rpc, initialEntries: [...where] },
+      )
+      await settle()
+      expect(chipOf(view.container)).toHaveTextContent('LockedUnlock')
       expect(screen.getByRole('button', { name: 'Allow once' })).toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Allow and unlock this chat' })).toBeNull()
       view.unmount()
