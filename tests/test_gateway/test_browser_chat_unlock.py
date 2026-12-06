@@ -1055,11 +1055,10 @@ async def test_the_status_says_the_mode_an_unlock_grants_now(owner: Browser) -> 
 
 def _on_disk(owner: Browser, tmp_path: Path) -> RpcContext:  # noqa: F811
     """The owner's config as a file, and the desktop connection that writes it."""
-    import tomli_w
+    from agentos.gateway.config_persist import persist_config
 
-    path = tmp_path / "agentos.toml"
-    path.write_text(tomli_w.dumps(owner.config.to_toml_dict()), encoding="utf-8")
-    owner.config.config_path = str(path)
+    owner.config.config_path = str(tmp_path / "agentos.toml")
+    persist_config(owner.config)
     return _desktop(owner)
 
 
