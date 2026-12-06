@@ -74,10 +74,15 @@ export function clearUnlocks(): void {
   generation += 1
   reading.clear()
   writes.clear()
+  wrote = 0
   useUnlockStore.setState({ ...EMPTY })
 }
 
-/** Statuses written for each chat by anything but a read (an event, a lock or an unlock). */
+/**
+ * Counts the statuses written by anything but a read (an event, a lock or an
+ * unlock); `writes` holds the count at the last such write for each chat.
+ */
+let wrote = 0
 const writes = new Map<string, number>()
 
 /**
@@ -88,7 +93,7 @@ export function putStatus(value: unknown, asked?: string): UnlockStatus | null {
   const status = readUnlockStatus(value)
   if (!status) return null
   const key = status.sessionKey
-  if (asked === undefined) writes.set(key, (writes.get(key) ?? 0) + 1)
+  if (asked === undefined) writes.set(key, ++wrote)
   useUnlockStore.setState((s) => ({
     statuses: { ...s.statuses, [key]: { status, at: monotonic() } },
     aliases: asked && asked !== key ? { ...s.aliases, [asked]: key } : s.aliases,
@@ -101,26 +106,30 @@ const reading = new Map<string, Promise<void>>()
 /** Moves on each `clearUnlocks`: a read from before it is not kept. */
 let generation = 0
 
-/** Ask the gateway where `sessionKey` stands. Shares a read already on its way. */
-export function refreshUnlock(rpc: RpcLike, sessionKey: string): Promise<void> {
+/**
+ * Ask the gateway where `sessionKey` stands. Shares a read already on its
+ * way, unless `fresh`: then the answer is one asked for after this call.
+ */
+export function refreshUnlock(rpc: RpcLike, sessionKey: string, fresh = false): Promise<void> {
   if (!sessionKey) return Promise.resolve()
   if (rpc.methods && !rpc.methods.includes(CHAT_UNLOCK_STATUS)) {
     useUnlockStore.setState({ unsupported: true })
     return Promise.resolve()
   }
   const running = reading.get(sessionKey)
-  if (running) return running
+  if (running) return fresh ? running.then(() => refreshUnlock(rpc, sessionKey)) : running
   const read = (async () => {
     // A lock, an unlock or an event that lands while this read is on its way
     // is newer than its answer, and so is a connection that went meanwhile:
-    // the answer is dropped then.
-    const before = writes.get(gatewayKey(useUnlockStore.getState(), sessionKey)) ?? 0
+    // the answer is dropped then. The chat is looked up by the key the
+    // gateway answers with, which the asked key may not be.
+    const since = wrote
     const era = generation
     try {
       await rpc.waitForConnection()
       const answer = readUnlockStatus(await rpc.call(CHAT_UNLOCK_STATUS, { sessionKey }))
       if (era !== generation) return
-      if (answer && (writes.get(answer.sessionKey) ?? 0) === before) putStatus(answer, sessionKey)
+      if (answer && (writes.get(answer.sessionKey) ?? 0) <= since) putStatus(answer, sessionKey)
     } catch (err) {
       if (era === generation && isMethodNotFound(err))
         useUnlockStore.setState({ unsupported: true })
@@ -295,7 +304,7 @@ export function useChatUnlock(sessionKey: string, running = false): ChatUnlock {
           return await sign()
         } catch (err) {
           if (!isTermsChanged(err)) throw err
-          await refreshUnlock(rpc, sessionKey)
+          await refreshUnlock(rpc, sessionKey, true)
           return sign()
         }
       }),

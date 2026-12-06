@@ -363,6 +363,28 @@ describe('approval-monitor service', () => {
       })
     })
 
+    it('tries again only once, and reports a second refusal', async () => {
+      let mode = 'auto'
+      const changed = () => {
+        mode = mode === 'auto' ? 'bypass' : 'auto'
+        throw Object.assign(new Error('terms changed'), { code: 'chat.unlock_terms_changed' })
+      }
+      const { rpc, signed } = unlockingGateway(
+        [changed, changed, () => ({ unlock: UNLOCKED })],
+        () => ({ ...UNLOCK_STATUS, mode }),
+      )
+      await withBrowser(rpc, async () => {
+        const mon = makeMonitor()
+        mon.start(rpc)
+        rpc.setState('connected')
+        await flush()
+        await expect(
+          mon.resolve({ id: 'u1', namespace: 'exec', sessionKey: KEY }, 'unlock'),
+        ).rejects.toThrow('terms changed')
+        expect(signed).toHaveLength(2)
+      })
+    })
+
     it('sends no unlocking yes when the gateway allows no unlock of its chat', async () => {
       const { rpc, signed } = unlockingGateway([], { ...UNLOCK_STATUS, available: false })
       await withBrowser(rpc, async () => {

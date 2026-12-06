@@ -11,7 +11,6 @@ import {
   approvalMonitor,
   canAlwaysAllow,
   canBypass,
-  ONCE_ONLY_NAMESPACES,
   useApprovals,
   type Approval,
   type ApprovalAction,
@@ -72,8 +71,8 @@ export function ApprovalCard({
   // On a paired browser's passkey session, a yes can also unlock the chat
   // the prompt came from: offered only while that chat is the one on screen
   // (not a subagent's prompt shown in its parent's chat, nor one in the
-  // inbox), is locked and can be unlocked, and never for an answer that is
-  // once only or on a gateway without an unlock.
+  // inbox), is locked and can be unlocked, and only for a command's prompt:
+  // the gateway unlocks for no other (a plugin's, an ACP agent's).
   const openKey = (pathname.startsWith('/chat/') && pathToSessionKey(pathname)) || ''
   const onScreen = useSameChat(openKey, item.sessionKey ?? '')
   const chat = useUnlockView(onScreen ? openKey : '')
@@ -81,7 +80,7 @@ export function ApprovalCard({
     chat !== null &&
     !chat.unlocked &&
     chat.canUnlock &&
-    !ONCE_ONLY_NAMESPACES.has(item.namespace || EXEC)
+    (item.namespace || EXEC) === EXEC
 
   useEffect(() => {
     if (!highlighted) return
