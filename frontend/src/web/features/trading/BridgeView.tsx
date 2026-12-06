@@ -38,7 +38,7 @@ import { ask, isSignCancelled, useTradingWrite } from './writes'
 /** The two networks a bridge joins (docs/bridge.md). */
 const BRIDGE_CHAINS = [8453, 4663] as const
 /** The USD stable's symbol per network. Only a holding the engine verified counts. */
-const USD_STABLE: Readonly<Record<number, string>> = { 8453: 'USDC', 4663: 'USDG' }
+export const USD_STABLE: Readonly<Record<number, string>> = { 8453: 'USDC', 4663: 'USDG' }
 
 export function bridgeable(h: Holding): boolean {
   if (!BRIDGE_CHAINS.some((id) => id === h.chainId)) return false
