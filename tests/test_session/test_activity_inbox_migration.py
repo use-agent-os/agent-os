@@ -3,20 +3,25 @@
 Migrations already merged are never edited: V027 adds two tables, and the
 storage creates them on connect too, so a gateway database in the schema
 before V027 (rows and all, V026's ``peer_conversations`` included) upgrades
-either way without losing a row.
+either way without losing a row. That database is built as a gateway built
+it: main's migrations V001..V026 through the migrator, then the storage's
+connect less the two tables.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import shutil
 import sqlite3
 from pathlib import Path
 from unittest.mock import patch
 
+from agentos.persistence.migrator import apply_pending
 from agentos.session.storage import SessionStorage
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "migrations"
 NEW_TABLES = {"activity_reads", "session_diff_notes"}
+V027 = "V027__activity_inbox_and_diff_notes"
 
 
 def _load_v027():
@@ -40,8 +45,15 @@ def _tables(path: Path) -> set[str]:
 
 
 async def _database_before_v027(path: Path) -> None:
-    """Today's schema less the two new tables, with a session, a remembered console
-    and an exchange between sessions (V026)."""
+    """Main's schema (V001..V026, then the storage's tables less the two new ones),
+    with a session, a remembered console and an exchange between sessions (V026)."""
+    before = path.parent / "migrations_before_v027"
+    before.mkdir()
+    for migration in sorted(MIGRATIONS.glob("V0*.py")):
+        if migration.name < "V027":
+            shutil.copy(migration, before / migration.name)
+    applied = apply_pending(str(path), before)
+    assert applied[-1] == "V026__peer_conversations" and len(applied) == 26
     store = SessionStorage(str(path))
     await store.connect()
     await store.close()
@@ -80,12 +92,7 @@ def test_v027_follows_v026_and_adds_its_tables_once() -> None:
 async def test_v027_upgrades_a_database_with_rows(tmp_path: Path) -> None:
     path = tmp_path / "sessions.db"
     await _database_before_v027(path)
-    conn = sqlite3.connect(path)
-    try:
-        _load_v027().apply_step(conn)
-        conn.commit()
-    finally:
-        conn.close()
+    assert apply_pending(str(path), MIGRATIONS) == [V027]
     assert NEW_TABLES <= _tables(path)
     conn = sqlite3.connect(path)
     try:
