@@ -1122,8 +1122,15 @@ function names(approval: Approved, canonical: Row, id: unknown): boolean {
   return rows.length > 0 && rows.every((row) => row.group_id === id)
 }
 
-/** The most of a command shown on the sheet; the rest is read on the approval card. */
+/**
+ * The most of a command shown whole on the sheet. A longer one is shown by
+ * its start and its end, with the count of what lies between: what a command
+ * does can sit in its last words, and padding must not push them off the
+ * sheet. Counted in characters as the gateway counts them (code points).
+ */
 const MAX_COMMAND_SHOWN = 1200
+const COMMAND_START_SHOWN = 800
+const COMMAND_END_SHOWN = 400
 const HEX_64 = /^[0-9a-f]{64}$/
 const ELEVATIONS: Readonly<Record<string, readonly string[]>> = {
   elevatedMode: ['on', 'bypass', 'full'],
@@ -1166,11 +1173,18 @@ function describePrompt(method: string, params: Row, canonical: Row | null): Des
     (c.namespace === 'plugin') !== plugin
   )
     return { ok: false, reason: 'mismatch' }
-  const command = c.command as string
+  // Characters as the gateway counts them: code points, not UTF-16 units.
+  const command = Array.from(c.command as string)
   const length = c.commandChars as number
-  // A command the gateway cut names its whole length and hash; one it did
-  // not cut is as long as it says.
+  // A command the gateway cut names its whole length and hash, and carries
+  // its end; one it did not cut is as long as it says and carries no end.
+  const ending = c.commandEnd === undefined ? null : c.commandEnd
   if (length < command.length || (length > 0 && !HEX_64.test(c.commandDigest as string)))
+    return { ok: false, reason: 'mismatch' }
+  if (length === command.length ? ending !== null : typeof ending !== 'string' || !ending)
+    return { ok: false, reason: 'mismatch' }
+  const end = Array.from(typeof ending === 'string' ? ending : '')
+  if (end.length > COMMAND_END_SHOWN || command.length + end.length > length)
     return { ok: false, reason: 'mismatch' }
   if (typeof params.approved !== 'boolean') return { ok: false, reason: 'unsupported' }
   for (const flag of ['allowAlways', 'rememberIntent'])
@@ -1185,13 +1199,20 @@ function describePrompt(method: string, params: Row, canonical: Row | null): Des
   ]
   if (tool) lines.push(`${plugin ? 'Plugin' : 'Tool'}: ${tool}`)
   const rest = 'this signature covers all of it, and the approval card shows it'
-  if (command) {
-    const clean = ascii(command)
-    lines.push(
-      clean.length <= MAX_COMMAND_SHOWN && length === command.length
-        ? `Command: ${clean}`
-        : `Command (the first part of ${exactNumber(length)} characters; ${rest}): ${clean.slice(0, MAX_COMMAND_SHOWN)}`,
-    )
+  if (command.length) {
+    if (length <= MAX_COMMAND_SHOWN) lines.push(`Command: ${ascii(command.join(''))}`)
+    else {
+      // Its two ends. Of a command the page holds whole, the end is its own
+      // last characters; of one the gateway cut, the end the gateway kept.
+      const start = command.slice(0, COMMAND_START_SHOWN)
+      const last = end.length ? end : command.slice(-COMMAND_END_SHOWN)
+      lines.push(
+        `Command: ${exactNumber(length)} characters, too long to show whole; ${rest}.`,
+        `It starts: ${ascii(start.join(''))}`,
+        `(${exactNumber(length - start.length - last.length)} characters are left out here)`,
+        `It ends: ${ascii(last.join(''))}`,
+      )
+    }
     lines.push(`With it: the request's other details (where it runs, its options); ${rest}.`)
   } else {
     lines.push(

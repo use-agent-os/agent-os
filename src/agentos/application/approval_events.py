@@ -82,6 +82,9 @@ def _command(params: dict[str, Any]) -> str:
 #: The most of a command an approval's terms carry whole. A longer one is
 #: named by its length and its hash, and read in full on the approval card.
 APPROVAL_COMMAND_MAX_CHARS = 4_000
+#: A command cut to that also carries this much of its end: what a command
+#: does can sit in its last words, and padding must not push them out of sight.
+APPROVAL_COMMAND_END_CHARS = 400
 
 
 def approval_terms(approval_id: str, namespace: str, params: Any) -> dict[str, str]:
@@ -104,8 +107,11 @@ def approval_terms(approval_id: str, namespace: str, params: Any) -> dict[str, s
     command = _command(p)
     tool = p.get("toolName", p.get("pluginId", p.get("action_kind", "")))
     session = p.get("sessionKey") or p.get("session_key") or ""
+    cut = len(command) > APPROVAL_COMMAND_MAX_CHARS
     canonical = json.dumps(
         {
+            # Present only for a command that was cut.
+            **({"commandEnd": command[-APPROVAL_COMMAND_END_CHARS:]} if cut else {}),
             "v": 1,
             "kind": "prompt",
             "id": str(approval_id),

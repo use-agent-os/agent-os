@@ -533,7 +533,8 @@ gateway gives every waiting prompt a digest over its tool, its command, who
 asked and every other detail of the request. The console reads the prompt
 again from the gateway's queue, and the sheet says whether you are allowing
 or denying, the tool, the command (whole up to 1,200 characters; a longer
-one by its start and its length, with the rest on the approval card), who
+one by its first 800 and its last 400 characters, with the count of what
+lies between, which the approval card shows), who
 asked, and anything more the answer does: always allowing requests like it,
 or switching the session to a mode where later commands run without asking.
 The signed answer names the digest, and the gateway refuses one whose digest
