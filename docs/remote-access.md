@@ -530,8 +530,16 @@ back, are not signed: the sheet does not open and the console says why.
 
 The web console's Trading page offers a paired browser the first of these:
 approving or rejecting what waits for you (orders, recurring buys, triggers,
-brackets), unlocking or locking the vault, and swapping. A swap has no terms
-on the gateway to read back, so the sheet words it from the request itself:
+brackets), unlocking or locking the vault, swapping, sending, bridging,
+revoking an allowance, and hiding or showing a token. These have no terms
+on the gateway to read back, so the sheet words each from the request
+itself. A send lists the token's address, the wallet, and every recipient's
+address whole with what it gets (more than 20 recipients are shown value by
+value instead); a send to the zero address says in capitals that what is
+sent there is destroyed, and a send or a bridge that names its token by
+symbol instead of by address is not signed. A bridge says what leaves, from which network to which, and
+that the request names no least amount: the gateway prices the bridge when
+it sends. A revoke names the spender and the token. For a swap:
 the network, the address of the token sold and of the token bought, the
 wallet, the least amount that may come back (in the bought token's smallest
 unit) and the slippage limit, or, when the request names none, that the
@@ -539,7 +547,7 @@ gateway's own default applies (`[trading] default_slippage_pct`). A swap
 that names a token by symbol instead of by address is not signed. The form
 shows the same swap by symbol before that; the addresses in the sheet are
 the ones to check. The trading and
-wallet actions it does not have yet (sends, bridges, automations, wallet
+wallet actions it does not have yet (automations, liquidity, wallet
 changes) are not there to sign either; use the desktop app for those.
 
 A passkey's signature says that you, on your device, confirmed the request

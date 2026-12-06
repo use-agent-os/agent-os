@@ -16,19 +16,24 @@ import { TRADING_ROOT } from './data'
 // write goes through `write()`, which refuses a method off this list and
 // any other connection.
 //
-// A ticket (the swap form) also asks the engine things nobody else on the
-// page asks: a live price, a token by name. Those are not writes, but they
-// make the gateway call a price source for a wallet, so they keep to the
+// A paired browser's views also ask the engine things nobody else on the
+// page asks: a live price for a swap or a bridge, a token by name, what a
+// wallet lets others spend. Those are not writes, but they make the gateway
+// call a price source or read the chain for a wallet, so they keep to the
 // same connection and go through `ask()`, behind a list of their own.
 
 export const TRADING_WRITE_METHODS = [
+  'trading.allowances.revoke',
   'trading.bracket.approve',
   'trading.bracket.reject',
+  'trading.bridge.create',
   'trading.dca.approve',
   'trading.dca.reject',
   'trading.orders.approve',
   'trading.orders.reject',
+  'trading.send',
   'trading.swap',
+  'trading.tokens.hide',
   'trading.trigger.approve',
   'trading.trigger.reject',
   'wallet.lock',
@@ -39,8 +44,13 @@ export type TradingWriteMethod = (typeof TRADING_WRITE_METHODS)[number]
 
 const WRITES: ReadonlySet<string> = new Set(TRADING_WRITE_METHODS)
 
-/** What a ticket asks while it is being filled in. Nothing here moves money. */
-export const TRADING_TICKET_METHODS = ['trading.quote', 'trading.tokens.search'] as const
+/** What a paired browser's views ask beyond the page's reads. Nothing here moves money. */
+export const TRADING_TICKET_METHODS = [
+  'trading.allowances.list',
+  'trading.bridge.quote',
+  'trading.quote',
+  'trading.tokens.search',
+] as const
 
 export type TradingTicketMethod = (typeof TRADING_TICKET_METHODS)[number]
 
@@ -99,7 +109,7 @@ export function write<T>(
   return send<T>(rpc, WRITES, method, params)
 }
 
-/** A ticket's question to the engine: a price, a token. Paired browsers only. */
+/** A question to the engine from a paired browser's view: a price, a token, the allowances. */
 export function ask<T>(
   rpc: RpcLike,
   method: TradingTicketMethod,

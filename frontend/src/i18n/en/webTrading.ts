@@ -31,7 +31,7 @@ export const webTrading = defineNamespace('webTrading', {
   lockVault: 'Lock vault',
   locked: 'Vault locked',
   pairedNote:
-    'This browser is paired: it can swap, approve or reject what waits for you, and unlock or lock the vault, with your passkey. Sends, bridges, automations and wallet changes live in the AgentOS desktop app.',
+    'This browser is paired: it can swap, send, bridge, revoke allowances, approve or reject what waits for you, and unlock or lock the vault, with your passkey. Automations, liquidity and wallet changes live in the AgentOS desktop app.',
   noWalletsTitle: 'No wallets yet',
   noWalletsBody: 'Create or import a wallet in the desktop app, and it shows here.',
 
@@ -46,7 +46,75 @@ export const webTrading = defineNamespace('webTrading', {
   viewHistory: 'History',
   viewMarkets: 'Markets',
   viewLiquidity: 'Liquidity',
-  viewSwap: 'Swap',
+  viewTrade: 'Trade',
+  viewAllowances: 'Allowances',
+  tickets: 'What to do',
+  ticketSwap: 'Swap',
+  ticketSend: 'Send',
+  ticketBridge: 'Bridge',
+
+  // Send (paired browser)
+  sendTitle: 'Send',
+  sendToken: 'Token',
+  sendRecipients: 'Recipients',
+  sendTo: 'Address {index}',
+  sendAmount: 'Amount {index}',
+  sendRemove: 'Remove address {index}',
+  sendAdd: 'Add an address',
+  sendBadAddress: 'That is not an address: 0x and 40 hex characters.',
+  sendOwnWallet: 'Your wallet: {label}',
+  sendRepeated: 'The same address is listed more than once.',
+  sendTotal: '{amount} {symbol} to {count} addresses',
+  sendGasNote: 'The network fee is paid in the network’s own coin, from the same wallet.',
+  sendSubmit: 'Send {amount} {symbol}',
+  sendSubmitIdle: 'Send',
+  sendSent: 'Send submitted',
+  sendSignNote:
+    'A send cannot be undone. Your passkey signs it: the signing sheet shows every address whole. Check each one there.',
+
+  // Bridge (paired browser)
+  bridgeTitle: 'Bridge',
+  bridgeToken: 'Asset',
+  bridgeWhat:
+    'ETH and the USD stablecoin (USDC on Base, USDG on Robinhood Chain) cross between the two networks, into the same wallet.',
+  bridgeRoute: 'From {from} to {to}, into the same wallet',
+  bridgeArrives: 'Arrives (estimate)',
+  bridgeFees: 'Fees',
+  bridgeTime: 'Time',
+  bridgeNoRefund: 'This bridge does not promise a refund if the transfer fails.',
+  bridgePriceNote:
+    'The gateway prices the bridge again when it sends: the request names the amount that leaves, not the amount that arrives.',
+  bridgeSubmit: 'Bridge {amount} {symbol} to {to}',
+  bridgeSubmitIdle: 'Bridge',
+  bridgeSent: 'Bridge submitted',
+  bridgeSignNote:
+    'Your passkey signs the bridge. The signing sheet shows it exactly as it is sent.',
+
+  // Allowances (paired browser)
+  allowanceReading: 'Reading what these wallets let others spend…',
+  allowanceScanning: 'Still reading older blocks; the list may grow.',
+  allowanceEmpty: 'No spending approvals',
+  allowanceEmptyBody: 'No contract may spend tokens from these wallets.',
+  allowanceUnlimited: 'Unlimited',
+  allowanceUnread: 'not read',
+  allowanceRevoke: 'Revoke',
+  allowanceRevoked: 'Revoke submitted',
+  allowanceSpenderLink: 'open the spender in the block explorer',
+  allowanceNote:
+    'Revoking sets what the spender may take to zero. It is a transaction: it costs a network fee and is signed with your passkey.',
+  colSpender: 'Spender',
+  colAllowance: 'May spend',
+  colExposure: 'At risk',
+
+  // Hidden tokens (paired browser)
+  hideToken: 'Hide {symbol} from the portfolio',
+  showToken: 'Show',
+  tokenHidden: 'Token hidden',
+  tokenShown: 'Token shown',
+  hiddenOpen: 'Show hidden tokens',
+  hiddenClose: 'Close hidden tokens',
+  hiddenNone: 'No token is hidden.',
+  hiddenFailed: 'Could not read the hidden tokens.',
 
   // Swap (paired browser)
   swapTitle: 'Swap',

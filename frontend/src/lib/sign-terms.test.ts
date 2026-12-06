@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { describeRequest, exactNumber, isApproval, SECRET_PARAM_NAMES } from './sign-terms'
+import { BURN, describeRequest, exactNumber, isApproval, SECRET_PARAM_NAMES } from './sign-terms'
 
 // The cases live with the desktop's main process, which reads the same file
 // (`desktop/src/main/request-signing.test.ts`). Here: what the web console
@@ -252,6 +252,178 @@ describe('sign-terms', () => {
         ok: false,
         reason: 'unsupported',
       })
+    })
+  })
+
+  describe('a send', () => {
+    const A = `0x${'a1'.repeat(20)}`
+    const T = `0x${'b2'.repeat(20)}`
+    const R1 = `0x${'C3'.repeat(20)}`
+    const R2 = `0x${'d4'.repeat(20)}`
+    const send = {
+      chainId: 8453,
+      wallet: A,
+      token: T,
+      recipients: [
+        { to: R1, amount: '10' },
+        { to: R2, amountUsd: 25 },
+      ],
+      initiator: 'manual',
+    }
+
+    it('names the token, the wallet and every address whole with what it gets', () => {
+      expect(describeRequest('trading.send', send, null)).toEqual({
+        ok: true,
+        reason: 'send tokens on chain 8453, shown before this',
+        lines: [
+          'Send on chain 8453',
+          `Token: ${T}`,
+          `From wallet: ${A}`,
+          `To ${R1.toLowerCase()}: 10`,
+          `To ${R2}: $25 worth`,
+        ],
+      })
+    })
+
+    it('says in capitals when a recipient is the zero address, in either form', () => {
+      const ZERO = `0x${'0'.repeat(40)}`
+      const { recipients: _list, ...rest } = send
+      void _list
+      for (const params of [
+        { ...rest, to: ZERO, amount: '5' },
+        {
+          ...send,
+          recipients: [
+            { to: R1, amount: '1' },
+            { to: ZERO, amountUsd: 2 },
+          ],
+        },
+      ]) {
+        const described = describeRequest('trading.send', params, null)
+        expect(described.ok && described.reason).toBe(
+          'DESTROY tokens on chain 8453 by sending them to the zero address',
+        )
+        const lines = described.ok ? described.lines : []
+        expect(lines.slice(-2)).toEqual(['', BURN])
+        expect(lines.some((l) => l.startsWith(`To ${ZERO}: `))).toBe(true)
+      }
+      expect(BURN).toMatch(/^THIS SENDS TO THE ZERO ADDRESS .*DESTROYED FOR GOOD\.$/)
+      // The chain's own coin is named by the same address as a token, and is not a burn.
+      const coin = describeRequest('trading.send', { ...send, token: ZERO }, null)
+      expect(coin.ok && coin.lines).toContain(`Token: the chain's own coin (${ZERO})`)
+      expect(coin.ok && coin.lines.join('\n')).not.toContain('ZERO ADDRESS')
+      expect(coin.ok && coin.reason).toBe('send tokens on chain 8453, shown before this')
+    })
+
+    it('reads the one-address form, and a list wins over it as on the gateway', () => {
+      const { recipients: _list, ...rest } = send
+      void _list
+      const one = describeRequest('trading.send', { ...rest, to: R1, amount: '1.5' }, null)
+      expect(one.ok && one.lines).toContain(`To ${R1.toLowerCase()}: 1.5`)
+      const both = describeRequest('trading.send', { ...send, to: A, amount: '999' }, null)
+      expect(both.ok && both.lines).not.toContain(`To ${A}: 999`)
+      expect(both.ok && both.lines).toContain(`to = "${A}"`)
+    })
+
+    it.each([
+      ['a recipient that is not an address', { recipients: [{ to: 'vitalik.eth', amount: '1' }] }],
+      ['a recipient with both sizes', { recipients: [{ to: R1, amount: '1', amountUsd: 2 }] }],
+      ['a recipient with no size', { recipients: [{ to: R1 }] }],
+      ['a recipient with a field of its own', { recipients: [{ to: R1, amount: '1', memo: 'x' }] }],
+      ['an amount that is not a plain decimal', { recipients: [{ to: R1, amount: '1e18' }] }],
+      ['no recipient', { recipients: [] }],
+      [
+        'more recipients than fit',
+        { recipients: Array.from({ length: 21 }, () => ({ to: R1, amount: '1' })) },
+      ],
+      ['a token given by name', { token: 'USDC' }],
+      ['a token that is not a whole address', { token: '0x1234' }],
+      ['a wallet that is not an address', { wallet: 'main' }],
+      ['no chain', { chainId: undefined }],
+    ])('has no words for %s', (_name, change) => {
+      expect(describeRequest('trading.send', { ...send, ...change }, null)).toEqual({
+        ok: false,
+        reason: 'unsupported',
+      })
+    })
+  })
+
+  describe('a bridge, a revoke, a hidden token', () => {
+    const A = `0x${'a1'.repeat(20)}`
+    const T = `0x${'b2'.repeat(20)}`
+    const S = `0x${'e5'.repeat(20)}`
+
+    it('says what leaves, where to, and that the request names no least amount', () => {
+      const bridge = {
+        chainId: 8453,
+        toChainId: 4663,
+        token: T,
+        amount: '100',
+        wallet: A,
+        initiator: 'manual',
+      }
+      expect(describeRequest('trading.bridge.create', bridge, null)).toEqual({
+        ok: true,
+        reason: 'bridge from chain 8453 to chain 4663, shown before this',
+        lines: [
+          'Bridge from chain 8453 to chain 4663',
+          `Send: 100 of token ${T}`,
+          `From wallet: ${A}`,
+          'Arrives: the same asset in the same wallet on the other chain',
+          'Least that arrives: NOT NAMED (the gateway prices the bridge when it sends)',
+        ],
+      })
+      for (const change of [
+        { toChainId: 'robinhood' },
+        { amountPct: 50 },
+        { amount: '1e3' },
+        { token: 'USDC' },
+      ]) {
+        expect(describeRequest('trading.bridge.create', { ...bridge, ...change }, null)).toEqual({
+          ok: false,
+          reason: 'unsupported',
+        })
+      }
+      // The gateway also takes `toChain`; there are no words for it, so it is shown as rows.
+      const { toChainId: _to, ...named } = bridge
+      void _to
+      expect(
+        describeRequest('trading.bridge.create', { ...named, toChain: 'robinhood' }, null),
+      ).toEqual({ ok: false, reason: 'unsupported' })
+    })
+
+    it('names the spender and the token of a revoke', () => {
+      const revoke = { chainId: 8453, wallet: A, token: T, spender: S, initiator: 'manual' }
+      expect(describeRequest('trading.allowances.revoke', revoke, null)).toEqual({
+        ok: true,
+        reason: 'revoke a spending approval on chain 8453',
+        lines: [
+          'Revoke on chain 8453: set to zero what a spender may take',
+          `Spender: ${S}`,
+          `Of: token ${T}`,
+          `From wallet: ${A}`,
+        ],
+      })
+      expect(
+        describeRequest('trading.allowances.revoke', { ...revoke, spender: 'x' }, null),
+      ).toEqual({ ok: false, reason: 'unsupported' })
+    })
+
+    it('says whether a token is hidden or shown, and that no money moves', () => {
+      const hide = describeRequest('trading.tokens.hide', { chainId: 8453, address: T }, null)
+      expect(hide.ok && hide.lines).toEqual([
+        `Hide token ${T} on chain 8453 in the portfolio.`,
+        'No money moves.',
+      ])
+      const show = describeRequest(
+        'trading.tokens.hide',
+        { chainId: 8453, address: T, hidden: false },
+        null,
+      )
+      expect(show.ok && show.lines[0]).toBe(`Show token ${T} on chain 8453 in the portfolio.`)
+      expect(
+        describeRequest('trading.tokens.hide', { chainId: 8453, address: T, hidden: 'no' }, null),
+      ).toEqual({ ok: false, reason: 'unsupported' })
     })
   })
 })

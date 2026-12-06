@@ -11,6 +11,7 @@ import type {
   Chart,
   ChartRange,
   Entry,
+  Holding,
   LpBook,
   MandateListPayload,
   MarketsParams,
@@ -173,6 +174,26 @@ export function usePortfolio(wallet: string | undefined, enabled: boolean) {
     enabled: connected && enabled,
     queryFn: () => read(rpc, 'trading.portfolio', wallet ? { wallet } : {}),
     refetchInterval: 20_000,
+  })
+}
+
+/**
+ * The holdings kept out of the portfolio as junk (by the engine or by the
+ * user), for the list a paired browser can bring them back from.
+ */
+export function useHiddenHoldings(wallet: string | undefined, enabled: boolean) {
+  const rpc = useRpc()
+  const connected = useConnected()
+  return useQuery<Holding[]>({
+    queryKey: [ROOT, 'portfolio-hidden', wallet ?? 'all'],
+    enabled: connected && enabled,
+    queryFn: async () => {
+      const all = await read<Portfolio>(rpc, 'trading.portfolio', {
+        ...(wallet ? { wallet } : {}),
+        includeHidden: true,
+      })
+      return all.holdings.filter((h) => h.hidden === true)
+    },
   })
 }
 

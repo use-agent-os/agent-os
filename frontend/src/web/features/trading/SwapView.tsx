@@ -1,6 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { TriangleAlert } from 'lucide-react'
-import { useEffect, useId, useMemo, useState, type FormEvent } from 'react'
+import { useId, useState, type FormEvent } from 'react'
 import { useRpc } from '@/app/providers'
 import { t } from '@/i18n'
 import '@/i18n/en/webTrading'
@@ -8,30 +7,32 @@ import { useConnection } from '@/stores/connection'
 import {
   PRICE_MOVED,
   QUOTE_REFRESH_MS,
-  activeFirst,
-  chainName,
-  compareAmounts,
   errorCode,
   errorText,
   formatAmount,
   formatPct,
   formatUsd,
-  gasReserveEth,
   impactTone,
-  isPositiveAmount,
-  maxSpendable,
   parseAmount,
   sameAddress,
   shortAddress,
-  walletLabel,
 } from '@/views/trading/logic'
-import type { Holding, Order, Quote, SearchToken, Token, Wallet } from '@/views/trading/types'
+import type { Order, Quote, SearchToken, Token, Wallet } from '@/views/trading/types'
 import { Button } from '@/web/components/ui/button'
 import { Card, CardHeader } from '@/web/components/ui/card'
 import { Input } from '@/web/components/ui/input'
-import { usePortfolio } from './data'
-import { Amount } from './parts'
 import { clampSym, clampText } from './safety'
+import {
+  AmountField,
+  HoldingField,
+  TermRow,
+  WalletField,
+  Warning,
+  holdingKey,
+  readAmount,
+  useDebounced,
+  usePayer,
+} from './ticket'
 import { ask, isSignCancelled, useTradingWrite } from './writes'
 
 // A swap typed on a paired browser. The form reads a live price from the
@@ -42,22 +43,9 @@ import { ask, isSignCancelled, useTradingWrite } from './writes'
 
 /** Characters of a search before the engine is asked. */
 const SEARCH_MIN = 2
-const SEARCH_DEBOUNCE_MS = 220
 const SEARCH_MAX = 8
 /** The engine's own bounds on a typed slippage (percent). */
 const SLIPPAGE_MAX = 50
-
-const holdingKey = (h: Pick<Holding, 'chainId' | 'token'>): string =>
-  `${h.chainId}:${h.token.address.toLowerCase()}`
-
-function useDebounced(value: string, delay: number): string {
-  const [debounced, setDebounced] = useState(value)
-  useEffect(() => {
-    const id = setTimeout(() => setDebounced(value), delay)
-    return () => clearTimeout(id)
-  }, [value, delay])
-  return debounced
-}
 
 /** A typed slippage: null for "let the engine choose", NaN for one it would refuse. */
 export function parseSlippage(text: string): number | null {
@@ -97,7 +85,7 @@ function useSwapQuote(request: SwapRequest | null) {
 function useTokenSearch(chainId: number | null, query: string) {
   const rpc = useRpc()
   const connected = useConnection((s) => s.state === 'connected')
-  const debounced = useDebounced(query.trim(), SEARCH_DEBOUNCE_MS)
+  const debounced = useDebounced(query.trim())
   const result = useQuery<{ tokens?: SearchToken[] }>({
     queryKey: ['web-trading-tokens', chainId, debounced.toLowerCase()],
     enabled: connected && chainId !== null && debounced.length >= SEARCH_MIN,
@@ -108,62 +96,44 @@ function useTokenSearch(chainId: number | null, query: string) {
   return { ...result, debounced }
 }
 
-function Row({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="flex items-baseline justify-between gap-4">
-      <dt className="trd-note">{label}</dt>
-      <dd className="trd-num text-right">{children}</dd>
-    </div>
-  )
-}
-
 function QuoteTerms({ quote }: { quote: Quote }) {
   const tone = impactTone(quote.priceImpactPct)
   return (
     <dl className="flex flex-col gap-1.5" data-testid="trd-swap-quote">
-      <Row label={t('webTrading.swapReceive')}>
+      <TermRow label={t('webTrading.swapReceive')}>
         {formatAmount(quote.amountOut)} {clampSym(quote.tokenOut.symbol)}
-      </Row>
-      <Row label={t('webTrading.swapAtLeast')}>
+      </TermRow>
+      <TermRow label={t('webTrading.swapAtLeast')}>
         {formatAmount(quote.minOut)} {clampSym(quote.tokenOut.symbol)}
-      </Row>
+      </TermRow>
       {quote.rate ? (
-        <Row label={t('webTrading.swapRate')}>
+        <TermRow label={t('webTrading.swapRate')}>
           1 {clampSym(quote.tokenIn.symbol)} = {formatAmount(quote.rate)}{' '}
           {clampSym(quote.tokenOut.symbol)}
-        </Row>
+        </TermRow>
       ) : null}
-      <Row label={t('webTrading.swapSlippage')}>
+      <TermRow label={t('webTrading.swapSlippage')}>
         {formatPct(quote.slippagePct, { signed: false })}
-      </Row>
-      <Row label={t('webTrading.swapImpact')}>
+      </TermRow>
+      <TermRow label={t('webTrading.swapImpact')}>
         <span data-tone={tone === 'ok' ? undefined : 'down'}>
           {quote.priceImpactPct === null
             ? t('webTrading.swapUnknown')
             : formatPct(quote.priceImpactPct, { signed: false })}
         </span>
-      </Row>
-      <Row label={t('webTrading.swapGas')}>
+      </TermRow>
+      <TermRow label={t('webTrading.swapGas')}>
         {quote.gasUsd === null ? t('webTrading.swapUnknown') : formatUsd(quote.gasUsd)}
-      </Row>
+      </TermRow>
       {quote.swapFee?.amount ? (
-        <Row label={t('webTrading.swapFee')}>
+        <TermRow label={t('webTrading.swapFee')}>
           {formatAmount(quote.swapFee.amount)} {clampSym(quote.swapFee.symbol)}
-        </Row>
+        </TermRow>
       ) : null}
       {quote.provider ? (
-        <Row label={t('webTrading.swapRoute')}>{clampText(quote.provider, 24)}</Row>
+        <TermRow label={t('webTrading.swapRoute')}>{clampText(quote.provider, 24)}</TermRow>
       ) : null}
     </dl>
-  )
-}
-
-function Warning({ children }: { children: React.ReactNode }) {
-  return (
-    <p className="trd-note flex items-start gap-1.5" data-warning>
-      <TriangleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-      <span>{children}</span>
-    </p>
   )
 }
 
@@ -178,17 +148,8 @@ export function SwapView({
   /** The engine took the swap: the page moves to its orders. */
   onSubmitted: () => void
 }) {
-  const ordered = useMemo(() => activeFirst(wallets), [wallets])
-  const [picked, setPicked] = useState<string>('')
-  const from = wallet || picked || ordered[0]?.address || ''
-  const portfolio = usePortfolio(from || undefined, from !== '')
-  const holdings = useMemo(
-    () =>
-      (portfolio.data?.holdings ?? []).filter(
-        (h) => sameAddress(h.wallet, from) && isPositiveAmount(parseAmount(h.amount)),
-      ),
-    [portfolio.data, from],
-  )
+  const payer = usePayer(wallets, wallet)
+  const { from, holdings } = payer
   const [sellKey, setSellKey] = useState('')
   const sell = holdings.find((h) => holdingKey(h) === sellKey) ?? null
   const [buy, setBuy] = useState<Token | null>(null)
@@ -202,12 +163,9 @@ export function SwapView({
   const chainId = sell?.chainId ?? null
   // A token to buy belongs to the chain of what is sold.
   const buyHere = buy && chainId !== null && buy.chainId === chainId ? buy : null
-  const amount = parseAmount(amountText)
+  const { amount, ok: amountOk } = readAmount(amountText, sell)
   const slippage = parseSlippage(slippageText)
   const sameToken = !!sell && !!buyHere && sameAddress(sell.token.address, buyHere.address)
-  const overBalance =
-    !!sell && amount !== null && compareAmounts(amount, sell.amount, sell.token.decimals) > 0
-  const amountOk = isPositiveAmount(amount) && !overBalance
   const slippageOk = slippage === null || !Number.isNaN(slippage)
 
   const request: SwapRequest | null =
@@ -223,7 +181,7 @@ export function SwapView({
       : null
   // The search and the quote are debounced by one clock: a price is not
   // asked for each keystroke of the amount.
-  const settled = useDebounced(JSON.stringify(request), SEARCH_DEBOUNCE_MS)
+  const settled = useDebounced(JSON.stringify(request))
   const asked = request && settled === JSON.stringify(request) ? request : null
   const quote = useSwapQuote(asked)
   const found = useTokenSearch(buyHere ? null : chainId, search)
@@ -276,98 +234,32 @@ export function SwapView({
     )
   }
 
-  const setMax = () => {
-    if (!sell) return
-    const reserve = sell.token.native ? gasReserveEth(sell.chainId) : null
-    setAmountText(maxSpendable(sell.amount, sell.token.decimals, reserve))
-  }
-
   return (
     <Card asChild padding="md" className="mx-auto w-full max-w-xl">
       <form onSubmit={submit} className="flex flex-col gap-4" data-testid="trd-swap">
         <CardHeader title={t('webTrading.swapTitle')} />
-        {!wallet && ordered.length > 1 ? (
-          <label className="flex flex-col gap-1" htmlFor={`${id}-from`}>
-            <span className="trd-note">{t('webTrading.swapFrom')}</span>
-            <select
-              id={`${id}-from`}
-              className="trd-select"
-              value={from}
-              onChange={(e) => {
-                setPicked(e.target.value)
-                setSellKey('')
-              }}
-            >
-              {ordered.map((w) => (
-                <option key={w.address} value={w.address}>
-                  {clampText(walletLabel(w), 32)}
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : null}
-
-        <label className="flex flex-col gap-1" htmlFor={`${id}-sell`}>
-          <span className="trd-note">{t('webTrading.swapSell')}</span>
-          <select
-            id={`${id}-sell`}
-            className="trd-select"
-            value={sell ? sellKey : ''}
-            onChange={(e) => {
-              setSellKey(e.target.value)
-              setAmountText('')
+        <WalletField id={`${id}-from`} payer={payer} onChange={() => setSellKey('')} />
+        <HoldingField
+          id={`${id}-sell`}
+          label={t('webTrading.swapSell')}
+          payer={payer}
+          value={sell}
+          onChange={(key) => {
+            setSellKey(key)
+            setAmountText('')
+            setProblem(null)
+          }}
+        />
+        {sell ? (
+          <AmountField
+            id={`${id}-amount`}
+            holding={sell}
+            value={amountText}
+            onChange={(text) => {
+              setAmountText(text)
               setProblem(null)
             }}
-          >
-            <option value="">
-              {portfolio.isPending
-                ? t('webTrading.swapReading')
-                : holdings.length === 0
-                  ? t('webTrading.swapNothingHeld')
-                  : t('webTrading.swapPickSell')}
-            </option>
-            {holdings.map((h) => (
-              <option key={holdingKey(h)} value={holdingKey(h)}>
-                {clampSym(h.token.symbol)} · {chainName(h.chainId)}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        {sell ? (
-          <div className="flex flex-col gap-1">
-            <div className="flex items-baseline justify-between gap-2">
-              <label className="trd-note" htmlFor={`${id}-amount`}>
-                {t('webTrading.swapAmount')}
-              </label>
-              <span className="trd-note">
-                {t('webTrading.swapBalance')}{' '}
-                <Amount text={`${formatAmount(sell.amount)} ${clampSym(sell.token.symbol)}`} />
-              </span>
-            </div>
-            <div className="flex gap-2">
-              <Input
-                id={`${id}-amount`}
-                inputMode="decimal"
-                autoComplete="off"
-                placeholder="0"
-                value={amountText}
-                aria-invalid={overBalance || undefined}
-                onChange={(e) => {
-                  setAmountText(e.target.value)
-                  setProblem(null)
-                }}
-              />
-              <Button type="button" variant="outline" onClick={setMax}>
-                {t('webTrading.swapMax')}
-              </Button>
-            </div>
-            {overBalance ? (
-              <p role="alert" className="text-small text-danger">
-                {t('webTrading.swapOverBalance')}
-              </p>
-            ) : null}
-          </div>
+          />
         ) : null}
 
         {sell ? (
