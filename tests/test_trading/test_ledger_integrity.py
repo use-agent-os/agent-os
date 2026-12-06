@@ -217,6 +217,164 @@ async def test_a_seal_is_checked_again_right_before_the_signature(
     assert base_chain.sent == [] and result["status"] == "failed"
 
 
+# ── whose order it is ──────────────────────────────────────────────────────
+#
+# The signer reads its authority off the row (``_signing_authority``): the
+# initiator says agent or operator, ``mandate_id`` / ``trigger_id`` say whose
+# standing approval a leg runs on. All three are under the order's seal, so
+# none can be rewritten in the file to borrow another authority. One field at
+# a time, on each way an order reaches the key.
+
+#: An outside write that changes one of the three and nothing else.
+_AUTHORITY_REWRITES = {
+    "initiator": (
+        "UPDATE orders SET initiator = CASE initiator WHEN 'agent' THEN 'manual' ELSE 'agent' END"
+    ),
+    "mandate_id": (
+        "UPDATE orders SET mandate_id = CASE WHEN mandate_id IS NULL THEN 'dca_forged' END"
+    ),
+    "trigger_id": (
+        "UPDATE orders SET trigger_id = CASE WHEN trigger_id IS NULL THEN 'trg_forged' END"
+    ),
+}
+#: ``None`` is the control: the same path with nothing rewritten does sign.
+_AUTHORITY_FIELDS = [None, "initiator", "mandate_id", "trigger_id"]
+
+
+def _rewrite(service: TradingService, field: str | None) -> None:
+    if field is not None:
+        changed = service.ledger._conn.execute(_AUTHORITY_REWRITES[field]).rowcount
+        assert changed >= 1, "the rewrite has to land on the order under test"
+
+
+def _refused_for_its_seal(service: TradingService, order: dict[str, Any]) -> None:
+    assert order["status"] == "failed"
+    assert str(order["reason"]).startswith("trading.integrity:")
+    alert = _alerts(service)[-1]
+    assert alert["kind"] == "order" and alert["verdict"] == "mismatch"
+
+
+@pytest.mark.parametrize("field", _AUTHORITY_FIELDS)
+async def test_a_parked_order_whose_authority_was_rewritten_is_not_signed_on_approval(
+    funded_service: TradingService, base_chain: FakeChain, field: str | None
+) -> None:
+    """``approve`` -> ``_run_legs`` -> ``_execute``."""
+    service = funded_service
+    order_id = await _park_send(service)
+    _rewrite(service, field)
+
+    result = await service.approve(order_id)
+
+    if field is None:
+        assert result["status"] == "submitted" and len(base_chain.sent) == 1
+        return
+    assert base_chain.sent == []
+    _refused_for_its_seal(service, result)
+
+
+@pytest.mark.parametrize("field", _AUTHORITY_FIELDS)
+async def test_an_order_let_through_whose_authority_was_rewritten_is_not_signed(
+    funded_service: TradingService,
+    base_chain: FakeChain,
+    monkeypatch: pytest.MonkeyPatch,
+    field: str | None,
+) -> None:
+    """``_decide_batch`` -> ``_run_legs`` -> ``_execute``: the operator's own send, not parked."""
+    service = funded_service
+    original = service._run_legs
+
+    async def rewrite_then_run(order_ids: list[str], *, wait: bool) -> None:
+        _rewrite(service, field)
+        await original(order_ids, wait=wait)
+
+    monkeypatch.setattr(service, "_run_legs", rewrite_then_run)
+
+    orders = await service.send(
+        chain=BASE,
+        wallet=service.test_wallet,  # type: ignore[attr-defined]
+        token="ETH",
+        recipients=[{"to": BENIGN, "amount": "0.001"}],
+        initiator="manual",
+        session_key=None,
+        note=None,
+    )
+
+    if field is None:
+        assert orders[0]["status"] == "submitted" and len(base_chain.sent) == 1
+        return
+    assert base_chain.sent == []
+    _refused_for_its_seal(service, orders[0])
+
+
+@pytest.mark.parametrize("field", _AUTHORITY_FIELDS)
+async def test_a_swap_whose_authority_was_rewritten_while_it_was_quoted_is_not_signed(
+    world: World, monkeypatch: pytest.MonkeyPatch, field: str | None
+) -> None:
+    """``_place`` -> ``_execute``: the row is made, then quoted, then executed."""
+    service = world.service
+    world.set_price(2000.0, usd=10.0)
+    original = service._priced
+
+    async def quote_then_rewrite(*args: Any, **kwargs: Any) -> Any:
+        quote = await original(*args, **kwargs)
+        _rewrite(service, field)
+        return quote
+
+    monkeypatch.setattr(service, "_priced", quote_then_rewrite)
+
+    orders = await service.swap(
+        chain=BASE,
+        wallets=None,
+        token_in="USDC",
+        token_out="WETH",
+        amount_in="10",
+        amount_pct=None,
+        slippage_pct=None,
+        initiator="manual",
+        session_key=None,
+        note=None,
+    )
+    await _settle(service)
+
+    if field is None:
+        assert orders[0]["status"] != "failed" and len(world.chain.sent) >= 1
+        return
+    assert world.chain.sent == []
+    _refused_for_its_seal(service, orders[0])
+
+
+@pytest.mark.parametrize("field", _AUTHORITY_FIELDS)
+async def test_a_mandates_leg_whose_authority_was_rewritten_is_not_signed(
+    world: World, monkeypatch: pytest.MonkeyPatch, field: str | None
+) -> None:
+    """The DCA loop's own leg (``_place`` -> ``_execute``): it signs on the mandate's approval."""
+    service = world.service
+    created = (await world.create(usd_per_run=10, cap_usd=300, every_seconds=HOUR))["mandate"]
+    world.set_price(2000.0, usd=10.0)
+    original = service._priced
+
+    async def quote_then_rewrite(*args: Any, **kwargs: Any) -> Any:
+        quote = await original(*args, **kwargs)
+        _rewrite(service, field)
+        return quote
+
+    monkeypatch.setattr(service, "_priced", quote_then_rewrite)
+
+    await world.due()
+
+    runs = world.runs(created["id"])
+    if field is None:
+        assert [r["status"] for r in runs] == ["filled"] and len(world.chain.sent) >= 1
+        return
+    assert world.chain.sent == []
+    leg = service.get_order(str(runs[0]["order_id"]))
+    _refused_for_its_seal(service, leg)
+    # The run follows its order through the order's ``mandate_id``: with that
+    # one erased the failed leg no longer names its mandate and the run is
+    # left open. Nothing is bought either way.
+    assert [r["status"] for r in runs] == ["pending" if field == "mandate_id" else "failed"]
+
+
 # ── mandates and triggers ──────────────────────────────────────────────────
 
 
