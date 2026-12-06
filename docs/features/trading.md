@@ -337,13 +337,21 @@ Trading** pane has a *Test key* button (`trading.probe`).
   someone's authority stands behind: your approval of that order, your
   approval of the mandate or trigger that made it, the agent's guardrail
   policy (an agent order under the threshold and inside the cap), or your
-  own order. An order marked approved with no approval held, an order
-  parked for an approval nobody gave, a leg naming a mandate or trigger that
-  was never approved or whose seal no longer holds (checked again at the
-  signature, not only when the schedule read it), a leg on another wallet or
-  chain than the mandate or trigger it names, and a row from no one are
-  refused (`trading.approval_changed`, `trading.no_signing_authority`) and
-  not signed.
+  own order. The last two rest on the engine's memory of the placement — the
+  guardrails' verdict for an agent order, the operator connection for a
+  manual one — never on the row: a row whose `initiator` no longer names who
+  placed it is not signed, whatever its seal says, and so is an order with
+  no record at all. An order in flight across a gateway restart loses that
+  record with the engine that placed it, and is not signed — it fails with
+  `trading.no_signing_authority` (nothing in flight is signed silently
+  across a restart); re-place it, or approve it, to run it. An order marked
+  approved with no approval held, an order parked for an approval nobody
+  gave, a leg naming a mandate or trigger that was never approved or whose
+  seal no longer holds (checked again at the signature, not only when the
+  schedule read it), a leg on another wallet or chain than the mandate or
+  trigger it names, and a row from no one are refused
+  (`trading.approval_changed`, `trading.no_signing_authority`) and not
+  signed.
 - Removing a wallet stops every DCA mandate, trigger and bracket bound to it
   (`wallet removed`) and rejects what they parked. Importing the same key
   again is a new wallet as far as approvals go: nothing comes back.
