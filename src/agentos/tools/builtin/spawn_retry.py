@@ -1,0 +1,212 @@
+"""``sessions_spawn(retry_of=...)``: the next attempt of a child run.
+
+A retry starts a new child session for the same work, in the previous
+attempt's managed worktree when it had one (an ACP harness), and marks the
+previous attempt superseded, so a late completion from it is ignored
+(``session.attempts.stale_attempt``). Only the parent session that spawned the
+child may retry it, from a turn of the same requester (a turn with no human
+sender of its own -- a wake, a queued turn -- is the parent's own), and only
+the latest attempt of a chain. ``[subagents] max_retries`` (default 3) caps
+the retries of one chain.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+from typing import Any
+
+import structlog
+
+from agentos.session import attempts
+from agentos.session.keys import canonicalize_session_key, is_acp_key
+from agentos.tools.types import ToolContext, ToolError
+
+log = structlog.get_logger(__name__)
+
+_retry_locks: dict[str, asyncio.Lock] = {}
+
+
+@dataclass
+class RetryPlan:
+    """A claimed retry of *previous_key*: the attempt record of the new child."""
+
+    previous_key: str
+    previous_origin: dict[str, Any]
+    attempt: dict[str, Any]
+    runtime: str
+    previous_record: dict[str, Any] = field(default_factory=dict)
+    previous_requester: Any = None
+    worktree: dict[str, Any] | None = None
+
+    @property
+    def previous_task(self) -> str:
+        task = self.previous_origin.get("task")
+        return task if isinstance(task, str) else ""
+
+
+def max_retries(gateway_config: Any) -> int:
+    """``[subagents] max_retries`` (default :data:`attempts.DEFAULT_MAX_RETRIES`)."""
+    value = getattr(getattr(gateway_config, "subagents", None), "max_retries", None)
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return attempts.DEFAULT_MAX_RETRIES
+
+
+def _field(row: Any, name: str) -> Any:
+    if isinstance(row, dict):
+        return row.get(name)
+    return getattr(row, name, None)
+
+
+def _refused(message: str) -> ToolError:
+    return ToolError(f"{attempts.RETRY_REFUSED}: {message}")
+
+
+async def write_attempt(mgr: Any, session_key: str, record: dict[str, Any]) -> None:
+    """Write *record* as the attempt of *session_key* without rewriting the row."""
+    from agentos.gateway.session_services import get_session_storage
+
+    storage = get_session_storage(mgr)
+    write = getattr(storage, "set_session_origin_key", None)
+    if callable(write):
+        if is_acp_key(session_key):
+            # The ACP manager rewrites this row's origin under its guard.
+            from agentos.acp.manager import get_acp_manager
+
+            manager = get_acp_manager()
+            guard = getattr(manager, "row_guard", None)
+            if callable(guard):
+                async with guard(session_key):
+                    await write(session_key, attempts.ATTEMPT_ORIGIN_KEY, record)
+                return
+        await write(session_key, attempts.ATTEMPT_ORIGIN_KEY, record)
+        return
+    row = await mgr.get_session(session_key)
+    if row is None:
+        return
+    origin = dict(_field(row, "origin") or {})
+    origin[attempts.ATTEMPT_ORIGIN_KEY] = record
+    await mgr.update(session_key, origin=origin)
+
+
+async def claim_retry(
+    mgr: Any,
+    ctx: ToolContext | None,
+    retry_of: str,
+    *,
+    parent_session_key: str,
+    runtime: str | None,
+    gateway_config: Any,
+) -> RetryPlan:
+    """Check that the caller may retry *retry_of*, and mark it superseded.
+
+    Raises a ``RETRY_REFUSED`` / ``RETRY_LIMIT_REACHED`` tool error. The mark
+    is taken under a per-parent lock, so two retries of one attempt cannot
+    both start; :func:`release_retry` takes it back when the spawn fails.
+    """
+    previous_key = canonicalize_session_key(retry_of.strip())
+    parent = canonicalize_session_key(parent_session_key)
+    lock = _retry_locks.setdefault(parent, asyncio.Lock())
+    async with lock:
+        row = await mgr.get_session(previous_key) if previous_key else None
+        if row is None:
+            raise _refused(f"no child session {retry_of!r} to retry")
+        spawned_by = _field(row, "spawned_by") or _field(row, "parent_session_key")
+        if not isinstance(spawned_by, str) or canonicalize_session_key(spawned_by) != parent:
+            raise _refused(
+                f"{previous_key} was not spawned by this session; only the session that "
+                "spawned a child may retry it"
+            )
+        origin = dict(_field(row, "origin") or {})
+        kind = origin.get("kind")
+        previous_runtime = "acp" if kind == "acp" or is_acp_key(previous_key) else "subagent"
+        if kind not in ("subagent", "acp"):
+            raise _refused(f"{previous_key} is not a spawned subagent or harness session")
+        if runtime and runtime != previous_runtime:
+            raise _refused(f"{previous_key} ran with runtime={previous_runtime!r}, not {runtime!r}")
+        from agentos.gateway.approval_custody import child_requester
+
+        previous_requester = child_requester(previous_key)
+        record = attempts.attempt_of(origin)
+        recorded = record.get("requester") if record is not None else None
+        current = ctx.requester.sender_id if ctx is not None and ctx.requester else None
+        if current and recorded and current != recorded:
+            raise _refused(
+                "this child was started for another person in this chat; only their own "
+                "turn (or the agent's own follow-up) may retry it"
+            )
+        if record is not None and attempts.stale_attempt(origin, None):
+            later = record.get("superseded_by_session") if record is not None else None
+            raise _refused(
+                f"{previous_key} was already retried"
+                + (f"; retry the latest attempt, {later}" if later else "")
+            )
+        cap = max_retries(gateway_config)
+        number = attempts.attempt_number(origin)
+        if number - 1 >= cap:
+            raise ToolError(
+                f"{attempts.RETRY_LIMIT_REACHED}: {previous_key} is attempt {number}; "
+                f"[subagents] max_retries ({cap}) allows no further retry of this task. "
+                "Report the failure to the user instead of trying again."
+            )
+        attempt = attempts.next_attempt(previous_key, origin, requester=current or recorded)
+        # A child spawned before attempts were recorded gets its record now.
+        previous_record = dict(record) if record is not None else attempts.first_attempt()
+        previous_record["superseded_by"] = attempt["id"]
+        attempts.note_superseded(str(previous_record["id"]))
+        await write_attempt(mgr, previous_key, previous_record)
+    worktree = origin.get("worktree") if previous_runtime == "acp" else None
+    log.info(
+        "subagent.retry.claimed",
+        previous=previous_key,
+        attempt=attempt["number"],
+        runtime=previous_runtime,
+    )
+    return RetryPlan(
+        previous_key=previous_key,
+        previous_origin=origin,
+        attempt=attempt,
+        runtime=previous_runtime,
+        previous_record=previous_record,
+        previous_requester=previous_requester,
+        worktree=dict(worktree) if isinstance(worktree, dict) else None,
+    )
+
+
+async def release_retry(mgr: Any, plan: RetryPlan) -> None:
+    """The retry's spawn failed: the previous attempt is current again."""
+    attempts.forget_superseded(str(plan.previous_record.get("id") or ""))
+    record = dict(plan.previous_record)
+    record.pop("superseded_by", None)
+    try:
+        await write_attempt(mgr, plan.previous_key, record)
+    except Exception:  # noqa: BLE001 - the spawn's own error is what the caller sees
+        log.warning("subagent.retry.release_failed", previous=plan.previous_key, exc_info=True)
+
+
+async def finish_retry(mgr: Any, plan: RetryPlan, new_session_key: str) -> None:
+    """The new attempt runs: name it on the previous one and stop what is left of that."""
+    previous_record = dict(plan.previous_record)
+    previous_record["superseded_by_session"] = new_session_key
+    try:
+        await write_attempt(mgr, plan.previous_key, previous_record)
+    except Exception:  # noqa: BLE001 - the in-process mark still fences it
+        log.warning("subagent.retry.mark_failed", previous=plan.previous_key, exc_info=True)
+    from agentos.tools.builtin.sessions import _get_task_runtime
+
+    try:
+        runtime = _get_task_runtime()
+    except Exception:  # noqa: BLE001 - no runtime, nothing running to stop
+        return
+    from agentos.gateway.run_abort import stop_child_sessions
+
+    try:
+        stopped = await stop_child_sessions(runtime, mgr, [plan.previous_key])
+    except Exception:  # noqa: BLE001 - its late end is fenced either way
+        log.warning(
+            "subagent.retry.stop_previous_failed", previous=plan.previous_key, exc_info=True
+        )
+        return
+    if stopped:
+        log.info("subagent.retry.stopped_previous", previous=plan.previous_key, stopped=stopped)

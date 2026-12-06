@@ -35,6 +35,7 @@ from agentos.gateway.acp_wiring import acp_config_of, acp_state_dir
 from agentos.gateway.approval_custody import note_child_requester
 from agentos.gateway.routing import PARENT_COLLECTS_METADATA_KEY
 from agentos.permission_modes import public_mode_name
+from agentos.session.attempts import ATTEMPT_ORIGIN_KEY
 from agentos.session.keys import build_acp_session_key, is_acp_key, parse_agent_id
 from agentos.session.keys import normalize_agent_id as normalize_owner_agent_id
 from agentos.tools import output_schema as output_schema_mod
@@ -605,7 +606,15 @@ async def spawn_acp_session(
     output_schema: dict[str, Any] | None = None,
     permission_mode: str | None = None,
     setup_approval_id: str | None = None,
+    attempt: dict[str, Any] | None = None,
+    reuse_worktree: dict[str, Any] | None = None,
 ) -> str:
+    """Start a harness child session.
+
+    *attempt* is the child's attempt record (``session.attempts``);
+    *reuse_worktree* the managed worktree of the attempt a retry replaces
+    (``sessions_spawn(retry_of=...)``), which the new attempt runs in.
+    """
     from agentos.acp.manager import agent_display_name, get_acp_manager
     from agentos.acp.policy import check_harness_mode, effective_permission_mode
     from agentos.gateway.routing import build_subagent_route_envelope
@@ -668,6 +677,18 @@ async def spawn_acp_session(
 
         workspace_dir = resolve_agent_workspace_dir(owner_agent_id, gateway_config)
     state_dir = acp_state_dir(gateway_config)
+    if reuse_worktree is not None:
+        reused_path = str(reuse_worktree.get("path") or "")
+        if not reused_path or not Path(reused_path).is_dir():
+            raise ToolError(
+                "RETRY_REFUSED: the previous attempt's managed worktree is gone "
+                f"({reused_path or 'no path recorded'}); spawn a new child with worktree=true"
+            )
+        if not _registered_worktree(Path(reused_path), state_dir):
+            raise ToolError(
+                "RETRY_REFUSED: the previous attempt's directory is no longer a managed worktree"
+            )
+        cwd = reused_path
     # A chain you started yourself, working in a managed worktree (a new one, or
     # one the gateway made and recorded before): its harness runs under
     # [acp].owner_worktree_mode. Unset, that follows the turn's own permission
@@ -825,6 +846,10 @@ async def spawn_acp_session(
             origin["record_id"] = resume_origin.get("record_id")
     if worktree_info is not None:
         origin["worktree"] = worktree_info
+    elif reuse_worktree is not None:
+        origin["worktree"] = dict(reuse_worktree)
+    if attempt is not None:
+        origin[ATTEMPT_ORIGIN_KEY] = attempt
     if _registered_worktree(resolved_cwd, state_dir):
         origin[MANAGED_WORKTREE_ORIGIN_KEY] = True
 
@@ -876,6 +901,7 @@ async def spawn_acp_session(
         # started is read from the turn itself when it starts, not from the row.
         authority=authority_from_context(ctx),
         parent_collects=scheduled,
+        attempt_id=attempt.get("id") if attempt is not None else None,
     )
     message_id = getattr(entry, "message_id", None)
     # Never the session's cached route: a later turn must not inherit this sender.
@@ -907,6 +933,7 @@ async def spawn_acp_session(
         "task_id": handle.task_id,
         "status": "queued",
         "spawn_depth": spawn_depth,
+        **({"attempt_id": attempt["id"]} if attempt is not None else {}),
         **sessions_tool.completion_hint(
             ctx,
             pushed=(
@@ -915,11 +942,12 @@ async def spawn_acp_session(
             ),
         ),
     }
-    if worktree_info is not None:
+    shown_worktree = worktree_info if worktree_info is not None else reuse_worktree
+    if shown_worktree is not None:
         payload["worktree"] = {
-            "path": worktree_info["path"],
-            "branch": worktree_info["branch"],
-            "base_ref": worktree_info["base_ref"],
+            "path": shown_worktree.get("path"),
+            "branch": shown_worktree.get("branch"),
+            "base_ref": shown_worktree.get("base_ref"),
         }
     if not scheduled:
         # A scheduled run has neither tool: its harness ends with the run.

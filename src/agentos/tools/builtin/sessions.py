@@ -16,6 +16,7 @@ from agentos.gateway.approval_custody import note_child_requester
 from agentos.gateway.routing import PARENT_COLLECTS_METADATA_KEY, build_subagent_route_envelope
 from agentos.permissions import cron_tool_policy_delegation
 from agentos.result_budget import register_persisted_result_budget
+from agentos.session import attempts
 from agentos.session.keys import (
     build_subagent_session_key,
     canonicalize_session_key,
@@ -828,9 +829,23 @@ async def _yield_inline(ctx: ToolContext, timeout_seconds: int) -> str:
         "This returns immediately; after spawning one or more subagents, call "
         "sessions_yield with no session_key so completion is pushed back to the parent session. "
         "The task must be self-contained and preserve output constraints such as "
-        "'only reply EXACT_TEXT'; do not shorten exact-reply tasks to a bare token."
+        "'only reply EXACT_TEXT'; do not shorten exact-reply tasks to a bare token. "
+        "Completions carry outcome=succeeded|failed (failed: the child could not do the "
+        "work; bad findings are still succeeded) and the child's attempt number; retry a "
+        "failed child with retry_of instead of spawning it from scratch."
     ),
     params={
+        "retry_of": {
+            "type": "string",
+            "description": (
+                "Session key of a child this session spawned: start its next attempt (same "
+                "runtime and agent; an ACP harness reuses that child's managed worktree). "
+                "task defaults to the previous task. Only the latest attempt reports back; "
+                "a late result of the replaced one is ignored. [subagents] max_retries "
+                "(default 3) caps the retries per task: past it the spawn is refused with "
+                "RETRY_LIMIT_REACHED."
+            ),
+        },
         "agent_id": {
             "type": "string",
             "description": (
@@ -941,15 +956,188 @@ async def sessions_spawn(
     output_schema: dict[str, Any] | str | None = None,
     permission_mode: str | None = None,
     setup_approval_id: str | None = None,
+    retry_of: str | None = None,
+) -> str:
+    if retry_of is not None and retry_of.strip():
+        return await _spawn_retry(
+            retry_of,
+            agent_id=agent_id,
+            task=task,
+            model=model,
+            runtime=runtime,
+            acp_agent=acp_agent,
+            cwd=cwd,
+            mode=mode,
+            harness_mode=harness_mode,
+            worktree=worktree,
+            worktree_name=worktree_name,
+            worktree_base_ref=worktree_base_ref,
+            output_schema=output_schema,
+            permission_mode=permission_mode,
+            resume_session_id=resume_session_id,
+            setup_approval_id=setup_approval_id,
+        )
+    return await _spawn(
+        agent_id=agent_id,
+        task=task,
+        model=model,
+        runtime=runtime,
+        acp_agent=acp_agent,
+        cwd=cwd,
+        mode=mode,
+        harness_mode=harness_mode,
+        resume_session_id=resume_session_id,
+        worktree=worktree,
+        worktree_name=worktree_name,
+        worktree_base_ref=worktree_base_ref,
+        output_schema=output_schema,
+        permission_mode=permission_mode,
+        setup_approval_id=setup_approval_id,
+    )
+
+
+async def _spawn_retry(
+    retry_of: str,
+    *,
+    agent_id: str | None,
+    task: str,
+    model: str | None,
+    runtime: str | None,
+    acp_agent: str | None,
+    cwd: str | None,
+    mode: str | None,
+    harness_mode: str | None,
+    worktree: bool,
+    worktree_name: str | None,
+    worktree_base_ref: str | None,
+    output_schema: dict[str, Any] | str | None,
+    permission_mode: str | None,
+    resume_session_id: str | None,
+    setup_approval_id: str | None,
+) -> str:
+    """``sessions_spawn(retry_of=...)``: the next attempt of a child (``spawn_retry``)."""
+    from agentos.tools.builtin import spawn_retry
+
+    if worktree or worktree_name or worktree_base_ref or setup_approval_id:
+        raise ToolError(
+            "retry_of reuses the previous attempt's worktree: drop worktree, worktree_name, "
+            "worktree_base_ref and setup_approval_id"
+        )
+    if resume_session_id:
+        raise ToolError("retry_of starts a fresh attempt: drop resume_session_id")
+    ctx = current_tool_context.get()
+    parent_session_key = ctx.session_key if ctx is not None else None
+    if not parent_session_key:
+        raise ToolError("Cannot retry a child without a parent session")
+    try:
+        mgr = _get_session_manager()
+    except (ImportError, AttributeError, NotImplementedError) as exc:
+        raise _manager_unavailable(exc) from exc
+    requested_runtime = (runtime or "").strip().lower() or None
+    plan = await spawn_retry.claim_retry(
+        mgr,
+        ctx,
+        retry_of,
+        parent_session_key=parent_session_key,
+        runtime=requested_runtime,
+        gateway_config=_gateway_config,
+    )
+    previous = plan.previous_origin
+    try:
+        if plan.runtime == "acp":
+            if plan.worktree is not None and cwd:
+                raise ToolError(
+                    "retry_of runs in the previous attempt's managed worktree: drop cwd"
+                )
+            previous_cwd = previous.get("cwd")
+            schema = (
+                output_schema
+                if output_schema is not None
+                else previous.get(output_schema_mod.ORIGIN_KEY)
+            )
+            result = await _spawn(
+                task=task or plan.previous_task,
+                model=model or _str_or_none(previous.get("model")),
+                runtime="acp",
+                acp_agent=acp_agent or _str_or_none(previous.get("agent_id")),
+                cwd=cwd or _str_or_none(previous_cwd),
+                mode=mode or _str_or_none(previous.get("mode")),
+                harness_mode=harness_mode or _str_or_none(previous.get("harness_mode")),
+                output_schema=schema,
+                permission_mode=permission_mode,
+                attempt=plan.attempt,
+                reuse_worktree=plan.worktree,
+            )
+        else:
+            row = await mgr.get_session(plan.previous_key)
+            schema = (
+                output_schema
+                if output_schema is not None
+                else previous.get(output_schema_mod.ORIGIN_KEY)
+            )
+            result = await _spawn(
+                agent_id=agent_id or _str_or_none(_row_field(row, "agent_id")),
+                task=task or plan.previous_task,
+                model=model,
+                runtime="subagent",
+                output_schema=schema,
+                attempt=plan.attempt,
+            )
+    except BaseException:
+        await spawn_retry.release_retry(mgr, plan)
+        raise
+    payload = json.loads(result)
+    new_key = payload.get("session_key") if isinstance(payload, dict) else None
+    if not isinstance(new_key, str) or not new_key:
+        await spawn_retry.release_retry(mgr, plan)
+        return result
+    await spawn_retry.finish_retry(mgr, plan, new_key)
+    payload["attempt"] = plan.attempt["number"]
+    payload["retry_of"] = plan.previous_key
+    return json.dumps(payload)
+
+
+def _str_or_none(value: Any) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+async def _spawn(
+    *,
+    agent_id: str | None = None,
+    task: str = "",
+    model: str | None = None,
+    runtime: str | None = None,
+    acp_agent: str | None = None,
+    cwd: str | None = None,
+    mode: str | None = None,
+    harness_mode: str | None = None,
+    resume_session_id: str | None = None,
+    worktree: bool = False,
+    worktree_name: str | None = None,
+    worktree_base_ref: str | None = None,
+    output_schema: dict[str, Any] | str | None = None,
+    permission_mode: str | None = None,
+    setup_approval_id: str | None = None,
+    attempt: dict[str, Any] | None = None,
+    reuse_worktree: dict[str, Any] | None = None,
 ) -> str:
     if not task:
         raise ToolError("Task must not be empty")
     schema = _checked_output_schema(output_schema)
     spawn_runtime = (runtime or "subagent").strip().lower()
+    if attempt is None:
+        ctx_now = current_tool_context.get()
+        attempt = attempts.first_attempt(
+            requester=ctx_now.requester.sender_id
+            if ctx_now is not None and ctx_now.requester
+            else None
+        )
     if spawn_runtime == "acp":
         from agentos.tools.builtin.acp_spawn import spawn_acp_session
 
         return await spawn_acp_session(
+            attempt=attempt,
+            reuse_worktree=reuse_worktree,
             task=task,
             acp_agent=acp_agent,
             cwd=cwd,
@@ -1081,6 +1269,7 @@ async def sessions_spawn(
                 "task": task,
                 "execution_task": grounded_task,
                 **({output_schema_mod.ORIGIN_KEY: schema} if schema is not None else {}),
+                attempts.ATTEMPT_ORIGIN_KEY: attempt,
                 # Recorded on the row too, so no path that reads the group back
                 # (a closed group, the boot reconcile) can wake its parent.
                 **({PARENT_COLLECTS_METADATA_KEY: True} if parent_collects else {}),
@@ -1122,6 +1311,7 @@ async def sessions_spawn(
             # inside what the parent itself could do.
             authority=authority_from_context(ctx),
             parent_collects=parent_collects,
+            attempt_id=attempt["id"],
         )
         handle = await task_runtime.enqueue(
             envelope,
@@ -1136,6 +1326,7 @@ async def sessions_spawn(
                 "task_id": handle.task_id,
                 "status": "queued",
                 "spawn_depth": spawn_depth,
+                "attempt_id": attempt["id"],
                 **completion_hint(
                     ctx,
                     pushed=(

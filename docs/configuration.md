@@ -1394,7 +1394,14 @@ max_concurrency = 4
 [subagents]
 max_concurrent_children = 2
 # subagent_reserved_slots = 2  # shared slots children never take
+# max_retries = 3              # sessions_spawn(retry_of=...) retries per task
 ```
+
+`[subagents] max_retries` (default `3`, `0`-`20`) caps how often a parent may
+start the next attempt of a failed child with `sessions_spawn(retry_of=...)`;
+past it the spawn is refused with `RETRY_LIMIT_REACHED`. Only the owner may
+change it: an agent's own config writes are refused. See
+[Sessions](sessions.md#retrying-a-child).
 
 `max_nested_concurrency`, `turn_cancel_grace_seconds`,
 `max_concurrent_children` and `subagent_reserved_slots` are read when the

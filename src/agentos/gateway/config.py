@@ -2765,6 +2765,11 @@ class SubagentsGatewayConfig(BaseModel):
     prompt_compact: bool = False
     """When enabled, subagent bootstrap prompts keep only AGENTS.md and TOOLS.md."""
 
+    max_retries: int = Field(default=3, ge=0, le=20)
+    """Retries of one delegated task: ``sessions_spawn(retry_of=...)`` starts
+    the next attempt of a child until the chain has had this many retries,
+    then is refused with ``RETRY_LIMIT_REACHED``. ``0`` = no retries."""
+
 
 class AcpAgentOverride(BaseModel):
     """Per-harness launch override (``[acp.agents.<id>]``)."""

@@ -20,6 +20,7 @@ from agentos.permissions import (
     owner_dm_acp_modes,
     owner_dm_cron_elevation,
 )
+from agentos.session.attempts import ATTEMPT_METADATA_KEY
 from agentos.session.keys import normalize_agent_id, parse_agent_id
 from agentos.tools.authority import (
     AUTHORITY_METADATA_KEY,
@@ -407,6 +408,7 @@ def build_subagent_route_envelope(
     origin: str = "sessions_spawn",
     authority: ToolAuthority | None = None,
     parent_collects: bool = False,
+    attempt_id: str | None = None,
 ) -> RouteEnvelope:
     """Build a route for a child subagent run.
 
@@ -416,6 +418,9 @@ def build_subagent_route_envelope(
     *parent_collects* marks a child whose parent takes its result inside its
     own turn (a scheduled run): the completion is recorded, but the parent's
     session is never woken for it, not even after a restart.
+
+    *attempt_id* is the child's attempt (``session.attempts``): its completion
+    is taken only while that attempt is the child's current one.
     """
     metadata: dict[str, Any] = {
         "parent_session_key": parent_session_key,
@@ -424,6 +429,8 @@ def build_subagent_route_envelope(
         "spawn_depth": spawn_depth,
         "origin": origin,
     }
+    if attempt_id:
+        metadata[ATTEMPT_METADATA_KEY] = attempt_id
     if parent_collects:
         metadata[PARENT_COLLECTS_METADATA_KEY] = True
     if authority is not None:
@@ -513,9 +520,9 @@ def tool_context_from_envelope(
             # Created from your own direct message: never above what it may do
             # unattended now, whatever the policy stored when the job was made.
             capped = owner_dm_cron_elevation(owner_dm_mode, default_elevated)
-            if capped is not None and _ELEVATION_RANK.get(
-                cron_elevated, 0
-            ) < _ELEVATION_RANK.get(capped, 0):
+            if capped is not None and _ELEVATION_RANK.get(cron_elevated, 0) < _ELEVATION_RANK.get(
+                capped, 0
+            ):
                 # A cap only lowers: a job you set to Ask stays at Ask.
                 capped = cron_elevated
             if capped != cron_elevated:

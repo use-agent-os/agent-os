@@ -243,3 +243,29 @@ async def test_scheduled_grant_needs_approve_all_for_setup(tmp_path: Path) -> No
         with pytest.raises(ToolError, match="approve-all.*--acp-mode approve-all"):
             await _prepare_worktree(info, grant=grant, setup_approval_id=None)
         assert not Path(info.path).exists()
+
+
+async def test_a_retry_runs_in_the_previous_attempts_worktree(tmp_path: Path) -> None:
+    async with acp_rig(tmp_path) as rig:
+        _make_repo(rig.workspace, setup=None)
+        first = await _spawn()
+        await rig.task_runtime.wait(first["task_id"], timeout=10)
+        wt = first["worktree"]["path"]
+        (Path(wt) / "progress.txt").write_text("half done\n")
+
+        retried = json.loads(await sessions_tool.sessions_spawn(retry_of=first["session_key"]))
+        await rig.task_runtime.wait(retried["task_id"], timeout=10)
+
+        assert retried["runtime"] == "acp" and retried["attempt"] == 2
+        assert retried["cwd"] == wt and retried["worktree"]["path"] == wt
+        # No second worktree: the retry works on what the first attempt left.
+        assert len(list_worktrees(worktrees_root(rig.tmp / "state" / "acp"))) == 1
+        assert (Path(wt) / "progress.txt").exists()
+        assert _ensures(rig)[-1][1].cwd == wt
+        origin = (await rig.sessions.get_session(retried["session_key"])).origin
+        assert origin["attempt"]["retry_of"] == first["session_key"]
+        assert origin["task"] == "fix it"
+        with pytest.raises(ToolError, match="drop worktree"):
+            await sessions_tool.sessions_spawn(retry_of=retried["session_key"], worktree=True)
+        with pytest.raises(ToolError, match="RETRY_REFUSED: .*runtime='acp'"):
+            await sessions_tool.sessions_spawn(retry_of=retried["session_key"], runtime="subagent")

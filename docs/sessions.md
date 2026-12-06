@@ -364,6 +364,34 @@ started it once:
 The console and the desktop app are unchanged: every completion is still
 recorded on the parent session and sent as `session.event.subagent_completion`.
 
+## Retrying a Child
+
+Every completion says whether the child did the work: `outcome` is
+`succeeded` when it finished (even when what it found is bad news, such as
+failing tests or a security finding) and `failed` when it could not (it
+failed, timed out, was stopped or cut off by a restart). A completion
+recorded before this field existed derives it from `status`.
+
+A parent retries a failed child with `sessions_spawn(retry_of="<child
+session key>")`. The retry is the child's next attempt, in a new child
+session:
+
+- `task` defaults to the previous attempt's task, the runtime and agent are
+  the previous attempt's, and an ACP harness child runs in the previous
+  attempt's managed worktree (no new worktree is cut; `worktree`, `cwd` and
+  `resume_session_id` are refused with `retry_of`).
+- The previous attempt is marked superseded and stopped if it still runs.
+  Only the newest attempt reports to the parent: a completion that still
+  arrives from a replaced attempt (its stop, or a late result) is logged as
+  `subagent_announce.stale_attempt_ignored` and goes nowhere.
+- Each spawn records an attempt id; completions carry `attempt_id`, `attempt`
+  (1 for a first spawn) and, for a retry, `retry_of`.
+- Only the session that spawned the child may retry it, only from a turn of
+  the same person in a shared chat (or the agent's own follow-up turn), and
+  only its latest attempt; anything else is refused with `RETRY_REFUSED`.
+- `[subagents] max_retries` (default `3`, owner-only) caps the retries of one
+  task. Past it the spawn is refused with `RETRY_LIMIT_REACHED`.
+
 ## Structured Subagent Results
 
 `sessions_spawn` takes an optional `output_schema`, a JSON Schema object the

@@ -145,6 +145,9 @@ AGENT_REFUSED_CONFIG_ROOTS: tuple[str, ...] = (
     # router's fast tier, ``[auxiliary]``, ``[llm]`` -- stay where an agent's
     # connection may change them, like every model choice: pin this one.)
     "auxiliary.tasks.permission_judge",
+    # Retries of a delegated task (``sessions_spawn(retry_of=...)``): an agent
+    # raising its own cap retries without end.
+    "subagents.max_retries",
 )
 
 #: Endpoint fields inside the entries of a keyed collection: a provider
@@ -195,6 +198,9 @@ UNBOUND_REFUSED_CONFIG_ROOTS: tuple[str, ...] = (
     # Whether the OpenAI-compatible endpoints answer: no console control writes it,
     # and a caller holding only the gateway token (unbound) must not open them.
     "gateway.http",
+    # How often an agent may start a failed child again: an agent raising it
+    # retries without end on the owner's quota.
+    "subagents.max_retries",
 )
 
 #: Roots an agent may only change through a setup proposal, refused to *every*

@@ -138,6 +138,14 @@ finished, failed, or needs an answer).
   still cannot read the rest, tell the user and point them to the child
   session; never copy files out of a harness's own directories
   (`~/.claude`, `~/.codex`) or into another agent's workspace.
+- A completion's `outcome` says whether the child did the work:
+  `succeeded` (finished, even if it found problems) or `failed` (it could
+  not: error, timeout, stop). To try a failed child again in its own
+  worktree, `sessions_spawn(retry_of="agent:<you>:acp:<id>")` (task defaults
+  to the previous one; add a better `task` when you know why it failed).
+  Only the newest attempt reports back. `RETRY_LIMIT_REACHED` means the
+  retries for this task are used up: report the failure to the user instead
+  of spawning the job again from scratch.
 - The user may type into a child session directly. Those turns are theirs:
   they are not announced back to you.
 - List children: `subagents(action="list")` (ACP children carry
@@ -197,6 +205,7 @@ finished, failed, or needs an answer).
 | `ACP_CWD_NOT_ALLOWED` | The `cwd` is outside the workspace, the worktrees and `[acp] allowed_cwds`. Check your guess first: a folder the task names usually sits in your agent workspace, so retry with the workspace-relative path. If the task really needs that directory, give the user the exact `agentos config set acp.allowed_cwds '[...]'` command from the error, followed by `agentos config reload`, and ask. |
 | `ACP_SESSION_CLOSED` | The child was closed (`acp close` / `subagents kill`). Spawn a new one; pass the `resume_session_id` from the error to keep the harness conversation. |
 | `ACP_SESSION_INIT_FAILED` | The harness started but would not open a session (often not logged in). Ask the user to run the harness CLI once and sign in. |
+| `RETRY_REFUSED` | `retry_of` names a child this session did not spawn, an attempt that was already retried (retry the newest one the error names), or a child another person in this chat started. |
 | `ACP_PERMISSION_PROMPT_UNAVAILABLE` | It needed approval and nobody can answer here. Report the error text (it names the fix); suggest a read-only task. |
 | `ACP_TURN_TIMEOUT` | The turn hit `[acp] turn_timeout_s`. Report partial results; respawn with a smaller task if the user wants. |
 | unknown parameter `runtime` / `ACP_UNAVAILABLE` | This build or host has no ACP runtime. Use the fallback below. |

@@ -1055,6 +1055,33 @@ class SessionStorage:
         return bool(cur.rowcount)
 
     @_serialized_write
+    async def set_session_origin_key(self, session_key: str, key: str, value: Any) -> bool:
+        """Write one top-level key of a session's ``origin``; ``False`` when it is gone.
+
+        A targeted UPDATE like :meth:`set_session_pinned_at`: the rest of the
+        row (and of ``origin``) is left as the other writers made it, and
+        ``updated_at`` is not bumped. *value* ``None`` removes the key.
+        """
+        if not key or not key.replace("_", "").isalnum():
+            raise ValueError(f"invalid origin key {key!r}")
+        session_key = canonicalize_session_key(session_key)
+        path = f"$.{key}"
+        if value is None:
+            cur = await self.conn.execute(
+                "UPDATE sessions SET origin = json_remove(origin, ?) "
+                "WHERE session_key = ? AND origin IS NOT NULL",
+                (path, session_key),
+            )
+        else:
+            cur = await self.conn.execute(
+                "UPDATE sessions SET origin = json_set(COALESCE(origin, '{}'), ?, json(?)) "
+                "WHERE session_key = ?",
+                (path, json.dumps(value), session_key),
+            )
+        await self.conn.commit()
+        return bool(cur.rowcount)
+
+    @_serialized_write
     async def touch_session(
         self, session_key: str, *, updated_at: int, added_tokens: int | None = None
     ) -> bool:

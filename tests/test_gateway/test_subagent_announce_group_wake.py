@@ -357,6 +357,8 @@ async def test_group_payloads_fall_back_when_task_ledger_is_unavailable() -> Non
                 "full_chars": 11,
                 "source_role": "assistant",
             },
+            # Read back from the row: a timeout is a child that could not do the work.
+            "outcome": "failed",
             "agent_id": "worker",
         }
     ]
