@@ -578,6 +578,25 @@ describe('describeSignRequest', () => {
       }
       // The raw last ticks are not on this pool's spacing: not the full range.
       expect(of(ranged({ ...full, tickLower: -887272, tickUpper: 887272 }))).toHaveLength(2)
+      // A spacing wider than the last tick leaves no usable tick but 0: a
+      // range of 0 to 0 is not every price.
+      const none = of(
+        one({
+          ...add,
+          plan: {
+            ...add.plan,
+            pool: {
+              ...(add.plan.pool as Record<string, unknown>),
+              poolKey: {
+                ...((add.plan.pool as Record<string, unknown>).poolKey as object),
+                tickSpacing: 1000000,
+              },
+            },
+            range: { ...(add.plan.range as object), tickLower: 0, tickUpper: 0 },
+          },
+        }),
+      )
+      expect(none?.[0]).toMatch(/^Range: ticks 0 to 0, price /)
       // A price of another shape is still refused, full range or not.
       expect(ranged({ ...full, priceLower: 'low' }).ok).toBe(false)
     })

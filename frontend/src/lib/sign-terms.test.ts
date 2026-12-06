@@ -1089,6 +1089,32 @@ describe('sign-terms', () => {
       expect(open?.join('\n')).not.toContain("the position's own")
     })
 
+    it('a top-up sized in token units words the amounts by the position, not by the token named', () => {
+      const top = { chainId: 8453, toPosition: '77', wallet: A }
+      const base =
+        "Deposit: 5 of the position's base token (which of its pool's two that is, the gateway decides, whatever token is named here; the order names it by address before anything moves)"
+      const other =
+        "Deposit: 7.5 of the position's other token (the one the gateway does not take as its base; the order names it by address before anything moves)"
+      const deposits = (params: Record<string, unknown>) =>
+        lines('trading.lp.add', params)?.filter((l) => l.startsWith('Deposit: ')) ?? null
+      // Whichever of the pool's two is named, and with none named: the same
+      // words, since the gateway does not lay a position out by that token.
+      for (const named of [{ token: T }, { token: A }, { token: T, quote: A }, {}]) {
+        expect(deposits({ ...top, ...named, amountBase: '5' }), JSON.stringify(named)).toEqual([
+          base,
+        ])
+        expect(deposits({ ...top, ...named, amountQuote: '7.5' })).toEqual([other])
+        expect(deposits({ ...top, ...named, amountBase: '5', amountQuote: '7.5' })).toEqual([
+          base,
+          other,
+        ])
+      }
+      // A new position is laid out around its token: the words point at it.
+      expect(
+        deposits({ chainId: 8453, wallet: A, token: T, amountBase: '5', amountQuote: '7.5' }),
+      ).toEqual(['Deposit: 5 of the token', 'Deposit: 7.5 of the paired token'])
+    })
+
     it('reads a fee tier as the gateway does: a percent, or the pool units from 100 up', () => {
       const add = { chainId: 8453, token: T, usd: 100, wallet: A }
       const fee = (feePct: unknown) =>

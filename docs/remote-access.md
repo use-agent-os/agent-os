@@ -613,7 +613,9 @@ notation means; a fee tier is read as the gateway reads it, so `500` is
 shown as 0.05% and `100` as 0.01%, and a range left empty or a bare `above`
 or `below` is shown as the 20% it defaults to; a deposit into a position
 that exists says the pool is the position's own, since the gateway picks
-none there) and says that it only creates an order: nothing moves
+none there, and words an amount in token units as of the position's base
+or other token, since the gateway and not the token named decides which
+that is) and says that it only creates an order: nothing moves
 until that order is approved, which is signed separately. A wallet or
 vault request says what it does in a line or two: a removal names every
 wallet by its whole address, in capitals (each once, however it is written;

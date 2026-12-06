@@ -479,7 +479,7 @@ function lpPlanLines(kind: string, plan: unknown, leg: Row): string[] | null {
   // what the plan says was asked. Its two prices are numbers of forty digits
   // and more that say nothing a person can read, so the words stand for them.
   const widest = Math.floor(LP_MAX_TICK / spacing) * spacing
-  if (spacing > 0 && lower === -widest && upper === widest) {
+  if (spacing > 0 && widest > 0 && lower === -widest && upper === widest) {
     lines.push(
       `Range: THE FULL RANGE, every price (ticks ${lower} to ${upper}, the widest this pool allows)${asked}`,
     )
@@ -1437,6 +1437,12 @@ function positionId(value: unknown): string | null {
 /** Every liquidity write only creates an order, which the engine parks for approval. */
 const LP_WAITS = 'This creates an order. Nothing moves until that order is approved.'
 
+/** What a token amount is of, in a deposit into a position that exists. */
+const LP_TOP_UP_BASE =
+  "of the position's base token (which of its pool's two that is, the gateway decides, whatever token is named here; the order names it by address before anything moves)"
+const LP_TOP_UP_QUOTE =
+  "of the position's other token (the one the gateway does not take as its base; the order names it by address before anything moves)"
+
 /** A range as it is sent, with what the gateway's notation means beside it. */
 function lpRange(value: unknown): string | null {
   const unnamed = "Range: NOT NAMED (the gateway's default: 20% either side of the price)"
@@ -1524,9 +1530,15 @@ function lpAddLines(params: Row, used: Set<string>): string[] | null {
     lines.push(`Deposit: about ${total} in total, across both tokens`)
     sized = true
   }
+  // A new position is laid out around the token it names (`_pick_pool`), so
+  // an amount is of that token or of the one paired with it. A position that
+  // exists is not: the gateway lays its pool out itself (`_position`, with no
+  // regard for a token named here), so which token an amount is of is the
+  // gateway's to say, and the Token line above must not be read as saying it.
+  const topUp = given(params.toPosition)
   for (const [key, word] of [
-    ['amountBase', 'of the token'],
-    ['amountQuote', 'of the paired token'],
+    ['amountBase', topUp ? LP_TOP_UP_BASE : 'of the token'],
+    ['amountQuote', topUp ? LP_TOP_UP_QUOTE : 'of the paired token'],
   ] as const) {
     if (!given(params[key])) continue
     const amount = params[key]
