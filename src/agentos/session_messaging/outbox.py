@@ -43,9 +43,10 @@ to ``awaiting`` (a delivery that was only held back), and
 :meth:`DurableOutbox.redrop` gives it another reason (the hold became final).
 
 Its first client is :mod:`agentos.session_messaging.replies` (kind
-``peer_reply``). ``gateway/subagent_wakes.py``, the outbox of subagent wakes
-this one generalises, is unchanged and still has its own table; everything it
-can do, this outbox can do too. The two name some steps differently:
+``peer_reply``). The second is ``gateway/subagent_wakes.py`` (kind
+``subagent_wake``), the outbox of subagent wakes this one generalises: its
+``SubagentWakeOutbox`` keeps the names the announce flow uses and makes every
+transition here. The two name some steps differently:
 
 ==============================  =============================================
 ``SubagentWakeOutbox``          ``DurableOutbox``
@@ -53,7 +54,8 @@ can do, this outbox can do too. The two name some steps differently:
 ``await_group``                 ``expect``
 ``claim`` (write the wake and   ``stage`` (``claim`` here is something else:
 send it now)                    the waiter takes the result itself)
-``begin`` / ``release``         ``take`` / ``release``
+``begin`` / ``release``         ``take`` / ``release`` (the wakes keep theirs
+                                in memory, see there)
 ``reporter``                    ``reporter``
 ``delivered`` / ``failed``      ``delivered`` / ``failed``
 ``drop``                        ``drop`` (with the whole :class:`Delivery`)
@@ -732,11 +734,15 @@ class DurableOutbox:
             )
         )
 
-    async def prune(self) -> int:
-        """Delete finished and never-settled rows past the retention time."""
+    async def prune(self, *, retention_s: float | None = None) -> int:
+        """Delete finished and never-settled rows past the retention time.
 
+        The outbox's own, or *retention_s* for this one pass.
+        """
+
+        retention_ms = self._retention_ms if retention_s is None else int(retention_s * 1000)
         removed = await self._storage.prune_turn_deliveries(
-            self._kind, self._clock() - self._retention_ms
+            self._kind, self._clock() - retention_ms
         )
         if removed:
             log.info("turn_outbox.pruned", kind=self._kind, rows=removed)

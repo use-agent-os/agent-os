@@ -329,16 +329,17 @@ async def test_a_lost_delivered_write_does_not_wake_the_parent_twice(
         turns.append(run.message)
 
     runtime = TaskRuntime(storage=_Records(), turn_handler=handler)
-    real_update = storage.update_subagent_wake
+    # The outbox writes its rows through ``update_turn_delivery``.
+    real_update = storage.update_turn_delivery
     fail_once = {"left": 1}
 
-    async def flaky_update(key: str, **fields: Any) -> None:
+    async def flaky_update(key: str, **fields: Any) -> bool:
         if fields.get("state") == "delivered" and fail_once["left"]:
             fail_once["left"] -= 1
             raise RuntimeError("database is locked")
-        await real_update(key, **fields)
+        return await real_update(key, **fields)
 
-    storage.update_subagent_wake = flaky_update  # type: ignore[method-assign]
+    storage.update_turn_delivery = flaky_update  # type: ignore[method-assign]
     _tracker.mark_closed(PARENT, PARENT_TASK)
     await announce_subagent_completion(
         _event(), session_manager=_manager("running"), task_runtime=runtime
