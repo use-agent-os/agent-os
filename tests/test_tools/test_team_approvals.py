@@ -488,6 +488,88 @@ async def test_a_turn_another_sessions_message_started_is_never_the_owners(
         assert OWNER_TURN_PARAMS_KEY not in params, text
 
 
+async def test_a_message_from_the_session_that_spawned_you_is_never_the_owners_turn(
+    manager: SessionManager,
+) -> None:
+    """The owner's console session messages the child it spawned: the frame says
+    ``relation="parent"``, and that turn is still not the owner's own, by
+    ``sessions_send`` or as a harness child's next task on its own route."""
+    from agentos.gateway.routing import build_subagent_route_envelope
+    from agentos.gateway.task_runtime import TaskRuntime
+    from agentos.gateway.task_runtime import owner_turn as runtime_owner_turn
+    from agentos.permission_judge import owner_turn
+    from agentos.session_messaging import envelope as peer_envelope
+    from agentos.session_messaging import service
+    from agentos.tools.authority import mark_owner_turn
+    from agentos.tools.types import OperatorOrigin
+
+    child = "agent:main:subagent:spawned-by-owner"
+    runs: dict[str, Any] = {}
+
+    async def _turn(run: Any) -> None:
+        runs[run.message] = run
+
+    runtime = TaskRuntime(
+        storage=manager._storage, turn_handler=_turn, running_heartbeat_interval_s=None
+    )
+    try:
+        await manager.get_or_create(OWNER)
+        await manager.create(child, agent_id="main", spawned_by=OWNER)
+        # The child last ran on a route the owner's own typed turn left behind.
+        route = RouteEnvelope(
+            source_kind=SourceKind.WEB,
+            source_name="web",
+            agent_id="main",
+            session_key=child,
+            input_provenance={"kind": "web_message"},
+        )
+        route.runtime_state.operator_origin = OperatorOrigin(surface="web", via="operator_secret")
+        typed = await runtime.enqueue(route, "typed by the owner")
+        await runtime.wait(typed.task_id, timeout=5)
+        sender = service.Sender(session_key=OWNER, agent_id="main")
+        sent = await service.send(
+            sessions=manager,
+            runtime=runtime,
+            session_key=child,
+            message="from the parent",
+            authority=None,
+            sender=sender,
+        )
+        assert sent.task_id is not None
+        await runtime.wait(sent.task_id, timeout=5)
+        # A harness child's next task: queued on the child's route (``send_to_acp_session``).
+        handle = await service.queue_turn(
+            runtime,
+            child,
+            "next task from the parent",
+            envelope=service.new_envelope(
+                sender,
+                target_session_key=child,
+                target_session_id=None,
+                source_tool="sessions_send",
+                relation=peer_envelope.RELATION_PARENT,
+            ),
+            authority=None,
+            route=build_subagent_route_envelope(session_key=child, parent_session_key=OWNER),
+            run_kind="acp",
+        )
+        await runtime.wait(handle.task_id, timeout=5)
+    finally:
+        await runtime.shutdown()
+
+    assert owner_turn(tool_context_from_envelope(runs["typed by the owner"].envelope))
+    for text in ("from the parent", "next task from the parent"):
+        envelope = runs[text].envelope
+        stored = peer_envelope.from_provenance(envelope.input_provenance)
+        assert stored is not None and stored.relation == peer_envelope.RELATION_PARENT, text
+        assert not runtime_owner_turn(envelope), text
+        ctx = tool_context_from_envelope(envelope)
+        assert ctx.operator_origin is None and not owner_turn(ctx), text
+        params: dict[str, Any] = {}
+        mark_owner_turn(params, ctx)
+        assert OWNER_TURN_PARAMS_KEY not in params, text
+
+
 async def test_a_caller_cannot_mark_its_prompt_as_the_owners(
     queue: ApprovalQueue, manager: SessionManager
 ) -> None:
