@@ -290,7 +290,9 @@ class MemoryEvidenceStore:
         db = await aiosqlite.connect(self._db_path, isolation_level=None)
         try:
             await db.execute("PRAGMA busy_timeout = 5000")
-            await db.execute("PRAGMA journal_mode = WAL")
+            # Answers with a row: read to its end, or later writes on this
+            # autocommit connection stay uncommitted behind it.
+            await aiosqlite.run_to_end(db, "PRAGMA journal_mode = WAL")
             for statement in _DDL:
                 await db.execute(statement)
             await _add_missing_columns(db)

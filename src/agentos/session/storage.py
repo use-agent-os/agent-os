@@ -696,7 +696,8 @@ class SessionStorage:
     async def connect(self) -> None:
         self._conn = await aiosqlite.connect(self._db_path)
         self._conn.row_factory = aiosqlite.Row
-        await self._conn.execute("PRAGMA journal_mode=WAL")
+        # Answers with a row: read to its end, or it blocks the first commit.
+        await aiosqlite.run_to_end(self._conn, "PRAGMA journal_mode=WAL")
         await self._conn.execute("PRAGMA foreign_keys=ON")
         await self._initialize_schema()
 

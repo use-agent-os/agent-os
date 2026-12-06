@@ -486,7 +486,8 @@ class JobStore:
         await db.execute(_CREATE_JOBS_TABLE)
         await db.execute(_CREATE_RUNS_TABLE)
         await db.commit()
-        await db.execute("PRAGMA journal_mode=WAL")
+        # Answers with a row: read to its end, or it blocks the next commit.
+        await aiosqlite.run_to_end(db, "PRAGMA journal_mode=WAL")
         await db.execute("PRAGMA synchronous=NORMAL")
         await self._migrate()
 
