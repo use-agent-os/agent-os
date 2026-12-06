@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import functools
 import json
 import time
@@ -53,6 +52,7 @@ from agentos.gateway.protocol import (
     validation_error_details,
 )
 from agentos.gateway.rpc import RpcContext, RpcDispatcher
+from agentos.gateway.rpc.device_classes import DEVICE_VIAS
 from agentos.gateway.ws_transport import TRANSPORT_PEER_EXTENSION, raise_message_limit
 from agentos.session.keys import canonicalize_session_key
 
@@ -239,10 +239,63 @@ class WsConnection:
     _writer_task: asyncio.Task[None] | None = field(default=None, init=False, repr=False)
     _closing: bool = field(default=False, init=False, repr=False)
     _background_tasks: set[asyncio.Task] = field(default_factory=set, init=False, repr=False)
+    # Set by ``cut_off``: nothing more is sent, whatever the socket does.
+    _cut_off: bool = field(default=False, init=False, repr=False)
 
     @property
     def authenticated(self) -> bool:
         return self.access.admitted
+
+    def _sendable(self) -> bool:
+        """Whether a frame may still go out on this connection.
+
+        A connection a paired device proved is the device's only while the
+        device stands. Asked before every frame, so a device that stopped
+        standing (revoked, or its registry found tampered once the vault
+        opened, by whichever path) is cut off before anything else reaches
+        it: :func:`settle_devices` ends it and every other such connection.
+        """
+        if self._cut_off:
+            return False
+        access = self.access
+        if access.device_id is not None or access.operator_via in DEVICE_VIAS:
+            from agentos.gateway.devices import get_device_registry
+
+            if get_device_registry().standing(access.device_id) is None:
+                settle_devices()
+        return not self._cut_off
+
+    def cut_off(self, last: tuple[str, Any] | None = None) -> bool:
+        """Send nothing more on this connection, after the event *last* if given.
+
+        Synchronous, so a caller ends a connection without waiting on its
+        peer; closing the socket comes after, in the background
+        (:func:`settle_devices`). True when *last* was queued (the writer
+        sends it); False when it was not and the closer has to.
+        """
+        queued = False
+        if not self._cut_off and last is not None:
+            if self._queue_enabled and self._outbox is not None and not self._closing:
+                frame = self._event_frame(*last, None)
+                if frame is not None:
+                    self._enqueue_frame(frame)
+                    queued = True
+        self._cut_off = True
+        return queued
+
+    def post_event(self, event: str, payload: Any = None) -> bool:
+        """:meth:`send_event` without awaiting, where it never has to.
+
+        False only for a connection without a writer queue (the kill switch),
+        which the caller has to ``send_event`` to.
+        """
+        if not self._queue_enabled:
+            return False
+        if self._sendable() and self._outbox is not None and not self._closing:
+            frame = self._event_frame(event, payload, None)
+            if frame is not None:
+                self._enqueue_frame(frame)
+        return True
 
     @property
     def buffered_bytes(self) -> int:
@@ -268,26 +321,12 @@ class WsConnection:
         # one synchronous flow with no ``await`` between them, so
         # ``_force_close`` cannot flip ``_closing`` mid-flight (asyncio is
         # single-threaded; only awaits yield).
+        if not self._sendable():
+            return
         if self._queue_enabled and self._outbox is not None and not self._closing:
-            try:
-                wire = _event_wire_template(event, payload, meta)
-            except Exception:  # noqa: BLE001 - one bad payload must not kill the writer
-                log.warning(
-                    "gateway.ws_event_serialize_failed", conn_id=self.conn_id, event_name=event
-                )
-                return
-            classification = "lossy" if event in _LOSSY_EVENTS else "control"
-            frame = _OutboundFrame(
-                kind=f"event:{event}",
-                classification=classification,
-                payload=payload,
-                event_name=event,
-                res_frame=None,
-                meta=meta,
-                wire=wire,
-                size=len(wire),
-            )
-            self._enqueue_frame(frame)
+            frame = self._event_frame(event, payload, meta)
+            if frame is not None:
+                self._enqueue_frame(frame)
             return
         if self._queue_enabled:
             # The writer is being torn down (overflow or disconnect): the frame
@@ -300,10 +339,31 @@ class WsConnection:
                 wire_frame = make_event(event, payload, seq=self.next_seq(), meta=meta)
                 await self.ws.send_text(wire_frame.model_dump_json())
 
+    def _event_frame(
+        self, event: str, payload: Any, meta: dict[str, Any] | None
+    ) -> _OutboundFrame | None:
+        try:
+            wire = _event_wire_template(event, payload, meta)
+        except Exception:  # noqa: BLE001 - one bad payload must not kill the writer
+            log.warning("gateway.ws_event_serialize_failed", conn_id=self.conn_id, event_name=event)
+            return None
+        return _OutboundFrame(
+            kind=f"event:{event}",
+            classification="lossy" if event in _LOSSY_EVENTS else "control",
+            payload=payload,
+            event_name=event,
+            res_frame=None,
+            meta=meta,
+            wire=wire,
+            size=len(wire),
+        )
+
     async def send_res(self, frame: ResFrame) -> None:
         # RPC responses are always CONTROL: they carry state-bearing payloads
         # and a slow-client overflow must close the connection rather than
         # silently dropping the response.
+        if not self._sendable():
+            return
         if self._queue_enabled and self._outbox is not None and not self._closing:
             raw = frame.model_dump_json()
             outbound = _OutboundFrame(
@@ -325,6 +385,8 @@ class WsConnection:
 
     async def send_pong(self) -> None:
         raw = '{"type":"pong"}'
+        if self._cut_off:
+            return
         if self._queue_enabled and self._outbox is not None and not self._closing:
             outbound = _OutboundFrame(
                 kind="pong",
@@ -345,7 +407,10 @@ class WsConnection:
 
     async def close(self, code: int = WS_CLOSE_SERVICE_RESTART, reason: str = "") -> None:
         try:
-            await self.ws.close(code=code)
+            if reason:
+                await self.ws.close(code=code, reason=reason)
+            else:
+                await self.ws.close(code=code)
         except Exception:
             pass
 
@@ -728,16 +793,23 @@ class ConnectionRegistry:
         still gets them, as it can read the same list from
         ``GET /api/approvals``.
         """
+        for conn in self.control_audience():
+            try:
+                await conn.send_event(event, payload)
+            except Exception:
+                log.debug("ws.broadcast_control_failed", conn_id=conn.conn_id, event_name=event)
+
+    def control_audience(self) -> list[WsConnection]:
+        """Who :meth:`broadcast_control` sends to."""
+        audience = []
         for conn in self.all():
             access = conn.access
             if not access.admitted or access.surface != ConnectionSurface.CONTROL:
                 continue
             if access.agent is not None and access.agent.via == "token":
                 continue
-            try:
-                await conn.send_event(event, payload)
-            except Exception:
-                log.debug("ws.broadcast_control_failed", conn_id=conn.conn_id, event_name=event)
+            audience.append(conn)
+        return audience
 
 
 class SubscriptionManager:
@@ -931,6 +1003,14 @@ async def handle_ws_connection(
         enabled=config.ws_writer_queue_enabled,
         max_buffered_bytes=hello.policy.max_buffered_bytes,
     )
+    # Acted on here, with this connection registered and nothing awaited since:
+    # a device that stopped standing while hello-ok was on its way does not
+    # keep the connection it proved, and an integrity alert raised now
+    # reaches this connection too.
+    from agentos.gateway.devices import devices_required
+
+    if devices_required(config):
+        settle_devices()
     client = conn.client_info
     log.info(
         "ws.authenticated",
@@ -1307,9 +1387,6 @@ async def _handshake(
             by_cookie = devices.resolve_session(presented_device_cookie(ws.headers, config))
             if by_cookie is not None and by_cookie[0].key_format == "webauthn":
                 device = by_cookie
-        alert = devices.take_alert()
-        if alert is not None:
-            await _registry.broadcast_control("trading.integrity.alert", alert)
         remote = not is_local_request(transport_peer, ws.headers)
         # The gateway token from another machine, and no device: enough to
         # redeem a pairing code and nothing else. The agent surface is not
@@ -1443,11 +1520,106 @@ async def revoke_device(device_id: str) -> str | None:
     if outcome is None:
         return None
     get_challenge_store().forget_device(device_id)
-    for conn in _registry.all():
-        if conn.access.device_id == device_id:
-            with contextlib.suppress(Exception):
-                await conn.close(code=WS_CLOSE_POLICY_VIOLATION, reason="device revoked")
+    settle_devices()
     return outcome
+
+
+#: How long a background send of :func:`settle_devices` may wait on its peer
+#: (a last frame, or the alert without a writer queue). The close handshake
+#: is not bounded by it: the WebSocket server finishes a close it started
+#: even when cancelled, so a peer that never answers holds its socket for
+#: the server's own close timeout (about 20 s with the defaults). The
+#: connection is cut off before that, and nobody waits on it.
+DEVICE_END_TIMEOUT_S = 10.0
+#: The background tasks :func:`settle_devices` started, held until they finish.
+_device_tasks: set[asyncio.Task[None]] = set()
+
+
+def _in_background(coro: Awaitable[None]) -> None:
+    task = asyncio.ensure_future(_within_device_timeout(coro))
+    _device_tasks.add(task)
+    task.add_done_callback(_device_tasks.discard)
+
+
+async def _within_device_timeout(coro: Awaitable[None]) -> None:
+    try:
+        async with asyncio.timeout(DEVICE_END_TIMEOUT_S):
+            await coro
+    except Exception:  # noqa: BLE001 - a peer that never answers is cut off already
+        log.info("ws.device_background_send_failed", exc_info=True)
+
+
+def cancel_device_tasks() -> None:
+    """Cancel what :func:`settle_devices` left running; the gateway is stopping."""
+    for task in list(_device_tasks):
+        task.cancel()
+
+
+async def _end_device_connection(
+    conn: WsConnection, reason: str, last: tuple[str, Any] | None
+) -> None:
+    """Close a connection :func:`settle_devices` cut off; nobody waits on this."""
+    if last is not None and conn.ws.client_state == WebSocketState.CONNECTED:
+        # No writer queue (the kill switch): the last event goes direct.
+        async with conn._send_lock:
+            await conn.ws.send_text(make_event(*last, seq=conn.next_seq()).model_dump_json())
+    await conn.flush()
+    await conn.close(code=WS_CLOSE_POLICY_VIOLATION, reason=reason)
+
+
+def settle_devices() -> None:
+    """Act on what the paired-devices registry knows now. Never waits on a peer.
+
+    Asks the registry (a provisional one checks its seal when the vault is
+    open). Then, in one synchronous pass, every connection whose authority
+    is a device that no longer stands is cut off: its signing challenges are
+    dropped and nothing more is sent on it, so neither a broadcast nor the
+    answer to a call it made before reaches it, whatever its peer does. Each
+    such connection that the owner's console could be gets the integrity
+    alert, the one time there is one, as its last frame; the other Control
+    connections get it as a broadcast. The sockets are closed afterwards in
+    background tasks no caller awaits.
+
+    A connection that only *also* named a device keeps what its own proof
+    gives it: the desktop app's spawn secret, or an agent binding (which
+    outranks a device). It loses the device, and stays open.
+
+    Called wherever the registry may have changed its mind: a new connection
+    once it is registered, a device connection's call that is refused, a
+    wallet unlock, a revocation, and before any frame goes to a device's
+    connection
+    (``WsConnection._sendable``), which covers a vault opened any other way.
+    """
+    from agentos.gateway.devices import get_device_registry
+    from agentos.gateway.signed_requests import get_challenge_store
+
+    devices = get_device_registry()
+    tampered = devices.state() == "tampered"
+    alert = devices.take_alert()
+    ending: list[tuple[WsConnection, tuple[str, Any] | None]] = []
+    for conn in _registry.all():
+        access = conn.access
+        if conn._cut_off or (access.device_id is None and access.operator_via not in DEVICE_VIAS):
+            continue
+        if devices.standing(access.device_id) is not None:
+            continue
+        if access.device_id:
+            get_challenge_store().forget_device(access.device_id)
+        if access.operator_via == "desktop" or access.agent is not None:
+            conn.access = replace(access, device_id=None, device_signed=False)
+            continue
+        last = None
+        if alert is not None and access.admitted and access.surface == ConnectionSurface.CONTROL:
+            last = ("trading.integrity.alert", alert)
+        queued = conn.cut_off(last)
+        ending.append((conn, None if queued else last))
+    if alert is not None:
+        for conn in _registry.control_audience():
+            if not conn.post_event("trading.integrity.alert", alert):
+                _in_background(conn.send_event("trading.integrity.alert", alert))
+    reason = "paired devices failed their integrity check" if tampered else "device revoked"
+    for conn, last in ending:
+        _in_background(_end_device_connection(conn, reason, last))
 
 
 def _grant_operator(conn: WsConnection) -> None:

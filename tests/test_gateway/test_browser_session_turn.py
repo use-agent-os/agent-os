@@ -33,6 +33,7 @@ from agentos.gateway.access import ConnectionSurface
 from agentos.gateway.agent_tasks import get_agent_task_registry
 from agentos.gateway.auth import AccessContext
 from agentos.gateway.config import GatewayConfig, PermissionsConfig
+from agentos.gateway.devices import get_device_registry
 from agentos.gateway.rpc import RpcContext, get_dispatcher
 from agentos.gateway.rpc_sessions import _handle_sessions_send
 from agentos.gateway.setup_auto_apply import decide_auto_apply
@@ -63,6 +64,18 @@ from tests.test_gateway.test_wake_ceiling_carryover import (
 from tests.test_gateway.test_webauthn_signed_requests import Browser
 
 _SESSION_KEY = "agent:main:abc123"
+
+
+@pytest.fixture(autouse=True)
+def _d1_stands(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The device ``_ctx`` names stands: the dispatcher refuses one that does not."""
+    registry = get_device_registry()
+    standing = registry.standing
+    monkeypatch.setattr(
+        registry,
+        "standing",
+        lambda device_id: "verified" if device_id == "d1" else standing(device_id),
+    )
 
 
 def _ctx(via: str, runner: _RecordingTurnRunner, *, signed: Any = None) -> RpcContext:

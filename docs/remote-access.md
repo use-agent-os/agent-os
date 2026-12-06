@@ -324,7 +324,20 @@ password cannot add a device. While the vault has been locked since the
 gateway started, that seal is unchecked, and a paired device ranks with the
 on-disk operator secret (an agent's running shell outranks it) until you
 unlock. A file that fails the check admits no device at all and raises
-`trading.integrity.alert`. The file holds public keys and a MAC, no secret;
+`trading.integrity.alert` once. It also ends what devices already hold: their
+sessions end, and a connection a device opened while the vault was locked
+gets nothing more from the moment the gateway sees the mismatch, however the
+vault was opened (`wallet.unlock`, `agentos wallet unlock`, or auto unlock):
+the gateway checks before every call such a connection makes and every frame
+it would send it. The alert is that connection's last frame, so an owner who
+reaches the gateway only from a paired device still learns why, and the
+socket then closes with code 1008 and the reason "paired devices failed their
+integrity check". A connection on the gateway's machine whose own proof is not
+the device (the desktop app) stays open and gets the alert like any console.
+Settings › Paired devices, `devices.list` and `agentos devices list` keep
+showing the failed check after the alert. No unlock, handshake or call waits
+for a device's socket to finish closing. The file holds public keys and a MAC,
+no secret;
 on Windows its permissions are whatever the folder gives it. The list of
 revoked devices is outside the seal: someone who can write the file on the
 gateway's machine can put back an older copy, as they could do anything else

@@ -48,6 +48,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   unchanged.
 
 ### Fixed
+- **A paired-devices file found tampered now ends the connections devices
+  already hold.** A device admitted while the vault was locked (before the
+  file's seal could be checked) kept its open connection, and the calls it
+  could make on it, after the unlock showed the file had been changed outside
+  the gateway. Every call from a device's connection now asks whether the
+  device still stands and is refused with `device.revoked` when it does not,
+  and no frame goes to such a connection, whichever way the vault was opened.
+  Device sessions end at once; each connection gets the integrity alert
+  (raised once) as its last frame and is then closed in the background, so no
+  unlock, handshake or call waits on a device's socket. The desktop app's own
+  connection stays open. Paired devices on an intact file are unaffected. See
+  [Remote access](docs/remote-access.md).
 - **A paired browser's unsigned chat message is no longer a turn you started
   yourself.** With `[auth.devices] mode = "required"`, a browser's passkey
   session signs every write, spend and reconfiguration, but a plain
