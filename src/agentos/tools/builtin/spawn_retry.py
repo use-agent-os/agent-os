@@ -33,6 +33,8 @@ class RetryPlan:
 
     previous_key: str
     previous_origin: dict[str, Any]
+    #: The session that spawned the previous attempt (and spawns this one).
+    parent_key: str
     attempt: dict[str, Any]
     runtime: str
     previous_record: dict[str, Any] = field(default_factory=dict)
@@ -144,8 +146,14 @@ async def claim_retry(
                 "this child was started for another person in this chat; only their own "
                 "turn (or the agent's own follow-up) may retry it"
             )
-        if record is not None and attempts.stale_attempt(origin, None):
-            later = record.get("superseded_by_session") if record is not None else None
+        later = None
+        if not attempts.stale_attempt(origin, None):
+            # The mark can be lost (a whole-row write, a restart): the retry's row says it.
+            from agentos.gateway.session_services import get_session_storage
+
+            later = await attempts.retried_by(get_session_storage(mgr), previous_key, spawned_by)
+        if later or (record is not None and attempts.stale_attempt(origin, None)):
+            later = later or (record or {}).get("superseded_by_session")
             raise _refused(
                 f"{previous_key} was already retried"
                 + (f"; retry the latest attempt, {later}" if later else "")
@@ -174,6 +182,7 @@ async def claim_retry(
     return RetryPlan(
         previous_key=previous_key,
         previous_origin=origin,
+        parent_key=parent,
         attempt=attempt,
         runtime=previous_runtime,
         previous_record=previous_record,
@@ -189,6 +198,18 @@ async def release_retry(mgr: Any, plan: RetryPlan) -> None:
     record.pop("superseded_by", None)
     try:
         await write_attempt(mgr, plan.previous_key, record)
+        # A row the failed spawn left behind names the previous attempt as
+        # retried (``attempts.retried_by``): it no longer does.
+        from agentos.gateway.session_services import get_session_storage
+
+        left = await attempts.retried_by(
+            get_session_storage(mgr), plan.previous_key, plan.parent_key
+        )
+        if left is not None:
+            row = await mgr.get_session(left)
+            mine = attempts.attempt_of(_field(row, "origin") if row is not None else None)
+            if mine is not None and mine.get("id") == plan.attempt["id"]:
+                await write_attempt(mgr, left, {**mine, "released": True})
     except Exception:  # noqa: BLE001 - the spawn's own error is what the caller sees
         log.warning("subagent.retry.release_failed", previous=plan.previous_key, exc_info=True)
 

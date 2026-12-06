@@ -268,11 +268,15 @@ async def test_a_retry_whose_spawn_fails_leaves_the_previous_attempt_current(
     async def _broken(*_args: Any, **_kwargs: Any) -> Any:
         raise ToolError("enqueue refused")
 
+    enqueue = rig.runtime.enqueue
     monkeypatch.setattr(rig.runtime, "enqueue", _broken)
     with pytest.raises(ToolError, match="enqueue refused"):
         await rig.spawn(retry_of=key)
     row = await rig.manager.get_session(key)
     assert not attempts.stale_attempt(row.origin, None)
+    # The row the failed spawn left does not count as its retry.
+    monkeypatch.setattr(rig.runtime, "enqueue", enqueue)
+    assert (await rig.spawn(retry_of=key))["attempt"] == 2
 
 
 def test_max_retries_defaults_to_three_and_is_the_operators() -> None:
@@ -349,3 +353,54 @@ async def test_storage_writes_one_origin_key_without_touching_the_rest(
     assert not await storage.set_session_origin_key("agent:main:subagent:gone", "attempt", {})
     with pytest.raises(ValueError):
         await storage.set_session_origin_key("agent:main:subagent:x", "a.b", 1)
+
+
+async def test_a_lost_superseded_mark_still_fences_the_old_attempt(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _cannot_stop(*_args: Any, **_kwargs: Any) -> list[str]:
+        return []
+
+    monkeypatch.setattr(run_abort, "stop_child_sessions", _cannot_stop)
+    first_key = (await rig.spawn(task="audit"))["session_key"]
+    await _until(lambda: first_key in rig.workers.started, "the first attempt to start")
+    before = dict((await rig.manager.get_session(first_key)).origin)
+    second_key = (await rig.spawn(retry_of=first_key))["session_key"]
+
+    # A whole-row write from a read taken before the retry, then a restart.
+    await rig.manager.update(first_key, origin=before)
+    monkeypatch.setattr(attempts, "_SUPERSEDED", set())
+    assert not attempts.stale_attempt((await rig.manager.get_session(first_key)).origin, None)
+
+    with pytest.raises(ToolError, match=f"already retried; retry the latest attempt, {second_key}"):
+        await rig.spawn(retry_of=first_key)
+    rig.workers.gate(first_key).set()
+    await _until(lambda: any(e.child_session_key == first_key for e in rig.reported), "A's end")
+    assert await rig.completions() == []
+
+
+async def test_recording_blocked_tools_keeps_a_retrys_mark(rig: _Rig) -> None:
+    from agentos.tools.refusals import note_refusal, take_refusals
+
+    first_key = (await rig.spawn(task="t"))["session_key"]
+    stale_row = await rig.manager.get_session(first_key)
+    second_key = (await rig.spawn(retry_of=first_key))["session_key"]
+    note_refusal(first_key, "exec_command", "denied")
+    event = SubagentCompletionEvent(
+        parent_session_key=MAIN,
+        child_session_key=first_key,
+        task_id="t1",
+        status=AgentTaskStatus.FAILED,
+        terminal_reason="failed",
+    )
+    try:
+        blocked = await subagent_announce._record_blocked_tools(
+            event, stale_row, session_manager=rig.manager
+        )
+    finally:
+        take_refusals(first_key)
+    assert [entry["tool"] for entry in blocked] == ["exec_command"]
+    origin = (await rig.manager.get_session(first_key)).origin
+    record = attempts.attempt_of(origin)
+    assert record is not None and record["superseded_by_session"] == second_key
+    assert origin[subagent_announce.BLOCKED_TOOLS_KEY] == blocked

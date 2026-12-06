@@ -34,7 +34,8 @@ RETRY_LIMIT_REACHED = "RETRY_LIMIT_REACHED"
 RETRY_REFUSED = "RETRY_REFUSED"
 
 #: Attempt ids superseded in this process: the fence still holds when a
-#: whole-row write raced the persisted ``superseded_by`` mark away.
+#: whole-row write raced the persisted ``superseded_by`` mark away. After a
+#: restart the retry's own row says it (:func:`retried_by`).
 _SUPERSEDED: set[str] = set()
 _SUPERSEDED_MAX = 4096
 
@@ -105,6 +106,20 @@ def note_superseded(attempt_id: str) -> None:
 def forget_superseded(attempt_id: str) -> None:
     """The retry that replaced *attempt_id* did not start: it is current again."""
     _SUPERSEDED.discard(attempt_id)
+
+
+async def retried_by(storage: Any, session_key: str, spawned_by: Any) -> str | None:
+    """The session that retries the child *session_key*, read from the retry's row.
+
+    The previous attempt's ``superseded_by`` mark and this process's set can
+    both be lost (a whole-row write that read the row before the mark; a
+    restart); the retry's ``retry_of`` stays for as long as its row does.
+    """
+    find = getattr(storage, "find_retry_of", None)
+    if not callable(find) or not isinstance(spawned_by, str) or not spawned_by:
+        return None
+    later = await find(session_key, spawned_by)
+    return later if isinstance(later, str) and later else None
 
 
 def stale_attempt(origin: Mapping[str, Any] | None, attempt_id: str | None) -> bool:

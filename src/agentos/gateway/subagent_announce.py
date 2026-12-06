@@ -1054,9 +1054,20 @@ async def _from_stale_attempt(event: SubagentCompletionEvent, *, session_manager
     """
     row = await _read_child_row(event.child_session_key, session_manager=session_manager)
     origin = _origin_from_session(row) if row is not None else None
-    if not attempts.stale_attempt(origin, event.attempt_id):
-        return False
     record = attempts.attempt_of(origin) or {}
+    if not attempts.stale_attempt(origin, event.attempt_id):
+        if row is None:
+            return False
+        later = await attempts.retried_by(
+            get_session_storage(session_manager),
+            event.child_session_key,
+            _row_value(row, "spawned_by") or _row_value(row, "parent_session_key"),
+        )
+        if later is None:
+            return False
+        # The mark was lost (a whole-row write, a restart): the retry's row says it.
+        if record:
+            attempts.note_superseded(str(record["id"]))
     log.info(
         "subagent_announce.stale_attempt_ignored",
         child_session_key=event.child_session_key,
@@ -1772,6 +1783,20 @@ def _blocked_tools_of(value: Any) -> list[dict[str, str]]:
     ]
 
 
+async def _write_origin_key(
+    session_key: str, key: str, value: Any, *, session_manager: Any
+) -> None:
+    """Write one ``origin`` key of *session_key*, leaving the rest of the row as it is."""
+    write = getattr(get_session_storage(session_manager), "set_session_origin_key", None)
+    if callable(write):
+        await write(session_key, key, value)
+        return
+    row = await session_manager.get_session(session_key)
+    if row is not None:
+        origin = {**_origin_from_session(row), key: value}
+        await session_manager.update(session_key, origin=origin)
+
+
 async def _record_blocked_tools(
     event: SubagentCompletionEvent, child_row: Any, *, session_manager: Any
 ) -> list[dict[str, str]]:
@@ -1794,8 +1819,11 @@ async def _record_blocked_tools(
     agent = str(_row_value(child_row, "agent_id") or "")
     if child_row is not None:
         try:
-            origin = {**_origin_from_session(child_row), BLOCKED_TOOLS_KEY: blocked}
-            await session_manager.update(event.child_session_key, origin=origin)
+            # One key: a whole-origin write from this early read would put back
+            # what changed since (a retry's superseded mark).
+            await _write_origin_key(
+                event.child_session_key, BLOCKED_TOOLS_KEY, blocked, session_manager=session_manager
+            )
         except Exception:  # noqa: BLE001 - the payload still carries them
             log.warning(
                 "subagent_announce.blocked_tools_write_failed",

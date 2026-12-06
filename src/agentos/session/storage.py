@@ -1235,6 +1235,27 @@ class SessionStorage:
             rows = await cur.fetchall()
         return [SessionNode(**_deserialize_row(dict(r))) for r in rows]
 
+    async def find_retry_of(self, session_key: str, spawned_by: str) -> str | None:
+        """The session *spawned_by* started as a retry of *session_key*, if any.
+
+        Read from the retry's own ``origin.attempt.retry_of``, written when its
+        row was created: it outlasts the ``superseded_by`` mark on the previous
+        attempt's row, which a whole-row write can lose. A retry whose spawn
+        failed (``attempt.released``) does not count.
+        """
+        sql = (
+            "SELECT session_key FROM sessions WHERE spawned_by = ? AND "
+            "(CASE WHEN json_valid(origin) "
+            "THEN json_extract(origin, '$.attempt.retry_of') END) = ? AND "
+            "NOT COALESCE(CASE WHEN json_valid(origin) "
+            "THEN json_extract(origin, '$.attempt.released') END, 0) "
+            "ORDER BY created_at ASC LIMIT 1"
+        )
+        params = (canonicalize_session_key(spawned_by), canonicalize_session_key(session_key))
+        async with self.conn.execute(sql, params) as cur:
+            row = await cur.fetchone()
+        return str(row[0]) if row else None
+
     async def count_child_sessions(self, parent_key: str) -> int:
         """How many sessions ``parent_key`` spawned."""
         sql = "SELECT COUNT(*) FROM sessions WHERE spawned_by = ?"
