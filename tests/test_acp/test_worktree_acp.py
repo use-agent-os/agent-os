@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import subprocess
@@ -385,3 +386,53 @@ async def test_unreadable_git_config_runs_no_git(repo: Path, tmp_path: Path) -> 
     config.write_text(intact)
     report = await worktree_report(info.to_dict())
     assert report is not None and "notice" not in report
+
+
+# ── Guards of the main-checkout resolver, one test each ──────────────────────
+
+
+async def test_core_worktree_inside_the_git_directory_is_refused(repo: Path) -> None:
+    """Security: ``core.worktree`` naming a directory inside ``.git``, with the
+    spawn's ``cwd`` under it: the directory is inside the top git reports, but
+    that top is in the git directory, so it is no working tree."""
+    from agentos.acp.worktree import repo_root
+
+    inner = repo / ".git" / "x"
+    (inner / "y").mkdir(parents=True)
+    _git(repo, "config", "core.worktree", str(inner))
+    with pytest.raises(WorktreeError, match="core.worktree"):
+        await repo_root(inner / "y")
+
+
+async def test_a_top_inside_a_git_directory_not_named_git_is_refused(tmp_path: Path) -> None:
+    """Security: a git directory is known by its layout too (``HEAD``,
+    ``objects/``, ``refs/``), not only by the name ``.git``: a bare repository
+    whose ``core.worktree`` names a directory inside it has no working tree."""
+    from agentos.acp.worktree import repo_root
+
+    bare = tmp_path / "store"
+    _git(tmp_path, "init", "-q", "--bare", str(bare))
+    (bare / "wt").mkdir()
+    _git(bare, "config", "core.bare", "false")
+    _git(bare, "config", "core.worktree", str(bare / "wt"))
+    with pytest.raises(WorktreeError, match="core.worktree"):
+        await repo_root(bare / "wt")
+
+
+async def test_a_main_checkout_under_the_managed_root_is_never_used(
+    repo: Path, tmp_path: Path
+) -> None:
+    """Security: a managed worktree its harness turned into a repository of its
+    own, recorded as its own ``repo_root``, is never a main checkout: its files
+    are the harness's."""
+    from agentos.acp.worktree import _write_meta, main_checkout
+
+    root = worktrees_root(tmp_path / "state")
+    info = await create_worktree(repo, name="acp-m", root=root)
+    path = Path(info.path)
+    (path / ".git").unlink()
+    _git(path, "init", "-q", "-b", "main")
+    _write_meta(dataclasses.replace(info, repo_root=info.path))
+
+    assert (await main_checkout(path, managed_root=root)).path is None
+    assert (await main_checkout(path)).path == path
