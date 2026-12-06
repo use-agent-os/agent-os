@@ -227,6 +227,26 @@ async def test_only_the_spawning_session_may_retry_a_child(rig: _Rig) -> None:
     assert not attempts.stale_attempt(row.origin, None)
 
 
+async def test_a_retried_peer_stays_in_its_group_and_a_sibling_may_not_retry_it(
+    rig: _Rig,
+) -> None:
+    from agentos.session_messaging.policy import peer_group_of
+
+    first_key = (await rig.spawn(task="t", peers=True))["session_key"]
+    sibling_key = (await rig.spawn(task="u", peers=True))["session_key"]
+    group = peer_group_of(await rig.manager.get_session(first_key))
+    assert group == MAIN
+
+    # A peer is not the session that spawned its sibling.
+    with pytest.raises(ToolError, match="RETRY_REFUSED: .*not spawned by this session"):
+        await rig.call(sessions_tool.sessions_spawn, session_key=sibling_key, retry_of=first_key)
+    assert not attempts.stale_attempt((await rig.manager.get_session(first_key)).origin, None)
+
+    # The parent's retry, without peers=true, keeps the group.
+    second_key = (await rig.spawn(retry_of=first_key))["session_key"]
+    assert peer_group_of(await rig.manager.get_session(second_key)) == group
+
+
 async def test_another_requester_in_the_same_chat_may_not_retry(rig: _Rig) -> None:
     key = (await rig.call(sessions_tool.sessions_spawn, requester="alice", task="t"))["session_key"]
 
