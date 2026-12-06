@@ -126,20 +126,21 @@ export class SignCancelled extends Error {
  * `{"a.b": 1}` and `{a: {b: 1}}` read differently and no string can pass for
  * more rows.
  *
- * A secret is not printed: the sheet is read on a screen. What sits under a
- * key the gateway treats as secret (a channel's `token`, a provider's
- * `apiKey`) is said by its length, and an address under `rpc_urls` by its
- * host, in the words the sheet's own lines use (`hiddenShown`). It is still
- * in the text that is signed. `keys` are the keys that lead to `params`; a
- * key written as a dotted path counts by its segments, and an item of a
- * list is reached by its list's keys.
+ * With `keys` (the keys that lead to `params`; `[]` at the top), a secret
+ * is not printed: what sits under a key the gateway treats as secret (a
+ * channel's `token`, a provider's `apiKey`) is said by its length, and an
+ * address under `rpc_urls` by its host, in the words the sheet's own lines
+ * use (`hiddenShown`). It is still in the text that is signed. A key written
+ * as a dotted path counts by its segments, and an item of a list is reached
+ * by its list's keys. Without `keys`, every value is printed: see
+ * `requestRows` for which requests are read which way.
  */
 export function describeParams(
   params: unknown,
   path = '',
-  keys: readonly string[] = [],
+  keys: readonly string[] | null = null,
 ): SignRow[] {
-  const hidden = hiddenShown(params, keys)
+  const hidden = keys === null ? null : hiddenShown(params, keys)
   if (hidden !== null) return [{ path, value: hidden }]
   if (Array.isArray(params)) {
     if (params.length === 0) return [{ path, value: '[]' }]
@@ -149,20 +150,39 @@ export function describeParams(
     const entries = Object.entries(params as Record<string, unknown>)
     if (entries.length === 0) return path ? [{ path, value: '{}' }] : []
     return entries.flatMap(([key, value]) =>
-      describeParams(value, under(path, key), [...keys, ...key.split('.')]),
+      describeParams(value, under(path, key), keys === null ? null : [...keys, ...key.split('.')]),
     )
   }
   return [{ path, value: printable(params) }]
 }
 
 /**
- * The rows of one request. `config.set` names its setting in `path` and
- * carries it in `value`: the value is reached by the path's keys, so a key
- * set that way is hidden as one set by `config.patch` is.
+ * The requests whose values are settings and credentials: a config write,
+ * and the setup forms and channel entries of `onboarding.*`. Only in these
+ * is a value under a key named like a secret one (`token`, `apiKey`) a
+ * secret. Everywhere else such a name is a term of the request: a trade's
+ * `token` is the address of what is bought or sent, and the rows are where
+ * its owner reads it, so every other request prints every value.
+ */
+export function carriesSettings(method: string): boolean {
+  return (
+    method === 'config.set' ||
+    method === 'config.patch' ||
+    method === 'config.apply' ||
+    method.startsWith('onboarding.')
+  )
+}
+
+/**
+ * The rows of one request: its values, with secrets hidden where the request
+ * carries settings (`carriesSettings`). `config.set` names its setting in
+ * `path` and carries it in `value`: the value is reached by the path's keys,
+ * so a key set that way is hidden as one set by `config.patch` is.
  */
 export function requestRows(method: string, params: Record<string, unknown>): SignRow[] {
+  if (!carriesSettings(method)) return describeParams(params)
   const at = method === 'config.set' && typeof params.path === 'string' ? params.path : null
-  if (at === null) return describeParams(params)
+  if (at === null) return describeParams(params, '', [])
   return Object.entries(params).flatMap(([key, value]) =>
     describeParams(value, under('', key), key === 'value' ? at.split('.') : [key]),
   )
