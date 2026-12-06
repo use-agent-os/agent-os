@@ -412,3 +412,65 @@ def test_a_persons_turn_is_a_persons_and_a_turn_the_runtime_started_is_not() -> 
     # session, at depth 0, with nobody who asked.
     assert not _sender(caller_kind=CallerKind.CHANNEL).for_person
     assert not _sender().for_person
+
+
+class _NoExtraContext:
+    def extra_context_for(self, ctx: Any) -> dict[str, str]:
+        return {}
+
+    def merge(self, base: dict[str, str] | None, extra: dict[str, str] | None) -> Any:
+        return {**(base or {}), **(extra or {})} or None
+
+
+async def test_the_turn_a_request_starts_leaves_the_row_its_answer_is_read_by(
+    sessions: Any,
+) -> None:
+    """The two halves joined: what the gateway asks of the turn a request
+    starts, what the turn's input stage then writes, and what the reply
+    router reads. Unit tests of each half passed while a live gateway
+    answered every request with "cannot be told apart"."""
+    from agentos.engine.turn_runner.input_stage import InputStage, InputStageInput
+    from agentos.gateway.boot import build_task_runtime_run_kwargs
+
+    storage, manager = sessions
+    peer = build_peer_replies(
+        storage=storage,
+        session_manager=manager,
+        task_runtime=SimpleNamespace(),
+        completion_manager=None,
+    )
+    provenance = _request(key="peer:live:1")
+    run = SimpleNamespace(
+        agent_id="main",
+        attachments=[],
+        input_provenance=provenance,
+        run_kind="default",
+        no_memory_capture=False,
+        fresh_user_session=False,
+        ingress_pipeline_steps=(),
+        semantic_message=None,
+    )
+    kwargs = build_task_runtime_run_kwargs(run, tool_context=object(), model="model")
+
+    out = await InputStage(_NoExtraContext()).run(
+        InputStageInput(
+            message="what broke?",
+            semantic_message=None,
+            input_mode="user",
+            persist_input=bool(kwargs.get("persist_input")),
+            input_provenance=kwargs["input_provenance"],
+            session_key=ASKED,
+            tool_context=None,
+            session_append=manager,
+        )
+    )
+    await manager.append_message(ASKED, role="assistant", content="the cache")
+
+    assert out.persisted_entry is not None
+    assert "<peer_message" in out.runtime_message
+    assert await peer.router._read_answer(ASKED, "peer:live:1") == "the cache"
+    rows = await manager.read_recent_transcript(ASKED, 5)
+    assert [(row["role"], row["content"]) for row in rows] == [
+        ("user", "what broke?"),
+        ("assistant", "the cache"),
+    ]

@@ -72,6 +72,7 @@ from agentos.permissions import (
 from agentos.router_tiers import DEFAULT_ROUTER_STRATEGY
 from agentos.session.models import AgentTaskStatus
 from agentos.session.terminal_reply import build_terminal_reply, sanitize_agent_error
+from agentos.session_messaging import envelope as peer_envelope
 from agentos.tools.ssrf import clear_gateway_listener, set_gateway_listener
 
 log = structlog.get_logger(__name__)
@@ -857,8 +858,6 @@ def build_peer_message_payload(run: Any) -> dict[str, Any] | None:
     already sees what was typed: without this frame a client watching the
     session sees a reply to nothing until it reloads history.
     """
-    from agentos.session_messaging import envelope as peer_envelope
-
     sent = peer_envelope.from_provenance(getattr(run, "input_provenance", None))
     if sent is None:
         return None
@@ -1077,6 +1076,12 @@ def build_task_runtime_run_kwargs(
         # takes it out wherever it sits (follow-ups land before the previous
         # turn's reply) instead of trimming whatever row came last.
         kwargs["persisted_user_message_id"] = persisted_user_message_id
+    elif peer_envelope.from_provenance(run.input_provenance) is not None:
+        # A message another session sent (``sessions_send``): nobody wrote its
+        # row before the turn, so the turn writes it as it starts. The target's
+        # history then shows who asked what, and the reply to a request is read
+        # as the answer to that very row (``peer_replies.read_answer``).
+        kwargs["persist_input"] = True
     return kwargs
 
 

@@ -471,6 +471,9 @@ turn is not its delegated run:
 starts a turn there; that turn's final answer is the reply. The sending agent
 does not have to be told to answer, and the answering agent does not send
 anything itself.
+The message is written to the other session's history as a message from the
+sending session, at the point its turn starts, and the reply is the answer to
+that very row: another sender's turn on the same session is never taken for it.
 
 ```text
 sessions_send(session_key, message, wait_seconds=30, expect_reply=true)
