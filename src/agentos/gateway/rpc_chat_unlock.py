@@ -68,11 +68,19 @@ def _changed(session: str, status: dict[str, Any]) -> None:
     post_to_device_session(session, CHANGED_EVENT, status)
 
 
-def unlock_chat(ctx: RpcContext, session_key: str, mode: str) -> dict[str, Any] | None:
+def unlock_chat(
+    ctx: RpcContext,
+    session_key: str,
+    mode: str,
+    *,
+    idle_minutes: object = None,
+    max_hours: object = None,
+) -> dict[str, Any] | None:
     """Unlock *session_key* for the browser session behind a signed request.
 
-    *mode* is the mode the request signed for (``require_unlock_terms``): the
-    unlock grants no more than it. ``None`` when the caller is not a browser's
+    *mode*, *idle_minutes* and *max_hours* are the terms the request signed for
+    (``require_unlock_terms``): the unlock grants no more than the mode and
+    lasts no longer than either limit. ``None`` when the caller is not a browser's
     passkey session or the request was not signed: nothing is unlocked.
     Otherwise the chat's status, which says ``unlocked: false`` when
     ``unlock_idle_minutes`` is 0.
@@ -80,7 +88,14 @@ def unlock_chat(ctx: RpcContext, session_key: str, mode: str) -> dict[str, Any] 
     browser = browser_session_of(ctx)
     if browser is None or ctx.signed is None:
         return None
-    status = get_chat_unlocks().unlock(*browser, session_key, config=ctx.config, mode=mode)
+    status = get_chat_unlocks().unlock(
+        *browser,
+        session_key,
+        config=ctx.config,
+        mode=mode,
+        idle_minutes=idle_minutes,
+        max_hours=max_hours,
+    )
     if status is None:
         return status_payload(session_key, ctx.config, applies=True)
     _changed(browser[1], status)
@@ -99,8 +114,15 @@ async def _handle_chat_unlock(params: dict | None, ctx: RpcContext) -> dict[str,
             "device.signature_required", "Unlocking a chat takes a request signed by the passkey."
         )
     require_unlock_terms(params, ctx, key, {name: name for name in UNLOCK_TERMS})
-    signed = params["mode"] if isinstance(params, dict) else None
-    return unlock_chat(ctx, key, str(signed)) or status_payload(key, ctx.config, applies=True)
+    signed = params if isinstance(params, dict) else {}
+    status = unlock_chat(
+        ctx,
+        key,
+        str(signed.get("mode")),
+        idle_minutes=signed.get("idleMinutes"),
+        max_hours=signed.get("maxHours"),
+    )
+    return status or status_payload(key, ctx.config, applies=True)
 
 
 @_d.method("chat.lock")

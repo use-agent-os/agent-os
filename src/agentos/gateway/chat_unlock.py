@@ -143,18 +143,31 @@ class ChatUnlocks:
         return unlock
 
     def unlock(
-        self, device_id: str, session: str, chat: str, *, config: Any, mode: str | None = None
+        self,
+        device_id: str,
+        session: str,
+        chat: str,
+        *,
+        config: Any,
+        mode: str | None = None,
+        idle_minutes: object = None,
+        max_hours: object = None,
     ) -> dict[str, Any] | None:
         """Unlock *chat* for this browser session; ``None`` when unlocking is off.
 
-        *mode* is the public mode name the person signed for: the unlock grants
-        no more than it, even when the owner's mode was raised since the terms
-        were checked (an approval answer is checked before it is awaited).
+        *mode*, *idle_minutes* and *max_hours* are the terms the person signed
+        for: the unlock grants no more than the mode and lasts no longer than
+        either limit, even when the owner raised them since the terms were
+        checked (an approval answer is checked before it is awaited).
         """
         from agentos.permission_modes import elevation_from_public
         from agentos.tools.authority import elevation_rank
 
         idle, most = _limits(config)
+        if isinstance(idle_minutes, int) and not isinstance(idle_minutes, bool):
+            idle = max(0, min(idle, idle_minutes))
+        if isinstance(max_hours, int) and not isinstance(max_hours, bool) and max_hours > 0:
+            most = min(most, max_hours)
         elevated = owner_elevation(config)
         if idle == 0 or elevated is None:
             return None

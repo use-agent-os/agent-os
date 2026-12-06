@@ -868,7 +868,11 @@ async def test_an_approval_for_input_names_its_process_and_is_spent_on_no_other(
     assert asked["status"] == "approval_required"
     queue = get_approval_queue()
     params = queue.get(asked["approval_id"]).params
-    assert params["args"]["process"] == {"sessionId": cat_sid, "command": "cat"}
+    assert params["args"]["process"] == {
+        "sessionId": cat_sid,
+        "command": "cat",
+        "action": "submit",
+    }
     assert cat_sid in params["warning"]
     queue.resolve(asked["approval_id"], True)
 
@@ -896,6 +900,83 @@ async def test_an_approval_for_input_names_its_process_and_is_spent_on_no_other(
     assert json.loads(spent)["status"] == "submitted"
     for sid in (shell_sid, cat_sid):
         await _tool(locked, ws, lambda s=sid: shell.process("kill", session_id=s))
+
+
+@posix_shell
+async def test_a_line_continued_with_a_backslash_is_decided_whole(
+    owner: Browser,
+    layout: dict[str, Path],  # noqa: F811
+) -> None:
+    ws = layout["workspace"]
+    (ws / "build").mkdir(exist_ok=True)
+    owner.config.permissions = PermissionsConfig(mode="auto")
+    turn = await _turn(_desktop(owner))
+    sid = await _shell(turn, ws)
+
+    first = await _tool(turn, ws, lambda: shell.process("submit", session_id=sid, data="r\\"))
+    assert json.loads(first)["status"] == "submitted"
+    out = await _tool(turn, ws, lambda: shell.process("submit", session_id=sid, data="m -rf build"))
+    await asyncio.sleep(0.3)
+
+    assert _asked(out) and (ws / "build").exists()
+    await _tool(turn, ws, lambda: shell.process("kill", session_id=sid))
+
+
+@posix_shell
+async def test_an_approval_for_input_is_spent_on_the_action_it_named_only(
+    owner: Browser,
+    layout: dict[str, Path],  # noqa: F811
+) -> None:
+    ws = layout["workspace"]
+    ctx, turn = await _unlocked_turn(owner)
+    sid = await _shell(turn, ws)
+    await get_dispatcher().dispatch("l", "chat.lock", {"sessionKey": CHAT}, ctx)
+    locked = await _turn(ctx)
+
+    out = await _tool(locked, ws, lambda: shell.process("eof", session_id=sid))
+    asked = json.loads(out)
+    assert asked["status"] == "approval_required"
+    queue = get_approval_queue()
+    process = queue.get(asked["approval_id"]).params["args"]["process"]
+    assert (process["action"], process["input"]) == ("eof", "")
+    queue.resolve(asked["approval_id"], True)
+
+    with pytest.raises(shell.ToolError, match="does not match"):
+        await _tool(
+            locked,
+            ws,
+            lambda: shell.process(
+                "submit", session_id=sid, data=asked["command"], approval_id=asked["approval_id"]
+            ),
+        )
+    spent = await _tool(
+        locked, ws, lambda: shell.process("eof", session_id=sid, approval_id=asked["approval_id"])
+    )
+    assert json.loads(spent)["status"] == "eof"
+    await _tool(locked, ws, lambda: shell.process("kill", session_id=sid))
+
+
+@posix_shell
+async def test_a_line_of_input_has_a_size_limit(
+    owner: Browser,
+    layout: dict[str, Path],  # noqa: F811
+) -> None:
+    ws = layout["workspace"]
+    owner.config.permissions = PermissionsConfig(mode="bypass")
+    turn = await _turn(_desktop(owner))
+    sid = await _shell(turn, ws)
+    part = "x" * (shell._MAX_PENDING_INPUT // 2)
+
+    written = await _tool(turn, ws, lambda: shell.process("write", session_id=sid, data=part))
+    assert json.loads(written)["status"] == "written"
+    with pytest.raises(shell.ToolError, match="without a newline"):
+        await _tool(turn, ws, lambda: shell.process("write", session_id=sid, data=part + "y"))
+    # A line that ends resets it.
+    ended = await _tool(turn, ws, lambda: shell.process("submit", session_id=sid, data=""))
+    assert json.loads(ended)["status"] == "submitted"
+    again = await _tool(turn, ws, lambda: shell.process("write", session_id=sid, data=part))
+    assert json.loads(again)["status"] == "written"
+    await _tool(turn, ws, lambda: shell.process("kill", session_id=sid))
 
 
 # ── Coding harnesses: a locked chat's harness asks too ───────────────────────
@@ -1222,6 +1303,39 @@ async def test_allow_and_unlock_grants_no_more_than_the_mode_it_signed_for(
     assert res.ok, res.error
     assert res.payload["unlock"]["unlocked"] is True and res.payload["unlock"]["mode"] == "auto"
     assert context_elevated(await _turn(ctx)) == "bypass"
+
+
+async def test_allow_and_unlock_lasts_no_longer_than_the_limits_it_signed_for(
+    owner: Browser,
+    layout: dict[str, Path],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The owner raises the limits while the answer is taken: the unlock keeps the signed ones."""
+    from agentos.gateway import rpc_approvals
+
+    ctx = _conn(owner, _RecordingTurnRunner(), _session(owner))
+    approval_id, digest = _prompt()
+    params = {"id": approval_id, "approved": True, "approvalDigest": digest, **_and_unlock(owner)}
+    idle, most = params["unlockIdleMinutes"], params["unlockMaxHours"]
+    answer = rpc_approvals._exec_approval_resolve
+
+    async def _raised_meanwhile(p: dict | None) -> dict[str, Any]:
+        owner.config.auth.devices = owner.config.auth.devices.model_copy(
+            update={"unlock_idle_minutes": idle * 4, "unlock_max_hours": most * 3}
+        )
+        return await answer(p)
+
+    monkeypatch.setattr(rpc_approvals, "_exec_approval_resolve", _raised_meanwhile)
+
+    res = await get_dispatcher().dispatch(
+        "a", "exec.approval.resolve", owner.envelope("exec.approval.resolve", params), ctx
+    )
+
+    assert res.ok, res.error
+    status = res.payload["unlock"]
+    assert status["unlocked"] is True and status["idleMinutes"] == idle * 4  # raised meanwhile
+    assert status["idleExpiresAt"] - status["now"] == idle * 60_000
+    assert status["expiresAt"] - status["now"] == most * 3_600_000
 
 
 async def test_an_answer_signed_for_other_terms_neither_answers_nor_unlocks(

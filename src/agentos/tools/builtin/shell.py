@@ -849,8 +849,25 @@ def _require_bg_session(session_id: str | None, *, standing: bool = True) -> _Bg
     return session
 
 
+#: The most a line of input to a background process may grow to before its newline:
+#: what is pending is classed again at every write, and a longer line is refused.
+_MAX_PENDING_INPUT = 64 * 1024
+# A backslash-newline the shell joins: a newline after an odd number of backslashes.
+_LINE_CONTINUATION = re.compile(r"(?<!\\)((?:\\\\)*)\\\n")
+
+
+def _joined_lines(text: str) -> str:
+    """*text* with every line continuation joined, as ``sh`` reads it."""
+    return _LINE_CONTINUATION.sub(r"\1", text)
+
+
 async def _input_refusal(
-    session: _BgSession, shown: str, approval_id: str | None, *, data: str | None = None
+    session: _BgSession,
+    shown: str,
+    approval_id: str | None,
+    *,
+    data: str | None = None,
+    kind: str,
 ) -> dict[str, object] | None:
     """Why input to *session* may not go in now, or ``None`` when it may.
 
@@ -861,15 +878,18 @@ async def _input_refusal(
     command's action (a lapsed or locked browser chat unlock included), at an
     elevation no lower than the one it started at. A line of input is also
     classed as a command itself (*data*, whole: the part written earlier and
-    still pending with it), so a shell does not run unasked what
-    ``exec_command`` would ask about. Otherwise it asks like a command, showing
-    *shown* and the process; with nobody to answer it is refused
-    (``_check_exec_approval``).
+    still pending with it, and line continuations joined), so a shell does not
+    run unasked what ``exec_command`` would ask about. Otherwise it asks like a
+    command, showing *shown* and the process; with nobody to answer it is
+    refused (``_check_exec_approval``). The approval is bound to the process and
+    to *kind* (``write``, ``submit`` or ``eof``, with the pending line for
+    ``eof``).
     """
     mode = _permission_mode()
     action = session.action
-    if data and decide(action, mode) is Verdict.ALLOW:
-        action = classify_command(data, warned=False, mode=mode, secret=False)
+    for text in (_joined_lines(data), data) if data else ():
+        if decide(action, mode) is Verdict.ALLOW:
+            action = classify_command(text, warned=False, mode=mode, secret=False)
     started_higher = elevation_rank(_context_elevated_mode()) < elevation_rank(session.elevated)
     if decide(action, mode) is Verdict.ALLOW and not started_higher:
         return None
@@ -887,7 +907,12 @@ async def _input_refusal(
             background=False,
             action=action,
             asks=started_higher,
-            target={"sessionId": session.session_id, "command": _audit_command(session.command)},
+            target={
+                "sessionId": session.session_id,
+                "command": _audit_command(session.command),
+                "action": kind,
+                **({"input": data or ""} if kind == "eof" else {}),
+            },
         )
     finally:
         # An approval lets this input in; it elevates nothing after it.
@@ -2012,7 +2037,12 @@ async def process(
         # A line written in parts is decided whole: what is already pending,
         # then this input.
         line = session.pending + data
-        refusal = await _input_refusal(session, line, approval_id, data=line)
+        if len(line) > _MAX_PENDING_INPUT:
+            raise ToolError(
+                f"Input line over {_MAX_PENDING_INPUT} characters without a newline: "
+                "end the line first, or write the data to a file"
+            )
+        refusal = await _input_refusal(session, line, approval_id, data=line, kind=action)
         if refusal is not None:
             return json.dumps(refusal)
         write_data = data if action == "write" else f"{data}\n"
@@ -2022,7 +2052,7 @@ async def process(
             await stdin.drain()
         except (BrokenPipeError, ConnectionResetError) as exc:
             raise ToolError(f"Session stdin is closed: {session.session_id}") from exc
-        session.pending = (session.pending + write_data).rpartition("\n")[2]
+        session.pending = _joined_lines(session.pending + write_data).rpartition("\n")[2]
         return json.dumps(
             {
                 "status": "written" if action == "write" else "submitted",
@@ -2037,8 +2067,13 @@ async def process(
         stdin = session.process.stdin
         if stdin is not None and not stdin.is_closing():
             # Many programs run what they were given only at end of input.
+            pending = session.pending
             refusal = await _input_refusal(
-                session, "[end of input]", approval_id, data=session.pending or None
+                session,
+                f"[end of input] {pending}" if pending else "[end of input]",
+                approval_id,
+                data=pending or None,
+                kind="eof",
             )
             if refusal is not None:
                 return json.dumps(refusal)
