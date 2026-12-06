@@ -880,8 +880,8 @@ export async function saveApprovalMode(mode: string): Promise<void> {
 let approvalSurfaces = 0
 
 /**
- * Marks a surface that shows every pending approval and announces each new
- * one itself (the web console's tray, with the open chat's dock): while one is
+ * Marks an app that shows every pending approval and announces each new one
+ * itself (the web console: its tray, with the open chat's dock): while one is
  * mounted, no "Approval required" toast is raised. The toast said the same,
  * and floated over the page and the tray.
  */
