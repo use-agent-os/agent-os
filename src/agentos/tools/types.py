@@ -84,7 +84,8 @@ class ToolAuthority:
     unlock_elevated: str | None = None
     #: Set when the chain began with a browser's chat turn (``gateway.chat_unlock``),
     #: however many hops on: subagents at every depth, goals, wakes, turns sent to
-    #: another session, scheduled jobs. A bound like ``restricted``, kept in storage
+    #: another session (scheduled jobs are held by the cron rules instead). A bound
+    #: like ``restricted``, kept in storage
     #: and never cleared: a coding harness such work starts or drives asks unless the
     #: work follows a live unlock (``acp_spawn.harness_mode_cap``).
     browser_origin: bool = False

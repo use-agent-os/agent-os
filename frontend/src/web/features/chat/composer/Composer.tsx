@@ -64,6 +64,7 @@ import { composerEnterAction } from './keys'
 import { enqueueMessage, readQueue, useQueue, writeQueue } from './queue'
 import { AttachmentTray, isUploading, SendButton, ToolbarButton, ToolbarChip } from './parts'
 import { useTrayClearance } from './tray-clearance'
+import { UnlockChip } from './UnlockChip'
 
 const MAX_HEIGHT_PX = 240
 
@@ -563,6 +564,7 @@ export function Composer(props: ComposerProps) {
             visualEffects={visualEffects}
             setVisualEffects={(v) => setPreference('visualEffects', v)}
           />
+          <UnlockChip sessionKey={sessionKey} running={running} />
           <span className="min-w-0 flex-1" />
           <UsageReadout sessionKey={sessionKey} />
           {suggestion && !touch ? (
