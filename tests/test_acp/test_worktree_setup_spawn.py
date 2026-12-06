@@ -326,6 +326,46 @@ async def test_a_replaced_attempt_whose_close_fails_is_closed_on_its_row(
         assert await rig.sessions.is_open(retried["session_key"])
 
 
+async def test_a_replaced_harness_left_open_by_a_restart_starts_no_turn(tmp_path: Path) -> None:
+    """The restart came between the retry's spawn and the old attempt's close."""
+    from agentos.gateway.routing import build_web_route_envelope
+    from agentos.tools.builtin import spawn_retry
+    from agentos.tools.builtin.acp_spawn import send_to_acp_session
+    from agentos.tools.types import SafeToolError
+
+    async with acp_rig(tmp_path) as rig:
+        _make_repo(rig.workspace, setup=None)
+        first = await _spawn(mode="persistent")
+        first_key = first["session_key"]
+        await rig.task_runtime.wait(first["task_id"], timeout=10)
+        row = await rig.sessions.get_session(first_key)
+        # What claiming the retry wrote; nothing of this process's own state is left.
+        await spawn_retry.write_attempt(
+            rig.sessions, first_key, {**row.origin["attempt"], "superseded_by": "attempt-2"}
+        )
+        assert await rig.sessions.is_open(first_key)
+        turns = [c for c in rig.runtime.calls if c[0] == "start_turn"]
+
+        # A peer's or the parent's message is refused, and says why.
+        with pytest.raises(SafeToolError, match="was replaced by a retry"):
+            await send_to_acp_session(first_key, "one more thing")
+        # The operator types into it: refused before any harness starts.
+        entry = await rig.sessions.append_message(first_key, role="user", content="hello?")
+        handle = await rig.task_runtime.enqueue(
+            build_web_route_envelope(
+                session_key=first_key, agent_id="main", conn_id="c1", channel_id="web:c1"
+            ),
+            "hello?",
+            run_kind="session_turn",
+            persisted_user_message_id=entry.message_id,
+        )
+        record = await rig.task_runtime.wait(handle.task_id, timeout=5)
+        assert str(getattr(record.status, "value", record.status)) == "failed"
+        assert [c for c in rig.runtime.calls if c[0] == "start_turn"] == turns
+        errors = [p for k, n, p in rig.events if k == first_key and n == "session.event.error"]
+        assert errors and "was replaced by a retry" in errors[-1]["error_message"]
+
+
 def _first_turn_blocks() -> FakeRuntime:
     calls = iter(range(1_000_000))
     return FakeRuntime(lambda _text: Script(block=True) if next(calls) == 0 else text_script())

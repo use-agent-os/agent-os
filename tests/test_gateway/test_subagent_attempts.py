@@ -476,6 +476,101 @@ async def test_a_message_queued_on_the_replaced_attempt_never_runs_there(rig: _R
     assert [r["child_session_key"] for r in await rig.completions()] == [second_key]
 
 
+_REPLACED = "was replaced by a retry and takes no new messages"
+
+
+async def _message(rig: _Rig, key: str, **kwargs: Any) -> Any:
+    from agentos.session_messaging import service
+
+    return await service.send(
+        sessions=rig.manager,
+        runtime=rig.runtime,
+        session_key=key,
+        message=kwargs.pop("message", "one more thing"),
+        authority=None,
+        **kwargs,
+    )
+
+
+async def _refused_in_every_mode(rig: _Rig, key: str) -> None:
+    from agentos.session_messaging import queue_modes
+    from agentos.session_messaging.errors import SessionNotOpenError
+
+    with pytest.raises(SessionNotOpenError, match=_REPLACED):
+        await _message(rig, key)
+    for mode in (queue_modes.STEER, queue_modes.PREEMPT):
+        with pytest.raises(SessionNotOpenError, match=_REPLACED):
+            await _message(
+                rig, key, mode=mode, control=queue_modes.Control(allowed=True, ancestor=True)
+            )
+
+
+async def test_a_message_sent_while_the_retry_spawns_never_starts_a_turn_on_the_old_attempt(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first_key = (await rig.spawn(task="t"))["session_key"]
+    rig.workers.gate(first_key).set()
+    await _until(lambda: any(e.child_session_key == first_key for e in rig.reported), "A's end")
+    enqueue = rig.runtime.enqueue
+
+    async def _message_then_spawn(*args: Any, **kwargs: Any) -> Any:
+        # A peer writes to the idle A while B is being spawned.
+        await _refused_in_every_mode(rig, first_key)
+        return await enqueue(*args, **kwargs)
+
+    monkeypatch.setattr(rig.runtime, "enqueue", _message_then_spawn)
+    second_key = (await rig.spawn(retry_of=first_key))["session_key"]
+    monkeypatch.setattr(rig.runtime, "enqueue", enqueue)
+
+    await _until(lambda: second_key in rig.workers.started, "B to start")
+    assert rig.workers.started.count(first_key) == 1
+
+
+async def test_a_replaced_attempt_whose_close_fails_still_takes_no_message(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first_key = (await rig.spawn(task="t"))["session_key"]
+    rig.workers.gate(first_key).set()
+    await _until(lambda: any(e.child_session_key == first_key for e in rig.reported), "A's end")
+
+    async def _broken_close(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("close failed")
+
+    monkeypatch.setattr(rig.manager, "close_session", _broken_close)
+    await rig.spawn(retry_of=first_key)
+
+    assert await rig.manager.is_open(first_key)  # the close failed: its row stays open
+    await _refused_in_every_mode(rig, first_key)
+    # As after a restart: only the persisted mark is left.
+    attempts._SUPERSEDED.clear()
+    await _refused_in_every_mode(rig, first_key)
+    assert rig.workers.started.count(first_key) == 1
+
+
+async def test_a_released_retry_leaves_the_old_attempt_taking_messages_again(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first_key = (await rig.spawn(task="t"))["session_key"]
+    rig.workers.gate(first_key).set()
+    await _until(lambda: any(e.child_session_key == first_key for e in rig.reported), "A's end")
+
+    async def _refused_then_broken(*_args: Any, **_kwargs: Any) -> Any:
+        # Refused while the retry may still start: the sender is told.
+        await _refused_in_every_mode(rig, first_key)
+        raise ToolError("harness unavailable")
+
+    enqueue = rig.runtime.enqueue
+    monkeypatch.setattr(rig.runtime, "enqueue", _refused_then_broken)
+    with pytest.raises(ToolError, match="harness unavailable"):
+        await rig.spawn(retry_of=first_key)
+    monkeypatch.setattr(rig.runtime, "enqueue", enqueue)
+    await _settled()
+
+    sent = await _message(rig, first_key, message="carry on")
+    assert sent.status == "queued" and sent.task_id
+    await _until(lambda: rig.workers.started.count(first_key) == 2, "A's second turn")
+
+
 def test_max_retries_defaults_to_three_and_is_the_operators() -> None:
     from agentos.config_roots import AGENT_REFUSED_CONFIG_ROOTS, UNBOUND_REFUSED_CONFIG_ROOTS
 

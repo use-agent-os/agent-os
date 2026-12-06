@@ -1268,6 +1268,10 @@ async def send_to_acp_session(
             f"ACP session '{session_key}' is closed; spawn a new one (resume_session_id"
             " can continue the harness conversation)"
         )
+    replaced = messaging_policy.superseded_denial(session_key, session)
+    if replaced is not None:
+        # Its retry works in the same worktree: a turn here would run next to it.
+        raise SafeToolError(replaced)
     manager = get_acp_manager()
     if manager is None or not manager.available:
         reason = manager.unavailable_reason if manager is not None else "not configured"

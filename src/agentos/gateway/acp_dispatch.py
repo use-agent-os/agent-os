@@ -60,6 +60,7 @@ from agentos.acp.worktree import (
 )
 from agentos.engine import types as engine_types
 from agentos.session_messaging import envelope as peer_envelope
+from agentos.session_messaging import policy as messaging_policy
 
 log = structlog.get_logger("agentos.gateway.acp_dispatch")
 
@@ -553,6 +554,12 @@ def _admit_turn(
         return ProjectedError(
             message=_closed_message(session_key, origin), code="ACP_SESSION_CLOSED"
         )
+    # A retry replaced it and works in the same worktree: no turn starts here
+    # (a message, a requeue, the operator's chat), also while its row is
+    # still open (the close failed, or a restart came before it).
+    replaced = messaging_policy.superseded_denial(session_key, {"origin": dict(origin)})
+    if replaced is not None:
+        return ProjectedError(message=replaced, code="ACP_SESSION_CLOSED")
     return spec
 
 

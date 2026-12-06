@@ -50,7 +50,7 @@ import structlog
 from . import envelope as envelope_mod
 from .envelope import PeerEnvelope
 from .outbox import AWAITING, Delivery, DurableOutbox, Report
-from .policy import lifecycle_denial, row_field
+from .policy import lifecycle_denial, row_field, superseded_denial
 
 log = structlog.get_logger(__name__)
 
@@ -67,6 +67,8 @@ REASON_NOT_QUEUED = "not_queued"
 REASON_REQUESTER_RUN_ENDED = "requester_run_ended"
 REASON_REQUESTER_GONE = "requester_gone"
 REASON_REQUESTER_CLOSED = "requester_closed"
+#: The asking child was replaced by a retry: a turn there would run next to the new attempt.
+REASON_REQUESTER_SUPERSEDED = "requester_superseded"
 REASON_REQUESTER_RESET = "requester_reset"
 REASON_REQUESTER_TURN_UNKNOWN = "requester_turn_unknown"
 REASON_WITHDRAWN_BY_SENDER = "withdrawn_by_sender"
@@ -672,6 +674,8 @@ class ReplyRouter:
             return REASON_REQUESTER_GONE
         if lifecycle_denial(session_key, session) is not None:
             return REASON_REQUESTER_CLOSED
+        if superseded_denial(session_key, session) is not None:
+            return REASON_REQUESTER_SUPERSEDED
         current = row_field(session, "session_id")
         if session_id and current and current != session_id:
             return REASON_REQUESTER_RESET

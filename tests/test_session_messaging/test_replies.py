@@ -947,7 +947,7 @@ async def test_a_console_turn_has_no_chat_to_post_to(world: World) -> None:
 # -- a sender that is no longer there ---------------------------------------
 
 
-@pytest.mark.parametrize("how", ["closed", "reset"])
+@pytest.mark.parametrize("how", ["closed", "reset", "replaced"])
 async def test_a_reply_is_not_delivered_to_a_sender_that_is_gone(world: World, how: str) -> None:
     release = world.hold(A)
     node = await world.manager.get_session(B)
@@ -958,6 +958,12 @@ async def test_a_reply_is_not_delivered_to_a_sender_that_is_gone(world: World, h
     if how == "closed":
         await world.manager.close_session(B, source="test")
         reason = replies.REASON_REQUESTER_CLOSED
+    elif how == "replaced":
+        # A retry replaced the asking child; its row is still open.
+        await world.storage.set_session_origin_key(
+            B, "attempt", {"id": "attempt-1", "superseded_by": "attempt-2"}
+        )
+        reason = replies.REASON_REQUESTER_SUPERSEDED
     else:
         # What a chat reset does to the row: same key, a new conversation.
         await world.storage.conn.execute(
