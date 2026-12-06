@@ -48,9 +48,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   approval answer `unlockMode`, `unlockIdleMinutes`, `unlockMaxHours`) and is
   refused with `chat.unlock_terms_changed` when they changed; the status
   carries the gateway's clock (`now`); an unlock grants no more than the mode
-  it was signed for. Goals, scheduled jobs and queued turns run at Ask, and a
-  coding harness a locked chat starts or drives runs under the `[acp]` mode
-  `ask` whatever `[acp] permission_mode` says (read at each harness turn).
+  and limits it was signed for. Goals, scheduled jobs and queued turns run at
+  Ask, and a coding harness that any work from a browser chat starts or drives
+  (subagents at every depth, goals, sent and queued turns, jobs) runs under the
+  `[acp]` mode `ask` whatever `[acp] permission_mode` says, except for the
+  browser's own turn and its subagents while the chat is unlocked (read at each
+  harness turn). Input to a background process is decided as whole lines
+  (written in parts or continued with a backslash, at most 64 KiB), and its
+  approval names the process and the action.
   Changing the two settings needs no restart. While a chat is unlocked, a script in the console page holds the
   same sign-in and can keep the unlock alive with its own turns up to
   `unlock_max_hours`; lock the chat, sign out or revoke the device to end it.

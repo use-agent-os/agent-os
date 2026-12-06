@@ -901,20 +901,34 @@ A background process keeps the standing of the turn that started it. Input to
 it (`process` write, submit or end of input) is decided like a new command at
 that call: it runs unasked only for a turn of the same standing whose mode now
 allows both the process's command and the line it sends (the whole line, when
-it was written in parts), at an elevation no lower than the one the process
-started at; otherwise it asks. The prompt names the process (its id and
-command), and its approval is spent on that process only. A browser's turn
+it was written in parts or continued with a backslash), at an elevation no
+lower than the one the process started at; otherwise it asks. A line of input
+without a newline is limited to 64 KiB. The prompt names the process (its id
+and command) and the action (write, submit or end of input, with the line end
+of input completes), and its approval is spent on that process and action
+only. A browser's turn
 neither reads nor feeds a process another standing (your own turn, another
 browser session) started; stopping one is always allowed. `git_commit` and
 `install_skill_deps`, which run hooks and package installs, are decided like a
 command too; a `git_commit` prompt names the files it commits.
 
-A coding harness (`sessions_spawn` with `runtime: "acp"`) a locked chat starts
-or drives runs under the `[acp]` mode `ask`, whatever `[acp] permission_mode`
-or an `agent_permission_modes` entry says: its edits and commands come back to
-you as prompts. This is read at every turn of the harness, never stored: once
-the chat is unlocked the harness's next turn runs under the `[acp]` mode you
-set, and after it locks the next one asks again.
+A coding harness (`sessions_spawn` with `runtime: "acp"`) that a browser
+chat's work starts or drives runs under the `[acp]` mode `ask`, whatever
+`[acp] permission_mode` or an `agent_permission_modes` entry says: its edits
+and commands come back to you as prompts (with nobody to answer, an
+unattended spawn is refused). That work is the browser's own turn, its
+subagents at every depth, and everything that outlives or leaves the turn: a
+goal it sets, a turn it sends to another session, a queued or woken turn, a
+scheduled job, and their subagents. The only exception is the browser's own
+turn and its subagents while the chat is unlocked: their harness runs under
+the `[acp]` mode you set. Goals, sent turns and the rest ask even while the
+chat is unlocked. This is read at every turn of the harness, never stored:
+once the chat is unlocked the harness's next turn from the browser's own turn
+runs under your mode, and after it locks the next one asks again.
+
+An "Allow and unlock" answer, like `chat.unlock`, grants no more than the
+mode and lasts no longer than the idle time and the hours it was signed for,
+even when you raise them while the answer is taken.
 
 An unlock lifts the cap and nothing else: the turn is still not your own,
 and every request listed under [Signed requests](#signed-requests) still

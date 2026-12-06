@@ -938,7 +938,7 @@ async def test_an_approval_for_input_is_spent_on_the_action_it_named_only(
     assert asked["status"] == "approval_required"
     queue = get_approval_queue()
     process = queue.get(asked["approval_id"]).params["args"]["process"]
-    assert (process["action"], process["input"]) == ("eof", "")
+    assert (process.get("action"), process.get("input")) == ("eof", "")
     queue.resolve(asked["approval_id"], True)
 
     with pytest.raises(shell.ToolError, match="does not match"):
