@@ -395,6 +395,35 @@ describe('WalletSheet · manage', () => {
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(SECOND.address))
   })
 
+  // The "Copied" flag comes down on a timer. Left running after the sheet was
+  // closed, it fired into a window that a test run had already torn down
+  // ("window is not defined"), failing the file after its last test passed.
+  it.each([
+    ['a row of the manager', 'manage-copy'],
+    ['the receive sheet', 'receive-copy'],
+  ])('clears the Copied timer of %s when the sheet goes away', async (_name, button) => {
+    Object.assign(navigator, { clipboard: { writeText: vi.fn(async () => {}) } })
+    mockVault()
+    const view = renderDesk(<WalletSheet mode={{ kind: 'manage' }} onClose={vi.fn()} />)
+    await screen.findAllByTestId('manage-address')
+    if (button === 'receive-copy') fireEvent.click(screen.getAllByTestId('manage-qr')[0]!)
+
+    const started = vi.spyOn(window, 'setTimeout')
+    const cleared = vi.spyOn(window, 'clearTimeout')
+    try {
+      fireEvent.click(screen.getAllByTestId(button)[0]!)
+      const flag = () => started.mock.calls.findIndex(([, delay]) => delay === 1400)
+      await waitFor(() => expect(flag()).toBeGreaterThanOrEqual(0))
+      const id = started.mock.results[flag()]!.value as number
+
+      view.unmount()
+      expect(cleared).toHaveBeenCalledWith(id)
+    } finally {
+      started.mockRestore()
+      cleared.mockRestore()
+    }
+  })
+
   it('labels every wallet Active and turns on only the primary one', async () => {
     mockVault()
     renderDesk(<WalletSheet mode={{ kind: 'manage' }} onClose={vi.fn()} />)

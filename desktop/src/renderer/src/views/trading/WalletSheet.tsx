@@ -129,6 +129,21 @@ export function WalletSheet({ mode, onClose }: { mode: WalletSheetMode; onClose:
 }
 
 /**
+ * "Copied" shown for a moment after a copy. The timer that takes it down is
+ * cleared when the row or sheet goes away: left running, it fired into a
+ * component (and, under test, a window) that was no longer there.
+ */
+function useCopiedFlag(): [boolean, (value: boolean) => void] {
+  const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    if (!copied) return
+    const id = window.setTimeout(() => setCopied(false), 1400)
+    return () => window.clearTimeout(id)
+  }, [copied])
+  return [copied, setCopied]
+}
+
+/**
  * The address, big, with a QR of it.
  *
  * The QR is drawn in this process from the address bytes — never fetched from
@@ -139,7 +154,7 @@ export function WalletSheet({ mode, onClose }: { mode: WalletSheetMode; onClose:
  * sender is agreeing to.
  */
 function ReceiveSheet({ wallet, onClose }: { wallet: Wallet; onClose: () => void }) {
-  const [copied, setCopied] = useState(false)
+  const [copied, setCopied] = useCopiedFlag()
   const label = walletLabel(wallet)
   const qr = useMemo(() => qrDataUrl(wallet.address, { size: 200 }), [wallet.address])
 
@@ -147,7 +162,6 @@ function ReceiveSheet({ wallet, onClose }: { wallet: Wallet; onClose: () => void
     try {
       await navigator.clipboard.writeText(wallet.address)
       setCopied(true)
-      window.setTimeout(() => setCopied(false), 1400)
       toast.success(t('trading.rail.copied'), { id: 'trd-copy' })
     } catch {
       /* clipboard unavailable */
@@ -429,7 +443,7 @@ function ManageRow({
   picked: boolean | null
   onPick: () => void
 }) {
-  const [copied, setCopied] = useState(false)
+  const [copied, setCopied] = useCopiedFlag()
   const write = useWalletMutation()
   const label = walletLabel(wallet)
   const delta = totals?.change24hUsd ?? null
@@ -439,7 +453,6 @@ function ManageRow({
     try {
       await navigator.clipboard.writeText(wallet.address)
       setCopied(true)
-      window.setTimeout(() => setCopied(false), 1400)
       toast.success(t('trading.rail.copied'), { id: 'trd-copy' })
     } catch {
       /* clipboard unavailable */
