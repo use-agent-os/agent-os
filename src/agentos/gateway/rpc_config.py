@@ -1041,11 +1041,15 @@ async def _handle_config_apply(params: dict | None, ctx: RpcContext) -> dict[str
     baseline_payload: Any = None
     config_payload = params.get("config")
     if config_payload is None and "config_yaml" in params:
-        import yaml  # type: ignore[import-untyped]
-
-        config_payload = yaml.safe_load(params["config_yaml"]) or {}
+        # The reader ``config.parse`` uses: bounded in length and in values,
+        # and without aliases. Plain ``safe_load`` shares one object between
+        # every alias of it, so a document of a few hundred characters names
+        # millions of paths, and the walks below (``_collect_paths``,
+        # ``diff_paths``, validation) would visit each of them on the event
+        # loop. Read off the loop, as there.
+        config_payload = await asyncio.to_thread(_parse_config_text, params, "config_yaml")
         if "baseline_yaml" in params:
-            baseline_payload = yaml.safe_load(params["baseline_yaml"]) or {}
+            baseline_payload = await asyncio.to_thread(_parse_config_text, params, "baseline_yaml")
 
     if not isinstance(config_payload, dict):
         raise ValueError("params.config is required")

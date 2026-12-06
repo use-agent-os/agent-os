@@ -698,6 +698,10 @@ your yes.
    A config sent as YAML text is never signed, and the gateway refuses a
    signed `config.apply` that carries one: a console reads the text with
    `config.parse` (a read; it changes nothing) and signs the settings.
+   An unsigned `config.apply` (a local console, the CLI) may still carry
+   YAML text; the gateway reads it with the same bounded reader as
+   `config.parse`: at most 262,144 characters and 50,000 values, and no
+   anchors or aliases, so a short document cannot name millions of settings.
    A bridge whose least amount is not written as a whole number is refused.
    Cancel is the default button.
 2. Then Touch ID, with a one-sentence summary.
