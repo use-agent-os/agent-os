@@ -510,7 +510,9 @@ def build_history_from_transcript(
             # A row from before the envelope is framed by its provenance kind.
             peer = peer_envelope.for_framing(peer_envelope.row_provenance(entry))
             if peer is not None and isinstance(content, str):
-                content = peer_envelope.render_for_model(peer, content)
+                content = peer_envelope.render_for_model(
+                    peer, content, message_id=getattr(entry, "message_id", None)
+                )
         elif raw_content and role == "assistant":
             content = unpack_assistant(raw_content)
         else:

@@ -253,7 +253,10 @@ async def announce_subagent_completion(
             payload.update(_child_runtime_fields(child_row))
             payload.update(
                 _stop_fields(
-                    child_row, status=payload.get("status"), cancel_source=event.cancel_source
+                    child_row,
+                    status=payload.get("status"),
+                    cancel_source=event.cancel_source,
+                    by_session=event.stopped_by_session,
                 )
             )
         blocked = await _record_blocked_tools(event, child_row, session_manager=session_manager)
@@ -1890,12 +1893,27 @@ def _child_runtime_fields(row: Any) -> dict[str, Any]:
 #: Cancel sources that mean the parent replaced the turn (a steer), not a stop.
 _PARENT_STEER_CANCEL_SOURCES = frozenset({"acp_steer"})
 #: Cancel sources that are the parent agent stopping its own child.
-_AGENT_STOP_CANCEL_SOURCES = frozenset({"agent_tool_kill", "acp_tool_cancel", "acp_tool_close"})
+#: ``preempt_by_parent``: the parent stopped the child's turn through session
+#: messaging (``TaskRuntime.PREEMPT_BY_PARENT_SOURCE``).
+_PARENT_MESSAGING_STOP_SOURCES = frozenset({"preempt_by_parent"})
+_AGENT_STOP_CANCEL_SOURCES = (
+    frozenset({"agent_tool_kill", "acp_tool_cancel", "acp_tool_close"})
+    | _PARENT_MESSAGING_STOP_SOURCES
+)
+#: Cancel source of a turn another session stopped (``sessions_cancel``, a
+#: message sent with ``mode="preempt"``): ``TaskRuntime.preempt``; and of a
+#: child whose parent's turn was stopped that way
+#: (``run_abort.PARENT_PREEMPTED_SOURCE``).
+_SESSION_STOP_CANCEL_SOURCES = frozenset({"preempt", "parent_preempted"})
 #: Cancel source of a child stopped because the user aborted its parent
 #: (``gateway.run_abort.PARENT_ABORT_SOURCE``), or because its parent's session
 #: was killed (``SessionManager.kill_session``): the parent was stopped too, so
 #: waking it to report would restart the very run that was ended.
-_PARENT_ABORT_CANCEL_SOURCES = frozenset({"parent_abort", "parent_session_kill"})
+#: ``parent_preempted``: its parent's turn was stopped by another session, and
+#: is not there to take a report either.
+_PARENT_ABORT_CANCEL_SOURCES = frozenset(
+    {"parent_abort", "parent_session_kill", "parent_preempted"}
+)
 
 
 def _task_cancel_source(task_row: Any) -> str | None:
@@ -1909,13 +1927,26 @@ def _task_cancel_source(task_row: Any) -> str | None:
     return source if isinstance(source, str) and source else None
 
 
-def _stop_fields(row: Any, *, status: Any, cancel_source: str | None) -> dict[str, Any]:
+def _task_stopped_by_session(task_row: Any) -> str | None:
+    details = _row_value(task_row, "details")
+    cancellation = details.get("cancellation") if isinstance(details, dict) else None
+    by = cancellation.get("by_session") if isinstance(cancellation, dict) else None
+    return by if isinstance(by, str) and by else None
+
+
+def _stop_fields(
+    row: Any, *, status: Any, cancel_source: str | None, by_session: str | None = None
+) -> dict[str, Any]:
     """For a stopped ACP run: who stopped it, what the parent must do, and a
     line for the person reading the chat.
 
     ``stopped_by`` is ``"user"`` for the card or bar Stop (``acp.cancel``),
     ``acp close``, the child chat's Stop; ``"agent"`` when the parent stopped
-    its own child (``subagents kill``). ``terminal_message`` is for the parent
+    its own child (``subagents kill``); ``"session"`` when a session stopped
+    the turn through session messaging (``sessions_cancel``, a preempting
+    message), which is not the user's doing and, unlike the parent's own kill,
+    is news to the parent, and names that session when the runtime knows it
+    (``stopped_by_session``). ``terminal_message`` is for the parent
     model (live testing showed a parent reading the generic "The task was
     cancelled before it finished." and rerunning the same job after the user
     stopped it); ``user_message`` is for the UI. A parent's steer replaces
@@ -1924,7 +1955,20 @@ def _stop_fields(row: Any, *, status: Any, cancel_source: str | None) -> dict[st
     if str(getattr(status, "value", status) or "") != "cancelled":
         return {}
     origin = _origin_from_session(row)
-    if origin.get("kind") != "acp" or cancel_source in _PARENT_STEER_CANCEL_SOURCES:
+    if origin.get("kind") != "acp":
+        if cancel_source in _PARENT_MESSAGING_STOP_SOURCES:
+            # The parent stopped this run in a turn of its own: marked like a
+            # harness run it stopped, so that it is not woken to be told
+            # (``_only_agent_stops``).
+            return {
+                "stopped_by": "agent",
+                "terminal_message": (
+                    "You stopped this subagent's run yourself (sessions_cancel, or a message "
+                    "sent with mode='preempt'). It does not report back for that run."
+                ),
+            }
+        return {}
+    if cancel_source in _PARENT_STEER_CANCEL_SOURCES:
         return {}
     try:
         from agentos.acp.manager import agent_display_name
@@ -1949,6 +1993,18 @@ def _stop_fields(row: Any, *, status: Any, cancel_source: str | None) -> dict[st
                 "only if the user asks."
             ),
             "user_message": f"Stopped by the agent{when}.",
+        }
+    if cancel_source in _SESSION_STOP_CANCEL_SOURCES:
+        who = f"Session '{by_session}'" if by_session else "Another session"
+        return {
+            "stopped_by": "session",
+            **({"stopped_by_session": by_session} if by_session else {}),
+            "terminal_message": (
+                f"{who} stopped this {name} run{when} (sessions_cancel, or a "
+                "message sent with mode='preempt' or, to a coding harness, mode='steer'). It "
+                "did not finish; start it again only if the task still needs it."
+            ),
+            "user_message": f"Stopped by another session{when}.",
         }
     key = _session_key(row)
     return {
@@ -2182,16 +2238,21 @@ def answer_to_input(rows: Any, is_input: Any) -> str | None:
     it and the session's next input row, as :func:`read_child_answer` reads a
     final answer. ``""`` when the turn said nothing; ``None`` when the input
     row is not among *rows* (compacted away, or further back than was read):
-    the caller must not take another turn's text for it.
+    the caller must not take another turn's text for it. A message steered
+    into the turn while it ran (its user row lies inside the turn, and the
+    turn's assistant row marks it) is part of the turn, not the next input.
     """
     listed = list(rows or [])
     start = next((i for i, row in enumerate(listed) if is_input(row)), None)
     if start is None:
         return None
     turn: list[Any] = []
-    for row in listed[start + 1 :]:
+    for index in range(start + 1, len(listed)):
+        row = listed[index]
         if _row_value(row, "role") == "user":
-            break
+            if not _steered_into_its_turn(listed, index):
+                break
+            continue
         turn.append(row)
     for row in reversed(turn):
         if _row_value(row, "role") != "assistant":
@@ -2200,6 +2261,31 @@ def answer_to_input(rows: Any, is_input: Any) -> str | None:
         if text:
             return _final_answer_text(row, text) or text
     return ""
+
+
+def _steered_into_its_turn(rows: list[Any], index: int) -> bool:
+    """Whether the user row at *index* was taken by a running turn (mid-turn steering).
+
+    Such a row is written when the turn takes it, before the turn's assistant
+    row, whose display segments carry a steer marker naming it
+    (:func:`agentos.engine.steering.steer_segment`). So: the first row that is
+    not a user row after it is an assistant row with a marker for this row,
+    or with a marker that names none.
+    """
+    from agentos.engine.steering import is_steer_segment
+
+    following = next(
+        (row for row in rows[index + 1 :] if _row_value(row, "role") != "user"), None
+    )
+    if following is None or _row_value(following, "role") != "assistant":
+        return False
+    segments = _row_value(following, "tool_calls")
+    if not isinstance(segments, list):
+        return False
+    marked = [segment.get("message_id") for segment in segments if is_steer_segment(segment)]
+    if not marked:
+        return False
+    return _row_value(rows[index], "message_id") in marked or any(not name for name in marked)
 
 
 #: A text run shorter than this ("Done.") is never the answer on its own.
@@ -2376,7 +2462,10 @@ async def _build_terminal_group_payloads(
             payload["stats"] = stats
         payload.update(
             _stop_fields(
-                row, status=payload.get("status"), cancel_source=_task_cancel_source(task_row)
+                row,
+                status=payload.get("status"),
+                cancel_source=_task_cancel_source(task_row),
+                by_session=_task_stopped_by_session(task_row),
             )
         )
         agent_id = _row_value(row, "agent_id")

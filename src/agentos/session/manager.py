@@ -164,7 +164,9 @@ def _as_a_model_reads_it(entry: TranscriptEntry) -> str:
     if entry.role != "user" or not content:
         return content
     peer = peer_envelope.for_framing(peer_envelope.row_provenance(entry))
-    return peer_envelope.render_for_model(peer, content) if peer is not None else content
+    if peer is None:
+        return content
+    return peer_envelope.render_for_model(peer, content, message_id=entry.message_id)
 
 
 def _copy_provenance(source: TranscriptEntry, target: TranscriptEntry) -> None:
@@ -190,8 +192,10 @@ def _kept_row_sources(
 ) -> list[TranscriptEntry | None]:
     """For each kept row, the preserved row it is, or ``None``.
 
-    By message id first; a kept row without one is a preserved row only when
-    its role and text are that row's (as stored, or as a model reads it).
+    By message id: the compactor's callers name the rows they keep, and
+    nothing else says a kept row is another session's. A kept row without an
+    id is a preserved row only when that row is not a peer's and its role
+    and stored text are that row's.
     """
     by_id = {row.message_id: row for row in preserved}
     sources: list[TranscriptEntry | None] = []
@@ -211,7 +215,8 @@ def _kept_row_sources(
             if (
                 id(row) not in claimed
                 and row.role == raw.get("role")
-                and raw.get("content") in (row.content, _as_a_model_reads_it(row))
+                and raw.get("content") == row.content
+                and not _is_a_peers(row)
             ):
                 sources[index] = row
                 claimed.add(id(row))
@@ -2004,13 +2009,10 @@ class SessionManager:
             )
 
         # Insert kept entries, preserving original metadata where possible.
-        # A kept row is one of the preserved rows only when its message id says
-        # so, or its text is that row's text: never because of where it sits.
+        # A kept row is one of the preserved rows when its message id says
+        # so: never because of where it sits, and it is never another
+        # session's because of what its text looks like.
         sources = _kept_row_sources(kept_entries, preserved_entries)
-        claimed = {id(source) for source in sources if source is not None}
-        a_peers_row_is_missing = any(
-            id(row) not in claimed and _is_a_peers(row) for row in preserved_entries
-        )
         rewritten_entries: list[TranscriptEntry] = []
         for raw, source in zip(kept_entries, sources, strict=True):
             content = raw.get("content", "")
@@ -2032,25 +2034,14 @@ class SessionManager:
                 tool_call_id=raw.get("tool_call_id"),
                 turn_usage=raw.get("turn_usage"),
             )
-            frame = (
-                peer_envelope.strip_frame(content)
-                if entry.role == "user" and isinstance(content, str)
-                else None
-            )
-            if frame is not None:
-                # A row holds the text as sent; its frame is built on reading.
-                entry.content = frame.text
             if source is not None:
                 # Rewritten by the compactor, still whose it was.
                 _copy_provenance(source, entry)
-            elif frame is not None:
-                # Framed text of no row that is known: another session's.
-                entry.provenance_kind = peer_envelope.INTER_SESSION_KIND
-                entry.provenance_source_session_key = frame.source_session_key
-            elif entry.role == "user" and a_peers_row_is_missing:
-                # It may be the peer's row that is not among the kept ones:
-                # an unnamed session's, rather than the operator's by default.
-                entry.provenance_kind = peer_envelope.INTER_SESSION_KIND
+                if _is_a_peers(source) and isinstance(content, str):
+                    # A row holds the text as sent; its frame is built on reading.
+                    entry.content = peer_envelope.text_without_frame(content)
+            # A row nothing names is stored as handed back and carries no
+            # envelope: anyone can type text that looks like a frame.
             # The transcript is ordered by created_at; a kept row minted now
             # must not sort behind a follow-up that was appended earlier.
             if newer_entries and entry.created_at > newer_entries[0].created_at:

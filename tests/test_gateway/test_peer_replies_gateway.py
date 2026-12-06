@@ -533,3 +533,59 @@ async def test_the_count_stops_at_the_limit_and_outlives_the_connection(tmp_path
         assert not await second.count_peer_message("conv", limit=2, now_ms=13)
     finally:
         await second.close()
+
+
+# -- the answer of a turn that was steered while it ran -----------------------
+
+
+def _user(message_id: str, text: str) -> dict[str, Any]:
+    return {"role": "user", "message_id": message_id, "content": text}
+
+
+def _assistant(text: str, *steered: str | None) -> dict[str, Any]:
+    segments: list[dict[str, Any]] = [{"type": "text", "text": "working"}]
+    for message_id in steered:
+        segments.append({"type": "steer", **({"message_id": message_id} if message_id else {})})
+    segments.append({"type": "text", "text": text})
+    return {"role": "assistant", "message_id": f"a-{text}", "content": text, "tool_calls": segments}
+
+
+def test_a_message_steered_into_the_turn_does_not_end_its_answer() -> None:
+    from agentos.gateway.subagent_announce import answer_to_input
+
+    rows = [
+        _user("m-ask", "what broke?"),
+        _user("m-steer", "also check the logs"),
+        _assistant("the cache; the logs agree", "m-steer"),
+    ]
+
+    answer = answer_to_input(rows, lambda row: row["message_id"] == "m-ask")
+
+    assert answer == "the cache; the logs agree"
+
+
+def test_the_next_turns_input_still_ends_the_answer() -> None:
+    from agentos.gateway.subagent_announce import answer_to_input
+
+    rows = [
+        _user("m-ask", "what broke?"),
+        _user("m-next", "unrelated"),
+        _user("m-steer", "and this"),
+        _assistant("answer to unrelated", "m-steer"),
+    ]
+
+    assert answer_to_input(rows, lambda row: row["message_id"] == "m-ask") == ""
+
+
+def test_a_steer_marker_without_an_id_still_keeps_the_turn_whole() -> None:
+    from agentos.gateway.subagent_announce import answer_to_input
+
+    rows = [
+        _user("m-ask", "what broke?"),
+        _user("m-steer", "also check the logs"),
+        _assistant("the cache", None),
+        _user("m-next", "thanks"),
+        _assistant("welcome"),
+    ]
+
+    assert answer_to_input(rows, lambda row: row["message_id"] == "m-ask") == "the cache"

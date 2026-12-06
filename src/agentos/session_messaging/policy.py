@@ -40,6 +40,7 @@ from typing import Any, Literal
 import structlog
 
 from .errors import AccessDeniedError
+from .queue_modes import Control
 
 # The session tools' logger: these checks have always logged under it.
 _log = structlog.get_logger("agentos.tools.sessions")
@@ -386,6 +387,59 @@ class AccessRules:
             # The visibility check above already applied the pair policy,
             # with the caller's own children exempt.
             check_pairs=False,
+        )
+
+    async def control(self, mgr: Any, caller: Caller | None, session_key: str) -> Control:
+        """Whether *caller* may drive the running turn of *session_key* (``control``).
+
+        Driving is steering it, stopping it for a message of one's own, or
+        just stopping it. It is asked on top of being allowed to send, and is
+        not the whole answer: the turn itself still has to be one the caller
+        has standing over (:mod:`agentos.session_messaging.queue_modes`).
+
+        * ``tree`` (default): the sessions the caller spawned, at any depth.
+        * ``pairs``: those, and any session of an agent ``control_pairs``
+          names for the caller's agent (``[from, to]``, ``*`` for any).
+        * ``none``: no session drives another.
+
+        Every caller is an agent's tool call and is asked, the agent on the
+        operator's own console included: a person drives a session through the
+        console itself (the RPCs), not through this rule. A caller confined to
+        its own tree (a group chat, cron, a subagent, an API turn) drives
+        nothing outside it whatever the pairs say. Nobody drives its own
+        session: the turn asking is the one running there.
+        """
+        if caller is None or not caller.session_key:
+            return Control(allowed=False, denial="Only a session's own turn can drive another")
+        own = self.keys.canonical(caller.session_key)
+        target = self.keys.canonical(session_key)
+        if own == target:
+            return Control(
+                allowed=False, denial="A session cannot steer or stop its own running turn"
+            )
+        ancestor = await self.in_caller_scope(mgr, caller, session_key, legacy_parent=False)
+        mode = str(getattr(self.access, "control", "tree"))
+        if mode == "none":
+            return Control(
+                allowed=False,
+                ancestor=ancestor,
+                denial="[session_access] control = \"none\": no session drives another's turn",
+            )
+        if ancestor:
+            return Control(allowed=True, ancestor=True)
+        if mode == "pairs" and not (caller.confined or caller.api):
+            source = self.caller_agent_id(caller)
+            dest = await self.session_agent_id(mgr, session_key)
+            for pair in getattr(self.access, "control_pairs", None) or ():
+                if len(pair) == 2 and pair[0] in ("*", source) and pair[1] in ("*", dest):
+                    return Control(allowed=True)
+        return Control(
+            allowed=False,
+            denial=(
+                f"[session_access] control = \"{mode}\" does not let this session drive"
+                f" '{session_key}': it did not spawn it"
+                + (" and no control_pairs entry names the two agents" if mode == "pairs" else "")
+            ),
         )
 
     async def decide(

@@ -195,7 +195,9 @@ class InputStage:
             else None
         )
         if peer is not None and runtime_message:
-            runtime_message = peer_envelope.render_for_model(peer, runtime_message)
+            runtime_message = peer_envelope.render_for_model(
+                peer, runtime_message, message_id=getattr(persisted_entry, "message_id", None)
+            )
             extra_prompt_context = self._extra_ctx.merge(
                 extra_prompt_context,
                 {peer_envelope.PROMPT_SECTION: peer_envelope.prompt_context(peer)},

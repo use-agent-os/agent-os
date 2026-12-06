@@ -426,7 +426,10 @@ so nothing in the text can end the frame early. The agent weighs the message
 as a peer's request, with no more tool access than the sender had. The transcript keeps the text as sent, marked with who sent it;
 the console shows it as "From session ...". The frame stays with the message:
 a later turn, a compaction summary and a coding harness all read it framed,
-and so does a message stored before the frame existed. Such a message is not
+and so does a message stored before the frame existed. When a compaction
+rewrites a kept message it stays the sender's only if the compactor names the
+row it was (by its message id); nothing is taken to be another session's
+because its text looks like a frame. Such a message is not
 captured into memory as something you said
 (`[memory] capture_excluded_provenance_kinds` lists `inter_session` by
 default).
@@ -555,11 +558,159 @@ with its answer. Replies do not count towards `max_exchange_messages`; the
 limits apply to every caller, the console's agents included. A message you type
 starts a new exchange.
 
+## Steering and Stopping Another Session
+
+A message waits its turn by default. An agent that started a session can also
+reach the turn running there:
+
+| `sessions_send(mode=...)` | What happens on a busy session |
+|---|---|
+| `followup` (default) | The message waits behind the running turn and what is already queued. |
+| `steer` | The running turn reads the message at its next step (after a tool batch, or before it would end) and carries on with it. No reply comes back for it. If the turn ends before reading it, the message runs as the next turn. |
+| `preempt` | The running turn is stopped and this message runs next. Messages other senders queued keep their place and run after it. |
+
+`sessions_cancel(session_key)` stops the running turn and sends nothing.
+`sessions_cancel(session_key, task_id)` takes back a message the caller itself
+sent (the `task_id` its `sessions_send` returned) while it is still queued; a
+request taken back gets no reply. The session stays open either way: to end a
+subagent for good use `subagents kill`. `subagents steer` is
+`sessions_send(mode="steer")` on a child, without waiting for a reply.
+`sessions_cancel` also stops a turn still running on a session that has been
+closed: closing ends what a session is sent, not the right to stop what it
+runs.
+
+On a session with no running turn every mode is a followup: the message
+simply starts the next turn.
+
+**Who may.** Three checks, on top of being allowed to send at all:
+
+1. `[session_access] control` lets the sender drive that session:
+
+   ```toml
+   [session_access]
+   control = "tree"          # tree (default) | pairs | none
+   control_pairs = [["coordinator", "researcher"]]   # for control = "pairs"
+   ```
+
+   `tree`: the sessions the sender spawned, at any depth. `pairs`: those, and
+   sessions of the agents `control_pairs` names (`[from, to]`, one way, `*`
+   for any agent). `none`: no session drives another. A group chat, a
+   scheduled run, a subagent or an API turn never drives a session outside
+   its own tree, whatever the pairs say. The setting binds every agent, the
+   one on your own console included: with `none` it does not steer or stop
+   its subagents through these tools either, and it never drives a session
+   it did not spawn unless a pair says so.
+2. The running turn is not a person's. A turn somebody started (typed in the
+   console or a paired browser, sent in a chat channel, fired by a schedule
+   or a webhook, or sent over the API) is never steered or stopped by a
+   session, whatever `control_pairs` lists and whichever session it runs on,
+   a subagent's included. Only turns a session or the runtime started (a
+   peer's message, a spawned task, a subagent's result, a wake) can be
+   driven.
+3. The sender has standing over the turn. For `preempt` and `sessions_cancel`:
+   it spawned the session, or it runs under the same authority as the turn.
+   For `steer` the running turn must also hold no more authority than the
+   sender (tools, sandbox, approvals, working directory), because the turn
+   acts on a steering message with its own authority; and the turn must be
+   one that takes steering (an agent turn that has started; not a
+   coding-harness turn).
+
+A `steer` or `preempt` that fails a check is not refused: it is sent as a
+followup, and the result says so:
+
+```json
+{"status": "queued", "task_id": "...", "mode": "followup",
+ "requested_mode": "steer", "mode_reason": "authority_not_covered",
+ "mode_note": "Sent as a followup instead of steer: the running turn may do more than this session, ..."}
+```
+
+`mode_reason` is one of `no_running_turn`, `control_not_allowed`,
+`operator_turn` (the running turn is a person's), `no_steerable_turn`,
+`authority_not_covered`, `no_standing`, `running_turn_changed`.
+`sessions_cancel` has nothing to fall back to and is refused with the same
+reason.
+
+The checks are made against one turn, and only that turn is steered or
+stopped. If it ends while the message is on its way and another turn has
+taken its place, a `steer` or `preempt` is sent as a followup with
+`running_turn_changed`, and `sessions_cancel` reports that nothing was
+stopped; the turn that replaced it is never stopped on a decision made
+about another.
+
+`subagents kill` ends a session for good and is not governed by `control`:
+an agent can always end what it spawned. It is refused, though, while the
+turn running there is a person's (`Cannot kill ... now: ...`); try again
+when that turn has ended, or let the person stop it. The `acp` tool's own
+`cancel` and `close` are unchanged.
+
+**What the target sees.** A steering message from another session is shown to
+the running turn as a message from that session, not as something you typed,
+and never widens what the turn may do. A stopped turn is recorded as
+cancelled with source `preempt` and the session that stopped it.
+
+**What a stop takes with it.** `preempt` and `sessions_cancel` also stop the
+subagents and coding harnesses the stopped turn itself started (children of
+earlier turns are left alone), and their held completion notices are dropped:
+there is no turn left to answer them. This differs from the console's
+`interrupt` (`sessions.send` with `queueMode: "interrupt"`), which clears the
+whole queue, other senders' messages included, and lets the replaced turn's
+children run on. `interrupt` is not offered to agents. When the stopped turn
+was a subagent's spawned run, that run reports to its parent once, as
+cancelled, like any other stop; a message that preempted it is answered to
+its sender as usual. That report wakes the parent only when somebody else
+stopped the run: a run its own parent preempted or cancelled is recorded as
+cancelled (source `preempt_by_parent`) without starting a turn on the parent
+to tell it what it just did. The children of a stopped turn are recorded
+with source `parent_preempted` and shown as stopped by another session, not
+by you. A turn that holds the session but has not started yet
+(it is waiting for a run slot) is not cancelled by `preempt`: it steps aside
+and runs after the preempting message.
+
+An ACP coding session keeps its own path: `sessions_send(mode="steer")` there
+stops the harness's turn and sends the new text, `preempt` is refused, and
+the `acp` tool's `cancel` stops it. A `steer` stops one turn: the one that was
+running when the sender was checked. What is queued behind it stays and runs
+after the new text, whoever queued it; if that turn has ended by the time the
+message is queued, or nothing was running yet, nothing is stopped and the
+message is sent as a followup (`mode_reason: "running_turn_changed"`). The
+same rule about a person's turn holds: a `steer` that would stop a turn
+somebody typed into the harness session is sent as a followup, with
+`requested_mode` and `mode_reason` in the result.
+
+The parent's own `steer` replaces its turn, so that turn's end is not
+reported back to it: the replacement's is. When a session other than the
+harness session's parent (one further up the chain) stops the parent's turn
+this way, the parent is told: a completion with `status: "cancelled"`,
+`stopped_by: "session"` and `stopped_by_session` naming who did it.
+
+A turn that takes a message a person steered into it (typed into the session
+while it ran) is that person's from then on: no session steers or stops it
+afterwards, the session that started it included.
+
+Ending a harness is not steering it. `subagents kill`, and the `acp` tool's
+`cancel` and `close`, work on a harness the caller spawned whatever
+`[session_access] control` says, `none` included. They are refused only while
+a person's own turn is running there, until it ends.
+
+The `acp` tool's `cancel` stops the turn that is running and nothing else:
+what is queued behind it, a message a person sent included, keeps its place
+and runs next. With no turn running it stops nothing (`cancelled: false`).
+`subagents kill` and `close` end the session, so what was waiting there is
+dropped with it; the result counts the messages a person sent among them in
+`dropped_person_messages`, so the agent can tell the user. (`agentos acp
+cancel` and the `acp.cancel` RPC speak for the operator and still clear the
+session's queue.)
+
+A turn that was steered answers in the exchange of the message it read: what
+it sends on afterwards (`sessions_send` to another session) carries that
+exchange's `conversation` and hop count, so the hop limit still bounds a
+chain that passes through a steer.
+
 ## Session Access
 
 `[session_access]` decides which sessions an agent's session tools reach, and
 which agents may spawn or message each other. One check covers
-`sessions_send`, `sessions_list`, `sessions_history`, `sessions_yield` (with a
+`sessions_send`, `sessions_cancel`, `sessions_list`, `sessions_history`, `sessions_yield` (with a
 `session_key`), `session_pin`, `session_search`, the `acp` tool's per-session
 actions and its `sessions` listing, and `cron` jobs bound to a named session
 (`session_target = "session"`), and the `checkpoints.summary` / `checkpoints.diff`

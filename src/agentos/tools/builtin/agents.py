@@ -7,9 +7,17 @@ from typing import Any
 
 import structlog
 
+from agentos.session_messaging import errors as messaging_errors
 from agentos.session_messaging import policy as messaging_policy
+from agentos.session_messaging import queue_modes as messaging_modes
+from agentos.session_messaging import service as messaging_service
 from agentos.tools.authority import authority_from_context, operator_root, unrooted_subagent
-from agentos.tools.builtin.sessions import _get_session_manager, _get_task_runtime
+from agentos.tools.builtin.sessions import (
+    _get_session_manager,
+    _get_task_runtime,
+    dropped_with_the_session,
+    refuse_kill_under_a_persons_turn,
+)
 from agentos.tools.registry import tool
 from agentos.tools.types import ToolError, current_tool_context
 
@@ -394,6 +402,8 @@ async def subagents(
             busy = bool(has_work(session_key)) if callable(has_work) else False
             if closed:
                 raise ToolError(f"Session '{session_key}' is already terminated")
+            refuse_kill_under_a_persons_turn(runtime, str(session_key))
+            dropped = dropped_with_the_session(runtime, str(session_key))
             if runtime is not None:
                 await runtime.cancel(
                     session_key=session_key,
@@ -403,7 +413,7 @@ async def subagents(
             if not run_ended:
                 await mgr.kill_session(session_key)
                 return json.dumps(
-                    {"action": "kill", "session_key": session_key, "status": "killed"}
+                    {"action": "kill", "session_key": session_key, "status": "killed", **dropped}
                 )
             # Its run was over and reported. Close it, with what is under it,
             # and leave the row's record of the run as it is. A turn a later
@@ -411,7 +421,7 @@ async def subagents(
             await mgr.close_session(session_key)
             if busy:
                 return json.dumps(
-                    {"action": "kill", "session_key": session_key, "status": "killed"}
+                    {"action": "kill", "session_key": session_key, "status": "killed", **dropped}
                 )
             return json.dumps(
                 {
@@ -432,20 +442,7 @@ async def subagents(
             except ToolError:
                 runtime = None
             if runtime is not None:
-                handle = await runtime.send(
-                    session_key,
-                    message,
-                    provenance={"kind": "internal_system", "source_tool": "subagents.steer"},
-                    authority=authority_from_context(current_tool_context.get()),
-                )
-                return json.dumps(
-                    {
-                        "action": "steer",
-                        "session_key": session_key,
-                        "status": "queued",
-                        "task_id": handle.task_id,
-                    }
-                )
+                return await _steer(mgr, runtime, str(session_key), str(message or ""))
             await mgr.inject_message(session_key, message, provenance="internal_system")
             return json.dumps(
                 {"action": "steer", "session_key": session_key, "status": "delivered"}
@@ -454,3 +451,45 @@ async def subagents(
         raise
     except (ImportError, AttributeError, NotImplementedError) as exc:
         raise _manager_unavailable() from exc
+
+
+async def _steer(mgr: Any, runtime: Any, session_key: str, message: str) -> str:
+    """``subagents steer``: hand *message* to the subagent's running turn.
+
+    A message between sessions like any other, sent with ``mode="steer"``: the
+    turn running on the subagent reads it at its next step, when this turn's
+    authority covers it. Otherwise (the subagent is idle, its turn takes no
+    steering, or it may do more than the caller) the message waits and runs as
+    the subagent's next turn, and the result says why. No reply is routed
+    back: the subagent reports to its parent as it always does.
+    """
+    from agentos.tools.builtin import sessions as sessions_tool
+    from agentos.tools.session_access import sender_of
+
+    ctx = current_tool_context.get()
+    try:
+        control = await sessions_tool._control(ctx, mgr, session_key)
+        result = await messaging_service.send(
+            sessions=mgr,
+            runtime=runtime,
+            session_key=session_key,
+            message=message,
+            authority=authority_from_context(ctx),
+            sender=sender_of(ctx, runtime),
+            source_tool="subagents.steer",
+            expect_reply=False,
+            exchange=sessions_tool._peer_exchange(),
+            mode=messaging_modes.STEER,
+            control=control,
+        )
+    except messaging_errors.SessionMessagingError as exc:
+        raise ToolError(str(exc)) from exc
+    return json.dumps(
+        {
+            "action": "steer",
+            "session_key": session_key,
+            "status": "queued",
+            "task_id": result.task_id,
+            **sessions_tool._mode_fields(result, messaging_modes.STEER, control),
+        }
+    )

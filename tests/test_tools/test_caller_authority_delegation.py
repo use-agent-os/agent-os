@@ -256,6 +256,7 @@ def _runtime_capturing_send() -> tuple[TaskRuntime, list[RouteEnvelope]]:
     captured: list[RouteEnvelope] = []
     runtime = TaskRuntime.__new__(TaskRuntime)
     runtime._last_envelope_by_session = {}
+    runtime._tasks = {}
 
     async def _enqueue(envelope: RouteEnvelope, _message: str, **_kwargs: Any) -> Any:
         captured.append(envelope)

@@ -41,6 +41,7 @@ from agentos.session.keys import build_acp_session_key, is_acp_key, parse_agent_
 from agentos.session.keys import normalize_agent_id as normalize_owner_agent_id
 from agentos.session_messaging import envelope as peer_envelope
 from agentos.session_messaging import policy as messaging_policy
+from agentos.session_messaging import queue_modes as messaging_modes
 from agentos.session_messaging import service as messaging_service
 from agentos.tools import output_schema as output_schema_mod
 from agentos.tools.authority import (
@@ -54,7 +55,7 @@ from agentos.tools.authority import (
 )
 from agentos.tools.chain_workspace import chain_workspace
 from agentos.tools.job_grants import context_grant, context_grant_ref
-from agentos.tools.session_access import sender_of
+from agentos.tools.session_access import peer_turn_of, sender_of
 from agentos.tools.types import (
     CallerKind,
     SafeToolError,
@@ -817,7 +818,7 @@ async def spawn_acp_session(
         # started is read from the turn itself when it starts, not from the row.
         authority=authority_from_context(ctx),
         parent_collects=scheduled,
-        peer_exchange=ctx.peer_conversation if ctx else None,
+        peer_exchange=peer_turn_of(ctx, sessions_tool._task_runtime),
     )
     message_id = getattr(entry, "message_id", None)
     # Never the session's cached route: a later turn must not inherit this sender.
@@ -974,8 +975,12 @@ async def send_to_acp_session(
 ) -> str:
     """Queue ``message`` as the next turn of an ACP session.
 
-    ``steer`` cancels the running turn first (its completion is not
-    announced: the replacement turn's is). A finished session -- ``persistent``
+    ``steer`` stops the running turn first, and only that turn: the one the
+    sender was found allowed to stop. What is queued behind it stays, and runs
+    after the steering message. The parent's own steer replaces its turn (that
+    turn's completion is not announced: the replacement's is); a turn another
+    session stops is reported to the parent as stopped, by whom.
+    A finished session -- ``persistent``
     or ``oneshot`` -- is reopened: a oneshot resumes its harness session in a
     new process and closes it again after the turn. Only a session an
     operator closed (``acp.close``, ``subagents kill``) is refused.
@@ -1033,6 +1038,19 @@ async def send_to_acp_session(
     owner = normalize_owner_agent_id(
         str(_field(session, "agent_id") or parse_agent_id(session_key))
     )
+    parent_key = origin.get("parent_session_key") or _field(session, "spawned_by")
+    # Only the parent's own follow-up is the child's next task. Anyone else's
+    # message goes as a message between sessions: under its sender's name and
+    # inside a frame, never under the parent's.
+    # (A scheduled run reaches here only for a session its own run started.)
+    from_the_parent = bool(parent_key) and (
+        scheduled or (ctx is not None and ctx.session_key == parent_key)
+    )
+    # A session that has a parent is its parent's to drive: a turn another
+    # sender stops is news to the parent (see ``steer`` below). That sender
+    # does say who answers the prompts of the turn it starts, like every
+    # sender: that turn is bounded by its sender's mode, not the parent's.
+    foreign = bool(parent_key) and not from_the_parent
     # The keys this follow-up writes, merged into the row as it is when written.
     # A caller with no tool context writes them too (as nobody's), so it never
     # inherits the previous sender's.
@@ -1048,7 +1066,6 @@ async def send_to_acp_session(
     )
     if refused is not None:
         raise SafeToolError(f"{refused.code}: {refused} Close it and spawn a new session.")
-    parent_key = origin.get("parent_session_key") or _field(session, "spawned_by")
     if ctx is not None and ctx.session_key and ctx.session_key == parent_key and ctx.task_id:
         # Join the sender's current spawn group so the reply wakes it.
         own["parent_task_id"] = origin["parent_task_id"] = ctx.task_id
@@ -1063,40 +1080,58 @@ async def send_to_acp_session(
             fresh.update(own)
             await mgr.update(session_key, origin=fresh, **fields)
 
+    mode_fields: dict[str, Any] = {}
+
+    def _as_followup(reason: str, denial: str | None = None) -> None:
+        nonlocal send_mode
+        send_mode = "followup"
+        mode_fields.update(
+            requested_mode="steer",
+            mode_reason=reason,
+            mode_note=(
+                f"Sent as a followup instead of steer: {denial or messaging_modes.explain(reason)}."
+            ),
+        )
+
+    # The one turn a steer stops: the turn its sender was judged against.
+    stop_only: str | None = None
     if send_mode == "steer":
-        active_ids: list[str] = []
-        try:
-            rows = await runtime.list(session_key=session_key)
-        except Exception:  # noqa: BLE001
-            rows = []
-        for row in rows or []:
-            row_status = str(getattr(getattr(row, "status", None), "value", _field(row, "status")))
-            if row_status in ("queued", "running"):
-                task_id = _field(row, "task_id")
-                if isinstance(task_id, str):
-                    active_ids.append(task_id)
-        if active_ids or manager.is_turn_active(session_key):
-            manager.note_stop(session_key, "agent")
-        if active_ids:
-            superseded = list(origin.get("superseded_task_ids") or []) + active_ids
-            own["superseded_task_ids"] = superseded[-_SUPERSEDED_KEEP:]
-            await _write()
-            await runtime.cancel(session_key=session_key, source="acp_steer", reason="acp_steer")
-        elif manager.is_turn_active(session_key):
-            await manager.cancel(session_key, reason="acp_steer")
+        # A harness "steer" stops the running turn: the rule for stopping a
+        # turn on another session decides it, as for every other session. A
+        # turn the sender may not stop is left to finish; the message waits.
+        look = getattr(runtime, "running_turn_for", None)
+        running = look(session_key, authority_from_context(ctx)) if callable(look) else None
+        control = await sessions_tool._control(ctx, mgr, session_key)
+        refusal = (
+            messaging_modes.decide_cancel(running, control)
+            if running is not None
+            else (None if control.allowed else messaging_modes.REASON_NOT_ALLOWED)
+        )
+        waiting = running is None and await _has_live_tasks(runtime, session_key)
+        active = manager.is_turn_active(session_key)
+        if refusal is None and running is not None:
+            stop_only = running.task_id
+        elif refusal is None and (waiting or (foreign and active)):
+            # Work the sender was not judged against (a turn about to start, a
+            # message waiting its turn, maybe a person's): it is left alone.
+            refusal = messaging_modes.REASON_TURN_CHANGED
+        if refusal is not None and (running is not None or foreign or active or waiting):
+            _as_followup(refusal, control.denial if not control.allowed else None)
+    if send_mode == "steer" and stop_only is not None and from_the_parent:
+        # The parent replaces its own turn: that turn's end is not announced.
+        # Written before the turn is stopped, so its end finds it.
+        superseded = [*(origin.get("superseded_task_ids") or []), stop_only]
+        own["superseded_task_ids"] = superseded[-_SUPERSEDED_KEEP:]
+    elif send_mode == "steer" and stop_only is None and not foreign and active:
+        # A harness turn no task of the runtime stands for.
+        manager.note_stop(session_key, "agent")
+        await manager.cancel(session_key, reason="acp_steer")
 
     reopen: dict[str, Any] = {}
     if status in ("done", "failed", "timeout", "killed"):
         reopen = {"status": "running", "ended_at": None}
     await _write(**reopen)
 
-    # Only the parent's own follow-up is the child's next task. Anyone else's
-    # message goes as a message between sessions: under its sender's name and
-    # inside a frame, never under the parent's.
-    # (A scheduled run reaches here only for a session its own run started.)
-    from_the_parent = bool(parent_key) and (
-        scheduled or (ctx is not None and ctx.session_key == parent_key)
-    )
     if from_the_parent:
         envelope = build_subagent_route_envelope(
             session_key=session_key,
@@ -1107,14 +1142,20 @@ async def send_to_acp_session(
             origin=source_tool,
             authority=authority_from_context(ctx),
             parent_collects=scheduled,
-            peer_exchange=ctx.peer_conversation if ctx else None,
+            peer_exchange=peer_turn_of(ctx, sessions_tool._task_runtime),
         )
         handle = await runtime.enqueue(
             envelope,
             message,
-            mode="followup",
+            # Ahead of what is queued, once that turn (and no other) is stopped.
+            mode="preempt" if stop_only is not None else "followup",
             run_kind=run_kinds.ACP,
             update_envelope_cache=False,
+            **(
+                {"expected_running_task_id": stop_only, "preempt_by": str(parent_key)}
+                if stop_only is not None
+                else {}
+            ),
         )
     else:
         handle = await messaging_service.queue_turn(
@@ -1122,17 +1163,23 @@ async def send_to_acp_session(
             session_key,
             message,
             envelope=messaging_service.new_envelope(
-                sender_of(ctx),
+                sender_of(ctx, runtime),
                 target_session_key=session_key,
                 target_session_id=_field(session, "session_id"),
                 source_tool=source_tool,
                 # The harness's "steer" stops the running turn first.
                 delivery_mode=(
-                    peer_envelope.PREEMPT if send_mode == "steer" else peer_envelope.FOLLOWUP
+                    peer_envelope.PREEMPT if stop_only is not None else peer_envelope.FOLLOWUP
                 ),
             ),
             authority=authority_from_context(ctx),
+            # That turn and no other: the parent is told who stopped it.
+            running_task_id=stop_only,
         )
+    changed = getattr(handle, "mode_reason", None)
+    if stop_only is not None and changed:
+        # The judged turn ended first: nothing was stopped in its place.
+        _as_followup(str(changed))
     return json.dumps(
         {
             "status": "queued",
@@ -1140,8 +1187,28 @@ async def send_to_acp_session(
             "task_id": handle.task_id,
             "runtime": "acp",
             "mode": send_mode,
+            **mode_fields,
         }
     )
+
+
+async def _live_task_ids(runtime: Any, session_key: str) -> list[str]:
+    """The tasks queued or running on *session_key*."""
+    try:
+        rows = await runtime.list(session_key=session_key)
+    except Exception:  # noqa: BLE001
+        rows = []
+    live: list[str] = []
+    for row in rows or []:
+        row_status = str(getattr(getattr(row, "status", None), "value", _field(row, "status")))
+        task_id = _field(row, "task_id")
+        if row_status in ("queued", "running") and isinstance(task_id, str):
+            live.append(task_id)
+    return live
+
+
+async def _has_live_tasks(runtime: Any, session_key: str) -> bool:
+    return bool(await _live_task_ids(runtime, session_key))
 
 
 #: Longest tool input value / tool result kept per segment in ``sessions_history``.
@@ -1248,6 +1315,8 @@ async def acp_subagent_action(
         runtime = sessions_tool._get_task_runtime()
     except ToolError:
         runtime = None
+    sessions_tool.refuse_kill_under_a_persons_turn(runtime, session_key)
+    dropped = sessions_tool.dropped_with_the_session(runtime, session_key)
     manager = get_acp_manager()
     if manager is not None:
         manager.note_stop(session_key, "agent")
@@ -1264,5 +1333,11 @@ async def acp_subagent_action(
     if status != "killed":
         await mgr.kill_session(session_key)
     return json.dumps(
-        {"action": "kill", "session_key": session_key, "status": "killed", "runtime": "acp"}
+        {
+            "action": "kill",
+            "session_key": session_key,
+            "status": "killed",
+            "runtime": "acp",
+            **dropped,
+        }
     )

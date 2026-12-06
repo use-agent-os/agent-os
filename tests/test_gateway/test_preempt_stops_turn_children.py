@@ -22,7 +22,7 @@ from test_nested_coordinator_wake import (  # noqa: F401 - fixtures
     storage,
 )
 
-from agentos.gateway.run_abort import PARENT_ABORT_SOURCE, stop_turn_children
+from agentos.gateway.run_abort import PARENT_PREEMPTED_SOURCE, stop_turn_children
 from agentos.gateway.subagent_announce import _task_cancel_source
 from agentos.session.manager import SessionManager
 from agentos.session.storage import SessionStorage
@@ -65,7 +65,7 @@ async def test_the_subagent_of_a_preempted_turn_is_stopped_and_does_not_wake_the
     await _settled(rig)
 
     assert await _outcome(rig, first) == ("cancelled", "preempt")
-    assert await _outcome(rig, writer_run.task_id) == ("cancelled", PARENT_ABORT_SOURCE)
+    assert await _outcome(rig, writer_run.task_id) == ("cancelled", PARENT_PREEMPTED_SOURCE)
     assert (await rig.runtime.status(second)).status == "succeeded"
     # The stopped writer's end is not a reason to run main again.
     assert len(team.turns_of("main")) == 2

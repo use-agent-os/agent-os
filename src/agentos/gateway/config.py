@@ -2627,6 +2627,7 @@ class AgentEntryConfig(BaseModel):
 
 
 SessionVisibility = Literal["all", "agent", "tree", "self"]
+SessionControl = Literal["tree", "pairs", "none"]
 
 
 class SessionAccessConfig(BaseModel):
@@ -2663,15 +2664,29 @@ class SessionAccessConfig(BaseModel):
     """How many messages one exchange may hold in all (every ``sessions_send``
     made in it, to any session). Stops a fan-out the depth limit does not."""
 
-    @field_validator("allow_pairs")
+    control: SessionControl = "tree"
+    """Which sessions an agent may drive: steer a running turn
+    (``sessions_send(mode="steer")``, ``subagents steer``), stop it for a
+    message of its own (``mode="preempt"``) or just stop it
+    (``sessions_cancel``). ``tree``: the sessions it spawned; ``pairs``: those
+    and the agents ``control_pairs`` names; ``none``: none. Asked on top of
+    being allowed to send. The operator's own turn is never driven by a
+    session, whatever this says."""
+
+    control_pairs: list[list[str]] = Field(default_factory=list)
+    """``[from, to]`` agent pairs for ``control = "pairs"``: sessions of agent
+    ``from`` may drive sessions of agent ``to``. ``*`` matches any agent. One
+    way: ``[a, b]`` does not let ``b`` drive ``a``."""
+
+    @field_validator("allow_pairs", "control_pairs")
     @classmethod
-    def _normalize_pairs(cls, value: list[list[str]]) -> list[list[str]]:
+    def _normalize_pairs(cls, value: list[list[str]], info: ValidationInfo) -> list[list[str]]:
         from agentos.session.keys import normalize_agent_id
 
         pairs: list[list[str]] = []
         for pair in value:
             if len(pair) != 2:
-                raise ValueError("each allow_pairs entry must be [from_agent, to_agent]")
+                raise ValueError(f"each {info.field_name} entry must be [from_agent, to_agent]")
             normalized = [
                 "*" if str(item).strip() == "*" else normalize_agent_id(str(item)) for item in pair
             ]

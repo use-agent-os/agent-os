@@ -1081,3 +1081,390 @@ async def test_a_message_from_a_session_that_is_not_the_parent_is_not_sent_as_th
         await rig.task_runtime.wait(mine["task_id"], timeout=5)
         told = [call[1] for call in runtime.calls if call[0] == "start_turn"]
         assert told[-1] == "carry on"
+
+
+async def test_a_steer_does_not_stop_a_turn_a_person_typed_into_the_harness(tmp_path) -> None:
+    """``steer`` cancels the harness turn: not when that turn is a person's own."""
+    from agentos.gateway.rpc import get_dispatcher
+    from agentos.gateway.rpc.registry import RpcContext
+
+    runtime = FakeRuntime(
+        [
+            Script(
+                events=[AcpEvent(kind="text_delta", text="first")],
+                result=AcpTurnResult(stop_reason="end_turn"),
+            ),
+            Script(block=True),
+            Script(
+                events=[AcpEvent(kind="text_delta", text="after")],
+                result=AcpTurnResult(stop_reason="end_turn"),
+            ),
+        ]
+    )
+    async with acp_rig(tmp_path, runtime) as rig:
+        out = await _spawn(task="start", acp_agent="claude", mode="persistent")
+        child = out["session_key"]
+        await rig.task_runtime.wait(out["task_id"], timeout=5)
+        await _completions(rig, 1)
+        ctx = RpcContext(
+            conn_id="desk",
+            config=rig.config,
+            session_manager=rig.sessions,
+            task_runtime=rig.task_runtime,
+        )
+        typed = await get_dispatcher().dispatch(
+            "1", "sessions.send", {"key": child, "message": "typed by a person"}, ctx
+        )
+        assert typed.ok, typed.error
+        await asyncio.wait_for(_wait_for_calls(runtime, 2), timeout=5)
+
+        steer = json.loads(await sessions_tool.sessions_send(child, "do X instead", mode="steer"))
+
+        assert steer["mode"] == "followup" and steer["requested_mode"] == "steer"
+        assert steer["mode_reason"] == "operator_turn"
+        assert "a person's own" in steer["mode_note"]
+        assert "cancel" not in [call[0] for call in runtime.calls]
+        running = rig.task_runtime.running_turn_for(child, None)
+        assert running is not None and running.task_id == typed.payload["task_id"]
+        await rig.task_runtime.cancel(session_key=child, source="test", reason="test")
+
+
+async def test_a_steer_from_above_the_parent_stops_one_turn_not_the_parents_queue(
+    tmp_path,
+) -> None:
+    """A session above the parent may steer the harness child: it stops the
+    turn it was judged against, not what the parent queued behind it."""
+    from acp_s_harness import PARENT_KEY
+
+    from agentos.tools.types import CallerKind, current_tool_context
+
+    above = "agent:main:webchat:above"
+    runtime = FakeRuntime(
+        [
+            Script(
+                events=[AcpEvent(kind="text_delta", text="first")],
+                result=AcpTurnResult(stop_reason="end_turn"),
+            ),
+            Script(block=True),
+            Script(
+                events=[AcpEvent(kind="text_delta", text="queued one")],
+                result=AcpTurnResult(stop_reason="end_turn"),
+            ),
+            Script(
+                events=[AcpEvent(kind="text_delta", text="steered one")],
+                result=AcpTurnResult(stop_reason="end_turn"),
+            ),
+        ]
+    )
+    async with acp_rig(tmp_path, runtime) as rig:
+        out = await _spawn(task="start", acp_agent="claude", mode="persistent")
+        child = out["session_key"]
+        await rig.task_runtime.wait(out["task_id"], timeout=5)
+        await _completions(rig, 1)
+        await rig.sessions.create(above, agent_id="main")
+        await rig.sessions.update(PARENT_KEY, spawned_by=above)
+        running = json.loads(await sessions_tool.sessions_send(child, "long job"))
+        await asyncio.wait_for(_wait_for_calls(runtime, 2), timeout=5)
+        queued = json.loads(await sessions_tool.sessions_send(child, "then this"))
+
+        ctx = rig.ctx()
+        ctx.session_key = above
+        ctx.task_id = "task-above"
+        ctx.caller_kind = CallerKind.SUBAGENT
+        token = current_tool_context.set(ctx)
+        try:
+            steer = json.loads(await sessions_tool.sessions_send(child, "stop that", mode="steer"))
+        finally:
+            current_tool_context.reset(token)
+
+        assert steer["mode"] == "steer", steer
+        await rig.task_runtime.wait(steer["task_id"], timeout=5)
+        await rig.task_runtime.wait(queued["task_id"], timeout=5)
+        stopped = await rig.sessions.storage.get_agent_task(running["task_id"])
+        assert str(stopped.status) == "cancelled"
+        # What the parent queued still ran.
+        kept = await rig.sessions.storage.get_agent_task(queued["task_id"])
+        assert str(kept.status) == "succeeded"
+        told = [call[1] for call in runtime.calls if call[0] == "start_turn"]
+        assert "then this" in told[2:] and any("stop that" in text for text in told[2:])
+
+
+def _said(text: str) -> Script:
+    return Script(
+        events=[AcpEvent(kind="text_delta", text=text)],
+        result=AcpTurnResult(stop_reason="end_turn"),
+    )
+
+
+async def _typed_into(rig, session_key: str, text: str, mode: str = "followup") -> dict:
+    """A person types *text* into *session_key* (the ``sessions.send`` RPC)."""
+    from agentos.gateway.rpc import get_dispatcher
+    from agentos.gateway.rpc.registry import RpcContext
+
+    ctx = RpcContext(
+        conn_id="desk",
+        config=rig.config,
+        session_manager=rig.sessions,
+        task_runtime=rig.task_runtime,
+    )
+    sent = await get_dispatcher().dispatch(
+        "1", "sessions.send", {"key": session_key, "message": text, "queueMode": mode}, ctx
+    )
+    assert sent.ok, sent.error
+    return sent.payload
+
+
+def _told(runtime: FakeRuntime) -> list[str]:
+    return [call[1] for call in runtime.calls if call[0] == "start_turn"]
+
+
+async def _busy_child(rig, runtime: FakeRuntime) -> tuple[str, dict]:
+    """A persistent harness child whose parent's "long job" is running."""
+    out = await _spawn(task="start", acp_agent="claude", mode="persistent")
+    child = out["session_key"]
+    await rig.task_runtime.wait(out["task_id"], timeout=5)
+    await _completions(rig, 1)
+    running = json.loads(await sessions_tool.sessions_send(child, "long job"))
+    await asyncio.wait_for(_wait_for_calls(runtime, 2), timeout=5)
+    return child, running
+
+
+async def test_a_parents_steer_keeps_what_a_person_typed_into_the_harness(tmp_path) -> None:
+    """The parent's steer stops its own running turn. A message a person typed
+    into the harness meanwhile is theirs: it still reaches the harness."""
+    runtime = FakeRuntime([_said("first"), Script(block=True), _said("a"), _said("b")])
+    async with acp_rig(tmp_path, runtime) as rig:
+        child, running = await _busy_child(rig, runtime)
+        typed = await _typed_into(rig, child, "typed by a person")
+
+        steer = json.loads(await sessions_tool.sessions_send(child, "do X instead", mode="steer"))
+
+        assert steer["mode"] == "steer", steer
+        await rig.task_runtime.wait(steer["task_id"], timeout=5)
+        await rig.task_runtime.wait(typed["task_id"], timeout=5)
+        stopped = await rig.sessions.storage.get_agent_task(running["task_id"])
+        assert str(stopped.status) == "cancelled"
+        theirs = await rig.sessions.storage.get_agent_task(typed["task_id"])
+        assert str(theirs.status) == "succeeded", theirs.details.get("cancellation")
+        told = _told(runtime)
+        # The steering message runs next, ahead of what was queued; nothing is dropped.
+        assert "do X instead" in told[2] and "typed by a person" in told[3], told
+
+
+async def test_a_parents_steer_stops_nothing_it_was_not_judged_against(
+    tmp_path, monkeypatch
+) -> None:
+    """Work on the harness that is not a running turn the parent was judged
+    against (a person's turn about to start) is left alone: the message waits."""
+    runtime = FakeRuntime([_said("first"), Script(block=True), _said("a"), _said("b")])
+    async with acp_rig(tmp_path, runtime) as rig:
+        child, running = await _busy_child(rig, runtime)
+        typed = await _typed_into(rig, child, "typed by a person")
+        # As when the turn holding the session has not started yet.
+        monkeypatch.setattr(rig.task_runtime, "running_turn_for", lambda *_a, **_k: None)
+
+        steer = json.loads(await sessions_tool.sessions_send(child, "do X instead", mode="steer"))
+
+        assert steer["mode"] == "followup", steer
+        assert steer["mode_reason"] == "running_turn_changed", steer
+        for task_id in (running["task_id"], typed["task_id"]):
+            row = await rig.sessions.storage.get_agent_task(task_id)
+            assert str(row.status) in ("running", "queued"), (task_id, row.status)
+        await rig.task_runtime.cancel(session_key=child, source="test", reason="test")
+
+
+async def _steer_as_the_session_above(rig, above: str, child: str, text: str) -> dict:
+    from agentos.tools.types import CallerKind, current_tool_context
+
+    ctx = rig.ctx()
+    ctx.session_key = above
+    ctx.task_id = "task-above"
+    ctx.caller_kind = CallerKind.SUBAGENT
+    token = current_tool_context.set(ctx)
+    try:
+        return json.loads(await sessions_tool.sessions_send(child, text, mode="steer"))
+    finally:
+        current_tool_context.reset(token)
+
+
+async def test_a_steer_from_above_stops_only_the_turn_it_was_judged_against(
+    tmp_path, monkeypatch
+) -> None:
+    """The judged turn ends and a person's turn starts while the sender is
+    still being checked: the person's turn is not stopped in its place."""
+    above = "agent:main:webchat:above"
+    runtime = FakeRuntime(
+        [_said("first"), Script(block=True), Script(block=True), _said("a"), _said("b")]
+    )
+    async with acp_rig(tmp_path, runtime) as rig:
+        child, running = await _busy_child(rig, runtime)
+        await rig.sessions.create(above, agent_id="main")
+        await rig.sessions.update(PARENT_KEY, spawned_by=above)
+        typed = await _typed_into(rig, child, "typed by a person")
+        real_control = sessions_tool._control
+
+        async def control_while_the_turn_changes(*args, **kwargs):
+            # After the running turn was read: it ends, the person's begins.
+            await rig.task_runtime.cancel(task_id=running["task_id"], source="test", reason="test")
+            await asyncio.wait_for(_wait_for_calls(runtime, 3), timeout=5)
+            return await real_control(*args, **kwargs)
+
+        monkeypatch.setattr(sessions_tool, "_control", control_while_the_turn_changes)
+
+        steer = await _steer_as_the_session_above(rig, above, child, "stop that")
+
+        assert steer["mode"] == "followup", steer
+        assert steer["mode_reason"] == "running_turn_changed", steer
+        await asyncio.sleep(0.05)
+        theirs = await rig.sessions.storage.get_agent_task(typed["task_id"])
+        assert str(theirs.status) == "running", theirs.details.get("cancellation")
+        await rig.task_runtime.cancel(session_key=child, source="test", reason="test")
+
+
+async def test_the_parent_is_told_when_another_session_stops_its_harness_turn(tmp_path) -> None:
+    """The parent's job on the harness is stopped by a session that is not the
+    parent, with nothing of the parent's queued behind it: the parent hears of
+    it, and from whom, instead of waiting for a report that never comes."""
+    above = "agent:main:webchat:above"
+    runtime = FakeRuntime([_said("first"), Script(block=True), _said("steered one"), _said("x")])
+    async with acp_rig(tmp_path, runtime) as rig:
+        child, running = await _busy_child(rig, runtime)
+        await rig.sessions.create(above, agent_id="main")
+        await rig.sessions.update(PARENT_KEY, spawned_by=above)
+
+        steer = await _steer_as_the_session_above(rig, above, child, "stop that")
+
+        assert steer["mode"] == "steer", steer
+        await rig.task_runtime.wait(steer["task_id"], timeout=5)
+        stopped = await rig.sessions.storage.get_agent_task(running["task_id"])
+        assert str(stopped.status) == "cancelled"
+
+        rows: list[dict] = []
+        for _ in range(200):
+            rows = [
+                row
+                for row in await _completions(rig, 2)
+                if row.get("task_id") == running["task_id"]
+            ]
+            if rows:
+                break
+            await asyncio.sleep(0.01)
+        assert rows, "the parent was never told its job was stopped"
+        told = rows[0]
+        assert told["status"] == "cancelled"
+        assert told["stopped_by"] == "session"
+        assert told["stopped_by_session"] == above
+        assert above in told["terminal_message"]
+
+
+async def _end_the_harness(how: str, child: str) -> dict:
+    from agentos.tools.builtin import acp_tools
+    from agentos.tools.builtin import agents as agents_tool
+
+    if how == "kill":
+        return json.loads(await agents_tool.subagents(action="kill", session_key=child))
+    return json.loads(await acp_tools.acp(action=how, session_key=child))
+
+
+@pytest.mark.parametrize("how", ["kill", "cancel", "close"])
+async def test_a_harness_is_not_ended_under_a_turn_a_person_runs_on_it(tmp_path, how) -> None:
+    """``subagents kill`` and the ``acp`` tool's ``cancel`` / ``close`` end a
+    harness the caller spawned, but not while a person's own turn runs there."""
+    from agentos.tools.types import ToolError
+
+    runtime = FakeRuntime([_said("first"), Script(block=True), _said("a")])
+    async with acp_rig(tmp_path, runtime) as rig:
+        out = await _spawn(task="start", acp_agent="claude", mode="persistent")
+        child = out["session_key"]
+        await rig.task_runtime.wait(out["task_id"], timeout=5)
+        await _completions(rig, 1)
+        typed = await _typed_into(rig, child, "typed by a person")
+        await asyncio.wait_for(_wait_for_calls(runtime, 2), timeout=5)
+
+        with pytest.raises(ToolError, match=f"Cannot {how} .*a person's own"):
+            await _end_the_harness(how, child)
+
+        theirs = await rig.sessions.storage.get_agent_task(typed["task_id"])
+        assert str(theirs.status) == "running"
+        assert not (await rig.sessions.get_session(child)).origin.get("closed")
+        await rig.task_runtime.cancel(session_key=child, source="test", reason="test")
+
+
+async def test_an_agents_acp_cancel_stops_the_running_turn_and_keeps_the_queue(tmp_path) -> None:
+    """``acp cancel`` from an agent stops the turn running on the harness it
+    spawned, whatever ``[session_access] control`` says. What waits behind it,
+    a person's message included, still runs: nothing is dropped."""
+    from agentos.gateway.config import GatewayConfig
+
+    runtime = FakeRuntime([_said("first"), Script(block=True), _said("a"), _said("b")])
+    async with acp_rig(tmp_path, runtime) as rig:
+        rig.config.session_access = GatewayConfig.model_validate(
+            {"session_access": {"control": "none"}}
+        ).session_access
+        child, running = await _busy_child(rig, runtime)
+        typed = await _typed_into(rig, child, "typed by a person")
+
+        out = await _end_the_harness("cancel", child)
+
+        assert out["cancelled"] is True, out
+        assert "dropped_person_messages" not in out, out
+        await rig.task_runtime.wait(running["task_id"], timeout=5)
+        await rig.task_runtime.wait(typed["task_id"], timeout=5)
+        stopped = await rig.sessions.storage.get_agent_task(running["task_id"])
+        assert str(stopped.status) == "cancelled"
+        theirs = await rig.sessions.storage.get_agent_task(typed["task_id"])
+        assert str(theirs.status) == "succeeded", theirs.details.get("cancellation")
+        assert "typed by a person" in _told(runtime)[2]
+
+
+async def test_an_agents_acp_cancel_of_an_idle_harness_stops_nothing(tmp_path) -> None:
+    runtime = FakeRuntime([_said("first")])
+    async with acp_rig(tmp_path, runtime) as rig:
+        out = await _spawn(task="start", acp_agent="claude", mode="persistent")
+        await rig.task_runtime.wait(out["task_id"], timeout=5)
+        await _completions(rig, 1)
+
+        cancelled = await _end_the_harness("cancel", out["session_key"])
+
+        assert cancelled["cancelled"] is False, cancelled
+        assert "dropped_person_messages" not in cancelled
+
+
+@pytest.mark.parametrize("how", ["kill", "close"])
+async def test_ending_a_harness_is_not_gated_by_control_and_counts_what_it_drops(
+    tmp_path, how
+) -> None:
+    """A session ends the harness it spawned whatever ``[session_access]
+    control`` says. A message a person sent that was still waiting there is
+    dropped with it, and the result says so."""
+    from agentos.gateway.config import GatewayConfig
+
+    runtime = FakeRuntime([_said("first"), Script(block=True), _said("a")])
+    async with acp_rig(tmp_path, runtime) as rig:
+        rig.config.session_access = GatewayConfig.model_validate(
+            {"session_access": {"control": "none"}}
+        ).session_access
+        child, running = await _busy_child(rig, runtime)
+        typed = await _typed_into(rig, child, "typed by a person")
+
+        out = await _end_the_harness(how, child)
+
+        assert out["dropped_person_messages"] == 1, out
+        assert "a person sent" in out["dropped_note"]
+        await rig.task_runtime.wait(running["task_id"], timeout=5)
+        for task_id in (running["task_id"], typed["task_id"]):
+            row = await rig.sessions.storage.get_agent_task(task_id)
+            assert str(row.status) == "cancelled", (task_id, row.status)
+
+
+async def test_ending_an_idle_harness_reports_nothing_dropped(tmp_path) -> None:
+    runtime = FakeRuntime([_said("first")])
+    async with acp_rig(tmp_path, runtime) as rig:
+        out = await _spawn(task="start", acp_agent="claude", mode="persistent")
+        await rig.task_runtime.wait(out["task_id"], timeout=5)
+        await _completions(rig, 1)
+
+        closed = await _end_the_harness("close", out["session_key"])
+
+        assert closed["closed"] is True
+        assert "dropped_person_messages" not in closed
