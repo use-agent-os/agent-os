@@ -1287,15 +1287,16 @@ In a narrow composer (a phone) the chip folds to its lock icon, the minutes
 left while unlocked, and its action. A screen reader hears the chip's state
 and action as its name, and "Chat unlocked." or "Chat locked" when it changes.
 
-While such a chat is locked and open on screen, its own approval cards offer
-one more answer beside **Allow once**: **Allow and unlock this chat**, the
-same signed answer with `unlock: true` and the unlock's terms (`unlockMode`,
-`unlockIdleMinutes`, `unlockMaxHours`) inside the signed params, so one
-passkey touch answers the request and unlocks the chat. The signing sheet
-says both. A subagent's request shown in its parent chat, and a request seen
-from the inbox, offer **Allow once** only. The toast says "chat unlocked"
-only when the gateway's answer says it unlocked the chat. **Deny** is
-unchanged.
+While such a chat is locked and open on screen, its own approval cards for
+commands offer one more answer beside **Allow once**: **Allow and unlock this
+chat**, the same signed answer with `unlock: true` and the unlock's terms
+(`unlockMode`, `unlockIdleMinutes`, `unlockMaxHours`) inside the signed
+params, so one passkey touch answers the request and unlocks the chat. The
+signing sheet says both. A subagent's request shown in its parent chat, a
+request seen from the inbox, and a plugin's or an ACP agent's request (the
+gateway unlocks for none of these) offer **Allow once** only. The toast says
+"chat unlocked" only when the gateway's answer says it unlocked the chat.
+**Deny** is unchanged.
 
 Nothing of this is shown in the desktop app, in a console opened on the
 gateway's own machine, or with a gateway older than the console (it has no

@@ -15,8 +15,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   (money, keys and settings still ask each time); those terms are signed, and
   the sheet is shown again if the gateway's changed. *Lock now* sends
   `chat.lock`. The minutes left count down from the gateway's own clock. The
-  open chat's own approval cards add **Allow and unlock this chat**: the signed
-  answer carries `unlock: true` and the unlock terms beside the approval's
+  open chat's own approval cards for commands add **Allow and unlock this
+  chat**: the signed answer carries `unlock: true` and the unlock terms beside the approval's
   digest. The desktop app,
   a console on the gateway's own machine and an older gateway show nothing
   new. See [Web UI](docs/web-ui.md#locked-and-unlocked-chats-paired-browser).
