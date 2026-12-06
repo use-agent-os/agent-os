@@ -187,6 +187,7 @@ export const REQUIRED_METHODS: readonly string[] = [
   'trading.portfolio',
   'trading.quote',
   'trading.status',
+  'trading.swap',
   'trading.tokens.search',
   'trading.trigger.approve',
   'trading.trigger.get',

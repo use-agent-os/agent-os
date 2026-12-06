@@ -124,4 +124,134 @@ describe('sign-terms', () => {
       ],
     })
   })
+
+  describe('a swap', () => {
+    const A = `0x${'a1'.repeat(20)}`
+    const IN = `0x${'B2'.repeat(20)}`
+    const OUT = `0x${'c3'.repeat(20)}`
+    const swap = {
+      chainId: 8453,
+      wallets: [A],
+      tokenIn: IN,
+      tokenOut: OUT,
+      amountIn: '100',
+      expectedOutRaw: '2500500000000000000000',
+      minOutRaw: '2488000000000000000000',
+      quoteId: 'q1',
+      initiator: 'manual',
+    }
+
+    it('is worded from the request: addresses whole, the least amount as it is sent', () => {
+      expect(describeRequest('trading.swap', swap, null)).toEqual({
+        ok: true,
+        reason: 'swap on chain 8453, shown before this',
+        lines: [
+          'Swap on chain 8453',
+          `Sell: 100 of token ${IN.toLowerCase()}`,
+          `Buy: token ${OUT}`,
+          `From wallet: ${A}`,
+          "Receive at least: 2488000000000000000000 (in the bought token's smallest unit)",
+          'Quoted: 2500500000000000000000 (same unit); refused if the price is worse by now',
+          "Slippage: NOT NAMED (the gateway's default applies: [trading] default_slippage_pct)",
+          'Also in the request:',
+          'quoteId = "q1"',
+        ],
+      })
+    })
+
+    it('says so when no least amount is named, and names the gas coin', () => {
+      const rest: Record<string, unknown> = { ...swap }
+      for (const key of ['minOutRaw', 'expectedOutRaw', 'quoteId']) delete rest[key]
+      const described = describeRequest(
+        'trading.swap',
+        { ...rest, tokenIn: `0x${'0'.repeat(40)}`, slippagePct: 1.5, note: 'rent' },
+        null,
+      )
+      expect(described).toMatchObject({ ok: true })
+      const lines = described.ok ? described.lines : []
+      expect(lines).toContain(
+        "Sell: 100 of the chain's own coin (0x0000000000000000000000000000000000000000)",
+      )
+      expect(lines).toContain(
+        'Receive at least: NOT NAMED (only the slippage below holds the price)',
+      )
+      expect(lines).toContain('Slippage: up to 1.5%')
+      expect(lines.join('\n')).not.toContain('default')
+      expect(lines).toContain('Note: "rent"')
+    })
+
+    it('says it is the gateway default when neither a least amount nor a slippage is named', () => {
+      const rest: Record<string, unknown> = { ...swap }
+      for (const key of ['minOutRaw', 'expectedOutRaw']) delete rest[key]
+      for (const params of [rest, { ...rest, slippagePct: null }]) {
+        const described = describeRequest('trading.swap', params, null)
+        const lines = described.ok ? described.lines : []
+        const at = lines.indexOf(
+          'Receive at least: NOT NAMED (only the slippage below holds the price)',
+        )
+        expect(at).toBeGreaterThan(0)
+        expect(lines[at + 1]).toBe(
+          "Slippage: NOT NAMED (the gateway's default applies: [trading] default_slippage_pct)",
+        )
+      }
+    })
+
+    it('has no words for a token given by name: whoever resolves it picks the contract', () => {
+      for (const change of [
+        { tokenIn: 'USDC' },
+        { tokenOut: 'USDC' },
+        { tokenOut: 'usdc.e' },
+        { tokenIn: '0x1234' },
+        { tokenOut: `${OUT}00` },
+        { tokenIn: ` ${IN}` },
+        { tokenOut: '' },
+      ])
+        expect(
+          describeRequest('trading.swap', { ...swap, ...change }, null),
+          JSON.stringify(change),
+        ).toEqual({ ok: false, reason: 'unsupported' })
+    })
+
+    it('says whose money it spends: one wallet, several, every one, or none named', () => {
+      const from = (wallets: unknown) => {
+        const described = describeRequest('trading.swap', { ...swap, wallets }, null)
+        return described.ok ? described.lines.filter((l) => /^From|^ {2}0x/.test(l)) : null
+      }
+      const B = `0x${'d4'.repeat(20)}`
+      expect(from([A, B])).toEqual(['From 2 wallets, each selling this:', `  ${A}`, `  ${B}`])
+      expect(from('all')).toEqual(['From: EVERY wallet, each selling this'])
+      expect(from(undefined)).toEqual([
+        'From: no wallet is named (the gateway uses its primary wallet)',
+      ])
+      expect(from([])).toBeNull()
+      expect(from(['main'])).toBeNull()
+      // `wallets` wins as on the gateway; a `wallet` beside it is not hidden.
+      const both = describeRequest('trading.swap', { ...swap, wallets: null, wallet: B }, null)
+      expect(both.ok && both.lines).toContain(
+        'From: no wallet is named (the gateway uses its primary wallet)',
+      )
+      expect(both.ok && both.lines).toContain(`wallet = "${B}"`)
+    })
+
+    it('shows an initiator that is not the person as something else in the request', () => {
+      const described = describeRequest('trading.swap', { ...swap, initiator: 'agent' }, null)
+      expect(described.ok && described.lines).toContain('initiator = "agent"')
+    })
+
+    it.each([
+      ['two sizes', { amountPct: 50 }],
+      ['no size', { amountIn: undefined }],
+      ['a size that is not a plain decimal', { amountIn: '1e3' }],
+      ['a least amount that is not base units', { minOutRaw: '12.5' }],
+      ['a quoted amount that is not base units', { expectedOutRaw: -1 }],
+      ['no chain', { chainId: 'base' }],
+      ['a token that is not text', { tokenOut: 7 }],
+      ['a slippage that is not a number', { slippagePct: '1' }],
+    ])('has no words for %s', (_name, change) => {
+      expect(describeRequest('trading.swap', { ...swap, ...change }, null)).toEqual({
+        ok: false,
+        reason: 'unsupported',
+      })
+    })
+  })
 })

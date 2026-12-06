@@ -15,6 +15,11 @@ import { TRADING_ROOT } from './data'
 // is sent, and the safe direction (reject, lock) needs no signature. Every
 // write goes through `write()`, which refuses a method off this list and
 // any other connection.
+//
+// A ticket (the swap form) also asks the engine things nobody else on the
+// page asks: a live price, a token by name. Those are not writes, but they
+// make the gateway call a price source for a wallet, so they keep to the
+// same connection and go through `ask()`, behind a list of their own.
 
 export const TRADING_WRITE_METHODS = [
   'trading.bracket.approve',
@@ -23,6 +28,7 @@ export const TRADING_WRITE_METHODS = [
   'trading.dca.reject',
   'trading.orders.approve',
   'trading.orders.reject',
+  'trading.swap',
   'trading.trigger.approve',
   'trading.trigger.reject',
   'wallet.lock',
@@ -32,6 +38,13 @@ export const TRADING_WRITE_METHODS = [
 export type TradingWriteMethod = (typeof TRADING_WRITE_METHODS)[number]
 
 const WRITES: ReadonlySet<string> = new Set(TRADING_WRITE_METHODS)
+
+/** What a ticket asks while it is being filled in. Nothing here moves money. */
+export const TRADING_TICKET_METHODS = ['trading.quote', 'trading.tokens.search'] as const
+
+export type TradingTicketMethod = (typeof TRADING_TICKET_METHODS)[number]
+
+const ASKS: ReadonlySet<string> = new Set(TRADING_TICKET_METHODS)
 
 /**
  * The writes the gateway takes on the session alone: the safe direction.
@@ -61,20 +74,38 @@ export function useCanWrite(): boolean {
   return useDeviceGate((s) => s.via === 'device_session')
 }
 
-export async function write<T>(
+async function send<T>(
   rpc: RpcLike,
-  method: TradingWriteMethod,
-  params: Record<string, unknown> = {},
+  listed: ReadonlySet<string>,
+  method: string,
+  params: Record<string, unknown>,
 ): Promise<T> {
-  if (!WRITES.has(method)) throw new Error(`${method} is not a write this page sends`)
+  if (!listed.has(method)) throw new Error(`${method} is not a write or a question this page sends`)
   if (!canWrite()) throw new Error(`${method} is sent only from a paired browser`)
   await rpc.waitForConnection()
-  if (!UNSIGNED.has(method)) return rpc.callSigned<T>(method, params)
+  if (listed === WRITES && !UNSIGNED.has(method)) return rpc.callSigned<T>(method, params)
   // Nothing that must be signed rides on a request that is not.
   for (const name of SECRET_PARAM_NAMES) {
     if (Object.hasOwn(params, name)) throw new Error(`${method} does not carry ${name}`)
   }
   return rpc.call<T>(method, params)
+}
+
+export function write<T>(
+  rpc: RpcLike,
+  method: TradingWriteMethod,
+  params: Record<string, unknown> = {},
+): Promise<T> {
+  return send<T>(rpc, WRITES, method, params)
+}
+
+/** A ticket's question to the engine: a price, a token. Paired browsers only. */
+export function ask<T>(
+  rpc: RpcLike,
+  method: TradingTicketMethod,
+  params: Record<string, unknown> = {},
+): Promise<T> {
+  return send<T>(rpc, ASKS, method, params)
 }
 
 /** The user closed the signing sheet: nothing was sent, and there is nothing to say. */
@@ -121,7 +152,7 @@ export function useTradingWrite() {
   const rpc = useRpc()
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: ({ method, params }: WriteRequest) => write(rpc, method, params),
+    mutationFn: ({ method, params }: WriteRequest) => write<unknown>(rpc, method, params),
     onSuccess: (_result, request) => {
       if (request.done) toast.success(request.done)
     },

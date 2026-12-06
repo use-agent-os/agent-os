@@ -61,7 +61,6 @@ export const DESKTOP_REQUIRED_METHODS: readonly string[] = [
   'trading.lp.remove',
   'trading.probe',
   'trading.send',
-  'trading.swap',
   'trading.sync',
   'trading.tokens.hide',
   'trading.tokens.resolve',
