@@ -1524,35 +1524,47 @@ async def revoke_device(device_id: str) -> str | None:
     return outcome
 
 
-#: How long ending one connection may take in the background: its last
-#: frame, then the close handshake with a peer that may never answer.
+#: How long a background send of :func:`settle_devices` may wait on its peer
+#: (a last frame, or the alert without a writer queue). The close handshake
+#: is not bounded by it: the WebSocket server finishes a close it started
+#: even when cancelled, so a peer that never answers holds its socket for
+#: the server's own close timeout (about 20 s with the defaults). The
+#: connection is cut off before that, and nobody waits on it.
 DEVICE_END_TIMEOUT_S = 10.0
 #: The background tasks :func:`settle_devices` started, held until they finish.
 _device_tasks: set[asyncio.Task[None]] = set()
 
 
 def _in_background(coro: Awaitable[None]) -> None:
-    task = asyncio.ensure_future(coro)
+    task = asyncio.ensure_future(_within_device_timeout(coro))
     _device_tasks.add(task)
     task.add_done_callback(_device_tasks.discard)
+
+
+async def _within_device_timeout(coro: Awaitable[None]) -> None:
+    try:
+        async with asyncio.timeout(DEVICE_END_TIMEOUT_S):
+            await coro
+    except Exception:  # noqa: BLE001 - a peer that never answers is cut off already
+        log.info("ws.device_background_send_failed", exc_info=True)
+
+
+def cancel_device_tasks() -> None:
+    """Cancel what :func:`settle_devices` left running; the gateway is stopping."""
+    for task in list(_device_tasks):
+        task.cancel()
 
 
 async def _end_device_connection(
     conn: WsConnection, reason: str, last: tuple[str, Any] | None
 ) -> None:
     """Close a connection :func:`settle_devices` cut off; nobody waits on this."""
-    try:
-        async with asyncio.timeout(DEVICE_END_TIMEOUT_S):
-            if last is not None and conn.ws.client_state == WebSocketState.CONNECTED:
-                # No writer queue (the kill switch): the last event goes direct.
-                async with conn._send_lock:
-                    await conn.ws.send_text(
-                        make_event(*last, seq=conn.next_seq()).model_dump_json()
-                    )
-            await conn.flush()
-            await conn.close(code=WS_CLOSE_POLICY_VIOLATION, reason=reason)
-    except Exception:  # noqa: BLE001 - a peer that never answers is cut off already
-        log.info("ws.device_connection_close_failed", conn_id=conn.conn_id, exc_info=True)
+    if last is not None and conn.ws.client_state == WebSocketState.CONNECTED:
+        # No writer queue (the kill switch): the last event goes direct.
+        async with conn._send_lock:
+            await conn.ws.send_text(make_event(*last, seq=conn.next_seq()).model_dump_json())
+    await conn.flush()
+    await conn.close(code=WS_CLOSE_POLICY_VIOLATION, reason=reason)
 
 
 def settle_devices() -> None:

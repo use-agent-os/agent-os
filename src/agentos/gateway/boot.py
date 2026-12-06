@@ -60,7 +60,7 @@ from agentos.gateway.session_lifecycle import (
 )
 from agentos.gateway.session_services import get_session_storage
 from agentos.gateway.session_streams import get_session_streams
-from agentos.gateway.websocket import get_registry
+from agentos.gateway.websocket import cancel_device_tasks, get_registry
 from agentos.gateway.ws_transport import GatewayWebSocketProtocol
 from agentos.goals import get_goal_service, set_goal_service
 from agentos.paths import default_agentos_home
@@ -1947,6 +1947,8 @@ class GatewayServer:
             )
             for task in stuck:
                 task.cancel()
+        # Closes of paired-device connections that were cut off before this.
+        cancel_device_tasks()
 
         # Close MCP clients; stop reconnecting them first.
         try:

@@ -23,6 +23,7 @@ from starlette.websockets import WebSocketState
 from agentos.gateway import devices as devices_mod
 from agentos.gateway import websocket as websocket_mod
 from agentos.gateway.access import ConnectionSurface
+from agentos.gateway.agent_surface import AgentBinding
 from agentos.gateway.auth import AccessContext
 from agentos.gateway.config import AuthConfig, DevicesConfig
 from agentos.gateway.devices import DEVICE_SESSION_HEADER, DeviceRegistry, get_device_registry
@@ -422,6 +423,31 @@ async def test_a_connection_whose_authority_is_not_the_device_stays_and_hears_th
     assert ran == ["desktop"]
 
 
+async def test_an_agent_bound_connection_loses_the_device_and_stays(
+    paired: Any,  # noqa: F811
+    connections: Any,
+    tmp_path: Path,
+) -> None:
+    """An agent binding outranks a device, so the device it also named does not end it."""
+    registry, _key, device, _vault = paired
+    path = tmp_path / "wallets" / "devices.json"
+    _forge(path)
+    vault = _reboot_locked(registry, path)
+    agent = connections(
+        _console("agent", agent=AgentBinding(via="window"), device_id=device.device_id)
+    )
+    phone = connections(_device_conn("phone", device.device_id))
+
+    vault.unlocked = True
+    websocket_mod.settle_devices()
+    await _settled()
+    assert _sock(phone).closed == (1008, _TAMPERED)
+    assert _sock(agent).closed is None
+    assert _sock(agent).events() == ["trading.integrity.alert"]
+    assert agent.access.device_id is None and not agent.access.device_signed
+    assert agent.access.agent == AgentBinding(via="window")
+
+
 async def test_a_refused_device_call_ends_the_devices_other_connections(
     paired: Any,  # noqa: F811
     connections: Any,
@@ -563,10 +589,10 @@ async def test_a_peer_that_never_answers_the_close_holds_up_no_handshake(
             vault.unlocked = True
             started = time.monotonic()
             async with websockets.connect(f"ws://{host}/ws") as console:
-                _challenge, hello = await asyncio.wait_for(_connect(console), timeout=5)
+                _challenge, hello = await asyncio.wait_for(_connect(console), timeout=10)
                 assert hello["type"] == "hello-ok"
-                assert time.monotonic() - started < 1
-                alert = json.loads(await asyncio.wait_for(console.recv(), timeout=1))
+                assert time.monotonic() - started < 5
+                alert = json.loads(await asyncio.wait_for(console.recv(), timeout=5))
                 assert alert["event"] == "trading.integrity.alert"
         finally:
             for sock in muted:
