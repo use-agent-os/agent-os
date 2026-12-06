@@ -7,6 +7,7 @@ import { connectWithOperatorProof } from '@/lib/operator-connect'
 import { initTheme } from '@/stores/theme'
 import { initLocale, t } from '@/i18n'
 import { approvalMonitor } from '@/services/approval-monitor'
+import { bindActivityInbox } from '@/lib/activity-inbox'
 import { bindPendingQuestions, loadPendingQuestions } from '@/lib/pending-questions'
 import { bindRuntimeSignals } from '@/lib/runtime-signals'
 import type { RpcState } from '@/lib/ws-rpc'
@@ -72,6 +73,8 @@ export function AppProviders({
     const unbindQuestions = bindPendingQuestions(rpc)
     // Questions asked before this connection (a reload, a reconnect).
     const offQuestionsLoad = rpc.on('_hello', () => void loadPendingQuestions(rpc))
+    // The gateway's inbox (ended children, failed runs), read again on `activity.changed`.
+    const unbindActivity = bindActivityInbox(rpc)
     // Setup proposals an agent filed, and whether this console is the operator
     // (the gateway says so in its hello). Loaded on the first hello: the
     // initial bundle only holds the small store the attention badge reads.
@@ -114,6 +117,7 @@ export function AppProviders({
       unbindSignals()
       unbindQuestions()
       offQuestionsLoad()
+      unbindActivity()
       offSetup()
       stopSetup?.()
       rpc.disconnect()

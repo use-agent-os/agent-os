@@ -1,6 +1,7 @@
 /**
  * React side of the attention inbox: reads the approval monitor's store, the
- * pending questions, the runtime signals and the session-scoped dismissals,
+ * pending questions, the gateway's unread activity (ended children, failed or
+ * held-back scheduled runs), the runtime signals and the session-scoped dismissals,
  * and memoises the merged list. Shared by the web inbox view, the web nav
  * badge, the truth badge and the desktop's attention panel.
  *
@@ -15,6 +16,7 @@
 import { useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useApprovals } from '@/services/approval-monitor'
+import { readableActivity, useActivityInbox } from '@/lib/activity-inbox'
 import { useSetupPending } from '@/lib/useSetupPending'
 import { useConnection } from '@/stores/connection'
 import { attentionCount, buildAttentionItems, type AttentionItem } from '@/lib/attention-inbox'
@@ -72,8 +74,11 @@ export function useAttentionInbox(host?: AttentionHost): AttentionInbox {
   const dismissed = useDismissedIssues((s) => s.ids)
   const setups = useSetupPending()
   const issues = useRuntimeIssues(host)
+  const activityItems = useActivityInbox((s) => s.items)
+  const hidden = useActivityInbox((s) => s.hidden)
   return useMemo(() => {
-    const items = buildAttentionItems({ approvals, questions, issues, dismissed, setups })
+    const activity = readableActivity({ items: activityItems, hidden })
+    const items = buildAttentionItems({ approvals, questions, issues, dismissed, setups, activity })
     return { items, count: attentionCount(items), issues }
-  }, [approvals, questions, issues, dismissed, setups])
+  }, [approvals, questions, issues, dismissed, setups, activityItems, hidden])
 }

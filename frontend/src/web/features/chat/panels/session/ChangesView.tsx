@@ -1,5 +1,6 @@
 import { ArrowLeft, FileDiff, FileWarning, GitCompare, RefreshCw } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useRpc } from '@/app/providers'
 import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webSession'
 import { cn } from '@/lib/utils'
@@ -19,13 +20,17 @@ import {
   type ChangedFileWire,
   type ChangeStatus,
 } from '@/lib/session-panel/changes'
-import { blockSize, highlightDiffBlocks, widestLine } from '@/lib/session-panel/diff-blocks'
 import { plain } from '@/lib/session-panel/text'
 import {
   diffGone,
   useFileDiff,
   type SessionChanges,
 } from '@/lib/session-panel/use-session-children'
+import type { LocatedNote } from '@/lib/diff-notes'
+import { useDiffNotes, type DiffNotes } from '@/lib/use-diff-notes'
+import { permissionSourceHint } from '@/services/approval-monitor'
+import { DiffNotesBar, NotedDiff } from '@/views/diff-notes/NotedDiff'
+import { sendOnce } from '@/web/features/chat/send'
 
 /** Side by side from this width; the list sits above the diff below it. */
 export const CHANGES_SPLIT_MIN_WIDTH = 620
@@ -125,12 +130,19 @@ function FileRow({
   )
 }
 
-function DiffBody({ sessionKey, file }: { sessionKey: string; file: ChangedFileWire }) {
+function DiffBody({
+  sessionKey,
+  file,
+  notes,
+  onLocate,
+}: {
+  sessionKey: string
+  file: ChangedFileWire
+  notes: DiffNotes
+  onLocate(path: string, located: ReadonlyMap<string, LocatedNote | null>): void
+}) {
   const query = useFileDiff(sessionKey, file)
   const text = query.data?.text ?? ''
-  // `.ws-code` keeps the default tab stop of 8.
-  const blocks = useMemo(() => highlightDiffBlocks(text, 8), [text])
-  const widest = useMemo(() => widestLine(blocks), [blocks])
   const shownBytes = useMemo(() => new TextEncoder().encode(text).length, [text])
   const path = shownPath(file)
   const totalBytes = query.data?.total_bytes
@@ -200,23 +212,15 @@ function DiffBody({ sessionKey, file }: { sessionKey: string; file: ChangedFileW
             : t('webSession.changesTruncated')}
         </p>
       ) : null}
-      <div
-        role="region"
-        aria-label={t('webSession.changesDiff', { path })}
-        tabIndex={0}
-        className="ws-code ws-diff scroll-contained"
-      >
-        <pre className="ws-code-text" data-widest={widest}>
-          {blocks.map((block, i) => (
-            <code
-              key={i}
-              className="hljs ws-diff-block"
-              style={blockSize(block)}
-              // Escaped text and hljs spans only (highlightSource sanitizes).
-              dangerouslySetInnerHTML={{ __html: block.html }}
-            />
-          ))}
-        </pre>
+      {/* Line numbers take notes (views/diff-notes): click one, Shift-click another for a range. */}
+      <div className="ws-code ws-diff ws-noted-diff scroll-contained">
+        <NotedDiff
+          path={path}
+          text={text}
+          notes={notes}
+          label={t('webSession.changesDiff', { path })}
+          onLocate={onLocate}
+        />
       </div>
     </>
   )
@@ -260,6 +264,31 @@ export function ChangesView({
   const files = useMemo(() => summary?.files ?? [], [summary])
   const [picked, setPicked] = useState<string | null>(null)
   const selected = files.find((file) => fileId(file) === picked) ?? firstFile(files)
+  const rpc = useRpc()
+  const notes = useDiffNotes(rpc, sessionKey)
+  // Where each opened file's notes are now (null: outdated), for the send.
+  const [located, setLocated] = useState<ReadonlyMap<string, LocatedNote | null>>(new Map())
+  const onLocate = useCallback(
+    (path: string, found: ReadonlyMap<string, LocatedNote | null>) =>
+      setLocated((prev) => {
+        const next = new Map(prev)
+        for (const note of notes.notes) if (note.path === path) next.delete(note.id)
+        for (const [id, at] of found) next.set(id, at)
+        return next
+      }),
+    [notes.notes],
+  )
+  // One message to the session that made these changes, through the console's own send.
+  const sendNotes = useCallback(
+    async (message: string) => {
+      const params: Record<string, unknown> = { message, sessionKey }
+      const permission = permissionSourceHint()
+      if (permission) params._source = permission
+      const outcome = await sendOnce(rpc, 'chat.send', params)
+      if (outcome.status !== 'sent') throw outcome.error
+    },
+    [rpc, sessionKey],
+  )
 
   useEffect(() => back.current?.focus(), [])
 
@@ -332,7 +361,14 @@ export function ChangesView({
                   </span>
                 ) : null}
               </p>
-              <DiffBody key={fileId(selected)} sessionKey={sessionKey} file={selected} />
+              <DiffBody
+                key={fileId(selected)}
+                sessionKey={sessionKey}
+                file={selected}
+                notes={notes}
+                onLocate={onLocate}
+              />
+              <DiffNotesBar notes={notes} located={located} onSend={sendNotes} />
             </>
           ) : (
             <EmptyState size="sm" icon={<FileDiff />} title={t('webSession.changesSelect')} />

@@ -1,8 +1,9 @@
 /**
  * The attention inbox: everything that is waiting on the operator, in one
  * list. Approvals of every namespace (from the approval monitor's store),
- * pending `ask_user` questions (pending-questions.ts) and typed runtime
- * issues (runtime-issues.ts).
+ * pending `ask_user` questions (pending-questions.ts), the gateway's unread
+ * activity (activity-inbox.ts: ended subagent / coding-agent runs, failed or
+ * held-back scheduled runs) and typed runtime issues (runtime-issues.ts).
  *
  * Pure. Items carry stable ids so a refresh never reshuffles what the
  * operator is reading, and duplicates are grouped: the same command waiting
@@ -10,12 +11,13 @@
  * occurrence still answerable on its own.
  */
 import { approvalCommand, type Approval } from '@/services/approval-monitor'
+import type { ActivityItem } from '@/lib/activity-inbox'
 import type { AskQuestion } from '@/lib/ask-questions'
 import type { PendingQuestion } from '@/lib/pending-questions'
 import type { IssueSeverity, RuntimeIssue } from '@/lib/runtime-issues'
 import type { SetupProposal } from '@/lib/setup-proposals-store'
 
-export type AttentionKind = 'approval' | 'setup' | 'question' | 'issue'
+export type AttentionKind = 'approval' | 'setup' | 'question' | 'child' | 'cron' | 'issue'
 
 export interface AttentionMember {
   /** The member's own stable id (`approval:<ns>:<id>`, `question:<session>`, issue id). */
@@ -25,6 +27,7 @@ export interface AttentionMember {
   approval?: Approval
   question?: PendingQuestion
   setup?: SetupProposal
+  activity?: ActivityItem
 }
 
 export interface AttentionItem {
@@ -45,6 +48,8 @@ export interface AttentionItem {
   issue?: RuntimeIssue
   /** Setup items: the proposal an agent filed (one item per proposal). */
   setup?: SetupProposal
+  /** Child and cron items: the gateway's item, marked read rather than answered. */
+  activity?: ActivityItem
 }
 
 export interface AttentionInput {
@@ -55,6 +60,8 @@ export interface AttentionInput {
   setups?: readonly SetupProposal[]
   /** Dismissed issue ids (session-scoped). Approvals and questions cannot be dismissed. */
   dismissed?: readonly string[]
+  /** Unread ended children and failed / held-back runs (`activity.inbox`), each its own item. */
+  activity?: readonly ActivityItem[]
 }
 
 /** FNV-1a, 32-bit, hex. Enough to keep ids short and stable. */
@@ -187,6 +194,24 @@ export function buildAttentionItems(input: AttentionInput): AttentionItem[] {
     })
   }
 
+  for (const item of input.activity ?? []) {
+    if (item.needsInput || (item.kind !== 'child' && item.kind !== 'cron')) continue
+    add({
+      id: item.id,
+      kind: item.kind,
+      severity: item.state === 'failed' ? 'error' : 'warn',
+      // The agent's text (a label, a reply) is data: the row shows it, never as markup.
+      title: item.title,
+      detail: item.preview,
+      members: [
+        { id: item.id, sessionKey: item.sessionKey, createdAt: item.createdAt, activity: item },
+      ],
+      sessions: distinct([item.sessionKey]),
+      createdAt: item.createdAt,
+      activity: item,
+    })
+  }
+
   for (const issue of input.issues) {
     if (dismissed.has(issue.id)) continue
     add({
@@ -203,10 +228,19 @@ export function buildAttentionItems(input: AttentionInput): AttentionItem[] {
   }
 
   // Approvals block a running agent, so they lead; then setup proposals, then questions; then
-  // issues, errors before warnings. Oldest first within approvals/questions.
-  const RANK: Partial<Record<AttentionKind, number>> = { approval: 0, setup: 1, question: 2 }
+  // finished work and scheduled runs; then issues, errors before warnings. Oldest first within
+  // approvals/questions (the longest wait first); newest first within finished work and runs.
+  const RANK: Partial<Record<AttentionKind, number>> = {
+    approval: 0,
+    setup: 1,
+    question: 2,
+    child: 3,
+    cron: 4,
+  }
   const rank = (item: AttentionItem): number =>
-    RANK[item.kind] ?? (item.severity === 'error' ? 3 : 4)
+    RANK[item.kind] ?? (item.severity === 'error' ? 5 : 6)
+  const newestFirst = (item: AttentionItem): boolean =>
+    item.kind === 'child' || item.kind === 'cron'
   return order
     .map((id, index) => ({ item: groups.get(id)!, index }))
     .sort((a, b) => {
@@ -214,7 +248,7 @@ export function buildAttentionItems(input: AttentionInput): AttentionItem[] {
       if (byRank) return byRank
       const ta = a.item.createdAt ?? Number.POSITIVE_INFINITY
       const tb = b.item.createdAt ?? Number.POSITIVE_INFINITY
-      if (ta !== tb) return ta - tb
+      if (ta !== tb) return newestFirst(a.item) ? tb - ta : ta - tb
       return a.index - b.index
     })
     .map(({ item }) => item)

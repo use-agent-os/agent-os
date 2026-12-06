@@ -1164,20 +1164,17 @@ describe('Session tab: a long list and a long diff', () => {
     expect(items.every((item) => item.classList.contains('ws-changes-item'))).toBe(true)
 
     const diff = await screen.findByRole('region', { name: 'Diff of src/f0.py' })
-    await waitFor(() => expect(diff.querySelectorAll('code.ws-diff-block')).toHaveLength(3))
-    const blocks = [...diff.querySelectorAll<HTMLElement>('code.ws-diff-block')]
-    // 452 lines: 200, 200, 52. The text of the whole is the diff, blank lines included.
-    expect(blocks.map((b) => b.style.getPropertyValue('--diff-lines'))).toEqual([
-      '200',
-      '200',
-      '52',
-    ])
-    expect(blocks[0]!.textContent!.endsWith('+line 196\tend\n\n')).toBe(true)
-    expect(blocks[1]!.textContent!.startsWith('\n+line 199\tend\n')).toBe(true)
-    const pre = diff.querySelector('pre')!
-    expect(pre.textContent).toBe(text.replace('\r\n', '\n'))
-    // The widest line (the `diff --git` header) holds the diff's width while blocks are skipped.
-    expect(pre.dataset.widest).toBe('diff --git a/big.py b/big.py')
+    await waitFor(() => expect(diff.querySelectorAll('.nd-block')).toHaveLength(3))
+    const blocks = [...diff.querySelectorAll<HTMLElement>('.nd-block')]
+    // 452 lines: 200, 200, 52. The lines of the whole are the diff, blank lines included.
+    expect(blocks.map((b) => b.style.getPropertyValue('--nd-lines'))).toEqual(['200', '200', '52'])
+    const code = (block: Element) =>
+      [...block.querySelectorAll('.nd-code')].map((c) => c.textContent)
+    expect(code(blocks[0]!).slice(-2)).toEqual(['+line 196\tend', ''])
+    expect(code(blocks[1]!).slice(0, 2)).toEqual(['', '+line 199\tend'])
+    expect(blocks.flatMap(code).join('\n') + '\n').toBe(text.replace('\r\n', '\n'))
+    // Every changed line has its number, which takes a note.
+    expect(within(blocks[2]!).getByRole('button', { name: 'Note line 450' })).toBeInTheDocument()
     expect([...blocks[2]!.querySelectorAll('.hljs-addition')].at(-1)).toHaveTextContent('+line 449')
   })
 })
@@ -1419,5 +1416,92 @@ describe('Session tab: avatars', () => {
     expect(card()!.outerHTML).toBe(before)
     // The card asked the gateway for nothing: the one call is the tab's.
     expect(rpc.callsTo('sessions.children')).toHaveLength(1)
+  })
+})
+
+describe('Session tab: line notes on the changes', () => {
+  /** A gateway that keeps one session's notes, as `sessions.diff_notes.*` do. */
+  function notesRpc(initial: Record<string, unknown>[] = []): FakeRpc {
+    let stored = { notes: initial, updatedAt: initial.length ? 5 : 0 }
+    return sessionRpc()
+      .handle('sessions.diff_notes.get', () => ({ sessionKey: PARENT, ...structuredClone(stored) }))
+      .handle('sessions.diff_notes.set', (p: { notes?: Record<string, unknown>[] }) => {
+        stored = { notes: structuredClone(p.notes ?? []), updatedAt: stored.updatedAt + 1 }
+        return { sessionKey: PARENT, ...structuredClone(stored) }
+      })
+      .handle('chat.send', { runId: 'r1' })
+  }
+
+  it('notes a range of lines, keeps it on the gateway and sends it as one message', async () => {
+    const user = userEvent.setup()
+    const rpc = notesRpc()
+    renderTab(rpc)
+    await user.click(await screen.findByRole('button', { name: /^Changes / }))
+    const diff = await screen.findByRole('region', { name: 'Diff of src/app.py' })
+    await user.click(await within(diff).findByRole('button', { name: 'Note line 2' }))
+    await user.keyboard('{Shift>}')
+    await user.click(within(diff).getByRole('button', { name: 'Note line 3' }))
+    await user.keyboard('{/Shift}')
+    const field = screen.getByRole('textbox', { name: 'Note on Lines 2–3 (Markdown)' })
+    await user.type(field, 'Log instead of print.')
+    await user.click(screen.getByRole('button', { name: 'Save note' }))
+
+    await waitFor(() => expect(rpc.callsTo('sessions.diff_notes.set')).toHaveLength(1))
+    const [saved] = rpc.callsTo('sessions.diff_notes.set')
+    expect(saved).toMatchObject({ sessionKey: PARENT, baseUpdatedAt: 0 })
+    expect((saved!.notes as Record<string, unknown>[])[0]).toMatchObject({
+      path: 'src/app.py',
+      side: 'new',
+      start: 2,
+      end: 3,
+      text: 'Log instead of print.',
+      resolved: false,
+      anchor: { lines: ["+    print('hi')", '+    return 0'], hunk: '@@ -1,2 +1,3 @@' },
+    })
+    expect(await screen.findByRole('article', { name: /^src\/app.py:L2-L3: / })).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Send 1 note' }))
+    await waitFor(() => expect(rpc.callsTo('chat.send')).toHaveLength(1))
+    expect(rpc.callsTo('chat.send')[0]).toMatchObject({
+      sessionKey: PARENT,
+      message: 'Notes on your changes:\n\n- src/app.py:L2-L3 — Log instead of print.',
+    })
+    await waitFor(() => expect(rpc.callsTo('sessions.diff_notes.set')).toHaveLength(2))
+    const sent = (rpc.callsTo('sessions.diff_notes.set')[1]!.notes as Record<string, unknown>[])[0]
+    expect(typeof sent!.sentAt).toBe('number')
+    expect(await screen.findByText('Sent 1 note to the session')).toBeInTheDocument()
+    await waitFor(() => expect(document.querySelector('.nd-chip--sent')).not.toBeNull())
+    // Unresolved, it goes again with the next batch; resolved, it does not.
+    expect(screen.getByRole('button', { name: 'Send 1 note' })).toBeEnabled()
+    await user.click(screen.getByRole('button', { name: 'Resolve' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send notes' })).toBeDisabled())
+  })
+
+  it('shows a note whose lines left the diff as outdated, and follows lines that moved', async () => {
+    const note = (id: string, lines: string[], start: number) => ({
+      id,
+      path: 'src/app.py',
+      side: 'new',
+      start,
+      end: start,
+      text: `note ${id}`,
+      anchor: { lines },
+      resolved: false,
+      createdAt: 1,
+    })
+    renderTab(notesRpc([note('gone', ['+    return 2'], 2), note('moved', ['+    return 0'], 9)]))
+    await userEvent.click(await screen.findByRole('button', { name: /^Changes / }))
+    const outdated = await screen.findByRole('article', { name: /note gone$/ })
+    expect(within(outdated).getByText('Outdated')).toBeInTheDocument()
+    const moved = screen.getByRole('article', { name: /note moved$/ })
+    expect(within(moved).queryByText('Outdated')).toBeNull()
+    expect(within(moved).getByText('Line 3')).toBeInTheDocument()
+  })
+
+  it('takes no notes from a gateway that does not keep them', async () => {
+    renderTab(sessionRpc())
+    await userEvent.click(await screen.findByRole('button', { name: /^Changes / }))
+    const diff = await screen.findByRole('region', { name: 'Diff of src/app.py' })
+    expect(await within(diff).findByRole('button', { name: 'Note line 2' })).toBeDisabled()
   })
 })

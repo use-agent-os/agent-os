@@ -1,5 +1,6 @@
 // Shared harness for the web shell's tests: the real route tree under a
 // FakeRpc that answers the shell's list calls.
+import { useActivityInbox } from '@/lib/activity-inbox'
 import { useApprovals } from '@/services/approval-monitor'
 import { useConnection } from '@/stores/connection'
 import { webRoutes } from '@/web/app/WebApp'
@@ -52,6 +53,7 @@ export function resetShellState(): void {
   sessionStorage.clear()
   resetShellForTests()
   useApprovals.getState().clear()
+  useActivityInbox.getState().reset()
   useProvisionalSessions.setState({ rows: [] })
   useConnection.getState().setState('connected')
 }

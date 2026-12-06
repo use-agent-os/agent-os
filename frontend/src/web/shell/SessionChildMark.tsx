@@ -2,17 +2,22 @@
 // child's own avatar with its status badge, and the status in words. Loaded
 // on demand, the first time a parent is opened: the avatar generator stays
 // out of the console's first load.
-import { Ban, Check, Clock3, X } from 'lucide-react'
+import { Ban, Clock3 } from 'lucide-react'
 import { childFromSessionRow, type SubagentStatus } from '@/lib/session-panel/children'
+import { ACTIVITY_ICONS } from '@/views/activity/StatusGlyph'
 import { noteLabel, statusLabel } from '@/web/features/chat/panels/session/SubagentRow'
 import { SubagentAvatar } from '@/web/features/chat/panels/session/SubagentAvatar'
 import '@/web/styles/session-panel.css'
 import type { SessionRow } from './session-list'
 
+// Done and failed are the shared state glyphs' (views/activity/StatusGlyph.tsx).
+const Done = ACTIVITY_ICONS.done
+const Failed = ACTIVITY_ICONS.failed
+
 function BadgeIcon({ status }: { status: SubagentStatus }) {
   if (status === 'queued') return <Clock3 />
-  if (status === 'done') return <Check />
-  if (status === 'failed') return <X />
+  if (status === 'done') return <Done />
+  if (status === 'failed') return <Failed />
   if (status === 'cancelled') return <Ban />
   return null
 }

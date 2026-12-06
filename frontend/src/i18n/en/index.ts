@@ -15,6 +15,7 @@ import { setup } from './setup'
 import { shell } from './shell'
 import { skills } from './skills'
 import { usage } from './usage'
+import { webActivity } from './webActivity'
 import { webChat } from './webChat'
 import { webCommon } from './webCommon'
 import { webConnection } from './webConnection'
@@ -66,6 +67,7 @@ export const en = {
   shell,
   skills,
   usage,
+  webActivity,
   webChat,
   webCommon,
   webConnection,
