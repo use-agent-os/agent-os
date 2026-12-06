@@ -39,6 +39,7 @@ from agentos.gateway.routing import PARENT_COLLECTS_METADATA_KEY
 from agentos.permission_modes import public_mode_name
 from agentos.session.keys import build_acp_session_key, is_acp_key, parse_agent_id
 from agentos.session.keys import normalize_agent_id as normalize_owner_agent_id
+from agentos.session_messaging import envelope as peer_envelope
 from agentos.session_messaging import policy as messaging_policy
 from agentos.session_messaging import service as messaging_service
 from agentos.tools import output_schema as output_schema_mod
@@ -53,6 +54,7 @@ from agentos.tools.authority import (
 )
 from agentos.tools.chain_workspace import chain_workspace
 from agentos.tools.job_grants import context_grant, context_grant_ref
+from agentos.tools.session_access import sender_of
 from agentos.tools.types import (
     CallerKind,
     SafeToolError,
@@ -1110,7 +1112,16 @@ async def send_to_acp_session(
             runtime,
             session_key,
             message,
-            source_tool=source_tool,
+            envelope=messaging_service.new_envelope(
+                sender_of(ctx),
+                target_session_key=session_key,
+                target_session_id=_field(session, "session_id"),
+                source_tool=source_tool,
+                # The harness's "steer" stops the running turn first.
+                delivery_mode=(
+                    peer_envelope.PREEMPT if send_mode == "steer" else peer_envelope.FOLLOWUP
+                ),
+            ),
             authority=authority_from_context(ctx),
         )
     return json.dumps(

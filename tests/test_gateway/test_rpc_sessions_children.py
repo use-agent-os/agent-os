@@ -162,6 +162,7 @@ async def test_rows_in_spawn_order_with_label_status_times_model_usage(
     for row in payload["children"]:
         assert row["agent_id"] == "main" and row["runtime"] == "subagent"
         assert row["spawn_depth"] == 1 and row["parent_task_id"] == "ptask"
+        assert row["lifecycle"] == "open"
         assert EXECUTION_PROMPT not in repr(row) and "origin" not in row
         assert row["label"] == row["label"].strip() and "\n" not in row["label"]
 

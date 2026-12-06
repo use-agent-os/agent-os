@@ -1337,6 +1337,11 @@ class SessionManager:
             entry.provenance_source_session_key = provenance.get("source_session_key")
             entry.provenance_source_channel = provenance.get("source_channel")
             entry.provenance_source_tool = provenance.get("source_tool")
+            # A versioned provenance record is kept whole, for the readers
+            # that know its version (history, the UI, a reply path).
+            version = provenance.get("v")
+            if isinstance(version, int) and not isinstance(version, bool):
+                entry.provenance_envelope = dict(provenance)
 
         # Pass the epoch we read from the node so storage can perform an
         # atomic INSERT WHERE epoch=? guard against concurrent resets.

@@ -15,6 +15,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+from agentos.session_messaging import envelope as peer_envelope
+
 if TYPE_CHECKING:
     from agentos.engine.turn_runner.outcome import StageOutcome
     from agentos.session.models import TranscriptEntry
@@ -182,6 +184,21 @@ class InputStage:
                 and persisted_entry.content != inp.message
             ):
                 runtime_message = persisted_entry.content
+
+        # A message another session sent reaches the model inside a frame that
+        # says so. The transcript row above keeps the text as sent; a later
+        # turn replays this turn's record, frame included.
+        peer = (
+            peer_envelope.from_provenance(inp.input_provenance)
+            if inp.input_mode != "system_event"
+            else None
+        )
+        if peer is not None and runtime_message:
+            runtime_message = peer_envelope.render_for_model(peer, runtime_message)
+            extra_prompt_context = self._extra_ctx.merge(
+                extra_prompt_context,
+                {peer_envelope.PROMPT_SECTION: peer_envelope.prompt_context(peer)},
+            )
 
         return InputStageOutput(
             runtime_message=runtime_message,

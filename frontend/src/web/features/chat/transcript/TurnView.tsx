@@ -103,7 +103,18 @@ export function UserBubble({ turn, live = false }: { turn: Turn; live?: boolean 
   const message = turn.userMessage!
   const arrived = useArrived(live || message.delivery === 'sending')
   return (
-    <div data-role="user" className={cn('chat-user items-end', arrived && 'chat-enter-user')}>
+    <div
+      data-role="user"
+      data-peer={message.peer ? '' : undefined}
+      className={cn('chat-user items-end', arrived && 'chat-enter-user')}
+    >
+      {message.peer ? (
+        <span className="text-small text-text-muted" title={message.peer.sessionKey || undefined}>
+          {message.peer.sessionKey
+            ? t('webChat.peerMessageFrom', { session: message.peer.sessionKey })
+            : t('webChat.peerMessage')}
+        </span>
+      ) : null}
       <div className="chat-user-bubble">
         <Markdown text={message.text} />
       </div>

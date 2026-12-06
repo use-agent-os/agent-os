@@ -95,6 +95,7 @@ from agentos.provider.types import (
     Message,
     MessageProvenance,
 )
+from agentos.session_messaging import envelope as peer_envelope
 
 log = structlog.get_logger(__name__)
 
@@ -503,6 +504,12 @@ def build_history_from_transcript(
             return
         if raw_content and role == "user":
             content: Any = unpack_user(raw_content)
+            # A peer's message that no turn record covers (written straight to
+            # the transcript, or its turn's record is gone) is framed here, so
+            # the model never reads it as the operator's.
+            peer = peer_envelope.from_provenance(getattr(entry, "provenance_envelope", None))
+            if peer is not None and isinstance(content, str):
+                content = peer_envelope.render_for_model(peer, content)
         elif raw_content and role == "assistant":
             content = unpack_assistant(raw_content)
         else:

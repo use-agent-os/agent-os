@@ -30,6 +30,8 @@ export const webChat = defineNamespace('webChat', {
   turnAborted: 'Stopped',
   turnFailed: 'This turn failed: {reason}',
   turnFailedUnknown: 'This turn failed.',
+  peerMessage: 'From another session',
+  peerMessageFrom: 'From session {session}',
   turnWaitingApproval: 'Waiting for approval',
   tryAgain: 'Try again',
   editMessage: 'Edit message',

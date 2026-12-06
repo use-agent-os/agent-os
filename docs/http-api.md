@@ -768,6 +768,19 @@ follow-up turn on a finished child continues it); it restarts only with the
 gateway, which a subscribe answer shows as a `current_stream_seq` below the
 client's cursor or `replay_gap_reason: "cursor_ahead_of_stream"`.
 
+A message another session sent (`sessions_send`, a follow-up to a coding
+harness with no parent) is a `user` row with `provenance_kind:
+"inter_session"`. Its row in `chat.history` also carries `provenance_envelope`,
+the record the message travelled with: `{v, kind, message_kind, source_session_key,
+source_agent_id, source_task_id, source_tool, target_session_key,
+target_session_id, conversation_id, hop, in_reply_to, reply_to,
+idempotency_key, delivery_mode}`. `v` is `1`; read the fields you know and
+ignore a version you do not. Rows written before the envelope have
+`provenance_kind` alone. `text` is the message as sent: the frame the model
+reads it in (`<peer_message from=...>`) is added only to the prompt. When the
+turn such a message starts begins, subscribers get `session.event.peer_message
+{session_key, run_id, text, envelope, timestamp}`, since no client typed it.
+
 `chat.history` answers stay under 6 MiB. A message over 128 KiB arrives as a
 placeholder (`placeholder: true`, `byte_size`, `entry_id`, the tool calls'
 identity, a short text preview); `chat.entry {sessionKey, entryId}` returns the
@@ -827,7 +840,7 @@ read any session.
 
 A child row is `{key, agent_id, agent_name, runtime, label, label_source,
 status, task_status, task_id, terminal_reason, created_at, started_at,
-ended_at, duration_ms, model, usage, spawn_depth, parent_task_id}` (plus
+ended_at, duration_ms, model, usage, spawn_depth, parent_task_id, lifecycle}` (plus
 `acp_agent` for a coding agent). `agent_name` is the name `agents.list` shows,
 `null` for an unknown agent. `status` is one of `queued`, `running`, `done`,
 `failed` (also a timeout, an interrupted run or a status this gateway does not

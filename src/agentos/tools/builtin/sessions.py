@@ -35,7 +35,7 @@ from agentos.tools.authority import (
 )
 from agentos.tools.policy_runtime import private_memory_read_tools_blocked
 from agentos.tools.registry import tool
-from agentos.tools.session_access import caller_of
+from agentos.tools.session_access import caller_of, sender_of
 from agentos.tools.session_access import rules as _access_rules
 from agentos.tools.types import (
     CallerKind,
@@ -517,6 +517,7 @@ async def sessions_send(session_key: str, message: str, mode: str | None = None)
             session_key=session_key,
             message=message,
             authority=authority_from_context(ctx),
+            sender=sender_of(ctx),
             source_tool="sessions_send",
         )
         if result.status == "queued":

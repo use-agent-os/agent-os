@@ -261,6 +261,11 @@ class TranscriptEntry(SQLModel, table=True):
     provenance_source_session_key: str | None = None
     provenance_source_channel: str | None = None
     provenance_source_tool: str | None = None
+    # The versioned provenance record the row was written with (a dict
+    # carrying ``v``; today a message from another session, see
+    # ``agentos.session_messaging.envelope``). The five columns above stay
+    # what older readers filter on. ``None`` on rows without one.
+    provenance_envelope: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
 
     # Schema generation (S-MIGRATE).
     schema_version: int = 1
