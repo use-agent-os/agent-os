@@ -1633,6 +1633,7 @@ async def _handle_cron_run_output(params: dict | None, ctx: RpcContext) -> dict[
         "runId": run.id,
         "jobId": run.job_id,
         "success": run.success,
+        "status": run_status(run),
         "error": run.error,
         "output": run.summary or "",
     }
