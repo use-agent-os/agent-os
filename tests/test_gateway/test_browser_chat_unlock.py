@@ -714,3 +714,41 @@ def test_the_unlock_settings_default_and_validate() -> None:
     for bad in ({"unlock_idle_minutes": -1}, {"unlock_max_hours": 0}):
         with pytest.raises(ValidationError):
             DevicesConfig(**bad)
+
+
+def test_the_unlock_settings_are_the_owners_alone() -> None:
+    """``[auth.devices]`` is refused to every agent binding, an unbound one included."""
+    from agentos.config_roots import (
+        OPERATOR_ONLY_CONFIG_ROOTS,
+        UNBOUND_REFUSED_CONFIG_ROOTS,
+        touches_root,
+    )
+
+    for key in ("auth.devices.unlock_idle_minutes", "auth.devices.unlock_max_hours"):
+        assert touches_root(key, OPERATOR_ONLY_CONFIG_ROOTS)
+        assert touches_root(key, UNBOUND_REFUSED_CONFIG_ROOTS)
+
+
+@posix_shell
+@pytest.mark.parametrize("via", ["device", "desktop", "file"])
+async def test_the_desktop_the_cli_and_a_local_console_are_not_capped(
+    owner: Browser,
+    layout: dict[str, Path],  # noqa: F811
+    via: str,
+) -> None:
+    """A CLI's device key, the desktop app's spawn secret, the operator file on this machine."""
+    ws = layout["workspace"]
+    ctx = _conn(owner, _RecordingTurnRunner(), _session(owner))
+    ctx.access = replace(
+        ctx.access,
+        operator_via=via,
+        device_id="d1" if via == "device" else None,
+        device_session=None,
+    )
+
+    turn = await _turn(ctx)
+
+    assert turn.authority_ceiling is None and turn.operator_origin is not None
+    assert _mode(turn) is PermissionMode.AUTO
+    assert await _runs(turn, ws, "touch made.txt")
+    assert (ws / "made.txt").exists()

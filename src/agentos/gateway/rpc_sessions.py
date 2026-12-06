@@ -224,8 +224,9 @@ def _trusted_elevated_hint(ctx: RpcContext, source_hint: dict[str, Any]) -> str 
             # A browser's passkey session does not raise a turn above the
             # owner's configured mode by asking: that is ``sessions.patch``,
             # which it must sign for. At or below it (Ask on a gateway set to
-            # Auto) the choice is its own; a refused hint leaves the turn at
-            # ``permissions.mode``.
+            # Auto) the choice is its own, and bounds what an unlock of the
+            # chat lifts it to; the turn is capped at Ask either way
+            # (``BROWSER_SESSION_TURN_AUTHORITY``).
             from agentos.permissions import within_owner_mode
 
             if not within_owner_mode(value, ctx.config):

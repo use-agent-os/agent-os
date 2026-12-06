@@ -31,6 +31,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `permission_mode`; the live workspace, a chain you did not start and an
   `owner_worktree_mode` or `agent_permission_modes` entry you set are unchanged.
 
+- **From a paired browser, the agent asks before it changes anything until
+  you unlock the chat with your passkey.** With `[auth.devices] mode =
+  "required"`, a chat turn a browser's session starts runs at Ask whatever
+  `[permissions] mode` says (reads run; every edit and every other command
+  asks), and so does the work it starts. `chat.unlock`, signed, or **Allow and
+  unlock this chat** on an approval card (`unlock: true` on the signed answer)
+  lets that one chat, for that browser's sign-in, run at your configured mode
+  until it has had no turn from that browser for `[auth.devices]
+  unlock_idle_minutes` (default 15; `0` turns unlocking off) or for
+  `unlock_max_hours` at most (default 8). It also ends on `chat.lock`, sign-out,
+  revocation, a reset or deleted chat and a gateway restart, and takes effect
+  at the running turn's next tool call. Goals, scheduled jobs and queued turns
+  run at Ask. A browser on Auto or Bypass sees one unlock prompt per sitting
+  where it saw none; the desktop app, the CLI and a console on the gateway's
+  own machine are unchanged. See
+  [Remote access](docs/remote-access.md#chats-from-a-browser).
+
 - **An older config is moved onto the permission modes when it loads.** A
   config with `permissions.default_mode = "full"` or `"on"` and no `mode` gets
   the `mode` it already meant (`bypass`, `ask`). A file

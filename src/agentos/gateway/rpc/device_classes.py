@@ -28,7 +28,9 @@ reveals or reconfigures is ``signed`` (see ``_BROWSER_SESSION`` and
 not the operator's own either, so the agent cannot be asked to do what the
 session must sign for: every method here that puts a turn on a session takes
 its ceiling from ``rpc_sessions.rpc_turn_authority``, and a test walks the
-handlers of ``_BROWSER_SESSION`` to hold a new one to it.
+handlers of ``_BROWSER_SESSION`` to hold a new one to it. That ceiling also
+caps the turn at Ask: it asks before every edit and command until the chat
+is unlocked with a signed ``chat.unlock`` (``gateway.chat_unlock``).
 
 The table is by method name only, never by params: ``config.set`` is one
 entry whatever key it writes.

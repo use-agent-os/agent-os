@@ -38,7 +38,9 @@ this registry holds.
 * **Device sessions** are what a proved connection exchanges its key for, so
   plain HTTP requests (uploads, the HTTP RPC) can show a bearer value instead
   of signing each one. Only a session's digest is kept, in memory: a gateway
-  restart ends every session and the device asks for a new one.
+  restart ends every session and the device asks for a new one. A browser
+  chat's unlock (``gateway.chat_unlock``) is keyed by that digest and ends
+  with the session.
 
 The signature a device presents at connect covers
 ``b"agentos/device-connect/v1\\x00" + gateway_id + b"\\x00" + nonce``: the

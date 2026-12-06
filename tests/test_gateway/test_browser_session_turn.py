@@ -9,8 +9,8 @@ chain), for itself and the work it starts. So does a goal it sets or resumes;
 its message never steers a turn of other standing, and it cannot write into a
 transcript unsigned. Every method it may call unsigned that puts a turn on a
 session takes the ceiling from one place (``rpc_sessions.rpc_turn_authority``).
-It keeps its permission mode. A signed send, and every other proved
-connection, is the operator's as before.
+It runs at Ask until the chat is unlocked (``test_browser_chat_unlock``). A
+signed send, and every other proved connection, is the operator's as before.
 """
 
 from __future__ import annotations
