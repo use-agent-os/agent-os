@@ -443,7 +443,12 @@ async def test_the_answer_is_on_the_row_before_the_asked_sessions_next_turn(worl
     # started: a waiter that gets to it late reads what was recorded.
     release = world.hold(A)
     asking = asyncio.create_task(world.ask(text="first", wait_seconds=5))
-    await asyncio.sleep(0.02)
+    # Until the first request's turn is running, so "second" queues behind it.
+    for _ in range(1000):
+        if world.turns_on(A):
+            break
+        await asyncio.sleep(0.005)
+    assert len(world.turns_on(A)) == 1
     seen: list[Any] = []
     recorded = world.outbox.annotate
 
