@@ -170,6 +170,15 @@ const updateMandateGate: WriteGate = async (params, ctx, call) => {
   return changes.length ? mandateGate('update')(params, ctx, call) : null
 }
 
+/** A write nobody classified: asked for as high-risk, naming the method. */
+const unknownWriteGate =
+  (method: string): NonNullable<WriteGate> =>
+  async () => ({
+    kind: 'approve-high',
+    reason: t('trading.touchId.reason.write').replace('{method}', method),
+    key: null,
+  })
+
 /**
  * Every trading/wallet write the renderer sends, and how Touch ID stands in
  * front of it (Settings › Security). A gated write is one that places,
@@ -215,12 +224,17 @@ const WRITE_GATES: Readonly<Record<TradingWrite, WriteGate>> = {
   'trading.dca.reject': null,
   'trading.dca.pause': null,
   'trading.dca.stop': null,
+  // The desk has no form for these two (an agent sets them up and the owner
+  // approves); the web console of a paired browser does. Asked for as
+  // high-risk should the desk ever send one.
+  'trading.trigger.create': unknownWriteGate('trading.trigger.create'),
   'trading.trigger.approve': triggerGate('approve'),
   'trading.trigger.fire': triggerGate('fire'),
   'trading.trigger.resume': triggerGate('resume'),
   'trading.trigger.reject': null,
   'trading.trigger.pause': null,
   'trading.trigger.stop': null,
+  'trading.bracket.create': unknownWriteGate('trading.bracket.create'),
   'trading.bracket.approve': bracketGate('approve'),
   'trading.bracket.fire': bracketGate('fire'),
   'trading.bracket.resume': bracketGate('resume'),
@@ -263,15 +277,6 @@ const WRITE_GATES: Readonly<Record<TradingWrite, WriteGate>> = {
  * Touch ID stands in front of it.
  */
 export const TRADING_WRITE_GATES: Readonly<Record<string, WriteGate>> = WRITE_GATES
-
-/** A write nobody classified: asked for as high-risk, naming the method. */
-const unknownWriteGate =
-  (method: string): NonNullable<WriteGate> =>
-  async () => ({
-    kind: 'approve-high',
-    reason: t('trading.touchId.reason.write').replace('{method}', method),
-    key: null,
-  })
 
 /**
  * Touch ID for one write, when Settings › Security asks for it. Resolves

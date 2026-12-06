@@ -6,6 +6,7 @@ import path from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { FakeRpc } from '@/test/fake-rpc'
 import { NO_DEVICE_GATE, useDeviceGate } from '@/lib/device-gate'
+import { REQUIRED_METHODS } from '@/lib/required-methods'
 import { TRADING_WRITES } from '@/views/trading/store'
 import { read, TRADING_READ_METHODS, type TradingReadMethod } from './data'
 import {
@@ -17,7 +18,14 @@ import {
   txUrl,
   useBalancePrivacy,
 } from './safety'
-import { TRADING_WRITE_METHODS, write, type TradingWriteMethod } from './writes'
+import {
+  ask,
+  TRADING_TICKET_METHODS,
+  TRADING_WRITE_METHODS,
+  write,
+  type TradingTicketMethod,
+  type TradingWriteMethod,
+} from './writes'
 
 const FEATURE_DIR = 'src/web/features/trading'
 const HASH = `0x${'ab'.repeat(32)}`
@@ -68,7 +76,11 @@ describe('trading read guard', () => {
   })
 
   it('never names a trading or wallet method outside the allow-list, nor passes refresh', () => {
-    const allowed = new Set<string>([...TRADING_READ_METHODS, ...TRADING_WRITE_METHODS])
+    const allowed = new Set<string>([
+      ...TRADING_READ_METHODS,
+      ...TRADING_WRITE_METHODS,
+      ...TRADING_TICKET_METHODS,
+    ])
     const events =
       /^(trading\.(changed|order\.finished|(dca|trigger|bracket)\.changed|trigger\.fired))$/
     // Engine error codes the page reads (an ambiguous symbol's candidates), not methods.
@@ -108,18 +120,44 @@ describe('trading write guard', () => {
   it('lists only what a paired browser may change here, each a write the engine knows', () => {
     expect([...TRADING_WRITE_METHODS]).toEqual(
       [
+        'trading.allowances.revoke',
         'trading.bracket.approve',
+        'trading.bracket.create',
+        'trading.bracket.fire',
+        'trading.bracket.pause',
         'trading.bracket.reject',
+        'trading.bracket.resume',
+        'trading.bracket.stop',
+        'trading.bridge.create',
         'trading.dca.approve',
+        'trading.dca.create',
+        'trading.dca.pause',
         'trading.dca.reject',
+        'trading.dca.resume',
+        'trading.dca.run',
+        'trading.dca.stop',
+        'trading.dca.update',
         'trading.orders.approve',
         'trading.orders.reject',
+        'trading.send',
+        'trading.swap',
+        'trading.tokens.hide',
         'trading.trigger.approve',
+        'trading.trigger.create',
+        'trading.trigger.fire',
+        'trading.trigger.pause',
         'trading.trigger.reject',
+        'trading.trigger.resume',
+        'trading.trigger.stop',
         'wallet.lock',
         'wallet.unlock',
       ].sort(),
     )
+    // Each is a method the gateway has: the console's required list is held
+    // to the gateway's registry (tests/test_console_required_methods.py).
+    const registered = new Set<string>(REQUIRED_METHODS)
+    expect(TRADING_WRITE_METHODS.filter((m) => !registered.has(m))).toEqual([])
+    // And each is a write the shared table names, so the desktop classifies it too.
     const known = new Set<string>(TRADING_WRITES)
     expect(TRADING_WRITE_METHODS.filter((m) => !known.has(m))).toEqual([])
     const reads = new Set<string>(TRADING_READ_METHODS)
@@ -140,11 +178,38 @@ describe('trading write guard', () => {
 
   it('refuses a method off the list even on a paired browser', async () => {
     useDeviceGate.setState({ required: true, via: 'device_session' })
-    const rpc = new FakeRpc().handle('trading.swap', {})
-    for (const method of ['trading.swap', 'trading.send', 'wallet.export', 'trading.orders.list']) {
+    const rpc = new FakeRpc().handle('trading.lp.remove', {})
+    for (const method of [
+      'trading.lp.remove',
+      'wallet.export',
+      'trading.orders.list',
+      'trading.quote',
+    ]) {
       await expect(write(rpc, method as TradingWriteMethod)).rejects.toThrow(/not a write/)
     }
     expect(rpc.calls).toEqual([])
+  })
+
+  it('asks only for prices, a token and the allowances, and only on a paired browser', async () => {
+    expect([...TRADING_TICKET_METHODS]).toEqual([
+      'trading.allowances.list',
+      'trading.bridge.quote',
+      'trading.quote',
+      'trading.tokens.search',
+    ])
+    // Neither is a write the engine knows, nor one of the page's own.
+    const writes = new Set<string>([...TRADING_WRITES, ...TRADING_WRITE_METHODS])
+    expect(TRADING_TICKET_METHODS.filter((m) => writes.has(m))).toEqual([])
+    const rpc = new FakeRpc().handle('trading.quote', {}).handle('trading.swap', {})
+    for (const via of [null, 'device'] as const) {
+      useDeviceGate.setState({ required: via !== null, via })
+      await expect(ask(rpc, 'trading.quote')).rejects.toThrow(/paired browser/)
+    }
+    useDeviceGate.setState({ required: true, via: 'device_session' })
+    await expect(ask(rpc, 'trading.swap' as TradingTicketMethod)).rejects.toThrow(/not a write/)
+    expect(rpc.calls).toEqual([])
+    await ask(rpc, 'trading.quote', { chainId: 8453 })
+    expect(rpc.callsTo('trading.quote')).toEqual([{ chainId: 8453 }])
   })
 })
 

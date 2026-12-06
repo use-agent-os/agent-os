@@ -125,6 +125,9 @@
     color: var(--text-muted);
     font-size: var(--text-small, 0.8125rem);
   }
+  .trd-note[data-warning] {
+    color: var(--warn);
+  }
   .trd-sync {
     display: flex;
     align-items: center;

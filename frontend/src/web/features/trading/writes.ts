@@ -15,16 +15,43 @@ import { TRADING_ROOT } from './data'
 // is sent, and the safe direction (reject, lock) needs no signature. Every
 // write goes through `write()`, which refuses a method off this list and
 // any other connection.
+//
+// A paired browser's views also ask the engine things nobody else on the
+// page asks: a live price for a swap or a bridge, a token by name, what a
+// wallet lets others spend. Those are not writes, but they make the gateway
+// call a price source or read the chain for a wallet, so they keep to the
+// same connection and go through `ask()`, behind a list of their own.
 
 export const TRADING_WRITE_METHODS = [
+  'trading.allowances.revoke',
   'trading.bracket.approve',
+  'trading.bracket.create',
+  'trading.bracket.fire',
+  'trading.bracket.pause',
   'trading.bracket.reject',
+  'trading.bracket.resume',
+  'trading.bracket.stop',
+  'trading.bridge.create',
   'trading.dca.approve',
+  'trading.dca.create',
+  'trading.dca.pause',
   'trading.dca.reject',
+  'trading.dca.resume',
+  'trading.dca.run',
+  'trading.dca.stop',
+  'trading.dca.update',
   'trading.orders.approve',
   'trading.orders.reject',
+  'trading.send',
+  'trading.swap',
+  'trading.tokens.hide',
   'trading.trigger.approve',
+  'trading.trigger.create',
+  'trading.trigger.fire',
+  'trading.trigger.pause',
   'trading.trigger.reject',
+  'trading.trigger.resume',
+  'trading.trigger.stop',
   'wallet.lock',
   'wallet.unlock',
 ] as const
@@ -32,6 +59,18 @@ export const TRADING_WRITE_METHODS = [
 export type TradingWriteMethod = (typeof TRADING_WRITE_METHODS)[number]
 
 const WRITES: ReadonlySet<string> = new Set(TRADING_WRITE_METHODS)
+
+/** What a paired browser's views ask beyond the page's reads. Nothing here moves money. */
+export const TRADING_TICKET_METHODS = [
+  'trading.allowances.list',
+  'trading.bridge.quote',
+  'trading.quote',
+  'trading.tokens.search',
+] as const
+
+export type TradingTicketMethod = (typeof TRADING_TICKET_METHODS)[number]
+
+const ASKS: ReadonlySet<string> = new Set(TRADING_TICKET_METHODS)
 
 /**
  * The writes the gateway takes on the session alone: the safe direction.
@@ -41,10 +80,16 @@ const WRITES: ReadonlySet<string> = new Set(TRADING_WRITE_METHODS)
  * `tests/test_console_trading_writes.py`.
  */
 export const TRADING_UNSIGNED_WRITES = [
+  'trading.bracket.pause',
   'trading.bracket.reject',
+  'trading.bracket.stop',
+  'trading.dca.pause',
   'trading.dca.reject',
+  'trading.dca.stop',
   'trading.orders.reject',
+  'trading.trigger.pause',
   'trading.trigger.reject',
+  'trading.trigger.stop',
   'wallet.lock',
 ] as const satisfies readonly TradingWriteMethod[]
 
@@ -61,20 +106,38 @@ export function useCanWrite(): boolean {
   return useDeviceGate((s) => s.via === 'device_session')
 }
 
-export async function write<T>(
+async function send<T>(
   rpc: RpcLike,
-  method: TradingWriteMethod,
-  params: Record<string, unknown> = {},
+  listed: ReadonlySet<string>,
+  method: string,
+  params: Record<string, unknown>,
 ): Promise<T> {
-  if (!WRITES.has(method)) throw new Error(`${method} is not a write this page sends`)
+  if (!listed.has(method)) throw new Error(`${method} is not a write or a question this page sends`)
   if (!canWrite()) throw new Error(`${method} is sent only from a paired browser`)
   await rpc.waitForConnection()
-  if (!UNSIGNED.has(method)) return rpc.callSigned<T>(method, params)
+  if (listed === WRITES && !UNSIGNED.has(method)) return rpc.callSigned<T>(method, params)
   // Nothing that must be signed rides on a request that is not.
   for (const name of SECRET_PARAM_NAMES) {
     if (Object.hasOwn(params, name)) throw new Error(`${method} does not carry ${name}`)
   }
   return rpc.call<T>(method, params)
+}
+
+export function write<T>(
+  rpc: RpcLike,
+  method: TradingWriteMethod,
+  params: Record<string, unknown> = {},
+): Promise<T> {
+  return send<T>(rpc, WRITES, method, params)
+}
+
+/** A question to the engine from a paired browser's view: a price, a token, the allowances. */
+export function ask<T>(
+  rpc: RpcLike,
+  method: TradingTicketMethod,
+  params: Record<string, unknown> = {},
+): Promise<T> {
+  return send<T>(rpc, ASKS, method, params)
 }
 
 /** The user closed the signing sheet: nothing was sent, and there is nothing to say. */
@@ -121,7 +184,7 @@ export function useTradingWrite() {
   const rpc = useRpc()
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: ({ method, params }: WriteRequest) => write(rpc, method, params),
+    mutationFn: ({ method, params }: WriteRequest) => write<unknown>(rpc, method, params),
     onSuccess: (_result, request) => {
       if (request.done) toast.success(request.done)
     },

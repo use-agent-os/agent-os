@@ -3,6 +3,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
+  BURN,
   describeRequest,
   exactNumber,
   isApproval,
@@ -129,6 +130,504 @@ describe('sign-terms', () => {
         'Also in the request:',
         'extra = 1',
       ],
+    })
+  })
+
+  describe('a swap', () => {
+    const A = `0x${'a1'.repeat(20)}`
+    const IN = `0x${'B2'.repeat(20)}`
+    const OUT = `0x${'c3'.repeat(20)}`
+    const swap = {
+      chainId: 8453,
+      wallets: [A],
+      tokenIn: IN,
+      tokenOut: OUT,
+      amountIn: '100',
+      expectedOutRaw: '2500500000000000000000',
+      minOutRaw: '2488000000000000000000',
+      quoteId: 'q1',
+      initiator: 'manual',
+    }
+
+    it('is worded from the request: addresses whole, the least amount as it is sent', () => {
+      expect(describeRequest('trading.swap', swap, null)).toEqual({
+        ok: true,
+        reason: 'swap on chain 8453, shown before this',
+        lines: [
+          'Swap on chain 8453',
+          `Sell: 100 of token ${IN.toLowerCase()}`,
+          `Buy: token ${OUT}`,
+          `From wallet: ${A}`,
+          "Receive at least: 2488000000000000000000 (in the bought token's smallest unit)",
+          'Quoted: 2500500000000000000000 (same unit); refused if the price is worse by now',
+          "Slippage: NOT NAMED (the gateway's default applies: [trading] default_slippage_pct)",
+          'Also in the request:',
+          'quoteId = "q1"',
+        ],
+      })
+    })
+
+    it('says so when no least amount is named, and names the gas coin', () => {
+      const rest: Record<string, unknown> = { ...swap }
+      for (const key of ['minOutRaw', 'expectedOutRaw', 'quoteId']) delete rest[key]
+      const described = describeRequest(
+        'trading.swap',
+        { ...rest, tokenIn: `0x${'0'.repeat(40)}`, slippagePct: 1.5, note: 'rent' },
+        null,
+      )
+      expect(described).toMatchObject({ ok: true })
+      const lines = described.ok ? described.lines : []
+      expect(lines).toContain(
+        "Sell: 100 of the chain's own coin (0x0000000000000000000000000000000000000000)",
+      )
+      expect(lines).toContain(
+        'Receive at least: NOT NAMED (only the slippage below holds the price)',
+      )
+      expect(lines).toContain('Slippage: up to 1.5%')
+      expect(lines.join('\n')).not.toContain('default')
+      expect(lines).toContain('Note: "rent"')
+    })
+
+    it('says it is the gateway default when neither a least amount nor a slippage is named', () => {
+      const rest: Record<string, unknown> = { ...swap }
+      for (const key of ['minOutRaw', 'expectedOutRaw']) delete rest[key]
+      for (const params of [rest, { ...rest, slippagePct: null }]) {
+        const described = describeRequest('trading.swap', params, null)
+        const lines = described.ok ? described.lines : []
+        const at = lines.indexOf(
+          'Receive at least: NOT NAMED (only the slippage below holds the price)',
+        )
+        expect(at).toBeGreaterThan(0)
+        expect(lines[at + 1]).toBe(
+          "Slippage: NOT NAMED (the gateway's default applies: [trading] default_slippage_pct)",
+        )
+      }
+    })
+
+    it('has no words for a token given by name: whoever resolves it picks the contract', () => {
+      for (const change of [
+        { tokenIn: 'USDC' },
+        { tokenOut: 'USDC' },
+        { tokenOut: 'usdc.e' },
+        { tokenIn: '0x1234' },
+        { tokenOut: `${OUT}00` },
+        { tokenIn: ` ${IN}` },
+        { tokenOut: '' },
+      ])
+        expect(
+          describeRequest('trading.swap', { ...swap, ...change }, null),
+          JSON.stringify(change),
+        ).toEqual({ ok: false, reason: 'unsupported' })
+    })
+
+    it('says whose money it spends: one wallet, several, every one, or none named', () => {
+      const from = (wallets: unknown) => {
+        const described = describeRequest('trading.swap', { ...swap, wallets }, null)
+        return described.ok ? described.lines.filter((l) => /^From|^ {2}0x/.test(l)) : null
+      }
+      const B = `0x${'d4'.repeat(20)}`
+      expect(from([A, B])).toEqual(['From 2 wallets, each selling this:', `  ${A}`, `  ${B}`])
+      expect(from('all')).toEqual(['From: EVERY wallet, each selling this'])
+      expect(from(undefined)).toEqual([
+        'From: no wallet is named (the gateway uses its primary wallet)',
+      ])
+      expect(from([])).toBeNull()
+      expect(from(['main'])).toBeNull()
+      // `wallets` wins as on the gateway; a `wallet` beside it is not hidden.
+      const both = describeRequest('trading.swap', { ...swap, wallets: null, wallet: B }, null)
+      expect(both.ok && both.lines).toContain(
+        'From: no wallet is named (the gateway uses its primary wallet)',
+      )
+      expect(both.ok && both.lines).toContain(`wallet = "${B}"`)
+    })
+
+    it('shows an initiator that is not the person as something else in the request', () => {
+      const described = describeRequest('trading.swap', { ...swap, initiator: 'agent' }, null)
+      expect(described.ok && described.lines).toContain('initiator = "agent"')
+    })
+
+    it.each([
+      ['two sizes', { amountPct: 50 }],
+      ['no size', { amountIn: undefined }],
+      ['a size that is not a plain decimal', { amountIn: '1e3' }],
+      ['a least amount that is not base units', { minOutRaw: '12.5' }],
+      ['a quoted amount that is not base units', { expectedOutRaw: -1 }],
+      ['no chain', { chainId: 'base' }],
+      ['a token that is not text', { tokenOut: 7 }],
+      ['a slippage that is not a number', { slippagePct: '1' }],
+    ])('has no words for %s', (_name, change) => {
+      expect(describeRequest('trading.swap', { ...swap, ...change }, null)).toEqual({
+        ok: false,
+        reason: 'unsupported',
+      })
+    })
+  })
+
+  describe('a send', () => {
+    const A = `0x${'a1'.repeat(20)}`
+    const T = `0x${'b2'.repeat(20)}`
+    const R1 = `0x${'C3'.repeat(20)}`
+    const R2 = `0x${'d4'.repeat(20)}`
+    const send = {
+      chainId: 8453,
+      wallet: A,
+      token: T,
+      recipients: [
+        { to: R1, amount: '10' },
+        { to: R2, amountUsd: 25 },
+      ],
+      initiator: 'manual',
+    }
+
+    it('names the token, the wallet and every address whole with what it gets', () => {
+      expect(describeRequest('trading.send', send, null)).toEqual({
+        ok: true,
+        reason: 'send tokens on chain 8453, shown before this',
+        lines: [
+          'Send on chain 8453',
+          `Token: ${T}`,
+          `From wallet: ${A}`,
+          `To ${R1.toLowerCase()}: 10`,
+          `To ${R2}: $25 worth`,
+        ],
+      })
+    })
+
+    it('says in capitals when a recipient is the zero address, in either form', () => {
+      const ZERO = `0x${'0'.repeat(40)}`
+      const { recipients: _list, ...rest } = send
+      void _list
+      for (const params of [
+        { ...rest, to: ZERO, amount: '5' },
+        {
+          ...send,
+          recipients: [
+            { to: R1, amount: '1' },
+            { to: ZERO, amountUsd: 2 },
+          ],
+        },
+      ]) {
+        const described = describeRequest('trading.send', params, null)
+        expect(described.ok && described.reason).toBe(
+          'DESTROY tokens on chain 8453 by sending them to the zero address',
+        )
+        const lines = described.ok ? described.lines : []
+        expect(lines.slice(-2)).toEqual(['', BURN])
+        expect(lines.some((l) => l.startsWith(`To ${ZERO}: `))).toBe(true)
+      }
+      expect(BURN).toMatch(/^THIS SENDS TO THE ZERO ADDRESS .*DESTROYED FOR GOOD\.$/)
+      // The chain's own coin is named by the same address as a token, and is not a burn.
+      const coin = describeRequest('trading.send', { ...send, token: ZERO }, null)
+      expect(coin.ok && coin.lines).toContain(`Token: the chain's own coin (${ZERO})`)
+      expect(coin.ok && coin.lines.join('\n')).not.toContain('ZERO ADDRESS')
+      expect(coin.ok && coin.reason).toBe('send tokens on chain 8453, shown before this')
+    })
+
+    it('reads the one-address form, and a list wins over it as on the gateway', () => {
+      const { recipients: _list, ...rest } = send
+      void _list
+      const one = describeRequest('trading.send', { ...rest, to: R1, amount: '1.5' }, null)
+      expect(one.ok && one.lines).toContain(`To ${R1.toLowerCase()}: 1.5`)
+      const both = describeRequest('trading.send', { ...send, to: A, amount: '999' }, null)
+      expect(both.ok && both.lines).not.toContain(`To ${A}: 999`)
+      expect(both.ok && both.lines).toContain(`to = "${A}"`)
+    })
+
+    it.each([
+      ['a recipient that is not an address', { recipients: [{ to: 'vitalik.eth', amount: '1' }] }],
+      ['a recipient with both sizes', { recipients: [{ to: R1, amount: '1', amountUsd: 2 }] }],
+      ['a recipient with no size', { recipients: [{ to: R1 }] }],
+      ['a recipient with a field of its own', { recipients: [{ to: R1, amount: '1', memo: 'x' }] }],
+      ['an amount that is not a plain decimal', { recipients: [{ to: R1, amount: '1e18' }] }],
+      ['no recipient', { recipients: [] }],
+      [
+        'more recipients than fit',
+        { recipients: Array.from({ length: 21 }, () => ({ to: R1, amount: '1' })) },
+      ],
+      ['a token given by name', { token: 'USDC' }],
+      ['a token that is not a whole address', { token: '0x1234' }],
+      ['a wallet that is not an address', { wallet: 'main' }],
+      ['no chain', { chainId: undefined }],
+    ])('has no words for %s', (_name, change) => {
+      expect(describeRequest('trading.send', { ...send, ...change }, null)).toEqual({
+        ok: false,
+        reason: 'unsupported',
+      })
+    })
+  })
+
+  describe('a bridge, a revoke, a hidden token', () => {
+    const A = `0x${'a1'.repeat(20)}`
+    const T = `0x${'b2'.repeat(20)}`
+    const S = `0x${'e5'.repeat(20)}`
+
+    it('says what leaves, where to, and that the request names no least amount', () => {
+      const bridge = {
+        chainId: 8453,
+        toChainId: 4663,
+        token: T,
+        amount: '100',
+        wallet: A,
+        initiator: 'manual',
+      }
+      expect(describeRequest('trading.bridge.create', bridge, null)).toEqual({
+        ok: true,
+        reason: 'bridge from chain 8453 to chain 4663, shown before this',
+        lines: [
+          'Bridge from chain 8453 to chain 4663',
+          `Send: 100 of token ${T}`,
+          `From wallet: ${A}`,
+          'Arrives: the same asset in the same wallet on the other chain',
+          'Least that arrives: NOT NAMED (the gateway prices the bridge when it sends)',
+        ],
+      })
+      for (const change of [
+        { toChainId: 'robinhood' },
+        { amountPct: 50 },
+        { amount: '1e3' },
+        { token: 'USDC' },
+      ]) {
+        expect(describeRequest('trading.bridge.create', { ...bridge, ...change }, null)).toEqual({
+          ok: false,
+          reason: 'unsupported',
+        })
+      }
+      // The gateway also takes `toChain`; there are no words for it, so it is shown as rows.
+      const { toChainId: _to, ...named } = bridge
+      void _to
+      expect(
+        describeRequest('trading.bridge.create', { ...named, toChain: 'robinhood' }, null),
+      ).toEqual({ ok: false, reason: 'unsupported' })
+    })
+
+    it('names the spender and the token of a revoke', () => {
+      const revoke = { chainId: 8453, wallet: A, token: T, spender: S, initiator: 'manual' }
+      expect(describeRequest('trading.allowances.revoke', revoke, null)).toEqual({
+        ok: true,
+        reason: 'revoke a spending approval on chain 8453',
+        lines: [
+          'Revoke on chain 8453: set to zero what a spender may take',
+          `Spender: ${S}`,
+          `Of: token ${T}`,
+          `From wallet: ${A}`,
+        ],
+      })
+      expect(
+        describeRequest('trading.allowances.revoke', { ...revoke, spender: 'x' }, null),
+      ).toEqual({ ok: false, reason: 'unsupported' })
+    })
+
+    it('says whether a token is hidden or shown, and that no money moves', () => {
+      const hide = describeRequest('trading.tokens.hide', { chainId: 8453, address: T }, null)
+      expect(hide.ok && hide.lines).toEqual([
+        `Hide token ${T} on chain 8453 in the portfolio.`,
+        'No money moves.',
+      ])
+      const show = describeRequest(
+        'trading.tokens.hide',
+        { chainId: 8453, address: T, hidden: false },
+        null,
+      )
+      expect(show.ok && show.lines[0]).toBe(`Show token ${T} on chain 8453 in the portfolio.`)
+      expect(
+        describeRequest('trading.tokens.hide', { chainId: 8453, address: T, hidden: 'no' }, null),
+      ).toEqual({ ok: false, reason: 'unsupported' })
+    })
+  })
+
+  describe('standing orders set up by the person', () => {
+    const A = `0x${'a1'.repeat(20)}`
+    const T = `0x${'b2'.repeat(20)}`
+    const lines = (method: string, params: Record<string, unknown>) => {
+      const described = describeRequest(method, params, null)
+      return described.ok ? described.lines : null
+    }
+
+    it('a recurring buy: each run, how often, where it ends, and the price guard or its absence', () => {
+      const dca = {
+        chainId: 8453,
+        token: T,
+        usdPerRun: 50,
+        everySeconds: 86400,
+        runsMax: 10,
+        wallet: A,
+        initiator: 'manual',
+      }
+      expect(lines('trading.dca.create', dca)).toEqual([
+        'Start a recurring buy on chain 8453',
+        `Buy: token ${T}`,
+        "Pay with: NOT NAMED (the gateway uses the chain's USDC, or the chain's own coin when the token is that USDC)",
+        'Each run: $50',
+        'Every: 86400 s (1 day)',
+        'Total cap: NONE (only the run limit ends it)',
+        'Run limit: 10',
+        'Price guard: NONE (buys at any price)',
+        'First buy: at once',
+        `From wallet: ${A}`,
+      ])
+      const guarded = lines('trading.dca.create', {
+        ...dca,
+        capUsd: 500,
+        maxPriceUsd: 0.02,
+        startNow: false,
+        name: 'Weekly',
+      })
+      expect(guarded).toContain('Total cap: $500')
+      expect(guarded).toContain('Only below: $0.02')
+      expect(guarded).toContain('First buy: after one interval')
+      expect(guarded).toContain('Name: "Weekly"')
+      for (const change of [
+        { runsMax: undefined },
+        { runsMax: 2.5 },
+        { usdPerRun: '50' },
+        { everySeconds: 0 },
+        { startNow: 'no' },
+        { wallet: 'main' },
+      ])
+        expect(lines('trading.dca.create', { ...dca, ...change })).toBeNull()
+    })
+
+    it('a trigger: when it fires and what it then does', () => {
+      const base = { chainId: 8453, token: T, wallet: A, initiator: 'manual' }
+      expect(
+        lines('trading.trigger.create', {
+          ...base,
+          kind: 'sell',
+          direction: 'trail',
+          trailPct: 8,
+          amountPct: 50,
+        }),
+      ).toEqual([
+        'Arm a price trigger on chain 8453',
+        `When: the price of token ${T} falls 8% from its highest price since this is armed`,
+        'Then: SELL 50% of the balance of it',
+        "Sell for: NOT NAMED (the gateway uses the chain's USDC, or the chain's own coin when the token is that USDC)",
+        `From wallet: ${A}`,
+        'Valid: until it fires or is stopped',
+      ])
+      const buy = lines('trading.trigger.create', {
+        ...base,
+        kind: 'buy',
+        direction: 'below',
+        price: '-10%',
+        amountUsd: 25,
+        validForSeconds: 3600,
+      })
+      expect(buy).toContain(
+        `When: the price of token ${T} falls to or below -10% from the price when this arrives`,
+      )
+      expect(buy).toContain('Then: BUY $25 worth of it')
+      expect(buy).toContain('Valid for: 3600 s (1 hour)')
+      const alert = lines('trading.trigger.create', {
+        ...base,
+        kind: 'alert',
+        direction: 'above',
+        price: 4000,
+      })
+      expect(alert).toContain(`When: the price of token ${T} rises to or above $4,000`)
+      expect(alert).toContain('Then: only notify (no order is sent)')
+      for (const bad of [
+        { kind: 'buy', direction: 'trail', trailPct: 5, amountUsd: 5 },
+        { kind: 'buy', direction: 'below', price: '1', amountPct: 50 },
+        { kind: 'sell', direction: 'below', price: '1' },
+        { kind: 'sell', direction: 'below', price: '1', amountPct: 50, amountUsd: 5 },
+        { kind: 'sell', direction: 'below', price: 'cheap', amountPct: 50 },
+        { kind: 'sell', direction: 'below', price: '1', trailPct: 5, amountPct: 50 },
+        { kind: 'alert', direction: 'above', price: '1', amountUsd: 5 },
+        { kind: 'short', direction: 'above', price: '1' },
+        { kind: 'sell', direction: 'sideways', price: '1', amountPct: 50 },
+      ])
+        expect(lines('trading.trigger.create', { ...base, ...bad })).toBeNull()
+    })
+
+    it('a bracket: both lines, and what is sold', () => {
+      const bracket = {
+        chainId: 8453,
+        token: T,
+        takeProfit: '+20%',
+        stopLoss: '0.95',
+        amountPct: 100,
+        wallet: A,
+        initiator: 'manual',
+      }
+      expect(lines('trading.bracket.create', bracket)).toEqual([
+        `Arm a bracket on chain 8453 for token ${T}`,
+        'Take profit: at or above +20% from the price when this arrives',
+        'Stop loss: at or below $0.95',
+        'Whichever fires first cancels the other.',
+        'Then: SELL 100% of the balance',
+        "Sell for: NOT NAMED (the gateway uses the chain's USDC, or the chain's own coin when the token is that USDC)",
+        `From wallet: ${A}`,
+        'Valid: until it fires or is stopped',
+      ])
+      const { stopLoss: _stop, amountPct: _size, ...open } = bracket
+      void _stop
+      void _size
+      const trailing = lines('trading.bracket.create', { ...open, trailPct: 10 })
+      expect(trailing).toContain(
+        'Stop loss: trailing, 10% below the highest price since this is armed',
+      )
+      expect(trailing).toContain(
+        'Then: SELL ALL of the balance (no size is named, and the gateway then sells 100%)',
+      )
+      expect(lines('trading.bracket.create', { ...bracket, trailPct: 10 })).toBeNull()
+      expect(lines('trading.bracket.create', open)).toBeNull()
+      expect(lines('trading.bracket.create', { ...bracket, kind: 'alert' })).toBeNull()
+      expect(lines('trading.bracket.create', { ...bracket, takeProfit: 'moon' })).toBeNull()
+    })
+
+    it('acting now names the order, and for a bracket the leg', () => {
+      expect(lines('trading.dca.run', { mandateId: 'dca_1' })).toEqual([
+        'Run the recurring buy dca_1 now: one buy, at its terms.',
+      ])
+      expect(lines('trading.trigger.fire', { triggerId: 'trg_1', wait: true })).toEqual([
+        'Fire the trigger trg_1 now, whatever the price is.',
+        'Also in the request:',
+        'wait = true',
+      ])
+      expect(lines('trading.bracket.fire', { bracketId: 'brk_1', leg: 'sl' })).toEqual([
+        'Fire the stop-loss leg of the bracket brk_1 now, whatever the price is.',
+      ])
+      expect(lines('trading.bracket.fire', { bracketId: 'brk_1' })).toEqual([
+        'Fire the nearest leg of the bracket brk_1 now, whatever the price is.',
+      ])
+      expect(lines('trading.bracket.fire', { bracketId: 'brk_1', leg: 'both' })).toBeNull()
+    })
+
+    it('has no words for acting on something the request does not name', () => {
+      const acts: [string, string, Record<string, unknown>][] = [
+        ['trading.dca.run', 'mandateId', {}],
+        ['trading.dca.resume', 'mandateId', {}],
+        ['trading.dca.update', 'mandateId', { usdPerRun: 5 }],
+        ['trading.trigger.fire', 'triggerId', {}],
+        ['trading.trigger.resume', 'triggerId', {}],
+        ['trading.bracket.fire', 'bracketId', { leg: 'tp' }],
+        ['trading.bracket.resume', 'bracketId', {}],
+      ]
+      for (const [method, field, rest] of acts) {
+        expect(lines(method, { ...rest, [field]: 'x_1' }), method).not.toBeNull()
+        for (const bad of [undefined, null, '', '  ', 7, ['x_1'], 'x'.repeat(81)]) {
+          expect(
+            describeRequest(method, { ...rest, [field]: bad }, null),
+            `${method} ${String(bad)}`,
+          ).toEqual({ ok: false, reason: 'unsupported' })
+        }
+      }
+    })
+
+    it('has no words for a token or a quote given by name', () => {
+      const dca = {
+        chainId: 8453,
+        wallet: A,
+        token: T,
+        usdPerRun: 5,
+        everySeconds: 86400,
+        capUsd: 50,
+      }
+      expect(lines('trading.dca.create', dca)).not.toBeNull()
+      expect(lines('trading.dca.create', { ...dca, token: 'ETH' })).toBeNull()
+      expect(lines('trading.dca.create', { ...dca, quote: 'USDC' })).toBeNull()
+      expect(lines('trading.dca.create', { ...dca, quote: A })).toContain(`Pay with: token ${A}`)
     })
   })
 })

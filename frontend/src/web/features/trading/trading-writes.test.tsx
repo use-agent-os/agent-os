@@ -206,9 +206,12 @@ describe('what is signed before it is sent', () => {
     const unsigned = new Set<string>(TRADING_UNSIGNED_WRITES)
     expect(rpc.signedCalls).toEqual(TRADING_WRITE_METHODS.filter((m) => !unsigned.has(m)))
     expect([...unsigned].sort()).toEqual(
-      TRADING_WRITE_METHODS.filter((m) => /\.reject$|^wallet\.lock$/.test(m)).sort(),
+      TRADING_WRITE_METHODS.filter((m) => /\.(reject|pause|stop)$|^wallet\.lock$/.test(m)).sort(),
     )
-    expect(writesOf(rpc).map((c) => c.method)).toEqual([...TRADING_WRITE_METHODS])
+    const listed = new Set<string>(TRADING_WRITE_METHODS)
+    expect(rpc.calls.filter((c) => listed.has(c.method)).map((c) => c.method)).toEqual([
+      ...TRADING_WRITE_METHODS,
+    ])
   })
 
   it('never sends a password or a key on a request that is not signed', async () => {

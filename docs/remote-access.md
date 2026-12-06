@@ -554,9 +554,34 @@ is looking over your shoulder.
 
 The web console's Trading page offers a paired browser the first of these:
 approving or rejecting what waits for you (orders, recurring buys, triggers,
-brackets), and unlocking or locking the vault. The trading and wallet
-actions it does not have yet (swaps, sends, wallet changes) are not there to
-sign either; use the desktop app for those.
+brackets), unlocking or locking the vault, swapping, sending, bridging,
+revoking an allowance, and hiding or showing a token. These have no terms
+on the gateway to read back, so the sheet words each from the request
+itself. A send lists the token's address, the wallet, and every recipient's
+address whole with what it gets (more than 20 recipients are shown value by
+value instead); a send to the zero address says in capitals that what is
+sent there is destroyed, and a send or a bridge that names its token by
+symbol instead of by address is not signed. A bridge says what leaves, from which network to which, and
+that the request names no least amount: the gateway prices the bridge when
+it sends. A revoke names the spender and the token. A standing order set up
+from the page (a recurring buy, a trigger, a bracket) starts without a
+second approval, so the sheet lists every term the request carries, and
+says in capitals what it does not carry: a recurring buy with no price
+guard reads "Price guard: NONE (buys at any price)". A bracket that names no
+size reads "SELL ALL of the balance", and an order that does not name what
+it is paid in says the gateway uses the chain's USDC. Tokens are named by
+address; a request that acts on an order without naming its id is not
+signed. Buy now and Fire now
+name the order by its id. For a swap:
+the network, the address of the token sold and of the token bought, the
+wallet, the least amount that may come back (in the bought token's smallest
+unit) and the slippage limit, or, when the request names none, that the
+gateway's own default applies (`[trading] default_slippage_pct`). A swap
+that names a token by symbol instead of by address is not signed. The form
+shows the same swap by symbol before that; the addresses in the sheet are
+the ones to check. The trading and
+wallet actions it does not have yet (liquidity, wallet changes) are not
+there to sign either; use the desktop app for those.
 
 A passkey's signature says that you, on your device, confirmed the request
 the page showed. It does not make the page itself trustworthy: a script

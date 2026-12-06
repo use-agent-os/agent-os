@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { ArrowRight, ListOrdered } from 'lucide-react'
 import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webTrading'
@@ -20,6 +21,7 @@ import {
 import { Button } from '@/web/components/ui/button'
 import { Card, CardHeader } from '@/web/components/ui/card'
 import { EmptyState, ErrorState, Skeleton } from '@/web/components/ui/states'
+import { AutomationControls, DcaEdit } from './AutomationControls'
 import { useAutomations, useOrders } from './data'
 import {
   Amount,
@@ -173,6 +175,8 @@ type Automation =
 
 function AutomationRow({ a }: { a: Automation }) {
   const mask = useMask()
+  const canWrite = useCanWrite()
+  const [editing, setEditing] = useState(false)
   const { item } = a
   let detail: string
   if (a.type === 'dca')
@@ -218,6 +222,19 @@ function AutomationRow({ a }: { a: Automation }) {
       {item.status === 'awaiting_approval' ? (
         <div className="trd-order__side">
           <Decision kind={a.type} id={item.id} digest={item.approval?.digest} />
+        </div>
+      ) : canWrite ? (
+        <div className="trd-order__side">
+          {editing && a.type === 'dca' ? (
+            <DcaEdit mandate={a.item} onDone={() => setEditing(false)} />
+          ) : (
+            <AutomationControls
+              kind={a.type}
+              id={item.id}
+              status={item.status}
+              onEdit={a.type === 'dca' ? () => setEditing(true) : undefined}
+            />
+          )}
         </div>
       ) : null}
     </li>

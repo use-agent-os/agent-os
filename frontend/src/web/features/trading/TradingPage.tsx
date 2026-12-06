@@ -18,6 +18,7 @@ import {
   useVaultStatus,
   useWallets,
 } from './data'
+import { AllowancesView } from './AllowancesView'
 import { HoldingsView } from './HoldingsView'
 import { HistoryView } from './HistoryView'
 import { LiquidityView } from './LiquidityView'
@@ -25,6 +26,7 @@ import { MarketsView } from './MarketsView'
 import { OrdersView } from './OrdersView'
 import { OverviewView } from './OverviewView'
 import { clampText, useBalancePrivacy } from './safety'
+import { TradeView } from './TradeView'
 import { LockButton, UnlockForm } from './VaultAccess'
 import { useCanWrite } from './writes'
 
@@ -37,16 +39,22 @@ import { useCanWrite } from './writes'
 // what waits for the owner, each held to its passkey by the gateway. Every
 // read goes through `data.ts`, every write through `writes.ts`.
 
-export type TradingView = 'overview' | 'holdings' | 'orders' | 'history' | 'markets' | 'liquidity'
+export type TradingView =
+  'overview' | 'holdings' | 'swap' | 'orders' | 'history' | 'markets' | 'liquidity' | 'allowances'
 
 const VIEWS: readonly { value: TradingView; key: Parameters<typeof t>[0] }[] = [
   { value: 'overview', key: 'webTrading.viewOverview' },
   { value: 'holdings', key: 'webTrading.viewHoldings' },
+  { value: 'swap', key: 'webTrading.viewTrade' },
   { value: 'orders', key: 'webTrading.viewOrders' },
   { value: 'history', key: 'webTrading.viewHistory' },
   { value: 'markets', key: 'webTrading.viewMarkets' },
   { value: 'liquidity', key: 'webTrading.viewLiquidity' },
+  { value: 'allowances', key: 'webTrading.viewAllowances' },
 ]
+
+/** Views that exist on a paired browser only. */
+const PAIRED_VIEWS: ReadonlySet<TradingView> = new Set(['swap', 'allowances'])
 
 function PrivacyToggle() {
   const hidden = useBalancePrivacy((s) => s.hidden)
@@ -185,7 +193,11 @@ export function TradingPage() {
             aria-label={t('webTrading.views')}
             value={view}
             onChange={setView}
-            options={VIEWS.map((v) => ({ value: v.value, label: t(v.key) }))}
+            // The tickets and the allowances show on a paired browser only.
+            options={VIEWS.filter((v) => canWrite || !PAIRED_VIEWS.has(v.value)).map((v) => ({
+              value: v.value,
+              label: t(v.key),
+            }))}
             className="trd-views"
           />
           <label className="trd-picker" htmlFor={pickerId}>
@@ -206,7 +218,15 @@ export function TradingPage() {
             </select>
           </label>
         </div>
-        {view === 'orders' ? (
+        {view === 'swap' && canWrite ? (
+          <TradeView
+            wallets={wallets.wallets}
+            wallet={wallet || undefined}
+            onSubmitted={() => setView('orders')}
+          />
+        ) : view === 'allowances' && canWrite ? (
+          <AllowancesView wallet={wallet || undefined} />
+        ) : view === 'orders' ? (
           <OrdersView wallet={wallet || undefined} />
         ) : view === 'history' ? (
           <HistoryView
@@ -229,8 +249,16 @@ export function TradingPage() {
         ) : view === 'overview' ? (
           <OverviewView portfolio={portfolio.data} syncing={syncing} problems={problems} />
         ) : view === 'holdings' ? (
-          <HoldingsView portfolio={portfolio.data} syncing={syncing} problems={problems} />
-        ) : null}
+          <HoldingsView
+            portfolio={portfolio.data}
+            syncing={syncing}
+            problems={problems}
+            wallet={wallet || undefined}
+          />
+        ) : (
+          // A paired browser's view on a connection that stopped being one.
+          <OverviewView portfolio={portfolio.data} syncing={syncing} problems={problems} />
+        )}
       </>
     )
 
