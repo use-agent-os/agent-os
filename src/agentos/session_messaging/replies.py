@@ -69,6 +69,7 @@ REASON_REQUESTER_GONE = "requester_gone"
 REASON_REQUESTER_CLOSED = "requester_closed"
 REASON_REQUESTER_RESET = "requester_reset"
 REASON_REQUESTER_TURN_UNKNOWN = "requester_turn_unknown"
+REASON_WITHDRAWN_BY_SENDER = "withdrawn_by_sender"
 
 #: Reading a turn's answer as it ends may take this long; past it the answer
 #: is read when it is handed over.
@@ -217,6 +218,9 @@ class ReplyRouter:
         self._waits: dict[str, dict[str, int]] = {}
         #: Requesting tasks of this process whose replies are inline only.
         self._inline_only_requesters: set[str] = set()
+        #: Requests their own sender is taking back right now: the end of
+        #: such a task is not answered.
+        self._withdrawing: set[str] = set()
         self._background: set[asyncio.Task[None]] = set()
 
     @property
@@ -279,6 +283,27 @@ class ReplyRouter:
     async def not_queued(self, delivery_id: str) -> None:
         """The request was refused: no reply is owed."""
         await self._outbox.drop(delivery_id, reason=REASON_NOT_QUEUED)
+
+    # ── a sender taking its own request back ─────────────────────────────────
+
+    def sender_withdraws(self, delivery_id: str) -> None:
+        """The request's own sender is withdrawing it: hold its answer back.
+
+        Withdrawing ends the request's task, and that end would be answered
+        ("the request ended as cancelled") to the very session that withdrew
+        it. Follow with :meth:`withdrawn` or :meth:`sender_keeps`.
+        """
+        self._withdrawing.add(delivery_id)
+
+    def sender_keeps(self, delivery_id: str) -> None:
+        """The withdrawal did not happen (the turn already runs): the reply stays owed."""
+        self._withdrawing.discard(delivery_id)
+        self._in_background(self._settle_if_ended(delivery_id))
+
+    async def withdrawn(self, delivery_id: str) -> None:
+        """The sender took the request back: no reply is owed."""
+        self._withdrawing.discard(delivery_id)
+        await self._outbox.drop(delivery_id, reason=REASON_WITHDRAWN_BY_SENDER)
 
     # ── waiting inline ───────────────────────────────────────────────────────
 
@@ -470,6 +495,8 @@ class ReplyRouter:
         the read there), after a wait ran out, and at boot. Only the record is
         made here; the hand-over runs off this call's path.
         """
+        if delivery_id in self._withdrawing:
+            return  # its sender decides (``withdrawn`` / ``sender_keeps``)
         row = await self._outbox.get(delivery_id)
         if row is None or row.get("state") != AWAITING:
             return

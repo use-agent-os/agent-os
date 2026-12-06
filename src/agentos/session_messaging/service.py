@@ -22,12 +22,21 @@ the turn it starts comes back to the sender, as the result of the same call
 when the sender waits long enough, otherwise as a later turn on the sender's
 session (:mod:`agentos.session_messaging.replies`). An exchange is bounded in
 depth and in size (:class:`Exchange`).
+
+A message can also drive the turn running on the target: ``steer`` joins it,
+``preempt`` stops it and runs next (:mod:`agentos.session_messaging.queue_modes`
+decides whether the sender may; a send that may not becomes a ``followup`` and
+says why). :func:`stop_running_turn` stops a turn without sending anything and
+:func:`withdraw` takes back a message of the sender's own that is still
+queued; both refuse rather than fall back.
 """
 
 from __future__ import annotations
 
+import operator
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -38,11 +47,14 @@ from .envelope import (
     INTER_SESSION_KIND,
     NOTIFY,
     REQUEST,
+    STEER,
     PeerEnvelope,
     ReplyTo,
+    from_provenance,
     new_conversation_id,
 )
 from .errors import (
+    ControlRefusedError,
     ExchangeLimitError,
     QueueFullError,
     ReplyToRequesterError,
@@ -50,7 +62,12 @@ from .errors import (
     SessionNotOpenError,
 )
 from .policy import lifecycle_denial, row_field
-from .replies import ReplyRouter
+from .queue_modes import Control, RunningTurn, decide_cancel, decide_mode, explain
+from .replies import ReplyRouter, delivery_id_of
+
+#: ``cancel_source`` of a turn another session stopped (the runtime's own
+#: name for it: what the turn started is stopped with it).
+STOP_SOURCE = "preempt"
 
 log = structlog.get_logger(__name__)
 
@@ -67,6 +84,8 @@ __all__ = [
     "new_envelope",
     "queue_turn",
     "send",
+    "stop_running_turn",
+    "withdraw",
 ]
 
 
@@ -85,7 +104,11 @@ class SendRuntime(Protocol):
         *,
         idempotency_key: str | None = None,
         authority: Any = None,
-    ) -> TaskHandleLike: ...
+    ) -> TaskHandleLike:
+        """Queue a turn. A runtime that drives turns also takes ``mode``
+        (``steer`` with ``deferred_input``, ``preempt``) and has
+        ``running_turn_for``; one that does not only ever queues follow-ups."""
+        ...
 
 
 class SendSessions(Protocol):
@@ -96,6 +119,10 @@ class SendSessions(Protocol):
     async def inject_message(
         self, session_key: str, message: str, provenance: Any = ...
     ) -> bool: ...
+
+    async def append_message(
+        self, session_key: str, role: str, content: Any, *, provenance: Any = ...
+    ) -> Any: ...
 
 
 class MessageCounter(Protocol):
@@ -157,6 +184,12 @@ class SendResult:
     reply_truncated: bool = False
     #: A ``pending`` reply that only a wait in this same run can still take.
     inline_only: bool = False
+    #: How the message joined the target: ``followup``, ``steer`` or ``preempt``.
+    applied_mode: str = FOLLOWUP
+    #: Why that is not the mode asked for (a ``queue_modes.REASON_*``), in
+    #: code and in words; ``None`` when it is.
+    mode_reason: str | None = None
+    mode_note: str | None = None
 
 
 def new_envelope(
@@ -212,8 +245,13 @@ async def queue_turn(
     envelope: PeerEnvelope,
     authority: Any,
     once: bool = False,
+    deferred_input: Any = None,
 ) -> TaskHandleLike:
     """Queue *message* as a turn on *session_key*, on the sender's authority.
+
+    The envelope's ``delivery_mode`` is how it is queued: a ``steer`` needs
+    *deferred_input* (what writes its user row once a turn takes it), a
+    ``preempt`` stops the running turn first.
 
     The turn carries *envelope* as its provenance. It runs on the target
     session but is clipped to *authority* (the sender's ``ToolAuthority``):
@@ -224,19 +262,20 @@ async def queue_turn(
     same turn. A send made once, with a key made for it, has nothing to be
     deduplicated against and skips that lookup.
     """
+    extra: dict[str, Any] = {}
     if once and envelope.idempotency_key:
-        return await runtime.send(
-            session_key,
-            message,
-            provenance=envelope.to_provenance(),
-            idempotency_key=envelope.idempotency_key,
-            authority=authority,
-        )
-    return await runtime.send(
+        extra["idempotency_key"] = envelope.idempotency_key
+    if envelope.delivery_mode != FOLLOWUP:
+        # Only then: a runtime that queues follow-ups alone knows no ``mode``.
+        extra["mode"] = envelope.delivery_mode
+        if envelope.delivery_mode == STEER:
+            extra["deferred_input"] = deferred_input
+    return await runtime.send(  # type: ignore[call-arg]
         session_key,
         message,
         provenance=envelope.to_provenance(),
         authority=authority,
+        **extra,
     )
 
 
@@ -252,11 +291,22 @@ async def send(
     expect_reply: bool = False,
     wait_seconds: float = 0.0,
     exchange: Exchange | None = None,
+    mode: str = FOLLOWUP,
+    control: Control | None = None,
 ) -> SendResult:
     """Send *message* to the session *session_key*.
 
     With a task runtime the message becomes a queued turn; without one it is
     only written to the target's transcript.
+
+    *mode* asks how it joins a session that is busy: ``followup`` (behind
+    what runs and what is queued), ``steer`` (into the running turn) or
+    ``preempt`` (the running turn is stopped, this runs next). The last two
+    need *control* (``AccessRules.control`` for this sender and target) and
+    standing over the turn that runs; lacking either the message is sent as a
+    ``followup`` and the result says so (``applied_mode``, ``mode_reason``).
+    A steering message has no turn of its own, so it is never a request: no
+    reply is routed back for it.
 
     With *expect_reply* (and an *exchange* that routes replies) the message is
     a request. The call waits up to *wait_seconds* for the target's turn and
@@ -289,9 +339,16 @@ async def send(
             f"This exchange between sessions is {sender.hop} messages deep, the limit"
             f" ({exchange.max_hops}). Finish with your answer instead of sending another message."
         )
+    applied, mode_reason = _applied_mode(runtime, session_key, authority, mode, control)
+    result_mode: dict[str, Any] = {
+        "applied_mode": applied,
+        "mode_reason": mode_reason,
+        "mode_note": explain(mode_reason) or None,
+    }
     replies = exchange.replies
     wants_reply = (
         expect_reply
+        and applied != STEER
         and replies is not None
         and runtime is not None
         and bool(sender.session_key)
@@ -304,6 +361,7 @@ async def send(
         target_session_id=session_id if isinstance(session_id, str) else None,
         source_tool=source_tool,
         message_kind=REQUEST if wants_reply else NOTIFY,
+        delivery_mode=applied,
     )
     if exchange.counter is not None and envelope.conversation_id:
         counted = await exchange.counter.count_peer_message(
@@ -320,8 +378,21 @@ async def send(
         )
         return SendResult(status="delivered", session_key=session_key, queued=queued)
     if not wants_reply or replies is None:
-        handle = await _queue(runtime, session_key, message, envelope, authority)
-        return SendResult(status="queued", session_key=session_key, task_id=handle.task_id)
+        handle = await _queue(
+            runtime,
+            session_key,
+            message,
+            envelope,
+            authority,
+            deferred_input=(
+                _steer_writer(sessions, session_key, message, envelope)
+                if applied == STEER
+                else None
+            ),
+        )
+        return SendResult(
+            status="queued", session_key=session_key, task_id=handle.task_id, **result_mode
+        )
 
     origin_channel = None
     if sender.for_person and not sender.inline_only and sender.session_key and sender.task_id:
@@ -370,13 +441,136 @@ async def send(
                 reply=reply.text,
                 reply_status=reply.status,
                 reply_truncated=reply.truncated,
+                **result_mode,
             )
     return SendResult(
         status="pending",
         session_key=session_key,
         task_id=handle.task_id,
         inline_only=sender.inline_only,
+        **result_mode,
     )
+
+
+def _running_turn(runtime: Any, session_key: str, authority: Any) -> RunningTurn | None:
+    look = getattr(runtime, "running_turn_for", None)
+    return look(session_key, authority) if callable(look) else None
+
+
+def _applied_mode(
+    runtime: Any, session_key: str, authority: Any, mode: str, control: Control | None
+) -> tuple[str, str | None]:
+    if mode == FOLLOWUP:
+        return FOLLOWUP, None
+    return decide_mode(
+        mode,
+        _running_turn(runtime, session_key, authority),
+        control or Control(allowed=False),
+    )
+
+
+def _steer_writer(
+    sessions: SendSessions, session_key: str, message: str, envelope: PeerEnvelope
+) -> Any:
+    """Writes the steering message's user row, with its envelope, when it is taken.
+
+    By the running turn at a checkpoint, or by its own turn when no running
+    turn took it. The row keeps the text as sent; whoever reads it for a
+    model frames it from the envelope.
+    """
+
+    async def _write() -> tuple[str, str | None]:
+        entry = await sessions.append_message(
+            session_key, "user", message, provenance=envelope.to_provenance()
+        )
+        message_id = getattr(entry, "message_id", None)
+        return message, message_id if isinstance(message_id, str) else None
+
+    return _write
+
+
+async def stop_running_turn(
+    *,
+    runtime: Any,
+    session_key: str,
+    authority: Any,
+    control: Control | None,
+    sender: Sender | None = None,
+) -> str:
+    """Stop the turn running on *session_key*; returns its task id.
+
+    Only that turn, with what it started; what is queued behind it stays.
+    Raises :class:`~agentos.session_messaging.errors.ControlRefusedError` when
+    the sender may not, or nothing runs there.
+    """
+    refusal = decide_cancel(
+        _running_turn(runtime, session_key, authority), control or Control(allowed=False)
+    )
+    if refusal is not None:
+        denial = control.denial if control is not None and not control.allowed else None
+        raise ControlRefusedError(
+            f"Cannot stop the turn on '{session_key}': {denial or explain(refusal)}."
+        )
+    by = (sender.session_key if sender is not None else None) or "unknown"
+    stopped = await runtime.preempt(session_key, source=STOP_SOURCE, reason=f"stopped_by:{by}")
+    if not stopped:
+        raise ControlRefusedError(
+            f"Cannot stop the turn on '{session_key}': {explain('no_running_turn')}."
+        )
+    return str(stopped)
+
+
+async def withdraw(
+    *,
+    runtime: Any,
+    session_key: str,
+    task_id: str,
+    sender: Sender | None,
+    exchange: Exchange | None = None,
+    same_session: Callable[[str | None, str | None], bool] = operator.eq,
+) -> str:
+    """Take back the queued message *task_id* the sender itself sent to *session_key*.
+
+    *same_session* compares two session keys (the caller knows their
+    canonical form).
+
+    Returns the runtime's word for what became of it: ``withdrawn``,
+    ``running`` (its turn already started: stop that instead), ``delivered``
+    (a running turn already took it) or ``not_found``. A withdrawn request
+    owes no reply. Raises
+    :class:`~agentos.session_messaging.errors.ControlRefusedError` for a task
+    that is not a message this sender sent there.
+    """
+    own = sender.session_key if sender is not None else None
+    read = getattr(runtime, "task_input_provenance", None)
+    sent = from_provenance(await read(task_id) if callable(read) else None)
+    if (
+        not own
+        or sent is None
+        or not same_session(sent.source_session_key, own)
+        or not same_session(sent.target_session_key, session_key)
+    ):
+        raise ControlRefusedError(
+            f"Task '{task_id}' is not a message this session sent to '{session_key}'; only its"
+            " sender can withdraw it."
+        )
+    replies = exchange.replies if exchange is not None else None
+    delivery_id = delivery_id_of(sent)
+    if replies is not None and delivery_id is not None:
+        replies.sender_withdraws(delivery_id)
+    try:
+        outcome = await runtime.withdraw(task_id, session_key=session_key)
+        status = str(getattr(outcome, "status", outcome))
+    except BaseException:
+        if replies is not None and delivery_id is not None:
+            replies.sender_keeps(delivery_id)
+        raise
+    if replies is not None and delivery_id is not None:
+        if status == "withdrawn":
+            await replies.withdrawn(delivery_id)
+        else:
+            replies.sender_keeps(delivery_id)
+    return status
 
 
 async def _queue(
@@ -385,10 +579,17 @@ async def _queue(
     message: str,
     envelope: PeerEnvelope,
     authority: Any,
+    *,
+    deferred_input: Any = None,
 ) -> TaskHandleLike:
     try:
         return await queue_turn(
-            runtime, session_key, message, envelope=envelope, authority=authority
+            runtime,
+            session_key,
+            message,
+            envelope=envelope,
+            authority=authority,
+            deferred_input=deferred_input,
         )
     except QueueFullError as exc:
         # The runtime's own error for this derives from QueueFullError.

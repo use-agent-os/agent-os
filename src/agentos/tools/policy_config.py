@@ -26,6 +26,7 @@ _TOOL_GROUPS: Mapping[str, frozenset[str]] = {
             "sessions_list",
             "sessions_history",
             "sessions_send",
+            "sessions_cancel",
             "sessions_spawn",
             "session_status",
             "session_rename",

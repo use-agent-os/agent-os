@@ -55,10 +55,12 @@ from agentos.session.terminal_reply import (
 )
 from agentos.session_messaging import envelope as peer_envelope
 from agentos.session_messaging.errors import QueueFullError
+from agentos.session_messaging.queue_modes import RunningTurn
 from agentos.tools.authority import (
     API_REQUESTER,
     AUTHORITY_METADATA_KEY,
     CONSOLE_ROOT,
+    authority_covers,
     authority_from_metadata,
     authority_from_stored_metadata,
     authority_to_metadata,
@@ -193,6 +195,43 @@ def same_standing(turn: RouteEnvelope, sender: RouteEnvelope) -> bool:
         and turn.runtime_state.operator_origin == sender.runtime_state.operator_origin
         and turn.runtime_state.agent_connection == sender.runtime_state.agent_connection
     )
+
+
+def owner_turn(turn: RouteEnvelope) -> bool:
+    """Whether the operator started *turn* themself.
+
+    They typed it on a surface that proved them (an operator origin), or it
+    runs on a console (Web, desktop, CLI) under nobody's ceiling and not over
+    an agent's own connection: the loopback console proves nothing and is
+    still theirs. A session never steers or stops such a turn.
+    """
+    state = turn.runtime_state
+    if state.operator_origin is not None:
+        return True
+    return (
+        turn.source_kind in (SourceKind.WEB, SourceKind.CLI)
+        and not state.agent_connection
+        and authority_from_metadata(turn.metadata) is None
+    )
+
+
+def peer_may_steer(turn: RouteEnvelope, sender: ToolAuthority | None) -> bool:
+    """Whether a message another session sent under *sender* may join *turn*.
+
+    The rule for steering across sessions, where :func:`same_standing` almost
+    never holds (a ceiling names the session that created it): the turn is not
+    the operator's own and can do nothing the sender could not
+    (``authority.authority_covers``).
+    """
+    return not owner_turn(turn) and authority_covers(
+        sender, authority_from_metadata(turn.metadata)
+    )
+
+
+def _peer_steer(task_envelope: RouteEnvelope) -> bool:
+    """Whether the queued message on *task_envelope* is another session's steering message."""
+    sent = peer_envelope.for_framing(task_envelope.input_provenance)
+    return sent is not None and sent.delivery_mode == peer_envelope.STEER
 
 
 def _in_exchange(route: RouteEnvelope, exchange: dict[str, Any] | None) -> RouteEnvelope:
@@ -394,6 +433,14 @@ class _RuntimeTask:
     deferred_input: DeferredUserInput | None = None
     #: The running task that took this queued message (mid-turn steering).
     steered_into: str | None = None
+    #: The wait for a slot of a task that holds its session's turn and has not
+    #: started; ``preempt`` cancels it to have the task step aside.
+    slot_wait: asyncio.Future[None] | None = None
+    step_aside_requested: bool = False
+    #: It holds its session's turn (the execution lock is its own). False
+    #: while it stands aside for a preempting message, so that a task
+    #: cancelled there does not give up a turn another task now holds.
+    holds_turn: bool = False
     queued_at_ms: int = field(default_factory=lambda: _epoch_time_ms())
     #: Set when a running turn's agent picked up the steering source.
     steering_attached: bool = False
@@ -989,6 +1036,18 @@ class TaskRuntime:
             or holder.status in TERMINAL_STATUSES
         ):
             return None
+        if not holder.started:
+            # It holds the session's turn but is still waiting for a slot: a
+            # queued message whose time came, maybe another sender's, and
+            # nothing of it has run. It is not the turn to stop. With a
+            # preempting message waiting it lets that one go first and runs
+            # right after it; with none, nothing is stopped.
+            if self._preempt_is_pending(session_key) and not holder.cancel_requested:
+                holder.step_aside_requested = True
+                waiting = holder.slot_wait
+                if waiting is not None and not waiting.done():
+                    waiting.cancel()
+            return None
         await self.cancel(task_id=holder.task_id, source=source, reason=reason or "preempted")
         stopper = self._turn_children_stopper
         if stopper is not None:
@@ -1035,11 +1094,21 @@ class TaskRuntime:
     def _preempt_is_pending(self, session_key: str) -> bool:
         return bool(self._preempt_pending.get(session_key))
 
-    async def _enter_execution(self, task: _RuntimeTask, lock: asyncio.Lock) -> None:
-        """Wait for the session's turn. Returns holding ``lock``."""
+    async def _enter_execution(
+        self, task: _RuntimeTask, lock: asyncio.Lock, *, holding: bool = False
+    ) -> None:
+        """Wait for the session's turn. Returns holding ``lock``.
+
+        With *holding*, the task already has the turn and gives it to a
+        preempting message that arrived before it started
+        (:meth:`_acquire_slot_in_turn`): it stands aside at the head of the
+        line, where it was.
+        """
         session_key = task.envelope.session_key
-        await lock.acquire()
-        handed = False
+        if not holding:
+            await lock.acquire()
+        handed = holding
+        task.holds_turn = True
         while True:
             if task.task_id in self._preempt_pending.get(session_key, ()):
                 break
@@ -1058,6 +1127,7 @@ class TaskRuntime:
                 waiting.appendleft(entry)
             else:
                 waiting.append(entry)
+            task.holds_turn = False
             self._pass_execution(session_key, lock)
             try:
                 await entry[1]
@@ -1069,6 +1139,7 @@ class TaskRuntime:
                     self._forget_stepped_aside(session_key, entry)
                 raise
             handed = True
+            task.holds_turn = True
         self._clear_preempt_pending(task)
         self._turn_holders[session_key] = task
 
@@ -1077,6 +1148,10 @@ class TaskRuntime:
         session_key = task.envelope.session_key
         if self._turn_holders.get(session_key) is task:
             self._turn_holders.pop(session_key, None)
+        if not task.holds_turn:
+            # Cancelled while it stood aside: the turn is somebody else's.
+            return
+        task.holds_turn = False
         self._pass_execution(session_key, lock)
 
     def _pass_execution(self, session_key: str, lock: asyncio.Lock) -> None:
@@ -1234,8 +1309,19 @@ class TaskRuntime:
         idempotency_key: str | None = None,
         authority: ToolAuthority | None = None,
         origin_task_id: str | None = None,
+        mode: str = "followup",
+        deferred_input: DeferredUserInput | None = None,
     ) -> TaskHandle:
-        """Queue a follow-up turn on *session_key*.
+        """Queue a turn on *session_key*: a follow-up, unless *mode* says otherwise.
+
+        *mode* is ``followup``, ``steer`` (the running turn takes the message
+        at its next checkpoint if it may, :func:`peer_may_steer`; else it
+        waits and runs as its own turn) or ``preempt`` (the running turn is
+        stopped and this one runs next, see :meth:`preempt`). The caller has
+        decided the sender may ask for it
+        (:mod:`agentos.session_messaging.queue_modes`). A ``steer`` send
+        gives *deferred_input*, which writes the message's user row when it
+        is taken or when its own turn starts.
 
         With *idempotency_key*, a task of the session already carrying that
         key (queued, running or recorded in the ledger) is returned instead,
@@ -1260,6 +1346,10 @@ class TaskRuntime:
         belongs to it too, at the same depth (:meth:`_task_exchange`): a
         message sent from the wake counts against that exchange's limits.
         """
+        if mode not in ("followup", STEER_QUEUE_MODE, PREEMPT_QUEUE_MODE):
+            raise ValueError(f"send mode must be followup, steer or preempt (got {mode!r})")
+        if (mode == STEER_QUEUE_MODE) != (deferred_input is not None):
+            raise ValueError("a steer send, and only a steer send, gives deferred_input")
         session_key = canonicalize_session_key(session_key)
         child_route: RouteEnvelope | None = None
         owner_route: RouteEnvelope | None = None
@@ -1284,6 +1374,8 @@ class TaskRuntime:
                 authority=authority,
                 owner_route=owner_route,
                 exchange=exchange,
+                mode=mode,
+                deferred_input=deferred_input,
             )
         async with self._idempotent_send_lock:
             existing = await self._task_with_idempotency_key(session_key, idempotency_key)
@@ -1307,6 +1399,8 @@ class TaskRuntime:
                 authority=authority,
                 owner_route=owner_route,
                 exchange=exchange,
+                mode=mode,
+                deferred_input=deferred_input,
             )
 
     def _note_owner_spawn(self, child: RouteEnvelope) -> None:
@@ -1470,6 +1564,17 @@ class TaskRuntime:
                 "task_runtime.turn_end_listener_failed", task_id=task.task_id, exc_info=True
             )
 
+    async def task_input_provenance(self, task_id: str) -> dict[str, Any] | None:
+        """What the task *task_id* was queued with (its input's provenance), if on record."""
+        live = self._tasks.get(task_id)
+        if live is not None:
+            provenance: Any = live.envelope.input_provenance
+        else:
+            row = await self._storage.get_agent_task(task_id)
+            details = getattr(row, "details", None)
+            provenance = details.get("input_provenance") if isinstance(details, dict) else None
+        return dict(provenance) if isinstance(provenance, dict) else None
+
     async def task_ceiling(self, task_id: str) -> ToolAuthority | None:
         """The authority ceiling the turn *task_id* ran under; ``None`` when it had none.
 
@@ -1529,6 +1634,8 @@ class TaskRuntime:
         authority: ToolAuthority | None = None,
         owner_route: RouteEnvelope | None = None,
         exchange: dict[str, Any] | None = None,
+        mode: str = "followup",
+        deferred_input: DeferredUserInput | None = None,
     ) -> TaskHandle:
         cached = self._last_envelope_by_session.get(session_key)
         if cached is not None:
@@ -1568,7 +1675,8 @@ class TaskRuntime:
             return await self.enqueue(
                 bound,
                 message,
-                mode="followup",
+                mode=mode,
+                deferred_input=deferred_input,
                 stream_event_sink=stream_event_sink,
                 update_envelope_cache=False,
                 idempotency_key=idempotency_key,
@@ -1585,7 +1693,8 @@ class TaskRuntime:
             return await self.enqueue(
                 envelope,
                 message,
-                mode="followup",
+                mode=mode,
+                deferred_input=deferred_input,
                 stream_event_sink=stream_event_sink,
                 # A provenance the caller gave is this one turn's (see below):
                 # cached, the session's next plain send would carry it again,
@@ -1597,7 +1706,8 @@ class TaskRuntime:
             return await self.enqueue(
                 cached,
                 message,
-                mode="followup",
+                mode=mode,
+                deferred_input=deferred_input,
                 stream_event_sink=stream_event_sink,
                 idempotency_key=idempotency_key,
             )
@@ -1610,7 +1720,8 @@ class TaskRuntime:
         return await self.enqueue(
             ephemeral,
             message,
-            mode="followup",
+            mode=mode,
+            deferred_input=deferred_input,
             stream_event_sink=stream_event_sink,
             update_envelope_cache=False,
             idempotency_key=idempotency_key,
@@ -1949,6 +2060,37 @@ class TaskRuntime:
 
     # -- server-side pending inputs and mid-turn steering --------------------
 
+    def running_turn_for(
+        self, session_key: str, sender: ToolAuthority | None
+    ) -> RunningTurn | None:
+        """The turn running on *session_key*, as a sender with ceiling *sender* stands to it.
+
+        ``None`` when nothing runs there: no turn, one that already has its
+        answer, or one that holds the session but has not started (a queued
+        message is withdrawn, not stopped). What
+        :mod:`agentos.session_messaging.queue_modes` decides a ``steer``,
+        ``preempt`` or cancel from another session with.
+        """
+        key = canonicalize_session_key(session_key)
+        holder = self._turn_holders.get(key)
+        if (
+            holder is None
+            or not holder.started
+            or holder.terminal_emitted
+            or holder.turn_settled
+            or holder.cancel_requested
+            or holder.status in TERMINAL_STATUSES
+        ):
+            return None
+        ceiling = authority_from_metadata(holder.envelope.metadata)
+        return RunningTurn(
+            task_id=holder.task_id,
+            steerable=self.accepts_steering(key),
+            owner_turn=owner_turn(holder.envelope),
+            covered=peer_may_steer(holder.envelope, sender),
+            same_standing=ceiling is not None and ceiling == sender,
+        )
+
     def accepts_steering(self, session_key: str) -> bool:
         """True when a ``steer`` send would be taken by the session's running turn."""
         running = self._running_by_session.get(canonicalize_session_key(session_key))
@@ -2070,6 +2212,14 @@ class TaskRuntime:
                 and not task.cancel_requested
                 and not task.terminal_emitted
             ):
+                if _peer_steer(task.envelope):
+                    # Another session's: its own rule, never the operator's
+                    # (the route it is queued on is the target's, not its).
+                    if peer_may_steer(
+                        running.envelope, authority_from_metadata(task.envelope.metadata)
+                    ):
+                        return task
+                    return None
                 if task.envelope.runtime_state.operator_origin is not None or same_standing(
                     running.envelope, task.envelope
                 ):
@@ -2124,8 +2274,11 @@ class TaskRuntime:
             running_task_id=running.task_id,
             session_key=running.envelope.session_key,
         )
+        # Another session's message reaches the model framed, as it would at
+        # the start of a turn of its own (the row keeps the text as sent).
+        peer = peer_envelope.for_framing(candidate.envelope.input_provenance)
         return SteeringMessage(
-            text=text,
+            text=peer_envelope.render_for_model(peer, text) if peer is not None else text,
             message_id=message_id,
             task_id=candidate.task_id,
             no_memory_capture=candidate.no_memory_capture,
@@ -2507,7 +2660,7 @@ class TaskRuntime:
                 # and ``_global_in_flight`` never came back down.
                 heartbeat_task: asyncio.Task[None] | None = None
                 try:
-                    await self._acquire_fair_slot(task)
+                    await self._acquire_slot_in_turn(task, execution_lock)
                     async with write_lock:
                         pass
                     await self._write_deferred_input(task)
@@ -2720,6 +2873,49 @@ class TaskRuntime:
         if self._fair_cond is None:
             self._fair_cond = asyncio.Condition()
         return self._fair_cond
+
+    async def _acquire_slot_in_turn(self, task: _RuntimeTask, lock: asyncio.Lock) -> None:
+        """Take a slot for *task*, which holds its session's turn.
+
+        Until it has one the task has not started. A preempting message that
+        arrives meanwhile goes first (:meth:`preempt`): the wait is cut, the
+        slot given back if it was just claimed, the session's turn handed
+        over, and the task waits for it again at the head of the line, then
+        for a slot again. Returns with a slot, started.
+        """
+        session_key = task.envelope.session_key
+        while True:
+            task.step_aside_requested = False
+            waiting: asyncio.Future[None] = asyncio.ensure_future(self._acquire_fair_slot(task))
+            task.slot_wait = waiting
+            try:
+                await waiting
+                return
+            except asyncio.CancelledError:
+                if not waiting.done():
+                    # This task itself was cancelled: take the wait down with it.
+                    waiting.cancel()
+                    await asyncio.gather(waiting, return_exceptions=True)
+                stepping_aside = (
+                    task.step_aside_requested
+                    and waiting.cancelled()
+                    and not task.started
+                    and not task.cancel_requested
+                )
+                if not stepping_aside:
+                    raise
+            finally:
+                task.slot_wait = None
+            if task.acquired_slot:
+                # Claimed in the instant it was asked to step aside.
+                await self._release_slot(task)
+            if self._turn_holders.get(session_key) is task:
+                self._turn_holders.pop(session_key, None)
+            await self._enter_execution(task, lock, holding=True)
+            if task.cancel_requested:
+                # Cancelled while it stood aside: ``cancel`` found nothing
+                # running to interrupt. End it as a task that never started.
+                raise asyncio.CancelledError
 
     async def _acquire_fair_slot(self, task: _RuntimeTask) -> None:
         """Acquire one concurrency slot with per-agent_id round-robin enrollment.

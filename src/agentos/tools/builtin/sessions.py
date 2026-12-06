@@ -27,6 +27,7 @@ from agentos.session.keys import (
 from agentos.session.naming import normalize_session_name
 from agentos.session_messaging import errors as messaging_errors
 from agentos.session_messaging import policy as messaging_policy
+from agentos.session_messaging import queue_modes as messaging_modes
 from agentos.session_messaging import service as messaging_service
 from agentos.tools import output_schema as output_schema_mod
 from agentos.tools.authority import (
@@ -507,7 +508,15 @@ def _sessions_spawn_concurrency_key(
         "and the reply arrives later as a message from that session (do not poll: end your "
         "turn, or wait with sessions_yield(task_id=...)). With expect_reply=false the message "
         "is only delivered ('queued'). When your own turn was started by another session's "
-        "request, your final answer is that session's reply: do not send it back yourself."
+        "request, your final answer is that session's reply: do not send it back yourself. "
+        "mode says how the message joins a session that is busy: 'followup' (default) waits "
+        "its turn; 'steer' is read by the turn running there at its next step (no reply comes "
+        "back for it); 'preempt' stops the running turn and runs next, keeping what others "
+        "queued. 'steer' and 'preempt' work on sessions you spawned (or as [session_access] "
+        "control allows) and never on a turn the operator started; otherwise the message is "
+        "sent as a followup and the result says why (mode, requested_mode, mode_reason). "
+        "To stop a turn without sending, or take a queued message back, load "
+        "sessions_cancel."
     ),
     params={
         "session_key": {
@@ -535,10 +544,12 @@ def _sessions_spawn_concurrency_key(
         },
         "mode": {
             "type": "string",
-            "enum": ["followup", "steer"],
+            "enum": ["followup", "steer", "preempt"],
             "description": (
-                "ACP coding sessions only: 'followup' (default) queues the message as the "
-                "next turn; 'steer' cancels the running turn first."
+                "'followup' (default): queue behind the running turn. 'steer': hand it to the "
+                "running turn. 'preempt': stop the running turn and run this next. For an ACP "
+                "coding session only 'followup' and 'steer' apply, and 'steer' cancels the "
+                "running turn first."
             ),
         },
     },
@@ -559,13 +570,21 @@ async def sessions_send(
         raise SafeToolError("Message must not be empty")
     if isinstance(wait_seconds, bool) or not (0 <= wait_seconds <= 3600):
         raise SafeToolError("wait_seconds must be between 0 and 3600")
+    requested_mode = mode or messaging_modes.FOLLOWUP
+    if requested_mode not in _SEND_MODES:
+        raise SafeToolError("mode must be one of: followup, steer, preempt")
     ctx = current_tool_context.get()
     await _check_send_authority(ctx, session_key)
     if is_acp_key(session_key):
         from agentos.tools.builtin.acp_spawn import send_to_acp_session
 
+        if requested_mode == messaging_modes.PREEMPT:
+            raise SafeToolError(
+                "mode 'preempt' does not apply to an ACP coding session; use 'steer', which "
+                "cancels its running turn first"
+            )
         # send_to_acp_session refuses a context that may not drive a harness.
-        return await send_to_acp_session(session_key, message, mode=mode or "followup")
+        return await send_to_acp_session(session_key, message, mode=requested_mode)
 
     try:
         mgr = _get_session_manager()
@@ -573,6 +592,11 @@ async def sessions_send(
             runtime = _get_task_runtime()
         except ToolError:
             runtime = None
+        control = (
+            await _control(ctx, mgr, session_key)
+            if requested_mode != messaging_modes.FOLLOWUP
+            else None
+        )
         result = await messaging_service.send(
             sessions=mgr,
             runtime=runtime,
@@ -584,7 +608,10 @@ async def sessions_send(
             expect_reply=bool(expect_reply),
             wait_seconds=float(wait_seconds),
             exchange=_peer_exchange(),
+            mode=requested_mode,
+            control=control,
         )
+        how = _mode_fields(result, requested_mode, control)
         if result.status == "replied":
             replied: dict[str, Any] = {
                 "status": "replied",
@@ -592,6 +619,7 @@ async def sessions_send(
                 "task_id": result.task_id,
                 "reply_status": result.reply_status,
                 "reply": result.reply,
+                **how,
             }
             if result.reply_truncated:
                 replied["truncated"] = True
@@ -603,6 +631,7 @@ async def sessions_send(
                     "session_key": result.session_key,
                     "task_id": result.task_id,
                     "note": _PENDING_INLINE_ONLY if result.inline_only else _PENDING_NOTE,
+                    **how,
                 }
             )
         if result.status == "queued":
@@ -611,6 +640,7 @@ async def sessions_send(
                     "status": "queued",
                     "session_key": result.session_key,
                     "task_id": result.task_id,
+                    **how,
                 }
             )
         return json.dumps(
@@ -624,6 +654,116 @@ async def sessions_send(
         raise
     except (ImportError, AttributeError, NotImplementedError) as exc:
         raise _manager_unavailable(exc) from exc
+
+
+_SEND_MODES = (messaging_modes.FOLLOWUP, messaging_modes.STEER, messaging_modes.PREEMPT)
+
+
+async def _control(ctx: ToolContext | None, mgr: Any, session_key: str) -> messaging_modes.Control:
+    """What ``[session_access] control`` says of the calling turn driving *session_key*."""
+    return await _access_rules(_session_access(), _subagent_policy_resolver).control(
+        mgr, caller_of(ctx), session_key
+    )
+
+
+def _mode_fields(
+    result: messaging_service.SendResult,
+    requested: str,
+    control: messaging_modes.Control | None,
+) -> dict[str, Any]:
+    """How the message joined the target, for a send that asked for more than a followup."""
+    if requested == messaging_modes.FOLLOWUP:
+        return {}
+    fields: dict[str, Any] = {"mode": result.applied_mode}
+    if result.applied_mode != requested:
+        fields["requested_mode"] = requested
+        fields["mode_reason"] = result.mode_reason
+        denial = control.denial if control is not None and not control.allowed else None
+        fields["mode_note"] = (
+            f"Sent as a followup instead of {requested}: {denial or result.mode_note}."
+        )
+    elif requested == messaging_modes.STEER:
+        fields["mode_note"] = (
+            "The running turn reads the message at its next step. A steering message gets no "
+            "reply of its own."
+        )
+    return fields
+
+
+@tool(
+    name="sessions_cancel",
+    description=(
+        "Stop work on another session. Without task_id: stop the turn running there now "
+        "(only that turn and what it started; messages queued behind it stay). With task_id "
+        "(from a sessions_send result): take back that message of yours while it is still "
+        "queued. Works on sessions you spawned (or as [session_access] control allows), never "
+        "on a turn the operator started. The session stays open; to end a subagent for good "
+        "use subagents kill."
+    ),
+    params={
+        "session_key": {"type": "string", "description": "The session to stop work on"},
+        "task_id": {
+            "type": "string",
+            "description": "A queued message you sent there (its task_id), to withdraw it",
+        },
+    },
+    required=["session_key"],
+    # One tool_search away: sessions_send names it, and it is rarely needed.
+    defer_loading=True,
+)
+async def sessions_cancel(session_key: str, task_id: str | None = None) -> str:
+    ctx = current_tool_context.get()
+    await _check_send_authority(ctx, session_key)
+    if is_acp_key(session_key):
+        raise SafeToolError(
+            "An ACP coding session is stopped with the acp tool (action 'cancel'), not here"
+        )
+    try:
+        mgr = _get_session_manager()
+        runtime = _get_task_runtime()
+        key = canonicalize_session_key(session_key)
+        sender = sender_of(ctx)
+        if task_id:
+            status = await messaging_service.withdraw(
+                runtime=runtime,
+                session_key=key,
+                task_id=task_id,
+                sender=sender,
+                exchange=_peer_exchange(),
+                same_session=_same_session,
+            )
+            return json.dumps(
+                {
+                    "status": status,
+                    "session_key": session_key,
+                    "task_id": task_id,
+                    "note": _WITHDRAW_NOTES.get(status, ""),
+                }
+            )
+        stopped = await messaging_service.stop_running_turn(
+            runtime=runtime,
+            session_key=key,
+            authority=authority_from_context(ctx),
+            control=await _control(ctx, mgr, session_key),
+            sender=sender,
+        )
+        return json.dumps({"status": "stopped", "session_key": session_key, "task_id": stopped})
+    except messaging_errors.SessionMessagingError as exc:
+        raise SafeToolError(str(exc)) from exc
+    except (ImportError, AttributeError, NotImplementedError) as exc:
+        raise _manager_unavailable(exc) from exc
+
+
+def _same_session(first: str | None, second: str | None) -> bool:
+    return bool(first) and canonicalize_session_key(first) == canonicalize_session_key(second)
+
+
+_WITHDRAW_NOTES = {
+    "withdrawn": "The message was taken back before its turn started; no reply will come.",
+    "running": "Its turn already started. To stop it, call sessions_cancel without task_id.",
+    "delivered": "The running turn already read it (steer); it cannot be taken back.",
+    "not_found": "No queued message with that task_id: it already ran, or never existed.",
+}
 
 
 _PENDING_NOTE = (

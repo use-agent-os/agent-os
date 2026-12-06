@@ -1891,6 +1891,9 @@ def _child_runtime_fields(row: Any) -> dict[str, Any]:
 _PARENT_STEER_CANCEL_SOURCES = frozenset({"acp_steer"})
 #: Cancel sources that are the parent agent stopping its own child.
 _AGENT_STOP_CANCEL_SOURCES = frozenset({"agent_tool_kill", "acp_tool_cancel", "acp_tool_close"})
+#: Cancel source of a turn another session stopped (``sessions_cancel``, a
+#: message sent with ``mode="preempt"``): ``TaskRuntime.preempt``.
+_SESSION_STOP_CANCEL_SOURCES = frozenset({"preempt"})
 #: Cancel source of a child stopped because the user aborted its parent
 #: (``gateway.run_abort.PARENT_ABORT_SOURCE``), or because its parent's session
 #: was killed (``SessionManager.kill_session``): the parent was stopped too, so
@@ -1915,7 +1918,10 @@ def _stop_fields(row: Any, *, status: Any, cancel_source: str | None) -> dict[st
 
     ``stopped_by`` is ``"user"`` for the card or bar Stop (``acp.cancel``),
     ``acp close``, the child chat's Stop; ``"agent"`` when the parent stopped
-    its own child (``subagents kill``). ``terminal_message`` is for the parent
+    its own child (``subagents kill``); ``"session"`` when a session stopped
+    the turn through session messaging (``sessions_cancel``, a preempting
+    message), which is not the user's doing and, unlike the parent's own kill,
+    is news to the parent. ``terminal_message`` is for the parent
     model (live testing showed a parent reading the generic "The task was
     cancelled before it finished." and rerunning the same job after the user
     stopped it); ``user_message`` is for the UI. A parent's steer replaces
@@ -1949,6 +1955,16 @@ def _stop_fields(row: Any, *, status: Any, cancel_source: str | None) -> dict[st
                 "only if the user asks."
             ),
             "user_message": f"Stopped by the agent{when}.",
+        }
+    if cancel_source in _SESSION_STOP_CANCEL_SOURCES:
+        return {
+            "stopped_by": "session",
+            "terminal_message": (
+                f"Another session stopped this {name} run{when} (sessions_cancel, or a "
+                "message sent with mode='preempt'). It did not finish; start it again only "
+                "if the task still needs it."
+            ),
+            "user_message": f"Stopped by another session{when}.",
         }
     key = _session_key(row)
     return {
@@ -2182,16 +2198,21 @@ def answer_to_input(rows: Any, is_input: Any) -> str | None:
     it and the session's next input row, as :func:`read_child_answer` reads a
     final answer. ``""`` when the turn said nothing; ``None`` when the input
     row is not among *rows* (compacted away, or further back than was read):
-    the caller must not take another turn's text for it.
+    the caller must not take another turn's text for it. A message steered
+    into the turn while it ran (its user row lies inside the turn, and the
+    turn's assistant row marks it) is part of the turn, not the next input.
     """
     listed = list(rows or [])
     start = next((i for i, row in enumerate(listed) if is_input(row)), None)
     if start is None:
         return None
     turn: list[Any] = []
-    for row in listed[start + 1 :]:
+    for index in range(start + 1, len(listed)):
+        row = listed[index]
         if _row_value(row, "role") == "user":
-            break
+            if not _steered_into_its_turn(listed, index):
+                break
+            continue
         turn.append(row)
     for row in reversed(turn):
         if _row_value(row, "role") != "assistant":
@@ -2200,6 +2221,31 @@ def answer_to_input(rows: Any, is_input: Any) -> str | None:
         if text:
             return _final_answer_text(row, text) or text
     return ""
+
+
+def _steered_into_its_turn(rows: list[Any], index: int) -> bool:
+    """Whether the user row at *index* was taken by a running turn (mid-turn steering).
+
+    Such a row is written when the turn takes it, before the turn's assistant
+    row, whose display segments carry a steer marker naming it
+    (:func:`agentos.engine.steering.steer_segment`). So: the first row that is
+    not a user row after it is an assistant row with a marker for this row,
+    or with a marker that names none.
+    """
+    from agentos.engine.steering import is_steer_segment
+
+    following = next(
+        (row for row in rows[index + 1 :] if _row_value(row, "role") != "user"), None
+    )
+    if following is None or _row_value(following, "role") != "assistant":
+        return False
+    segments = _row_value(following, "tool_calls")
+    if not isinstance(segments, list):
+        return False
+    marked = [segment.get("message_id") for segment in segments if is_steer_segment(segment)]
+    if not marked:
+        return False
+    return _row_value(rows[index], "message_id") in marked or any(not name for name in marked)
 
 
 #: A text run shorter than this ("Done.") is never the answer on its own.

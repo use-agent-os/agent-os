@@ -473,6 +473,61 @@ def narrow_authority(first: ToolAuthority, second: ToolAuthority | None) -> Tool
     )
 
 
+#: How :func:`authority_covers` reads each field of a ceiling. Every field of
+#: ``ToolAuthority`` is in exactly one set (a test holds that).
+#: A bound: what the work may do. Compared.
+BOUND_FIELDS = frozenset(
+    {
+        "allowed_tools",
+        "denied_tools",
+        "elevated",
+        "restricted",
+        "sandboxed",
+        "workspace_lockdown",
+        "write_deny_globs",
+        "browser_origin",
+    }
+)
+#: Who created the ceiling. Two sessions never share these; not compared.
+IDENTITY_FIELDS = frozenset({"caller_kind", "agent_id", "session_key"})
+#: A token the gateway issued: a root of yours, a scheduled job's run or
+#: harness grant, a browser chat's unlock. It gives the work something its
+#: bounds do not show, so a turn holding one is covered only by a sender
+#: holding the same one.
+CLAIM_FIELDS = frozenset({"root_token", "acp_run_grant", "job_run", "unlock", "unlock_elevated"})
+
+
+def authority_covers(sender: ToolAuthority | None, running: ToolAuthority | None) -> bool:
+    """Whether text from *sender* may be read under *running*'s authority.
+
+    A steering message joins a running turn and is acted on with that turn's
+    authority, whoever wrote it. That is safe only when the turn can do
+    nothing its sender could not: narrowing the turn's ceiling by the
+    sender's changes none of its bounds (:data:`BOUND_FIELDS`), and every
+    claim the turn holds (:data:`CLAIM_FIELDS`) the sender holds too. Who
+    created either ceiling does not matter.
+
+    A turn with no ceiling has the authority of whoever started it directly
+    (you, a channel, a job): never covered. A sender with no ceiling is
+    bounded by nothing, so it covers any turn that has one and holds no
+    claim.
+
+    This is the rule for a message from *another session*. Messages of one
+    sender merged or steered into its own turn keep the stricter equality of
+    ``task_runtime.same_standing``.
+    """
+    if running is None:
+        return False
+    for name in CLAIM_FIELDS:
+        held = getattr(running, name)
+        if held is not None and (sender is None or getattr(sender, name) != held):
+            return False
+    if sender is None:
+        return True
+    narrowed = narrow_authority(running, sender)
+    return all(getattr(narrowed, name) == getattr(running, name) for name in BOUND_FIELDS)
+
+
 #: A chain you started yourself (:func:`operator_root`): at the console (Web, desktop or
 #: CLI), or in your own direct message.
 CONSOLE_ROOT = "console"
@@ -951,8 +1006,12 @@ __all__ = [
     "CONSOLE_ROOT",
     "OWNER_DM_ROOT",
     "OWNER_DM_REQUESTER",
+    "BOUND_FIELDS",
+    "CLAIM_FIELDS",
+    "IDENTITY_FIELDS",
     "apply_authority_ceiling",
     "approval_reaches_owner",
+    "authority_covers",
     "authority_from_context",
     "authority_from_stored_metadata",
     "authority_from_metadata",
