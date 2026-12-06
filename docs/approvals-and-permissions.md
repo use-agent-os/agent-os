@@ -649,7 +649,10 @@ by its own, and one bound to no chat is refused
 (`approvals.agent_session_required`). Its `warning` and `reason`, which the
 card would show as the gateway's own warning, are dropped, and the queue's
 auto-approve setting never answers its request (auto-deny still denies it):
-you answer it yourself. A gate also
+you answer it yourself. A request that names a signing or repository command
+waits for you too, whoever sent it. Such a row is allowed once or denied only:
+"always allow", "allow and switch mode" and "allow and unlock this chat" are
+not offered for it, and an answer that asks for them does none of them. A gate also
 checks its row carries the flag it set: a command that signs needs a row asked
 for as a signing command, a repository's setup command one asked for as the
 repository's. Switching a chat to Bypass approves neither of those, nor a row

@@ -6,7 +6,11 @@ from collections.abc import Awaitable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from agentos.application.approval_events import approval_display_item, approval_terms
+from agentos.application.approval_events import (
+    approval_display_item,
+    approval_once_only,
+    approval_terms,
+)
 from agentos.application.approval_queue import ApprovalAnswerConflictError, get_approval_queue
 from agentos.application.approval_rpc import (
     approval_forget_rpc_payload,
@@ -241,6 +245,10 @@ def _prompt_chat(params: dict | None, ctx: RpcContext) -> str | None:
     if entry.namespace != "exec":
         # A plugin's prompt: its params are the plugin's own, and name no chat
         # a turn raised it in.
+        return None
+    if approval_once_only(entry.namespace, entry.params):
+        # Allowed once and nothing more (a row a program asked for over RPC,
+        # a repository's command): the answer changes no chat's lock either.
         return None
     session_key = entry.params.get("sessionKey") if isinstance(entry.params, dict) else None
     if not isinstance(session_key, str) or not session_key or is_child_session_key(session_key):

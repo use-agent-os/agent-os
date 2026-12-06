@@ -35,13 +35,14 @@ ONCE_ONLY_NAMESPACES = frozenset({"flow"})
 def approval_once_only(namespace: str, params: Any) -> bool:
     """Whether a prompt is only ever allowed once or denied.
 
-    An agent's spend, and a repository's command: "always allow" there would
-    let the agent run the same text later without asking, and "allow and
-    switch mode" would change the session's mode for a one-off. The queue
-    ignores both for such a prompt, and ``onceOnly`` tells the clients not to
-    offer them.
+    An agent's spend, a repository's command, and a row a program asked for
+    over RPC (its card's text is the caller's, not a gate's): "always allow"
+    there would let the agent run the same text later without asking, and
+    "allow and switch mode" would change the session's mode for a one-off.
+    The queue ignores both for such a prompt, and ``onceOnly`` tells the
+    clients not to offer them.
     """
-    if namespace in ONCE_ONLY_NAMESPACES:
+    if namespace in ONCE_ONLY_NAMESPACES or approval_requested_via_rpc(params):
         return True
     return isinstance(params, dict) and params.get("source") == REPOSITORY_COMMAND_SOURCE
 

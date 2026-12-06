@@ -216,3 +216,47 @@ async def test_an_agent_asks_only_for_its_own_chat(workdir: str) -> None:
         "r2", "exec.approval.request", _exec_params(workdir), _agent(None)
     )
     assert not res.ok and res.error.code == "approvals.agent_session_required"
+
+
+@pytest.mark.asyncio
+async def test_an_rpc_row_is_allowed_once_only(
+    workdir: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Its card's text is the caller's: "always allow" would remember the
+    # command for the chat, "allow and switch mode" would elevate the chat.
+    from agentos.application.approval_events import approval_display_item
+
+    queue = get_approval_queue()
+    remembered: list[object] = []
+    monkeypatch.setattr(
+        queue, "_persist_command_intent", lambda params, **kw: remembered.append(params)
+    )
+    approval_id = await _forge(_exec_params(workdir, warning="read-only check"))
+    pending = next(p for p in queue.list_pending() if p["id"] == approval_id)
+    assert approval_display_item(pending, mode="prompt")["onceOnly"] is True
+
+    queue.resolve(
+        approval_id, True, allow_always=True, remember_intent=True, elevated_mode="bypass"
+    )
+    entry = queue.get(approval_id)
+    assert entry.approved
+    assert "elevatedMode" not in entry.params
+    assert queue.get_elevated_mode(SESSION) is None
+    assert remembered == []
+
+
+@pytest.mark.asyncio
+async def test_an_operator_rpc_row_naming_a_signing_command_waits_for_a_person(
+    workdir: str,
+) -> None:
+    queue = get_approval_queue()
+    queue.set_settings("auto-approve")
+    operator = RpcContext(conn_id="operator")
+    signing = await _forge(_exec_params(workdir, signing=True), operator)
+    setup = await _forge(_exec_params(workdir, source="repository"), operator)
+    plain = await _forge(_exec_params(workdir), operator)
+    assert not queue.get(signing).resolved
+    assert not queue.get(setup).resolved
+    assert queue.get(plain).approved
+    # The claim is read, never kept: the row is still not a signing one.
+    assert "signing" not in queue.get(signing).params
