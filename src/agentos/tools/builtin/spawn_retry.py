@@ -282,6 +282,9 @@ async def _release_rows(mgr: Any, plan: RetryPlan) -> None:
             log.warning("subagent.retry.release_failed", previous=plan.previous_key, exc_info=True)
         if left is not None:
             await _stop_attempt(mgr, left, event="subagent.retry.stopped_released")
+            # Closed as a replaced attempt is: a message would otherwise start it
+            # again next to the previous attempt, in a harness's worktree.
+            await _close_attempt(mgr, left, plan.runtime)
     finally:
         # Its harness may run in the worktree again (a retry suspended it).
         _resume_attempt(plan)
@@ -374,17 +377,17 @@ async def _stop_attempt(mgr: Any, session_key: str, *, event: str) -> None:
 SUPERSEDED_CLOSE_REASON = "superseded_by_retry"
 
 
-async def _close_attempt(mgr: Any, plan: RetryPlan) -> None:
-    """Close the replaced attempt's session: it takes no further message.
+async def _close_attempt(mgr: Any, key: str, runtime: str) -> None:
+    """Close the attempt session *key* a retry replaced, or a failed retry left.
 
-    A message to it (a peer's ``sessions_send``) would otherwise start a turn
-    there again, for a harness in the worktree the retry now works in. A
-    harness session is closed by the harness manager (process, ``origin.closed``,
-    ``lifecycle``), any other through the session manager.
+    It takes no further message: one (a peer's ``sessions_send``) would
+    otherwise start a turn there again, for a harness in the worktree the
+    current attempt works in. A harness session is closed by the harness
+    manager (process, ``origin.closed``, ``lifecycle``), any other through the
+    session manager.
     """
-    key = plan.previous_key
     try:
-        if plan.runtime == "acp" or is_acp_key(key):
+        if runtime == "acp" or is_acp_key(key):
             from agentos.acp.manager import get_acp_manager
 
             manager = get_acp_manager()
@@ -446,4 +449,4 @@ async def finish_retry(mgr: Any, plan: RetryPlan, new_session_key: str) -> None:
     except Exception:  # noqa: BLE001 - the in-process mark still fences it
         log.warning("subagent.retry.mark_failed", previous=plan.previous_key, exc_info=True)
     await _stop_attempt(mgr, plan.previous_key, event="subagent.retry.stopped_previous")
-    await _close_attempt(mgr, plan)
+    await _close_attempt(mgr, plan.previous_key, plan.runtime)

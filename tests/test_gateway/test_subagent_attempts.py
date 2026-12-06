@@ -33,6 +33,7 @@ from agentos.session import attempts
 from agentos.session.manager import SessionManager
 from agentos.session.models import AgentTaskStatus
 from agentos.session.storage import SessionStorage
+from agentos.session_messaging.errors import SessionNotOpenError
 from agentos.tools.builtin import sessions as sessions_tool
 from agentos.tools.types import ToolError, TurnRequester, current_tool_context
 
@@ -335,6 +336,10 @@ async def test_a_retry_that_fails_after_its_child_started_leaves_one_live_attemp
     # The child the failed retry started is fenced and stopped; the first is current.
     left = (await rig.manager.get_session(left_key)).origin
     assert attempts.stale_attempt(left, None)
+    # ...and closed: no message starts it again next to the first.
+    assert not await rig.manager.is_open(left_key)
+    with pytest.raises(SessionNotOpenError):
+        await _message(rig, left_key)
     assert not attempts.stale_attempt((await rig.manager.get_session(first_key)).origin, None)
     assert await rig.manager.is_open(first_key)
     await _until(lambda: any(e.child_session_key == left_key for e in rig.reported), "its end")
