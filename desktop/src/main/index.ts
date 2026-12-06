@@ -279,10 +279,10 @@ function mirrorSettingsToOs(
       applyUiScale(next.appearance.uiScale)
     }
     // Run mode changed: external stops the gateway the app spawned instead of
-    // leaving it behind; managed starts (or adopts) the local one. See
-    // GatewaySupervisor.modeChanged.
-    if (last && next.gateway.mode !== last.gateway.mode) {
-      void gateway.modeChanged(last.gateway.mode, next.gateway.mode)
+    // leaving it behind; managed starts (or adopts) the local one. A new
+    // external endpoint or token reconnects. See GatewaySupervisor.settingsChanged.
+    if (last && last.gateway !== next.gateway) {
+      void gateway.settingsChanged(last.gateway, next.gateway)
     }
     // Every write: the menu shows the gateway mode and endpoint, not just the toggle.
     menuBar.sync(next)

@@ -347,6 +347,22 @@ describe('GatewaySupervisor.stop escalation', () => {
     }
   })
 
+  it('ignores the exit of a child it gave up on after the gateway was replaced', async () => {
+    const { sup, child } = await startedWithChild(() => {})
+    vi.useFakeTimers()
+    try {
+      const stopping = sup.stop()
+      await vi.advanceTimersByTimeAsync(STOP_DRAIN_MS + STOP_FORCE_MS)
+      await stopping
+    } finally {
+      vi.useRealTimers()
+    }
+    // Another gateway answers now (started from a terminal, adopted).
+    expect(await sup.adopt()).toMatchObject({ state: 'running' })
+    child.emit('exit', null, 'SIGKILL')
+    expect(sup.current()).toMatchObject({ state: 'running', error: null })
+  })
+
   it('stops the managed child when the run mode turns external, then probes the endpoint', async () => {
     const signals: string[] = []
     let exit: (() => void) | null = null
@@ -414,6 +430,67 @@ describe('GatewaySupervisor.stop escalation', () => {
     await sup.adopt()
     await sup.modeChanged('managed', 'external')
     expect(sup.current()).toMatchObject({ state: 'running', pid: null })
+  })
+
+  it('switches an adopted gateway to a different external endpoint', async () => {
+    let cfg: GatewaySettings = { ...external, mode: 'managed' }
+    const sup = new GatewaySupervisor(() => cfg, { probe: async () => true, locate: () => null })
+    await sup.adopt()
+    expect(sup.current()).toMatchObject({ url: 'http://127.0.0.1:18791' })
+    cfg = { ...external, scheme: 'https', host: 'gw.example.com', port: 443 }
+    await sup.modeChanged('managed', 'external')
+    expect(sup.current()).toMatchObject({ state: 'running', url: 'https://gw.example.com:443' })
+  })
+
+  it('does not let a superseded external probe write over the gateway that replaced it', async () => {
+    let cfg: GatewaySettings = { ...external, host: 'gw.example.com' }
+    let answerRemote: ((ok: boolean) => void) | null = null
+    const probe = vi.fn((url: string) =>
+      url.includes('gw.example.com')
+        ? new Promise<boolean>((resolve) => {
+            answerRemote = resolve
+          })
+        : Promise.resolve(true),
+    )
+    const sup = new GatewaySupervisor(() => cfg, { probe, locate: () => null })
+    const first = sup.start()
+    await vi.waitFor(() => expect(answerRemote).not.toBeNull())
+
+    // Saved as managed while the external probe still waits: the local one is adopted.
+    cfg = { ...external, mode: 'managed' }
+    await sup.modeChanged('external', 'managed')
+    expect(sup.current()).toMatchObject({ state: 'running', url: 'http://127.0.0.1:18791' })
+
+    answerRemote!(false)
+    await first
+    expect(sup.current()).toMatchObject({ state: 'running', url: 'http://127.0.0.1:18791' })
+    expect(sup.current().error).toBeNull()
+  })
+
+  it('reconnects when the external endpoint or token is saved, and leaves managed alone', async () => {
+    const probe = vi.fn(async () => true)
+    let cfg: GatewaySettings = { ...external }
+    const sup = new GatewaySupervisor(() => cfg, { probe, locate: () => null })
+    await sup.start()
+    probe.mockClear()
+
+    cfg = { ...external, host: 'gw.example.com' }
+    await sup.settingsChanged(external, cfg)
+    expect(sup.current()).toMatchObject({ state: 'running', url: 'http://gw.example.com:18791' })
+
+    const withToken = { ...cfg, token: 'new-token' }
+    await sup.settingsChanged(cfg, withToken)
+    cfg = withToken
+    expect(probe).toHaveBeenCalledTimes(2)
+
+    // Nothing that matters changed: no reconnect.
+    await sup.settingsChanged(cfg, { ...cfg })
+    expect(probe).toHaveBeenCalledTimes(2)
+
+    // A managed gateway is restarted from the pane, not behind the user's back.
+    const managed: GatewaySettings = { ...external, mode: 'managed' }
+    await sup.settingsChanged(managed, { ...managed, port: 18800 })
+    expect(probe).toHaveBeenCalledTimes(2)
   })
 
   it('sends nothing more once the gateway exits on the first SIGTERM', async () => {

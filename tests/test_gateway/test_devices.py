@@ -1006,10 +1006,15 @@ def test_five_wrong_codes_void_the_live_one_whoever_typed_them() -> None:
 class _FakeVault:
     def __init__(self, vault: _Vault) -> None:
         self._vault = vault
+        self.operator_locked = False
 
     def verify_password(self, password: str) -> None:
         if password != "hunter2":
             raise ValueError("wrong password")
+
+    def unlock(self, password: str) -> None:
+        self.verify_password(password)
+        self._vault.unlocked = True
 
     def ledger_seal_key(self) -> bytes | None:
         return self._vault()
@@ -1122,6 +1127,38 @@ async def test_a_code_is_not_minted_while_the_vault_is_locked(host: Any) -> None
             await _connect(app, {"operatorSecret": "spawn-secret"})
             refused = await _call(app, "devices.pair.mint", {})
             assert refused["error"]["code"] == "devices.vault_locked"
+
+
+async def test_the_password_asked_for_a_code_opens_a_vault_not_open_yet(host: Any) -> None:
+    """After a restart the vault is shut until first use: pairing is a use, not a refusal."""
+
+    _registry_, _key, _device, vault = host
+    vault.unlocked = False
+    async with _gateway() as (addr, _app):
+        async with websockets.connect(f"ws://{addr}/ws") as cli:
+            await _connect(cli, {"operatorSecret": "file-secret"})
+            minted = await _call(cli, "devices.pair.mint", {"password": "hunter2"})
+            assert minted["ok"] is True, minted
+            assert vault.unlocked is True
+
+
+async def test_a_vault_the_owner_locked_stays_locked_for_a_code(
+    host: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentos.gateway import rpc_devices
+
+    _registry_, _key, _device, vault = host
+    vault.unlocked = False
+    fake = _FakeVault(vault)
+    fake.operator_locked = True
+    monkeypatch.setattr(rpc_devices, "_vault", lambda: fake)
+    async with _gateway() as (addr, _app):
+        async with websockets.connect(f"ws://{addr}/ws") as cli:
+            await _connect(cli, {"operatorSecret": "file-secret"})
+            refused = await _call(cli, "devices.pair.mint", {"password": "hunter2"})
+            assert refused["error"]["code"] == "devices.vault_locked"
+            assert "agentos wallet unlock" in refused["error"]["message"]
+            assert vault.unlocked is False
 
 
 async def test_a_device_can_be_paired_before_devices_are_required(host: Any) -> None:
