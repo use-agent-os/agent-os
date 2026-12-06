@@ -224,14 +224,17 @@ export interface DesktopApi {
      */
     signRequest(request: DeviceSignRequest): Promise<DeviceSignResult>
     /**
-     * Record that `gatewayId`, reached at `url`, paired this key (after
-     * `devices.enroll.complete`).
+     * Record that `gatewayId`, reached at `url`, paired the key whose public
+     * half is `publicKey` (after `devices.enroll.complete`): this Mac's key,
+     * or the new one `renew` handed out, which then takes its place on disk,
+     * and every pairing made with the old key goes with it.
      */
-    remember(gatewayId: string, epoch: number, url: string): Promise<boolean>
+    remember(gatewayId: string, epoch: number, url: string, publicKey: string): Promise<boolean>
     /**
-     * Replace this Mac's key with a new one, for a key a gateway revoked (a
-     * revoked key is never paired again). Every pairing made with the old
-     * key goes with it. Resolves to the new public half, or null.
+     * A new key for this Mac, for a key a gateway revoked (a revoked key is
+     * never paired again). It is kept in the main process's memory and
+     * nothing is replaced until `remember` names it. Resolves to the new
+     * public half, or null.
      */
     renew(): Promise<DeviceInfo | null>
     /** Drop a pairing the gateway no longer knows. */

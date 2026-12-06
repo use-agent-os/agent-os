@@ -394,11 +394,18 @@ can be paired again, and a revoked key is never paired again: the machine
 makes a new one with `agentos devices enroll --new-key --code …`. The CLI
 replaces its key file only once the gateway has paired the new key, so a
 wrong or expired code costs nothing; after that, every other gateway that
-paired the old key has to pair the machine again. The desktop app makes its
-new key before it tries the code again, and only when the gateway answered
-`devices.key_revoked`: if that second try fails, the old key and its other
-pairings are already gone. The app's window can also ask for a new key or
-forget a pairing at any time, which costs availability and nothing else.
+paired the old key has to pair the machine again. The desktop app does the
+same, and only when the gateway answered `devices.key_revoked`: the new key
+is made in the main process's memory, the code is tried once more with it,
+and it is written in the old key's place only once the gateway has paired
+it. If that second try fails (an expired code, the network, a refusal), the
+key file and its other pairings are exactly as they were. If the app quits
+after the gateway paired the new key and before it was written, the new key
+is lost: the gateway lists a device nothing can be (revoke it there), the
+old key is still refused as revoked, and the Mac is paired again with a new
+code. The app's window can also forget a pairing at any time, which costs
+availability and nothing else; asking for a new key by itself changes
+nothing on disk.
 
 The desktop app does both ends without a terminal:
 

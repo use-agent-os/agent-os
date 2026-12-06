@@ -151,17 +151,78 @@ describe('DeviceKeyStore', () => {
     expect(hostOf('wss://[::1]:18789/ws')).toBe('[::1]')
   })
 
-  it('replaces a revoked key with a new one, and drops what the old one paired', () => {
+  it('makes a new key without writing it, and keeps the old one until a gateway pairs the new', () => {
     const file = tmpFile()
     const store = new DeviceKeyStore(file, fakeStorage())
     const old = store.info()!
     store.remember('gw-1', 2, PAIRED_AT)
+    const before = readFileSync(file)
+
     const fresh = store.renew()!
     expect(fresh.deviceId).not.toBe(old.deviceId)
+    // Nothing on disk changed, and this Mac is still the old key everywhere.
+    expect(readFileSync(file).equals(before)).toBe(true)
+    expect(store.info()).toEqual(old)
+    expect(store.standing('gw-1', PAIRED_AT)).toBe('paired')
+    expect(store.signConnect('gw-1', 'nonce', PAIRED_AT)?.deviceId).toBe(old.deviceId)
+    // A key that is neither the stored one nor the new one pairs nothing.
+    expect(store.remember('gw-2', 1, 'wss://other.example/ws', 'someone-elses')).toBe(false)
+    expect(store.remember('gw-2', 1, 'wss://other.example/ws', 7)).toBe(false)
+    expect(readFileSync(file).equals(before)).toBe(true)
+    // The app closed before any gateway paired the new key: it is gone.
+    const relaunched = new DeviceKeyStore(file, fakeStorage())
+    expect(relaunched.info()).toEqual(old)
+    expect(relaunched.remember('gw-2', 1, 'wss://other.example/ws', fresh.publicKey)).toBe(false)
+    expect(readFileSync(file).equals(before)).toBe(true)
+
+    // The gateway paired the new key: now it is the one key on disk, with
+    // that pairing only.
+    expect(store.remember('gw-2', 5, 'wss://other.example/ws', fresh.publicKey)).toBe(true)
+    expect(store.info()).toEqual(fresh)
     expect(store.standing('gw-1', PAIRED_AT)).toBe('not_paired')
+    expect(store.standing('gw-2', 'wss://other.example/ws')).toBe('paired')
+    const sealed = fakeStorage().decryptString(readFileSync(file))
+    expect(Object.keys(JSON.parse(sealed).gateways)).toEqual(['gw-2'])
+    expect(sealed.match(/BEGIN PRIVATE KEY/g)).toHaveLength(1)
     expect(new DeviceKeyStore(file, fakeStorage()).info()).toEqual(fresh)
+
     // Without a keychain there is no new key, and nothing is lost.
     expect(new DeviceKeyStore(tmpFile(), fakeStorage('k1', false)).renew()).toBeNull()
+  })
+
+  it('drops a new key nobody paired once the stored key is paired again', () => {
+    const file = tmpFile()
+    const store = new DeviceKeyStore(file, fakeStorage())
+    const old = store.info()!
+    const fresh = store.renew()!
+    // Another gateway pairs the stored key in the meantime.
+    expect(store.remember('gw-1', 1, PAIRED_AT, old.publicKey)).toBe(true)
+    expect(store.remember('gw-2', 1, 'wss://other.example/ws', fresh.publicKey)).toBe(false)
+    expect(store.info()).toEqual(old)
+    expect(store.standing('gw-1', PAIRED_AT)).toBe('paired')
+  })
+
+  it('keeps the old key when the new one cannot be written', () => {
+    const file = tmpFile()
+    let failing = false
+    const real = fakeStorage()
+    const storage: SafeStorageLike = {
+      ...real,
+      encryptString: (text) => {
+        if (failing) throw new Error('keychain went away')
+        return real.encryptString(text)
+      },
+    }
+    const store = new DeviceKeyStore(file, storage)
+    const old = store.info()!
+    store.remember('gw-1', 2, PAIRED_AT)
+    const before = readFileSync(file)
+    const fresh = store.renew()!
+    failing = true
+    expect(store.remember('gw-2', 1, 'wss://other.example/ws', fresh.publicKey)).toBe(false)
+    expect(readFileSync(file).equals(before)).toBe(true)
+    expect(store.info()).toEqual(old)
+    expect(store.standing('gw-1', PAIRED_AT)).toBe('paired')
   })
 
   it('remembers the highest epoch and reports a gateway that went back', () => {

@@ -1,8 +1,12 @@
+import { mkdtempSync, readFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { deviceSessionReady, readDeviceSession, storeDeviceSession } from '@/lib/credentials'
 import type { HandshakeAuthProvider, RequestSigner, WsRpcClient } from '@/lib/ws-rpc'
 import type { DesktopApi } from '@shared/ipc'
 import { NO_DEVICE_ACCESS, useDeviceAccess } from '~/stores/device-access'
+import { DeviceKeyStore } from '../../../main/device-key'
 import { bindDeviceLink, helloDevices, pairThisDevice } from './device-link'
 
 type Handler = (...args: unknown[]) => void
@@ -280,7 +284,7 @@ describe('pairThisDevice', () => {
       keyFormat: 'p256-raw',
       label: 'Studio Mac',
     })
-    expect(bridge.remember).toHaveBeenCalledWith('gw-1', 4, URL_1)
+    expect(bridge.remember).toHaveBeenCalledWith('gw-1', 4, URL_1, 'PUB')
     expect(rpc.reconnect).toHaveBeenCalledWith({ force: true })
   })
 
@@ -323,7 +327,115 @@ describe('pairThisDevice', () => {
       { code: 'ABCD2345', pubkey: 'PUB', keyFormat: 'p256-raw' },
       { code: 'ABCD2345', pubkey: 'PUB2', keyFormat: 'p256-raw' },
     ])
-    expect(bridge.remember).toHaveBeenCalledWith('gw-1', 3, URL_1)
+    expect(bridge.remember).toHaveBeenCalledWith('gw-1', 3, URL_1, 'PUB2')
     expect(rpc.reconnect).toHaveBeenCalledWith({ force: true })
+  })
+
+  it.each([
+    ['an expired code', Object.assign(new Error('expired'), { code: 'devices.code_invalid' })],
+    ['a network failure', new Error('socket closed')],
+    ['a refusal', Object.assign(new Error('locked'), { code: 'devices.vault_locked' })],
+    // Revoked again: the new key is not tried a third time.
+    ['the same answer', Object.assign(new Error('revoked'), { code: 'devices.key_revoked' })],
+  ])('remembers no key when the second try ends in %s', async (_name, failure) => {
+    const bridge = installBridge({})
+    const rpc = new FakeRpc()
+    useDeviceAccess.setState({ gatewayId: 'gw-1' })
+    rpc.call
+      .mockRejectedValueOnce(Object.assign(new Error('revoked'), { code: 'devices.key_revoked' }))
+      .mockRejectedValueOnce(failure)
+    await expect(pairThisDevice(asClient(rpc), 'ABCD2345', '')).rejects.toBe(failure)
+    expect(rpc.call).toHaveBeenCalledTimes(2)
+    expect(bridge.renew).toHaveBeenCalledTimes(1)
+    expect(bridge.remember).not.toHaveBeenCalled()
+    expect(rpc.reconnect).not.toHaveBeenCalled()
+  })
+})
+
+/**
+ * The same flow against the main process's own key store, behind the bridge
+ * as the preload puts it: what is on disk is what a relaunch would be.
+ */
+describe('pairThisDevice with the real key store', () => {
+  const OTHER = 'wss://other.example/ws'
+  const revoked = () => Object.assign(new Error('revoked'), { code: 'devices.key_revoked' })
+
+  function realStore() {
+    const file = path.join(mkdtempSync(path.join(os.tmpdir(), 'agentos-link-')), 'device-key.bin')
+    const storage = {
+      isEncryptionAvailable: () => true,
+      encryptString: (text: string) => Buffer.from(text),
+      decryptString: (blob: Buffer) => blob.toString(),
+    }
+    const open = () => new DeviceKeyStore(file, storage)
+    const store = open()
+    installBridge({
+      info: async () => store.info(),
+      renew: async () => store.renew(),
+      remember: async (gatewayId, epoch, url, publicKey) =>
+        store.remember(gatewayId, epoch, url, publicKey),
+    })
+    return { file, store, open }
+  }
+
+  it.each([
+    ['an expired code', Object.assign(new Error('expired'), { code: 'devices.code_invalid' })],
+    ['a network failure', new Error('socket closed')],
+    ['a refusal', Object.assign(new Error('locked'), { code: 'devices.vault_locked' })],
+  ])('leaves the key file as it was when the second try ends in %s', async (_name, failure) => {
+    const { file, store, open } = realStore()
+    const old = store.info()!
+    store.remember('gw-other', 2, OTHER)
+    const before = readFileSync(file)
+    const rpc = new FakeRpc()
+    useDeviceAccess.setState({ gatewayId: 'gw-1' })
+    rpc.call.mockRejectedValueOnce(revoked()).mockRejectedValueOnce(failure)
+
+    await expect(pairThisDevice(asClient(rpc), 'ABCD2345', '')).rejects.toBe(failure)
+
+    // The gateway was shown a second key, and this Mac is still the first.
+    const shown = rpc.call.mock.calls.map(([, params]) => (params as { pubkey: string }).pubkey)
+    expect(shown[0]).toBe(old.publicKey)
+    expect(shown[1]).not.toBe(old.publicKey)
+    expect(readFileSync(file).equals(before)).toBe(true)
+    expect(open().info()).toEqual(old)
+    expect(open().standing('gw-other', OTHER)).toBe('paired')
+  })
+
+  it('leaves the key file as it was when another gateway answers the second try', async () => {
+    const { file, store } = realStore()
+    store.remember('gw-other', 2, OTHER)
+    const before = readFileSync(file)
+    const rpc = new FakeRpc()
+    useDeviceAccess.setState({ gatewayId: 'gw-1' })
+    rpc.call
+      .mockRejectedValueOnce(revoked())
+      .mockResolvedValueOnce({ deviceId: 'x', gatewayId: 'gw-evil', epoch: 9 })
+    await expect(pairThisDevice(asClient(rpc), 'ABCD2345', '')).rejects.toThrow('GATEWAY_MISMATCH')
+    expect(readFileSync(file).equals(before)).toBe(true)
+  })
+
+  it('ends with one key on disk, the one the gateway paired', async () => {
+    const { file, store, open } = realStore()
+    const old = store.info()!
+    store.remember('gw-other', 2, OTHER)
+    const rpc = new FakeRpc()
+    useDeviceAccess.setState({ gatewayId: 'gw-1' })
+    rpc.call
+      .mockRejectedValueOnce(revoked())
+      .mockResolvedValueOnce({ deviceId: 'x', gatewayId: 'gw-1', epoch: 3 })
+
+    await pairThisDevice(asClient(rpc), 'ABCD2345', '')
+
+    const paired = (rpc.call.mock.calls[1]![1] as { pubkey: string }).pubkey
+    const relaunched = open()
+    expect(relaunched.info()!.publicKey).toBe(paired)
+    expect(paired).not.toBe(old.publicKey)
+    expect(relaunched.standing('gw-1', URL_1)).toBe('paired')
+    // The old key's pairings went with it.
+    expect(relaunched.standing('gw-other', OTHER)).toBe('not_paired')
+    const text = readFileSync(file).toString()
+    expect(text.match(/BEGIN PRIVATE KEY/g)).toHaveLength(1)
+    expect(Object.keys(JSON.parse(text).gateways)).toEqual(['gw-1'])
   })
 })
