@@ -519,6 +519,7 @@ async def _prepare_worktree(
     grant: Any,
     setup_approval_id: str | None,
     allowed_roots: Sequence[str | os.PathLike[str]] | None = None,
+    managed_root: str | os.PathLike[str] | None = None,
 ) -> str | None:
     """Bring in what the repository's ``.agentos/worktree.toml`` /
     ``.worktreeinclude`` ask for, and clear its setup command with the caller.
@@ -557,7 +558,8 @@ async def _prepare_worktree(
     try:
         # Read from the repository's main checkout, never from the worktree the
         # new one was cut from: a harness may write a managed worktree freely.
-        found = await main_checkout(info.repo_root)
+        # Never one under *managed_root*: a harness writes those.
+        found = await main_checkout(info.repo_root, managed_root=managed_root)
         main = found.path
         skipped: str | None = None
         if main is None:
@@ -570,7 +572,8 @@ async def _prepare_worktree(
             if load_worktree_config(info.repo_root) is not None:
                 skipped = (
                     f"the main checkout of {info.repo_root} could not be found (its git "
-                    "directory is kept apart and names no core.worktree), so "
+                    "directory is kept apart, or the checkout it names is inside a linked or "
+                    "managed worktree), so "
                     ".agentos/worktree.toml / .worktreeinclude were not read: a worktree's own "
                     "copy is not used. Nothing was copied, linked or set up."
                 )
@@ -907,7 +910,11 @@ async def spawn_acp_session(
         except WorktreeError as exc:
             raise ToolError(f"{exc.code}: {exc}") from exc
         pending_approval = await _prepare_worktree(
-            info, grant=grant, setup_approval_id=setup_approval_id, allowed_roots=repo_roots
+            info,
+            grant=grant,
+            setup_approval_id=setup_approval_id,
+            allowed_roots=repo_roots,
+            managed_root=worktrees_root(state_dir),
         )
         if pending_approval is not None:
             return pending_approval

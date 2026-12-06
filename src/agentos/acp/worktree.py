@@ -167,9 +167,10 @@ async def repo_root(path: str | os.PathLike[str]) -> Path:
 class MainCheckout:
     """Where a repository's main working tree is, as :func:`main_checkout` found it.
 
-    ``path`` is ``None`` when there is none (``bare``) or it cannot be told: a
-    linked worktree of a repository whose git directory lives apart from its
-    checkout (``git init --separate-git-dir``) and names no ``core.worktree``.
+    ``path`` is ``None`` when there is none (``bare``) or it cannot be told or
+    trusted: a linked worktree of a repository whose git directory lives apart
+    from its checkout (``git init --separate-git-dir``), or a candidate inside a
+    linked or managed worktree.
     """
 
     path: Path | None
@@ -183,22 +184,64 @@ async def _common_config(common: Path, key: str, *opts: str) -> str:
     return out if rc == 0 else ""
 
 
-async def _common_dir(path: str | os.PathLike[str]) -> Path | None:
-    rc, out, _err = await _git("rev-parse", "--git-common-dir", cwd=path)
-    if rc != 0 or not out:
-        return None
-    return Path(os.path.realpath(Path(path) / out))
+def _submodule_super(common: Path) -> Path | None:
+    """The superproject's checkout when *common* is a submodule's git directory
+    (``<super>/.git/modules/<name>``, nested ones included), else ``None``."""
+    parts = common.parts
+    for i in range(1, len(parts) - 1):
+        if parts[i] == ".git" and parts[i + 1] == "modules":
+            return Path(*parts[:i])
+    return None
 
 
-async def main_checkout(path: str | os.PathLike[str]) -> MainCheckout:
+def _linked_worktrees(common: Path) -> list[Path]:
+    """The checkouts the repository has registered as linked worktrees
+    (``<common>/worktrees/*/gitdir`` names each one's ``.git`` file)."""
+    found: list[Path] = []
+    try:
+        entries = list((common / "worktrees").iterdir())
+    except OSError:
+        return found
+    for entry in entries:
+        try:
+            line = (entry / "gitdir").read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            continue
+        if line:
+            found.append(Path(os.path.realpath(Path(line).parent)))
+    return found
+
+
+async def _trusted_main(candidate: Path, common: Path, managed_root: Path | None) -> bool:
+    """Whether *candidate* is the repository's main checkout and nothing a
+    harness can stand up in its place: its own git directory is the common one
+    (no linked worktree's is), it is inside no linked worktree and no managed
+    worktree folder (a ``.git`` file naming the common directory makes any
+    directory pass the first test)."""
+    if not candidate.is_dir():
+        return False
+    rc, out, _err = await _git("rev-parse", "--git-dir", cwd=candidate)
+    if rc != 0 or not out or Path(os.path.realpath(candidate / out)) != common:
+        return False
+    if managed_root is not None and _is_within(candidate, Path(os.path.realpath(managed_root))):
+        return False
+    return not any(_is_within(candidate, linked) for linked in _linked_worktrees(common))
+
+
+async def main_checkout(
+    path: str | os.PathLike[str], *, managed_root: str | os.PathLike[str] | None = None
+) -> MainCheckout:
     """The main working tree of the repository whose worktree *path* is the top of.
 
     Only ``rev-parse --git-dir/--git-common-dir`` and ``config``, which every
     git in use has. *path* is the main checkout when its git directory is the
     repository's (a submodule or a separate git directory included). From a
-    linked worktree: the common directory's ``core.worktree`` (a submodule's),
-    else the directory holding a common directory named ``.git``; the result
-    must name the same common directory back.
+    linked worktree: the directory holding a common directory named ``.git``;
+    for a submodule (``<super>/.git/modules/<name>``) the common directory's
+    ``core.worktree``, inside the superproject. ``core.worktree`` is read for
+    nothing else: any worktree can write the shared config. Whatever is found
+    must pass :func:`_trusted_main` (never inside a linked worktree or under
+    *managed_root*), else there is no main checkout.
     """
     top = Path(os.path.realpath(path))
     rc, out, _err = await _git("rev-parse", "--git-dir", "--git-common-dir", cwd=top)
@@ -208,17 +251,21 @@ async def main_checkout(path: str | os.PathLike[str]) -> MainCheckout:
     git_dir = Path(os.path.realpath(top / lines[0]))
     common = Path(os.path.realpath(top / lines[1]))
     if git_dir == common:
-        return MainCheckout(top)
-    if await _common_config(common, "core.bare", "--bool") == "true":
+        candidate = top
+    elif await _common_config(common, "core.bare", "--bool") == "true":
         return MainCheckout(None, bare=True)
-    configured = await _common_config(common, "core.worktree")
-    if configured:
+    elif (superproject := _submodule_super(common)) is not None:
+        configured = await _common_config(common, "core.worktree")
+        if not configured:
+            return MainCheckout(None)
         candidate = Path(os.path.realpath(common / configured))
+        if not _is_within(candidate, superproject):
+            return MainCheckout(None)
     elif common.name == ".git":
         candidate = common.parent
     else:
         return MainCheckout(None)
-    if not candidate.is_dir() or await _common_dir(candidate) != common:
+    if not await _trusted_main(candidate, common, Path(managed_root) if managed_root else None):
         return MainCheckout(None)
     return MainCheckout(candidate)
 
@@ -493,7 +540,7 @@ async def create_worktree(
     # Recorded against the main checkout even when *repo* is another worktree
     # (a managed one, say): that is where preparation is read from, and it
     # outlives the worktree the new one was cut from.
-    home = (await main_checkout(top)).path or top
+    home = (await main_checkout(top, managed_root=root)).path or top
     fingerprint = repo_fingerprint(home)
     base = Path(root)
     path = base / fingerprint / _dir_name(branch)
@@ -702,12 +749,16 @@ def load_worktree_config(repo: str | os.PathLike[str]) -> WorktreePrepConfig | N
 
 
 async def _tracked(repo: Path, rel: str) -> bool:
-    rc, out, _err = await _git("--literal-pathspecs", "ls-files", "--", rel, cwd=repo)
+    rc, out, _err = await _git(
+        "--work-tree", str(repo), "--literal-pathspecs", "ls-files", "--", rel, cwd=repo
+    )
     return rc != 0 or bool(out.strip())
 
 
 async def _ignored(repo: Path, rel: str) -> bool:
-    rc, _out, _err = await _git("check-ignore", "-q", "--", f"./{rel}", cwd=repo)
+    rc, _out, _err = await _git(
+        "--work-tree", str(repo), "check-ignore", "-q", "--", f"./{rel}", cwd=repo
+    )
     return rc == 0
 
 

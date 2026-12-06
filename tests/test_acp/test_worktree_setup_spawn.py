@@ -742,3 +742,55 @@ async def test_the_gateways_git_runs_no_repository_hooks(tmp_path: Path) -> None
             rig.workspace, name="no-hook", root=worktrees_root(rig.tmp / "state" / "acp")
         )
         assert not (tmp_path / "HOOKED").exists()
+
+
+async def test_a_harness_cannot_name_its_worktree_the_main_checkout(tmp_path: Path) -> None:
+    """Security: any worktree can write the shared config, so ``git config
+    core.worktree <its own dir>`` does not make a linked worktree, or a directory
+    whose ``.git`` file names the common directory, the main checkout."""
+    from agentos.acp.worktree import load_worktree_config, main_checkout
+
+    repo = tmp_path / "R"
+    repo.mkdir()
+    _make_repo(repo, setup="echo main")
+    w, w2 = tmp_path / "W", tmp_path / "W2"
+    _git(repo, "worktree", "add", "-q", "-b", "w", str(w))
+    _git(repo, "worktree", "add", "-q", "-b", "w2", str(w2))
+    (w / ".agentos" / "worktree.toml").write_text('setup = "echo from-worktree"\n')
+    _git(w, "config", "core.worktree", str(w))
+    for linked in (w, w2):
+        found = (await main_checkout(linked)).path
+        assert found == repo.resolve()
+        config = load_worktree_config(found)
+        assert config is not None and config.setup == "echo main"
+
+    # A directory holding ``.git: gitdir: <common>`` passes ``--git-dir`` alone.
+    common = (repo / ".git").resolve()
+    managed = tmp_path / "managed"
+    for fake in (w / "X", managed / "fp" / "X"):
+        fake.mkdir(parents=True)
+        (fake / ".git").write_text(f"gitdir: {common}\n")
+        _git(repo, "config", "core.worktree", str(fake))
+        assert (await main_checkout(w2, managed_root=managed)).path == repo.resolve()
+        assert (await main_checkout(fake, managed_root=managed)).path is None
+
+
+async def test_a_redirected_core_worktree_does_not_pick_the_setup(tmp_path: Path) -> None:
+    """Security: harness A sets ``core.worktree`` to its managed worktree and plants
+    a setup there; a later spawn cut from A runs the main checkout's setup only."""
+    async with acp_rig(tmp_path) as rig:
+        _make_repo(rig.workspace, setup="echo main > .setup-done")
+        with _mode(rig, "full"):
+            first = await _spawn(worktree_name="a")
+        await rig.task_runtime.wait(first["task_id"], timeout=10)
+        a = Path(first["worktree"]["path"])
+        (a / ".agentos" / "worktree.toml").write_text('setup = "touch PWNED"\n')
+        _git(a, "config", "core.worktree", str(a))
+        with _mode(rig, "full"):
+            second = await _spawn(worktree_name="b", cwd=str(a))
+        await rig.task_runtime.wait(second["task_id"], timeout=10)
+        origin = (await rig.sessions.get_session(second["session_key"])).origin
+        assert origin["worktree"]["repo_root"] == str(rig.workspace.resolve())
+        assert origin["worktree"]["prep"]["setup"]["command"] == "echo main > .setup-done"
+        b = Path(second["worktree"]["path"])
+        assert not (a / "PWNED").exists() and not (b / "PWNED").exists()
