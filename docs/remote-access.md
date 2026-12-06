@@ -583,7 +583,8 @@ on the gateway to read back, so the sheet words each from the request
 itself. A send lists the token's address, the wallet, and every recipient's
 address whole with what it gets (more than 20 recipients are shown value by
 value instead); a send to the zero address says in capitals that what is
-sent there is destroyed, and a send or a bridge that names its token by
+sent there is destroyed, a send of a token to that token's own contract says
+in capitals that a token contract does not give it back, and a send or a bridge that names its token by
 symbol instead of by address is not signed. A bridge says what leaves, from which network to which, and
 the least that may arrive (in the arriving token's smallest unit) with the
 amount that was quoted: the page sends the figures of the price on screen,

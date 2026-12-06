@@ -216,7 +216,12 @@ export const webTrading = defineNamespace('webTrading', {
   sendAdd: 'Add an address',
   sendBadAddress: 'That is not an address: 0x and 40 hex characters.',
   sendOwnWallet: 'Your wallet: {label}',
-  sendRepeated: 'The same address is listed more than once.',
+  sendRepeated: 'This address is already listed above. List each address once.',
+  sendZeroAddress:
+    'That is the zero address. Nobody holds it: what is sent there is destroyed for good.',
+  sendSelf: 'That is the wallet you are sending from.',
+  sendTokenContract:
+    'That is the {symbol} token’s own contract, not a person’s wallet. A token contract does not give back what is sent to it.',
   sendTotal: '{amount} {symbol} to {count} addresses',
   sendGasNote: 'The network fee is paid in the network’s own coin, from the same wallet.',
   sendSubmit: 'Send {amount} {symbol}',

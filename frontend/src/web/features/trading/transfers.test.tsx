@@ -21,7 +21,7 @@ import {
 import type { BridgeQuote } from '@/views/trading/types'
 import { bridgeable, otherChain } from './BridgeView'
 import { reloadBalancePrivacy } from './safety'
-import { isRecipient } from './SendView'
+import { isRecipient, recipientProblem } from './SendView'
 import { TradingPage } from './TradingPage'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
@@ -154,21 +154,78 @@ describe('the send form', () => {
     expect(rpc.callsTo('trading.send')).toEqual([])
   })
 
-  it('names an address that is one of your own wallets, and flags a repeat', async () => {
-    const rpc = tradingRpc().handle('wallet.list', {
-      wallets: [wallet(WALLET_A, 'Main', true), wallet(WALLET_B, 'Savings')],
-      primary: WALLET_A,
-    })
+  it('names an address that is one of your own wallets, and stops on a repeat', async () => {
+    const rpc = tradingRpc()
+      .handle('wallet.list', {
+        wallets: [wallet(WALLET_A, 'Main', true), wallet(WALLET_B, 'Savings')],
+        primary: WALLET_A,
+      })
+      .handle('trading.send', { orders: [] })
     renderWeb(<TradingPage />, { rpc })
     await openTicket('Send')
     await pick('Token', USDC_KEY)
     fireEvent.change(screen.getByLabelText('Address 1'), { target: { value: WALLET_B } })
+    fireEvent.change(screen.getByLabelText('Amount 1'), { target: { value: '1' } })
     expect(screen.getByText('Your wallet: Savings')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Send 1 USDC' })).toBeEnabled()
     fireEvent.click(screen.getByRole('button', { name: 'Add an address' }))
     fireEvent.change(screen.getByLabelText('Address 2'), {
       target: { value: WALLET_B.toUpperCase().replace('0X', '0x') },
     })
-    expect(screen.getByText(/more than once/)).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Amount 2'), { target: { value: '1' } })
+    // Said on the line that repeats, not on the first one.
+    const lines = screen.getAllByTestId('trd-send-line')
+    expect(within(lines[1]!).getByRole('alert')).toHaveTextContent(/already listed above/)
+    expect(within(lines[0]!).queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('Address 2'), { target: { value: TO_1 } })
+    expect(screen.getByRole('button', { name: 'Send 2 USDC' })).toBeEnabled()
+    expect(rpc.callsTo('trading.send')).toEqual([])
+  })
+
+  it('stops before the sheet on the zero address and on the sending wallet itself', async () => {
+    const rpc = tradingRpc().handle('trading.send', { orders: [] })
+    renderWeb(<TradingPage />, { rpc })
+    await openTicket('Send')
+    await pick('Token', USDC_KEY)
+    fireEvent.change(screen.getByLabelText('Amount 1'), { target: { value: '1' } })
+    fireEvent.change(screen.getByLabelText('Address 1'), {
+      target: { value: `0x${'0'.repeat(40)}` },
+    })
+    expect(screen.getByRole('alert')).toHaveTextContent(/zero address.*destroyed for good/)
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('Address 1'), {
+      target: { value: WALLET_A.toUpperCase().replace('0X', '0x') },
+    })
+    expect(screen.getByRole('alert')).toHaveTextContent('That is the wallet you are sending from.')
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    fireEvent.submit(screen.getByTestId('trd-send'))
+    expect(rpc.callsTo('trading.send')).toEqual([])
+  })
+
+  it("warns when the address is the token's own contract, and still sends if asked", async () => {
+    const rpc = tradingRpc().handle('trading.send', { orders: [] })
+    renderWeb(<TradingPage />, { rpc })
+    await openTicket('Send')
+    await pick('Token', USDC_KEY)
+    fireEvent.change(screen.getByLabelText('Address 1'), { target: { value: USDC.address } })
+    fireEvent.change(screen.getByLabelText('Amount 1'), { target: { value: '1' } })
+    expect(screen.getByText(/USDC token’s own contract, not a person’s wallet/)).toBeInTheDocument()
+    // Not refused: the signing sheet says it again in capitals.
+    fireEvent.click(screen.getByRole('button', { name: 'Send 1 USDC' }))
+    await waitFor(() => expect(rpc.callsTo('trading.send')).toHaveLength(1))
+  })
+
+  it('recipientProblem names what stops an address, as the engine would', () => {
+    const ZERO = `0x${'0'.repeat(40)}`
+    expect(recipientProblem('', WALLET_A, [])).toBeNull()
+    expect(recipientProblem(TO_1, WALLET_A, [TO_2])).toBeNull()
+    expect(recipientProblem('name.eth', WALLET_A, [])).toBe('notAddress')
+    expect(recipientProblem(ZERO, WALLET_A, [])).toBe('zero')
+    expect(recipientProblem(` ${WALLET_A.toLowerCase()} `, WALLET_A, [])).toBe('self')
+    expect(recipientProblem(TO_1.toLowerCase(), WALLET_A, [TO_2, TO_1])).toBe('repeated')
+    // With no wallet chosen yet there is nothing to be the same as.
+    expect(recipientProblem(WALLET_A, undefined, [])).toBeNull()
   })
 
   it('a signing sheet that was closed keeps the form and says nothing', async () => {

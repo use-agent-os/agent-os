@@ -30,6 +30,13 @@ export const SEND_MAX_RECIPIENTS = 20
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/
 const ZERO = /^0x0{40}$/
 
+const RECIPIENT_PROBLEMS = {
+  notAddress: 'webTrading.sendBadAddress',
+  zero: 'webTrading.sendZeroAddress',
+  self: 'webTrading.sendSelf',
+  repeated: 'webTrading.sendRepeated',
+} as const
+
 interface Line {
   key: number
   to: string
@@ -40,6 +47,28 @@ interface Line {
 export function isRecipient(text: string): boolean {
   const to = text.trim()
   return ADDRESS.test(to) && !ZERO.test(to)
+}
+
+/** Why the form does not send to an address, each as the engine refuses it. */
+export type RecipientProblem = 'notAddress' | 'zero' | 'self' | 'repeated'
+
+/**
+ * What stops one typed recipient, or null. The engine refuses each of these
+ * (`trading/service.py`): stopping here spares a passkey tap on a request
+ * that would fail. `earlier` are the addresses on the lines above it.
+ */
+export function recipientProblem(
+  text: string,
+  from: string | undefined,
+  earlier: readonly string[],
+): RecipientProblem | null {
+  const to = text.trim()
+  if (to === '') return null
+  if (!ADDRESS.test(to)) return 'notAddress'
+  if (ZERO.test(to)) return 'zero'
+  if (from && sameAddress(to, from)) return 'self'
+  if (earlier.some((other) => sameAddress(other, to))) return 'repeated'
+  return null
 }
 
 export function SendView({
@@ -73,11 +102,17 @@ export function SendView({
   }))
   const total = parsed.reduce((sum, row) => sum + (row.value ? toRaw(row.value, decimals) : 0n), 0n)
   const over = !!token && total > toRaw(token.amount, decimals)
-  const repeated = parsed.some(
-    (row, i) => isRecipient(row.to) && parsed.findIndex((r) => sameAddress(r.to, row.to)) !== i,
+  const problems = parsed.map((row, i) =>
+    recipientProblem(
+      row.to,
+      from,
+      parsed.slice(0, i).map((r) => r.to),
+    ),
   )
   const complete =
-    !!token && parsed.every((row) => isRecipient(row.to) && isPositiveAmount(row.value)) && !over
+    !!token &&
+    parsed.every((row, i) => isRecipient(row.to) && !problems[i] && isPositiveAmount(row.value)) &&
+    !over
   const ready = complete && !write.isPending
 
   const submit = (event: FormEvent) => {
@@ -135,7 +170,11 @@ export function SendView({
             <ul className="flex flex-col gap-3" aria-label={t('webTrading.sendRecipients')}>
               {parsed.map((row, i) => {
                 const own = wallets.find((w) => sameAddress(w.address, row.to))
-                const bad = row.to !== '' && !isRecipient(row.to)
+                const stop = problems[i] ?? null
+                const bad = stop !== null
+                // The token's address where a person's goes: sent if signed,
+                // so it is said here and again, in capitals, on the sheet.
+                const contract = !token.token.native && sameAddress(row.to, token.token.address)
                 return (
                   <li key={row.key} className="flex flex-col gap-1" data-testid="trd-send-line">
                     <div className="flex items-end gap-2">
@@ -176,10 +215,12 @@ export function SendView({
                         </Button>
                       ) : null}
                     </div>
-                    {bad ? (
+                    {stop ? (
                       <p role="alert" className="text-small text-danger">
-                        {t('webTrading.sendBadAddress')}
+                        {t(RECIPIENT_PROBLEMS[stop])}
                       </p>
+                    ) : contract ? (
+                      <Warning>{t('webTrading.sendTokenContract', { symbol })}</Warning>
                     ) : own ? (
                       <p className="trd-note">
                         {t('webTrading.sendOwnWallet', { label: clampText(walletLabel(own), 32) })}
@@ -229,7 +270,6 @@ export function SendView({
                 {t('webTrading.swapOverBalance')}
               </p>
             ) : null}
-            {repeated ? <Warning>{t('webTrading.sendRepeated')}</Warning> : null}
             {token.token.native ? null : <p className="trd-note">{t('webTrading.sendGasNote')}</p>}
           </>
         ) : null}
