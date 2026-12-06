@@ -801,6 +801,54 @@ async def test_a_line_fed_to_a_shell_is_decided_as_the_command_it_is(
     await _tool(turn, ws, lambda: shell.process("kill", session_id=sid))
 
 
+@posix_shell
+async def test_an_approval_for_input_names_its_process_and_is_spent_on_no_other(
+    owner: Browser,
+    layout: dict[str, Path],  # noqa: F811
+) -> None:
+    ws = layout["workspace"]
+    ctx, turn = await _unlocked_turn(owner)
+    shell_sid = await _shell(turn, ws)
+    await get_dispatcher().dispatch("l", "chat.lock", {"sessionKey": CHAT}, ctx)
+    locked = await _turn(ctx)
+    cat = await _tool(locked, ws, lambda: shell.background_process("cat", workdir=str(ws)))
+    cat_sid = cat.split("session_id=", 1)[1].split()[0]
+
+    out, _ = await _fed(locked, ws, cat_sid, "reused.txt")
+    asked = json.loads(out)
+    assert asked["status"] == "approval_required"
+    queue = get_approval_queue()
+    params = queue.get(asked["approval_id"]).params
+    assert params["args"]["process"] == {"sessionId": cat_sid, "command": "cat"}
+    assert cat_sid in params["warning"]
+    queue.resolve(asked["approval_id"], True)
+
+    with pytest.raises(shell.ToolError, match="does not match"):
+        await _tool(
+            locked,
+            ws,
+            lambda: shell.process(
+                "submit",
+                session_id=shell_sid,
+                data="touch reused.txt",
+                approval_id=asked["approval_id"],
+            ),
+        )
+    await asyncio.sleep(0.3)
+    assert not (ws / "reused.txt").exists()
+    # Spent on the process it named, it goes in.
+    spent = await _tool(
+        locked,
+        ws,
+        lambda: shell.process(
+            "submit", session_id=cat_sid, data="touch reused.txt", approval_id=asked["approval_id"]
+        ),
+    )
+    assert json.loads(spent)["status"] == "submitted"
+    for sid in (shell_sid, cat_sid):
+        await _tool(locked, ws, lambda s=sid: shell.process("kill", session_id=s))
+
+
 # ── Work that outlives the sitting ───────────────────────────────────────────
 
 

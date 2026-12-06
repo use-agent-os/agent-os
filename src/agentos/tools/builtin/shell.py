@@ -875,11 +875,15 @@ async def _input_refusal(
             tool_name="process",
             command=shown,
             workdir=None,
-            warning=f"input to the background process `{_audit_command(session.command)}`",
+            warning=(
+                f"input to the background process {session.session_id} "
+                f"`{_audit_command(session.command)}`"
+            ),
             approval_id=approval_id,
             background=False,
             action=action,
             asks=started_higher,
+            target={"sessionId": session.session_id, "command": _audit_command(session.command)},
         )
     finally:
         # An approval lets this input in; it elevates nothing after it.
@@ -2302,6 +2306,7 @@ async def _check_exec_approval(
     human_only: bool = False,
     action: ActionClass = ActionClass.IRREVERSIBLE,
     asks: bool = False,
+    target: dict[str, str] | None = None,
 ) -> dict[str, object] | None:
     """Ask for (or check) the operator's approval of one command.
 
@@ -2316,6 +2321,10 @@ async def _check_exec_approval(
 
     ``asks`` is for a call the mode alone does not settle (input to a process
     started at a higher elevation): it asks even where the mode would allow.
+
+    ``target`` names what *command* is fed to (a background process: its id
+    and its command). It is part of the args, so the card shows it and an
+    approval is spent only on that target.
     """
     queue = get_approval_queue()
     settings = queue.get_settings()
@@ -2326,6 +2335,8 @@ async def _check_exec_approval(
         # they are part of what the operator approves, shown on the card and
         # matched on retry like the command and workdir.
         args["env"] = {str(k): str(v) for k, v in sorted(env.items())}
+    if target is not None:
+        args["process"] = dict(target)
     params: dict[str, object] = {
         "toolName": tool_name,
         "command": command,
@@ -2334,8 +2345,9 @@ async def _check_exec_approval(
         "agent": ctx.agent_id if ctx is not None else "",
         "mode": "background" if background else "foreground",
     }
-    if human_only:
+    if human_only or target is not None:
         params["warning"] = warning
+    if human_only:
         params["signing"] = True
 
     elevated_mode = "" if human_only else _context_elevated_mode()
@@ -2581,7 +2593,7 @@ async def _check_exec_approval(
     # directory or another session.
     if entry.params.get("args") != params["args"]:
         raise ToolError(
-            "Approval does not match the requested workdir or env; request a new approval"
+            "Approval does not match the requested workdir, env or process; request a new approval"
         )
     if str(entry.params.get("sessionKey") or "") != params["sessionKey"]:
         raise ToolError("Approval belongs to a different session; request a new approval")
