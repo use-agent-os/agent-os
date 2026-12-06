@@ -400,13 +400,29 @@ async def test_one_repositorys_unsafe_git_config_does_not_block_eviction_elsewhe
     _git(other, "commit", "-q", "-m", "init")
     root = worktrees_root(tmp_path / "state")
     await create_worktree(repo, name="acp-a", root=root)
-    kept = await create_worktree(other, name="acp-b", root=root)
+    evicted = await create_worktree(other, name="acp-b", root=root)
     config = repo / ".git" / "config"
     config.write_text(config.read_text() + '[filter "a=b"]\n\tsmudge = cat\n')
 
     await create_worktree(other, name="acp-c", root=root, cap=2)
     assert {w.name for w in list_worktrees(root)} == {"acp-a", "acp-c"}
-    assert not Path(kept.path).exists()
+    assert not Path(evicted.path).exists()
+
+
+async def test_one_worktrees_unsafe_git_config_does_not_block_eviction_of_another(
+    repo: Path, tmp_path: Path
+) -> None:
+    """A worktree's own config (``config.worktree``) the gateway cannot run git
+    under keeps only that worktree; another of the same repository is evicted."""
+    root = worktrees_root(tmp_path / "state")
+    poisoned = await create_worktree(repo, name="acp-a", root=root)
+    evicted = await create_worktree(repo, name="acp-b", root=root)
+    _git(repo, "config", "extensions.worktreeConfig", "true")
+    _git(Path(poisoned.path), "config", "--worktree", "filter.a=b.smudge", "cat")
+
+    await create_worktree(repo, name="acp-c", root=root, cap=2)
+    assert {w.name for w in list_worktrees(root)} == {"acp-a", "acp-c"}
+    assert Path(poisoned.path).exists() and not Path(evicted.path).exists()
 
 
 # ── Guards of the main-checkout resolver, one test each ──────────────────────
