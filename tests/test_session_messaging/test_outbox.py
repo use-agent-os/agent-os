@@ -30,6 +30,8 @@ from agentos.session_messaging.outbox import (
     DELIVERY_TIMEOUT_REASON,
     DROPPED,
     MAX_PENDING_AGE_S,
+    ORDER_HOLD_S,
+    ORDERED_ATTEMPTS,
     PENDING,
     RETENTION_S,
     Delivery,
@@ -776,3 +778,94 @@ def test_the_migration_and_storage_create_the_same_table() -> None:
         line.split()[0] for line in migration.CREATE_TABLE.splitlines() if line.startswith("    ")
     }
     assert columns == set(storage_module._TURN_DELIVERY_COLUMNS)
+
+
+# -- order within a destination is kept for a while, not for ever -------------
+
+
+async def test_a_row_that_keeps_failing_stops_holding_the_later_ones(
+    outbox: DurableOutbox, clock: _Clock
+) -> None:
+    """A row that always fails must not starve its destination until both are
+    dropped as too old: after a few attempts the later rows go ahead of it."""
+    await outbox.stage(_to("first", DEST))
+    clock.advance(1)
+    await outbox.stage(_to("second", DEST))
+    for attempt in range(ORDERED_ATTEMPTS - 1):
+        await outbox.failed("first", "boom")
+        clock.advance(BACKOFF_S[min(attempt, len(BACKOFF_S) - 1)])
+        # Due itself, and still ahead of 'second'.
+        assert [r["delivery_id"] for r in await outbox.due()] == ["first"]
+
+    await outbox.failed("first", "boom")
+
+    assert [r["delivery_id"] for r in await outbox.due()] == ["second"]
+    [second] = await outbox.due()
+    assert await outbox.take(second)
+    await outbox.delivered("second")
+    clock.advance(max(BACKOFF_S))
+    assert [r["delivery_id"] for r in await outbox.due()] == ["first"]  # still retried
+
+
+async def test_a_row_handed_off_without_an_outcome_holds_the_later_ones_only_briefly(
+    outbox: DurableOutbox, clock: _Clock
+) -> None:
+    await outbox.stage(_to("first", DEST))  # taken by its stager; no outcome ever comes
+    clock.advance(1)
+    await outbox.stage(_to("second", DEST))
+
+    clock.advance(ORDER_HOLD_S - 2)
+    assert await outbox.due() == []
+    clock.advance(2)
+
+    assert [r["delivery_id"] for r in await outbox.due()] == ["second"]
+    assert ORDER_HOLD_S < ATTEMPT_LEASE_S
+
+
+async def test_staging_behind_an_older_pending_row_leaves_the_send_to_the_worker(
+    outbox: DurableOutbox, clock: _Clock
+) -> None:
+    """The stager of a later row must not send it past an earlier one that is
+    backing off: it is told not to send, and the row is not held."""
+    assert await outbox.stage(_to("first", DEST))
+    await outbox.failed("first", "boom")
+    clock.advance(0.001)
+
+    assert not await outbox.stage(_to("second", DEST))
+
+    assert await _state(outbox, "second") == PENDING
+    assert await outbox.due() == []  # behind 'first', which is backing off
+    clock.advance(BACKOFF_S[0])
+    [first] = await outbox.due()
+    assert first["delivery_id"] == "first" and await outbox.take(first)
+    await outbox.delivered("first")
+    # Not held by anyone: due the moment the earlier row is settled.
+    assert [r["delivery_id"] for r in await outbox.due()] == ["second"]
+
+
+async def test_an_awaited_result_staged_behind_an_older_row_is_left_to_the_worker_too(
+    outbox: DurableOutbox, clock: _Clock
+) -> None:
+    await outbox.stage(_to("first", DEST))
+    await outbox.failed("first", "boom")
+    clock.advance(1)
+    await outbox.expect(_to("second", DEST))
+    clock.advance(1)
+
+    assert not await outbox.stage(_to("second", DEST))
+
+    row = await outbox.get("second")
+    assert row is not None and row["state"] == PENDING and row["lease_owner"] is None
+
+
+async def test_staging_is_not_held_back_by_other_destinations_or_spent_rows(
+    outbox: DurableOutbox, clock: _Clock
+) -> None:
+    await outbox.stage(_to("elsewhere", "agent:main:webchat:other"))
+    await outbox.failed("elsewhere", "boom")
+    await outbox.stage(_to("first", DEST))
+    for _ in range(ORDERED_ATTEMPTS):
+        await outbox.failed("first", "boom")
+    clock.advance(1)
+
+    assert await outbox.stage(_to("second", DEST))

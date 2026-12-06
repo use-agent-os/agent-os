@@ -67,6 +67,12 @@ MAX_PENDING_AGE_S = 30 * 60
 #: How long one attempt at sending holds its row. An attempt still without an
 #: outcome after this long is taken over by the worker.
 ATTEMPT_LEASE_S = 10 * 60
+#: A destination's rows go out in the order they were recorded, as long as
+#: the row at the head keeps its chance: it holds the later ones back for
+#: its first few attempts only, and while a sender holds it without an
+#: outcome only this long. Past that the order is best effort.
+ORDERED_ATTEMPTS = 3
+ORDER_HOLD_S = 60
 #: Names this process as the holder of the rows it is sending, so the process
 #: that replaces it can tell its own holds from a dead one's.
 PROCESS_OWNER = uuid.uuid4().hex
@@ -126,7 +132,13 @@ class OutboxStorage(Protocol):
     async def release_turn_delivery_leases(self, kind: str, owner: str, now_ms: int) -> int: ...
 
     async def list_due_turn_deliveries(
-        self, kind: str, now_ms: int, limit: int = 50
+        self,
+        kind: str,
+        now_ms: int,
+        limit: int = 50,
+        *,
+        ordered_attempts: int = ...,
+        order_hold_ms: int = ...,
     ) -> list[dict[str, Any]]: ...
 
     async def list_turn_deliveries(
@@ -174,6 +186,8 @@ class DurableOutbox:
         attempt_lease_s: float = ATTEMPT_LEASE_S,
         retention_s: float = RETENTION_S,
         owner: str = PROCESS_OWNER,
+        ordered_attempts: int = ORDERED_ATTEMPTS,
+        order_hold_s: float = ORDER_HOLD_S,
     ) -> None:
         if not kind:
             raise ValueError("an outbox needs a kind")
@@ -188,6 +202,8 @@ class DurableOutbox:
         self._attempt_lease_ms = max(1, int(attempt_lease_s * 1000))
         self._retention_ms = int(retention_s * 1000)
         self._owner = owner
+        self._ordered_attempts = ordered_attempts
+        self._order_hold_ms = int(order_hold_s * 1000)
         #: The attempt this instance last began on a delivery: the value it
         #: wrote to ``next_attempt_at`` when it took the row. The table decides
         #: who holds a row; this only lets an outcome name its attempt.
@@ -344,16 +360,20 @@ class DurableOutbox:
         An ``awaiting`` row takes the payload and turns ``pending``; a delivery
         never recorded is created ``pending``. ``False`` when the row already
         left ``awaiting``: claimed, delivered or dropped (do not deliver
-        twice), or pending (the worker owns the retry).
+        twice), or pending (the worker owns the retry). ``False`` too when the
+        destination still has an older row to take first: the result is
+        written and due, not held, and the worker sends it in its turn.
         """
 
         now = self._clock()
-        until = self._hold_until(None, now)
+        behind = await self._behind_an_older_row(delivery, now)
+        until = now if behind else self._hold_until(None, now)
+        holder = None if behind else self._owner
         created, row = await self._put(
             delivery,
             state=PENDING,
             next_attempt_at=until,
-            lease_owner=self._owner,
+            lease_owner=holder,
             staged_at=now,
         )
         if not created and row.get("state") == AWAITING:
@@ -365,10 +385,18 @@ class DurableOutbox:
                 payload=delivery.payload,
                 attempts=0,
                 next_attempt_at=until,
-                lease_owner=self._owner,
+                lease_owner=holder,
                 staged_at=now,
                 updated_at=now,
             )
+        if created and behind:
+            log.info(
+                "turn_outbox.staged_behind_older",
+                kind=self._kind,
+                delivery_id=delivery.delivery_id,
+                dest_session_key=delivery.dest_session_key,
+            )
+            return False
         if created:
             self._attempts[delivery.delivery_id] = until
         else:
@@ -379,6 +407,39 @@ class DurableOutbox:
                 state=row.get("state"),
             )
         return created
+
+    def _keeps_its_place(self, row: dict[str, Any], now: int) -> bool:
+        """Whether the pending *row* still holds its destination's later rows back.
+
+        The rule of ``list_due_turn_deliveries``, for a row being staged.
+        """
+
+        if int(row.get("attempts") or 0) >= self._ordered_attempts:
+            return False
+        held_too_long = (
+            row.get("lease_owner") is not None
+            and int(row.get("updated_at") or 0) <= now - self._order_hold_ms
+        )
+        return not held_too_long
+
+    async def _behind_an_older_row(self, delivery: Delivery, now: int) -> bool:
+        recorded = await self._storage.get_turn_delivery(delivery.delivery_id)
+        mine = (
+            int(recorded.get("created_at") or 0)
+            if recorded is not None and recorded.get("kind") == self._kind
+            else None
+        )
+        pending = await self._storage.list_turn_deliveries(
+            self._kind, PENDING, dest_session_key=delivery.dest_session_key
+        )
+        for row in pending:
+            if row.get("delivery_id") == delivery.delivery_id:
+                continue
+            if mine is not None and int(row.get("created_at") or 0) >= mine:
+                continue
+            if self._keeps_its_place(row, now):
+                return True
+        return False
 
     async def claim(self, delivery_id: str, *, payload: dict[str, Any] | None = None) -> bool:
         """Take an ``awaiting`` delivery for the waiter itself (``claimed``).
@@ -547,12 +608,20 @@ class DurableOutbox:
         A row someone is sending is not due until that hold lapses, so the
         rows held never crowd the ones that can be sent out of the page. A
         destination's rows come due one at a time, in the order they were
-        recorded: a later row waits for the earlier one to be settled.
+        recorded: a later row waits for the earlier one to be settled, for as
+        long as the earlier one keeps its place (:data:`ORDERED_ATTEMPTS`,
+        :data:`ORDER_HOLD_S`).
         :meth:`take` one before sending it.
         """
 
         return list(
-            await self._storage.list_due_turn_deliveries(self._kind, self._clock(), limit=limit)
+            await self._storage.list_due_turn_deliveries(
+                self._kind,
+                self._clock(),
+                limit=limit,
+                ordered_attempts=self._ordered_attempts,
+                order_hold_ms=self._order_hold_ms,
+            )
         )
 
     async def prune(self) -> int:

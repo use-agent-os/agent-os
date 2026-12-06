@@ -2314,13 +2314,22 @@ class SessionStorage:
         return int(cur.rowcount if cur.rowcount is not None else 0)
 
     async def list_due_turn_deliveries(
-        self, kind: str, now_ms: int, limit: int = 50
+        self,
+        kind: str,
+        now_ms: int,
+        limit: int = 50,
+        *,
+        ordered_attempts: int = 3,
+        order_hold_ms: int = 60_000,
     ) -> list[dict[str, Any]]:
         """Pending rows of *kind* whose next attempt is due, oldest first.
 
         A destination takes its rows in the order they were recorded: a row is
         not due while an older pending row for the same destination is still
-        waiting (held by a sender, or backing off after a failure).
+        waiting (held by a sender, or backing off after a failure). Only for
+        so long, or one bad row would starve its destination: the older row
+        stops counting once it failed *ordered_attempts* times, or once a
+        sender has held it for *order_hold_ms* without an outcome.
         """
 
         columns = ", ".join(f"d.{column}" for column in _TURN_DELIVERY_COLUMNS)
@@ -2331,10 +2340,12 @@ class SessionStorage:
             "SELECT 1 FROM turn_deliveries AS older "
             "WHERE older.kind = d.kind AND older.dest_session_key = d.dest_session_key "
             "AND older.state = 'pending' "
+            "AND older.attempts < ? "
+            "AND NOT (older.lease_owner IS NOT NULL AND older.updated_at <= ?) "
             "AND (older.created_at < d.created_at "
             "OR (older.created_at = d.created_at AND older.rowid < d.rowid))) "
             "ORDER BY d.created_at ASC, d.rowid ASC LIMIT ?",
-            (kind, now_ms, limit),
+            (kind, now_ms, ordered_attempts, now_ms - order_hold_ms, limit),
         ) as cur:
             rows = await cur.fetchall()
         return [_turn_delivery_row(row) for row in rows]
