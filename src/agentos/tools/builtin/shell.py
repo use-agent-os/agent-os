@@ -25,7 +25,7 @@ from typing import IO, Any, cast
 import structlog
 
 from agentos.gateway.agent_surface import AGENT_TOKEN_ENV, get_agent_surface
-from agentos.gateway.approval_queue import get_approval_queue
+from agentos.gateway.approval_queue import denial_message, get_approval_queue
 from agentos.permission_modes import (
     ActionClass,
     PermissionMode,
@@ -2481,7 +2481,9 @@ async def _check_exec_approval(
                 "approval_id": approval_id,
                 "command": command,
                 "warning": warning,
-                "message": "Approval was denied by the gateway owner.",
+                "message": denial_message(
+                    entry.params, "Approval was denied by the gateway owner."
+                ),
             }
         status = "approval_required"
         message = (
@@ -2549,7 +2551,7 @@ async def _check_exec_approval(
             "approval_id": approval_id,
             "command": command,
             "warning": warning,
-            "message": "Approval was denied.",
+            "message": denial_message(entry.params, "Approval was denied."),
         }
     try:
         _apply_approval_elevated_mode(entry)

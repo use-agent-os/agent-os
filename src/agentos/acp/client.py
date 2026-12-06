@@ -359,6 +359,10 @@ class AgentOSAcpClient:
                 _log.warning("acp.permission.bridge_failed", error=str(exc))
                 decision = "reject_once"
         response = pick_permission_option(decision, options)
+        if request.denial and not decision.startswith("allow"):
+            # Why it was denied, in fixed wording, beside the rejection: ACP has no
+            # field for it, so it rides in ``_meta`` for a harness that reads it.
+            response.field_meta = {"agentos": {"denial": request.denial}}
         outcome = response.outcome
         selected = getattr(outcome, "option_id", None)
         self._emit(
@@ -368,7 +372,11 @@ class AgentOSAcpClient:
                 tool_call_id=request.tool_call_id,
                 title=request.title,
                 tool_kind=request.tool_kind,
-                raw={"decision": decision, "option_id": selected},
+                raw={
+                    "decision": decision,
+                    "option_id": selected,
+                    **({"denial": request.denial} if request.denial else {}),
+                },
             )
         )
         _log.info(

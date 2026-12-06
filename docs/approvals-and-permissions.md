@@ -641,6 +641,41 @@ if the gateway process that asked made it, through one of the surfaces above,
 on the same parameters. A row approved by writing the database directly is
 read as a denial.
 
+### Denying with a reason, and the first answer
+
+**Deny** may carry a reason: **Add a reason** on the console's approval card,
+**Add Reason…** in the desktop app's prompt, or `reason` on
+`exec.approval.resolve` / `POST /api/approvals/resolve` (a denial only; a
+reason on an approval is refused). The agent reads it only in the denied
+call's own result, in fixed wording: `Denied by owner: <reason>` (a team
+coordinator's denial says `Denied by coordinator: <reason>`). The reason is
+cut to one line of plain text (control and bidi characters dropped) of at most
+300 characters, and it never enters a transcript as a message. A coding
+harness (ACP) gets the rejection as before, with the same text in the
+response's `_meta` (`{"agentos": {"denial": ...}}`); ACP has no field of its
+own for it, so a harness that does not read `_meta` sees only the rejection.
+Chat buttons (Telegram, Slack, Discord) deny without a reason.
+
+A prompt answered from several places (two devices, the console and a chat
+button, a coordinator and you) keeps the first answer. The same answer again
+is accepted and changes nothing (the first reason stands); the other answer is
+refused with `approval.answer_conflict` (`details.decision` says which answer
+stands; HTTP `400`), and the console closes the card with "Already approved
+elsewhere" / "Already denied elsewhere".
+
+**Team coordinators deny, never approve.** The coordinator of a team
+(`agentos agents team create`; its entry lists its specialists in
+`subagents.allow_agents`) has the `team_approvals` tool: `list` shows the
+permission prompts (commands, coding-harness tool calls) its own specialists,
+and the harnesses they started, are waiting on; `deny` refuses one with a
+required reason. Which prompts are its own is read from the session rows (the
+prompt's session must descend from the coordinator's session through one of
+its specialists), never from what the agent says. A prompt of your own
+session, of the coordinator's own session, of another team, or of a helper
+that is not one of its specialists is refused, and so is `approve`: approving
+stays yours. Questions (forms), spend prompts and plugin installs are not
+permission prompts and are yours alone.
+
 ### Skill Signing Prompts
 
 The bundled skills that sign with a hot-wallet key of their own —
@@ -762,7 +797,7 @@ Over RPC, `approval.list` lists pending approvals of every namespace with a
 readable `title` (`params.namespace` narrows it; `params.display: true`
 answers exactly as `GET /api/approvals` does), and `exec.approval.resolve`
 (or `POST /api/approvals/resolve`) accepts an optional `payload` object for
-form answers.
+form answers and, on a denial, an optional `reason`.
 
 A prompt always shows the call that will actually run. When a tool hook
 rewrote the call's arguments (see "Tool and request hooks" in

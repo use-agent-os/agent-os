@@ -63,7 +63,8 @@ describe('ApprovalDialog', () => {
     ])
     render(<ApprovalDialog />)
     const names = screen.getAllByRole('button').map((b) => b.textContent)
-    expect(names).toHaveLength(2)
+    // Approve once or deny (with a reason if you like): nothing that outlasts the run.
+    expect(names).toEqual(['Deny', 'Allow Once', 'Add Reason…'])
     expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Always Allow' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Switch to Auto' })).toBeNull()
@@ -101,6 +102,21 @@ describe('ApprovalDialog', () => {
       await waitFor(() => expect(resolveSpy).toHaveBeenCalledWith(item, action))
       setPending([])
     }
+  })
+
+  it('denies with a reason only when one is typed, and keeps Deny the default', async () => {
+    setPending([PATCH])
+    render(<ApprovalDialog />)
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Deny' }))
+    expect(screen.queryByRole('textbox')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Add Reason…' }))
+    const box = screen.getByRole('textbox', { name: 'Why you deny it (the agent reads this)' })
+    expect(box).toHaveAttribute('maxlength', '300')
+    fireEvent.change(box, { target: { value: '  not outside the workspace ' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    await waitFor(() =>
+      expect(resolveSpy).toHaveBeenCalledWith(PATCH, 'deny', 'not outside the workspace'),
+    )
   })
 
   it('keeps the shown item pinned when a new approval jumps the queue', () => {

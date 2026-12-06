@@ -36,6 +36,7 @@ from agentos.acp.types import (
     PermissionPromptUnavailableError,
     PermissionRequest,
 )
+from agentos.application.approval_denial import denial_message
 from agentos.permission_modes import is_irreversible_command
 from agentos.util.bounded_registry import BoundedRegistry
 
@@ -898,6 +899,9 @@ class ApprovalQueuePermissionBridge:
             approved = False
         if not approved:
             source = "timeout" if entry is not None and not entry.resolved else "operator"
+            if entry is not None:
+                said = denial_message(entry.params, "")
+                request.denial = said or None
             return self._log(request, mode, reject_decision(options), source=source)
         if entry is not None and entry.params.get("rememberDecision"):
             self.remember(request)

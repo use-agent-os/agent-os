@@ -31,6 +31,7 @@ _TOOL_GROUPS: Mapping[str, frozenset[str]] = {
             "session_rename",
             "session_pin",
             "set_status",
+            "team_approvals",
             "goal",
             "projects_create",
             "projects_list",

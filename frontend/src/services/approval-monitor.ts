@@ -614,8 +614,13 @@ export class ApprovalMonitor {
    * A second decision on the same approval while one is in flight is ignored;
    * decisions on different approvals go out independently. Rejects on HTTP
    * error so the modal can re-enable its buttons; resolves on success.
+   *
+   * `reason` (a deny only) is why: the worker reads it in the denied call's
+   * result ("Denied by owner: <reason>"), never as a message. An approval
+   * already answered elsewhere the other way (`approval.answer_conflict`: the
+   * first answer stands) closes the prompt with a notice instead of an error.
    */
-  async resolve(item: Approval, action: ApprovalAction): Promise<void> {
+  async resolve(item: Approval, action: ApprovalAction, reason?: string): Promise<void> {
     if (this.resolving.has(item.id)) return
     this.resolving.add(item.id)
     const approved = action === 'once' || action === 'always' || action === 'bypass'
@@ -633,11 +638,20 @@ export class ApprovalMonitor {
       rememberIntent,
     }
     if (elevatedMode) body.elevatedMode = elevatedMode
+    const why = !approved ? denyReason(reason) : ''
+    if (why && (item.namespace || 'exec') !== 'plugin') body.reason = why
     try {
       const viaSocket = socketRoute()
       if (viaSocket) {
         const { namespace, ...params } = body
-        await viaSocket(resolveMethod(String(namespace)), params)
+        try {
+          await viaSocket(resolveMethod(String(namespace)), params)
+        } catch (err) {
+          const code = (err as { code?: unknown } | null)?.code
+          if (code !== ANSWER_CONFLICT) throw err
+          this.answeredElsewhere(item.id, (err as { details?: unknown }).details)
+          return
+        }
       } else {
         const url = approvalsResolveUrl()
         const resp = await fetch(url, {
@@ -645,7 +659,15 @@ export class ApprovalMonitor {
           headers: authenticatedHeaders(url, { 'Content-Type': 'application/json' }),
           body: JSON.stringify(body),
         })
-        if (!resp.ok) throw new Error('HTTP ' + resp.status)
+        if (!resp.ok) {
+          const failed = (await resp.json().catch(() => null)) as {
+            code?: unknown
+            details?: unknown
+          } | null
+          if (failed?.code !== ANSWER_CONFLICT) throw new Error('HTTP ' + resp.status)
+          this.answeredElsewhere(item.id, failed.details)
+          return
+        }
       }
       if (elevatedMode) setBrowserElevated(elevatedMode)
       this.dropLocal(item.id)
@@ -671,6 +693,31 @@ export class ApprovalMonitor {
     // the guard is released first and a slow backfill blocks nothing.
     await this.poll()
   }
+
+  /** Another surface answered first, the other way: that answer stands. */
+  private answeredElsewhere(id: string, details: unknown): void {
+    this.dropLocal(id)
+    const decision = (details as { decision?: unknown } | null)?.decision
+    toast.info(
+      decision === 'approved'
+        ? 'Already approved elsewhere'
+        : decision === 'denied'
+          ? 'Already denied elsewhere'
+          : 'Already answered elsewhere',
+      { id: 'approval-outcome', duration: 3000 },
+    )
+    void this.poll()
+  }
+}
+
+/** The error code of an answer that contradicts the one already given. */
+export const ANSWER_CONFLICT = 'approval.answer_conflict'
+/** The longest deny reason the gateway keeps (`approval_denial.DENY_REASON_MAX_CHARS`). */
+export const DENY_REASON_MAX = 300
+
+/** A deny reason as sent: one line, trimmed, capped. */
+export function denyReason(raw: string | null | undefined): string {
+  return (raw ?? '').replace(/\s+/g, ' ').trim().slice(0, DENY_REASON_MAX)
 }
 
 // A backfill snapshot with the events that raced it applied on top: ids

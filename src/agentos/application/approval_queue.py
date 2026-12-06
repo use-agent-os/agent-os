@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import cast
 
 from agentos.application import approval_delivery
+from agentos.application.approval_denial import DENIAL_PARAMS_KEY
 from agentos.application.approval_events import (
     APPROVAL_REQUESTED,
     APPROVAL_RESOLVED,
@@ -105,6 +106,19 @@ def _remember_decision(key: tuple[str, str], params_json: str) -> None:
     _LOCAL_DECISIONS.move_to_end(key)
     while len(_LOCAL_DECISIONS) > _MAX_LOCAL_DECISIONS:
         _LOCAL_DECISIONS.popitem(last=False)
+
+
+class ApprovalAnswerConflictError(ValueError):
+    """The approval was already answered the other way: the first answer stands.
+
+    A later answer that agrees with it is accepted as a no-op; one that does not
+    raises this (``approved`` is the answer that stands).
+    """
+
+    def __init__(self, approval_id: str, *, approved: bool) -> None:
+        self.approval_id = approval_id
+        self.approved = approved
+        super().__init__(f"Approval already resolved: {approval_id}")
 
 
 class ApprovalQueueOwnedByGatewayError(RuntimeError):
@@ -556,14 +570,22 @@ class ApprovalQueue:
         payload: dict | None = None,
         resolved_by: str | None = None,
         decision: str | None = None,
+        denial: dict | None = None,
     ) -> None:
-        """Resolve a pending approval.
+        """Resolve a pending approval; the first answer wins.
+
+        An approval already answered the same way is left as it is (the first
+        answer's details stand); one answered the other way raises
+        :class:`ApprovalAnswerConflictError`.
 
         ``payload`` (optional) is answer data stored beside the row (ACP
         elicitation answers); read it back with :meth:`take_payload`.
         ``resolved_by`` names who decided, for the ``approval.resolved`` event
         (default ``operator``); ``decision`` overrides its ``approved`` /
-        ``denied`` (a denial nobody chose, such as ``cancelled``).
+        ``denied`` (a denial nobody chose, such as ``cancelled``). ``denial``
+        (a denial only) is who denied it and why
+        (:func:`~agentos.application.approval_denial.denial_record`), stored in
+        the row's params for the denied call's result to quote.
         """
         self._conn.execute("BEGIN IMMEDIATE")
         row = self._get_row(approval_id)
@@ -577,7 +599,7 @@ class ApprovalQueue:
             entry._event.set()
             if entry.approved == approved:
                 return
-            raise ValueError(f"Approval already resolved: {approval_id}")
+            raise ApprovalAnswerConflictError(approval_id, approved=entry.approved)
 
         # Fold the elevation into the persisted params: get()/status() re-read
         # the row, so anything written only onto the in-memory entry is lost on
@@ -595,6 +617,8 @@ class ApprovalQueue:
             elevated_mode = None
         if approved and elevated_mode in VALID_ELEVATED_MODES:
             params["elevatedMode"] = elevated_mode
+        if not approved and isinstance(denial, dict):
+            params[DENIAL_PARAMS_KEY] = denial
         payload_json = self._serialize_params(payload) if isinstance(payload, dict) else None
         params_json = self._serialize_params(params)
         cursor = self._conn.execute(
@@ -612,7 +636,7 @@ class ApprovalQueue:
                 entry._event.set()
                 if entry.approved == approved:
                     return
-                raise ValueError(f"Approval already resolved: {approval_id}")
+                raise ApprovalAnswerConflictError(approval_id, approved=entry.approved)
             raise ValueError(f"Approval could not be resolved: {approval_id}")
         self._conn.commit()
 

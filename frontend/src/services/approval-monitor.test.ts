@@ -36,6 +36,7 @@ vi.mock('sonner', () => ({
     success: vi.fn(),
     warning: vi.fn(),
     error: vi.fn(),
+    info: vi.fn(),
   },
 }))
 
@@ -858,6 +859,43 @@ describe('approval-monitor service', () => {
       const body = JSON.parse(fetchMock.mock.calls[0]![1].body as string)
       expect(body.approved).toBe(false)
       expect(toast.warning).toHaveBeenCalledWith('Approval denied', expect.anything())
+    })
+
+    it('sends a deny reason as one capped line, and none on an approval', async () => {
+      fetchMock.mockResolvedValue(okResponse({ ok: true }))
+      const mon = makeMonitor()
+      await mon.resolve(item, 'deny', '  use the\n fixture ' + 'x'.repeat(400))
+      const body = JSON.parse(fetchMock.mock.calls[0]![1].body as string)
+      expect(body.approved).toBe(false)
+      expect(body.reason).toBe(('use the fixture ' + 'x'.repeat(400)).slice(0, 300))
+      fetchMock.mockClear()
+      await mon.resolve({ id: 'a2', namespace: 'exec' }, 'once', 'ignored')
+      expect(JSON.parse(fetchMock.mock.calls[0]![1].body as string).reason).toBeUndefined()
+      fetchMock.mockClear()
+      await mon.resolve({ id: 'a3', namespace: 'exec' }, 'deny', '   ')
+      expect(JSON.parse(fetchMock.mock.calls[0]![1].body as string).reason).toBeUndefined()
+    })
+
+    it('closes a prompt another surface answered first, with a notice instead of an error', async () => {
+      useApprovals.getState().upsert(item)
+      fetchMock
+        .mockResolvedValueOnce(
+          okResponse(
+            {
+              error: 'already denied',
+              code: 'approval.answer_conflict',
+              details: { reason: 'answer_conflict', decision: 'denied' },
+            },
+            false,
+            400,
+          ),
+        )
+        .mockResolvedValue(okResponse({ pending: [], mode: 'prompt' }))
+      const mon = makeMonitor()
+      await mon.resolve(item, 'once')
+      expect(useApprovals.getState().pending).toEqual([])
+      expect(toast.info).toHaveBeenCalledWith('Already denied elsewhere', expect.anything())
+      expect(toast.error).not.toHaveBeenCalled()
     })
 
     it('defaults namespace to exec when the item omits it', async () => {

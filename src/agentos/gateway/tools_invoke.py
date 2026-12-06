@@ -118,6 +118,7 @@ HARD_DENY_TOOLS: frozenset[str] = frozenset(
         "session_rename",
         "session_pin",
         "set_status",
+        "team_approvals",
         "goal",
         "router_control",
         "browser",

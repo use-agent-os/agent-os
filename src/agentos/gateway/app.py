@@ -479,6 +479,8 @@ def create_gateway_app(
             resolve_params["elevatedMode"] = body.get("elevatedMode")
         if namespace != "plugin" and isinstance(body.get("payload"), dict):
             resolve_params["payload"] = body["payload"]
+        if namespace != "plugin" and body.get("reason") is not None:
+            resolve_params["reason"] = body["reason"]
         result = await dispatcher.dispatch(
             "_http",
             method,
@@ -487,10 +489,12 @@ def create_gateway_app(
         )
         if result.ok:
             return JSONResponse(result.payload or {"ok": True})
-        return JSONResponse(
-            {"error": result.error.message if result.error else "error"},
-            status_code=_rpc_status_code(result),
-        )
+        body_out: dict[str, Any] = {"error": result.error.message if result.error else "error"}
+        if result.error is not None and result.error.code == "approval.answer_conflict":
+            # Answered already the other way: say so, so the card can show who won.
+            body_out["code"] = result.error.code
+            body_out["details"] = result.error.details
+        return JSONResponse(body_out, status_code=_rpc_status_code(result))
 
     async def api_elevated_mode(request: Request) -> JSONResponse:
         try:

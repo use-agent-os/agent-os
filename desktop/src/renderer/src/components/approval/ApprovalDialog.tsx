@@ -7,6 +7,7 @@ import {
   approvalMonitor,
   canAlwaysAllow,
   canBypass,
+  DENY_REASON_MAX,
   useApprovals,
   type Approval,
   type ApprovalAction,
@@ -28,6 +29,10 @@ import { t } from '~/i18n'
 export function ApprovalDialog() {
   const pending = useApprovals((s) => s.pending)
   const [busy, setBusy] = useState(false)
+  // Why it is denied, sent with Deny only (the agent reads it in the denied
+  // call's result). Hidden until asked for, so Deny stays the default button.
+  const [reasonOpen, setReasonOpen] = useState(false)
+  const [reason, setReason] = useState('')
   // Pin the shown item so a queue reshuffle never swaps the dialog under the
   // user's cursor (same rule as the console's prompt); advance only when the
   // pinned item leaves the queue. Adjusted during render, per React's
@@ -43,6 +48,8 @@ export function ApprovalDialog() {
   const nextItem = stillPending ? item : (pending.find((p) => p.id !== resolvedId) ?? null)
   if ((nextItem?.id ?? null) !== (item?.id ?? null)) {
     setItem(nextItem)
+    setReasonOpen(false)
+    setReason('')
   }
 
   if (!item) return null
@@ -59,7 +66,10 @@ export function ApprovalDialog() {
     const resolvingId = item.id
     setBusy(true)
     try {
-      await approvalMonitor.resolve(item, action)
+      const why = action === 'deny' ? reason.trim() : ''
+      await (why
+        ? approvalMonitor.resolve(item, action, why)
+        : approvalMonitor.resolve(item, action))
       setResolvedId(resolvingId)
     } catch {
       // resolve() already toasted; keep the item so the user can retry.
@@ -143,7 +153,33 @@ export function ApprovalDialog() {
             {t('approval.bypass')}
           </Button>
         ) : null}
+        {item.namespace !== 'plugin' && !reasonOpen ? (
+          <Button
+            variant="ghost"
+            disabled={busy}
+            title={t('approval.reason.title')}
+            onClick={() => setReasonOpen(true)}
+          >
+            {t('approval.reason.add')}
+          </Button>
+        ) : null}
       </div>
+      {reasonOpen ? (
+        <input
+          className="approval-dialog__reason"
+          type="text"
+          value={reason}
+          maxLength={DENY_REASON_MAX}
+          autoFocus
+          disabled={busy}
+          aria-label={t('approval.reason.label')}
+          placeholder={t('approval.reason.placeholder')}
+          onChange={(e) => setReason(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') void resolve('deny')
+          }}
+        />
+      ) : null}
     </ModalShell>
   )
 }

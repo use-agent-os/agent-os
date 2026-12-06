@@ -143,6 +143,9 @@ export const webShell = defineNamespace('webShell', {
   trayAlwaysAllow: 'Always allow',
   trayBypass: 'Allow and switch to Auto',
   trayDeny: 'Deny',
+  trayDenyAddReason: 'Add a reason',
+  trayDenyReasonLabel: 'Why you deny it (the agent reads this)',
+  trayDenyReasonPlaceholder: 'Why? Sent with Deny',
   trayFailed: "Couldn't resolve: {message}",
   trayAnnounce: 'Approval needed: {tool}',
 

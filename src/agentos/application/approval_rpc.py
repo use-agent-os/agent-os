@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from agentos.application.approval_denial import clean_deny_reason, denial_record
 from agentos.application.approval_events import approval_display_title
 from agentos.application.approval_queue import ApprovalQueue, ApprovalSettings
 
@@ -121,16 +122,25 @@ def approval_resolve_rpc_payload(
     remember_intent: bool = False,
     elevated_mode: str | None = None,
     payload: Any = None,
+    reason: Any = None,
 ) -> dict[str, Any]:
     """Resolve an approval and return its status payload.
 
     ``payload`` (a dict, optional) is answer data for the waiter -- ACP
     elicitation forms send ``{"content": {...}}`` here. Anything that is not
     a dict is ignored.
+
+    ``reason`` (a denial only) is why the owner denied it: the denied call's
+    result says ``Denied by owner: <reason>`` (``approval_denial``). A reason
+    on an approval is refused. Raises ``ApprovalAnswerConflictError`` when the
+    approval was already answered the other way.
     """
 
     if payload is not None and not isinstance(payload, dict):
         raise ValueError("params.payload must be an object")
+    cleaned = clean_deny_reason(reason)
+    if approved and cleaned is not None:
+        raise ValueError("params.reason is only for a denial")
     queue.resolve(
         approval_id,
         approved,
@@ -138,6 +148,7 @@ def approval_resolve_rpc_payload(
         remember_intent=remember_intent,
         elevated_mode=elevated_mode,
         payload=payload,
+        denial=denial_record("owner", cleaned) if cleaned is not None else None,
     )
     return approval_status_rpc_payload(queue, approval_id, queue.get_settings().mode)
 

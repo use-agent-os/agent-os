@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from agentos.application.approval_events import approval_display_item, approval_terms
-from agentos.application.approval_queue import get_approval_queue
+from agentos.application.approval_queue import ApprovalAnswerConflictError, get_approval_queue
 from agentos.application.approval_rpc import (
     approval_forget_rpc_payload,
     approval_pending_rpc_payload,
@@ -169,9 +171,13 @@ def require_signed_terms(params: dict | None, ctx: RpcContext) -> None:
         raise RpcHandlerError(
             "approval.not_found", "This request is no longer waiting for an answer."
         ) from exc
+    if entry.resolved:
+        # Answered already: a second answer changes nothing (the same one is a
+        # no-op, the other one ``approval.answer_conflict``), so nothing to check.
+        return
     want = approval_terms(entry.approval_id, entry.namespace, entry.params)["digest"]
     got = params.get("approvalDigest")
-    if entry.resolved or not isinstance(got, str) or got.strip().lower() != want:
+    if not isinstance(got, str) or got.strip().lower() != want:
         raise RpcHandlerError(
             "approval.terms_changed",
             "What you signed is not what this request asks. Open it again and read it.",
@@ -203,15 +209,35 @@ async def _exec_approval_resolve(params: dict | None) -> dict[str, Any]:
 
         elevated_mode = elevation_from_public(params.get("permissionMode"))
     queue = get_approval_queue()
-    return approval_resolve_rpc_payload(
-        queue,
-        params["id"],
-        bool(params["approved"]),
-        allow_always=allow_always,
-        remember_intent=remember_intent,
-        elevated_mode=elevated_mode,
-        payload=params.get("payload"),
-    )
+    with _first_answer_wins():
+        return approval_resolve_rpc_payload(
+            queue,
+            params["id"],
+            bool(params["approved"]),
+            allow_always=allow_always,
+            remember_intent=remember_intent,
+            elevated_mode=elevated_mode,
+            payload=params.get("payload"),
+            reason=params.get("reason"),
+        )
+
+
+@contextmanager
+def _first_answer_wins() -> Iterator[None]:
+    """An answer that contradicts the one already given is ``approval.answer_conflict``.
+
+    The first answer stands, from wherever it came (console, desktop, a chat
+    button, a coordinator's denial); the same answer again is accepted.
+    """
+    try:
+        yield
+    except ApprovalAnswerConflictError as exc:
+        standing = "approved" if exc.approved else "denied"
+        raise RpcHandlerError(
+            "approval.answer_conflict",
+            f"This request was already {standing}; the first answer stands.",
+            details={"reason": "answer_conflict", "decision": standing},
+        ) from exc
 
 
 @_d.method("approval.list")
@@ -284,4 +310,5 @@ async def _plugin_approval_resolve(params: dict | None) -> dict[str, Any]:
     if "approved" not in params:
         raise ValueError("params.approved is required")
     queue = get_approval_queue()
-    return approval_resolve_rpc_payload(queue, params["id"], bool(params["approved"]))
+    with _first_answer_wins():
+        return approval_resolve_rpc_payload(queue, params["id"], bool(params["approved"]))

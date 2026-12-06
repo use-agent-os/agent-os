@@ -13,6 +13,7 @@ from pathlib import Path
 
 import structlog
 
+from agentos.gateway.approval_queue import denial_message
 from agentos.identity.workspace import BOOTSTRAP_FILENAMES
 from agentos.lines import split_lines, split_lines_keepends
 from agentos.permission_modes import ActionClass, Verdict, decide
@@ -741,7 +742,7 @@ def _validate_patch_approval(
             "approval_denied",
             approval_id,
             plan,
-            "Approval was denied.",
+            denial_message(entry.params, "Approval was denied."),
         )
     try:
         queue.consume(approval_id)
