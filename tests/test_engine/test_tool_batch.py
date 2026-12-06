@@ -946,7 +946,10 @@ async def test_readmission_timeout_is_capped_by_the_batch_clock() -> None:
         await admission.wait_outside(asyncio.sleep(0))
         resumed = scope.when()
         now = loop.time()
-    assert resumed is not None and resumed - now <= 5.0
+    # As above: with no tick of the loop clock in between, ``(t + 5.0) - t`` is
+    # the whole 5 s give or take the float's last digits (5.000000000000028
+    # at t = 254.484, seen on Windows).
+    assert resumed is not None and resumed - now <= 5.0 + 1e-9
     admission.release()
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from collections.abc import AsyncIterator
 from typing import Any
@@ -77,10 +78,14 @@ class _MutatingHistoryStrategy:
         )
 
 
+# How long a test waits for the pipeline to return. It returns as soon as the
+# router's own 10 ms limit fires, so a passing run does not wait this long; a
+# quarter of a second was the same stopwatch as the one a busy runner beat.
+_PIPELINE_PATIENCE = 30.0
+
+
 def _config_with_router_timeout() -> GatewayConfig:
-    return GatewayConfig(
-        agentos_router=AgentOSRouterConfig(routing_timeout_seconds=0.01)
-    )
+    return GatewayConfig(agentos_router=AgentOSRouterConfig(routing_timeout_seconds=0.01))
 
 
 @pytest.mark.asyncio
@@ -110,7 +115,7 @@ async def test_agentos_router_timeout_fails_open(
             "system prompt",
             [],
         ),
-        timeout=0.25,
+        timeout=_PIPELINE_PATIENCE,
     )
 
     assert resolved_provider is provider
@@ -151,7 +156,7 @@ async def test_agentos_router_timeout_does_not_late_append_history(
             "system prompt",
             [],
         ),
-        timeout=0.25,
+        timeout=_PIPELINE_PATIENCE,
     )
     await asyncio.sleep(0.1)
 
@@ -202,7 +207,7 @@ async def test_agentos_router_timeout_does_not_late_mutate_history_entries(
             "system prompt",
             [],
         ),
-        timeout=0.25,
+        timeout=_PIPELINE_PATIENCE,
     )
     await asyncio.sleep(0.1)
 
@@ -224,9 +229,18 @@ async def test_agentos_router_timeout_does_not_late_mutate_history_entries(
 async def test_agentos_router_timeout_fails_open_for_blocking_router(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # The router blocks its thread, as one doing synchronous work would, until
+    # the test lets it go. That the pipeline did not wait for it is then seen
+    # from the router itself (it has not finished when the pipeline returns),
+    # not from a stopwatch: "under 75 ms against an 80 ms sleep" left 5 ms for
+    # a busy runner, and one took 133 ms.
+    released = threading.Event()
+    routed = threading.Event()
+
     async def blocking_router(ctx: TurnContext) -> TurnContext:
-        time.sleep(0.08)
+        released.wait(timeout=5.0)
         ctx.model = "should-not-route"
+        routed.set()
         return ctx
 
     blocking_router.__name__ = "apply_agentos_router"
@@ -236,26 +250,28 @@ async def test_agentos_router_timeout_fails_open_for_blocking_router(
         config=_config_with_router_timeout(),
     )
     provider = _Provider()
-    started = time.monotonic()
 
-    turn, resolved_provider = await asyncio.wait_for(
-        runner._run_pipeline(
-            "hello",
-            "agent:main:test",
-            provider,
-            None,
-            [],
-            "system prompt",
-            [],
-        ),
-        timeout=0.25,
-    )
-    elapsed = time.monotonic() - started
-
-    assert elapsed < 0.075
-    assert resolved_provider is provider
-    assert turn.model != "should-not-route"
-    await asyncio.sleep(0.1)
+    try:
+        turn, resolved_provider = await asyncio.wait_for(
+            runner._run_pipeline(
+                "hello",
+                "agent:main:test",
+                provider,
+                None,
+                [],
+                "system prompt",
+                [],
+            ),
+            timeout=_PIPELINE_PATIENCE,
+        )
+        # Back while the router is still blocked: the pipeline did not wait.
+        assert not routed.is_set()
+        assert resolved_provider is provider
+        assert turn.model != "should-not-route"
+    finally:
+        released.set()
+    # The router finishing late changes nothing about the turn already made.
+    assert await asyncio.to_thread(routed.wait, 30.0)
     assert turn.model != "should-not-route"
     router_record = next(
         record
