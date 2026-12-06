@@ -37,7 +37,7 @@ import operator
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
 import structlog
@@ -47,6 +47,7 @@ from .envelope import (
     INTER_SESSION_KIND,
     NOTIFY,
     PREEMPT,
+    RELATION_PARENT,
     REQUEST,
     STEER,
     PeerEnvelope,
@@ -201,8 +202,12 @@ def new_envelope(
     source_tool: str,
     message_kind: str = NOTIFY,
     delivery_mode: str = FOLLOWUP,
+    relation: str | None = None,
 ) -> PeerEnvelope:
     """The envelope of a message *sender* sends.
+
+    *relation* is how the sender stands to the target, as the caller read it
+    from the session rows (:func:`relation_to`); never a value a model passed.
 
     It continues the exchange the sending turn belongs to, one hop deeper, or
     starts one. A ``request`` names the sending turn as where the reply goes.
@@ -235,7 +240,22 @@ def new_envelope(
         idempotency_key=f"peer:{sender.task_id or sender.session_key or 'none'}:{uuid.uuid4().hex}",
         delivery_mode=delivery_mode,
         source_tool=source_tool,
+        relation=relation,
     )
+
+
+def relation_to(sender: Sender | None, session: Any) -> str | None:
+    """How *sender* stands to the target whose row is *session*.
+
+    ``parent`` when the target's row names the sender's session as the one
+    that spawned it; ``None`` otherwise.
+    """
+    mine = sender.session_key if sender is not None else None
+    spawned_by = row_field(session, "spawned_by")
+    # Both are the key the spawn wrote: the row's from the spawning turn's own.
+    if not mine or spawned_by != mine:
+        return None
+    return RELATION_PARENT
 
 
 async def queue_turn(
@@ -248,6 +268,9 @@ async def queue_turn(
     once: bool = False,
     deferred_input: Any = None,
     running_task_id: str | None = None,
+    route: Any = None,
+    run_kind: str | None = None,
+    stopped_for: str | None = None,
 ) -> TaskHandleLike:
     """Queue *message* as a turn on *session_key*, on the sender's authority.
 
@@ -266,7 +289,32 @@ async def queue_turn(
     again with the same envelope (a delivery retried after a crash), it is the
     same turn. A send made once, with a key made for it, has nothing to be
     deduplicated against and skips that lookup.
+
+    With *route*, the turn is queued on that route instead of the one the
+    target session last ran on: a parent's message to the session it spawned
+    runs as that session's next task (its end is reported to the parent like
+    the first one's), and still carries *envelope* as its provenance. The
+    route holds the sender's authority already. *run_kind* is the kind of run
+    it is queued as; *stopped_for* names the session a ``preempt`` stops the
+    running turn for, when that turn's end should not be reported back to it.
     """
+    if route is not None:
+        queued_as: dict[str, Any] = {}
+        if once and envelope.idempotency_key:
+            queued_as["idempotency_key"] = envelope.idempotency_key
+        if run_kind:
+            queued_as["run_kind"] = run_kind
+        if envelope.delivery_mode == PREEMPT and running_task_id:
+            queued_as["expected_running_task_id"] = running_task_id
+            if stopped_for:
+                queued_as["preempt_by"] = stopped_for
+        return await runtime.enqueue(  # type: ignore[attr-defined,no-any-return]
+            replace(route, input_provenance=envelope.to_provenance()),
+            message,
+            mode=envelope.delivery_mode,
+            update_envelope_cache=False,
+            **queued_as,
+        )
     extra: dict[str, Any] = {}
     if once and envelope.idempotency_key:
         extra["idempotency_key"] = envelope.idempotency_key
@@ -376,6 +424,7 @@ async def send(
         source_tool=source_tool,
         message_kind=REQUEST if wants_reply else NOTIFY,
         delivery_mode=applied,
+        relation=relation_to(sender, session),
     )
     if exchange.counter is not None and envelope.conversation_id:
         counted = await exchange.counter.count_peer_message(
