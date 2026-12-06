@@ -127,6 +127,30 @@ async def _spawned_children(session_manager: Any, parent_key: str) -> list[str]:
     return keys
 
 
+async def _busy_children(task_runtime: Any, session_manager: Any, parent_key: str) -> list[str]:
+    """Children of ``parent_key`` with a turn queued or running, whatever their row says.
+
+    A subagent that reported keeps its finished row while a message sent to it
+    later runs a turn: neither the status filter of :func:`_spawned_children`
+    nor the runtime's child runs (that turn is not one) finds it.
+    """
+    busy = getattr(task_runtime, "sessions_with_unfinished_work", None)
+    get_session = getattr(session_manager, "get_session", None)
+    if not callable(busy) or not callable(get_session):
+        return []
+    keys: list[str] = []
+    for key in busy():
+        try:
+            row = await get_session(key)
+        except Exception:
+            log.debug("sessions.abort.busy_child_row_failed", child=key, exc_info=True)
+            continue
+        spawned_by = getattr(row, "spawned_by", None) if row is not None else None
+        if isinstance(spawned_by, str) and canonicalize_session_key(spawned_by) == parent_key:
+            keys.append(key)
+    return keys
+
+
 async def find_live_descendants(
     task_runtime: Any,
     session_manager: Any,
@@ -181,6 +205,9 @@ async def _walk_descendants(
             if callable(child_keys):
                 candidates.extend(child_keys(parent))
             for key in await _spawned_children(session_manager, parent):
+                if key not in candidates:
+                    candidates.append(key)
+            for key in await _busy_children(task_runtime, session_manager, parent):
                 if key not in candidates:
                     candidates.append(key)
             for child in candidates:

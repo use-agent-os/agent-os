@@ -297,6 +297,15 @@ async def ops(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
             return await send(session_key, message, *args, **kwargs)
 
         monkeypatch.setattr(rig.task_runtime, "send", _send)
+
+        # These tests call a tool with a member's context after its turn ended
+        # (``Ops.start`` returns each context "as its own turn got it"). In the
+        # gateway a tool call runs inside the turn; a spawn from a member that
+        # already reported is refused, which is tested where it is built.
+        async def _spawn_as_in_the_turn(_mgr: Any, _session_key: str | None) -> None:
+            return None
+
+        monkeypatch.setattr(sessions_tool, "refuse_spawn_after_report", _spawn_as_in_the_turn)
         try:
             yield out
         finally:

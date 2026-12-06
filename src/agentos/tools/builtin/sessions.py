@@ -48,7 +48,6 @@ from agentos.tools.types import (
 _log = structlog.get_logger("agentos.tools.sessions")
 
 _VALID_STATUSES = ("running", "done", "failed", "killed", "timeout")
-_TERMINAL_STATUSES = ("done", "failed", "killed", "timeout")
 _MAX_SPAWN_DEPTH = MAX_SPAWN_DEPTH
 
 # Subagent grounding also has a per-turn system-prompt fallback in
@@ -557,6 +556,33 @@ async def _check_send_authority(ctx: ToolContext | None, session_key: str) -> No
         raise SafeToolError(str(exc)) from exc
 
 
+SPAWN_AFTER_REPORT_REFUSAL = (
+    "This session is a subagent that already reported to its parent. A turn here runs on a "
+    "message sent to it afterwards and cannot be woken with a subagent's result, so it cannot "
+    "spawn one. Do the work in this turn, or ask the session that sent the message to spawn."
+)
+
+
+async def refuse_spawn_after_report(mgr: object, session_key: str | None) -> None:
+    """Refuse a spawn from a turn on a subagent whose delegated run is over.
+
+    That turn runs on a message sent to the subagent after it reported
+    (``sessions_send``, ``subagents steer``). It has no wake: a group of
+    children it opened would be dropped with the report already made, and
+    their results lost. Better to say so before the child is created.
+    """
+    if not session_key:
+        return
+    from agentos.gateway.subagent_announce import subagent_run_over
+
+    try:
+        over = await subagent_run_over(session_key, session_manager=mgr)
+    except Exception:  # noqa: BLE001 - unreadable: spawn as before
+        return
+    if over:
+        raise ToolError(SPAWN_AFTER_REPORT_REFUSAL)
+
+
 def waits_for_children_inline(ctx: ToolContext | None) -> bool:
     """Whether the calling turn must collect its subagents' results itself.
 
@@ -842,6 +868,7 @@ async def sessions_spawn(
             raise ToolError("Cannot spawn subagent without a parent session")
         if current_depth >= _MAX_SPAWN_DEPTH:
             raise ToolError(f"Max spawn depth ({_MAX_SPAWN_DEPTH}) exceeded")
+        await refuse_spawn_after_report(mgr, parent_session_key)
 
         # ── Caller-side subagent policy (allow_agents, max_children) ──
         caller_agent_id = (ctx.agent_id if ctx is not None else None) or parse_agent_id(

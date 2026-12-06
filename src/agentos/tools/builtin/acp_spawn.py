@@ -548,6 +548,7 @@ async def spawn_acp_session(
     acp_cfg = acp_config_of(gateway_config)
 
     ctx = current_tool_context.get()
+    await sessions_tool.refuse_spawn_after_report(mgr, ctx.session_key if ctx else None)
     scheduled = sessions_tool.waits_for_children_inline(ctx)
     grant = context_grant(ctx)
     if scheduled and grant is None:

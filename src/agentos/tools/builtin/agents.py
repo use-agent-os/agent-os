@@ -7,6 +7,7 @@ from typing import Any
 
 import structlog
 
+from agentos.session_messaging import policy as messaging_policy
 from agentos.tools.authority import authority_from_context, operator_root, unrooted_subagent
 from agentos.tools.builtin.sessions import _get_session_manager, _get_task_runtime
 from agentos.tools.registry import tool
@@ -377,27 +378,38 @@ async def subagents(
         if row_is_acp(session):
             return await acp_subagent_action(action, str(session_key), session, message=message)
 
-        # Terminal check
-        status = getattr(session, "status", None)
-        if isinstance(session, dict):
-            status = session.get("status")
-        if status in _TERMINAL_STATUSES:
-            raise ToolError(f"Session '{session_key}' is already terminated")
+        # A subagent whose run ended stays open: it still takes a message
+        # (``steer``), and a turn that message started can still be stopped
+        # (``kill``). Only one closed for good refuses both.
+        status = messaging_policy.row_field(session, "status")
+        run_ended = status in _TERMINAL_STATUSES
+        closed = messaging_policy.lifecycle_denial(str(session_key), session) is not None
 
         if action == "kill":
             try:
                 runtime = _get_task_runtime()
             except ToolError:
                 runtime = None
+            has_work = getattr(runtime, "has_unfinished_work", None)
+            busy = bool(has_work(session_key)) if callable(has_work) else False
+            if closed or (run_ended and not busy):
+                raise ToolError(f"Session '{session_key}' is already terminated")
             if runtime is not None:
                 await runtime.cancel(
                     session_key=session_key,
                     source="agent_tool_kill",
                     reason="agent_tool_kill",
                 )
-            await mgr.kill_session(session_key)
+            if run_ended:
+                # Its run was over and reported; what ran was a later message.
+                # Close it, and leave the row's record of the run as it is.
+                await mgr.set_lifecycle(session_key, "closed")
+            else:
+                await mgr.kill_session(session_key)
             return json.dumps({"action": "kill", "session_key": session_key, "status": "killed"})
         else:  # steer
+            if closed:
+                raise ToolError(f"Session '{session_key}' is already terminated")
             try:
                 runtime = _get_task_runtime()
             except ToolError:

@@ -46,6 +46,13 @@ class _MemoryStorage:
             node.runtime_ms = runtime_ms
         return True
 
+    async def set_session_lifecycle(self, session_key: str, lifecycle: str) -> bool:
+        node = self._sessions.get(session_key)
+        if node is None:
+            return False
+        node.lifecycle = str(lifecycle)
+        return True
+
     async def delete_session(self, session_key: str) -> None:
         self._sessions.pop(session_key, None)
 

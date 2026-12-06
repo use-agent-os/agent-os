@@ -33,6 +33,13 @@ class _PaginatingStorage:
             node.runtime_ms = runtime_ms
         return True
 
+    async def set_session_lifecycle(self, session_key: str, lifecycle: str) -> bool:
+        node = self.sessions.get(session_key)
+        if node is None:
+            return False
+        node.lifecycle = str(lifecycle)
+        return True
+
     async def list_sessions(
         self,
         agent_id=None,

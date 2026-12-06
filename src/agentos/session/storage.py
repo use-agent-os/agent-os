@@ -66,7 +66,8 @@ CHILD_REPORT_KEY = "parent_report"
 # Version 7 added archived transcript rows for canonical recovery after compaction.
 # Version 8 added the projects table and sessions.project_id.
 # Version 9 added sessions.pinned_at.
-SCHEMA_VERSION = 9
+# Version 10 added sessions.lifecycle.
+SCHEMA_VERSION = 10
 
 # SQLite CREATE statements derived from SQLModel metadata
 _CREATE_SESSIONS = """
@@ -109,6 +110,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     forked_from_parent INTEGER NOT NULL DEFAULT 0,
     spawn_depth INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'running',
+    lifecycle TEXT NOT NULL DEFAULT 'open',
     chat_type TEXT NOT NULL DEFAULT 'unknown',
     thinking_level TEXT,
     fast_mode INTEGER NOT NULL DEFAULT 0,
@@ -129,6 +131,12 @@ CREATE TABLE IF NOT EXISTS sessions (
     epoch INTEGER NOT NULL DEFAULT 0
 )
 """
+
+#: Closes the subagents killed before ``sessions.lifecycle`` existed (V024).
+_BACKFILL_SESSION_LIFECYCLE = (
+    "UPDATE sessions SET lifecycle = 'closed' "
+    "WHERE status = 'killed' AND spawned_by IS NOT NULL AND spawned_by != ''"
+)
 
 _CREATE_PROJECTS = """
 CREATE TABLE IF NOT EXISTS projects (
@@ -848,6 +856,7 @@ class SessionStorage:
         await self._migrate_memory_durable_receipt_coverage_columns()
         await self._migrate_session_project_id_column()
         await self._migrate_session_pinned_at_column()
+        await self._migrate_session_lifecycle_column()
         await self._migrate_setup_proposals_requires_console_column()
         await self._migrate_setup_proposals_revert_columns()
         await self._conn.execute(_CREATE_IDX_SESSIONS_PROJECT)
@@ -1074,6 +1083,26 @@ class SessionStorage:
             await self._conn.execute("ALTER TABLE sessions ADD COLUMN pinned_at INTEGER")
             await self._conn.commit()
 
+    async def _migrate_session_lifecycle_column(self) -> None:
+        """Idempotently add ``sessions.lifecycle`` and close the killed subagents.
+
+        Before the column, ``status='killed'`` on a spawned session was the
+        only mark of one ended for good (``subagents kill``, a cascade); those
+        become ``closed``. Every other row is ``open``: a killed root session
+        was a stopped turn, and takes messages again.
+        """
+        assert self._conn is not None
+        async with self._conn.execute("PRAGMA table_info(sessions)") as cur:
+            columns = [row[1] for row in await cur.fetchall()]
+        if "lifecycle" in columns:
+            return
+        await self._conn.execute(
+            "ALTER TABLE sessions ADD COLUMN lifecycle TEXT NOT NULL DEFAULT 'open'"
+        )
+        if {"status", "spawned_by"} <= set(columns):
+            await self._conn.execute(_BACKFILL_SESSION_LIFECYCLE)
+        await self._conn.commit()
+
     async def _ensure_projects_name_index(self) -> None:
         """Create the unique project-name index; legacy duplicates skip it.
 
@@ -1114,6 +1143,11 @@ class SessionStorage:
                 # (the ``session_pin`` tool pins the very session whose turn
                 # is running), so an existing row keeps its own value.
                 continue
+            if c == "lifecycle":
+                # Owned by ``set_session_lifecycle``, for the same reason: a
+                # turn that read the row before it was closed must not reopen
+                # it by writing its snapshot back.
+                continue
             if c == "epoch":
                 # Hard guarantee: epoch can only increase, never roll back.
                 update_columns.append("epoch = MAX(sessions.epoch, excluded.epoch)")
@@ -1141,6 +1175,22 @@ class SessionStorage:
         cur = await self.conn.execute(
             "UPDATE sessions SET pinned_at = ? WHERE session_key = ?",
             (pinned_at, session_key),
+        )
+        await self.conn.commit()
+        return bool(cur.rowcount)
+
+    @_serialized_write
+    async def set_session_lifecycle(self, session_key: str, lifecycle: str) -> bool:
+        """Write only ``lifecycle``; ``False`` when no such session exists.
+
+        A targeted UPDATE like :meth:`set_session_pinned_at`: closing or
+        archiving a session says nothing about its last run, so ``status``,
+        the run times and ``updated_at`` stay as they are.
+        """
+        session_key = canonicalize_session_key(session_key)
+        cur = await self.conn.execute(
+            "UPDATE sessions SET lifecycle = ? WHERE session_key = ?",
+            (str(lifecycle), session_key),
         )
         await self.conn.commit()
         return bool(cur.rowcount)

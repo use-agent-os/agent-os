@@ -36,6 +36,7 @@ from agentos.session.models import (
     ProjectNode,
     SessionContextState,
     SessionIntent,
+    SessionLifecycle,
     SessionNode,
     SessionStatus,
     SessionSummary,
@@ -485,6 +486,10 @@ class SessionManager:
             await self._cascade_kill_children(session_key)
 
         finished = await self.finish(session_key, status=SessionStatus.KILLED)
+        # Killed for good, unlike a stopped turn (also ``killed``): it takes
+        # no further message.
+        await self._storage.set_session_lifecycle(session_key, SessionLifecycle.CLOSED)
+        finished.lifecycle = SessionLifecycle.CLOSED
         if waiting:
             await end_waiting_session(
                 session_key, source=source, session_manager=self, task_runtime=self._task_runtime
@@ -534,6 +539,35 @@ class SessionManager:
             except KeyError:
                 # Child already gone — fine.
                 continue
+        await self._stop_follow_ups_of_ended_children(
+            parent_session_key,
+            skip={str(getattr(child, "session_key", "") or "") for child in children},
+        )
+
+    async def _stop_follow_ups_of_ended_children(
+        self, parent_session_key: str, *, skip: set[str]
+    ) -> None:
+        """Stop the turns running on *parent_session_key*'s children whose run is over.
+
+        A child that reported keeps its finished row while a message sent to
+        it later runs a turn, so the status filter above does not see it. The
+        task runtime does (``has_unfinished_work``); such a turn is stopped
+        with its parent. The child's row is left as its run ended.
+        """
+        busy = getattr(self._task_runtime, "sessions_with_unfinished_work", None)
+        if not callable(busy):
+            return
+        for key in busy():
+            if key in skip:
+                continue
+            try:
+                node = await self._storage.get_session(key)
+            except Exception:
+                continue
+            spawned_by = getattr(node, "spawned_by", None) if node is not None else None
+            if not spawned_by or canonicalize_session_key(spawned_by) != parent_session_key:
+                continue
+            await self._cancel_task_runtime(key, reason="parent_session_kill")
 
     async def wait_for_completion(
         self,
@@ -1924,6 +1958,20 @@ class SessionManager:
         return len(to_delete)
 
     async def archive(self, session_key: str) -> None:
-        """Archive (soft-finish) a session by marking status=done."""
+        """Put a session away: it stays readable and takes no new message.
+
+        Its ``status`` is left alone: that is how its last run ended.
+        """
+        await self.set_lifecycle(session_key, SessionLifecycle.ARCHIVED)
+
+    async def set_lifecycle(self, session_key: str, lifecycle: str) -> None:
+        """Open, archive or close a session. Raises ``KeyError`` when it is gone."""
         session_key = canonicalize_session_key(session_key)
-        await self.finish(session_key, status=SessionStatus.DONE)
+        lifecycle = SessionLifecycle(lifecycle)
+        if not await self._storage.set_session_lifecycle(session_key, lifecycle):
+            raise KeyError(f"Session not found: {session_key}")
+
+    async def is_open(self, session_key: str) -> bool:
+        """Whether the session exists and still takes messages."""
+        node = await self._storage.get_session(canonicalize_session_key(session_key))
+        return node is not None and node.lifecycle == SessionLifecycle.OPEN

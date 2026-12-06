@@ -406,6 +406,32 @@ schema and the result is validated and reported the same way, but a harness
 child gets no automatic correction turn. Send a follow-up with `sessions_send`
 if the parent wants a fix.
 
+## Messaging a Session That Is Not Running
+
+A session has two separate marks:
+
+- `status` (`running`, `done`, `failed`, `killed`, `timeout`) is how its latest
+  run ended. A chat is `done` after every reply.
+- `lifecycle` (`open`, `archived`, `closed`) is whether it still takes
+  messages. Session lists and `sessions.list` return both.
+
+`sessions_send` and `subagents steer` reach any `open` session, whatever its
+`status`: an idle chat gets a new turn, and so does a subagent that already
+reported to its parent. Only an `archived` or `closed` session refuses. A
+session is `closed` by `subagents kill` and by the cascade when its parent is
+killed; a stopped turn leaves it `open`.
+
+A message to a subagent that already reported runs a turn there, but that
+turn is not its delegated run:
+
+- The subagent's `status` and run times stay as its run left them, the parent
+  is not told a second time, and the turn takes no `max_children_per_session`
+  slot.
+- Stopping or killing the parent stops the turn. `subagents kill` on the
+  subagent stops it and closes the session.
+- The turn cannot be woken later, so `sessions_spawn` and `acp` spawns are
+  refused in it. Do the work in that turn, or spawn from the sending session.
+
 ## Session Access
 
 `[session_access]` decides which sessions an agent's session tools reach, and
