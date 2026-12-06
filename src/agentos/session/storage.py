@@ -493,6 +493,23 @@ CREATE TABLE IF NOT EXISTS operator_proofs (
 
 _OPERATOR_PROOF_COLUMNS = ("id", "digest", "label", "created_at", "last_used_at", "expires_at")
 
+# "Needs you" inbox items the operator marked read (gateway/activity_inbox.py), and the
+# operator's line notes on a session's changes. Same DDL as
+# migrations/V023__activity_inbox_and_diff_notes.py.
+_CREATE_ACTIVITY_READS = """
+CREATE TABLE IF NOT EXISTS activity_reads (
+    item_id TEXT PRIMARY KEY,
+    read_at INTEGER NOT NULL
+)
+"""
+_CREATE_SESSION_DIFF_NOTES = """
+CREATE TABLE IF NOT EXISTS session_diff_notes (
+    session_key TEXT PRIMARY KEY,
+    notes TEXT NOT NULL DEFAULT '[]',
+    updated_at INTEGER NOT NULL
+)
+"""
+
 _SETUP_PROPOSAL_JSON_COLUMNS = frozenset(
     {"operations", "changes", "risks", "affected", "requester", "decided_by", "result"}
 )
@@ -737,6 +754,8 @@ class SessionStorage:
         await self._conn.execute(_CREATE_SETUP_PROPOSALS)
         await self._conn.execute(_CREATE_IDX_SETUP_PROPOSALS_STATUS)
         await self._conn.execute(_CREATE_OPERATOR_PROOFS)
+        await self._conn.execute(_CREATE_ACTIVITY_READS)
+        await self._conn.execute(_CREATE_SESSION_DIFF_NOTES)
         await self._conn.execute(_CREATE_MEMORY_DURABLE_RECEIPTS)
         await self._conn.execute(_CREATE_IDX_MEMORY_DURABLE_RECEIPTS_SESSION)
         # FTS5 full-text search index + auto-sync triggers
@@ -1291,6 +1310,9 @@ class SessionStorage:
             await self.conn.execute(
                 "DELETE FROM session_goals WHERE session_key = ?", (session_key,)
             )
+            await self.conn.execute(
+                "DELETE FROM session_diff_notes WHERE session_key = ?", (session_key,)
+            )
             await self.conn.commit()
             return
         # Session keys are deterministic, so any row left behind here resurfaces
@@ -1329,6 +1351,9 @@ class SessionStorage:
             )
             await self.conn.execute(
                 "DELETE FROM session_goals WHERE session_key = ?", (session_key,)
+            )
+            await self.conn.execute(
+                "DELETE FROM session_diff_notes WHERE session_key = ?", (session_key,)
             )
             await self.conn.execute("DELETE FROM sessions WHERE session_key = ?", (session_key,))
             await self.conn.commit()
@@ -2357,6 +2382,75 @@ class SessionStorage:
             )
         await self.conn.commit()
         return int(cur.rowcount or 0)
+
+    # ── "Needs you" inbox read state and diff notes ──────────────────────────
+
+    async def list_activity_reads(self, item_ids: list[str]) -> set[str]:
+        """Which of *item_ids* the operator marked read."""
+        found: set[str] = set()
+        for at in range(0, len(item_ids), 500):
+            chunk = item_ids[at : at + 500]
+            if not chunk:
+                continue
+            async with self.conn.execute(
+                "SELECT item_id FROM activity_reads "
+                f"WHERE item_id IN ({', '.join('?' for _ in chunk)})",
+                chunk,
+            ) as cur:
+                found.update(str(row[0]) for row in await cur.fetchall())
+        return found
+
+    @_serialized_write
+    async def mark_activity_read(
+        self, item_ids: list[str], *, read_at: int, forget_before: int | None = None
+    ) -> int:
+        """Mark *item_ids* read; drop marks older than *forget_before* (ms) first."""
+        if forget_before is not None:
+            await self.conn.execute(
+                "DELETE FROM activity_reads WHERE read_at < ?", (forget_before,)
+            )
+        marked = 0
+        for item_id in item_ids:
+            cur = await self.conn.execute(
+                "INSERT OR IGNORE INTO activity_reads (item_id, read_at) VALUES (?, ?)",
+                (item_id, read_at),
+            )
+            marked += int(cur.rowcount or 0)
+        await self.conn.commit()
+        return marked
+
+    async def get_diff_notes(self, session_key: str) -> tuple[str, int] | None:
+        """A session's diff notes as stored (JSON text) and when they were written."""
+        async with self.conn.execute(
+            "SELECT notes, updated_at FROM session_diff_notes WHERE session_key = ?",
+            (canonicalize_session_key(session_key),),
+        ) as cur:
+            row = await cur.fetchone()
+        return None if row is None else (str(row[0]), int(row[1]))
+
+    @_serialized_write
+    async def set_diff_notes(self, session_key: str, notes_json: str, updated_at: int) -> None:
+        await self.conn.execute(
+            "INSERT INTO session_diff_notes (session_key, notes, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(session_key) DO UPDATE SET notes = excluded.notes, "
+            "updated_at = excluded.updated_at",
+            (canonicalize_session_key(session_key), notes_json, updated_at),
+        )
+        await self.conn.commit()
+
+    async def list_finished_spawned_sessions(
+        self, *, ended_since_ms: int, limit: int = 100
+    ) -> list[SessionNode]:
+        """Spawned sessions that ended since *ended_since_ms*, the latest end first."""
+        sql = (
+            "SELECT * FROM sessions WHERE status != ? AND spawned_by IS NOT NULL "
+            "AND spawned_by != '' AND ended_at IS NOT NULL AND ended_at >= ? "
+            "ORDER BY ended_at DESC, session_key ASC LIMIT ?"
+        )
+        params = (str(SessionStatus.RUNNING), ended_since_ms, limit)
+        async with self.conn.execute(sql, params) as cur:
+            rows = await cur.fetchall()
+        return [SessionNode(**_deserialize_row(dict(r))) for r in rows]
 
     # ── Transcript CRUD ──────────────────────────────────────────────────────
 

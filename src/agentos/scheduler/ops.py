@@ -311,13 +311,10 @@ class SchedulerOps:
         # model turn open for years (huge), a reliable scheduler DoS via a
         # single cron create/update call.
         if timeout_seconds is None or timeout_seconds < 1:
-            raise ValueError(
-                f"timeout_seconds must be >= 1, got {timeout_seconds!r}"
-            )
+            raise ValueError(f"timeout_seconds must be >= 1, got {timeout_seconds!r}")
         if timeout_seconds > _MAX_JOB_TIMEOUT_SECONDS:
             raise ValueError(
-                f"timeout_seconds must be <= {_MAX_JOB_TIMEOUT_SECONDS}, "
-                f"got {timeout_seconds!r}"
+                f"timeout_seconds must be <= {_MAX_JOB_TIMEOUT_SECONDS}, got {timeout_seconds!r}"
             )
 
         job = CronJob(
@@ -433,8 +430,7 @@ class SchedulerOps:
                     value = patch[field]
                     if value is None or value < 1 or value > _MAX_JOB_TIMEOUT_SECONDS:
                         raise ValueError(
-                            f"timeout_seconds must be 1..{_MAX_JOB_TIMEOUT_SECONDS}, "
-                            f"got {value!r}"
+                            f"timeout_seconds must be 1..{_MAX_JOB_TIMEOUT_SECONDS}, got {value!r}"
                         )
                 setattr(job, field, patch.pop(field))
         # Validated after normalize_contract below: a patch that converts the
@@ -574,6 +570,10 @@ class SchedulerOps:
     async def get_runs(self, job_id: str, limit: int = 20) -> list[JobExecution]:
         """Return recent execution records for a job."""
         return await self._store.list_executions(job_id, limit)
+
+    async def get_problem_runs(self, since: datetime, limit: int = 50) -> list[JobExecution]:
+        """Failed or held-back runs of every job since *since*, newest first."""
+        return await self._store.list_problem_executions(since, limit)
 
     async def get_run(self, job_id: str, run_id: str | None = None) -> JobExecution | None:
         """Return one execution record — the latest when *run_id* is omitted."""

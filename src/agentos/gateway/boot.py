@@ -356,6 +356,7 @@ class ServiceContainer:
     otlp_trace_sink: Any = None
     _compaction_listener_remove: Callable[[], None] | None = None
     _approval_broadcaster: Any = None
+    _activity_broadcaster: Any = None
     turn_hooks: Sequence[Any] | None = None
     compaction_hooks: Sequence[Any] | None = None
     tool_hooks: Sequence[Any] | None = None
@@ -400,6 +401,14 @@ class ServiceContainer:
             except Exception:
                 pass
             self._compaction_listener_remove = None
+
+        activity_broadcaster = getattr(self, "_activity_broadcaster", None)
+        if activity_broadcaster is not None:
+            try:
+                activity_broadcaster.uninstall()
+            except Exception:
+                log.warning("activity_broadcast.uninstall_failed", exc_info=True)
+            self._activity_broadcaster = None
 
         approval_broadcaster = getattr(self, "_approval_broadcaster", None)
         if approval_broadcaster is not None:
@@ -3591,6 +3600,12 @@ async def start_gateway_server(
 
     svc._approval_broadcaster = install_approval_broadcaster()
 
+    # The "needs you" inbox changed (a prompt, a child's end, a failed cron
+    # run, a read mark): ``activity.changed`` tells clients to read it again.
+    from agentos.gateway.activity_inbox import install_activity_broadcaster
+
+    svc._activity_broadcaster = install_activity_broadcaster()
+
     from agentos.gateway.subagent_announce import deliver_pending_wake
     from agentos.gateway.subagent_wakes import (
         SubagentWakeOutbox,
@@ -3892,6 +3907,9 @@ async def start_gateway_server(
         add_run_listener = getattr(svc.cron_scheduler, "add_run_listener", None)
         if callable(add_run_listener):
             add_run_listener(delivery_chain.publish_run_finished)
+            from agentos.gateway.activity_inbox import cron_run_listener
+
+            add_run_listener(cron_run_listener)
 
         # Plug DeliveryChain.dispatch_failure_alert into execute_with_timeout
         # so every failed cron run (agent_run raise, system_event raise,

@@ -1729,6 +1729,7 @@ CONCURRENT_READ_METHODS: frozenset[str] = frozenset(
     {
         "acp.agents",
         "acp.sessions",
+        "activity.inbox",
         "agents.list",
         "channels.status",
         "commands.list_for_surface",

@@ -1,0 +1,411 @@
+"""``activity.inbox`` / ``activity.mark_read`` and ``sessions.diff_notes.*``.
+
+The inbox gathers what waits on the operator (approvals, ``ask_user``
+questions, ended children, failed or held-back cron runs); read marks are the
+gateway's, shared by every client. Both surfaces are refused to an agent.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from agentos.ask_user import build_presented_payload
+from agentos.gateway.access import ConnectionSurface
+from agentos.gateway.activity_inbox import ActivityBroadcaster, cron_run_listener
+from agentos.gateway.agent_surface import AgentBinding
+from agentos.gateway.approval_queue import get_approval_queue, reset_approval_queue
+from agentos.gateway.auth import AccessContext
+from agentos.gateway.config import GatewayConfig
+from agentos.gateway.rpc import RpcContext, get_dispatcher
+from agentos.scheduler.types import DEFERRED_QUOTA, JobExecution
+from agentos.session.activity_events import add_activity_listener
+from agentos.session.manager import SessionManager
+from agentos.session.storage import SessionStorage
+
+PARENT = "agent:main:webchat:owner"
+CHILD = "agent:main:subagent:c1"
+FAILED_CHILD = "agent:main:subagent:c2"
+ASKING = "agent:main:webchat:asking"
+QUESTION = [{"question": "Which chain?", "options": [{"label": "Base"}, {"label": "Arb"}]}]
+
+
+def _asked(tool_use_id: str) -> list[dict[str, Any]]:
+    return [
+        {"type": "tool_use", "tool_use_id": tool_use_id, "name": "ask_user", "input": {}},
+        {
+            "type": "tool_result",
+            "tool_use_id": tool_use_id,
+            "name": "ask_user",
+            "result": json.dumps(build_presented_payload(QUESTION)),
+            "is_error": False,
+        },
+    ]
+
+
+class _Scheduler:
+    """The two reads the inbox makes of the cron scheduler."""
+
+    def __init__(self, runs: list[JobExecution]) -> None:
+        self.runs = runs
+
+    async def get_problem_runs(self, since: datetime, limit: int = 50) -> list[JobExecution]:
+        return [r for r in self.runs if r.started_at >= since][:limit]
+
+    async def get_job(self, job_id: str) -> Any:
+        return SimpleNamespace(name=f"Nightly {job_id}")
+
+
+@pytest.fixture
+async def mgr():
+    reset_approval_queue()
+    get_approval_queue().set_settings("prompt")
+    store = SessionStorage(":memory:")
+    await store.connect()
+    manager = SessionManager(store, inject_time_prefix=False)
+    yield manager
+    await store.close()
+    reset_approval_queue()
+
+
+def _operator(mgr: SessionManager, scheduler: Any = None) -> RpcContext:
+    return RpcContext(
+        conn_id="console",
+        config=GatewayConfig(),
+        session_manager=mgr,
+        cron_scheduler=scheduler,
+    )
+
+
+def _agent(mgr: SessionManager) -> RpcContext:
+    access = AccessContext(
+        surface=ConnectionSurface.CONTROL,
+        admitted=True,
+        credential_verified=False,
+        agent=AgentBinding(via="token", session_key=PARENT),
+    )
+    return RpcContext(conn_id="agent-shell", access=access, session_manager=mgr)
+
+
+async def _call(ctx: RpcContext, method: str, params: dict[str, Any] | None = None) -> Any:
+    res = await get_dispatcher().dispatch("1", method, params or {}, ctx)
+    return res
+
+
+async def _seed(mgr: SessionManager) -> _Scheduler:
+    await mgr.create(PARENT, agent_id="main")
+    await mgr.create(CHILD, agent_id="main", spawned_by=PARENT)
+    await mgr.append_message(CHILD, "user", "check the tests")
+    await mgr.append_message(CHILD, "assistant", "All 12 tests pass.\nNothing to fix.")
+    await mgr.finish(CHILD)
+    await mgr.create(FAILED_CHILD, agent_id="main", spawned_by=PARENT)
+    await mgr.finish(FAILED_CHILD, status="failed")
+    await mgr.create(ASKING, agent_id="main")
+    await mgr.append_message(ASKING, "user", "swap")
+    await mgr.append_message(ASKING, "assistant", "One thing first.", tool_calls=_asked("t1"))
+    get_approval_queue().request(
+        namespace="exec",
+        params={"toolName": "exec_command", "command": "rm -rf build", "sessionKey": PARENT},
+    )
+    now = datetime.now(UTC)
+    return _Scheduler(
+        [
+            JobExecution(
+                id="run-failed",
+                job_id="j1",
+                started_at=now - timedelta(minutes=5),
+                finished_at=now - timedelta(minutes=4),
+                success=False,
+                error="exit status 2",
+            ),
+            JobExecution(
+                id="run-deferred",
+                job_id="j2",
+                started_at=now - timedelta(minutes=3),
+                finished_at=now - timedelta(minutes=3),
+                success=False,
+                summary="deferred: quota (claude 5h at 96%)",
+                delivery_status=DEFERRED_QUOTA,
+            ),
+            JobExecution(
+                id="run-old",
+                job_id="j1",
+                started_at=now - timedelta(days=30),
+                success=False,
+                error="long ago",
+            ),
+        ]
+    )
+
+
+async def test_the_inbox_lists_every_kind_newest_first(mgr: SessionManager) -> None:
+    scheduler = await _seed(mgr)
+    res = await _call(_operator(mgr, scheduler), "activity.inbox")
+    assert res.ok, res.error
+    items = res.payload["items"]
+    by_kind: dict[str, list[dict[str, Any]]] = {}
+    for item in items:
+        by_kind.setdefault(item["kind"], []).append(item)
+
+    (approval,) = by_kind["approval"]
+    assert approval["needsInput"] and approval["state"] == "needs_you"
+    assert approval["preview"] == "rm -rf build"
+    assert approval["onceOnly"] is False and approval["needsPerson"] is False
+
+    (question,) = by_kind["question"]
+    assert question["sessionKey"] == ASKING and question["needsInput"]
+    assert question["preview"] == "Which chain?"
+
+    children = {c["sessionKey"]: c for c in by_kind["child"]}
+    assert children[CHILD]["state"] == "done"
+    assert children[CHILD]["preview"] == "All 12 tests pass. Nothing to fix."
+    assert children[CHILD]["parentKey"] == PARENT
+    assert children[FAILED_CHILD]["state"] == "failed"
+
+    runs = {r["runId"]: r for r in by_kind["cron"]}
+    assert set(runs) == {"run-failed", "run-deferred"}, "a run past the window is not listed"
+    assert runs["run-failed"]["state"] == "failed"
+    assert runs["run-failed"]["title"] == "Nightly j1"
+    assert runs["run-deferred"]["status"] == "deferred"
+
+    stamps = [item["createdAt"] or 0 for item in items]
+    assert stamps == sorted(stamps, reverse=True)
+    assert res.payload["needsYou"] == 2
+    assert res.payload["unread"] == 4
+
+
+async def test_a_read_item_leaves_every_clients_inbox_and_one_needing_input_stays(
+    mgr: SessionManager,
+) -> None:
+    scheduler = await _seed(mgr)
+    listed = (await _call(_operator(mgr, scheduler), "activity.inbox")).payload["items"]
+    child = next(i for i in listed if i["kind"] == "child" and i["sessionKey"] == CHILD)
+    approval = next(i for i in listed if i["kind"] == "approval")
+    question = next(i for i in listed if i["kind"] == "question")
+
+    refused = await _call(
+        _operator(mgr, scheduler), "activity.mark_read", {"ids": [approval["id"], child["id"]]}
+    )
+    assert not refused.ok and refused.error.code == "activity.needs_input"
+    assert refused.error.details["ids"] == [approval["id"]]
+    refused = await _call(
+        _operator(mgr, scheduler), "activity.mark_read", {"ids": [question["id"]]}
+    )
+    assert not refused.ok and refused.error.code == "activity.needs_input"
+
+    marked = await _call(_operator(mgr, scheduler), "activity.mark_read", {"ids": [child["id"]]})
+    assert marked.ok and marked.payload["marked"] == 1
+
+    # Another connection (another device) reads the same marks.
+    other = RpcContext(conn_id="phone", session_manager=mgr, cron_scheduler=scheduler)
+    after = (await _call(other, "activity.inbox")).payload
+    assert child["id"] not in {i["id"] for i in after["items"]}
+    with_read = (await _call(other, "activity.inbox", {"includeRead": True})).payload
+    assert next(i for i in with_read["items"] if i["id"] == child["id"])["read"] is True
+
+    everything = await _call(_operator(mgr, scheduler), "activity.mark_read", {"all": True})
+    assert everything.ok
+    left = (await _call(other, "activity.inbox")).payload["items"]
+    assert sorted(i["kind"] for i in left) == ["approval", "question"]
+
+
+async def test_a_child_that_ends_again_is_unread_again(mgr: SessionManager) -> None:
+    await _seed(mgr)
+    ctx = _operator(mgr)
+    first = next(
+        i for i in (await _call(ctx, "activity.inbox")).payload["items"] if i["sessionKey"] == CHILD
+    )
+    await _call(ctx, "activity.mark_read", {"ids": [first["id"]]})
+    await asyncio.sleep(0.002)
+    await mgr.finish(CHILD)
+    again = [
+        i for i in (await _call(ctx, "activity.inbox")).payload["items"] if i["sessionKey"] == CHILD
+    ]
+    assert len(again) == 1 and again[0]["id"] != first["id"]
+
+
+async def test_mark_read_takes_only_inbox_ids(mgr: SessionManager) -> None:
+    ctx = _operator(mgr)
+    for params in ({}, {"ids": []}, {"ids": ["nope:1"]}, {"ids": [3]}, {"ids": ["child:x"] * 201}):
+        res = await _call(ctx, "activity.mark_read", params)
+        assert not res.ok, params
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "activity.inbox",
+        "activity.mark_read",
+        "sessions.diff_notes.get",
+        "sessions.diff_notes.set",
+    ],
+)
+async def test_an_agent_is_refused(mgr: SessionManager, method: str) -> None:
+    params = {"sessionKey": PARENT, "notes": [], "ids": ["child:x:1"]}
+    res = await _call(_agent(mgr), method, params)
+    assert not res.ok
+    assert res.error.code in {"activity.operator_required", "sessions.operator_required"}
+
+
+async def test_changes_reach_the_listener_as_one_frame_per_burst(mgr: SessionManager) -> None:
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def _broadcast(event: str, payload: dict[str, Any]) -> None:
+        sent.append((event, payload))
+
+    broadcaster = ActivityBroadcaster(asyncio.get_running_loop(), _broadcast).install()
+    try:
+        await mgr.create(PARENT, agent_id="main")
+        await mgr.create(CHILD, agent_id="main", spawned_by=PARENT)
+        await mgr.finish(CHILD)
+        await mgr.finish(PARENT)  # not a child: no change of its own
+        get_approval_queue().request(
+            namespace="exec", params={"toolName": "exec_command", "command": "ls"}
+        )
+        await cron_run_listener(None, JobExecution(job_id="j", success=False, error="x"))
+        await cron_run_listener(None, JobExecution(job_id="j", success=True))
+        await asyncio.sleep(0.01)
+        await broadcaster.drain()
+    finally:
+        broadcaster.uninstall()
+    assert sent == [("activity.changed", {"reasons": ["approval", "child", "cron"]})]
+
+
+async def test_a_listener_never_breaks_the_writer(mgr: SessionManager) -> None:
+    def _boom(reason: str) -> None:
+        raise RuntimeError(reason)
+
+    remove = add_activity_listener(_boom)
+    try:
+        await mgr.create(CHILD, agent_id="main", spawned_by=PARENT)
+        await mgr.finish(CHILD)
+    finally:
+        remove()
+
+
+# ── Diff notes ─────────────────────────────────────────────────────────────
+
+
+def _note(**over: Any) -> dict[str, Any]:
+    note = {
+        "id": "n1",
+        "path": "src/app.py",
+        "side": "new",
+        "start": 10,
+        "end": 12,
+        "text": "Use a context manager here.",
+        "anchor": {"lines": ["with open(p) as f:", "    data = f.read()"], "hunk": "@@ -8 +8 @@"},
+        "resolved": False,
+        "createdAt": 1,
+        "extra": "dropped",
+    }
+    note.update(over)
+    return note
+
+
+async def test_notes_are_kept_per_session_and_sync_with_a_conflict_check(
+    mgr: SessionManager,
+) -> None:
+    ctx = _operator(mgr)
+    empty = await _call(ctx, "sessions.diff_notes.get", {"sessionKey": CHILD})
+    assert empty.ok and empty.payload == {"sessionKey": CHILD, "notes": [], "updatedAt": 0}
+
+    written = await _call(
+        ctx,
+        "sessions.diff_notes.set",
+        {"sessionKey": CHILD, "notes": [_note()], "baseUpdatedAt": 0},
+    )
+    assert written.ok, written.error
+    stamp = written.payload["updatedAt"]
+    (stored,) = written.payload["notes"]
+    assert "extra" not in stored and stored["anchor"]["hunk"] == "@@ -8 +8 @@"
+
+    read = await _call(ctx, "sessions.diff_notes.get", {"sessionKey": CHILD})
+    assert read.payload["notes"] == [stored] and read.payload["updatedAt"] == stamp
+
+    stale = await _call(
+        ctx,
+        "sessions.diff_notes.set",
+        {"sessionKey": CHILD, "notes": [], "baseUpdatedAt": stamp - 1},
+    )
+    assert not stale.ok and stale.error.code == "sessions.diff_notes_conflict"
+    assert (await _call(ctx, "sessions.diff_notes.get", {"sessionKey": CHILD})).payload[
+        "notes"
+    ] == [stored]
+
+    other = await _call(ctx, "sessions.diff_notes.get", {"sessionKey": PARENT})
+    assert other.payload["notes"] == []
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"text": ""},
+        {"text": "x" * 4001},
+        {"start": 0},
+        {"start": 5, "end": 4},
+        {"side": "left"},
+        {"anchor": {"lines": []}},
+        {"anchor": {"lines": ["x"] * 51}},
+        {"path": ""},
+        {"id": "x" * 65},
+    ],
+)
+async def test_a_malformed_note_is_refused(mgr: SessionManager, bad: dict[str, Any]) -> None:
+    res = await _call(
+        _operator(mgr), "sessions.diff_notes.set", {"sessionKey": CHILD, "notes": [_note(**bad)]}
+    )
+    assert not res.ok
+
+
+async def test_too_many_or_duplicate_notes_are_refused(mgr: SessionManager) -> None:
+    ctx = _operator(mgr)
+    many = [_note(id=f"n{i}") for i in range(201)]
+    assert not (
+        await _call(ctx, "sessions.diff_notes.set", {"sessionKey": CHILD, "notes": many})
+    ).ok
+    twice = [_note(), _note()]
+    assert not (
+        await _call(ctx, "sessions.diff_notes.set", {"sessionKey": CHILD, "notes": twice})
+    ).ok
+
+
+async def test_deleting_a_session_deletes_its_notes(mgr: SessionManager) -> None:
+    await mgr.create(CHILD, agent_id="main")
+    ctx = _operator(mgr)
+    await _call(ctx, "sessions.diff_notes.set", {"sessionKey": CHILD, "notes": [_note()]})
+    await mgr.storage.delete_session(CHILD)
+    assert (await _call(ctx, "sessions.diff_notes.get", {"sessionKey": CHILD})).payload[
+        "notes"
+    ] == []
+
+
+async def test_problem_runs_come_from_the_store(tmp_path: Path) -> None:
+    from agentos.scheduler.persistence import JobStore
+
+    store = JobStore(str(tmp_path / "cron.db"))
+    await store.open()
+    try:
+        now = datetime.now(UTC)
+        for run in (
+            JobExecution(id="ok", job_id="j", started_at=now, success=True),
+            JobExecution(id="bad", job_id="j", started_at=now - timedelta(minutes=1)),
+            JobExecution(
+                id="held",
+                job_id="j",
+                started_at=now - timedelta(minutes=2),
+                delivery_status=DEFERRED_QUOTA,
+            ),
+            JobExecution(id="old", job_id="j", started_at=now - timedelta(days=9)),
+        ):
+            await store.save_execution(run)
+        runs = await store.list_problem_executions(now - timedelta(days=7))
+    finally:
+        await store.close()
+    assert [r.id for r in runs] == ["bad", "held"]

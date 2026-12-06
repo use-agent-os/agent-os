@@ -257,7 +257,7 @@ from the error's category:
 
 Only an allowlist is reachable: reads (`health`, `status`, `config.get`,
 `sessions.list`/`get`/`preview`/`resolve`, `chat.history`, `models.list`,
-`usage.*`, `agents.list`, `projects.list`/`get`, `skills.list`, `cron.list`,
+`usage.*`, `activity.inbox`, `agents.list`, `projects.list`/`get`, `skills.list`, `cron.list`,
 `channels.status`, `doctor.status`, `acp.*` status, ...) and mutations that
 create, rename or send without deleting anything (`chat.send`,
 `sessions.send`, `sessions.create`, `sessions.rename`, `sessions.pin`,
@@ -869,6 +869,53 @@ or `error` (with `message`). A `path` outside the list answers `NOT_FOUND`
 A child's `sessions.changed` (`reason: task_running` / `task_terminal`) also
 carries `parent_session_key`, so a client watching a parent can update its
 child list without a lookup.
+
+### The "needs you" inbox and diff notes (`activity.*`, `sessions.diff_notes.*`)
+
+The operator's own view. A connection the gateway recognises as an agent's is
+refused (`FORBIDDEN`, `activity.operator_required` /
+`sessions.operator_required`). A paired device or a browser session calls them
+without a signature: they read, or write only the operator's read marks and
+notes, and answer or run nothing. Times are epoch milliseconds.
+
+| Method | Purpose |
+| --- | --- |
+| `activity.inbox` | What waits on you, newest first. Params: `limit` (default 100, at most 200), `includeRead` (also list read items, `read: true`). Answer: `{items, needsYou, unread, truncated, now}`. Also over HTTP ([`POST /api/v1/rpc`](#rpc-over-http)). |
+| `activity.mark_read` | Mark items read for every client and device: `ids` (at most 200) or `all: true`. Answer: `{marked}`. An approval or a question waits for an answer and leaves the inbox when answered: naming one answers `activity.needs_input` (`details.ids`); `all` skips them. |
+| `sessions.diff_notes.get` | Your line notes on a session's changes: `{sessionKey, notes, updatedAt}` (`updatedAt: 0` when there are none). |
+| `sessions.diff_notes.set` | Replace a session's notes (at most 200). With `baseUpdatedAt` (the `updatedAt` you last read), a write by another client since then answers `sessions.diff_notes_conflict` (`details.updatedAt`) and writes nothing. Other clients get `sessions.diff_notes.changed {sessionKey, updatedAt, by}`. |
+
+An inbox item is `{id, kind, state, needsInput, read, createdAt, sessionKey,
+title, preview}` plus fields of its kind. `state` is `needs_you`, `done`,
+`failed` or `idle` (a held-back run):
+
+- `approval`: every pending approval, all namespaces (`approvalId`,
+  `namespace`, `toolName`, `onceOnly`: allow once or deny only, `needsPerson`:
+  no policy or mode switch answers it). `preview` is the command.
+- `question`: an `ask_user` question a session ends on (`questionCount`).
+- `child`: a subagent or coding-agent session that ended in the last 7 days
+  (`parentKey`, `status`, `outcome`: `succeeded` / `failed`, `agentId`,
+  `childKind`: `subagent` / `acp`). `preview` is the start of its last reply.
+  A retried attempt is not listed (its retry is); a child that ends again
+  after a follow-up is a new, unread item.
+- `cron`: a scheduled run in the last 7 days that failed, or that was held
+  back for a used-up subscription window (`status: "deferred"`), with
+  `jobId`, `runId` and `status`. `preview` is the error or the summary.
+
+`title` and `preview` can be text an agent wrote: clients show them as data.
+Read marks are kept in the gateway database for 30 days. When the inbox
+changes (an approval queued or answered, a child ends, a run fails or is held
+back, items marked read), Control connections get `activity.changed
+{reasons}` (`approval`, `child`, `cron`, `read`) and read the inbox again; a
+question arrives on its session's own frames.
+
+A note is `{id, path, side, start, end, text, anchor, resolved, createdAt,
+updatedAt?, sentAt?}`: `side` is `new` (line numbers of the changed file) or
+`old` (a range of removed lines), `anchor` is `{lines, hunk?}`, the text of
+the noted lines and the hunk's header, so a client can find the lines again
+after the diff changes, and show the note as outdated when it cannot. `text`
+is 1 to 4000 characters; unknown keys are dropped. Deleting a session deletes
+its notes.
 
 ### Environment variables (`env.*`)
 
