@@ -37,9 +37,38 @@ Rows belong to a ``kind`` (one per client), and an outbox instance only ever
 touches its own kind. The outbox knows nothing about what a payload means or
 how it is sent: the client passes a ``deliver`` callable to the worker.
 
+A row that was dropped is final, with two exceptions a client asks for by
+the reason the row was dropped for: :meth:`DurableOutbox.reopen` puts it back
+to ``awaiting`` (a delivery that was only held back), and
+:meth:`DurableOutbox.redrop` gives it another reason (the hold became final).
+
 Its first client is :mod:`agentos.session_messaging.replies` (kind
-``peer_reply``); ``gateway/subagent_wakes.py`` (the outbox of subagent wakes
-this one generalises) is unchanged.
+``peer_reply``). ``gateway/subagent_wakes.py``, the outbox of subagent wakes
+this one generalises, is unchanged and still has its own table; everything it
+can do, this outbox can do too. The two name some steps differently:
+
+==============================  =============================================
+``SubagentWakeOutbox``          ``DurableOutbox``
+==============================  =============================================
+``await_group``                 ``expect``
+``claim`` (write the wake and   ``stage`` (``claim`` here is something else:
+send it now)                    the waiter takes the result itself)
+``begin`` / ``release``         ``take`` / ``release``
+``reporter``                    ``reporter``
+``delivered`` / ``failed``      ``delivered`` / ``failed``
+``drop``                        ``drop`` (with the whole :class:`Delivery`)
+``dropped(reason)``             ``dropped(reason=...)``
+``redrop`` / ``reopen``         ``redrop`` / ``reopen``
+``owed(parent)``                ``owed(dest_session_key)``
+``awaiting`` / ``row``          ``awaiting`` / ``get``
+``due`` / ``expire`` / ``prune``  the same names
+drop listener ``(parent,        drop listener ``(row, reason)``
+task, reason)``
+==============================  =============================================
+
+One difference is a setting: this outbox sends one destination's rows in the
+order they were recorded, and wakes of different spawn groups do not wait for
+each other. A client with independent deliveries passes ``ordered_attempts=0``.
 """
 
 from __future__ import annotations
@@ -127,6 +156,7 @@ class OutboxStorage(Protocol):
         kind: str | None = None,
         expected_state: str | tuple[str, ...] | None = None,
         expected_next_attempt_at: int | None = None,
+        expected_reason: str | None = None,
         **fields: Any,
     ) -> bool: ...
 
@@ -150,6 +180,7 @@ class OutboxStorage(Protocol):
         *,
         source_task_id: str | None = None,
         dest_session_key: str | None = None,
+        reason: str | None = None,
     ) -> list[dict[str, Any]]: ...
 
     async def prune_turn_deliveries(self, kind: str, before_ms: int) -> int: ...
@@ -338,6 +369,29 @@ class DurableOutbox:
             )
         )
 
+    async def owed(self, dest_session_key: str, limit: int = 200) -> list[dict[str, Any]]:
+        """What *dest_session_key* is still to receive: its awaiting, then its pending rows."""
+
+        rows: list[dict[str, Any]] = []
+        for state in (AWAITING, PENDING):
+            rows.extend(
+                await self._storage.list_turn_deliveries(
+                    self._kind, state, limit, dest_session_key=dest_session_key
+                )
+            )
+        return rows
+
+    async def dropped(
+        self, *, reason: str, dest_session_key: str | None = None, limit: int = 200
+    ) -> list[dict[str, Any]]:
+        """Rows dropped for *reason*, oldest first; any destination's when none is named."""
+
+        return list(
+            await self._storage.list_turn_deliveries(
+                self._kind, DROPPED, limit, dest_session_key=dest_session_key, reason=reason
+            )
+        )
+
     async def still_pending(self, row: dict[str, Any]) -> bool:
         """Whether *row* (from :meth:`due`) is still waiting to be delivered."""
 
@@ -502,6 +556,43 @@ class DurableOutbox:
         if dropped:
             self._attempts.pop(delivery_id, None)
         return dropped
+
+    async def redrop(self, delivery_id: str, *, reason: str, new_reason: str) -> bool:
+        """Give a delivery dropped for *reason* the reason *new_reason* instead.
+
+        It stays dropped. A delivery that was only held back becomes final
+        this way: :meth:`reopen` no longer matches it. ``False`` when the row
+        is not dropped for *reason* (any more).
+        """
+
+        return await self._storage.update_turn_delivery(
+            delivery_id,
+            kind=self._kind,
+            expected_state=DROPPED,
+            expected_reason=reason,
+            reason=new_reason,
+            updated_at=self._clock(),
+        )
+
+    async def reopen(self, delivery_id: str, *, reason: str) -> bool:
+        """Put a delivery dropped for *reason* back to ``awaiting``.
+
+        For a delivery that was only held back: it is owed again, and its
+        result is staged like any other. A row dropped for another reason, or
+        no longer dropped, is left as it is (``False``). One conditional
+        update, so of two callers one reopens it.
+        """
+
+        return await self._storage.update_turn_delivery(
+            delivery_id,
+            kind=self._kind,
+            expected_state=DROPPED,
+            expected_reason=reason,
+            state=AWAITING,
+            reason=None,
+            lease_owner=None,
+            updated_at=self._clock(),
+        )
 
     async def delivered(self, delivery_id: str, *, attempt: int | None = None) -> None:
         # A row dropped meanwhile stays dropped. Whichever attempt the
