@@ -893,9 +893,10 @@ command already running is not stopped; Stop does that). Work that outlives
 the sitting runs locked: a turn queued or woken on the chat, a turn sent to
 another session, a goal and a scheduled job run at Ask even while the chat
 is unlocked, and nothing the gateway stores keeps an unlock. Only the turns
-the browser itself starts in the chat, and the subagents those turns start,
-follow it, while they run: such a subagent follows the chat's unlock as it is
-at each tool call, whether or not the chat was unlocked when it started.
+the browser itself starts in the chat, and the subagents those turns start
+directly, follow it, while they run: such a subagent follows the chat's unlock
+as it is at each tool call, whether or not the chat was unlocked when it
+started. A subagent's own subagent asks.
 
 A background process keeps the standing of the turn that started it. Input to
 it (`process` write, submit or end of input) is decided like a new command at
@@ -918,10 +919,11 @@ chat's work starts or drives runs under the `[acp]` mode `ask`, whatever
 and commands come back to you as prompts (with nobody to answer, an
 unattended spawn is refused). That work is the browser's own turn, its
 subagents at every depth, and everything that outlives or leaves the turn: a
-goal it sets, a turn it sends to another session, a queued or woken turn, a
-scheduled job, and their subagents. The only exception is the browser's own
-turn and its subagents while the chat is unlocked: their harness runs under
-the `[acp]` mode you set. Goals, sent turns and the rest ask even while the
+goal it sets, a turn it sends to another session, a queued or woken turn, and
+their subagents. A scheduled job the chat creates is held by the scheduled-job
+rules instead: it drives no harness without a grant from you. The only
+exception is the browser's own turn and its direct subagents while the chat is
+unlocked: their harness runs under the `[acp]` mode you set. Goals, sent turns and the rest ask even while the
 chat is unlocked. This is read at every turn of the harness, never stored:
 once the chat is unlocked the harness's next turn from the browser's own turn
 runs under your mode, and after it locks the next one asks again.

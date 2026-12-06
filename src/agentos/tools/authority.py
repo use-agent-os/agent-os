@@ -155,10 +155,11 @@ def _unlock_scope(ctx: ToolContext) -> tuple[str, str | None] | None:
 def browser_chain(ctx: ToolContext | None) -> bool:
     """Whether *ctx* is a browser's chat turn or any work derived from one.
 
-    Sticky like :data:`API_REQUESTER`: a subagent at any depth, a goal, a wake, a
-    turn sent to another session or a scheduled job keeps it
-    (``ToolAuthority.browser_origin``, kept in storage), so the mark survives where
-    the requester kind becomes ``subagent`` and the unlock token is dropped.
+    Sticky like :data:`API_REQUESTER`: a subagent at any depth, a goal, a wake or a
+    turn sent to another session keeps it (``ToolAuthority.browser_origin``, kept in
+    storage), so the mark survives where the requester kind becomes ``subagent`` and
+    the unlock token is dropped. A scheduled job does not carry it: the cron rules
+    hold it (no harness without the owner's grant).
     """
     ceiling = ctx.authority_ceiling if ctx is not None else None
     if ceiling is None:
