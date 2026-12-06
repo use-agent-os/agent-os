@@ -326,6 +326,121 @@ async def test_a_replaced_attempt_whose_close_fails_is_closed_on_its_row(
         assert await rig.sessions.is_open(retried["session_key"])
 
 
+async def test_a_replaced_attempt_whose_close_fails_has_its_running_task_cancelled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row-close fallback also cancels what runs or waits in the old session."""
+    from agentos.gateway.routing import build_web_route_envelope
+
+    async with acp_rig(tmp_path) as rig:
+        _make_repo(rig.workspace, setup=None)
+        first = await _spawn()
+        first_key = first["session_key"]
+        await rig.task_runtime.wait(first["task_id"], timeout=10)
+        # As the gateway wires them: a session's close cancels its tasks.
+        rig.sessions.attach_task_runtime(rig.task_runtime)
+        running, never = asyncio.Event(), asyncio.Event()
+        handler = rig.task_runtime._turn_handler
+
+        async def _handler(run) -> None:
+            if run.session_key == first_key:
+                running.set()
+                await never.wait()  # a turn the close must cancel
+            await handler(run)
+
+        monkeypatch.setattr(rig.task_runtime, "_turn_handler", _handler)
+        stuck: list[str] = []
+
+        async def _broken_close(*_args, **_kwargs) -> bool:
+            handle = await rig.task_runtime.enqueue(
+                build_web_route_envelope(
+                    session_key=first_key, agent_id="main", conn_id="c1", channel_id="web:c1"
+                ),
+                "late",
+                run_kind="session_turn",
+            )
+            stuck.append(handle.task_id)
+            await asyncio.wait_for(running.wait(), 10)
+            raise RuntimeError("harness close failed")
+
+        monkeypatch.setattr(rig.manager, "close", _broken_close)
+        retried = json.loads(await sessions_tool.sessions_spawn(retry_of=first_key))
+        await rig.task_runtime.wait(retried["task_id"], timeout=10)
+
+        try:
+            record = await rig.task_runtime.wait(stuck[0], timeout=5)
+            status = str(getattr(record.status, "value", record.status))
+        except TimeoutError:
+            status = "still running"
+        assert status == "cancelled"
+        assert not await rig.sessions.is_open(first_key)
+
+
+async def test_a_replaced_harness_whose_row_close_also_fails_takes_no_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The close and the row close both fail (one storage fault): what keeps it shut.
+
+    On its row it stays open, but the ``superseded_by`` mark written when the
+    retry was claimed refuses every message and turn, also after a restart.
+    """
+    from agentos.acp.manager import AcpSessionManager, set_acp_manager
+    from agentos.gateway.routing import build_web_route_envelope
+    from agentos.session import attempts
+    from agentos.tools.builtin import spawn_retry
+    from agentos.tools.builtin.acp_spawn import send_to_acp_session
+    from agentos.tools.types import SafeToolError
+
+    async with acp_rig(tmp_path) as rig:
+        _make_repo(rig.workspace, setup=None)
+        first = await _spawn(mode="persistent")
+        first_key = first["session_key"]
+        await rig.task_runtime.wait(first["task_id"], timeout=10)
+
+        async def _broken_close(*_args, **_kwargs) -> bool:
+            raise RuntimeError("harness close failed")
+
+        write_origin_key = spawn_retry.write_origin_key
+
+        async def _broken_row(mgr, key, name, value) -> None:
+            if key == first_key and name == "closed":
+                raise RuntimeError("storage unavailable")
+            await write_origin_key(mgr, key, name, value)
+
+        monkeypatch.setattr(rig.manager, "close", _broken_close)
+        monkeypatch.setattr(spawn_retry, "write_origin_key", _broken_row)
+        retried = json.loads(await sessions_tool.sessions_spawn(retry_of=first_key))
+        await rig.task_runtime.wait(retried["task_id"], timeout=10)
+        monkeypatch.undo()
+
+        row = await rig.sessions.get_session(first_key)
+        assert "closed" not in row.origin and await rig.sessions.is_open(first_key)
+        assert row.origin["attempt"]["superseded_by"]
+        # A restart: a fresh harness manager, nothing of this process's own state.
+        await rig.manager.shutdown()
+        rig.manager = AcpSessionManager(
+            rig.runtime, config=rig.config.acp, session_manager=rig.sessions
+        )
+        set_acp_manager(rig.manager)
+        monkeypatch.setattr(attempts, "_SUPERSEDED", set())
+        turns = [c for c in rig.runtime.calls if c[0] == "start_turn"]
+        with pytest.raises(SafeToolError, match="was replaced by a retry"):
+            await send_to_acp_session(first_key, "one more thing")
+        # The operator types into it: refused on the row's mark alone.
+        entry = await rig.sessions.append_message(first_key, role="user", content="hello?")
+        handle = await rig.task_runtime.enqueue(
+            build_web_route_envelope(
+                session_key=first_key, agent_id="main", conn_id="c1", channel_id="web:c1"
+            ),
+            "hello?",
+            run_kind="session_turn",
+            persisted_user_message_id=entry.message_id,
+        )
+        record = await rig.task_runtime.wait(handle.task_id, timeout=5)
+        assert str(getattr(record.status, "value", record.status)) == "failed"
+        assert [c for c in rig.runtime.calls if c[0] == "start_turn"] == turns
+
+
 async def test_a_replaced_harness_left_open_by_a_restart_starts_no_turn(tmp_path: Path) -> None:
     """The restart came between the retry's spawn and the old attempt's close."""
     from agentos.gateway.routing import build_web_route_envelope
