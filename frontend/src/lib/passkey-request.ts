@@ -223,7 +223,8 @@ async function prepare(
     throw new Error(t('webSign.failed'))
   }
   const outdated = statementMismatch(res.statementVersion)
-  if (outdated) throw new Error(t(outdated === 'app' ? 'webSign.appOutdated' : 'webSign.gatewayOutdated'))
+  if (outdated)
+    throw new Error(t(outdated === 'app' ? 'webSign.appOutdated' : 'webSign.gatewayOutdated'))
   if (typeof credentialId !== 'string' || !credentialId || typeof rpId !== 'string' || !rpId) {
     throw new Error(t('webSign.notPasskey'))
   }

@@ -50,9 +50,10 @@ person verified (Face ID, a fingerprint, the screen lock), for every request.
   guesses: the device draws it at random for each request, it travels
   beside the statement and not in it, and the gateway uses it for this
   check and keeps it nowhere. Drawing it well is the device's duty; the
-  gateway refuses only one that is plainly not drawn (one byte repeated). The audit row (statement and signature) can
-  still be checked against the device's key without it; what was secret
-  cannot be recovered or guessed from the row.
+  gateway refuses only one that is plainly not drawn (one byte repeated).
+  The audit row (statement and signature) can still be checked against the
+  device's key without it; what was secret cannot be recovered or guessed
+  from the row.
 
 The device signature is checked here, at the RPC, and goes no further: the
 trading signer keeps its own authorities (a sealed mandate, an in-memory

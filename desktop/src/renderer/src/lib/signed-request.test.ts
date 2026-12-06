@@ -122,9 +122,7 @@ describe('signRequestParams', () => {
     call.mockImplementation(async (method: string) =>
       method === 'devices.challenge' ? { ...CHALLENGE, statementVersion: version } : {},
     )
-    await expect(signRequestParams(call, 'wallet.unlock', { password: 'pw' })).rejects.toThrow(
-      says,
-    )
+    await expect(signRequestParams(call, 'wallet.unlock', { password: 'pw' })).rejects.toThrow(says)
     expect(signRequest).not.toHaveBeenCalled()
   })
 

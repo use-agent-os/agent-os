@@ -568,7 +568,13 @@ describe('a paired connection to a gateway elsewhere signs instead of prompting 
   it("sends an approval signed over the text the card held, with one sheet: main's", async () => {
     const call = vi.fn(async (method: string) =>
       method === 'devices.challenge'
-        ? { gatewayId: 'gw', deviceId: 'd', nonce: 'n', expiresAt: 1_800_000_060_000, statementVersion: 2 }
+        ? {
+            gatewayId: 'gw',
+            deviceId: 'd',
+            nonce: 'n',
+            expiresAt: 1_800_000_060_000,
+            statementVersion: 2,
+          }
         : { order: {} },
     )
     const shown = order({ orderId: 'o9', valueUsd: 900 })
@@ -613,7 +619,13 @@ describe('a paired connection to a gateway elsewhere signs instead of prompting 
     signRequest.mockResolvedValueOnce({ ok: false, reason: 'cancelled' } as never)
     const call = vi.fn(async (method: string) =>
       method === 'devices.challenge'
-        ? { gatewayId: 'gw', deviceId: 'd', nonce: 'n', expiresAt: 1_800_000_060_000, statementVersion: 2 }
+        ? {
+            gatewayId: 'gw',
+            deviceId: 'd',
+            nonce: 'n',
+            expiresAt: 1_800_000_060_000,
+            statementVersion: 2,
+          }
         : {},
     )
     const err = await gatedCall(call, 'trading.dca.resume', { mandateId: 'm1' }).catch(

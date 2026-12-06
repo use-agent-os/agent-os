@@ -65,7 +65,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   signed request carries it, so a secret can be neither swapped, added nor
   dropped. The CLI, the web console and the desktop app sign it; a client
   from before this change is refused with `device.signature_invalid` and a
-  message to update it.
+  message to update it. `devices.challenge` now names the statement form
+  (`statementVersion`), so a client newer than its gateway says to update
+  the gateway and signs nothing. The signing sheet and the Touch ID dialog
+  say a vault password or environment value is bound to the signature
+  (they said it was not part of what is signed).
 
 ## [2026.12.5] - 2026-12-05
 

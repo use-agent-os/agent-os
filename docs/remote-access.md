@@ -662,9 +662,12 @@ the device draws for that request and sends beside the statement
 (`secretsSalt`); the gateway checks it and keeps the salt nowhere, so a
 secret cannot be swapped, added or dropped on the way, and the stored
 statement is no way to test password guesses. A request with no secret
-commits to that too. A client older than this commitment is refused
-(`device.signature_invalid`, saying the client must be updated): update the
-CLI, the desktop app and reload the console together with the gateway. An approval is bound to what the card
+commits to that too, and a salt of one byte repeated is refused. A client
+older than this commitment is refused (`device.signature_invalid`, saying
+the client must be updated). The challenge names the statement form it takes
+(`statementVersion`), so a client newer than the gateway says the gateway
+must be updated and signs nothing. Update the CLI, the desktop app and
+reload the console together with the gateway. An approval is bound to what the card
 showed: the request carries the card's digest, and a change on the gateway
 after the card was drawn makes the approval fail rather than apply to
 something else. A password or key is refused anywhere inside the signed
