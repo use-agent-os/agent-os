@@ -29,7 +29,9 @@ Read: [`features/agentic-trading.md`](features/agentic-trading.md)
 Local routing for model tier selection. It is designed to keep easy turns cheap
 and reserve expensive models for work that needs them.
 
-Read: [`features/agentos-router.md`](features/agentos-router.md)
+Read: [`features/agentos-router.md`](features/agentos-router.md), and
+[`features/router-and-prompt-cache.md`](features/router-and-prompt-cache.md)
+for how routing interacts with the prompt cache.
 
 ### Tool Compression
 

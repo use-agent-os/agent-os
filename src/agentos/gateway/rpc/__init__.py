@@ -69,6 +69,7 @@ _HANDLER_MODULES: tuple[str, ...] = (
     "agentos.gateway.rpc_browser",
     "agentos.gateway.rpc_channels",
     "agentos.gateway.rpc_chat",
+    "agentos.gateway.rpc_chat_unlock",
     "agentos.gateway.rpc_checkpoints",
     "agentos.gateway.rpc_commands",
     "agentos.gateway.rpc_config",

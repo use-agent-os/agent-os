@@ -183,9 +183,10 @@ UNBOUND_REFUSED_CONFIG_ROOTS: tuple[str, ...] = (
     # at once, and how long a browser stays unlocked. A connection that has not proved the
     # operator (``unbound``, or an agent that lost its token) must not loosen either.
     "setup",
-    # Whether a connection from another machine must prove a paired device. A
-    # connection that only looks local (a TCP forwarder, a proxy that adds no
-    # forwarding header) and holds the gateway token must not switch it off.
+    # Whether a connection from another machine must prove a paired device, and
+    # how long a browser chat stays unlocked. A connection that only looks local
+    # (a TCP forwarder, a proxy that adds no forwarding header) and holds the
+    # gateway token must not switch it off or lengthen an unlock.
     "auth.devices",
     # Whether your own direct message runs host commands, and whether it asks first.
     "permissions.owner_dm_mode",
