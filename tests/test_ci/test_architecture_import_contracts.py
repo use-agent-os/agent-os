@@ -19,6 +19,15 @@ APPROVED_PACKAGE_IMPORTS: frozenset[tuple[str, str]] = frozenset({
     ("learning", "session"),
     ("learning", "skills"),
     ("learning", "tools"),
+    # agentos.session_messaging (one session reaching another) holds the rules
+    # the session tools and the console's sessions.send RPC share. It imports
+    # nothing else from agentos (the caller, the key rules, the runtime and the
+    # session manager are passed in), so these edges are leaves and cannot
+    # participate in a cycle.
+    ("engine", "session_messaging"),
+    ("gateway", "session_messaging"),
+    ("session", "session_messaging"),
+    ("tools", "session_messaging"),
     # agentos.util holds dependency-free shared primitives (BoundedRegistry).
     # It imports nothing from agentos, so these edges are leaves and cannot
     # participate in a cycle.

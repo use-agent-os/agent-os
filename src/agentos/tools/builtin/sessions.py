@@ -26,15 +26,19 @@ from agentos.session.keys import (
 )
 from agentos.session.naming import normalize_session_name
 from agentos.session.status_notes import STATUS_NOTE_ORIGIN_KEY, status_note_of
+from agentos.session_messaging import errors as messaging_errors
+from agentos.session_messaging import policy as messaging_policy
+from agentos.session_messaging import service as messaging_service
 from agentos.tools import output_schema as output_schema_mod
 from agentos.tools.authority import (
     api_restricted,
     authority_from_context,
-    authority_restricted,
     operator_caller,
 )
 from agentos.tools.policy_runtime import private_memory_read_tools_blocked
 from agentos.tools.registry import tool
+from agentos.tools.session_access import caller_of, sender_of
+from agentos.tools.session_access import rules as _access_rules
 from agentos.tools.types import (
     CallerKind,
     SafeToolError,
@@ -46,7 +50,6 @@ from agentos.tools.types import (
 _log = structlog.get_logger("agentos.tools.sessions")
 
 _VALID_STATUSES = ("running", "done", "failed", "killed", "timeout")
-_TERMINAL_STATUSES = ("done", "failed", "killed", "timeout")
 _MAX_SPAWN_DEPTH = MAX_SPAWN_DEPTH
 
 # Subagent grounding also has a per-turn system-prompt fallback in
@@ -207,53 +210,18 @@ def _session_access() -> Any:
     return access
 
 
-def _access_is_default(access: Any) -> bool:
-    return (
-        getattr(access, "visibility", "all") == "all"
-        and getattr(access, "agent_to_agent", True) is not False
-        and not getattr(access, "allow_pairs", None)
-    )
-
-
-def _api_turn(ctx: ToolContext | None) -> bool:
-    """A turn the OpenAI-compatible HTTP API started, or work it led to.
-
-    Whatever ``[session_access]`` says, it reaches only its own session and
-    the sessions it spawned (``tree``, or ``self`` when that is set): a client
-    holding the token must not read or drive the operator's chats, an owner
-    DM, or another agent's sessions through the agent. That holds for its
-    subagents and for a wake on its session after the request ended too
-    (:func:`~agentos.tools.authority.api_restricted`).
-    """
-    return api_restricted(ctx)
+# The rules themselves live in ``agentos.session_messaging.policy``; these
+# names are what the session tools and their callers have always used.
+_access_is_default = messaging_policy.access_is_default
+_row_field = messaging_policy.row_field
 
 
 def _visibility(ctx: ToolContext | None, access: Any) -> str:
-    visibility = str(getattr(access, "visibility", "all"))
-    if _api_turn(ctx) and visibility != "self":
-        return "tree"
-    return visibility
+    return _access_rules(access).visibility(caller_of(ctx))
 
 
 def _pair_denial(access: Any, caller_agent_id: str, target_agent_id: str) -> str | None:
-    """Why ``session_access`` refuses *caller* reaching *target*, or None.
-
-    Both ids are normalized here, like the configured pairs, so a raw
-    ``agent_id`` argument (``"Writer"``) matches the pair that names it.
-    """
-    caller_agent_id = normalize_agent_id(caller_agent_id)
-    target_agent_id = normalize_agent_id(target_agent_id)
-    if caller_agent_id == target_agent_id:
-        return None
-    if getattr(access, "agent_to_agent", True) is False:
-        return "session_access.agent_to_agent is false"
-    pairs = getattr(access, "allow_pairs", None) or []
-    if not pairs:
-        return None
-    for source, dest in pairs:
-        if source in ("*", caller_agent_id) and dest in ("*", target_agent_id):
-            return None
-    return f"session_access.allow_pairs does not list ['{caller_agent_id}', '{target_agent_id}']"
+    return _access_rules(access).pair_denial(caller_agent_id, target_agent_id)
 
 
 def _caller_agent_id(ctx: ToolContext) -> str:
@@ -288,18 +256,6 @@ async def _agent_not_found(mgr: Any, ctx: ToolContext | None, agent_id: str) -> 
     return message
 
 
-async def _session_agent_id(mgr: Any, session_key: str) -> str:
-    """The agent a session belongs to: its row's ``agent_id``, else its key."""
-    try:
-        row = await mgr.get_session(session_key)
-    except (AttributeError, NotImplementedError):
-        row = None
-    agent_id = _row_field(row, "agent_id") if row is not None else None
-    if isinstance(agent_id, str) and agent_id:
-        return normalize_agent_id(agent_id)
-    return parse_agent_id(session_key)
-
-
 async def _session_visibility_denial(
     mgr: Any,
     ctx: ToolContext | None,
@@ -311,52 +267,17 @@ async def _session_visibility_denial(
 ) -> str | None:
     """Why ``[session_access]`` hides *session_key* from this caller, or None.
 
-    The one check every session tool shares (``sessions_send``,
-    ``sessions_list``, ``sessions_history``, ``sessions_yield``,
-    ``session_pin``; ``session_search``, ``acp`` and ``cron`` through
-    :func:`session_access_denial`). The operator's own CLI and web console
-    are exempt (:func:`~agentos.tools.authority.operator_caller`: not a turn
-    someone else queued on a console session), and so is any
-    call under the default settings, which reproduce the behavior from before
-    the section existed. The caller's own session is always visible; the
-    sessions it spawned are visible under every mode but ``self``, where only
-    a page of a child's final answer (``child_answer``) is -- the rest of a
-    completion this session was already handed. *access* is the
-    ``[session_access]`` section to apply, the gateway's by default.
-    *legacy_parent* also counts a row with only ``parent_session_key`` as
-    spawned, for a caller that already admits such a row as its child.
+    See :func:`agentos.session_messaging.policy.session_visibility_denial`.
+    *access* is the ``[session_access]`` section to apply, the gateway's by
+    default.
     """
-    if ctx is None or operator_caller(ctx):
-        return None
-    if access is None:
-        access = _session_access()
-    if _access_is_default(access) and not _api_turn(ctx):
-        return None
-    own = canonicalize_session_key(ctx.session_key)
-    target = canonicalize_session_key(session_key)
-    if own and target == own:
-        return None
-    visibility = _visibility(ctx, access)
-    # The same ``spawned_by`` link ``sessions_list`` walks, so what a caller can
-    # read is what it is listed.
-    in_tree = await _session_in_caller_scope(mgr, ctx, target, legacy_parent=legacy_parent)
-    if visibility == "self":
-        if in_tree and child_answer:
-            return None
-        return "session_access.visibility is 'self'"
-    if in_tree:
-        return None
-    if visibility == "tree":
-        if _api_turn(ctx):
-            return "an API turn reaches only its own session and the sessions it spawned"
-        return "session_access.visibility is 'tree'"
-    caller_agent = _caller_agent_id(ctx)
-    target_agent = await _session_agent_id(mgr, target)
-    if visibility == "agent":
-        if target_agent == caller_agent:
-            return None
-        return "session_access.visibility is 'agent'"
-    return _pair_denial(access, caller_agent, target_agent)
+    return await _access_rules(_session_access() if access is None else access).visibility_denial(
+        mgr,
+        caller_of(ctx),
+        session_key,
+        child_answer=child_answer,
+        legacy_parent=legacy_parent,
+    )
 
 
 def session_access_applies(ctx: ToolContext | None) -> bool:
@@ -386,7 +307,7 @@ async def session_access_denial(
         return None
     if access is None:
         access = _session_access()
-    if _access_is_default(access) and not _api_turn(ctx):
+    if _access_is_default(access) and not api_restricted(ctx):
         return None
     if mgr is None:
         try:
@@ -403,6 +324,11 @@ async def session_access_denial(
     )
 
 
+async def _subagent_policy_resolver(mgr: Any, agent_id: str) -> dict[str, Any]:
+    # Looked up on each call: tests and boot replace ``_resolve_subagent_policy``.
+    return await _resolve_subagent_policy(mgr, agent_id)
+
+
 async def _check_cross_agent(
     mgr: object,
     ctx: ToolContext | None,
@@ -414,62 +340,20 @@ async def _check_cross_agent(
 ) -> None:
     """Refuse delegating to another agent unless the caller may.
 
-    ``session_access`` (``agent_to_agent`` / ``allow_pairs``) is checked
-    first, except for the operator's own turns, then
-    ``subagents.allow_agents``: both must allow. When
-    ``allow_agents`` is not set, an operator session may still reach any
-    agent, but a caller whose own tool surface was narrowed by policy may not:
-    the target agent's workspace, memory and credentials are outside what the
-    operator scoped it to. ``check_pairs=False`` is for a caller that already
-    ran the pair policy through :func:`_session_visibility_denial`.
+    See :func:`agentos.session_messaging.policy.check_cross_agent`, applied
+    with the gateway's ``[session_access]`` and subagent policy.
     """
-    if target_agent_id == caller_agent_id:
-        return
-    # The operator's own turns are exempt from ``session_access`` (not from
-    # ``allow_agents``), like every other check of that section.
-    if check_pairs and not operator_caller(ctx):
-        denial = _pair_denial(_session_access(), caller_agent_id, target_agent_id)
-        if denial is not None:
-            _log.warning(
-                "session_access.pair_denied",
-                caller_agent_id=caller_agent_id,
-                target_agent_id=target_agent_id,
-                verb=verb,
-            )
-            raise ToolError(
-                f"Cross-agent {verb} not allowed: '{caller_agent_id}' may not {verb} "
-                f"'{target_agent_id}' ({denial})"
-            )
-    caller_policy = await _resolve_subagent_policy(mgr, caller_agent_id)
-    allow_agents = caller_policy.get("allow_agents")
-    if allow_agents is not None:
-        if "*" in allow_agents or target_agent_id in allow_agents:
-            return
-    elif not authority_restricted(ctx):
-        return
-    _log.warning(
-        "subagent.allowlist_denied",
-        caller_agent_id=caller_agent_id,
-        target_agent_id=target_agent_id,
-        allow_agents=allow_agents,
-        verb=verb,
-    )
-    if allow_agents is None:
-        raise ToolError(
-            f"Cross-agent {verb} not allowed: '{caller_agent_id}' runs with a restricted tool "
-            f"policy and may not reach '{target_agent_id}' unless subagents.allow_agents "
-            "names it"
+    try:
+        await _access_rules(_session_access(), _subagent_policy_resolver).check_cross_agent(
+            mgr,
+            caller_of(ctx),
+            caller_agent_id=caller_agent_id,
+            target_agent_id=target_agent_id,
+            verb=verb,
+            check_pairs=check_pairs,
         )
-    raise ToolError(
-        f"Cross-agent {verb} not allowed: '{caller_agent_id}' may not {verb} "
-        f"'{target_agent_id}' (allow_agents={allow_agents})"
-    )
-
-
-def _row_field(row: object, name: str) -> Any:
-    if isinstance(row, dict):
-        return row.get(name)
-    return getattr(row, name, None)
+    except messaging_errors.AccessDeniedError as exc:
+        raise ToolError(str(exc)) from exc
 
 
 async def _session_in_caller_scope(
@@ -477,35 +361,11 @@ async def _session_in_caller_scope(
 ) -> bool:
     """Whether *session_key* is the caller's own session or one it spawned.
 
-    A row with no ``spawned_by`` falls back to ``parent_session_key`` unless
-    *legacy_parent* is off (``[session_access]`` is, as the listing only
-    follows ``spawned_by``).
-
-    Contexts that may not read private memory (group/channel chats, cron,
-    subagents) are confined to this scope by the transcript and send tools,
-    the same way ``session_search`` and ``memory_search`` are denied there.
+    See :meth:`agentos.session_messaging.policy.AccessRules.in_caller_scope`.
     """
-    own = canonicalize_session_key(ctx.session_key if ctx is not None else None)
-    target = canonicalize_session_key(session_key)
-    if not own or not target:
-        return False
-    current = target
-    for _ in range(_MAX_SPAWN_DEPTH + 1):
-        if current == own:
-            return True
-        try:
-            row = await mgr.get_session(current)
-        except (AttributeError, NotImplementedError):
-            return False
-        if row is None:
-            return False
-        parent = _row_field(row, "spawned_by") or (
-            _row_field(row, "parent_session_key") if legacy_parent else None
-        )
-        if not isinstance(parent, str) or not parent:
-            return False
-        current = canonicalize_session_key(parent)
-    return False
+    return await _access_rules(_session_access()).in_caller_scope(
+        mgr, caller_of(ctx), session_key, legacy_parent=legacy_parent
+    )
 
 
 async def _count_active_children(mgr: object, parent_session_key: str) -> int:
@@ -649,43 +509,32 @@ async def sessions_send(session_key: str, message: str, mode: str | None = None)
 
     try:
         mgr = _get_session_manager()
-        session = await mgr.get_session(session_key)
-        if session is None:
-            raise SafeToolError(f"Session not found: {session_key}")
-        status = getattr(session, "status", "unknown")
-        if status in _TERMINAL_STATUSES:
-            raise SafeToolError(f"Session '{session_key}' is terminated (status={status})")
         try:
             runtime = _get_task_runtime()
         except ToolError:
             runtime = None
-        if runtime is not None:
-            try:
-                # The queued turn runs on the target session but carries the
-                # sender's authority: never more tools or elevation than the
-                # turn that asked for it.
-                handle = await runtime.send(
-                    session_key,
-                    message,
-                    provenance={"kind": "inter_session", "source_tool": "sessions_send"},
-                    authority=authority_from_context(ctx),
-                )
-            except Exception as exc:
-                if type(exc).__name__ == "TaskQueueFullError":
-                    raise SafeToolError(
-                        f"Session '{session_key}' task queue is full. "
-                        "Try again after queued work completes."
-                    ) from exc
-                raise
+        result = await messaging_service.send(
+            sessions=mgr,
+            runtime=runtime,
+            session_key=session_key,
+            message=message,
+            authority=authority_from_context(ctx),
+            sender=sender_of(ctx),
+            source_tool="sessions_send",
+        )
+        if result.status == "queued":
             return json.dumps(
                 {
                     "status": "queued",
-                    "session_key": session_key,
-                    "task_id": handle.task_id,
+                    "session_key": result.session_key,
+                    "task_id": result.task_id,
                 }
             )
-        queued = await mgr.inject_message(session_key, message, provenance="inter_session")
-        return json.dumps({"status": "delivered", "session_key": session_key, "queued": queued})
+        return json.dumps(
+            {"status": "delivered", "session_key": result.session_key, "queued": result.queued}
+        )
+    except messaging_errors.SessionMessagingError as exc:
+        raise SafeToolError(str(exc)) from exc
     except SafeToolError:
         raise
     except ToolError:
@@ -702,46 +551,39 @@ async def _check_send_authority(ctx: ToolContext | None, session_key: str) -> No
         mgr = _get_session_manager()
     except ToolError:
         return
-    if private_memory_read_tools_blocked(ctx) and not await _session_in_caller_scope(
-        mgr, ctx, session_key
-    ):
-        raise SafeToolError(
-            "From this context sessions_send can only reach this session and the "
-            "sessions it spawned"
-        )
-    if operator_caller(ctx) or (
-        ctx.caller_kind in (CallerKind.CLI, CallerKind.WEB)
-        and _access_is_default(_session_access())
-    ):
-        # The operator's own console may message any session, as before;
-        # the queued turn still carries the console's authority. A turn
-        # someone else queued on a console session is not the operator's, but
-        # only a non-default ``[session_access]`` treats it differently: with
-        # the defaults the console envelope keeps the exemption it always had.
-        return
-    denial = await _session_visibility_denial(mgr, ctx, session_key)
-    if denial is not None:
-        _log.warning(
-            "session_access.send_denied",
-            session_key=ctx.session_key,
-            target_session_key=session_key,
-            reason=denial,
-        )
-        raise SafeToolError(f"sessions_send cannot reach '{session_key}' from here: {denial}")
-    caller_agent_id = ctx.agent_id or parse_agent_id(ctx.session_key or "")
     try:
-        await _check_cross_agent(
-            mgr,
-            ctx,
-            caller_agent_id=caller_agent_id,
-            target_agent_id=parse_agent_id(canonicalize_session_key(session_key)),
-            verb="send",
-            # The visibility check above already applied the pair policy,
-            # with the caller's own children exempt.
-            check_pairs=False,
+        await _access_rules(_session_access(), _subagent_policy_resolver).check_send_authority(
+            mgr, caller_of(ctx), session_key
         )
-    except ToolError as exc:
+    except messaging_errors.AccessDeniedError as exc:
         raise SafeToolError(str(exc)) from exc
+
+
+SPAWN_AFTER_REPORT_REFUSAL = (
+    "This session is a subagent that already reported to its parent. A turn here runs on a "
+    "message sent to it afterwards and cannot be woken with a subagent's result, so it cannot "
+    "spawn one. Do the work in this turn, or ask the session that sent the message to spawn."
+)
+
+
+async def refuse_spawn_after_report(mgr: object, session_key: str | None) -> None:
+    """Refuse a spawn from a turn on a subagent whose delegated run is over.
+
+    That turn runs on a message sent to the subagent after it reported
+    (``sessions_send``, ``subagents steer``). It has no wake: a group of
+    children it opened would be dropped with the report already made, and
+    their results lost. Better to say so before the child is created.
+    """
+    if not session_key:
+        return
+    from agentos.gateway.subagent_announce import subagent_run_over
+
+    try:
+        over = await subagent_run_over(session_key, session_manager=mgr)
+    except Exception:  # noqa: BLE001 - unreadable: spawn as before
+        return
+    if over:
+        raise ToolError(SPAWN_AFTER_REPORT_REFUSAL)
 
 
 def waits_for_children_inline(ctx: ToolContext | None) -> bool:
@@ -1227,6 +1069,7 @@ async def _spawn(
             raise ToolError("Cannot spawn subagent without a parent session")
         if current_depth >= _MAX_SPAWN_DEPTH:
             raise ToolError(f"Max spawn depth ({_MAX_SPAWN_DEPTH}) exceeded")
+        await refuse_spawn_after_report(mgr, parent_session_key)
 
         # ── Caller-side subagent policy (allow_agents, max_children) ──
         caller_agent_id = (ctx.agent_id if ctx is not None else None) or parse_agent_id(
@@ -1504,7 +1347,7 @@ def _session_access_applies(ctx: ToolContext | None) -> bool:
     """Whether ``[session_access]`` narrows what this caller's tools see."""
     if ctx is None or operator_caller(ctx):
         return False
-    return _api_turn(ctx) or not _access_is_default(_session_access())
+    return api_restricted(ctx) or not _access_is_default(_session_access())
 
 
 async def _visible_session_rows(

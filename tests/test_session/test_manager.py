@@ -14,6 +14,7 @@ from agentos.session.manager import SessionManager
 from agentos.session.models import (
     SessionContextState,
     SessionIntent,
+    SessionLifecycle,
     SessionStatus,
     SessionSummary,
     TranscriptEntry,
@@ -1618,4 +1619,7 @@ async def test_archive(manager):
     await manager.create("agent:main:main")
     await manager.archive("agent:main:main")
     node = await manager._storage.get_session("agent:main:main")
-    assert node.status == SessionStatus.DONE
+    # Put away, not finished: the status still says how its last run ended.
+    assert node.lifecycle == SessionLifecycle.ARCHIVED
+    assert node.status == SessionStatus.RUNNING
+    assert await manager.is_open("agent:main:main") is False

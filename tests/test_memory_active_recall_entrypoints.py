@@ -299,11 +299,18 @@ async def test_cli_chat_sessions_send_recalls_memory(gateway: _Gateway) -> None:
 # -- machine-started or delivered turns: skipped --------------------------------
 
 
-async def test_sessions_send_marked_inter_session_is_skipped(gateway: _Gateway) -> None:
-    await gateway.sessions_send({"inputProvenanceKind": "inter_session"})
+async def test_a_client_cannot_mark_its_own_send_as_another_sessions(gateway: _Gateway) -> None:
+    """Only the gateway says a message is another session's (the tool below does)."""
+    res = await get_dispatcher().dispatch(
+        "r1",
+        "sessions.send",
+        {"key": KEY, "message": QUESTION, "inputProvenanceKind": "inter_session"},
+        gateway.rpc_context(),
+    )
 
-    assert gateway.decision_for(KEY) == (run_kinds.SESSION_TURN, "provenance:inter_session")
-    assert not gateway.provider.saw_recalled_memory()
+    assert not res.ok
+    assert "inter_session" in str(res.error)
+    assert await gateway.storage.list_agent_tasks(limit=50) == []
 
 
 @pytest.mark.usefixtures("tool_wiring")

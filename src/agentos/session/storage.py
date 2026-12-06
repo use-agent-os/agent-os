@@ -66,7 +66,8 @@ CHILD_REPORT_KEY = "parent_report"
 # Version 7 added archived transcript rows for canonical recovery after compaction.
 # Version 8 added the projects table and sessions.project_id.
 # Version 9 added sessions.pinned_at.
-SCHEMA_VERSION = 9
+# Version 10 added sessions.lifecycle.
+SCHEMA_VERSION = 10
 
 # SQLite CREATE statements derived from SQLModel metadata
 _CREATE_SESSIONS = """
@@ -109,6 +110,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     forked_from_parent INTEGER NOT NULL DEFAULT 0,
     spawn_depth INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'running',
+    lifecycle TEXT NOT NULL DEFAULT 'open',
     chat_type TEXT NOT NULL DEFAULT 'unknown',
     thinking_level TEXT,
     fast_mode INTEGER NOT NULL DEFAULT 0,
@@ -129,6 +131,26 @@ CREATE TABLE IF NOT EXISTS sessions (
     epoch INTEGER NOT NULL DEFAULT 0
 )
 """
+
+#: Closes the subagents killed before ``sessions.lifecycle`` existed (V024).
+# A coding-harness session (``agent:<id>:acp:<run>``) is not closed by a killed
+# turn: it is resumed by the next message. It is closed when its ``origin``
+# says an operator closed it, as ``agentos.acp.manager.origin_is_closed`` reads
+# it (a finished one-shot run carries ``closed`` without a reason and is idle).
+_ACP_SESSION_KEY_LIKE = "agent:%:acp:%"
+_BACKFILL_SESSION_LIFECYCLE = (
+    "UPDATE sessions SET lifecycle = 'closed' "
+    "WHERE status = 'killed' AND spawned_by IS NOT NULL AND spawned_by != '' "
+    f"AND session_key NOT LIKE '{_ACP_SESSION_KEY_LIKE}'"
+)
+_BACKFILL_ACP_SESSION_LIFECYCLE = (
+    "UPDATE sessions SET lifecycle = 'closed' "
+    f"WHERE session_key LIKE '{_ACP_SESSION_KEY_LIKE}' AND json_valid(origin) "
+    "AND json_extract(origin, '$.closed') "
+    "AND (COALESCE(json_extract(origin, '$.closed_reason'), '') != '' "
+    "OR COALESCE(json_extract(origin, '$.mode'), '') != 'oneshot' "
+    "OR status = 'killed')"
+)
 
 _CREATE_PROJECTS = """
 CREATE TABLE IF NOT EXISTS projects (
@@ -180,7 +202,8 @@ CREATE TABLE IF NOT EXISTS transcript_entries (
     provenance_source_channel TEXT,
     provenance_source_tool TEXT,
     schema_version INTEGER NOT NULL DEFAULT 1,
-    provider_messages TEXT
+    provider_messages TEXT,
+    provenance_envelope TEXT
 )
 """
 
@@ -215,7 +238,8 @@ CREATE TABLE IF NOT EXISTS compacted_transcript_entries (
     provenance_source_tool TEXT,
     archived_at INTEGER NOT NULL,
     schema_version INTEGER NOT NULL DEFAULT 1,
-    provider_messages TEXT
+    provider_messages TEXT,
+    provenance_envelope TEXT
 )
 """
 
@@ -495,7 +519,7 @@ _OPERATOR_PROOF_COLUMNS = ("id", "digest", "label", "created_at", "last_used_at"
 
 # "Needs you" inbox items the operator marked read (gateway/activity_inbox.py), and the
 # operator's line notes on a session's changes. Same DDL as
-# migrations/V023__activity_inbox_and_diff_notes.py.
+# migrations/V026__activity_inbox_and_diff_notes.py.
 _CREATE_ACTIVITY_READS = """
 CREATE TABLE IF NOT EXISTS activity_reads (
     item_id TEXT PRIMARY KEY,
@@ -512,6 +536,93 @@ CREATE TABLE IF NOT EXISTS session_diff_notes (
 
 _SETUP_PROPOSAL_JSON_COLUMNS = frozenset(
     {"operations", "changes", "risks", "affected", "requester", "decided_by", "result"}
+)
+
+# Outbox of results one session's turn owes another session
+# (session_messaging/outbox.py). One row per delivery, whatever the client
+# (``kind``): ``awaiting`` while the result does not exist yet, ``pending``
+# until the destination accepted it, then ``delivered``; ``claimed`` when the
+# waiter took it itself, ``dropped`` when it was given up on or must not
+# happen. ``staged_at`` is when the result was written; while a sender holds a
+# pending row, ``next_attempt_at`` is when its hold lapses and ``lease_owner``
+# the process holding it. Rows go with the session they are owed to
+# (``delete_session``); a deleted source takes only its finished rows, so a
+# result still owed outlives the session that produced it. Finished rows are
+# pruned after a while (``prune_turn_deliveries``).
+# Same DDL as migrations/V023__turn_deliveries.py.
+_CREATE_TURN_DELIVERIES = """
+CREATE TABLE IF NOT EXISTS turn_deliveries (
+    delivery_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    source_session_key TEXT NOT NULL,
+    source_task_id TEXT,
+    dest_session_key TEXT NOT NULL,
+    dest_session_id TEXT,
+    dest_task_id TEXT,
+    state TEXT NOT NULL DEFAULT 'pending',
+    payload TEXT NOT NULL DEFAULT '{}',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at INTEGER NOT NULL DEFAULT 0,
+    reason TEXT,
+    last_error TEXT,
+    lease_owner TEXT,
+    staged_at INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+)
+"""
+
+_CREATE_IDX_TURN_DELIVERIES_DUE = """
+CREATE INDEX IF NOT EXISTS idx_turn_deliveries_due
+ON turn_deliveries(kind, state, next_attempt_at)
+"""
+
+_CREATE_IDX_TURN_DELIVERIES_SOURCE = """
+CREATE INDEX IF NOT EXISTS idx_turn_deliveries_source
+ON turn_deliveries(kind, source_task_id)
+"""
+
+_CREATE_IDX_TURN_DELIVERIES_DEST = """
+CREATE INDEX IF NOT EXISTS idx_turn_deliveries_dest
+ON turn_deliveries(kind, dest_session_key, state)
+"""
+
+_TURN_DELIVERY_COLUMNS = (
+    "delivery_id",
+    "kind",
+    "source_session_key",
+    "source_task_id",
+    "dest_session_key",
+    "dest_session_id",
+    "dest_task_id",
+    "state",
+    "payload",
+    "attempts",
+    "next_attempt_at",
+    "reason",
+    "last_error",
+    "lease_owner",
+    "staged_at",
+    "created_at",
+    "updated_at",
+)
+_TURN_DELIVERY_UPDATABLE = frozenset(
+    {
+        "state",
+        "payload",
+        "attempts",
+        "next_attempt_at",
+        "reason",
+        "last_error",
+        "lease_owner",
+        "staged_at",
+        "updated_at",
+    }
+)
+# Parameters: (dest_session_key, source_session_key).
+_DELETE_TURN_DELIVERIES_OF_SESSION = (
+    "DELETE FROM turn_deliveries WHERE dest_session_key = ? "
+    "OR (source_session_key = ? AND state IN ('delivered', 'dropped', 'claimed'))"
 )
 
 _SUBAGENT_WAKE_COLUMNS = (
@@ -669,6 +780,7 @@ def _deserialize_row(row: dict[str, Any]) -> dict[str, Any]:
         "delivery_context",
         "tool_calls",
         "provider_messages",
+        "provenance_envelope",
         "turn_usage",
         "origin",
         "details",
@@ -756,6 +868,10 @@ class SessionStorage:
         await self._conn.execute(_CREATE_OPERATOR_PROOFS)
         await self._conn.execute(_CREATE_ACTIVITY_READS)
         await self._conn.execute(_CREATE_SESSION_DIFF_NOTES)
+        await self._conn.execute(_CREATE_TURN_DELIVERIES)
+        await self._conn.execute(_CREATE_IDX_TURN_DELIVERIES_DUE)
+        await self._conn.execute(_CREATE_IDX_TURN_DELIVERIES_SOURCE)
+        await self._conn.execute(_CREATE_IDX_TURN_DELIVERIES_DEST)
         await self._conn.execute(_CREATE_MEMORY_DURABLE_RECEIPTS)
         await self._conn.execute(_CREATE_IDX_MEMORY_DURABLE_RECEIPTS_SESSION)
         # FTS5 full-text search index + auto-sync triggers
@@ -772,10 +888,12 @@ class SessionStorage:
         await self._migrate_transcript_reasoning_content_column()
         await self._migrate_transcript_turn_usage_column()
         await self._migrate_transcript_provider_messages_column()
+        await self._migrate_transcript_provenance_envelope_column()
         await self._migrate_summary_metadata_columns()
         await self._migrate_memory_durable_receipt_coverage_columns()
         await self._migrate_session_project_id_column()
         await self._migrate_session_pinned_at_column()
+        await self._migrate_session_lifecycle_column()
         await self._migrate_setup_proposals_requires_console_column()
         await self._migrate_setup_proposals_revert_columns()
         await self._conn.execute(_CREATE_IDX_SESSIONS_PROJECT)
@@ -787,6 +905,7 @@ class SessionStorage:
         await self._conn.commit()
         await self._ensure_projects_name_index()
         await self.mark_abandoned_agent_tasks()
+        await self.finish_reported_running_children()
 
     async def _migrate_epoch_column(self) -> None:
         """Idempotently add the epoch column to an existing sessions table.
@@ -881,6 +1000,23 @@ class SessionStorage:
                 columns = [row[1] for row in await cur.fetchall()]
             if "provider_messages" not in columns:
                 await self._conn.execute(f"ALTER TABLE {table} ADD COLUMN provider_messages TEXT")
+                await self._conn.commit()
+
+    async def _migrate_transcript_provenance_envelope_column(self) -> None:
+        """Idempotently add the versioned provenance record of an input row.
+
+        Same column as migrations/V025__transcript_provenance_envelope.py. Old
+        rows keep ``NULL``: their provenance is the five ``provenance_*``
+        columns alone.
+        """
+        assert self._conn is not None
+        for table in ("transcript_entries", "compacted_transcript_entries"):
+            async with self._conn.execute(f"PRAGMA table_info({table})") as cur:
+                columns = [row[1] for row in await cur.fetchall()]
+            if "provenance_envelope" not in columns:
+                await self._conn.execute(
+                    f"ALTER TABLE {table} ADD COLUMN provenance_envelope TEXT"
+                )
                 await self._conn.commit()
 
     async def _migrate_summary_metadata_columns(self) -> None:
@@ -1002,6 +1138,82 @@ class SessionStorage:
             await self._conn.execute("ALTER TABLE sessions ADD COLUMN pinned_at INTEGER")
             await self._conn.commit()
 
+    async def _migrate_session_lifecycle_column(self) -> None:
+        """Idempotently add ``sessions.lifecycle`` and close the killed subagents.
+
+        Before the column, ``status='killed'`` on a spawned session was the
+        only mark of one ended for good (``subagents kill``, a cascade); those
+        become ``closed``. Every other row is ``open``: a killed root session
+        was a stopped turn, and takes messages again. A coding-harness session
+        is closed when its ``origin`` says an operator closed it.
+
+        The column and the backfill are one transaction: the backfill runs
+        only when the column is added, so a crash between the two must not
+        leave the column without it.
+        """
+        assert self._conn is not None
+        async with self._conn.execute("PRAGMA table_info(sessions)") as cur:
+            columns = [row[1] for row in await cur.fetchall()]
+        if "lifecycle" in columns:
+            return
+        await self._conn.commit()
+        await self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            await self._conn.execute(
+                "ALTER TABLE sessions ADD COLUMN lifecycle TEXT NOT NULL DEFAULT 'open'"
+            )
+            if {"status", "spawned_by"} <= set(columns):
+                await self._conn.execute(_BACKFILL_SESSION_LIFECYCLE)
+            if {"status", "origin"} <= set(columns):
+                await self._conn.execute(_BACKFILL_ACP_SESSION_LIFECYCLE)
+            await self._conn.commit()
+        except BaseException:
+            await self._conn.rollback()
+            raise
+
+    async def finish_reported_running_children(self) -> int:
+        """End the subagent rows left ``running`` after their run was reported.
+
+        A gateway from before ``lifecycle`` set a reported subagent's row back
+        to ``running`` for a message sent to it later; one that stopped in the
+        middle of that turn left the row there. Nothing writes such a row any
+        more (a later turn leaves the record of the run alone), so it would
+        hold one of its parent's child slots for good. Run at connect, after
+        the unfinished tasks of the previous process were marked abandoned: a
+        reported run with no turn left is over.
+        """
+        assert self._conn is not None
+        async with self._conn.execute("PRAGMA table_info(sessions)") as cur:
+            columns = {row[1] for row in await cur.fetchall()}
+        if not {"status", "spawned_by", "ended_at", "updated_at"} <= columns:
+            return 0
+        async with self._conn.execute(
+            "SELECT session_key FROM sessions WHERE status = 'running' "
+            "AND spawned_by IS NOT NULL AND spawned_by != '' "
+            f"AND session_key NOT LIKE '{_ACP_SESSION_KEY_LIKE}'"
+        ) as cur:
+            running = [str(row[0]) for row in await cur.fetchall()]
+        ended = 0
+        for session_key in running:
+            if not await self._child_reports(session_key):
+                continue
+            async with self._conn.execute(
+                "SELECT 1 FROM agent_tasks WHERE session_key = ? AND status IN (?, ?) LIMIT 1",
+                (session_key, AgentTaskStatus.QUEUED, AgentTaskStatus.RUNNING),
+            ) as cur:
+                if await cur.fetchone() is not None:
+                    continue
+            done = await self._conn.execute(
+                "UPDATE sessions SET status = 'done', ended_at = COALESCE(ended_at, updated_at) "
+                "WHERE session_key = ? AND status = 'running'",
+                (session_key,),
+            )
+            ended += int(done.rowcount or 0)
+        if ended:
+            await self._conn.commit()
+            log.info("Ended %d reported subagent session(s) left running", ended)
+        return ended
+
     async def _ensure_projects_name_index(self) -> None:
         """Create the unique project-name index; legacy duplicates skip it.
 
@@ -1032,22 +1244,7 @@ class SessionStorage:
         data = node.model_dump()
         cols = list(data.keys())
         placeholders = ", ".join("?" for _ in cols)
-        update_columns = []
-        for c in cols:
-            if c == "session_key":
-                continue
-            if c == "pinned_at":
-                # Owned by ``set_session_pinned_at``. A turn that read the row
-                # before a pin and upserts it afterwards must not undo the pin
-                # (the ``session_pin`` tool pins the very session whose turn
-                # is running), so an existing row keeps its own value.
-                continue
-            if c == "epoch":
-                # Hard guarantee: epoch can only increase, never roll back.
-                update_columns.append("epoch = MAX(sessions.epoch, excluded.epoch)")
-            else:
-                update_columns.append(f"{c}=excluded.{c}")
-        updates = ", ".join(update_columns)
+        updates = _session_snapshot_updates(cols)
         values = [_serialize(data[c]) for c in cols]
         sql = (
             f"INSERT INTO sessions ({', '.join(cols)}) VALUES ({placeholders}) "
@@ -1101,6 +1298,22 @@ class SessionStorage:
         return bool(cur.rowcount)
 
     @_serialized_write
+    async def set_session_lifecycle(self, session_key: str, lifecycle: str) -> bool:
+        """Write only ``lifecycle``; ``False`` when no such session exists.
+
+        A targeted UPDATE like :meth:`set_session_pinned_at`: closing or
+        archiving a session says nothing about its last run, so ``status``,
+        the run times and ``updated_at`` stay as they are.
+        """
+        session_key = canonicalize_session_key(session_key)
+        cur = await self.conn.execute(
+            "UPDATE sessions SET lifecycle = ? WHERE session_key = ?",
+            (str(lifecycle), session_key),
+        )
+        await self.conn.commit()
+        return bool(cur.rowcount)
+
+    @_serialized_write
     async def touch_session(
         self, session_key: str, *, updated_at: int, added_tokens: int | None = None
     ) -> bool:
@@ -1134,19 +1347,29 @@ class SessionStorage:
         status: str,
         ended_at: int,
         runtime_ms: int | None,
+        lifecycle: str | None = None,
     ) -> bool:
         """Write a session's end, and only that; ``False`` when it is gone.
 
         A targeted UPDATE for the same reason as :meth:`touch_session`: the
         rest of the row may have changed since the caller read it (a
         coding-harness turn records its ``last_turn`` while it is killed).
-        ``runtime_ms`` is left as it is when ``None``.
+        ``runtime_ms`` is left as it is when ``None``, and so is ``lifecycle``:
+        an end that also closes the session writes both in this one statement.
         """
         session_key = canonicalize_session_key(session_key)
         cur = await self.conn.execute(
             "UPDATE sessions SET status = ?, ended_at = ?, updated_at = ?, "
-            "runtime_ms = COALESCE(?, runtime_ms) WHERE session_key = ?",
-            (str(status), ended_at, ended_at, runtime_ms, session_key),
+            "runtime_ms = COALESCE(?, runtime_ms), lifecycle = COALESCE(?, lifecycle) "
+            "WHERE session_key = ?",
+            (
+                str(status),
+                ended_at,
+                ended_at,
+                runtime_ms,
+                str(lifecycle) if lifecycle is not None else None,
+                session_key,
+            ),
         )
         await self.conn.commit()
         return bool(cur.rowcount)
@@ -1307,6 +1530,7 @@ class SessionStorage:
             await self.conn.execute(
                 "DELETE FROM subagent_wakes WHERE parent_session_key = ?", (session_key,)
             )
+            await self.conn.execute(_DELETE_TURN_DELIVERIES_OF_SESSION, (session_key, session_key))
             await self.conn.execute(
                 "DELETE FROM session_goals WHERE session_key = ?", (session_key,)
             )
@@ -1349,6 +1573,7 @@ class SessionStorage:
                 "DELETE FROM subagent_wakes WHERE parent_session_key = ?",
                 (session_key,),
             )
+            await self.conn.execute(_DELETE_TURN_DELIVERIES_OF_SESSION, (session_key, session_key))
             await self.conn.execute(
                 "DELETE FROM session_goals WHERE session_key = ?", (session_key,)
             )
@@ -2159,6 +2384,220 @@ class SessionStorage:
         await self.conn.commit()
         return int(cur.rowcount if cur.rowcount is not None else 0)
 
+    # ── Turn delivery outbox ─────────────────────────────────────────────────
+
+    @_serialized_write
+    async def put_turn_delivery(
+        self,
+        *,
+        delivery_id: str,
+        kind: str,
+        source_session_key: str,
+        source_task_id: str | None,
+        dest_session_key: str,
+        dest_session_id: str | None,
+        dest_task_id: str | None,
+        state: str,
+        payload: dict[str, Any],
+        now_ms: int,
+        next_attempt_at: int | None = None,
+        reason: str | None = None,
+        lease_owner: str | None = None,
+        staged_at: int | None = None,
+    ) -> tuple[bool, dict[str, Any]]:
+        """Insert a delivery row unless *delivery_id* exists; return ``(created, row)``.
+
+        The id is the delivery's idempotency key: a second ``put`` with the
+        same id changes nothing and hands back the row as it stands.
+        """
+
+        cur = await self.conn.execute(
+            """
+            INSERT OR IGNORE INTO turn_deliveries (
+                delivery_id, kind, source_session_key, source_task_id,
+                dest_session_key, dest_session_id, dest_task_id, state, payload,
+                attempts, next_attempt_at, reason, last_error, lease_owner, staged_at,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL, ?, ?, ?, ?)
+            """,
+            (
+                delivery_id,
+                kind,
+                canonicalize_session_key(source_session_key),
+                source_task_id,
+                canonicalize_session_key(dest_session_key),
+                dest_session_id,
+                dest_task_id,
+                state,
+                json.dumps(payload, ensure_ascii=False),
+                now_ms if next_attempt_at is None else next_attempt_at,
+                reason,
+                lease_owner,
+                staged_at,
+                now_ms,
+                now_ms,
+            ),
+        )
+        created = bool(cur.rowcount)
+        await self.conn.commit()
+        row = await self.get_turn_delivery(delivery_id)
+        assert row is not None
+        return created, row
+
+    async def get_turn_delivery(self, delivery_id: str) -> dict[str, Any] | None:
+        async with self.conn.execute(
+            f"SELECT {', '.join(_TURN_DELIVERY_COLUMNS)} FROM turn_deliveries "
+            "WHERE delivery_id = ?",
+            (delivery_id,),
+        ) as cur:
+            row = await cur.fetchone()
+        return _turn_delivery_row(row) if row is not None else None
+
+    @_serialized_write
+    async def update_turn_delivery(
+        self,
+        delivery_id: str,
+        *,
+        kind: str | None = None,
+        expected_state: str | tuple[str, ...] | None = None,
+        expected_next_attempt_at: int | None = None,
+        **fields: Any,
+    ) -> bool:
+        """Set *fields* on a delivery row; ``True`` when a row was changed.
+
+        The change is one conditional ``UPDATE``: only a row of *kind*, still
+        in *expected_state* (one state, or any of several) and with
+        *expected_next_attempt_at* unchanged, is written. Of two writers racing
+        for one transition, or for one attempt at sending, exactly one sees
+        ``True``.
+        """
+
+        unknown = set(fields) - _TURN_DELIVERY_UPDATABLE
+        if unknown:
+            raise ValueError(f"unknown turn_deliveries fields: {sorted(unknown)}")
+        if not fields:
+            return False
+        if "payload" in fields:
+            fields["payload"] = json.dumps(fields["payload"], ensure_ascii=False)
+        assignments = ", ".join(f"{name} = ?" for name in fields)
+        where = "delivery_id = ?"
+        params: list[Any] = [*fields.values(), delivery_id]
+        if kind is not None:
+            where += " AND kind = ?"
+            params.append(kind)
+        if isinstance(expected_state, str):
+            where += " AND state = ?"
+            params.append(expected_state)
+        elif expected_state is not None:
+            where += f" AND state IN ({', '.join('?' for _ in expected_state)})"
+            params.extend(expected_state)
+        if expected_next_attempt_at is not None:
+            where += " AND next_attempt_at = ?"
+            params.append(expected_next_attempt_at)
+        cur = await self.conn.execute(
+            f"UPDATE turn_deliveries SET {assignments} WHERE {where}", params
+        )
+        await self.conn.commit()
+        return bool(cur.rowcount)
+
+    @_serialized_write
+    async def release_turn_delivery_leases(self, kind: str, owner: str, now_ms: int) -> int:
+        """Make pending rows of *kind* held by another process due now.
+
+        A process that died while sending left its rows held until the hold
+        lapses; the one that replaced it takes them back at once. Rows *owner*
+        itself holds are left alone.
+        """
+
+        cur = await self.conn.execute(
+            "UPDATE turn_deliveries SET next_attempt_at = ?, lease_owner = NULL, updated_at = ? "
+            "WHERE kind = ? AND state = 'pending' AND lease_owner IS NOT NULL "
+            "AND lease_owner != ?",
+            (now_ms, now_ms, kind, owner),
+        )
+        await self.conn.commit()
+        return int(cur.rowcount if cur.rowcount is not None else 0)
+
+    async def list_due_turn_deliveries(
+        self,
+        kind: str,
+        now_ms: int,
+        limit: int = 50,
+        *,
+        ordered_attempts: int = 3,
+        order_hold_ms: int = 60_000,
+    ) -> list[dict[str, Any]]:
+        """Pending rows of *kind* whose next attempt is due, oldest first.
+
+        A destination takes its rows in the order they were recorded: a row is
+        not due while an older pending row for the same destination is still
+        waiting (held by a sender, or backing off after a failure). Only for
+        so long, or one bad row would starve its destination: the older row
+        stops counting once it failed *ordered_attempts* times, or once a
+        sender has held it for *order_hold_ms* without an outcome.
+        """
+
+        columns = ", ".join(f"d.{column}" for column in _TURN_DELIVERY_COLUMNS)
+        async with self.conn.execute(
+            f"SELECT {columns} FROM turn_deliveries AS d "
+            "WHERE d.kind = ? AND d.state = 'pending' AND d.next_attempt_at <= ? "
+            "AND NOT EXISTS ("
+            "SELECT 1 FROM turn_deliveries AS older "
+            "WHERE older.kind = d.kind AND older.dest_session_key = d.dest_session_key "
+            "AND older.state = 'pending' "
+            "AND older.attempts < ? "
+            "AND NOT (older.lease_owner IS NOT NULL AND older.updated_at <= ?) "
+            "AND (older.created_at < d.created_at "
+            "OR (older.created_at = d.created_at AND older.rowid < d.rowid))) "
+            "ORDER BY d.created_at ASC, d.rowid ASC LIMIT ?",
+            (kind, now_ms, ordered_attempts, now_ms - order_hold_ms, limit),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [_turn_delivery_row(row) for row in rows]
+
+    async def list_turn_deliveries(
+        self,
+        kind: str,
+        state: str,
+        limit: int = 200,
+        *,
+        source_task_id: str | None = None,
+        dest_session_key: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Rows of *kind* in *state*, oldest first, optionally of one source run or destination."""
+
+        where = "kind = ? AND state = ?"
+        params: list[Any] = [kind, state]
+        if source_task_id is not None:
+            where += " AND source_task_id = ?"
+            params.append(source_task_id)
+        if dest_session_key is not None:
+            where += " AND dest_session_key = ?"
+            params.append(canonicalize_session_key(dest_session_key))
+        params.append(limit)
+        async with self.conn.execute(
+            f"SELECT {', '.join(_TURN_DELIVERY_COLUMNS)} FROM turn_deliveries "
+            f"WHERE {where} ORDER BY created_at ASC, rowid ASC LIMIT ?",
+            params,
+        ) as cur:
+            rows = await cur.fetchall()
+        return [_turn_delivery_row(row) for row in rows]
+
+    @_serialized_write
+    async def prune_turn_deliveries(self, kind: str, before_ms: int) -> int:
+        """Delete rows of *kind* that are done with and untouched since *before_ms*.
+
+        ``pending`` rows are the worker's: it drops them after its own age limit.
+        """
+
+        cur = await self.conn.execute(
+            "DELETE FROM turn_deliveries WHERE kind = ? "
+            "AND state IN ('delivered', 'dropped', 'claimed', 'awaiting') AND updated_at < ?",
+            (kind, before_ms),
+        )
+        await self.conn.commit()
+        return int(cur.rowcount if cur.rowcount is not None else 0)
+
     async def list_interrupted_agent_tasks(
         self,
         terminal_reasons: list[str],
@@ -2648,7 +3087,8 @@ class SessionStorage:
                 provenance_source_channel,
                 provenance_source_tool,
                 schema_version,
-                provider_messages
+                provider_messages,
+                provenance_envelope
             FROM compacted_transcript_entries
             WHERE session_id = ?
             UNION ALL
@@ -2671,7 +3111,8 @@ class SessionStorage:
                 provenance_source_channel,
                 provenance_source_tool,
                 schema_version,
-                provider_messages
+                provider_messages,
+                provenance_envelope
             FROM transcript_entries
             WHERE session_id = ?
             ORDER BY created_at ASC, id ASC
@@ -2714,7 +3155,8 @@ class SessionStorage:
                 provenance_source_tool,
                 archived_at,
                 schema_version,
-                provider_messages
+                provider_messages,
+                provenance_envelope
             )
             SELECT
                 ?,
@@ -2738,7 +3180,8 @@ class SessionStorage:
                 provenance_source_tool,
                 archived_at,
                 schema_version,
-                provider_messages
+                provider_messages,
+                provenance_envelope
             FROM compacted_transcript_entries
             WHERE session_id = ?
             ORDER BY created_at ASC, original_entry_id ASC, id ASC
@@ -2967,18 +3410,10 @@ class SessionStorage:
             node_data = node.model_dump()
             node_cols = list(node_data.keys())
             node_placeholders = ", ".join("?" for _ in node_cols)
-            node_updates: list[str] = []
-            for col in node_cols:
-                if col == "session_key":
-                    continue
-                if col == "epoch":
-                    node_updates.append("epoch = MAX(sessions.epoch, excluded.epoch)")
-                else:
-                    node_updates.append(f"{col}=excluded.{col}")
             node_values = [_serialize(node_data[c]) for c in node_cols]
             await self.conn.execute(
                 f"INSERT INTO sessions ({', '.join(node_cols)}) VALUES ({node_placeholders}) "
-                f"ON CONFLICT(session_key) DO UPDATE SET {', '.join(node_updates)}",
+                f"ON CONFLICT(session_key) DO UPDATE SET {_session_snapshot_updates(node_cols)}",
                 node_values,
             )
             await self.conn.commit()
@@ -3052,7 +3487,8 @@ class SessionStorage:
                 provenance_source_channel,
                 provenance_source_tool,
                 schema_version,
-                provider_messages
+                provider_messages,
+                provenance_envelope
             FROM compacted_transcript_entries
             WHERE session_id = ? AND compaction_id = ?
             ORDER BY created_at ASC, original_entry_id ASC, id ASC
@@ -3299,6 +3735,37 @@ def _setup_proposal_row(row: Any) -> dict[str, Any]:
     for name in _SETUP_PROPOSAL_JSON_COLUMNS:
         raw = data[name]
         data[name] = json.loads(raw) if raw is not None else None
+    return data
+
+
+def _session_snapshot_updates(columns: list[str]) -> str:
+    """The ``ON CONFLICT ... DO UPDATE SET`` list for writing a session row back.
+
+    Whoever writes a whole row back read it some time ago, so the columns with
+    a setter of their own keep the value the row has now: ``pinned_at``
+    (``set_session_pinned_at``; the ``session_pin`` tool pins the very session
+    whose turn is running) and ``lifecycle`` (``set_session_lifecycle``; a
+    turn or a compaction that read the row before it was closed must not
+    reopen it). ``epoch`` can only increase.
+    """
+    updates: list[str] = []
+    for column in columns:
+        if column in ("session_key", "pinned_at", "lifecycle"):
+            continue
+        if column == "epoch":
+            updates.append("epoch = MAX(sessions.epoch, excluded.epoch)")
+        else:
+            updates.append(f"{column}=excluded.{column}")
+    return ", ".join(updates)
+
+
+def _turn_delivery_row(row: Any) -> dict[str, Any]:
+    data = dict(zip(_TURN_DELIVERY_COLUMNS, tuple(row), strict=True))
+    try:
+        payload = json.loads(data["payload"]) if data["payload"] else {}
+    except (TypeError, ValueError):
+        payload = {}
+    data["payload"] = payload if isinstance(payload, dict) else {}
     return data
 
 

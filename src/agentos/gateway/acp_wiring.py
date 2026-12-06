@@ -229,6 +229,14 @@ async def start_acp(config: Any, *, session_manager: Any) -> AcpSessionManager |
         log.warning("acp.wiring.start_failed", exc_info=True)
         return None
     set_acp_manager(manager)
+    attach = getattr(session_manager, "attach_harness_closer", None)
+    if callable(attach):
+
+        async def close_harness(session_key: str, reason: str) -> None:
+            await manager.close(session_key, reason=reason)
+
+        # The cascade of a killed or closed session closes its harness children.
+        attach(close_harness)
     log.info(
         "acp.wiring.ready",
         available=manager.available,
@@ -249,3 +257,6 @@ async def stop_acp(manager: AcpSessionManager | None = None) -> None:
     finally:
         if get_acp_manager() is manager:
             set_acp_manager(None)
+        attach = getattr(getattr(manager, "_session_manager", None), "attach_harness_closer", None)
+        if callable(attach):
+            attach(None)

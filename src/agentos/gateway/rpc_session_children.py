@@ -195,6 +195,8 @@ def child_row(
         "usage": _usage(session),
         "spawn_depth": int(getattr(session, "spawn_depth", 0) or 0),
         "parent_task_id": origin.get("parent_task_id"),
+        # Whether it still takes messages; ``status`` is only how its run ended.
+        "lifecycle": str(getattr(session, "lifecycle", None) or "open"),
     }
     if runtime == "acp":
         row["acp_agent"] = origin.get("agent_id")

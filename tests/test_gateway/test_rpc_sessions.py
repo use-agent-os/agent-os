@@ -1187,6 +1187,27 @@ class TestSessionsSend:
         )
 
     @pytest.mark.asyncio
+    async def test_a_send_posing_as_another_session_is_refused_before_it_changes_anything(
+        self, dispatcher, ctx_with_sessions, session
+    ):
+        res = await dispatcher.dispatch(
+            "r1",
+            "sessions.send",
+            {
+                "key": session.session_key,
+                "message": "fresh start",
+                "intent": "reset_same_key",
+                "input_provenance": {"kind": "inter_session", "source_session_key": "agent:x:y"},
+            },
+            ctx_with_sessions,
+        )
+
+        assert res.ok is False
+        assert "inter_session" in str(res.error)
+        assert ctx_with_sessions.session_manager.applied_intents == []
+        assert ctx_with_sessions.session_manager.created_messages == []
+
+    @pytest.mark.asyncio
     async def test_send_new_chat_intent_creates_missing_key(self, dispatcher):
         manager = FakeSessionManager()
         ctx = make_ctx(session_manager=manager)

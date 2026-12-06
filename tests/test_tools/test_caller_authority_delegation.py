@@ -482,3 +482,26 @@ def test_operator_caller_needs_an_operator_envelope_and_ceiling() -> None:
             caller_kind=CallerKind.WEB, authority_ceiling=ToolAuthority(caller_kind=ceiling_kind)
         )
         assert not operator_caller(ctx), ceiling_kind
+
+
+async def test_a_send_tells_the_target_who_sent_it(wired) -> None:
+    import dataclasses
+
+    from agentos.session_messaging import envelope as peer_envelope
+
+    config = GatewayConfig.model_validate(
+        {**_MESSAGING_SUPPORT, "agents_defaults": {"subagents": {"allow_agents": ["main"]}}}
+    )
+    runtime, captured = _runtime_capturing_send()
+    wired(config, _SendManager(), runtime)
+    caller = dataclasses.replace(_support_group_caller(config), task_id="task-sender")
+
+    await _send(caller, "agent:main:main")
+
+    sent = peer_envelope.from_provenance(captured[0].input_provenance)
+    assert sent is not None
+    assert sent.source_session_key == caller.session_key
+    assert sent.source_agent_id == caller.agent_id
+    assert sent.source_task_id == "task-sender"
+    assert sent.target_session_key == "agent:main:main"
+    assert sent.source_tool == "sessions_send"

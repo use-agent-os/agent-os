@@ -20,6 +20,7 @@ import type {
   HistoryRow,
   InFlightRun,
   Item,
+  PeerSource,
   TranscriptInput,
   TranscriptState,
   Turn,
@@ -399,6 +400,7 @@ export function foldHistory(
     }
 
     if (row.role === 'user') {
+      const peer = peerOfRow(row)
       current = {
         id: `h:${rowId}`,
         userMessage: {
@@ -406,6 +408,7 @@ export function foldHistory(
           text: userText(row),
           timestamp: at,
           attachments: Array.isArray(row.attachments) ? row.attachments : [],
+          ...(peer ? { peer } : {}),
         },
         items: [],
         status: 'done',
@@ -525,6 +528,30 @@ const LIVE_STARTERS = new Set([
   'steering',
 ])
 
+/** Who sent a message, from its envelope; undefined when it is not a peer's. */
+function peerOf(envelope: unknown): PeerSource | undefined {
+  if (!envelope || typeof envelope !== 'object') return undefined
+  const e = envelope as Record<string, unknown>
+  if (str(e.kind) !== 'inter_session') return undefined
+  return {
+    sessionKey: str(e.source_session_key),
+    agentId: str(e.source_agent_id) || null,
+    messageKind: str(e.message_kind) || 'notify',
+  }
+}
+
+/** The sender of a history row another session wrote; rows from before the envelope too. */
+function peerOfRow(row: HistoryRow): PeerSource | undefined {
+  if (str(row.provenance_kind) !== 'inter_session') return undefined
+  return (
+    peerOf(row.provenance_envelope) ?? {
+      sessionKey: str(row.provenance_source_session_key),
+      agentId: null,
+      messageKind: 'notify',
+    }
+  )
+}
+
 function mintFor(state: { seq: number }): Mint {
   return () => `l${++state.seq}`
 }
@@ -628,6 +655,32 @@ function applyEvent(
       status: 'done',
       startedAt: at,
       endedAt: at,
+    }
+    return { ...next, liveTurns: [...state.liveTurns, turn] }
+  }
+
+  if (kind === 'peer_message') {
+    // Another session's message starts a turn here: show it as that turn's
+    // message, marked as the peer's. History matches it by text afterwards.
+    const peer = peerOf(p.envelope)
+    if (!peer) return state
+    const userMessage = { id: mint(), text: str(p.text), timestamp: at, attachments: [], peer }
+    const running = currentLive(state)
+    if (running) {
+      // Its turn is already on screen (frames can outrun this one); a turn
+      // that has a message of its own is not this message's turn.
+      if (running.userMessage || running.items.length > 0) return state
+      return { ...next, liveTurns: replaceLast(next, { ...running, userMessage }) }
+    }
+    const turn: Turn = {
+      id: mint(),
+      userMessage,
+      items: [],
+      status: 'live',
+      startedAt: at,
+      endedAt: null,
+      since: at,
+      ...(runIdOf(p) ? { runId: runIdOf(p) } : {}),
     }
     return { ...next, liveTurns: [...state.liveTurns, turn] }
   }

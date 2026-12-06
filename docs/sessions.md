@@ -458,6 +458,65 @@ schema and the result is validated and reported the same way, but a harness
 child gets no automatic correction turn. Send a follow-up with `sessions_send`
 if the parent wants a fix.
 
+## Messaging a Session That Is Not Running
+
+A session has two separate marks:
+
+- `status` (`running`, `done`, `failed`, `killed`, `timeout`) is how its latest
+  run ended. A chat is `done` after every reply.
+- `lifecycle` (`open`, `archived`, `closed`) is whether it still takes
+  messages. Session lists and `sessions.list` return both.
+
+`sessions_send` and `subagents steer` reach any `open` session, whatever its
+`status`: an idle chat gets a new turn, and so does a subagent that already
+reported to its parent. Only an `archived` or `closed` session refuses.
+
+The receiving agent reads such a message inside a `<peer_message>` frame that
+names the sending session, and is told the text is another session's, not
+yours. Both tags of the frame carry a `boundary` code the sender never sees,
+so nothing in the text can end the frame early. The agent weighs the message
+as a peer's request, with no more tool access than the sender had. The transcript keeps the text as sent, marked with who sent it;
+the console shows it as "From session ...". The frame stays with the message:
+a later turn, a compaction summary and a coding harness all read it framed,
+and so does a message stored before the frame existed. Such a message is not
+captured into memory as something you said
+(`[memory] capture_excluded_provenance_kinds` lists `inter_session` by
+default).
+
+`lifecycle` stops agents and other sessions, not you: a message you type into a
+closed session in the console or a channel still runs a turn there.
+
+A session is `closed` by:
+
+- `subagents kill`. On a subagent that is still running it also stops the run
+  (`status` becomes `killed`). On one whose run already ended it stops any turn
+  a later message started, keeps the run's `status`, and answers `closed`
+  rather than refusing, so a parent can always end a child that still takes
+  messages.
+- The cascade when its parent is killed or closed. The cascade reaches every
+  session under the parent, at any depth: what still runs is killed, what
+  already ended is closed. A child that was already closed on its own does
+  not stop the cascade: the sessions under it are still reached. An agent with
+  `subagents.cascade_on_parent_kill = false` keeps its children as they are.
+- Closing a coding harness (`acp` `close`, `subagents kill` on it). A harness
+  session is not closed by a killed turn: the next message resumes it. The
+  cascade does close it: a harness under a session that was killed or closed
+  is closed with it, so no other session can resume it afterwards.
+
+A stopped turn leaves a session `open`.
+
+A message to a subagent that already reported runs a turn there, but that
+turn is not its delegated run:
+
+- The subagent's `status` and run times stay as its run left them, the parent
+  is not told a second time, and the turn takes no `max_children_per_session`
+  slot.
+- Stopping or killing the parent stops the turn, also when the subagent sits
+  under a child of the parent that is itself idle. `subagents kill` on the
+  subagent stops it and closes the session.
+- The turn cannot be woken later, so `sessions_spawn` and `acp` spawns are
+  refused in it. Do the work in that turn, or spawn from the sending session.
+
 ## Session Access
 
 `[session_access]` decides which sessions an agent's session tools reach, and

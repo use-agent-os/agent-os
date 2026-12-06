@@ -6,6 +6,15 @@ import type { Artifact } from '@/views/chat/transcript/artifacts'
 export type TurnStatus = 'live' | 'done' | 'failed' | 'aborted'
 export type ToolState = 'running' | 'done' | 'failed'
 
+/** The session that sent a message another session wrote into this one. */
+export interface PeerSource {
+  /** Empty when the row does not say (written before the envelope). */
+  sessionKey: string
+  agentId: string | null
+  /** `request`, `reply` or `notify`. */
+  messageKind: string
+}
+
 export interface UserMessage {
   /** History entry id once known; a local id while optimistic. */
   id: string
@@ -15,6 +24,8 @@ export interface UserMessage {
   /** Set while the send is in flight, or when it was not delivered. */
   delivery?: 'sending' | 'not_sent'
   idempotencyKey?: string
+  /** Set when another session sent this message, not the person at the keyboard. */
+  peer?: PeerSource
   /**
    * The newest history row the view held when this message was sent (null:
    * none). History matches the message only to a user row after it, so an
@@ -111,6 +122,9 @@ export interface HistoryRow {
   timestamp?: string | number | null
   provenance_kind?: string | null
   provenance_source_tool?: string | null
+  provenance_source_session_key?: string | null
+  /** The versioned provenance record of the row (a peer's message envelope). */
+  provenance_envelope?: Record<string, unknown> | null
   has_thinking?: boolean
   attachments?: unknown[]
   artifacts?: Artifact[]

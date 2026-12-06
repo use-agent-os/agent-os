@@ -1,8 +1,8 @@
-"""V023 (``activity_reads``, ``session_diff_notes``) on a database from before it.
+"""V026 (``activity_reads``, ``session_diff_notes``) on a database from before it.
 
-Migrations already merged are never edited: V023 adds two tables, and the
+Migrations already merged are never edited: V026 adds two tables, and the
 storage creates them on connect too, so a gateway database in the schema
-before V023 (rows and all) upgrades either way without losing a row.
+before V026 (rows and all) upgrades either way without losing a row.
 """
 
 from __future__ import annotations
@@ -18,10 +18,10 @@ MIGRATIONS = Path(__file__).resolve().parents[2] / "migrations"
 NEW_TABLES = {"activity_reads", "session_diff_notes"}
 
 
-def _load_v023():
+def _load_v026():
     spec = importlib.util.spec_from_file_location(
-        "v023_activity_inbox_and_diff_notes",
-        MIGRATIONS / "V023__activity_inbox_and_diff_notes.py",
+        "v026_activity_inbox_and_diff_notes",
+        MIGRATIONS / "V026__activity_inbox_and_diff_notes.py",
     )
     assert spec is not None and spec.loader is not None
     migration = importlib.util.module_from_spec(spec)
@@ -38,7 +38,7 @@ def _tables(path: Path) -> set[str]:
         conn.close()
 
 
-async def _database_before_v023(path: Path) -> None:
+async def _database_before_v026(path: Path) -> None:
     """Today's schema less the two new tables, with a session and a remembered console."""
     store = SessionStorage(str(path))
     await store.connect()
@@ -58,9 +58,9 @@ async def _database_before_v023(path: Path) -> None:
     assert not NEW_TABLES & _tables(path)
 
 
-def test_v023_follows_v022_and_adds_its_tables_once() -> None:
-    migration = _load_v023()
-    assert migration.__depends__ == {"V022__operator_proofs"}
+def test_v026_follows_v025_and_adds_its_tables_once() -> None:
+    migration = _load_v026()
+    assert migration.__depends__ == {"V025__transcript_provenance_envelope"}
     conn = sqlite3.connect(":memory:")
     try:
         migration.apply_step(conn)
@@ -74,12 +74,12 @@ def test_v023_follows_v022_and_adds_its_tables_once() -> None:
         conn.close()
 
 
-async def test_v023_upgrades_a_database_with_rows(tmp_path: Path) -> None:
+async def test_v026_upgrades_a_database_with_rows(tmp_path: Path) -> None:
     path = tmp_path / "sessions.db"
-    await _database_before_v023(path)
+    await _database_before_v026(path)
     conn = sqlite3.connect(path)
     try:
-        _load_v023().apply_step(conn)
+        _load_v026().apply_step(conn)
         conn.commit()
     finally:
         conn.close()
@@ -98,9 +98,9 @@ async def test_v023_upgrades_a_database_with_rows(tmp_path: Path) -> None:
         await store.close()
 
 
-async def test_connect_creates_the_tables_on_a_database_before_v023(tmp_path: Path) -> None:
+async def test_connect_creates_the_tables_on_a_database_before_v026(tmp_path: Path) -> None:
     path = tmp_path / "sessions.db"
-    await _database_before_v023(path)
+    await _database_before_v026(path)
     store = SessionStorage(str(path))
     await store.connect()
     try:

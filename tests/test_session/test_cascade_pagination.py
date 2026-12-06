@@ -23,7 +23,13 @@ class _PaginatingStorage:
         self.sessions[node.session_key] = node
 
     async def finish_session(
-        self, session_key: str, *, status: str, ended_at: int, runtime_ms: int | None
+        self,
+        session_key: str,
+        *,
+        status: str,
+        ended_at: int,
+        runtime_ms: int | None,
+        lifecycle: str | None = None,
     ) -> bool:
         node = self.sessions.get(session_key)
         if node is None:
@@ -31,6 +37,15 @@ class _PaginatingStorage:
         node.status, node.ended_at, node.updated_at = status, ended_at, ended_at
         if runtime_ms is not None:
             node.runtime_ms = runtime_ms
+        if lifecycle is not None:
+            node.lifecycle = lifecycle
+        return True
+
+    async def set_session_lifecycle(self, session_key: str, lifecycle: str) -> bool:
+        node = self.sessions.get(session_key)
+        if node is None:
+            return False
+        node.lifecycle = str(lifecycle)
         return True
 
     async def list_sessions(

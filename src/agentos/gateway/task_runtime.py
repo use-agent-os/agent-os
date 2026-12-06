@@ -54,6 +54,8 @@ from agentos.session.terminal_reply import (
     is_context_payload_too_large,
     sanitize_agent_error,
 )
+from agentos.session_messaging import envelope as peer_envelope
+from agentos.session_messaging.errors import QueueFullError
 from agentos.tools.authority import (
     API_REQUESTER,
     AUTHORITY_METADATA_KEY,
@@ -141,6 +143,11 @@ DeferredUserInput = Callable[[], Awaitable[tuple[str, str | None]]]
 #: user row is written: a crash before then must not lose the message
 #: (restart recovery writes the row, ``agentos.gateway.turn_recovery``).
 DEFERRED_USER_TEXT_KEY = "deferred_user_text"
+#: Task-ledger ``details`` key holding the text of a message another session
+#: sent, from the moment it is queued and for as long as the task row lives
+#: (``DEFERRED_USER_TEXT_KEY`` is dropped when the task ends): what was asked
+#: stays readable next to the envelope in ``input_provenance``.
+PEER_MESSAGE_TEXT_KEY = "peer_message_text"
 
 #: Queue mode of a message meant for the running turn (mid-turn steering).
 STEER_QUEUE_MODE = "steer"
@@ -467,8 +474,12 @@ class TaskRuntimeNotAdmittingError(RuntimeError):
         super().__init__("the gateway is restarting and is not accepting new turns")
 
 
-class TaskQueueFullError(RuntimeError):
-    """Raised when a session's waiting queue reaches its configured limit."""
+class TaskQueueFullError(RuntimeError, QueueFullError):
+    """Raised when a session's waiting queue reaches its configured limit.
+
+    Also a ``session_messaging`` :class:`QueueFullError`, so a sender that
+    only knows that package recognises a full queue by type.
+    """
 
     def __init__(self, *, session_key: str, max_pending: int) -> None:
         super().__init__(
@@ -801,6 +812,11 @@ class TaskRuntime:
                 "route": route_snapshot(envelope),
             },
         )
+        if (
+            isinstance(record.details, dict)
+            and peer_envelope.from_provenance(envelope.input_provenance) is not None
+        ):
+            record.details[PEER_MESSAGE_TEXT_KEY] = message
         if deferred_input is not None and isinstance(record.details, dict):
             record.details["deferred_user_message"] = True
             record.details[DEFERRED_USER_TEXT_KEY] = message
@@ -1504,6 +1520,30 @@ class TaskRuntime:
             for task in self._tasks.values()
             if task.envelope.session_key == session_key and task.status not in TERMINAL_STATUSES
         ]
+
+    def has_unfinished_work(self, session_key: str) -> bool:
+        """Whether a turn is queued or running on ``session_key`` in this process.
+
+        Whatever started it: the session's own run, or a turn someone queued
+        on it later. The session row cannot answer this -- a subagent that
+        reported keeps its ``done`` row while a follow-up turn runs on it -- so
+        whoever stops or counts work asks here.
+        """
+        session_key = canonicalize_session_key(session_key)
+        return any(
+            task.envelope.session_key == session_key and task.status not in TERMINAL_STATUSES
+            for task in self._tasks.values()
+        )
+
+    def sessions_with_unfinished_work(self) -> builtins.list[str]:
+        """Keys of the sessions a turn is queued or running on, oldest turn first."""
+        keys: builtins.list[str] = []
+        for task in self._tasks.values():
+            if task.status in TERMINAL_STATUSES:
+                continue
+            if task.envelope.session_key not in keys:
+                keys.append(task.envelope.session_key)
+        return keys
 
     def active_child_session_keys(self, parent_session_key: str) -> builtins.list[str]:
         """Sessions with a live child run (subagent / ACP) spawned by the parent."""

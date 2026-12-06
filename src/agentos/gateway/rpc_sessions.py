@@ -74,11 +74,19 @@ from agentos.session.naming import normalize_session_name
 from agentos.session.runtime_state import evict_session_runtime_state
 from agentos.session.status_notes import status_note_of
 from agentos.session.terminal_reply import build_terminal_reply, sanitize_agent_error
+from agentos.session_messaging.envelope import INTER_SESSION_KIND
+from agentos.session_messaging.queue_modes import (
+    STEER_FALLBACK_OPERATOR_TURN,  # noqa: F401 - kept importable from here
+    resolve_runtime_mode,
+)
+from agentos.session_messaging.queue_modes import (
+    steer_fallback_reason as _steer_fallback_reason,
+)
 from agentos.tools.authority import BROWSER_SESSION_REQUESTER, narrow_authority
 from agentos.tools.types import OperatorOrigin, ToolAuthority, UnlockRef
 
 if TYPE_CHECKING:
-    from agentos.gateway.routing import RouteEnvelope
+    pass
 
 _d = get_dispatcher()
 log = structlog.get_logger(__name__)
@@ -606,6 +614,14 @@ def _normalize_memory_capture_controls(params: dict[str, Any]) -> dict[str, Any]
         input_provenance = {"kind": str(provenance_kind)}
     elif input_provenance is not None and "kind" not in input_provenance and provenance_kind:
         input_provenance["kind"] = str(provenance_kind)
+    if input_provenance is not None:
+        # Only the sending service says a message is another session's: a
+        # client that could would pose as any session, and its text would be
+        # shown and weighed as that session's.
+        if str(input_provenance.get("kind") or "").strip().lower() == INTER_SESSION_KIND:
+            raise ValueError("input provenance kind 'inter_session' cannot be set by a client")
+        # ...and none of its provenance is a versioned envelope.
+        input_provenance.pop("v", None)
 
     run_kind = params.get("run_kind", params.get("runKind"))
     if run_kind is None:
@@ -1053,6 +1069,9 @@ async def _handle_sessions_list(params: dict | None, ctx: RpcContext) -> dict:
             "subject": getattr(s, "subject", None),
             "project_id": getattr(s, "project_id", None),
             "projectId": getattr(s, "project_id", None),
+            # open / archived / closed: whether it still takes messages,
+            # apart from how its last run ended (``status``).
+            "lifecycle": str(getattr(s, "lifecycle", None) or "open"),
             "pinned": getattr(s, "pinned_at", None) is not None,
             "pinned_at": getattr(s, "pinned_at", None),
             "pinnedAt": getattr(s, "pinned_at", None),
@@ -1255,58 +1274,6 @@ async def persisted_send_answer(
 _PERSISTED_IDEMPOTENCY_SCAN = 50
 
 
-#: ``steer_fallback`` of an explicit ``steer`` send that interrupted instead:
-#: it carries attachments (they need a new turn's setup), or the session has
-#: no running turn that takes steering messages (nothing runs, a turn still
-#: starting, a coding-harness turn). ``operator_turn`` is the exception: the sender is not
-#: the operator and the running turn has other standing than the sender's (the operator's,
-#: or another ceiling), so the message queues behind it (``followup``).
-STEER_FALLBACK_ATTACHMENTS = "attachments"
-STEER_FALLBACK_NO_STEERABLE_TURN = "no_steerable_turn"
-STEER_FALLBACK_OPERATOR_TURN = "operator_turn"
-
-
-def _steer_fallback_reason(
-    task_runtime: Any,
-    session_key: str,
-    *,
-    requested_mode: object,
-    has_attachments: bool,
-    sender: RouteEnvelope,
-) -> str | None:
-    """``None`` when a send joins the running turn as a steering message.
-
-    A steering message is read under the running turn's authority. The operator's own
-    connection (*sender* carries an operator origin) steers any turn; any other sender
-    only a turn of the same standing as its own (``TaskRuntime.running_turn_admits``:
-    the rule for merging queued messages), never one the operator started, a goal or
-    wake turn of the operator's, or a turn under another ceiling.
-
-    Otherwise, for an explicit ``steer`` send, why it falls back to
-    interrupt (a ``STEER_FALLBACK_*`` value); ``""`` for any other mode.
-    A ``noMemoryCapture`` message does steer: the turn it joins then skips
-    memory capture (``SteeringEvent.no_memory_capture``).
-    """
-    if requested_mode != "steer":
-        return ""
-    if has_attachments:
-        return STEER_FALLBACK_ATTACHMENTS
-    accepts = getattr(task_runtime, "accepts_steering", None)
-    if not callable(accepts):
-        return STEER_FALLBACK_NO_STEERABLE_TURN
-    try:
-        accepted = bool(accepts(session_key))
-    except Exception:  # noqa: BLE001 - steering is an optimisation over interrupt
-        accepted = False
-    if not accepted:
-        return STEER_FALLBACK_NO_STEERABLE_TURN
-    if sender.runtime_state.operator_origin is None:
-        admits = getattr(task_runtime, "running_turn_admits", None)
-        if not callable(admits) or not admits(session_key, sender):
-            return STEER_FALLBACK_OPERATOR_TURN
-    return None
-
-
 def _recorded_idempotency(params: dict[str, Any], field: str) -> str | None:
     """The idempotency key / fingerprint to record on the turn's task.
 
@@ -1360,6 +1327,9 @@ async def _sessions_send_impl(
     key = _require_key(params)
     if not isinstance(params, dict) or "message" not in params:
         raise ValueError("params.message is required")
+    # Refused here, before the send resets a session, stores an attachment or
+    # writes a row: a send that poses as another session changes nothing.
+    capture_controls = _normalize_memory_capture_controls(params)
 
     message_text: str = params["message"]
     source_hint = _normalize_session_send_source_hint(params)
@@ -1524,7 +1494,6 @@ async def _sessions_send_impl(
             )
             get_chat_unlocks().touch(*browser, key)
 
-    capture_controls = _normalize_memory_capture_controls(params)
     input_provenance = capture_controls["input_provenance"]
     if input_provenance is not None:
         input_provenance = dict(input_provenance)
@@ -1657,20 +1626,7 @@ async def _sessions_send_impl(
         return message_id, bool(removed)
 
     if task_runtime is not None:
-        if requested_mode == "steer":
-            # Nothing running takes it: ``steer`` keeps its old meaning and
-            # replaces whatever runs (a coding-harness turn, a turn still
-            # starting) with this message.
-            if steer_running_turn:
-                runtime_mode = "steer"
-            elif steer_fallback == STEER_FALLBACK_OPERATOR_TURN:
-                # Not the operator's: it must neither steer nor cancel the turn the operator
-                # started, so it waits its turn.
-                runtime_mode = "followup"
-            else:
-                runtime_mode = "interrupt"
-        else:
-            runtime_mode = requested_mode
+        runtime_mode = resolve_runtime_mode(requested_mode, steer_fallback)
         try:
             handle = await start_turn_via_runtime(
                 task_runtime,
@@ -3417,6 +3373,7 @@ async def _handle_sessions_resolve(params: dict | None, ctx: RpcContext) -> dict
         "displayName": getattr(session, "display_name", None),
         "project_id": getattr(session, "project_id", None),
         "projectId": getattr(session, "project_id", None),
+        "lifecycle": str(getattr(session, "lifecycle", None) or "open"),
         "pinned": getattr(session, "pinned_at", None) is not None,
         "router_hold_tier": _router_hold_tier_for_session(ctx, session.session_key),
         "created_at": session.created_at,

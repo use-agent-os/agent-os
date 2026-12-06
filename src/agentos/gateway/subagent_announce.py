@@ -3075,6 +3075,24 @@ async def _ended(row: Any, *, session_manager: Any) -> bool:
     return await _parent_report(_session_key(row), session_manager=session_manager) is not None
 
 
+async def subagent_run_over(session_key: str, *, session_manager: Any) -> bool:
+    """Whether *session_key* is a subagent whose delegated run is over.
+
+    It reported to its parent, or its row is finished (:func:`_ended`). The
+    session stays open: a message sent to it later runs a turn there, but that
+    turn is not the delegated run. Its end must not rewrite the row's record
+    of that run, and it has no wake to wait for (a group it opened would be
+    dropped, :func:`_reported_without_its_wake`). A coding-harness session is
+    never one: its row follows its latest turn.
+    """
+    row = await _read_child_row(session_key, session_manager=session_manager)
+    if row is None or not _row_value(row, "spawned_by"):
+        return False
+    if is_acp_key(session_key) or _origin_from_session(row).get("kind") == "acp":
+        return False
+    return await _ended(row, session_manager=session_manager)
+
+
 async def _claim_report(event: SubagentCompletionEvent, *, session_manager: Any) -> bool:
     """Take the child's one report to its parent; ``False`` when it was made before.
 

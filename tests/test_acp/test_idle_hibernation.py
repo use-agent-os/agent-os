@@ -12,7 +12,7 @@ import pytest_asyncio
 from acp_runtime_helpers import FAKE_AGENT, make_runtime
 from acp_s_fakes import FakeRuntime, Script
 
-from agentos.acp.manager import AcpSessionManager
+from agentos.acp.manager import AcpSessionClosedError, AcpSessionManager
 from agentos.gateway.acp_wiring import idle_blocker
 from agentos.gateway.config import AcpAgentOverride, AcpConfig
 from agentos.session.manager import SessionManager
@@ -254,4 +254,35 @@ async def test_a_turn_arriving_while_the_process_closes_waits_and_reloads(sessio
     assert [s.resume_session_id for s in ensures] == [None, "sess-1"]
     assert manager.live_count == 1
     assert (await sessions.get_session(KEY)).origin["idle"] is False
+    await manager.shutdown()
+
+
+async def test_the_cascade_closes_a_hibernated_session_and_it_is_not_reloaded(sessions) -> None:
+    """A session stopped while idle is still a harness child: ending its parent closes it."""
+    parent = "agent:main:webchat:idleroot"
+    await sessions.create(parent, agent_id="main")
+    await sessions.create(
+        KEY,
+        agent_id="main",
+        spawned_by=parent,
+        origin={"kind": "acp", "agent_id": "claude", "cwd": "/tmp", "mode": "persistent"},
+    )
+    runtime = FakeRuntime()
+    manager = _manager(runtime, sessions, persistent_idle_s=60)
+    sessions.attach_harness_closer(lambda key, reason: manager.close(key, reason=reason))
+    await manager.run_turn(KEY, "one")
+    _loadable(runtime)
+    assert await manager.hibernate_idle(now=_later(61)) == [KEY]
+
+    await sessions.kill_session(parent)
+
+    row = await sessions.get_session(KEY)
+    assert str(row.lifecycle) == "closed"
+    assert row.origin["closed"] is True and row.origin["idle"] is False
+    assert row.origin["closed_reason"] == "parent_session_kill"
+    with pytest.raises(AcpSessionClosedError):
+        await manager.run_turn(KEY, "two")
+    assert [c[0] for c in runtime.calls].count("ensure_session") == 1
+    # A closed session is never a hibernation candidate again.
+    assert await manager.hibernate_idle(now=_later(10_000)) == []
     await manager.shutdown()
