@@ -335,7 +335,10 @@ line, blank lines and lines starting with `#` skipped. Its paths are added to
   child's first turn and before the harness starts. Like any approved
   `exec_command`, an approved setup command runs on the host, outside the exec
   sandbox, as the gateway's user. AgentOS's provider credentials are removed
-  from its environment. A non-zero exit, a timeout or
+  from its environment, and it gets no gateway agent token: it cannot act on
+  the gateway as the requesting agent. When it ends, everything it started in
+  its process group is killed, success included, so a watcher or daemon it
+  left in the background does not outlive it. A non-zero exit, a timeout or
   an interruption fails that turn and every later one with
   `ACP_WORKTREE_SETUP_FAILED` and the last 40 lines of its output; the
   harness never starts in a half-prepared worktree.

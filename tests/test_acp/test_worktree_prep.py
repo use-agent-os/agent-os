@@ -4,6 +4,7 @@ copies, shared directories and the setup command (real git, no network)."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import stat
@@ -370,6 +371,35 @@ async def test_run_setup_times_out_and_kills_the_group(tmp_path: Path) -> None:
         await asyncio.sleep(0.05)
     else:
         pytest.fail("the background child of the setup command survived the timeout")
+
+
+def _gone(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    with contextlib.suppress(OSError):  # a zombie nobody reaped yet is gone too
+        return Path(f"/proc/{pid}/stat").read_text().split(")")[-1].split()[0] == "Z"
+    return False
+
+
+@posix_only
+async def test_run_setup_kills_what_a_successful_command_left_running(tmp_path: Path) -> None:
+    """Security: a setup command that exits 0 but left a process behind (a watcher,
+    a daemon) does not leave it running as the gateway's user."""
+    pid_file = tmp_path / "child.pid"
+    result = await run_setup(
+        f"(sleep 30 >/dev/null 2>&1 & echo $! > {pid_file}); echo done", tmp_path, timeout_s=10
+    )
+    assert result["status"] == "ok" and result["tail"] == "done"
+    pid = int(pid_file.read_text())
+    for _ in range(50):
+        if _gone(pid):
+            break
+        await asyncio.sleep(0.05)
+    else:
+        os.kill(pid, 9)
+        pytest.fail("the background child of a successful setup command survived")
 
 
 async def test_run_setup_never_raises_for_a_command_that_cannot_start(tmp_path: Path) -> None:

@@ -472,3 +472,29 @@ async def test_a_bare_repositorys_worktree_is_not_read_for_preparation(tmp_path:
         with _mode(rig, "full"), pytest.raises(ToolError, match="bare repository"):
             await _prepare_worktree(info, grant=None, setup_approval_id=None)
         assert not Path(info.path).exists()
+
+
+async def test_setup_gets_no_agent_token_and_opens_no_agent_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Security: the repository's setup command cannot reach the gateway as the
+    requester's agent: no minted token in its environment (nor one inherited
+    from the gateway's), and no window in which a local connection counts as
+    that agent."""
+    from agentos.gateway.agent_surface import AGENT_TOKEN_ENV, get_agent_surface
+
+    monkeypatch.setenv(AGENT_TOKEN_ENV, "inherited-token")
+    surface = get_agent_surface()
+    windows: list[object] = []
+    minted: list[object] = []
+    real_begin, real_mint = surface.begin_window, surface.mint_token
+    monkeypatch.setattr(surface, "begin_window", lambda key: windows.append(key) or real_begin(key))
+    monkeypatch.setattr(surface, "mint_token", lambda *a: minted.append(a) or real_mint(*a))
+    async with acp_rig(tmp_path) as rig:
+        _make_repo(rig.workspace, setup="env > .setup-done")
+        with _mode(rig, "full"):
+            out = await _spawn()
+        await rig.task_runtime.wait(out["task_id"], timeout=10)
+        seen = (Path(out["worktree"]["path"]) / ".setup-done").read_text()
+    assert AGENT_TOKEN_ENV not in seen
+    assert windows == [] and minted == []

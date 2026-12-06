@@ -954,8 +954,9 @@ async def run_setup(
 
     ``status`` is ``ok``, ``failed`` (non-zero exit or it could not start) or
     ``timeout``; ``tail`` holds the last :data:`SETUP_TAIL_LINES` lines of its
-    combined output. On timeout or cancellation the whole process group is
-    killed (cancellation re-raises).
+    combined output. When it ends, times out or is cancelled the whole process
+    group is killed, so nothing it started in the background outlives it
+    (cancellation re-raises).
     """
     started = time.monotonic()
     lines: deque[str] = deque(maxlen=SETUP_TAIL_LINES)
@@ -1002,6 +1003,10 @@ async def run_setup(
     except BaseException:
         _kill_tree(proc)
         raise
+    # Success included: whatever it left running in the background (a watcher,
+    # a daemon) does not outlive it. The group id stays taken while any member
+    # lives, so this reaches only what the command started.
+    _kill_tree(proc)
     exit_code = proc.returncode
     if status == "ok" and exit_code != 0:
         status = "failed"

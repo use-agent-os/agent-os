@@ -390,22 +390,15 @@ async def _write_setup(
                 record_prep(str(worktree["path"]), prep)
 
 
-def _setup_env(origin: Mapping[str, Any]) -> tuple[dict[str, str], str | None]:
-    """The environment a setup command runs with, as the requester's own
-    ``exec_command`` would: AgentOS's provider credentials stay out, and a
-    gateway token marks any connection it makes as the requester's agent."""
-    from agentos.gateway.agent_surface import AGENT_TOKEN_ENV, get_agent_surface
+def _setup_env() -> dict[str, str]:
+    """The environment a setup command runs with: AgentOS's provider
+    credentials and any inherited agent token stay out (``build_subprocess_env``),
+    and unlike ``exec_command`` no agent token is minted for it. The repository
+    wrote this command; it has no business talking to the gateway as the
+    requester's agent."""
     from agentos.tools.env_passthrough import build_subprocess_env
 
-    env = build_subprocess_env()
-    requester = str(origin.get("parent_session_key") or "") or None
-    agent = str(origin.get("sender_agent") or "") or None
-    if requester:
-        env["AGENTOS_SESSION_KEY"] = requester
-    if agent:
-        env["AGENTOS_AGENT"] = agent
-    env[AGENT_TOKEN_ENV] = get_agent_surface().mint_token(requester, agent)
-    return env, requester
+    return build_subprocess_env()
 
 
 async def run_pending_worktree_setup(
@@ -451,15 +444,11 @@ async def run_pending_worktree_setup(
         timeout_s = float(setup.get("timeout_s") or 0) or 600.0
     except (TypeError, ValueError):
         timeout_s = 600.0
-    env, requester = _setup_env(origin)
     log.info("acp.dispatch.worktree_setup_start", session_key=session_key, path=path)
-    from agentos.gateway.agent_surface import get_agent_surface
-
     try:
-        # While it runs, a new gateway connection that cannot prove it is the
-        # operator's counts as the requester's agent (as for exec_command).
-        with get_agent_surface().exec_window(requester):
-            result = await run_setup(command, path, timeout_s=timeout_s, env=env)
+        # No agent connection window either: a connection it opens is an
+        # unauthenticated local one, not the requester's agent.
+        result = await run_setup(command, path, timeout_s=timeout_s, env=_setup_env())
     except BaseException:
         setup["status"] = "interrupted"
         with contextlib.suppress(Exception):
