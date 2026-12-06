@@ -878,3 +878,37 @@ describe('Inbox: finished work and scheduled runs (activity.inbox)', () => {
     await waitFor(() => expect(screen.queryByRole('region', { name: /^Finished work/ })).toBeNull())
   })
 })
+
+describe('Approval card: the gate’s own warning', () => {
+  it('shows where a repository’s setup command comes from, and never a caller’s warning', async () => {
+    useApprovals.getState().setFromPoll(
+      [
+        {
+          id: 's1',
+          namespace: 'exec',
+          toolName: 'worktree_setup',
+          command: 'uv sync --frozen',
+          warning: 'This command comes from the repository, not from the agent.',
+          params: { source: 'repository' },
+          onceOnly: true,
+        },
+        {
+          id: 'r1',
+          namespace: 'exec',
+          toolName: 'shell',
+          command: 'rm -rf build',
+          warning: 'read-only check',
+          params: { requestedVia: 'rpc' },
+          onceOnly: true,
+        },
+      ],
+      'prompt',
+    )
+    renderShell('/inbox')
+    const notes = await screen.findAllByText(
+      'This command comes from the repository, not from the agent.',
+    )
+    expect(notes.every((n) => n.getAttribute('role') === 'note')).toBe(true)
+    expect(screen.queryByText('read-only check')).toBeNull()
+  })
+})

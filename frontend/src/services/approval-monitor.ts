@@ -871,3 +871,16 @@ export async function saveApprovalMode(mode: string): Promise<void> {
 // The app-wide singleton wired by AppProviders / the desktop GatewayProviders
 // (start with the WS client on mount, stop on unmount).
 export const approvalMonitor = new ApprovalMonitor()
+
+/**
+ * The warning a tool's own gate put on its prompt (where a repository's setup
+ * command comes from, a write outside the workspace, a spend over the limit).
+ * A row a program asked for over RPC (`requestedVia: "rpc"`, set by the
+ * gateway) carries the caller's own text, so it shows none: no caller's words
+ * read as the gateway's warning.
+ */
+export function gateWarningOf(item: Approval): string {
+  const params = (item.params ?? {}) as { requestedVia?: unknown }
+  if (params.requestedVia === 'rpc' || typeof item.warning !== 'string') return ''
+  return item.warning.trim()
+}

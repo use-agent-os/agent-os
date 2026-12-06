@@ -3,6 +3,7 @@ import { ShieldAlert } from 'lucide-react'
 import { useState } from 'react'
 import { ModalShell } from '@/components/ModalShell'
 import {
+  gateWarningOf,
   approvalCommand,
   approvalMonitor,
   canAlwaysAllow,
@@ -106,7 +107,10 @@ export function ApprovalDialog() {
           </>
         ) : null}
         {showCommand ? <pre className="approval-dialog__command">{command}</pre> : null}
-        {item.warning ? <p className="approval-dialog__warning">{item.warning}</p> : null}
+        {/* The gate's own warning only (a repository's command, a signing one), never a caller's text. */}
+        {gateWarningOf(item) ? (
+          <p className="approval-dialog__warning">{gateWarningOf(item)}</p>
+        ) : null}
         {item.sessionKey ? (
           <p className="approval-dialog__meta">
             {t('approval.session')} {item.sessionKey}

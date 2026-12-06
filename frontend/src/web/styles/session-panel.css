@@ -456,21 +456,6 @@
       contain-intrinsic-block-size: auto 44px;
     }
   }
-  /* --diff-lines is set per block (diff-blocks.ts). */
-  .ws-diff-block {
-    display: block;
-    content-visibility: auto;
-    contain-intrinsic-block-size: auto calc(var(--diff-lines) * 1lh);
-  }
-  /* The widest line, laid out unseen: the diff has its full width before
-     the skipped blocks are drawn. */
-  .ws-diff .ws-code-text::before {
-    content: attr(data-widest);
-    display: block;
-    height: 0;
-    overflow: hidden;
-    visibility: hidden;
-  }
   .ws-diff .hljs-addition {
     display: inline-block;
     min-width: 100%;

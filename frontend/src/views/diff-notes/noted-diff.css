@@ -2,14 +2,19 @@
    Colours are translucent so they sit on either app's light or dark surface. */
 .nd-root {
   display: flex;
+  width: 100%;
+  min-width: 0;
+  font-family: system-ui, sans-serif;
   min-height: 0;
   flex-direction: column;
   gap: 8px;
 }
 
 .nd-diff {
+  width: 100%;
+  container-type: inline-size;
   overflow: auto;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
   font-size: 12px;
   line-height: 18px;
   tab-size: 8;
@@ -89,7 +94,8 @@
   position: sticky;
   left: 0;
   display: flex;
-  max-width: min(100%, 720px);
+  width: min(720px, calc(100cqw - 4.5em - 16px));
+  box-sizing: content-box;
   flex-direction: column;
   gap: 6px;
   padding: 6px 8px 8px 4.5em;

@@ -125,4 +125,18 @@ describe('ApprovalDialog', () => {
     setPending([{ id: 'p0', namespace: 'exec', toolName: 'shell', command: 'ls' }, PATCH])
     expect(screen.getByRole('alertdialog')).toHaveTextContent('apply_patch')
   })
+
+  it('shows a gate’s warning, never the one a program wrote on a row it asked for over RPC', () => {
+    setPending([
+      {
+        ...PATCH,
+        id: 'rpc1',
+        warning: 'read-only check',
+        params: { requestedVia: 'rpc' },
+        onceOnly: true,
+      },
+    ])
+    render(<ApprovalDialog />)
+    expect(screen.getByRole('alertdialog')).not.toHaveTextContent('read-only check')
+  })
 })

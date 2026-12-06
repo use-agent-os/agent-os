@@ -13,6 +13,7 @@ import {
   canBypass,
   DENY_REASON_MAX,
   useApprovals,
+  gateWarningOf,
   type Approval,
   type ApprovalAction,
 } from '@/services/approval-monitor'
@@ -70,6 +71,7 @@ export function ApprovalCard({
   const canGiveReason = (item.namespace || EXEC) !== 'plugin'
   const ref = useRef<HTMLLIElement>(null)
   const command = approvalCommand(item)
+  const gateWarning = gateWarningOf(item)
   const detail = approvalDetail(item)
   const tool = item.toolName || item.title || item.namespace || EXEC
   const rpc = useRpc()
@@ -179,6 +181,11 @@ export function ApprovalCard({
             </Button>
           ) : null}
         </div>
+      ) : null}
+      {gateWarning ? (
+        <p role="note" className="text-small text-warn [overflow-wrap:anywhere]">
+          {gateWarning}
+        </p>
       ) : null}
       {error ? (
         <p role="alert" className="anim-fade-in text-small text-danger">
