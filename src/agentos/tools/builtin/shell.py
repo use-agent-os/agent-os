@@ -27,6 +27,7 @@ import structlog
 from agentos.gateway.agent_surface import AGENT_TOKEN_ENV, get_agent_surface
 from agentos.gateway.approval_queue import (
     REPOSITORY_COMMAND_SOURCE,
+    approval_gate_refusal,
     denial_message,
     get_approval_queue,
 )
@@ -2583,6 +2584,11 @@ async def _check_exec_approval(
         raise ToolError(f"Approval does not belong to exec namespace: {approval_id}")
     if entry.params.get("toolName") != tool_name or entry.params.get("command") != command:
         raise ToolError("Approval does not match the requested command")
+    # Only a row this gate queued answers it: not one asked for over RPC, and
+    # for a signing or a repository's command, only one asked for as such.
+    refusal = approval_gate_refusal(entry.params, signing=human_only, source=bool(source))
+    if refusal is not None:
+        raise ToolError(refusal)
     # An approval authorizes exactly what the card showed: this command, in
     # this workdir, with these env overrides, for the session that asked.
     # Matching the command text alone let one approval run in another

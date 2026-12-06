@@ -19,8 +19,10 @@ from agentos.application.approval_denial import DENIAL_PARAMS_KEY
 from agentos.application.approval_events import (
     APPROVAL_REQUESTED,
     APPROVAL_RESOLVED,
+    approval_needs_a_person,
     approval_once_only,
     approval_requested_payload,
+    approval_requested_via_rpc,
     approval_resolved_payload,
     notify_approval_event,
 )
@@ -928,10 +930,14 @@ class ApprovalQueue:
             entry = self._row_to_entry(row)
             if str(entry.params.get("sessionKey") or "").strip() != key:
                 continue
-            if approved and entry.params.get("signing"):
+            if approved and (
+                approval_needs_a_person(entry.params) or approval_requested_via_rpc(entry.params)
+            ):
                 # A skill command that signs with a hot-wallet key and moves
-                # funds is approved one by one (tools/skill_signing.py), never
-                # by elevating the session it was asked from.
+                # funds, and a repository's setup command, are approved one by
+                # one (tools/skill_signing.py), never by elevating the session
+                # they were asked from; nor is a prompt a program asked for
+                # over RPC, whose flags are its own.
                 continue
             self.resolve(
                 entry.approval_id,

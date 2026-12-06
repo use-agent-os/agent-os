@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from agentos.application.approval_denial import (
-    OWNER_TURN_PARAMS_KEY,
-    clean_deny_reason,
-    denial_record,
+from agentos.application.approval_denial import clean_deny_reason, denial_record
+from agentos.application.approval_events import (
+    GATE_SET_PARAMS,
+    REQUESTED_VIA_PARAMS_KEY,
+    REQUESTED_VIA_RPC,
+    approval_display_title,
+    approval_needs_a_person,
 )
-from agentos.application.approval_events import approval_display_title
 from agentos.application.approval_queue import ApprovalQueue, ApprovalSettings
 
 
@@ -59,14 +61,19 @@ def approval_request_rpc_payload(
     params: dict[str, Any],
     node_id: str | None = None,
 ) -> dict[str, Any]:
-    """Create an approval request and return its status payload."""
+    """Create an approval request and return its status payload.
+
+    The row is marked as asked for over RPC (``requestedVia``), so no tool's
+    gate takes it as the answer to its own prompt, and the keys only those
+    gates write (:data:`GATE_SET_PARAMS`) are dropped from the caller's.
+    """
 
     settings = queue.get_settings(node_id=node_id)
-    # Only the gateway says a prompt came from the owner's own turn.
-    request_params = {k: v for k, v in params.items() if k != OWNER_TURN_PARAMS_KEY}
+    request_params = {k: v for k, v in params.items() if k not in GATE_SET_PARAMS}
     request_params["approvalMode"] = settings.mode
+    request_params[REQUESTED_VIA_PARAMS_KEY] = REQUESTED_VIA_RPC
     approval_id = queue.request(namespace=namespace, params=request_params)
-    if settings.mode == "auto-approve":
+    if settings.mode == "auto-approve" and not approval_needs_a_person(request_params):
         queue.resolve(approval_id, True, resolved_by="policy")
     elif settings.mode == "auto-deny":
         queue.resolve(approval_id, False, resolved_by="policy")

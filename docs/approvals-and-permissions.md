@@ -636,6 +636,23 @@ mints and keeps as a digest, 30 days after last use) or by presenting the gatewa
 owner secret (the `operator.secret` file) in its WebSocket handshake; see
 [`cli.md`](cli.md#setup-proposals-setupproposals).
 
+A prompt answers only the tool that asked for it. `exec.approval.request` and
+`plugin.approval.request` let a program queue a prompt of its own and wait for
+your answer; such a row is marked as asked for over RPC (`requestedVia: "rpc"`,
+set by the gateway), and no tool's gate (`exec_command`, `apply_patch`,
+`env_set`, a worktree's setup command) takes it as the answer to its own
+prompt, whatever the queue's auto-approve setting answered. The keys only those
+gates write (`signing`, `source`, `permissionMode`, `approvalMode`, `ownerTurn`,
+`requestedVia`) are dropped from such a request. An agent's connection asks for
+its own chat only: the `sessionKey` it names is replaced by its own, and one
+bound to no chat is refused (`approvals.agent_session_required`). A gate also
+checks its row carries the flag it set: a command that signs needs a row asked
+for as a signing command, a repository's setup command one asked for as the
+repository's. Switching a chat to Bypass approves neither of those, nor a row
+asked for over RPC. Before this, an agent could queue a prompt for any chat
+from its shell, have auto-approve answer it, and run a signing command with
+that id.
+
 The approval queue's database is not a way around this: a decision counts only
 if the gateway process that asked made it, through one of the surfaces above,
 on the same parameters. A row approved by writing the database directly is

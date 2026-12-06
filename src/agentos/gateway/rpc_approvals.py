@@ -101,6 +101,17 @@ async def _handle_exec_approval_request(params: dict | None, ctx: RpcContext) ->
     for field in ("toolName", "args", "sessionKey"):
         if field not in params:
             raise ValueError(f"params.{field} is required")
+    binding = recognized_agent(ctx)
+    if binding is not None:
+        # An agent asks for its own chat only: the prompt is shown as that
+        # chat's, and a switch of another chat to Bypass never sweeps it up.
+        if not binding.session_key:
+            raise RpcHandlerError(
+                "approvals.agent_session_required",
+                "An agent's connection that is bound to no chat cannot ask for an approval.",
+                details=binding.to_dict(),
+            )
+        params = {**params, "sessionKey": binding.session_key}
     return approval_request_rpc_payload(
         get_approval_queue(),
         namespace="exec",

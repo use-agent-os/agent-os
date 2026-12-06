@@ -25,7 +25,7 @@ from typing import Any
 import structlog
 
 from agentos import env_catalog, env_policy, env_store
-from agentos.gateway.approval_queue import denial_message
+from agentos.gateway.approval_queue import approval_gate_refusal, denial_message
 from agentos.tools.authority import mark_owner_turn
 from agentos.tools.registry import tool
 from agentos.tools.types import (
@@ -90,6 +90,9 @@ def _gate_env_set(name: str, approval_id: str | None) -> str | None:
         # for a harmless name cannot be replayed to write a different one.
         if entry.params.get("args") != params["args"]:
             raise ToolError("Approval does not match the requested variable")
+        refusal = approval_gate_refusal(entry.params)
+        if refusal is not None:
+            raise ToolError(refusal)
         if entry.consumed:
             raise ToolError(f"Approval already consumed: {approval_id}")
         if not entry.resolved:

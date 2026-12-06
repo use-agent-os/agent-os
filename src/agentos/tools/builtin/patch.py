@@ -13,7 +13,7 @@ from pathlib import Path
 
 import structlog
 
-from agentos.gateway.approval_queue import denial_message
+from agentos.gateway.approval_queue import approval_gate_refusal, denial_message
 from agentos.identity.workspace import BOOTSTRAP_FILENAMES
 from agentos.lines import split_lines, split_lines_keepends
 from agentos.permission_modes import ActionClass, Verdict, decide
@@ -729,6 +729,9 @@ def _validate_patch_approval(
         raise ToolError(f"Approval does not belong to apply_patch: {approval_id}")
     if entry.params.get("command") != plan.command or entry.params.get("args") != plan.args:
         raise ToolError("Approval does not match the requested patch")
+    refusal = approval_gate_refusal(entry.params)
+    if refusal is not None:
+        raise ToolError(refusal)
     if entry.consumed:
         raise ToolError(f"Approval already consumed: {approval_id}")
     if not entry.resolved:

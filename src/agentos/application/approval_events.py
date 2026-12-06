@@ -16,6 +16,8 @@ from typing import Any
 
 import structlog
 
+from agentos.application.approval_denial import OWNER_TURN_PARAMS_KEY
+
 log = structlog.get_logger(__name__)
 
 APPROVAL_REQUESTED = "approval.requested"
@@ -42,6 +44,63 @@ def approval_once_only(namespace: str, params: Any) -> bool:
     if namespace in ONCE_ONLY_NAMESPACES:
         return True
     return isinstance(params, dict) and params.get("source") == REPOSITORY_COMMAND_SOURCE
+
+
+#: ``params`` key the gateway sets on a row a program asked for over RPC
+#: (``exec.approval.request``, ``plugin.approval.request``), never taken
+#: from the caller. A tool's own gate refuses such a row as the answer to
+#: its prompt: only a row the gate itself queued carries the gate's flags.
+REQUESTED_VIA_PARAMS_KEY = "requestedVia"
+REQUESTED_VIA_RPC = "rpc"
+#: Request-side ``params`` keys only the gateway's own gates write: who must
+#: answer (``signing``), where the command came from (``source``), the mode
+#: it was asked under, whether the owner's turn raised it, and how it was
+#: asked. An RPC request that names them has them dropped.
+GATE_SET_PARAMS = frozenset(
+    {
+        "signing",
+        "source",
+        "permissionMode",
+        "approvalMode",
+        OWNER_TURN_PARAMS_KEY,
+        REQUESTED_VIA_PARAMS_KEY,
+    }
+)
+
+
+def approval_requested_via_rpc(params: Any) -> bool:
+    """Whether a row was asked for over RPC rather than by a tool's gate."""
+    return isinstance(params, dict) and params.get(REQUESTED_VIA_PARAMS_KEY) == REQUESTED_VIA_RPC
+
+
+def approval_needs_a_person(params: Any) -> bool:
+    """Whether only a person answering this one prompt may approve it.
+
+    A command that signs with a skill's key (``signing``) and a repository's
+    setup command (``source``): neither the queue's auto-approve setting nor
+    a switch of the session to Bypass approves them.
+    """
+    if not isinstance(params, dict):
+        return False
+    return params.get("signing") is True or params.get("source") == REPOSITORY_COMMAND_SOURCE
+
+
+def approval_gate_refusal(
+    params: Any, *, signing: bool = False, source: bool = False
+) -> str | None:
+    """Why a row cannot answer a gate's prompt, or ``None`` when it can.
+
+    A row satisfies a gate only when that gate queued it: never one asked
+    for over RPC, and, for a command that signs or a repository's command,
+    only one carrying the flag the gate set on its own prompt.
+    """
+    if not isinstance(params, dict) or approval_requested_via_rpc(params):
+        return "Approval was not asked for by this tool; request a new approval"
+    if signing and params.get("signing") is not True:
+        return "Approval was not asked for as a signing command; request a new approval"
+    if source and params.get("source") != REPOSITORY_COMMAND_SOURCE:
+        return "Approval was not asked for as the repository's command; request a new approval"
+    return None
 
 
 _listeners: list[ApprovalListener] = []
@@ -281,14 +340,20 @@ def approval_resolved_payload(
 __all__ = [
     "APPROVAL_REQUESTED",
     "APPROVAL_RESOLVED",
+    "GATE_SET_PARAMS",
     "ONCE_ONLY_NAMESPACES",
     "REPOSITORY_COMMAND_SOURCE",
+    "REQUESTED_VIA_PARAMS_KEY",
+    "REQUESTED_VIA_RPC",
     "ApprovalListener",
     "add_approval_listener",
     "approval_display_item",
     "approval_display_title",
+    "approval_gate_refusal",
+    "approval_needs_a_person",
     "approval_once_only",
     "approval_requested_payload",
+    "approval_requested_via_rpc",
     "approval_resolved_payload",
     "notify_approval_event",
 ]
