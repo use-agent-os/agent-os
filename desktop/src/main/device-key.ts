@@ -242,7 +242,9 @@ export class DeviceKeyStore {
    * never paired again). Nothing is written and nothing is lost: the stored
    * key and its pairings stay until `remember` is told a gateway paired the
    * new one. A pairing that fails leaves the file as it was, and the new
-   * key is gone with the app. Null without a keychain to store it under.
+   * key is gone with the app. One new key is held at a time: asking again
+   * replaces it, and a pairing still under way with the earlier one is then
+   * not remembered. Null without a keychain to store it under.
    */
   renew(): DeviceInfo | null {
     if (!this.load(true)) return null
