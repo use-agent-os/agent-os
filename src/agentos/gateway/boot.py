@@ -3733,6 +3733,14 @@ async def start_gateway_server(
     attach_runtime = getattr(svc.session_manager, "attach_task_runtime", None)
     if callable(attach_runtime):
         attach_runtime(task_runtime)
+
+    async def _stop_turn_children(session_key: str, task_id: str) -> list[str]:
+        from agentos.gateway.run_abort import stop_turn_children
+
+        return await stop_turn_children(task_runtime, svc.session_manager, session_key, task_id)
+
+    # A turn that is preempted takes what it started down with it.
+    task_runtime.set_turn_children_stopper(_stop_turn_children)
     from agentos.tools.builtin.sessions import set_peer_exchange, set_task_runtime
 
     set_task_runtime(task_runtime)
