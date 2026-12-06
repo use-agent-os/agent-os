@@ -13,6 +13,7 @@ import {
   isPromptAnswer,
   SECRET_PARAM_NAMES,
   secretParamNames,
+  TO_TOKEN_CONTRACT,
   TWO_COMMANDS,
 } from './sign-terms'
 
@@ -526,6 +527,57 @@ describe('sign-terms', () => {
       expect(coin.ok && coin.lines).toContain(`Token: the chain's own coin (${ZERO})`)
       expect(coin.ok && coin.lines.join('\n')).not.toContain('ZERO ADDRESS')
       expect(coin.ok && coin.reason).toBe('send tokens on chain 8453, shown before this')
+    })
+
+    it("says in capitals when a recipient is the token's own contract, in either form", () => {
+      const { recipients: _list, ...rest } = send
+      void _list
+      for (const params of [
+        { ...rest, to: T, amount: '5' },
+        {
+          ...send,
+          recipients: [
+            { to: R1, amount: '1' },
+            // As a person would paste it: the same contract in another case.
+            { to: T.toUpperCase().replace('0X', '0x'), amountUsd: 2 },
+          ],
+        },
+      ]) {
+        const described = describeRequest('trading.send', params, null)
+        expect(described.ok && described.reason).toBe(
+          "send tokens on chain 8453 TO THE TOKEN'S OWN CONTRACT, shown before this",
+        )
+        const lines = described.ok ? described.lines : []
+        expect(lines.slice(-2)).toEqual(['', TO_TOKEN_CONTRACT])
+      }
+      expect(TO_TOKEN_CONTRACT).toMatch(
+        /^THIS SENDS THE TOKEN TO ITS OWN CONTRACT.*LOST FOR GOOD\.$/,
+      )
+      // An ordinary send says neither; the chain's own coin has no contract,
+      // and a send of it to the zero address is the burn alone.
+      const plain = describeRequest('trading.send', send, null)
+      expect(plain.ok && plain.lines.join('\n')).not.toContain('OWN CONTRACT')
+      const ZERO = `0x${'0'.repeat(40)}`
+      const coin = describeRequest(
+        'trading.send',
+        { ...rest, token: ZERO, to: ZERO, amount: '1' },
+        null,
+      )
+      expect(coin.ok && coin.lines.slice(-2)).toEqual(['', BURN])
+      // Both at once: each is said, the burn first.
+      const both = describeRequest(
+        'trading.send',
+        {
+          ...send,
+          recipients: [
+            { to: ZERO, amount: '1' },
+            { to: T, amount: '1' },
+          ],
+        },
+        null,
+      )
+      expect(both.ok && both.lines.slice(-4)).toEqual(['', BURN, '', TO_TOKEN_CONTRACT])
+      expect(both.ok && both.reason).toMatch(/^DESTROY tokens/)
     })
 
     it('reads the one-address form, and a list wins over it as on the gateway', () => {

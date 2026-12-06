@@ -1125,6 +1125,10 @@ const NATIVE = '0x0000000000000000000000000000000000000000'
 export const BURN =
   'THIS SENDS TO THE ZERO ADDRESS (0x0000000000000000000000000000000000000000): NOBODY HOLDS IT, AND WHAT IS SENT THERE IS DESTROYED FOR GOOD.'
 
+/** Said of a send of a token to that token's own contract. */
+export const TO_TOKEN_CONTRACT =
+  "THIS SENDS THE TOKEN TO ITS OWN CONTRACT, NOT TO A PERSON'S WALLET: A TOKEN CONTRACT DOES NOT GIVE BACK WHAT IS SENT TO IT, AND FOR MOST TOKENS IT IS LOST FOR GOOD."
+
 /** A token by its address, whole; the zero address is the chain's own coin. */
 const token = (value: unknown): string =>
   typeof value === 'string' && value.toLowerCase() === NATIVE
@@ -1266,6 +1270,8 @@ function sendLines(params: Row, used: Set<string>): string[] | null {
   const sent = params.token.toLowerCase() === NATIVE ? token(params.token) : addr(params.token)
   const lines = [`Send on chain ${chain(params.chainId)}`, `Token: ${sent}`, from]
   let burns = false
+  let toContract = false
+  const contract = params.token.toLowerCase()
   for (const row of rows) {
     if (!isRow(row) || typeof row.to !== 'string' || !ADDRESS.test(row.to)) return null
     // A recipient carries only what is worded here.
@@ -1274,10 +1280,14 @@ function sendLines(params: Row, used: Set<string>): string[] | null {
     if (!size) return null
     lines.push(`To ${addr(row.to)}: ${size}`)
     burns = burns || row.to.toLowerCase() === NATIVE
+    toContract = toContract || (contract !== NATIVE && row.to.toLowerCase() === contract)
   }
   // Nobody holds the zero address: a send to it is a burn, typed on purpose
   // or by a form that filled in nothing. Said in words of its own, last.
   if (burns) lines.push('', BURN)
+  // The token's address pasted where the recipient's goes: a common slip,
+  // and the engine sends it. Said in words of its own too.
+  if (toContract) lines.push('', TO_TOKEN_CONTRACT)
   for (const key of ['chainId', 'token', 'wallet']) used.add(key)
   if (params.initiator === 'manual') used.add('initiator')
   if (typeof params.note === 'string') {
@@ -2036,7 +2046,9 @@ function describeOther(method: string, params: Row): SignTerms | null {
       terms = {
         reason: lines.includes(BURN)
           ? `DESTROY tokens on chain ${chain(params.chainId)} by sending them to the zero address`
-          : `send tokens on chain ${chain(params.chainId)}, shown before this`,
+          : lines.includes(TO_TOKEN_CONTRACT)
+            ? `send tokens on chain ${chain(params.chainId)} TO THE TOKEN'S OWN CONTRACT, shown before this`
+            : `send tokens on chain ${chain(params.chainId)}, shown before this`,
         lines,
       }
       break
