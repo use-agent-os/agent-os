@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.7] - 2026-12-07
+
 ### Added
 - **An agent can steer, stop or cut in on a session it started.**
   `sessions_send` takes `mode`: `followup` (default) waits its turn, `steer`
