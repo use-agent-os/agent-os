@@ -106,7 +106,20 @@ async def storage(tmp_path: Path) -> AsyncIterator[SessionStorage]:
     await store.close()
 
 
-async def _until(predicate: Callable[[], bool], what: str, timeout: float = 5.0) -> None:
+#: How long a wait for something that must happen may take, in seconds.
+#:
+#: Every such wait here returns the moment its condition holds, so a pass
+#: costs none of this. It is only how long a starved machine is given before
+#: "it never happened" is the verdict. Five seconds was not enough: a Windows
+#: runner with a slow disk took a second or more for each step of a team's
+#: turn (its own fixture, which only opens a database, took ten), and the
+#: longest chains, the ones with a steered turn in them, ran out of it while
+#: the gateway was still working through them. A short ``asyncio.sleep`` that
+#: lets "nothing more happens" be seen is a different thing and is not this.
+_PATIENCE = 60.0
+
+
+async def _until(predicate: Callable[[], bool], what: str, timeout: float = _PATIENCE) -> None:
     deadline = asyncio.get_running_loop().time() + timeout
     while not predicate():
         if asyncio.get_running_loop().time() > deadline:
@@ -482,10 +495,10 @@ def _forget_spawn_groups() -> None:
 async def _settled(rig: _Rig) -> None:
     """Every turn has ended and been reported, and every wake hand-off is done."""
     for _ in range(3):
-        await rig.completion.drain(timeout=5)
+        await rig.completion.drain(timeout=_PATIENCE)
         for task in await rig.runtime.list():
             if task.status not in TERMINAL_STATUSES:
-                await rig.runtime.wait(task.task_id, timeout=5)
+                await rig.runtime.wait(task.task_id, timeout=_PATIENCE)
         await asyncio.sleep(0.05)
         await _until(lambda: rig.announcing == 0, "the announces")
 
@@ -497,7 +510,7 @@ async def _yielded(rig: _Rig, role: str) -> str:
     key = team.key(role)
     await _until(lambda: len(team.turns_of(role)) == 1, f"{role}'s turn")
     (task,) = await rig.runtime.list(session_key=key)
-    await rig.runtime.wait(task.task_id, timeout=5)
+    await rig.runtime.wait(task.task_id, timeout=_PATIENCE)
     return key
 
 
@@ -686,7 +699,7 @@ async def test_a_scheduled_run_still_collects_inline_and_wakes_nobody(
     rig = rigs(team, chat)
     team.gate.set()
     run_task = await rig.ask("morning report", cron=True)
-    await rig.runtime.wait(run_task, timeout=10)
+    await rig.runtime.wait(run_task, timeout=_PATIENCE)
     await _settled(rig)
 
     # Each level waited for its children inside its own turn.
@@ -710,7 +723,7 @@ async def test_a_top_level_parent_is_woken_as_before(
     rig = rigs(team, chat)
     main_task = await rig.ask("write the launch post")
     await _until(lambda: len(team.turns_of("main")) == 1, "main's turn")
-    await rig.runtime.wait(main_task, timeout=5)
+    await rig.runtime.wait(main_task, timeout=_PATIENCE)
 
     team.gate.set()
     await _until(lambda: bool(chat.sent), "your chat")
@@ -1126,7 +1139,7 @@ async def test_a_restart_during_the_coordinators_wake_turn_reports_it_abandoned_
 
 
 async def _wake_row_is(rig: _Rig, key: str, state: str) -> None:
-    deadline = asyncio.get_running_loop().time() + 5.0
+    deadline = asyncio.get_running_loop().time() + _PATIENCE
     while (await rig.wake_rows()).get(key) != state:
         if asyncio.get_running_loop().time() > deadline:
             raise AssertionError(f"timed out waiting for {key} to be {state}")
@@ -1254,12 +1267,12 @@ async def test_a_stop_while_the_coordinators_wake_is_on_its_way_sends_no_wake(
 
         monkeypatch.setattr(rig.runtime, "send", _slow_send)
     team.gate.set()
-    await asyncio.wait_for(reached.wait(), timeout=5)
+    await asyncio.wait_for(reached.wait(), timeout=_PATIENCE)
 
     stop = asyncio.create_task(rig.stop_main())
     await asyncio.sleep(0.05)
     go_on.set()
-    outcome = await asyncio.wait_for(stop, timeout=10)
+    outcome = await asyncio.wait_for(stop, timeout=_PATIENCE)
     await _settled(rig)
 
     # Whichever came first, the coordinator did not get to answer after the
@@ -1293,7 +1306,7 @@ async def test_another_turn_on_a_waiting_coordinator_does_not_finish_it(
         aside_id = queued["task_id"]
     else:
         aside_id = (await rig.runtime.send(coordinator, f"{ASIDE} how is it going?")).task_id
-    aside = await rig.runtime.wait(aside_id, timeout=5)
+    aside = await rig.runtime.wait(aside_id, timeout=_PATIENCE)
     assert aside.status == "succeeded"
     assert aside.run_kind != run_kinds.SUBAGENT
 
@@ -1461,7 +1474,7 @@ async def test_a_coordinator_with_a_busy_history_is_still_ended_and_reported_onc
     # More turns of somebody else's than any window over its history holds.
     for n in range(21):
         aside = await rig.runtime.send(coordinator, f"{ASIDE} question {n}")
-        assert (await rig.runtime.wait(aside.task_id, timeout=5)).status == "succeeded"
+        assert (await rig.runtime.wait(aside.task_id, timeout=_PATIENCE)).status == "succeeded"
     assert len(await storage.list_agent_tasks(session_key=coordinator)) == 22
     assert (await rig.manager.get_session(coordinator)).status == "running"
 
@@ -1901,7 +1914,7 @@ async def test_a_coordinator_whose_wake_is_held_for_restart_recovery_is_left_to_
     team.aside_gate.set()
     if resumed:
         again = await rebooted.runtime.send(coordinator, f"{ASIDE} how is it going?")
-        assert (await rebooted.runtime.wait(again.task_id, timeout=5)).status == "succeeded"
+        assert (await rebooted.runtime.wait(again.task_id, timeout=_PATIENCE)).status == "succeeded"
     sent = await settle_wakes_held_for_recovery(
         coordinator,
         resumed=resumed,
@@ -1951,7 +1964,7 @@ async def _crash_in_the_announce_of(
 
     monkeypatch.setattr(subagent_announce, step, _held)
     rig.team.gate.set()
-    await asyncio.wait_for(reached.wait(), timeout=5)
+    await asyncio.wait_for(reached.wait(), timeout=_PATIENCE)
     (key,) = rig.team.keys(role)
     assert (await rig.manager.get_session(key)).status == "running" or step != "_claim_report"
     # Only the dead process is held there: the boot's own report goes through.
@@ -2188,7 +2201,7 @@ async def test_a_background_helper_nobody_waits_for_still_tells_your_chat_by_nam
     chat = _Chat()
     rig = rigs(team, chat)
     main_task = await rig.ask("look into the numbers")
-    await rig.runtime.wait(main_task, timeout=5)
+    await rig.runtime.wait(main_task, timeout=_PATIENCE)
     assert chat.sent == []
 
     team.gate.set()
@@ -2282,7 +2295,7 @@ async def test_a_wake_turn_that_breaks_tells_your_chat_once_in_fixed_words(
     chat = _Chat()
     rig = rigs(team, chat)
     main_task = await rig.ask("look into the numbers")
-    await rig.runtime.wait(main_task, timeout=5)
+    await rig.runtime.wait(main_task, timeout=_PATIENCE)
 
     team.gate.set()
     await _until(lambda: bool(chat.sent), "your chat")
@@ -2442,7 +2455,7 @@ async def test_a_child_that_ends_before_its_parent_yields_sends_no_notice(
 
     team.go_on.set()
     await _until(lambda: bool(chat.sent), "your chat")
-    await rig.runtime.wait(main_task, timeout=5)
+    await rig.runtime.wait(main_task, timeout=_PATIENCE)
     await _settled(rig)
 
     assert chat.texts() == ["MAIN-ANSWER: the helper says 42"]
@@ -2467,7 +2480,7 @@ async def test_a_notice_held_for_a_turn_that_does_not_yield_goes_when_it_ends(
     assert chat.sent == []
 
     team.go_on.set()
-    await rig.runtime.wait(main_task, timeout=5)
+    await rig.runtime.wait(main_task, timeout=_PATIENCE)
     await _until(lambda: len(chat.sent) == 2, "both notices")
     await _settled(rig)
 
@@ -2573,7 +2586,7 @@ async def test_a_held_line_stays_out_of_a_conversation_reset_as_its_turn_ended(
     await rig.manager.rotate_session_id_archive_only(MAIN)
 
     team.go_on.set()
-    record = await rig.runtime.wait(main_task, timeout=5)
+    record = await rig.runtime.wait(main_task, timeout=_PATIENCE)
     await _settled(rig)
 
     assert record.status == "succeeded"
@@ -2593,7 +2606,7 @@ async def test_a_yielded_group_sends_no_notice_once_the_in_memory_marks_are_gone
     rig = rigs(team, chat)
     main_task = await rig.ask("write, draw and count")
     await _specialists_working(rig, "writer", "designer", "analyst")
-    await rig.runtime.wait(main_task, timeout=5)
+    await rig.runtime.wait(main_task, timeout=_PATIENCE)
     _forget_spawn_groups()
 
     team.gate.set()
@@ -2617,7 +2630,7 @@ async def test_a_wake_turn_that_answers_nothing_tells_your_chat_in_fixed_words(
     chat = _Chat()
     rig = rigs(team, chat)
     main_task = await rig.ask("look into the numbers")
-    await rig.runtime.wait(main_task, timeout=5)
+    await rig.runtime.wait(main_task, timeout=_PATIENCE)
     await _until(lambda: bool(chat.sent), "your chat")
     await _settled(rig)
 
@@ -2641,7 +2654,7 @@ async def test_a_wake_turn_that_delegates_again_sends_only_the_later_answer(
     chat = _Chat()
     rig = rigs(team, chat)
     main_task = await rig.ask("look into the numbers")
-    await rig.runtime.wait(main_task, timeout=5)
+    await rig.runtime.wait(main_task, timeout=_PATIENCE)
     await _until(lambda: team.turns.count(MAIN) == 3, "the second wake turn")
     await _until(lambda: bool(chat.sent), "your chat")
     await _settled(rig)
@@ -2663,7 +2676,7 @@ async def test_a_wake_turn_that_answered_another_way_gets_no_notice(
     chat = _Chat()
     rig = rigs(team, chat)
     main_task = await rig.ask("look into the numbers")
-    await rig.runtime.wait(main_task, timeout=5)
+    await rig.runtime.wait(main_task, timeout=_PATIENCE)
     await _until(lambda: team.turns.count(MAIN) == 2, "the wake turn")
     await _settled(rig)
 
@@ -2684,7 +2697,7 @@ async def test_a_wake_turn_that_yields_to_nothing_tells_your_chat_in_fixed_words
     chat = _Chat()
     rig = rigs(team, chat)
     main_task = await rig.ask("look into the numbers")
-    await rig.runtime.wait(main_task, timeout=5)
+    await rig.runtime.wait(main_task, timeout=_PATIENCE)
     await _until(lambda: bool(chat.sent), "your chat")
     await _settled(rig)
 
@@ -2704,7 +2717,7 @@ async def test_a_sessions_spawn_in_the_wake_turns_stream_counts_as_delegating(
     chat = _Chat()
     rig = rigs(team, chat)
     main_task = await rig.ask("look into the numbers")
-    await rig.runtime.wait(main_task, timeout=5)
+    await rig.runtime.wait(main_task, timeout=_PATIENCE)
     await _until(lambda: team.turns.count(MAIN) == 2, "the wake turn")
     await _settled(rig)
 
@@ -2744,11 +2757,11 @@ async def test_a_helper_the_wake_turn_left_running_is_its_only_answer(
 
         monkeypatch.setattr(rig.completion, "_wake_turn_handed_on", _after_the_helper)
     main_task = await rig.ask("look into the numbers")
-    await rig.runtime.wait(main_task, timeout=5)
+    await rig.runtime.wait(main_task, timeout=_PATIENCE)
     await team.wake_spawned.wait()
     (wake,) = [t for t in await rig.runtime.list(session_key=MAIN) if t.task_id != main_task]
-    await rig.runtime.wait(wake.task_id, timeout=5)
-    await rig.completion.drain(timeout=5)
+    await rig.runtime.wait(wake.task_id, timeout=_PATIENCE)
+    await rig.completion.drain(timeout=_PATIENCE)
     if ends == "after the turn":
         assert chat.sent == []  # the helper still works: no notice that the answer is lost
     team.gate.set()
